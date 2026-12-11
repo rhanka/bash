@@ -109,18 +109,6 @@ fn nul_has(mut table: &[u8], name: &[u8]) -> bool {
     false
 }
 
-fn compgen_ifs_has(ifs: &[u8], ch: u32) -> bool {
-    let mut i = 0;
-    while i < ifs.len() {
-        let (delimiter, width) = decode_scalar(ifs, i);
-        if delimiter == ch {
-            return true;
-        }
-        i += width;
-    }
-    false
-}
-
 #[inline(never)]
 fn ilog2(k: u64) -> u64 {
     if k == 0 { 0 } else { 63 - k.leading_zeros() as u64 }
@@ -669,8 +657,9 @@ impl Fiber {
     #[inline(never)]
     fn compgen_wordlist_pieces(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
         let Some(list) = st.wordlist.take() else { return Ok(()) };
-        let ifs = self.env.get(b"IFS").map_or(b" \t\n".as_slice(), |v| v.value.as_slice());
-        self.charge_work(1 + (list.len().saturating_mul(ifs.len().max(1)) / BYTE_CHUNK) as u64)?;
+        let mut delimiters = super::super::expand::Delimiters::new();
+        delimiters.fill(&self.expander(&st.prog))?;
+        self.charge_work(1 + (list.len() / BYTE_CHUNK) as u64)?;
         let mut toks = KVec::new_in(&self.live);
         let mut cur = KBytes::new_in(&self.live);
         // Snapshot-pinned: `IFS` characters inside a substitution do not split (`$(echo a b)` is
@@ -721,7 +710,7 @@ impl Fiber {
                 continue;
             }
             let (ch, width) = decode_scalar(&list, i);
-            if stack.is_empty() && compgen_ifs_has(ifs, ch) {
+            if stack.is_empty() && char::from_u32(ch).is_some_and(|c| delimiters.contains(c)) {
                 if !cur.is_empty() {
                     toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
                 }
@@ -735,7 +724,6 @@ impl Fiber {
         }
         let mut pieces = KVec::new_in(&self.live);
         for tok in toks.iter() {
-            self.charge_work(1 + (tok.len() / BYTE_CHUNK) as u64)?;
             self.compgen_brace_expand(tok, &mut pieces)?;
         }
         st.pieces = pieces;
@@ -745,87 +733,74 @@ impl Fiber {
 
     /// First expandable brace group: matching close brace, at least one top-level comma.
     #[inline(never)]
-    fn compgen_brace_group(&mut self, s: &[u8], commas: &mut [usize; 64], ncommas: &mut usize) -> Option<(usize, usize)> {
+    fn compgen_brace_group(&self, s: &[u8], commas: &mut KVec<usize>) -> Result<Option<(usize, usize)>, Fail> {
+        self.charge_work(1 + (s.len() / BYTE_CHUNK) as u64)?;
         let mut i = 0usize;
         while i < s.len() {
             match s[i] {
                 b'\\' => i += 2,
                 b'{' => {
                     let mut depth = 1usize;
-                    let mut n = 0usize;
+                    commas.clear();
                     let mut j = i + 1;
-                    let mut close = None;
+                    let mut charged_to = j;
                     while j < s.len() {
+                        if j >= charged_to {
+                            self.charge_work(1)?;
+                            charged_to = j + BYTE_CHUNK;
+                        }
                         match s[j] {
                             b'\\' => j += 1,
                             b'{' => depth += 1,
                             b'}' => {
                                 depth -= 1;
                                 if depth == 0 {
-                                    close = Some(j);
+                                    if !commas.is_empty() {
+                                        return Ok(Some((i, j)));
+                                    }
                                     break;
                                 }
                             }
                             b',' if depth == 1 => {
-                                if n >= commas.len() {
-                                    return None;
-                                }
-                                commas[n] = j;
-                                n += 1;
+                                commas.try_push(j)?;
                             }
                             _ => {}
                         }
                         j += 1;
-                    }
-                    if let Some(c) = close {
-                        if n > 0 {
-                            *ncommas = n;
-                            return Some((i, c));
-                        }
                     }
                     i += 1;
                 }
                 _ => i += 1,
             }
         }
-        None
+        Ok(None)
     }
 
     #[inline(never)]
     fn compgen_brace_expand(&mut self, tok: &[u8], out: &mut KVec<KBytes>) -> Result<(), Fail> {
         let mut work = KVec::new_in(&self.live);
+        let mut commas = KVec::new_in(&self.live);
+        self.charge_work(1 + (tok.len() / BYTE_CHUNK) as u64)?;
         work.try_push(bytes_in(tok, &self.live)?)?;
-        let mut idx = 0usize;
-        while idx < work.len() {
-            let piece = bytes_in(&work[idx], &self.live)?;
-            let mut commas = [0usize; 64];
-            let mut ncommas = 0usize;
-            let Some((open, close)) = self.compgen_brace_group(&piece, &mut commas, &mut ncommas) else {
-                idx += 1;
+        while let Some(piece) = work.pop() {
+            let Some((open, close)) = self.compgen_brace_group(&piece, &mut commas)? else {
+                out.try_push(piece)?;
                 continue;
             };
-            let mut repl = KVec::new_in(&self.live);
-            let mut prev = open + 1;
-            for (n, &c) in commas.iter().take(ncommas).enumerate() {
-                let mut p = KBytes::new_in(&self.live);
-                if n == 0 {
-                    p.try_extend_from_slice(&piece[..open])?;
-                }
-                p.try_extend_from_slice(&piece[prev..c])?;
-                repl.try_push(p)?;
-                prev = c + 1;
+            // Push right to left so nested groups are still expanded in output order.
+            let mut end = close;
+            for start in commas.iter().rev().copied().chain(core::iter::once(open)) {
+                let prefix = if start == open { &piece[..open] } else { b"" };
+                let suffix = if end == close { &piece[close + 1..] } else { b"" };
+                let len = prefix.len() + (end - start - 1) + suffix.len();
+                self.charge_work(1 + (len / BYTE_CHUNK) as u64)?;
+                let mut alternative = KBytes::with_capacity_in(len, &self.live)?;
+                alternative.try_extend_from_slice(prefix)?;
+                alternative.try_extend_from_slice(&piece[start + 1..end])?;
+                alternative.try_extend_from_slice(suffix)?;
+                work.try_push(alternative)?;
+                end = start;
             }
-            let mut last = KBytes::new_in(&self.live);
-            last.try_extend_from_slice(&piece[prev..close])?;
-            last.try_extend_from_slice(&piece[close + 1..])?;
-            repl.try_push(last)?;
-            work.remove(idx);
-            for (j, p) in repl.iter().enumerate() {
-                work.try_insert(idx + j, bytes_in(p, &self.live)?)?;
-            }
-        }
-        for p in work.iter() {
-            out.try_push(bytes_in(p, &self.live)?)?;
         }
         Ok(())
     }
