@@ -1,6 +1,6 @@
 {
   "case": "l6b1/history-clear",
-  "caseHash": "b3aa0e9ccdf11668e10a17ecb3fe140199a9017b282daf8cdf2cb6b1b8209ef7",
+  "caseHash": "8f339bcab1b7987ce1770e5fc0ca40aeaa255515f8b0e865002b4df5f139d36a",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",

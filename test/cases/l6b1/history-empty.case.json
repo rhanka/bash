@@ -2,6 +2,7 @@
   "capture": {
     "coverage": true
   },
+  "divergence": "V38",
   "id": "l6b1/history-empty",
   "steps": [
     {
