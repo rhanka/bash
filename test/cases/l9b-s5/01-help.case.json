@@ -8,6 +8,9 @@
   "id": "l9b-s5/01-help",
   "steps": [
     {
+      "script": "rmdir --help"
+    },
+    {
       "script": "mkdir --help"
     },
     {
@@ -17,6 +20,7 @@
   "tags": [
     "s5",
     "mkdir",
+    "rmdir",
     "rm"
   ],
   "title": "help texts and --help rejections"
