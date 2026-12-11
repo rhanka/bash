@@ -350,60 +350,73 @@ compile the statement, execute it, release its chunk unless a function or a loop
   - *Compile charge.* A script of N statements charges compile ticks linearly in N; one statement beyond the
     cap gives the limit result.
 
-### 4.7 From script to execution
+### 4.6 Command-call interface
 
-1. `bc_exec` runs the compiler program over the script text. The compiler is recursive descent written in
-   bytecode: it calls `LEX`, decides with `SWITCH` on token kinds, and emits instructions into the chunk.
-   A depth counter caps nesting at today's `DEPTH_CAP` (200).
-2. A simple command compiles to: build the assignment list and the argument list with word instructions,
-   then `CALL` the shipped routine `simple_command`. That routine holds the semantics of 3.4 once: temporary
-   assignments, `LOOKUP`, `CMDCK`, `CALLI` to the builtin, "command not found", status.
-3. A pipeline compiles each stage between `VMARK`, `OPUSH` and `OPOP`, `ISET`; the last stage restores the
-   input with `IREST`. `&&`, `||` and `for` compile to `GETST`, branches and list instructions; they need no
-   shipped routine. A simple command and a `for` body are each bracketed by `MARK` and `RELEASE`,
-   so a long script or loop does not grow the arena. Values that outlive a release are copied first:
-   `VSET` copies into the variable store, and pipeline buffers are stream objects outside the arena.
-4. `RUN` executes the chunk. The chunk is dropped at the end of the exec.
+The interface is the list frozen in the branch file of `spike/sz-c0`, completed with suspension: arguments,
+descriptors, environment, working directory, budget, input chunks, output writers, `charge_work`,
+`should_yield`, and a poll result `done(status)`, `pending(request)` or `yield`. It names no interpreter
+type and is a subset of the `k.*` services of SZ 4.2. The spike's current trait (`exec`, `write_out`,
+`file_write`, `file_read`, `yield_now`) is replaced by it.
 
-### 4.8 How a builtin becomes a program
+- An adapter calls today's `CommandSpec::start` and `CmdFrame::resume` behind the interface. No file under
+  `kernel/src/cmd/` changes.
+- `echo`, `true`, `false` and `pwd`, today matched by string comparison inside `sh2`, are called like every
+  other command. Lookup is one sorted table (SZ R9).
+- **Link with B1.** A family is reached from the same command entry: in spike B1 `cmd/grep.rs` hands the
+  call to `kdispatch`. `sh2` therefore needs no knowledge of families, and lot BC-9 checks it on a merge of
+  the two spikes.
 
-- **Registration.** One sorted, packed name table maps a name to a routine index (SZ R9, R11). `LOOKUP` is a
-  binary search. There is no per-command Rust symbol.
-- **Shape.** A builtin is an option table, message constants and one routine. The routine decodes options
-  with `OPTS`, loops over operands, obtains input with `RD`, `RDREC` or `FS`, calls primitives for per-byte
-  work, formats with `ITOA` and `CAT`, writes with `WR` and returns its status.
-- **Errors.** `OPTS` produces the invalid-option message from the command name and the table. `ERRSTR` maps
-  a filesystem error code to its text. The routine assembles the rest.
-- **`wc`, two variants, both measured.** Variant K calls `KCOUNT` once per chunk; it is the variant of the
-  size and speed thresholds. Variant R is restricted to `wc -l` and counts with `RDREC` in a bytecode loop,
-  a few instructions per line. Variant R is not shipped in the measured artefact; its cost per line is a
-  required observation, because it prices a command for which no dedicated kernel would exist (risk K3).
-- **`ls`.** `FS stat`, then `FS read-dir`, `LSORT`, one `WR` per name. Each `FS` suspends once (4.5).
-- **Illustration** (not normative), variant K of `wc` for one input:
+### 4.7 Corrections to stages A and B (stage C-exec)
 
-```
-routine wc_one fd -> counts            ; counts = 4 integers in slots c0..c3
-loop:   RD      buf, fd                ; next chunk of at most 64 KiB, nil at end of input
-        JZ      buf, done
-        KCOUNT  c0, buf                ; lines, words, bytes, characters; ticks per 256 bytes
-        JMP     loop
-done:   RET     c0
-```
+Each gap below is a difference between the spike and the frozen stage definition (M, read). The required
+behaviour is today's core on the corpus.
+
+| Id | Gap in the spike |
+|---|---|
+| N1 | A pipeline runs its stages in sequence on one output; no stage reads the previous one |
+| N2 | `<` is accepted and ignored |
+| N3 | A word made of several parts pushes several values and counts as one argument |
+| N4 | An unquoted expansion is not split into fields |
+| N5 | A `for` body is emitted once per word at compile time; the list is not expanded at run time |
+| N6 | The exit jump of an `elif` branch is never patched and targets offset 0 |
+| N7 | `$#` is the constant `0`; positional parameters are plain variable lookups |
+| N8 | Four commands are hard-coded; `pwd` prints `/` |
+| N9 | `>` and `>>` capture the output of the hard-coded commands only, and write the file after the command |
+| N10 | Variables live outside the shell's store |
+| N11 | A syntax error or an unsupported input returns a code with no message |
+| N12 | Work, depth and source size use fixed caps instead of fuel and the configured limits |
+| N13 | `$(( ))` accepts one `+` or `-` between two operands; the `(( ))` statement is absent |
+
+### 4.8 Stage P: routines, image and primitives
+
+- **Image.** Routines, a constant pool, option tables and a sorted name table, assembled into one read-only
+  byte block. The block is generated by a first-party Node assembler from `*.bcs` sources, committed, and
+  checked by a test that regenerates it. No build script and no file under `tools/` changes.
+- **Routine.** A chunk of the same instruction set, run by the same loop on a frame of 4.3. Stage P adds at
+  most 24 opcodes: call and return, integers, lists, and the primitives below.
+- **Generic primitives.** `OPTS` (one `getopt` interpreter over a byte table, SZ R7), input acquisition
+  (next operand or standard input; may return `host`), `RDREC` (next record), `SPLIT` (fields of a record by
+  a one-byte delimiter), `RANGES` (a list such as `1,3-5,7-`), `SEL` (selected spans joined by a
+  delimiter), character boundaries, `ITOA` with padding, `WR`, `ERRSTR`.
+- **Dedicated primitive.** `KCOUNT`, for `wc` only: lines, words, bytes and characters over one chunk.
+- **Admission rule.** The lot report lists, for each primitive, the commands of the 84 names that would use
+  it (E). A primitive with one user is dedicated: its bytes are charged to that command (5.3) and it is
+  listed as evidence for risk K3. `cut` may use generic primitives only.
+- **Three builds.** `prog0`: stage C plus the routine machinery and the generic primitives, with an empty
+  image. `prog1`: `prog0` plus `wc`. `prog2`: `prog1` plus `cut`.
 
 ### 4.9 Security position
 
-- **First party, immutable.** The image is built from this repository and embedded in the module. No export
-  loads bytecode. A script chunk is written only by the embedded compiler program.
-- **Checked execution.** Slot, constant, table and jump operands are bounds-checked at use; a failed check
-  is a kernel error (negative `bc_run` result) and the machine refuses further calls. `unsafe` is allowed in
-  the allocator and at the ABI boundary only; each site is listed in the lot report.
-- **Default deny.** Zero imports. The host sees a closed set of request kinds (the three `FS` operations).
-- **No panic machinery.** No `core::fmt`, no panic message strings, no `unwrap` or `expect` outside tests
-  (SZ R3, R4), checked on the named build of the prototype.
-- **Adversarial set (lot BC-6).** Nesting at and beyond the depth cap, a 1 MiB word, unterminated quotes,
-  NUL and invalid UTF-8 bytes, every out-of-slice construct of 3.7, a stale epoch, a reply of the wrong
-  kind, and 10,000 random byte strings from a seeded generator as scripts. Required: no trap, no kernel
-  error on any script input, memory under the ceiling.
+- **First party, immutable.** The image is built from this repository and embedded. No export loads
+  bytecode. A script chunk is written only by the embedded front end.
+- **Checked execution.** Operands, jump targets, pool and table indices are bounds-checked at use; a failed
+  check is a kernel error and the fiber refuses further calls. No `unsafe` is added.
+- **Default deny.** No import is added. The host sees the request kinds it sees today.
+- **No panic machinery.** No `core::fmt`, no `unwrap` or `expect` outside tests (SZ R3, R4).
+- **Adversarial set (lot BC-10).** Nesting at and beyond the depth limit, a 1 MiB word, unterminated quotes
+  and here-documents, NUL and invalid UTF-8 bytes, every class `unsupported` construct, a stale epoch, a
+  reply of the wrong kind, and 10,000 random byte strings from a seeded generator. Required: no trap, no
+  kernel error on any script input, memory under the configured limit.
 
 ## 5. Measurement protocol
 
