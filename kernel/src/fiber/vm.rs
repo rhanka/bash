@@ -110,10 +110,11 @@ pub(super) struct Vm {
     switched: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
-    /// Completion specs by command name, in registration order (L6b-1 S6).
-    pub(super) comps: KVec<(KBytes, super::complete::CompSpec)>,
-    /// The `complete -D` default spec (L6b-1 S6).
-    pub(super) comp_default: Option<KBox<super::complete::CompSpec>>,
+    /// Completion specs by command name, in registration order (L6b-1 S6);
+    /// values are encoded spec blobs (see `complete.rs`).
+    pub(super) comps: KVec<(KBytes, KBytes)>,
+    /// The encoded `complete -D` default spec; empty bytes means none (L6b-1 S6).
+    pub(super) comp_default: KBytes,
     pub(super) call_depth: u64,
     pub(super) source_depth: u64,
     pub(super) source_frames: u32,
@@ -157,7 +158,7 @@ impl Vm {
             simple: None,
             functions: KMap::new_in(live),
             comps: KVec::new_in(live),
-            comp_default: None,
+            comp_default: KBytes::new_in(live),
             call_depth: 0,
             source_depth: 0,
             source_frames: 0,
@@ -335,7 +336,8 @@ struct SubshellEnd {
     env: Env,
     state: ShellState,
     /// Registry saved at the subshell boundary (Case 48: only `(...)` isolates).
-    comps: super::complete::CompRegistry,
+    comps: KVec<(KBytes, KBytes)>,
+    comp_default: KBytes,
     parent_in_loop: bool,
 }
 
@@ -1191,11 +1193,11 @@ impl Fiber {
                 Frame::Case(st) => return self.step_case(program, st),
                 Frame::Conditional(st) => return self.step_conditional(program, st),
                 Frame::SubshellEnd(saved) => {
-                    let SubshellEnd { env, state, comps, .. } = KBox::into_inner(saved);
+                    let SubshellEnd { env, state, comps, comp_default, .. } = KBox::into_inner(saved);
                     self.env = env;
                     self.restore_state(state);
-                    self.vm.comps = comps.0;
-                    self.vm.comp_default = comps.1;
+                    self.vm.comps = comps;
+                    self.vm.comp_default = comp_default;
                 }
                 Frame::Restore { mut undo, mut remaining, mut credit } => {
                     while let Some(pos) = undo.len().checked_sub(1) {
@@ -1366,8 +1368,10 @@ impl Fiber {
                 let env = self.env.try_clone()?;
                 let state = self.save_state()?;
                 self.charge_work(self.comp_cost())?;
-                let comps = self.save_comps()?;
-                let saved = KBox::try_new_in(SubshellEnd { env, state, comps, parent_in_loop }, &self.live).map_err(|(_, e)| e)?;
+                let mut comps = KVec::new_in(&self.live);
+                let mut comp_default = KBytes::new_in(&self.live);
+                self.save_comps(&mut comps, &mut comp_default)?;
+                let saved = KBox::try_new_in(SubshellEnd { env, state, comps, comp_default, parent_in_loop }, &self.live).map_err(|(_, e)| e)?;
                 self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
                 self.vm.frames.try_push(Frame::BodyCatch)?;
                 self.push_stmt_list(body, in_cond)?;

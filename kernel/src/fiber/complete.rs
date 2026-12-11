@@ -312,28 +312,37 @@ impl Fiber {
             let name = args.get(idx).map(KBytes::as_slice).unwrap_or(b"");
             self.charge_work(1 + name.len() as u64 / BYTE_CHUNK as u64)?;
             if self.comp_find(name)?.is_none() {
-                self.register_spec(name, CompSpec::new_in(&self.live))?;
+                self.register_empty(name)?;
             }
             let Some(at) = self.comp_find(name)? else { continue };
-            let (_key, mut spec) = self.vm.comps.remove(at);
-            for &(add, v_idx) in ops.iter() {
-                let Some(v) = args.get(v_idx).map(KBytes::as_slice) else { continue };
-                if add {
-                    if !spec.options.iter().any(|o| o.as_slice() == v) {
-                        spec.options.try_push(bytes_in(v, &self.live)?)?;
-                    }
-                } else {
-                    let mut j = 0;
-                    while j < spec.options.len() {
-                        if spec.options.get(j).map(KBytes::as_slice) == Some(v) {
-                            drop(spec.options.remove(j));
-                        } else {
-                            j += 1;
+            let mut blob = KBytes::new_in(&self.live);
+            {
+                let Some((_, entry_blob)) = self.vm.comps.get(at) else { continue };
+                let view = spec_view(entry_blob);
+                let mut options: KVec<KBytes> = KVec::new_in(&self.live);
+                for oi in 0..opts_count(view.opts) {
+                    options.try_push(bytes_in(opt_slice(view.opts, oi).unwrap_or(b""), &self.live)?)?;
+                }
+                for &(add, v_idx) in ops.iter() {
+                    let Some(v) = args.get(v_idx).map(KBytes::as_slice) else { continue };
+                    if add {
+                        if !options.iter().any(|o| o.as_slice() == v) {
+                            options.try_push(bytes_in(v, &self.live)?)?;
+                        }
+                    } else {
+                        let mut j = 0;
+                        while j < options.len() {
+                            if options.get(j).map(KBytes::as_slice) == Some(v) {
+                                drop(options.remove(j));
+                            } else {
+                                j += 1;
+                            }
                         }
                     }
                 }
+                enc_spec(&mut blob, view.action, view.wordlist, view.function, view.command, &options)?;
             }
-            self.vm.comps.try_insert(at, (bytes_in(name, &self.live)?, spec))?;
+            self.register_blob(name, &blob)?;
         }
         self.last_exit = 0;
         Ok(())
@@ -348,7 +357,9 @@ impl Fiber {
         if compopt {
             return self.exec_compopt(args);
         }
-        let mut spec = CompSpec::new_in(&self.live);
+        let (mut wordlist, mut function, mut command, mut action): (Option<KBytes>, Option<KBytes>, Option<KBytes>, Option<KBytes>) =
+            (None, None, None, None);
+        let mut options: KVec<KBytes> = KVec::new_in(&self.live);
         let mut names: KVec<usize> = KVec::new_in(&self.scratch);
         let (mut print, mut remove, mut default, mut seen_f, mut end_of_opts) = (false, false, false, false, false);
         let mut i = 0;
@@ -372,18 +383,18 @@ impl Fiber {
                     };
                     i += 1;
                     match a.get(1) {
-                        Some(b'W') => spec.wordlist = Some(bytes_in(v, &self.live)?),
+                        Some(b'W') => wordlist = Some(bytes_in(v, &self.live)?),
                         Some(b'F') => {
-                            spec.function = Some(bytes_in(v, &self.live)?);
+                            function = Some(bytes_in(v, &self.live)?);
                             seen_f = true;
                         }
-                        Some(b'C') => spec.command = Some(bytes_in(v, &self.live)?),
-                        Some(b'A') => spec.action = Some(bytes_in(v, &self.live)?),
+                        Some(b'C') => command = Some(bytes_in(v, &self.live)?),
+                        Some(b'A') => action = Some(bytes_in(v, &self.live)?),
                         Some(b'o') => {
                             if !opt_valid(v) {
                                 return self.comp_diag(&[b"complete: ", v, b": invalid option name"], 2);
                             }
-                            spec.options.try_push(bytes_in(v, &self.live)?)?;
+                            options.try_push(bytes_in(v, &self.live)?)?;
                         }
                         _ => {} // `-G`/`-X`/`-P`/`-S` consume and vanish.
                     }
@@ -395,7 +406,7 @@ impl Fiber {
         if remove {
             if names.is_empty() {
                 self.vm.comps.clear();
-                self.vm.comp_default = None;
+                self.vm.comp_default.clear();
             } else {
                 for &idx in &names {
                     if let Some(n) = args.get(idx).map(KBytes::as_slice) {
@@ -410,7 +421,15 @@ impl Fiber {
             return self.print_comps(args, &names);
         }
         if default {
-            self.vm.comp_default = Some(KBox::try_new_in(spec, &self.live).map_err(|(_, e)| e)?);
+            self.vm.comp_default.clear();
+            enc_spec(
+                &mut self.vm.comp_default,
+                action.as_ref().map(KBytes::as_slice),
+                wordlist.as_ref().map(KBytes::as_slice),
+                function.as_ref().map(KBytes::as_slice),
+                command.as_ref().map(KBytes::as_slice),
+                &options,
+            )?;
             self.last_exit = 0;
             return Ok(());
         }
@@ -421,18 +440,22 @@ impl Fiber {
             self.last_exit = 0;
             return Ok(());
         }
-        let total = names.len();
-        for (pos, &idx) in names.iter().enumerate() {
+        let mut blob = KBytes::new_in(&self.live);
+        enc_spec(
+            &mut blob,
+            action.as_ref().map(KBytes::as_slice),
+            wordlist.as_ref().map(KBytes::as_slice),
+            function.as_ref().map(KBytes::as_slice),
+            command.as_ref().map(KBytes::as_slice),
+            &options,
+        )?;
+        for &idx in &names {
             let Some(name) = args.get(idx) else { continue };
             self.charge_work(1 + name.len() as u64 / BYTE_CHUNK as u64)?;
-            let value = if pos + 1 == total {
-                core::mem::replace(&mut spec, CompSpec::new_in(&self.live))
-            } else {
-                spec.try_clone()?
-            };
-            self.register_spec(name, value)?;
+            self.register_blob(name, &blob)?;
         }
         self.last_exit = 0;
         Ok(())
     }
 }
+
