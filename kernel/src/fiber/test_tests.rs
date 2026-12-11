@@ -158,6 +158,11 @@ fn two_arg_special_ops() -> Result<(), String> {
 }
 
 #[test]
+fn compound_t_is_false_primary() -> Result<(), String> {
+    chk("test -t 1 -o x; echo rc:$?; [ -t 1 -o x ]; echo rc:$?; test -t 1 -a x; echo rc:$?; test x -a -t 1; echo rc:$?; test ! -t 1 -o x; echo rc:$?; test '(' -t 1 ')'; echo rc:$?; test -t abc -o x; echo rc:$?", "rc:0\nrc:0\nrc:1\nrc:1\nrc:0\nrc:1\nrc:0\n")
+}
+
+#[test]
 fn file_unary_empty_path_stats_cwd() -> Result<(), String> {
     chk_w("cd /w; test -e ''; echo rc:$?; test -d ''; echo rc:$?; test -r ''; echo rc:$?; test -f ''; echo rc:$?; test -s ''; echo rc:$?; test -a ''; echo rc:$?", "rc:0\nrc:0\nrc:0\nrc:1\nrc:1\nrc:0\n")
 }

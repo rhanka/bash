@@ -47,6 +47,7 @@ fn unary_kind(w: &[u8]) -> Option<UnKind> {
         b"-n" => UnKind::N,
         b"-o" => UnKind::Opt,
         b"-v" => UnKind::Var,
+        b"-t" => UnKind::File(TestOp::NotStored),
         _ => UnKind::File(test_op_of_arg(w)?),
     })
 }
