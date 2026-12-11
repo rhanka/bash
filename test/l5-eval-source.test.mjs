@@ -45,10 +45,10 @@ test("L5-6 gate 4: eval & source depth, string/source/input length, pre-parse wo
   const cases = [
     ["eval depth V28", "s='eval \"$s\"'; eval \"$s\"", { maxSourceDepth: 8 }, {}, "maxSourceDepth", "bash: eval: maximum nesting depth (8) exceeded, increase executionLimits.maxSourceDepth\n"],
     ["source depth", ". /r.sh", { maxSourceDepth: 6 }, { "/r.sh": ". /r.sh\n" }, "maxSourceDepth", "bash: source: maximum nesting depth (6) exceeded, increase executionLimits.maxSourceDepth\n"],
-    ["eval joined > maxStringLength", "eval 12345 67890", { maxStringLength: 8 }, {}, "maxStringLength", "bash: word expansion: string length limit exceeded (8 bytes)\n"],
-    ["source > maxStringLength", ". /big.sh", { maxStringLength: 16 }, { "/big.sh": "a".repeat(32) }, "maxStringLength", "bash: word expansion: string length limit exceeded (16 bytes)\n"],
+    ["eval joined > maxStringLength", "eval 12345 67890", { maxStringLength: 8 }, {}, "maxStringLength", "bash: eval: string length limit exceeded (8 bytes)\n"],
+    ["source > maxStringLength", ". /big.sh", { maxStringLength: 16 }, { "/big.sh": "a".repeat(32) }, "maxStringLength", "bash: source: string length limit exceeded (16 bytes)\n"],
     ["source > maxInputBytes", ". /big.sh", { maxInputBytes: 16 }, { "/big.sh": "a".repeat(32) }, "maxInputBytes", "bash: stdin size limit exceeded (16 bytes)\n"],
-    ["source > maxSourceBytes", ". /big.sh", { maxSourceBytes: 16 }, { "/big.sh": "a".repeat(32) }, "maxSourceBytes", "bash: script input size limit exceeded (16 bytes)\n"],
+    ["source > maxSourceBytes", ". /big.sh", { maxSourceBytes: 16 }, { "/big.sh": "a".repeat(32) }, "maxSourceBytes", "bash: source: script input size limit exceeded (16 bytes)\n"],
     ["eval pre-parse work cap", `eval '${"echo a;".repeat(200)}'`, { maxWorkUnits: 10 }, {}, "maxWorkUnits", undefined],
   ];
   for (const [label, script, limits, files, limitName, stderr] of cases) {
