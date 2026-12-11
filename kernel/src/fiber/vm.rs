@@ -35,6 +35,8 @@ mod fd_sched;
 mod scope;
 #[path = "decl.rs"]
 mod decl;
+#[path = "unset.rs"]
+mod unset;
 #[path = "pattern.rs"]
 mod pattern;
 #[path = "case.rs"]
