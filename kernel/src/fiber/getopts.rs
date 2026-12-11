@@ -70,63 +70,45 @@ impl Fiber {
         // Cursor: 0 = at word start, -1 = unusable, else a 1-based scalar index.
         let mut ci = ci0.map_or(0, |e| if e.value.is_empty() { 0 } else { parse_int_prefix(e.value.as_slice()).map_or(-1, |n| n.max(-1)) });
         // The scan outcome as borrowed slices of `args`/`words`, copied by the
-        // env writes themselves (no outcome struct type).
+        // env writes themselves.
         let mut name_v: &[u8] = b"?";
         let mut optarg_v: &[u8] = b"";
-        let mut optind_v: Option<i64> = None;
-        let mut ci_v: Option<i64> = None;
-        let code_v: i32;
-        let mut diag_on = false;
-        let mut diag_missing = false;
+        let mut optind_v = 0i64;
+        let mut ci_v = 0i64;
+        let mut code_v = 1;
+        let mut diag_t: &[u8] = b"";
         let mut diag_ch: &[u8] = b"";
-        match ind0 {
-            // Invalid OPTIND: end without touching OPTIND or the charindex.
-            None => {
-                code_v = 1;
-            }
-            Some(start) => {
-                let mut ind = start.max(1);
-                loop {
-                    if ind > argc {
-                        optind_v = Some(argc + 1);
-                        ci_v = Some(0);
-                        code_v = 1;
+        // Invalid OPTIND ends without touching OPTIND or the charindex.
+        if let Some(start) = ind0 {
+            let mut ind = start.max(1);
+            loop {
+                let Some(w) = usize::try_from(ind - 1).ok().and_then(|i| words.get(i)) else {
+                    (optind_v, ci_v) = (argc + 1, 0);
+                    break;
+                };
+                let w = w.as_slice();
+                self.charge_work(2 + ((w.len() + def.len()) / BYTE_CHUNK) as u64)?;
+                if ci == 0 {
+                    if w == b"--".as_slice() {
+                        (optind_v, ci_v) = (ind + 1, 0);
                         break;
                     }
-                    let w = words[(ind - 1) as usize].as_slice();
-                    self.charge_work(1 + (w.len() / BYTE_CHUNK) as u64)?;
-                    if ci == Ci::Start {
-                        if w == b"--".as_slice() {
-                            optind_v = Some(ind + 1);
-                            ci_v = Some(0);
-                            code_v = 1;
-                            break;
-                        }
-                        if !w.starts_with(b"-") || w == b"-".as_slice() {
-                            // Recorded behaviour: this end path writes only
-                            // the name and OPTARG; OPTIND and the charindex
-                            // are left exactly as they were.
-                            code_v = 1;
-                            break;
-                        }
+                    if !w.starts_with(b"-") || w == b"-".as_slice() {
+                        // Recorded behaviour: this end path writes only the
+                        // name and OPTARG.
+                        break;
                     }
-                    let count = char_count(w);
-                    let cursor = match ci {
-                        Ci::Start => 1usize,
-                        Ci::At(n) if n >= 1 && n < count as i64 => n as usize,
-                        _ => {
-                            ind += 1;
-                            ci = Ci::Start;
-                            continue;
-                        }
-                    };
-                    let ch = char_slice(w, cursor, cursor + 1);
-                    let rest = char_slice(w, cursor + 1, count);
-                    let exhausted = cursor + 1 >= count;
-                    let adv = |ind: i64, exhausted: bool, cursor: usize| {
-                        if exhausted { (ind + 1, 0i64) } else { (ind, (cursor + 1) as i64) }
-                    };
-                    self.charge_work(1 + (def.len() / BYTE_CHUNK) as u64)?;
+                }
+                // 1-based scalar index of the option; none when the cursor is
+                // unusable or past the word.
+                let cursor = if ci == 0 { 1 } else { usize::try_from(ci).unwrap_or(0) };
+                let ch = char_slice(w, cursor, cursor.saturating_add(1));
+                if ch.is_empty() || cursor == 0 {
+                    ind += 1;
+                    ci = 0;
+                    continue;
+                }
+                let rest = char_slice(w, cursor + 1, usize::MAX);
                     match find_opt(def, ch) {
                         None => {
                             let (ni, nc) = adv(ind, exhausted, cursor);
