@@ -72,8 +72,11 @@ and this list is the spec-issue report:
    stages and `$(...)` do NOT — registrations leak out. §4.2/§5.7.1 claim
    pipeline/substitution isolation via the `ShellState` clone.
 9. Bare `-p` order is insertion order (Case 44: `delta` before `alpha`),
-   so `Vm.comps` uses an insertion-ordered map rather than the `KMap`
-   named in §4.2.
+   so `Vm.comps` is an insertion-ordered vec rather than the `KMap` named
+   in §4.2 (measured ~1.3 KB raw smaller; observable behaviour identical).
+   Relatedly, the registry is saved only at `(...)` subshell boundaries —
+   putting it in `ShellState` would also isolate pipelines/substitutions,
+   which item 8 shows the reference does not do.
 
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
