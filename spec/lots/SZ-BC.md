@@ -295,97 +295,60 @@ interface or a program that implements the complete surface of 3.4.
 - **Loading.** Feature builds and reduced modules load through the facade's internal kernel option, the
   mechanism of `test/kt.mjs`.
 
-### 4.3 Image and encoding
+### 4.3 Machine state
 
-- **Image.** Header (magic, version, counts), routine table (16-bit offsets), constant pool (length-prefixed
-  byte strings, packed), option tables, name tables (sorted, packed), code.
-- **Instruction.** One opcode byte, then operands. Operand kinds: `r` slot (1 byte, relative to the frame),
-  `k` constant or table index (unsigned LEB128), `n` signed immediate (LEB128), `j` signed 16-bit relative
-  jump, `u` 1-byte immediate.
-- **Source.** Programs are written in a line-oriented assembly, files `*.bcs`: routines with named slots,
-  labels, constants, option tables. A first-party assembler (std-only Rust, a build dependency inside the
-  prototype workspace) emits the image and a map file. It rejects out-of-range jumps and slots, arity
-  mismatches and unknown names at build time.
-- **Script chunks** use the same instruction set and the same loop. They are produced at run time by the
-  compiler program (4.7), never loaded from outside.
-
-### 4.4 Instruction vocabulary
-
-Normative by family. The builder may rename, merge or add instructions inside a hard cap of 64 opcodes at
-S2, and records every change with its reason in the lot report. The opcode count per stage is a reported
-measure (5.3): its growth from S0 to S2 is the first reading of H2.
-
-| Family | Instructions (operands) | Role |
+| Part | Stage C requirement | In the spike today |
 |---|---|---|
-| Control | `JMP j`, `JZ r j`, `JNZ r j`, `SWITCH r u j..`, `CALL k u r`, `CALLI r u r`, `RET r`, `FAIL u` | branches, dense jump table, direct and indirect routine call, typed failure |
-| Data | `LDN r n`, `LDK r k`, `MOV r r`, `ADD r r r`, `SUB r r r`, `CMP r r r`, `SEQ r r r`, `LEN r r`, `CAT r r r`, `SUBSTR r r r r`, `ITOA r r u`, `ATOI r r` | integers and byte strings; `ITOA` takes a pad width |
-| Lists | `LNEW r`, `LPUSH r r`, `LGET r r r`, `LLEN r r`, `LSORT r` | argument vectors, word lists, directory names |
-| Variables | `VGET r r`, `VSET r r`, `VMARK r`, `VREST r` | shell variables; mark and restore for temporary assignments and pipeline stages |
-| Words | `WNEW`, `WLIT r u`, `WEXP r u`, `WEND r` | word builder: literal or expanded text, quoted flag, field splitting, empty-field removal |
-| Compile | `LEX r u`, `UNLEX`, `EMIT u`, `EMITV r`, `EMITK r`, `HERE r`, `PATCH r r`, `RUN r` | next token under a lexer mode, emission into the chunk, back-patching, execution of the chunk |
-| Exec | `LOOKUP r r k`, `OPUSH`, `OPOP r`, `ISET r`, `IREST`, `GETST r`, `SETST r` | name lookup in a packed table, pipeline buffers, exit status |
-| I/O | `RD r u`, `RDREC r u u`, `WR u r`, `FS u r r r`, `ERRSTR r r`, `KCOUNT r r` | chunk and record input, output, filesystem request, error text, counting kernel |
-| Options | `OPTS r r k` | one `getopt` interpreter over a byte table (SZ R7) |
-| Budget | `LOOPCK`, `CMDCK`, `MARK r`, `RELEASE r` | loop and command charges, arena marks |
+| Ownership | the `Vm` lives in the fiber for the whole exec | created and dropped inside `exec_inner` |
+| Frames | one frame stack: code chunk, program counter, value-stack base, output and state scope; used by functions, `$(...)`, subshells and routines | none; `$(...)` creates a nested `Vm` |
+| Values | an executed constant is a reference into the pool | copied into a fresh buffer and into the pool at each execution |
+| Arena | strings made during execution are released at a mark taken per simple command and per loop iteration | the pool and the value vector only grow |
+| Variables | the shell's variable store, so that commands and `env` see them | a private pair of vectors, scanned linearly |
+| Streams | per-stage input and output buffers, the sequential model of 2.6; a descriptor table for redirections | one output; `OP_PIPE0` does nothing |
+| Meters | the fiber's fuel and the configured limits | fixed caps `MAX_WORK`, `MAX_DEPTH`, `MAX_SRC` |
 
-Notes that bind the builder:
+The encoding stays the builder's choice (32-bit operands or LEB128). The opcode count per stage is reported:
+its growth from A to D is the first reading of H2. No handler exceeds 6,000 B of body in the named build,
+and none relies on `#[inline(never)]` to stay under that size.
 
-- `LEX` is the Rust lexer primitive. It returns a token kind and a text span, driven by a character-class
-  table and a mode operand (command position, word, inside double quotes). It never allocates per byte.
-- The word builder owns field splitting. The compiler program turns `${NAME:-word}` into `VGET`, a branch and
-  word instructions; no primitive knows that operator.
-- `KCOUNT` updates four counters (lines, words, bytes, characters) over one chunk and carries the in-word
-  state between chunks. It is the only primitive written for one builtin; 4.8 explains why it is measured
-  both ways.
-- `FS` is the single filesystem primitive: operation code, path, argument, result. Operations of the slice:
-  `stat`, `read-dir`, `read-file`.
-- Each instruction handler is a small function; the loop dispatches through one table. No handler exceeds
-  1,000 B of body in the named build, the loop itself excepted.
+### 4.4 Compilation runs inside `run`
 
-### 4.5 Frames, the restart rule and suspension across host calls
+`exec` stores the source and returns. Compilation happens in `run(fuel)`, one top-level statement at a time:
+compile the statement, execute it, release its chunk unless a function or a loop still refers to it.
 
-- **Frames.** `CALL` pushes a frame and continues the loop. `RET` pops it and copies the result into the
-  caller's slot. It does not release arena memory; only `RELEASE` does (4.7). There is no Rust recursion:
-  nesting depth costs frame records, not native stack.
-- **Outcome of an instruction.** A handler returns one of four values: `next`, `fail(code)`, `host` or
-  `fuel`. Only `next` advances the program counter.
-- **Restart rule.** A handler that needs the host stores a request in the host slot and returns `host`
-  without advancing the program counter and without a visible side effect. After the resume, the same
-  instruction runs again and finds the reply in the host slot. A primitive that works in several steps keeps
-  its cursor in slots, never in Rust locals. This rule replaces every per-command and per-construct
-  continuation of today's core (`CmdFrame::resume`, `VfsAccess::poll`, the `Pending` kinds).
-- **Fuel.** When the slice fuel is spent, the loop returns `fuel` before the next instruction. The host
-  calls `run` again. A primitive over unbounded input processes at most 64 KiB per execution and loops in
-  bytecode, so no single instruction runs unbounded.
-- **Flat ABI.** D4 keeps its shape; the canonical ABI and the resources are not used. Eight exports at most:
+- The front end charges one tick per token and one per 256 source bytes on the meter of 4.5.
+- A statement is compiled without yielding. Its compilation is bounded by a per-statement cap; beyond it the
+  exec ends as a limit result named `maxWorkUnits`. The loop tests fuel between statements.
+- Nesting is bounded by the configured depth limit, as a limit result.
+- A syntax error prints today's message for the corpus cases of class `err` and ends with today's status.
 
-| Export | Role |
-|---|---|
-| `bc_alloc(len) -> ptr` | staging area for inputs written by the host |
-| `bc_new(cfg_ptr, cfg_len) -> i32` | creates the machine: limits, environment, working directory |
-| `bc_stdin(ptr, len)` | appends standard input |
-| `bc_exec(ptr, len) -> i32` | loads a script |
-| `bc_run(fuel) -> i32` | returns 0 `done`, 1 `out-of-fuel`, 2 `host-call`, negative for a kernel error |
-| `bc_request() -> ptr` | record of the pending request: epoch, operation, path span, argument span |
-| `bc_resume(epoch, code, ptr, len) -> i32` | stores the reply; a stale epoch is rejected with an error code |
-| `bc_result(which) -> ptr` | spans of standard output and error, exit status, limit name |
+### 4.5 Suspension and exactly-once accounting
 
-- **Requests of the slice.** Only `FS` suspends. Standard input is written before `run`; output is buffered
-  in the machine and read at `done`, as today.
-
-### 4.6 Budget accounting
-
-- **Tick.** One tick per dispatched instruction, plus one per 256 bytes processed by a primitive. Sixteen
-  ticks cost one unit of fuel and one unit of work, the granularity of today's `take_fuel` credit.
-- **Fuel** bounds a `run` slice (4.5). **Work** is the aggregate cap: beyond it the exec ends as a limit
-  result named `maxWorkUnits`. The compiler program is charged like any other program.
-- **Semantic limits.** `LOOPCK` charges `maxLoopIterations`; `CMDCK` charges `maxCommandCount`; `WR` charges
-  `maxOutputSize`; every primitive that produces a string checks `maxStringLength`; arena and variable-store
-  growth charge `maxLiveBytes`. The compiler emits `LOOPCK` and `CMDCK`; the assembler rejects a backward
-  jump in a shipped routine whose loop body contains neither a charging instruction nor a primitive that
-  ticks per byte.
-- **Limit result.** A limit failure unwinds every frame and ends the exec with status 126 and the limit
-  name. It is never a trap.
+- **Outcome of a handler.** `next` (advance), `more` (progress made, run the same instruction again),
+  `host` (a request is pending) or `fail(code)`.
+- **Tick meter.** One 64-bit counter for the exec, never reset. `run(fuel)` sets the end of the slice at
+  the current count plus 16 ticks per fuel unit. The loop returns `out-of-fuel` at the first instruction
+  boundary at or beyond that end. `maxWorkUnits` is compared with the same counter.
+- **Commit rule.** An instruction charges its tick, and applies its counted effects (command count, loop
+  count, output bytes), only in the execution that returns `next`.
+- **Bounded progress.** A handler over bulk data processes at most 64 KiB per execution, keeps its cursor in
+  the machine, charges one tick per 256 bytes for the bytes it consumed in that execution, and returns
+  `more`. Each byte is charged once because the cursor only moves forward.
+- **Restart rule.** A handler that needs the host stores the request and returns `host` without advancing
+  and without a counted effect. After `resume` the same instruction runs again and consumes the reply
+  once. A second `run` before the reply returns the same request. A stale epoch is rejected. A `resume`
+  with no pending request is a kernel error.
+- **Commands.** A command charges its own work through the interface. `sh2` adds only the tick of the
+  calling instruction.
+- **Tests required**, on unit scripts in lots BC-4a and BC-4b and on every corpus case from lot BC-5 on.
+  - *Slicing invariance.* For every case of class `ok` or `err`, the result and the final tick count
+    are equal with fuel 1, 7, 4,096 and unbounded.
+  - *Limit invariance.* Each limit fires at the same tick count and with the same partial output under those
+    four slicings.
+  - *Suspension matrix.* Every instruction that can return `host`, with a successful reply, a failed
+    reply, a stale epoch and a `resume` without request.
+  - *Compile charge.* A script of N statements charges compile ticks linearly in N; one statement beyond the
+    cap gives the limit result.
 
 ### 4.7 From script to execution
 
