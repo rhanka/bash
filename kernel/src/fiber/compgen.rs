@@ -104,6 +104,14 @@ fn nul_next<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     }
 }
 
+/// Encodes one UTF-16 code unit as WTF-8 (a lone surrogate half keeps its observable bytes).
+fn push_wtf8(out: &mut KBytes, u: u16) -> Result<(), Fail> {
+    out.try_push(0xE0 | (u >> 12) as u8)?;
+    out.try_push(0x80 | ((u >> 6) & 0x3F) as u8)?;
+    out.try_push(0x80 | (u & 0x3F) as u8)?;
+    Ok(())
+}
+
 fn nul_has(mut table: &[u8], name: &[u8]) -> bool {
     while let Some(e) = nul_next(&mut table) {
         if e == name {
@@ -662,8 +670,38 @@ impl Fiber {
     #[inline(never)]
     fn compgen_wordlist_pieces(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
         let Some(list) = st.wordlist.take() else { return Ok(()) };
-        let mut delimiters = super::super::expand::Delimiters::new();
-        delimiters.fill(&self.expander(&st.prog))?;
+        // The reference splits on UTF-16 code units: an astral IFS character delimits by each
+        // surrogate half, so a piece may carry one lone half (encoded WTF-8 by `push_wtf8`).
+        let ifs = match self.env.get(b"IFS") {
+            Some(v) => bytes_in(v.value.as_slice(), &self.live)?,
+            None => bytes_in(b" \t\n", &self.live)?,
+        };
+        self.charge_work(1 + (ifs.len() / BYTE_CHUNK) as u64)?;
+        let mut units = KVec::new_in(&self.live);
+        let mut at = 0usize;
+        while at < ifs.len() {
+            let (cp, w) = decode_scalar(&ifs, at);
+            at += w;
+            if (0x1_0000..0x11_0000).contains(&cp) {
+                let v = cp - 0x1_0000;
+                units.try_push((0xD800 + (v >> 10)) as u16)?;
+                units.try_push((0xDC00 + (v & 0x3FF)) as u16)?;
+            } else {
+                units.try_push((cp & 0xFFFF) as u16)?;
+            }
+        }
+        units.as_mut_slice().sort_unstable();
+        let mut write = 0usize;
+        for read in 0..units.len() {
+            let u = units[read];
+            if write == 0 || units[write - 1] != u {
+                units[write] = u;
+                write += 1;
+            }
+        }
+        units.truncate(write);
+        self.compgen_charge_sort(units.len())?;
+        let is_delim = |u: u16| units.as_slice().binary_search(&u).is_ok();
         self.charge_work(1 + (list.len() / BYTE_CHUNK) as u64)?;
         let mut toks = KVec::new_in(&self.live);
         let mut cur = KBytes::new_in(&self.live);
@@ -674,9 +712,18 @@ impl Fiber {
         while i < list.len() {
             let b = list[i];
             if b == b'\\' && i + 1 < list.len() {
-                let end = i + 1 + decode_scalar(&list, i + 1).1;
-                cur.try_extend_from_slice(&list[i..end])?;
-                i = end;
+                // An escape covers one code unit: the low half of an astral scalar may still split.
+                let (cp, w) = decode_scalar(&list, i + 1);
+                let astral = (0x1_0000..0x11_0000).contains(&cp);
+                let lo_splits = astral && stack.is_empty() && is_delim((0xDC00 + ((cp - 0x1_0000) & 0x3FF)) as u16);
+                cur.try_push(b)?;
+                if lo_splits {
+                    push_wtf8(&mut cur, (0xD800 + ((cp - 0x1_0000) >> 10)) as u16)?;
+                    toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                } else {
+                    cur.try_extend_from_slice(&list[i + 1..i + 1 + w])?;
+                }
+                i += 1 + w;
                 continue;
             }
             if b == b'$' && list.get(i + 1) == Some(&b'(') {
@@ -715,7 +762,29 @@ impl Fiber {
                 continue;
             }
             let (ch, width) = decode_scalar(&list, i);
-            if stack.is_empty() && char::from_u32(ch).is_some_and(|c| delimiters.contains(c)) {
+            if stack.is_empty() && (0x1_0000..0x11_0000).contains(&ch) {
+                let v = ch - 0x1_0000;
+                let hi = (0xD800 + (v >> 10)) as u16;
+                let lo = (0xDC00 + (v & 0x3FF)) as u16;
+                match (is_delim(hi), is_delim(lo)) {
+                    (false, false) => cur.try_extend_from_slice(&list[i..i + width])?,
+                    (true, true) => {
+                        if !cur.is_empty() {
+                            toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                        }
+                    }
+                    (true, false) => {
+                        if !cur.is_empty() {
+                            toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                        }
+                        push_wtf8(&mut cur, lo)?;
+                    }
+                    (false, true) => {
+                        push_wtf8(&mut cur, hi)?;
+                        toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                    }
+                }
+            } else if stack.is_empty() && is_delim((ch & 0xFFFF) as u16) {
                 if !cur.is_empty() {
                     toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
                 }
