@@ -875,14 +875,19 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_restore_comp(&mut self, saved: SavedComp) -> Result<(), Fail> {
-        for (name, val) in [
-            (&b"COMP_CWORD"[..], saved.cword),
-            (b"COMP_POINT", saved.point),
-            (b"COMP_LINE", saved.line),
-            (b"COMP_WORDS", saved.words_env),
-            (b"COMPREPLY", saved.reply_env),
-        ] {
+    fn compgen_restore_comp(&mut self, c: &CompgenCollect) -> Result<(), Fail> {
+        for name in [&b"COMP_CWORD"[..], b"COMP_POINT", b"COMP_LINE", b"COMP_WORDS", b"COMPREPLY"].iter() {
+            let val = if *name == b"COMP_CWORD" {
+                c.sv_cword.clone()
+            } else if *name == b"COMP_POINT" {
+                c.sv_point.clone()
+            } else if *name == b"COMP_LINE" {
+                c.sv_line.clone()
+            } else if *name == b"COMP_WORDS" {
+                c.sv_words_env.clone()
+            } else {
+                c.sv_reply_env.clone()
+            };
             match (self.env.position(name), val) {
                 (Some(p), Some(v)) => {
                     self.env.replace_at(p, v);
@@ -896,7 +901,11 @@ impl Fiber {
                 (None, None) => {}
             }
         }
-        for (name, arr) in [(b"COMP_WORDS".as_slice(), saved.words_arr), (b"COMPREPLY".as_slice(), saved.reply_arr)] {
+        for (name, saved_arr) in [(b"COMP_WORDS".as_slice(), &c.sv_words_arr), (b"COMPREPLY".as_slice(), &c.sv_reply_arr)] {
+            let arr = match saved_arr {
+                Some(a) => Some(a.try_clone_in(&self.live)?),
+                None => None,
+            };
             match arr {
                 Some(a) => {
                     if let Some(s) = self.arrays.arrays.get_mut(name) {
@@ -914,7 +923,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_collect_reply(&mut self, st: &mut CompgenState) -> Result<(), Fail> {
+    fn compgen_collect_reply(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
         let mut vals: Option<KVec<KBytes>> = None;
         if let Some(arr) = self.arrays.arrays.get(b"COMPREPLY".as_slice()) {
             match arr {
@@ -962,38 +971,36 @@ impl Fiber {
         match c.mode {
             MODE_F => {
                 if !c.discard {
-                    self.compgen_collect_reply(&mut c.state)?;
+                    self.compgen_collect_reply(&mut c)?;
                 }
-                if let Some(saved) = c.saved.take() {
-                    self.compgen_restore_comp(saved)?;
-                }
+                self.compgen_restore_comp(&c)?;
                 if c.discard {
                     return Ok(None);
                 }
-                let mut st = core::mem::replace(&mut c.state, CompgenState::new(&self.live));
+                let mut st = core::mem::replace(&mut c, CompgenCollect::new(&self.live)?);
                 Ok(Self::compgen_step_of(self.compgen_advance(&mut st)?))
             }
             MODE_W => {
-                let prog = c.prog.clone().ok_or(Fail::Unsupported("compgen: word program"))?;
-                let wid = c.word.ok_or(Fail::Unsupported("compgen: word id"))?;
+                let prog = c.prog.clone();
+                let wid = c.job_word.ok_or(Fail::Unsupported("compgen: word id"))?;
                 let mut slot = c.slot.take();
                 let mut fields = KVec::new_in(&self.live);
                 if self.compgen_piece_run(&prog, wid, &mut slot, &mut fields)? {
                     for f in fields.iter() {
-                        if c.state.word.as_ref().is_none_or(|w| f.starts_with(w)) {
-                            self.compgen_push_cand(&mut c.state, f)?;
+                        if c.word.as_ref().is_none_or(|w| f.starts_with(w)) {
+                            self.compgen_push_cand(&mut c, f)?;
                         }
                     }
-                    c.state.piece_idx += 1;
-                    let mut st = core::mem::replace(&mut c.state, CompgenState::new(&self.live));
+                    c.piece_idx += 1;
+                    let mut st = core::mem::replace(&mut c, CompgenCollect::new(&self.live)?);
                     return Ok(Self::compgen_step_of(self.compgen_advance(&mut st)?));
                 }
                 c.slot = slot;
                 Ok(Self::compgen_step_of(self.compgen_suspend_w(c)?))
             }
             MODE_C => {
-                if let Some(fd) = c.saved_fd1.take() {
-                    self.fds.std[1] = fd;
+                if c.has_fd1 {
+                    self.fds.std[1] = core::mem::replace(&mut c.saved_fd1, FdEntry::Stdout);
                 }
                 let pipe = if c.pipe < self.vm.pipes.len() {
                     self.vm.pipes.remove(c.pipe)
@@ -1009,46 +1016,47 @@ impl Fiber {
                 for i in 0..data.len() {
                     if data[i] == b'\n' {
                         let line = bytes_in(&data[start..i], &self.live)?;
-                        self.compgen_push_cand(&mut c.state, &line)?;
+                        self.compgen_push_cand(&mut c, &line)?;
                         start = i + 1;
                     }
                 }
                 if start < data.len() {
                     let line = bytes_in(&data[start..], &self.live)?;
-                    self.compgen_push_cand(&mut c.state, &line)?;
+                    self.compgen_push_cand(&mut c, &line)?;
                 }
                 if c.discard {
-                    self.compgen_finish(&mut c.state, true)?;
+                    self.compgen_finish(&mut c, true)?;
                     return Ok(None);
                 }
-                let mut st = core::mem::replace(&mut c.state, CompgenState::new(&self.live));
+                let mut st = core::mem::replace(&mut c, CompgenCollect::new(&self.live)?);
                 Ok(Self::compgen_step_of(self.compgen_advance(&mut st)?))
             }
             _ => Ok(None),
         }
     }
 }
-fn compgen_listing_needed(st: &CompgenState) -> bool {
+fn compgen_listing_needed(st: &CompgenCollect) -> bool {
     st.opt_default
         || st.opt_dirnames
         || st.actions.iter().any(|a| matches!(a.as_slice(), b"file" | b"directory"))
 }
 
-impl CompgenFrame {
+impl CompgenCollect {
     fn store(&mut self, fiber: &mut Fiber, kind: u8, res: Result<VfsReply, crate::fs::Code>) -> Result<(), Fail> {
         if kind == 0 {
-            self.state.main_entries = Some(match res {
+            self.main_entries = match res {
                 Ok(VfsReply::Entries(list)) => list,
                 _ => KVec::new_in(&fiber.live),
-            });
+            };
+            self.main_done = true;
             return Ok(());
         }
-        self.state.path_idx += 1;
+        self.path_idx += 1;
         if let Ok(VfsReply::EntriesPlus(list)) = res {
             for (name, stat) in list.iter() {
                 fiber.charge_work(1)?;
                 if stat.kind == Kind::File && stat.mode & 0o111 != 0 {
-                    self.state.path_names.try_push(bytes_in(name, &fiber.live)?)?;
+                    self.path_names.try_push(bytes_in(name, &fiber.live)?)?;
                 }
             }
         }
@@ -1067,8 +1075,8 @@ impl CompgenFrame {
                 }
             }
             if self.probe.is_none() {
-                if self.state.main_entries.is_none() && compgen_listing_needed(&self.state) {
-                    let display: KBytes = match self.state.word.as_ref() {
+                if !self.main_done && compgen_listing_needed(self) {
+                    let display: KBytes = match self.word.as_ref() {
                         Some(w) => match w.iter().rposition(|&b| b == b'/') {
                             Some(i) => bytes_in(&w[..=i], &ctx.fiber.live)?,
                             None => bytes_in(b".", &ctx.fiber.live)?,
@@ -1080,8 +1088,8 @@ impl CompgenFrame {
                     self.probe = Some((0, access));
                     continue;
                 }
-                if self.state.path_idx < self.state.path_dirs.len() {
-                    let dir = bytes_in(&self.state.path_dirs[self.state.path_idx], &ctx.fiber.live)?;
+                if self.path_idx < self.path_dirs.len() {
+                    let dir = bytes_in(&self.path_dirs[self.path_idx], &ctx.fiber.live)?;
                     ctx.fiber.charge_work(1 + (dir.len() / BYTE_CHUNK) as u64)?;
                     let access = VfsAccess::read_dir(ctx, &dir, true)?;
                     self.probe = Some((1, access));
@@ -1090,14 +1098,14 @@ impl CompgenFrame {
             }
             break;
         }
-        ctx.fiber.compgen_generate(&mut self.state)?;
-        match ctx.fiber.compgen_advance(&mut self.state)? {
+        ctx.fiber.compgen_generate(self)?;
+        match ctx.fiber.compgen_advance(self)? {
             Advance::Finished(code) => Ok(CmdPoll::Done(code)),
             _ => Ok(CmdPoll::Done(0)),
         }
     }
 }
-impl CmdFrame for CompgenFrame {
+impl CmdFrame for CompgenCollect {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         self.step(ctx, outcome)
     }
