@@ -83,11 +83,11 @@ test("limits: seq iteration and output, yes caps", async () => {
 });
 
 test("registry: new names, coverage tail and restricted shells", async () => {
-  assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
+  assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "expr", "fgrep", "grep", "head", "hostname", "ls", "nl", "printenv", "printf", "pwd", "rev", "seq", "sleep", "sort", "tac", "tail", "tee", "tr", "wc", "which", "whoami", "yes"]);
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.equal(names.length, 229);
+  assert.equal(names.length, 261);
   for (const id of [
     "cmd:flag:seq:-w", "cmd:flag:seq:-s",
     "cmd:flag:base64:-d", "cmd:flag:base64:-w",

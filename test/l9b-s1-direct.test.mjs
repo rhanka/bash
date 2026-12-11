@@ -150,7 +150,7 @@ test("l9b-s1 direct edges: bundles, double slash, directory candidate, arrays", 
   assert.ok(!listing[0].includes("arr="));
 });
 test("l9b-s1 registry: command names and coverage features", async () => {
-  const expected = ["basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "fgrep", "grep", "head", "hostname", "ls", "printenv", "printf", "pwd", "tail", "wc", "which", "whoami"];
+  const expected = ["base64", "basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "expr", "fgrep", "grep", "head", "hostname", "ls", "nl", "printenv", "printf", "pwd", "rev", "seq", "sleep", "sort", "tac", "tail", "tee", "tr", "wc", "which", "whoami", "yes"];
   assert.deepEqual(getCommandNames(), expected);
   assert.deepEqual(new Bash().getCommandNames(), expected);
   assert.deepEqual(new Bash({ commands: ["which"] }).getCommandNames(), ["which"]);
@@ -158,6 +158,6 @@ test("l9b-s1 registry: command names and coverage features", async () => {
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [227, 227]);
+  assert.deepEqual([names.length, new Set(names).size], [261, 261]);
   assert.deepEqual(names.slice(-2), ["cmd:flag:which:-a", "cmd:flag:which:-s"]);
 });

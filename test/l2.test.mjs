@@ -18,27 +18,9 @@ test("the probe lives exclusively in the test build", () => {
 test("the generated registry sorts standard commands and filters each shell", async () => {
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "sort", "tail", "wc"]);
   const bash = new Bash();
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "sort", "tail", "wc"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "tr", "wc"]);
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "tr", "wc"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "expr", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "tr", "wc"]);
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "expr", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "tr", "wc"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "fgrep", "grep", "head", "hostname", "ls", "printenv", "printf", "pwd", "tail", "wc", "whoami"]);
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "fgrep", "grep", "head", "hostname", "ls", "printenv", "printf", "pwd", "tail", "wc", "whoami"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "fgrep", "grep", "head", "hostname", "ls", "printenv", "printf", "pwd", "tail", "wc", "which", "whoami"]);
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "fgrep", "grep", "head", "hostname", "ls", "printenv", "printf", "pwd", "tail", "wc", "which", "whoami"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "tee", "wc"]);
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "tee", "wc"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
-  assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
-  assert.deepEqual(bash.getCommandNames(), ["base64", "basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "rev", "tac", "tail", "wc"]);
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "rev", "tac", "tail", "wc"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "nl", "printf", "pwd", "rev", "tac", "tail", "wc"]);
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "nl", "printf", "pwd", "rev", "tac", "tail", "wc"]);
+  assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "expr", "fgrep", "grep", "head", "hostname", "ls", "nl", "printenv", "printf", "pwd", "rev", "seq", "sleep", "sort", "tac", "tail", "tee", "tr", "wc", "which", "whoami", "yes"]);
+  assert.deepEqual(bash.getCommandNames(), ["base64", "basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "expr", "fgrep", "grep", "head", "hostname", "ls", "nl", "printenv", "printf", "pwd", "rev", "seq", "sleep", "sort", "tac", "tail", "tee", "tr", "wc", "which", "whoami", "yes"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -89,29 +71,23 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [231, 231]);
+  assert.deepEqual([names.length, new Set(names).size], [261, 261]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:base64:-d", "cmd:flag:base64:-w",
     "cmd:flag:basename:-a", "cmd:flag:basename:-s",
-    "cmd:flag:cat:-A", "cmd:flag:cat:-b", "cmd:flag:cat:-e", "cmd:flag:cat:-n",
-    "cmd:flag:cat:-s", "cmd:flag:cat:-t", "cmd:flag:cat:-v",
+    "cmd:flag:cat:-A", "cmd:flag:cat:-b", "cmd:flag:cat:-e", "cmd:flag:cat:-n", "cmd:flag:cat:-s", "cmd:flag:cat:-t", "cmd:flag:cat:-v",
     "cmd:flag:cut:-d", "cmd:flag:cut:-f", "cmd:flag:cut:-c", "cmd:flag:cut:-s",
     "cmd:flag:echo:-n", "cmd:flag:echo:-e", "cmd:flag:echo:-E",
     "cmd:flag:env:-i", "cmd:flag:env:-u",
-    "cmd:flag:grep:-E", "cmd:flag:grep:-F", "cmd:flag:grep:-P", "cmd:flag:grep:-i",
-    "cmd:flag:grep:-v", "cmd:flag:grep:-w", "cmd:flag:grep:-x", "cmd:flag:grep:-c",
-    "cmd:flag:grep:-l", "cmd:flag:grep:-L", "cmd:flag:grep:-n", "cmd:flag:grep:-h",
-    "cmd:flag:grep:-o", "cmd:flag:grep:-q", "cmd:flag:grep:-r", "cmd:flag:grep:-m",
-    "cmd:flag:grep:-A", "cmd:flag:grep:-B", "cmd:flag:grep:-C", "cmd:flag:grep:-e",
-    "cmd:flag:grep:-f",
+    "cmd:flag:grep:-E", "cmd:flag:grep:-F", "cmd:flag:grep:-P", "cmd:flag:grep:-i", "cmd:flag:grep:-v", "cmd:flag:grep:-w", "cmd:flag:grep:-x", "cmd:flag:grep:-c", "cmd:flag:grep:-l", "cmd:flag:grep:-L", "cmd:flag:grep:-n", "cmd:flag:grep:-h", "cmd:flag:grep:-o", "cmd:flag:grep:-q", "cmd:flag:grep:-r", "cmd:flag:grep:-m", "cmd:flag:grep:-A", "cmd:flag:grep:-B", "cmd:flag:grep:-C", "cmd:flag:grep:-e", "cmd:flag:grep:-f",
     "cmd:flag:head:-n", "cmd:flag:head:-c", "cmd:flag:head:-q", "cmd:flag:head:-v",
-    "cmd:flag:sort:-r", "cmd:flag:sort:-n", "cmd:flag:sort:-u", "cmd:flag:sort:-f", "cmd:flag:sort:-h", "cmd:flag:sort:-V", "cmd:flag:sort:-d", "cmd:flag:sort:-M", "cmd:flag:sort:-b", "cmd:flag:sort:-s", "cmd:flag:sort:-k", "cmd:flag:sort:-t",
-    "cmd:flag:seq:-w", "cmd:flag:seq:-s",
     "cmd:flag:nl:-b", "cmd:flag:nl:-n", "cmd:flag:nl:-w", "cmd:flag:nl:-s", "cmd:flag:nl:-v", "cmd:flag:nl:-i",
+    "cmd:flag:seq:-w", "cmd:flag:seq:-s",
+    "cmd:flag:sort:-r", "cmd:flag:sort:-n", "cmd:flag:sort:-u", "cmd:flag:sort:-f", "cmd:flag:sort:-h", "cmd:flag:sort:-V", "cmd:flag:sort:-d", "cmd:flag:sort:-M", "cmd:flag:sort:-b", "cmd:flag:sort:-s", "cmd:flag:sort:-k", "cmd:flag:sort:-t",
     "cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q", "cmd:flag:tail:-v",
-    "cmd:flag:tr:-c", "cmd:flag:tr:-C", "cmd:flag:tr:-d", "cmd:flag:tr:-s",
     "cmd:flag:tee:-a",
+    "cmd:flag:tr:-c", "cmd:flag:tr:-C", "cmd:flag:tr:-d", "cmd:flag:tr:-s",
     "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c", "cmd:flag:wc:-m",
     "cmd:flag:which:-a", "cmd:flag:which:-s",
   ]);
