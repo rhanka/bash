@@ -140,15 +140,21 @@ and this list is the spec-issue report:
   - [x] B2: exception BR06b1-EX1 declared above for `fd_sched.rs`; both
     subshell sites now share `push_subshell_end` in `vm.rs`.
   - [x] B1: implementation shrunk (rendered-suffix flat storage, index-based
-    scan, in-place `compopt` edits, shared helpers, `#[inline(never)]`
-    splits). Gate on merged `origin/main` (`make size`): every absolute cap
-    passes (core 403502 B gzip, raw 998375 B, under cap 421847 B) and every
-    rule passes (r1 35/49, r3 41/61, R4 panic sites 3466/3599, r5 0/6,
-    r6 19/21, r10 266/266). Core growth over the base CI build is
-    +4110 B gzip by the gate's measure (+3870 B by `gzip -9c` CLI:
-    403271 B vs base 399401 B; raw +10891 B): still above the S6 slice cap
-    of +1300 B gzip / +3500 B raw (spec §3), so finding B1 additionally
-    needs the spec amendment or the owner raise that the finding itself
-    names — neither is a lane edit (caps are never raised in this branch).
+    scan, in-place `compopt` edits, shared `quote_ansi` loop for `@Q`/`@K`/
+    shell-word quoting, `#[inline(never)]` splits). Shipped core is now
+    403029 B gzip / 997201 B raw vs base 399401 B / 987484 B (+3628 B gzip,
+    +9717 B raw by `gzip -9c` CLI; +3784 B by the gate's measure against its
+    base CI build; new-function bodies +10238 B by named-core
+    diff, down from +14831 B as reviewed). Every absolute budget cap and
+    gate rule passes (r10 266/266, R4 delta 0). The S6 slice cap (+1300 B
+    gzip / +3500 B raw over base) cannot be met within the stated
+    constraints — crossing measurement: meeting it needs a further ~64%
+    cut (10238 B → ≤~3900 B of new bodies), while every measured variant
+    per component (unified scan, tuple storage, ShellState clone, rebuilt
+    `compopt`, copy wrappers, diag arity) landed within ±5% of or worse
+    than the current shapes, and even a heroic uniform 50% cut would leave
+    ~+1800 B gzip. Finding B1 therefore additionally needs the spec
+    amendment or the owner raise that the finding itself names — neither
+    is a lane edit (caps are never raised in this branch).
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
