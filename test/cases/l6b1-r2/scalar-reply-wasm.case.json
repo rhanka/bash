@@ -1,0 +1,17 @@
+{
+  "id": "l6b1-r2/scalar-reply-wasm",
+  "title": "COMPREPLY assignment variants replayed through the production kernel",
+  "cwd": "/w",
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "steps": [
+    {
+      "script": "f(){ local COMPREPLY=solo; }; COMPREPLY=before; compgen -F f -- x; echo rc:$?; echo $COMPREPLY"
+    },
+    {
+      "script": "f(){ COMPREPLY=solo; }; COMPREPLY=before; compgen -F f -- x; echo rc:$?; echo $COMPREPLY"
+    }
+  ]
+}
