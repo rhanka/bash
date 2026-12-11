@@ -1,6 +1,6 @@
 {
   "case": "l6b1/div-sandbox-caps-alias",
-  "caseHash": "812ba1bf4c4b8912805dc2df1215689b38672a8d37f508fa9d1b10e3cd2e0e46",
+  "caseHash": "3f62865b5527ff40e8619eb5600e42a0a9f1cafcd1aa330d06183e51aec8c49c",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",

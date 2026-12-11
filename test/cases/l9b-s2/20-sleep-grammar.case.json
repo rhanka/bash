@@ -1,0 +1,51 @@
+{
+  "id": "l9b-s2/20-sleep-grammar",
+  "title": "sleep interval grammar errors",
+  "tags": [
+    "s2",
+    "sleep",
+    "errors"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "sleep"
+    },
+    {
+      "script": "sleep abc"
+    },
+    {
+      "script": "sleep -1"
+    },
+    {
+      "script": "sleep 1x"
+    },
+    {
+      "script": "sleep .5"
+    },
+    {
+      "script": "sleep 1e-3"
+    },
+    {
+      "script": "sleep +0.01"
+    },
+    {
+      "script": "sleep 0.01S"
+    },
+    {
+      "script": "sleep 0.01sm"
+    },
+    {
+      "script": "sleep 0.; echo ok"
+    },
+    {
+      "script": "sleep 00.10; echo ok"
+    },
+    {
+      "script": "sleep 0.01 abc"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-47-div-expr-nested-quantifier",
+  "steps": [
+    {
+      "script": "expr match a 'a**'; echo $?"
+    },
+    {
+      "script": "expr a : 'a**'; echo $?"
+    },
+    {
+      "script": "expr match aaa 'a*+'; echo $?"
+    },
+    {
+      "script": "expr match aa 'a*{2}'; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr",
+    "errors",
+    "divergence",
+    "P-L9a1-6"
+  ],
+  "title": "Expected divergence (P-L9a1-6): expr nested quantifier rejected"
+}

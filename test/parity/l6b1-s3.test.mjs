@@ -1,4 +1,4 @@
-// L6b-1 S3 parity replay (alias, unalias, expansion) + direct Group D assertions (V31-V33).
+// L6b-1 S3 parity replay (alias, unalias, expansion) + direct Group D assertions (V42-V44).
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -35,7 +35,7 @@ defineParityTests({
   reportPath: path("../../tmp/parity-report-l6b1-s3.json"),
 });
 
-test("l6b1/div-alias-print (V31/V32): listing escapes embedded quotes and multi-lookup prints every found name", async () => {
+test("l6b1/div-alias-print (V42/V43): listing escapes embedded quotes and multi-lookup prints every found name", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
     "alias q=\"echo 'a b'\"; alias q; alias e1='echo 1' e2='echo 2'; alias e1 nosuch e2; echo rc:$?",
   );
@@ -44,7 +44,7 @@ test("l6b1/div-alias-print (V31/V32): listing escapes embedded quotes and multi-
   assert.equal(r.stderr, "alias: nosuch: not found\n");
 });
 
-test("l6b1/div-sandbox-caps-alias (V33): joined expansion over maxStringLength exits 126 with the alias name", async () => {
+test("l6b1/div-sandbox-caps-alias (V44): joined expansion over maxStringLength exits 126 with the alias name", async () => {
   const { bash, last } = probed({ executionLimitProfile: "normal", executionLimits: { maxStringLength: 48 } });
   const r = await bash.exec(
     "shopt -s expand_aliases; alias big='echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'; big xxxxxxxxxxxxxxxxxxxxxxxx",
@@ -56,7 +56,7 @@ test("l6b1/div-sandbox-caps-alias (V33): joined expansion over maxStringLength e
   assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
 });
 
-test("l6b1/div-sandbox-caps-alias (V33): joined expansion over maxSourceBytes exits 126 with the alias name", async () => {
+test("l6b1/div-sandbox-caps-alias (V44): joined expansion over maxSourceBytes exits 126 with the alias name", async () => {
   const { bash, last } = probed({
     executionLimitProfile: "normal",
     executionLimits: { maxSourceBytes: 48 },
@@ -70,7 +70,7 @@ test("l6b1/div-sandbox-caps-alias (V33): joined expansion over maxSourceBytes ex
   assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
 });
 
-test("l6b1/div-sandbox-caps-alias (V33): alias chain through eval stops at maxSourceDepth with the alias name", async () => {
+test("l6b1/div-sandbox-caps-alias (V44): alias chain through eval stops at maxSourceDepth with the alias name", async () => {
   const { bash, last } = probed({ executionLimitProfile: "normal", executionLimits: { maxSourceDepth: 4 } });
   const defs = Array.from({ length: 10 }, (_, i) => `alias a${i}='eval a${i + 1}'`).join("; ");
   const r = await bash.exec(`shopt -s expand_aliases; ${defs}; a0`);

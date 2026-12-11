@@ -1,0 +1,13 @@
+{
+  "id": "l9b-s1/19-which-mixed-ten",
+  "steps": [
+    {
+      "script": "which cat ls grep head tail nosuch1 wc cut env basename"
+    }
+  ],
+  "tags": [
+    "s1",
+    "which"
+  ],
+  "title": "which with ten mixed programs"
+}

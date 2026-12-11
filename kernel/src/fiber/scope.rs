@@ -93,8 +93,8 @@ impl Drop for Credit {
 /// The visible binding of one name before a `local` of this frame shadowed it. Attributes are
 /// global (§5.2 item 6), so only the values are saved.
 pub(super) struct SavedCell {
-    scalar: Option<EnvValue>,
-    array: Option<ShellArray>,
+    pub(super) scalar: Option<EnvValue>,
+    pub(super) array: Option<ShellArray>,
     pub(super) restore_credit: Credit,
 }
 
@@ -302,11 +302,13 @@ impl Fiber {
                 Frame::SetLastArg(_) | Frame::Restore { .. } | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
             ))
             .any(|f| matches!(f, Frame::Restore { undo, .. } if undo.position(name).is_some()));
-        let Frame::Func(frame) = &self.vm.frames[at] else { unreachable!() };
-        if frame.cells.position(name).is_some() {
+        let (exists, cells) = match &self.vm.frames[at] {
+            Frame::Func(frame) => (frame.cells.position(name).is_some(), frame.cells.len()),
+            _ => (false, 0),
+        };
+        if exists {
             return Ok(());
         }
-        let cells = frame.cells.len();
         self.charge_work((1 + Self::name_work(name.len(), cells, 3) + 2 * Self::name_work(name.len(), self.env.len(), 3)) as u64)?;
         let pos = self.env.position(name);
         let existing_name = pos.and_then(|p| self.env.entry(p).map(|(n, _)| n.clone()));
@@ -314,7 +316,7 @@ impl Fiber {
         let mut restore_credit = Credit::new(&self.live);
         let extra_key = if has_array { name.len() as u64 } else { 0 };
         restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array) + extra_key)?;
-        let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
+        let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
         let slot = frame.cells.len();
         let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live) };
         match &existing_name {
@@ -327,8 +329,8 @@ impl Fiber {
             None => None,
         };
         let array = self.arrays.arrays.remove(name);
-        let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
-        frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit });
+        let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
+        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit }));
         Ok(())
     }
 
@@ -337,17 +339,24 @@ impl Fiber {
         let Some(Frame::Func(frame)) = self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))) else {
             return Ok(());
         };
-        let mut lines = KVec::new_in(&self.scratch);
+        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
         for (name, _) in frame.cells.iter() {
-            if let Some(v) = self.env.get(name.bytes()) {
-                let mut line = bytes_in(name.bytes(), &self.scratch)?;
+            if self.env.get(name.bytes()).is_some() {
+                names.try_push(bytes_in(name.bytes(), &self.scratch)?)?;
+            }
+        }
+        self.charge_work(1 + (names.len() as u64 * (1 + u64::from((names.len().max(1) as u64).ilog2()))) / 16)?;
+        Self::sort_kbytes(names.as_mut_slice());
+        let mut lines: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for name in names.iter() {
+            if let Some(v) = self.env.get(name) {
+                let mut line = bytes_in(name, &self.scratch)?;
                 for part in [b"=".as_slice(), &v.value, b"\n"] {
                     line.try_extend_from_slice(part)?;
                 }
                 lines.try_push(line)?;
             }
         }
-        Self::sort_kbytes(lines.as_mut_slice());
         for line in lines.iter() {
             self.write_out(Chan::Stdout, line)?;
         }
