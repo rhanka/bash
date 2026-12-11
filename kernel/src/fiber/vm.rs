@@ -107,6 +107,10 @@ pub(super) struct Vm {
     switched: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
+    /// Completion specs by command name, in registration order (L6b-1 S6).
+    pub(super) comps: KVec<(KBytes, super::complete::CompSpec)>,
+    /// The `complete -D` default spec (L6b-1 S6).
+    pub(super) comp_default: Option<KBox<super::complete::CompSpec>>,
     pub(super) call_depth: u64,
     pub(super) source_depth: u64,
     pub(super) source_frames: u32,
@@ -149,6 +153,8 @@ impl Vm {
             switched: false,
             simple: None,
             functions: KMap::new_in(live),
+            comps: KVec::new_in(live),
+            comp_default: None,
             call_depth: 0,
             source_depth: 0,
             source_frames: 0,
@@ -325,6 +331,8 @@ struct CStyleForState {
 struct SubshellEnd {
     env: Env,
     state: ShellState,
+    /// Registry saved at the subshell boundary (Case 48: only `(...)` isolates).
+    comps: super::complete::CompRegistry,
     parent_in_loop: bool,
 }
 
@@ -1180,9 +1188,11 @@ impl Fiber {
                 Frame::Case(st) => return self.step_case(program, st),
                 Frame::Conditional(st) => return self.step_conditional(program, st),
                 Frame::SubshellEnd(saved) => {
-                    let SubshellEnd { env, state, .. } = KBox::into_inner(saved);
+                    let SubshellEnd { env, state, comps, .. } = KBox::into_inner(saved);
                     self.env = env;
                     self.restore_state(state);
+                    self.vm.comps = comps.0;
+                    self.vm.comp_default = comps.1;
                 }
                 Frame::Restore { mut undo, mut remaining, mut credit } => {
                     while let Some(pos) = undo.len().checked_sub(1) {
@@ -1352,7 +1362,9 @@ impl Fiber {
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
                 let env = self.env.try_clone()?;
                 let state = self.save_state()?;
-                let saved = KBox::try_new_in(SubshellEnd { env, state, parent_in_loop }, &self.live).map_err(|(_, e)| e)?;
+                self.charge_work(self.comp_cost())?;
+                let comps = self.save_comps()?;
+                let saved = KBox::try_new_in(SubshellEnd { env, state, comps, parent_in_loop }, &self.live).map_err(|(_, e)| e)?;
                 self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
                 self.vm.frames.try_push(Frame::BodyCatch)?;
                 self.push_stmt_list(body, in_cond)?;

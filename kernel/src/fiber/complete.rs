@@ -104,3 +104,76 @@ impl CompSpec {
             + self.options.iter().map(bytes).sum::<u64>()
     }
 }
+
+impl Fiber {
+    /// Work units of cloning the whole registry (subshell save, §4.3).
+    #[inline(never)]
+    pub(super) fn comp_cost(&self) -> u64 {
+        let mut cost = self.vm.comp_default.as_ref().map_or(0, |d| d.cost());
+        for (name, spec) in self.vm.comps.iter() {
+            cost += 1 + (name.len() / BYTE_CHUNK) as u64 + spec.cost();
+        }
+        cost
+    }
+
+    /// Clones the registry aside for a subshell boundary (Case 48: pipeline
+    /// stages and substitutions share the live registry instead).
+    #[inline(never)]
+    pub(super) fn save_comps(&self) -> Result<CompRegistry, Fail> {
+        let mut comps = KVec::with_capacity_in(self.vm.comps.len(), &self.live)?;
+        for (name, spec) in self.vm.comps.iter() {
+            comps.try_push((name.try_clone()?, spec.try_clone()?))?;
+        }
+        let default = self.vm.comp_default.as_ref().map(|d| d.try_clone()).transpose()?;
+        Ok((comps, default))
+    }
+
+    /// Index of `name` in the registry, charging one work unit per entry
+    /// examined (registries are script-sized; the scan is linear).
+    #[inline(never)]
+    fn comp_find(&self, name: &[u8]) -> Result<Option<usize>, Fail> {
+        for (i, (n, _)) in self.vm.comps.iter().enumerate() {
+            self.charge_work(1 + n.len() as u64 / BYTE_CHUNK as u64)?;
+            if n.as_slice() == name {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Inserts `spec` under `name`; replacement keeps the original position.
+    #[inline(never)]
+    fn register_spec(&mut self, name: &[u8], spec: CompSpec) -> Result<(), Fail> {
+        match self.comp_find(name)? {
+            Some(i) => {
+                if let Some(entry) = self.vm.comps.get_mut(i) {
+                    entry.1 = spec;
+                }
+                Ok(())
+            }
+            None => Ok(self.vm.comps.try_push((bytes_in(name, &self.live)?, spec))?),
+        }
+    }
+
+    /// Drops `name` from the registry, if present.
+    #[inline(never)]
+    fn unregister_spec(&mut self, name: &[u8]) {
+        let mut i = 0;
+        while i < self.vm.comps.len() {
+            if self.vm.comps.get(i).map(|e| e.0.as_slice()) == Some(name) {
+                drop(self.vm.comps.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn comp_diag(&mut self, parts: &[&[u8]], code: i32) -> Result<(), Fail> {
+        for p in parts {
+            self.write_out(Chan::Stderr, p)?;
+        }
+        self.write_out(Chan::Stderr, b"\n")?;
+        self.last_exit = code;
+        Ok(())
+    }
+

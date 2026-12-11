@@ -40,7 +40,9 @@ impl Fiber {
                     .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
                 let (env, state) = (self.env.try_clone()?, self.save_state()?);
-                self.vm.frames.try_push(Frame::SubshellEnd(KBox::try_new_in(SubshellEnd { env, state, parent_in_loop }, &self.live).map_err(|(_, e)| e)?))?;
+                self.charge_work(self.comp_cost())?;
+                let comps = self.save_comps()?;
+                self.vm.frames.try_push(Frame::SubshellEnd(KBox::try_new_in(SubshellEnd { env, state, comps, parent_in_loop }, &self.live).map_err(|(_, e)| e)?))?;
                 let policy = if body.is_empty() { self.last_exit = 0; RedirPolicy::Bare } else {
                     self.vm.frames.try_push(Frame::BodyCatch)?;
                     self.vm.frames.try_push(Frame::StmtList { list: body, index: 0, top: false, in_cond })?;
