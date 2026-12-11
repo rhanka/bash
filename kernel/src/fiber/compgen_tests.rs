@@ -300,6 +300,34 @@ fn work_is_charged_before_option_values_and_wordlist_scans() -> Result<(), &'sta
 }
 
 #[test]
+fn action_tables_charge_before_materializing_candidates() -> Result<(), &'static str> {
+    let cases: [(&[u8], u64); 4] = [(b"builtin", 2), (b"keyword", 2), (b"user", 1), (b"shopt", 2)];
+    for (action, limit) in cases {
+        let mut fiber = completion_fiber(b"", &[("maxWorkUnits", limit)], &[])?;
+        let state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+        let mut out = KVec::new_in(&fiber.live);
+        if !matches!(fiber.compgen_action_set(&state, action, &mut out), Err(Fail::Work)) || out.len() as u64 > limit {
+            return Err("a table generator must exhaust work before producing its full candidate set");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn path_split_charges_the_whole_path_before_materializing_dirs() -> Result<(), &'static str> {
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 3)], &[])?;
+    let mut path = [b'a'; 300].to_vec();
+    path.push(b':');
+    path.extend([b'b'; 300]);
+    fiber.env.set(b"PATH", &path, false).map_err(|_| "PATH seed")?;
+    let mut state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+    if !matches!(fiber.compgen_path_dirs(&mut state), Err(Fail::Work)) || !state.path_dirs.is_empty() {
+        return Err("the PATH split must charge the full scan before materializing the first directory");
+    }
+    Ok(())
+}
+
+#[test]
 fn c_capture_lines_partial_line_and_stderr() {
     let (code, _, _, out, err, _) = run_with("compgen -C 'echo out1; echo out2' -- zz; echo rc:$?; compgen -C 'cat /w/f'", &[], |v| {
         wf(v, b"/w/f", b"x");
