@@ -6,15 +6,8 @@
 use crate::limits::I_STRING_LENGTH;
 use super::expand::number;
 use super::syntax::{identifier, space, utf16_len};
-use super::xform::{char_count, char_slice};
+use super::xform::char_slice;
 use super::*;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Ci {
-    Start,
-    At(i64),
-    Bad,
-}
 
 /// JS `parseInt(s, 10)` prefix: leading JS whitespace (recorded in
 /// `getopts-optind-unicode-ws`), sign, digit prefix; saturating.
@@ -45,6 +38,7 @@ fn find_opt(def: &[u8], ch: &[u8]) -> Option<bool> {
 
 /// Direct env write preserving any existing exported flag, ignoring
 /// `readonly` (§5.3.3). Locals resolve through the env slot itself.
+#[inline(never)]
 fn set_preserve(env: &mut Env, name: &[u8], value: &[u8]) -> Result<(), Fail> {
     let exported = env.get(name).is_some_and(|e| e.exported);
     env.set(name, value, exported)?;
@@ -64,23 +58,17 @@ impl Fiber {
         let name = args[1].as_slice();
         let bad_name = !identifier(name);
         let opterr0 = self.env.get(b"OPTERR").is_some_and(|e| e.value.as_slice() == b"0");
-        self.charge_work(1 + ((full.len() + name.len()) / BYTE_CHUNK) as u64)?;
+        let (oi, ci0) = (self.env.get(b"OPTIND"), self.env.get(b"__GETOPTS_CHARINDEX"));
+        let held = oi.map_or(0, |e| e.value.len()) + ci0.map_or(0, |e| e.value.len());
+        self.charge_work(1 + ((full.len() + name.len() + held) / BYTE_CHUNK) as u64)?;
         // The scanned list, borrowed in place: explicit args, else the
         // positional parameters. Only the taken values are copied out.
         let words: &[KBytes] = if args.len() > 2 { &args[2..] } else { self.params.as_slice() };
         let argc = words.len() as i64;
-        let scanned = self.env.get(b"OPTIND").map_or(0, |e| e.value.len()) + self.env.get(b"__GETOPTS_CHARINDEX").map_or(0, |e| e.value.len());
-        self.charge_work(1 + (scanned / BYTE_CHUNK) as u64)?;
-        let ind0: Option<i64> = match self.env.get(b"OPTIND") {
-            None => Some(1),
-            Some(e) if e.value.is_empty() => Some(1),
-            Some(e) => parse_int_prefix(e.value.as_slice()),
-        };
-        let mut ci = match self.env.get(b"__GETOPTS_CHARINDEX") {
-            None => Ci::Start,
-            Some(e) if e.value.is_empty() => Ci::Start,
-            Some(e) => parse_int_prefix(e.value.as_slice()).map_or(Ci::Bad, |n| if n == 0 { Ci::Start } else { Ci::At(n) }),
-        };
+        // Unset or empty `OPTIND` starts at 1; no digit prefix ends the scan.
+        let ind0 = oi.map_or(Some(1), |e| if e.value.is_empty() { Some(1) } else { parse_int_prefix(e.value.as_slice()) });
+        // Cursor: 0 = at word start, -1 = unusable, else a 1-based scalar index.
+        let mut ci = ci0.map_or(0, |e| if e.value.is_empty() { 0 } else { parse_int_prefix(e.value.as_slice()).map_or(-1, |n| n.max(-1)) });
         // The scan outcome as borrowed slices of `args`/`words`, copied by the
         // env writes themselves (no outcome struct type).
         let mut name_v: &[u8] = b"?";
