@@ -1,0 +1,14 @@
+{
+  "id": "l6a/40-div-unset-var-first",
+  "title": "Expected divergence (D-L6a-2): unset X targets the variable first and keeps function X",
+  "tags": [
+    "l6a-2",
+    "divergence"
+  ],
+  "divergence": "V42",
+  "steps": [
+    {
+      "script": "both(){ echo fn_ok; }; both=val; unset both; echo \"v=[${both-u}]\"; both; unset -v both; both; unset both; both 2>/dev/null; echo \"gone:$?\"; declare decl_only; decl_only(){ echo fn2_ok; }; unset decl_only; decl_only"
+    }
+  ]
+}

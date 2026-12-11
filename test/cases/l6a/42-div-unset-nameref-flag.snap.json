@@ -1,0 +1,79 @@
+{
+  "case": "l6a/42-div-unset-nameref-flag",
+  "caseHash": "1c57582b7b3e80f8c8b2a5d46ab98b5c52eaaa46458b3b9bb6463a5ab8a99267",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "r2": "target",
+        "r3": "target",
+        "ref": "target"
+      },
+      "exitCode": 0,
+      "stderr": "bash: unset: `-n': not a valid identifier\nbash: unset: `-nv': not a valid identifier\nbash: unset: `-vn': not a valid identifier\n",
+      "stdout": "|[u]|n\n|[u]|[u]\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "R": "keep",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "ref": "R",
+        "ro_ref": "t2",
+        "t2": "keep"
+      },
+      "exitCode": 0,
+      "stderr": "bash: unset: `-n': not a valid identifier\nbash: unset: R: cannot unset: readonly variable\nbash: unset: `-n': not a valid identifier\nbash: unset: ro_ref: cannot unset: readonly variable\n",
+      "stdout": "ok:1:keep:[keep]\nro:1:keep:t2\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "bash: unset: `-vf': not a valid identifier\nbash: unset: `-nf': not a valid identifier\n",
+      "stdout": "vf:1\nnf:1\n"
+    }
+  ]
+}
