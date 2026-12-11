@@ -12,7 +12,6 @@ enum UnKind { Z, N, Opt, Var, File(TestOp) }
 #[derive(Clone, Copy)]
 enum NodeKind {
     False,
-    Missing,
     Str(usize),
     Unary(UnKind, usize),
     Binary(CondBinOp, usize, usize, bool),
@@ -75,8 +74,10 @@ fn parse_unary(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>, st
     let mut flip = false;
     while *pos < args.len() && args[*pos].as_slice() == b"!" { flip = !flip; *pos += 1; }
     if *pos >= args.len() || args[*pos].as_slice() == b")" {
-        let m = push_node(nodes, NodeKind::Missing)?;
-        *val = Some(if flip { push_node(nodes, NodeKind::Not(m))? } else { m });
+        *val = if flip {
+            let m = push_node(nodes, NodeKind::False)?;
+            Some(push_node(nodes, NodeKind::Not(m))?)
+        } else { None };
         return Ok(());
     }
     if args[*pos].as_slice() == b"(" {
@@ -106,19 +107,22 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) 
             PTask::Cont(and, lhs) => {
                 let v = val.take();
                 let combined = match (lhs, v) {
-                    (Some(l), Some(r)) => push_node(nodes, if and { NodeKind::And(l, r) } else { NodeKind::Or(l, r) })?,
-                    (_, x) => match x { Some(x) => x, None => push_node(nodes, NodeKind::Missing)? },
+                    (Some(l), Some(r)) => Some(push_node(nodes, if and { NodeKind::And(l, r) } else { NodeKind::Or(l, r) })?),
+                    (Some(l), None) => {
+                        let f = push_node(nodes, NodeKind::False)?;
+                        Some(push_node(nodes, if and { NodeKind::And(l, f) } else { NodeKind::Or(l, f) })?)
+                    }
+                    (_, x) => x,
                 };
                 if arg_is(args, pos, if and { b"-a" } else { b"-o" }) {
                     pos += 1;
-                    stack.try_push(PTask::Cont(and, Some(combined)))?;
+                    stack.try_push(PTask::Cont(and, combined))?;
                     stack.try_push(if and { PTask::Unary } else { PTask::Bin(true) })?;
-                } else { val = Some(combined); }
+                } else { val = combined; }
             }
             PTask::ContGroup(flip) => {
-                let v = val.take();
-                let v = match v { Some(v) => v, None => push_node(nodes, NodeKind::Missing)? };
-                if matches!(nodes[v].kind, NodeKind::Missing) || !arg_is(args, pos, b")") { return Ok(Err(ParseErr::MissingParen)); }
+                let Some(v) = val.take() else { return Ok(Err(ParseErr::MissingParen)) };
+                if !arg_is(args, pos, b")") { return Ok(Err(ParseErr::MissingParen)); }
                 pos += 1;
                 val = Some(if flip { push_node(nodes, NodeKind::Not(v))? } else { v });
             }
@@ -204,7 +208,7 @@ impl TestFrame {
     #[inline(never)]
     fn eval_node(&mut self, ctx: &mut CmdCtx<'_>, id: usize) -> Result<(), Fail> {
         match self.nodes[id].kind {
-            NodeKind::False | NodeKind::Missing => self.vals.try_push(false)?,
+            NodeKind::False => self.vals.try_push(false)?,
             NodeKind::Str(i) => { let v = !self.args[i].is_empty(); self.vals.try_push(v)?; }
             NodeKind::Not(c) => { self.tasks.try_push(TestTask::Not)?; self.tasks.try_push(TestTask::EvalNode(c))?; }
             NodeKind::And(l, r) => { self.tasks.try_push(TestTask::LogicNode { and: true, rhs: r })?; self.tasks.try_push(TestTask::EvalNode(l))?; }
