@@ -718,73 +718,91 @@ valid but not strong enough (`inconclusive`: at least one `open` row) and a defe
 
 ### 7.1 Rules
 
-- One PR per lot against `spike/sz-bc`; at most 1,000 changed lines; commits of at most 150 lines.
-- Counting rule: every added or changed line counts, corpus files, `*.bcs`, tools, tests and the prototype's
-  `Cargo.lock` included. Generated files (image, map, generated scripts, reports under `tmp/`) are not
-  committed.
-- Gate of every lot: `make check` green with the shipped core byte-identical to the base (sha256 printed by
-  `tools/build.mjs`); `cargo test` in the prototype workspace on the host target; `node --test
-  proto/bc/test/`; `make check-attribution ATTRIBUTION_RANGE=main..HEAD`.
+- One PR per lot against `spike/sz-bc`; commits of at most 150 lines; the cap of the lot table.
+- Counting rule: every added or changed line counts, corpus files, `*.bcs`, tools and tests included. The
+  rebase of lot BC-0 is not counted. Generated scripts and reports under `tmp/` are not committed.
+- A lot that cannot fit its cap stops and reports; the conductor decides a split. The overrun is recorded as
+  an authoring-cost reading.
+- Gate of every lot: `make check` green on the default build, with `K0` byte-identical to the base; the
+  gates named in the lot table; `make check-attribution ATTRIBUTION_RANGE=main..HEAD`.
+- **Judges tag.** Lot BC-3 ends with the tag `sz-bc-judges` on `spike/sz-bc`. The workflow takes the corpus
+  and its expectations, the harness, the reducer and the thresholds file from that tag, not from the PR
+  (SZ 8.1). A change to any of them is a new owner-reviewed tag. Two additions need no new tag, both
+  append-only: closure cases of 5.2 and failing fresh-seed scripts. Neither edits an existing case.
 - A lot report under `proto/bc/reports/` gives sizes, deviations from section 4 and answers to the points of
   section 9 that the lot meets.
 
 ### 7.2 Lot table
 
-| Lot | Content | Cap (lines) | Exit |
-|---|---|---:|---|
-| BC-0a | hand-written corpus C, seeded generator, host-mount fixture, runner on today's core; frozen builtin surfaces and limit texts in the branch file | 900 | C and G give stable results on today's core, twice |
-| BC-0b | coverage instrumenter, reducer, closure loop, area attribution, baseline report, CI workflow | 1,000 | calibration gate of 5.2 |
-| BC-1 | prototype workspace; assembler, image, map; machine core: slots, arena, frames, loop, control, data and list families, meters; host-target tests | 1,000 | routines written in `*.bcs` run under test |
-| BC-2 | flat ABI, JS driver, `LEX`, compile family, compiler program for S0, `echo`, prototype corpus runner | 1,000 | `C0`, `G0` pass; checkpoint KB |
-| BC-3 | S1: word builder, variables, parameter subset, assignments, `simple_command`, `&&` and `\|\|` | 900 | the S1 cases without pipeline or `for` pass |
-| BC-4 | S1: pipelines, `for`, the four limits, fuel and work | 800 | `C1`, `G1` pass; checkpoint KC |
-| BC-5 | S2: `OPTS`, `FS` and the restart rule, `RD`, `RDREC`, `KCOUNT`, `ERRSTR`, `wc` (K and R), `ls`; stage features | 1,000 | `C2`, `G2` pass; three stage builds |
-| BC-6 | size and projection report, speed harness W1 to W7 and its CI steps, adversarial set, kernel inventory per family (K3), verdict table | 1,000 | verdict of section 6 from CI |
+| Lot | Content | After | Cap | Exit gate |
+|---|---|---|---:|---|
+| BC-0 | `spike/sz-bc`: the commits of `spike/sz-c0` rebased on `main`; the features of 4.2 replace the retention flag; stage B code behind `sh2-b`; the 120 ids and the thresholds file committed; branch file with the stage tables and the areas | thresholds ratified | 300 | `K0` equals the base; the 4 unit tests pass with the feature; the PR #95 file delta is measured again at the new base |
+| BC-1 | corpus of 3.7 for A, B, C, D and P; generator; host-mount fixture; replay runner with the selector | BC-0 | 800 | every case gives the same result twice on `cur` |
+| BC-2a | instrumenter and map reader | BC-0 | 500 | `node --test` on hand-built modules: valid, same results, exact counts |
+| BC-2b | reducer, areas, stub, closure loop | BC-2a | 500 | `node --test` on hand-built modules; `red(A_old, corpus A)` passes corpus A |
+| BC-2c | baseline report; workflow file | BC-2b, BC-1 | 300 | calibration gate KA, from CI |
+| BC-3 | speed and heap harness of 5.6 and 5.7: timings `k` and `e`, equal-conditions counters, rounds, slope and control rules, thresholds check | BC-1, BC-2c | 700 | a CI table for `cur`, `base` and `ref` with every validity rule evaluated; judges tag |
+| BC-4a | machine of 4.3; selector; compilation inside `run`; meters and limits | BC-0 | 800 | `cargo test` with the feature: slicing and limit invariance, compile charge, stale epoch |
+| BC-4b | interface of 4.6 and its adapter; variable store; removal of the hard-coded commands | BC-4a | 600 | `echo`, `cat` on a host mount and `grep` pass through the facade with `sh2`; suspension matrix |
+| BC-5 | corrections N1 to N13; rejection contract | BC-4b, BC-1, BC-3 | 800 | corpora A and B and the replay set pass on `sh2`; EVOL D4 tests; checkpoint KB |
+| BC-6 | stage C-lang | BC-5 | 1,000 | corpus C passes; `S_C`; `F` and `rho` frozen; checkpoint KC |
+| BC-7 | stage D | BC-6 | 800 | corpus D passes; `e_D` computed by the judges |
+| BC-8a | routine machinery, image, assembler, generic primitives (build `prog0`) | BC-5 | 800 | assembler tests; a test routine runs under `cargo test`; `F_P` |
+| BC-8b | `wc`, then `cut` (builds `prog1`, `prog2`) | BC-8a | 600 | corpus P passes on the programs; checkpoint KP |
+| BC-8c | pack probe of 5.5, only if KP does not stop the program track | BC-8b | 300 | pack size, duplicated bytes and first-use time from CI |
+| BC-9 | combined build with `spike/sz-b1` | BC-5 | 300 | the rows of 5.5, or `unmeasured` with the reason |
+| BC-10 | adversarial set, fresh-seed set, rule report, verdict table | BC-7, BC-8b, BC-9 | 500 | verdict of section 6 from three CI runs |
 
-Order: BC-0a first. BC-0b and BC-1 run in parallel (disjoint directories: `proto/bc/tools` and
-`proto/bc/corpus` against `proto/bc/src`, `proto/bc/asm` and `proto/bc/programs`). BC-2 starts after the
-calibration gate. The total is at most 7,600 changed lines.
+BC-1, BC-2a and BC-4a can start together after BC-0 (disjoint paths: `proto/bc/corpus`, `proto/bc/tools`,
+`kernel/src/fiber`). BC-6 and BC-8a can run in parallel after BC-5; both need the judges tag of BC-3 before
+their numbers count. The total is at most 9,600 changed lines: 3,100 for the corpus and the instruments,
+4,000 for the interpreter track, 1,700 for the program track, 800 for the combined build and the verdict.
 
-### 7.3 Checkpoints that stop the spike early
+### 7.3 Checkpoints that stop early
 
-| Id | When | Stop if |
-|---|---|---|
-| KA | end of BC-0b | the calibration gate fails: the slice is too small to judge; back to the owner (Q3) |
-| KB | end of BC-2 | `P_S0 > B_S0`: the fixed cost alone exceeds today's reduced minimal slice |
-| KC | end of BC-4 | `rho_sh > 0.30` on the S1 build, or a local W1 or W2 slope above 1.30 confirmed by one CI run |
+| Id | When | Stop if | Lines spent so far |
+|---|---|---|---:|
+| KA | end of BC-2c | the calibration gate of 5.3 fails | 2,400 |
+| KB | end of BC-5 | `S_B > W_B`, or a `fail` on V1 or on V2 form F in one CI run | 5,300 |
+| KC | end of BC-6 | `INT_proj` from the A to C fit above 62,000 B, 1.5 times the budget | 6,300 |
+| KP | end of BC-8b | `rho_cut` > 0.50, or a `fail` on V7; stops the program track only | — |
 
-A stop produces the same verdict table with the rows measured so far and the verdict `no-go` or `owner
-decision`. Only an owner decision restarts a stopped spike.
+A stop produces the verdict table with the rows measured so far and the outcome of 6.4 on those rows. Only
+an owner decision restarts a stopped track.
 
 ## 8. Isolation and allowed paths
 
 ```
-proto/bc/Cargo.toml  proto/bc/Cargo.lock     standalone workspace: its own [workspace] table and the
-                                             release profile copied from the root manifest
-proto/bc/asm/**                              assembler crate (std only; build dependency and tests)
-proto/bc/src/**                              substrate (no_std on Wasm, zero imports)
-proto/bc/programs/**                         *.bcs sources
-proto/bc/corpus/**                           cases, generator, fixtures
-proto/bc/tools/**    proto/bc/test/**        Node tools and node:test suites
-proto/bc/reports/**                          lot reports and the verdict
 BRANCH.md
-.github/workflows/sz-bc.yml                  lot BC-0b onward, only under the exception of question Q2
+kernel/Cargo.toml                    the [features] table only (exception EX1)
+kernel/src/fiber/sh2.rs              interpreter, compiled only under the feature
+kernel/src/fiber/sh2/**              its modules, the image block and the *.bcs sources
+kernel/src/fiber.rs                  selector and driver hook, under cfg(feature = "sh2")
+kernel/src/fiber/syntax.rs           the visibility change already recorded as BR78-EX1
+proto/bc/corpus/**                   cases, generator, fixtures, replay list
+proto/bc/tools/**   proto/bc/test/** Node tools (reducer, harness, assembler) and node:test suites
+proto/bc/reports/**                  lot reports, thresholds file, fit file, verdict
+.github/workflows/sz-bc.yml          lot BC-2c onward, only under exception EX2 (question Q2)
 ```
 
-- **Separate crate, separate workspace.** The root `Cargo.toml` and `Cargo.lock` do not change, so every
-  shipped build and the size gate see the same inputs as before. The prototype builds with
-  `cargo build --manifest-path proto/bc/Cargo.toml --target wasm32-wasip2` under the pinned toolchain, with
-  `CARGO_TARGET_DIR` under `tmp/bc/`. No second Rust target is added.
-- **Read-only use of repository code.** The tools may import `tools/wasm-sections.mjs`, `tools/size-gate.mjs`,
-  `tools/lib.mjs`, `bench/fetch-engines.mjs`, `bench/speed-gate.mjs` and the facade under `host/`. They do
-  not modify them. The reference is installed only by `installReference`, which refuses to run outside CI.
-- **Everything else is read-only**, including `kernel/**`, `host/**`, `wit/**`, `tools/**`, `bench/**`,
-  `test/**`, `types/**`, `size-budget.json`, `Makefile`, `package.json` and the existing workflows.
-- **Workflow exception.** `.github/workflows/**` is a forbidden default and an owner-protected path (SZ 8.1,
-  OD13). The spike needs one new workflow file that runs only for pull requests into `spike/sz-bc` and for
-  the draft PR of `spike/sz-bc`. The builder declares it as `BRxx-EX1` (reason: CI evidence for the
-  verdict; impact: one job on spike PRs, no effect on `main`; rollback: the file disappears with the
-  unmerged branch). Without owner approval the lot stops at this point.
+- **The default build is the proof of isolation.** Every kernel change is under `cfg(feature = "sh2")` or
+  is the `[features]` table. `K0` is compared with the base build in every lot.
+- **Read-only use of repository code.** The tools may import `tools/wasm-sections.mjs`,
+  `tools/size-gate.mjs`, `tools/lib.mjs`, `bench/fetch-engines.mjs`, `bench/speed-gate.mjs` and the facade
+  under `host/`. They do not modify them. The reference is installed only by `installReference`, which
+  refuses to run outside CI.
+- **Everything else is read-only**, including `kernel/src/cmd/**`, `host/**`, `wit/**`, `tools/**`,
+  `bench/**`, `test/**`, `types/**`, `size-budget.json`, `Makefile`, the root manifests and the existing
+  workflows.
+- **Exception EX1.** `kernel/Cargo.toml` is a manifest. The builder declares the `[features]` addition:
+  reason, compile `sh2` without changing the default build; impact, none on `default = []`; rollback,
+  remove the added lines.
+- **Exception EX2.** `.github/workflows/**` is an owner-protected path (SZ 8.1, OD13). One new workflow
+  file runs only for pull requests into `spike/sz-bc` and for its draft PR: reason, CI evidence; impact, one
+  job on spike PRs; rollback, the file disappears with the unmerged branch. Without owner approval the
+  experiment stops at lot BC-2c.
+- **Lot BC-9** works on a separate branch, `spike/sz-bc-b1`, a merge of the two spikes, under the scope of
+  the B1 branch file. Nothing of B1 enters `spike/sz-bc`.
 - **Not shipped.** `package.json` `files` is unchanged, so nothing under `proto/` can reach the tarball.
 
 ## 9. Points the builder must confirm and report
