@@ -1,0 +1,27 @@
+{
+  "case": "l6a/02-declare-print-arrays-filters",
+  "caseHash": "bb3d164aec09c7359b42e31b28bf90c112d576a428f7c256a68d4e06df228163",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "both": "3",
+        "ex": "1",
+        "nr": "t",
+        "ro": "2",
+        "t": "1",
+        "x": "1",
+        "y": "2"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -a PIPESTATUS=([0]=\"0\")\ndeclare -a ei=()\ndeclare -a pi=([0]=\"a\" [5]=\"b \\\"c\\\"\")\n--\ndeclare -A em=()\ndeclare -A pm=(['it'\\''s']=ok ['k 1']='v 1')\n--\ndeclare -a PIPESTATUS=([0]=\"0\")\ndeclare -a ei=()\ndeclare -a pi=([0]=\"a\" [5]=\"b \\\"c\\\"\")\n--\ndeclare -A em=()\ndeclare -A pm=(['it'\\''s']=ok ['k 1']='v 1')\ndeclare -x ex=\"1\"\n--\ndeclare -r ro=\"2\"\n--\ndeclare -n nr=\"t\"\n--\ndeclare -rx both=\"3\"\n--\n--\ndeclare -x x=\"1\"\ndeclare -- y=\"2\"\ns:0\n"
+    }
+  ]
+}
