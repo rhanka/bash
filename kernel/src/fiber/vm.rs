@@ -2579,7 +2579,7 @@ impl Fiber {
                 undo.try_push(Frame::StageEnd(end))?;
             }
             Frame::Restore { .. } | Frame::FdRestore(_) | Frame::BareFdEnd(_)
-            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) => {
+            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) | Frame::AliasPop => {
                 trap_exec::mark_trap_unwind(&mut frame);
                 undo.try_push(frame)?;
             }
@@ -2658,7 +2658,7 @@ impl Fiber {
                     break;
                 }
                 Frame::Restore { .. } | Frame::FdRestore(_) | Frame::SetLastArg(_) | Frame::ProcCleanup { .. }
-                | Frame::Func(_) | Frame::ProgEnd(_) => {
+                | Frame::Func(_) | Frame::ProgEnd(_) | Frame::AliasPop => {
                     trap_exec::mark_trap_unwind(&mut frame);
                     undo.try_push(frame)?;
                 }

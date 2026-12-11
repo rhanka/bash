@@ -116,6 +116,36 @@ fn expand_chain_self_loop_and_two_name_cycle() {
 }
 
 #[test]
+fn expand_unwind_return_through_alias_twice() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias r='return 3'; f() { r; echo in-f; }; f; echo a:$?; f; echo b:$?", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "a:3\nb:3\n", ""));
+}
+
+#[test]
+fn expand_unwind_break_through_alias_each_iteration() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias bb='break'; for i in 1 2 3; do for j in 1 2; do echo i$i-j$j; bb; echo inner-done; done; echo outer$i; done; echo end", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "i1-j1\nouter1\ni2-j1\nouter2\ni3-j1\nouter3\nend\n", ""));
+}
+
+#[test]
+fn expand_unwind_continue_through_alias_each_iteration() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias cc='continue'; for i in 1 2 3; do cc; echo never$i; done; echo end2", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "end2\n", ""));
+}
+
+#[test]
+fn expand_unwind_chained_return_pops_both_names() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias a='return 3' b='a'; f() { b; echo in-f; }; f; echo x:$?; f; echo y:$?; alias a='echo BACK'; a", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "x:3\ny:3\nBACK\n", ""));
+}
+
+#[test]
+fn expand_unwind_exit_in_subshell_restores_active_set() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias e='exit 3'; (e); echo rc:$?; alias e='echo ok'; e", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "rc:3\nok\n", ""));
+}
+
+#[test]
 fn expand_trailing_blank_bare_name_uses_first_argument_alias() {
     let (res, out, err) = run_with("shopt -s expand_aliases; alias a='echo '; alias b='echo BEE'; a b; echo rc:$?; alias a2='echo'; a2 b; echo rc2:$?", &[]);
     assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "BEE\nrc:0\nb\nrc2:0\n", ""));

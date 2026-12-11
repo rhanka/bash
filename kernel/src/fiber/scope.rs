@@ -262,6 +262,7 @@ impl Fiber {
                 let saved = match frame {
                     Frame::Func(f) => { let _ = self.restore_frame(f, false); continue; }
                     Frame::ProgEnd(pe) => { let _ = self.end_program(pe, false); continue; }
+                    Frame::AliasPop => { drop(self.vm.alias_active.pop()); continue; }
                     Frame::Restore { undo, mut credit, .. } => {
                         credit.release_all();
                         self.restore_undo(undo);
