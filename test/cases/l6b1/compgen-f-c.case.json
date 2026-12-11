@@ -28,7 +28,7 @@
   "id": "l6b1/compgen-f-c",
   "steps": [
     {
-      "script": "COMP_CWORD=99; f(){ echo \"1=$1 2=$2 3=$3 cw=$COMP_CWORD pt=$COMP_POINT ln=[$COMP_LINE] words=${#COMP_WORDS[@]} reply=${#COMPREPLY[@]}\" > fc.txt; COMPREPLY=(zeta alpha); }; compgen -F f -- pre; echo rc:$?; cat fc.txt; echo restored:$COMP_CWORD; echo ---; compgen -F f; echo rc:$?; cat fc.txt; echo ---; g(){ COMPREPLY=solo; }; compgen -F g -- x; echo rc:$?; echo ---; declare -A COMPREPLY; h(){ COMPREPLY[k]=v; }; compgen -F h -- x; echo rc:$?; echo ---; compgen -F nosuchfn -- x; echo rc:$?; echo ---; compgen -C 'echo out1; echo out2' -- zz; echo rc:$?; echo ---; compgen -C 'cat /w/f'; echo ---; compgen -C 'for do done' -- ''; echo rc:$?; echo ---; compgen -C 'X=inner; echo $X'; echo outer:${X-unset}; compgen -C 'cd /w/d; pwd'; pwd"
+      "script": "COMP_CWORD=99; f(){ echo \"1=$1 2=$2 3=$3 cw=$COMP_CWORD pt=$COMP_POINT ln=[$COMP_LINE] words=${#COMP_WORDS[@]} reply=${#COMPREPLY[@]}\" > fc.txt; COMPREPLY=(zeta alpha); }; compgen -F f -- pre; echo rc:$?; cat fc.txt; echo restored:$COMP_CWORD; echo ---; compgen -F f; echo rc:$?; cat fc.txt; echo ---; compgen -F nosuchfn -- x; echo rc:$?; echo ---; compgen -C 'echo out1; echo out2' -- zz; echo rc:$?; echo ---; compgen -C 'cat /w/f'; echo ---; compgen -C 'for do done' -- ''; echo rc:$?; echo ---; compgen -C 'X=inner; echo $X'; echo outer:${X-unset}; compgen -C 'cd /w/d; pwd'; pwd"
     }
   ],
   "tags": [

@@ -1,11 +1,26 @@
 //! Native unit tests for `compgen` (L6b-1 slice S5, spec 7 item 6): wordlist pipeline per
 //! step, generation order, exit matrix, `-F`/`-C` frames, and the candidate cap.
 use super::super::case_tests::{run, run_with};
+use super::{bytes_in, CompgenCollect, Fail, Fiber, HostReq, KVec, Opts, Outcome, Step};
 use crate::fiber::Status;
-use crate::fs::Op;
+use crate::fs::{Op, Vfs};
+use crate::mem::{Budget, KRc, LimitId};
+use crate::shell::{Config, G_CUSTOM, Shell};
 
 fn wf(v: &crate::fs::Vfs, path: &'static [u8], data: &[u8]) {
     v.op(Op::WriteFile { path, data, offset: None, truncate: true, mode: Some(0o644), mtime_ms: None }).unwrap();
+}
+
+fn completion_fiber(script: &[u8], overrides: &[(&str, u64)], custom: &[&str]) -> Result<Fiber, &'static str> {
+    let ceiling = super::super::case_tests::CEIL;
+    crate::mem::testing::reset(ceiling);
+    let budget = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "budget")?;
+    let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|_| "vfs")?;
+    let vfs = KRc::try_new_in(vfs, &budget).map_err(|_| "vfs allocation")?;
+    let config = Config { profile: 1, overrides, grants: G_CUSTOM, custom_commands: custom, ..Config::default() };
+    let shell = Shell::create(vfs, &config, ceiling).map_err(|_| "shell")?;
+    let shell = KRc::try_new_in(shell, &budget).map_err(|_| "shell allocation")?;
+    Fiber::spawn(shell, None, &Opts { script, ..Opts::default() }).map_err(|_| "fiber")
 }
 
 const KW_LIST: &str = "!\n[[\n]]\ncase\ndo\ndone\nelif\nelse\nesac\nfi\nfor\nfunction\nif\nin\nthen\ntime\nuntil\nwhile\n{\n}\n";
@@ -208,9 +223,57 @@ fn f_invocation_sets_comp_vars_and_restores() {
 }
 
 #[test]
-fn f_scalar_assoc_and_missing_function() {
-    let (code, out, err) = run("g(){ COMPREPLY=solo; }; compgen -F g -- x; declare -A COMPREPLY; h(){ COMPREPLY[k]=v; }; compgen -F h -- x; compgen -F nosuchfn -- x; echo rc:$?");
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "solo\nv\nrc:1\n", ""));
+fn f_global_assoc_and_missing_function() -> Result<(), &'static str> {
+    let (code, out, err) = run("f(){ declare -gA COMPREPLY; COMPREPLY[k]=first; COMPREPLY[z]=second; }; compgen -F f -- x; compgen -F nosuchfn -- x; echo rc:$?");
+    if (code, out.as_str(), err.as_str()) != (0, "first\nsecond\nrc:1\n", "") {
+        return Err("expected both associative values and status 1 for a missing function");
+    }
+    Ok(())
+}
+
+#[test]
+fn f_collects_a_scalar_after_the_reply_array_is_removed() -> Result<(), &'static str> {
+    // L6a-2 owns the unset builtin. Supply its removal at the host boundary for this native probe.
+    let script = b"f(){ unset COMPREPLY; COMPREPLY=solo; }; COMPREPLY=before; compgen -F f -- x; echo $COMPREPLY";
+    let mut fiber = completion_fiber(script, &[], &["unset"])?;
+    let Step::Host { epoch, req: HostReq::Custom { .. } } = fiber.run(100_000) else {
+        return Err("completion function did not request unset");
+    };
+    if fiber.arrays.arrays.remove(b"COMPREPLY".as_slice()).is_none() {
+        return Err("completion did not initialize the reply array");
+    }
+    let Step::Done(result) = fiber.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")? else {
+        return Err("completion did not finish");
+    };
+    let restored = result.env.get(b"COMPREPLY").map(|v| v.value.as_slice());
+    if result.exit != 0 || restored != Some(b"before") ||
+        fiber.stdout_chunk(1024) != b"solo\nbefore\n" || !fiber.stderr_chunk(1024).is_empty() {
+        return Err("expected the scalar candidate followed by the restored caller value");
+    }
+    Ok(())
+}
+
+#[test]
+fn work_is_charged_before_option_values_and_wordlist_scans() -> Result<(), &'static str> {
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 2)], &[])?;
+    let long = [b'x'; 256];
+    let option = bytes_in(b"-G", &fiber.live).map_err(|_| "option")?;
+    let value = bytes_in(&long, &fiber.live).map_err(|_| "value")?;
+    if !matches!(fiber.compgen_scan(&[option, value]), Err(Fail::Work)) {
+        return Err("a long option value must exhaust the available work");
+    }
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 2)], &[])?;
+    let mut state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+    state.wordlist = Some(bytes_in(&[b' '; 256], &fiber.live).map_err(|_| "wordlist")?);
+    if !matches!(fiber.compgen_wordlist_pieces(&mut state), Err(Fail::Work)) {
+        return Err("a long list of delimiters must exhaust work even with no candidates");
+    }
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 3)], &[])?;
+    let mut pieces = KVec::new_in(&fiber.live);
+    if !matches!(fiber.compgen_brace_expand(b"{{{{x}}}}", &mut pieces), Err(Fail::Work)) || !pieces.is_empty() {
+        return Err("repeated brace scans must exhaust work before producing a piece");
+    }
+    Ok(())
 }
 
 #[test]
