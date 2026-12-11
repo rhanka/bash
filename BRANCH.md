@@ -85,7 +85,33 @@ alias expansion, with just-bash 3.6.0 parity except rows V31-V33 (§9).
   All caps and rules r1-r10 pass (R4 3501/3599, R10 266/266); only the no-growth
   rows fail, which need a conductor raise (B4 escalation, unchanged).
 
+## Fix lot r2 (review-131-r2, fix-forward on HEAD)
+- B2: preserve argument-expansion coverage hits for assignment-builtin and
+  trailing-blank splices (drop only the consumed word's own hits) and record
+  spliced-value hits before outer argument hits at `AliasPop` time.
+- B3: a malformed alias value terminates like the oracle (fatal at top level,
+  contained in subshell/function/compound-body/eval/source contexts); lexer
+  failures fall back to executing the unexpanded word.
+- B4: enforce `maxSourceDepth` before the classification parse of the value.
+- B6: assert `limitName` in the three V33 direct tests.
+- B1 (slice cap) is amended by the owner decision of 11/12 (caps = measured
+  +10%); B5 scope approval for EX1/EX2 remains the conductor's to record.
+- Allowed for this fix lot, in addition to the paths above:
+  `kernel/src/fiber.rs` and `kernel/src/fiber/scope.rs` under `BR06b1-EX3`;
+  new oracle cases under `test/cases/l6b1/`.
+
 ## Feedback Loop entries
+- `BR06b1-EX3` (conductor/owner: `acknowledge` requested via REPORT-fix-r2.md):
+  `kernel/src/fiber.rs` gains `Fail::SyntaxFatal` (fatal alias-expansion syntax
+  error: exit 2, stdout cleared, `bash: syntax error: Parse error at L:C: msg`)
+  plus an index adjustment in `consume_coverage` for the B2 reorder stack;
+  `kernel/src/fiber/scope.rs` drops the B2 reorder record on the fatal-unwind
+  `AliasPop` arm. Reason: review-131-r2 B2/B3 — no existing `Fail` variant
+  renders the oracle diagnostic or propagates through substitutions, and the
+  reorder indices must follow coverage drains. Impact: one variant, one
+  `end_fail` arm, one `is_limit` arm, index arithmetic in `consume_coverage`.
+  Rollback: remove the variant and arms, the drain adjustment, the scope drop,
+  and revert B2/B3 code to the recoverable truncation behaviour.
 - `BR06b1-EX2` (conductor/owner: `acknowledge` requested via REPORT-fix.md): add the
   single coverage feature `cmd:flag:unalias:-a` in `kernel/build.rs` (`BASE_FEATURES`, one
   entry) and bump the feature-count assert in `kernel/src/cmd/mod.rs` tests (225 to 226).
