@@ -16,15 +16,46 @@ fn shape_arith_msg(m: &[u8], budget: &Budget) -> Result<Option<KBytes>, Fail> {
     let Some(tok) = tok.strip_suffix(b"\")".as_slice()) else {
         return Ok(None);
     };
-    if tok.is_empty() || tok.contains(&b'"') {
-        return Ok(None);
-    }
     let mut out = KBytes::new_in(budget);
     out.try_extend_from_slice(tok)?;
     out.try_extend_from_slice(b": syntax error: invalid arithmetic operator (error token is \"")?;
     out.try_extend_from_slice(tok)?;
     out.try_extend_from_slice(b"\")")?;
     Ok(Some(out))
+}
+
+/// The quote character (`"` or `'`) left open at the end of `s`, or 0.
+/// A backslash escapes the next byte outside single quotes. The reference
+/// lexer reaches an unterminated quote before any parser error
+/// (`let-quote-token`), so `let` reports it before evaluating.
+fn open_quote(s: &[u8]) -> u8 {
+    let (mut q, mut i) = (0u8, 0usize);
+    while i < s.len() {
+        let c = s[i];
+        i += 1;
+        match q {
+            b'\'' => {
+                if c == b'\'' {
+                    q = 0;
+                }
+            }
+            b'"' => {
+                if c == b'\\' {
+                    i += 1;
+                } else if c == b'"' {
+                    q = 0;
+                }
+            }
+            _ => {
+                if c == b'\\' {
+                    i += 1;
+                } else if c == b'"' || c == b'\'' {
+                    q = c;
+                }
+            }
+        }
+    }
+    q
 }
 
 impl Fiber {
@@ -45,6 +76,12 @@ impl Fiber {
         let mut last = 0.0f64;
         for expr in rest {
             self.charge_work(1 + (expr.len() / BYTE_CHUNK) as u64)?;
+            let open = open_quote(expr.as_slice());
+            if open != 0 {
+                let q = [open];
+                self.diag(&[b"let: ", expr.as_slice(), b": line 1: unexpected EOF while looking for matching `", &q, b"'"], 1)?;
+                return Ok(Flow::Next);
+            }
             match self.eval_arith_str(expr) {
                 Ok(v) => last = v,
                 Err(Fail::Arith(m)) => {
