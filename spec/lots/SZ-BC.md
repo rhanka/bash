@@ -470,51 +470,88 @@ Areas: `A_old` = `fiber/**` and `fiber.rs` without `fiber/sh2*`; `A_new` = `fibe
 The reducer applies no proportional rule and attributes no data. Read-only data stays in every module and
 cancels in every difference; the report gives its size as a separate diagnostic.
 
-### 5.3 Prototype accounting
+### 5.3 Size quantities
 
-- **Three builds from one commit.** Cargo features `s1` and `s2` gate the program files and the primitives
-  first needed at that stage. `P_S0`, `P_S1`, `P_S2` are the gzip-9 sizes of the three optimized modules,
-  each built at the final commit of lot BC-5. A stage build must pass its stage corpus and fail closed on
-  the features of later stages.
-- **Substrate and image.** For each stage, the image share is a file delta in the manner of SZ 6.4:
-  `I_Sn` = gzip-9 of the build minus gzip-9 of the same build with a header-only image.
-- **Reported with the sizes:** raw bytes of code, data and image; opcode count per stage; the 15 largest
-  functions of the named prototype build; rule counts R1, R3, R5, R6 (`ruleCounts`); non-test Rust lines
-  and `*.bcs` lines per program group (compiler, shell routines, `echo`, `wc`, `ls`) next to today's
-  non-test Rust lines for the same files, as the authoring-cost reading.
-- **Host side.** The gzip-9 size of the prototype's JS driver is reported, not gated: today's facade is not
-  part of the comparison.
-- **Reproducibility.** Two builds in CI from an empty cache give byte-identical modules.
+All are gzip-9 sizes of optimized files, or differences of two of them. A reduced module passes its corpus.
 
-### 5.4 Ratios and projection
+| Quantity | Definition |
+|---|---|
+| `floor` | `stub(A_old + A_new)`, taken on the same build as the module it is subtracted from |
+| `W_full` | `stub(A_new)` of `K`, minus `floor`: today's interpreter, complete |
+| `W_n`, n in A, B, C, D | `red(A_old, corpus n run on the current VM)` with `A_new` stubbed, minus `floor` |
+| `S_n` | `K[n]` with `A_old` reduced to what corpus n executes when `sh2` is selected and `A_new` left whole, minus `floor` |
+| `F_P` | `S` of build `prog0` minus `S_C` |
+| `m_wc`, `m_cut` | `S` of `prog1` minus `S` of `prog0`; `S` of `prog2` minus `S` of `prog1` |
+| `W_wc`, `W_cut` | today's commands: `stub(A_new)` minus `stub(A_new + A_x)`, on `K` |
+| Buckets | successive stubs of `A_old`, `A_cmd`, `A_eng`, `A_abi` on `stub(A_new)` of `K`; a bucket is the decrease of its step; `REST` is what remains |
 
-- **Slice ratio.** `r = P_S2 / B_S2`. This is the owner's example measure: the whole prototype, substrate
-  included, against today's bytes for the same behaviour.
-- **Marginal densities.** `rho_sh = (P_S1 - P_S0) / (B_S1 - B_S0)` for shell semantics.
-  `rho_cmd = (P_S2 - P_S1) / dB_cmd` for builtins, where `dB_cmd` is the growth of the `cmd/**` bytes of the
-  baseline between S1 and S2. The narrower denominator charges the whole S2 step of the prototype to the
-  command code alone, which is the less favourable reading.
-- **Shares of today's core (E).** Area shares of named code bodies (SZ-MAP) applied to the shipped gzip:
-  engines `ENG` = 16.46 % = 65,740 B (`regex`, `glob`, `fs.rs`, `format`, `num`); commands 9.23 % =
-  36,864 B; everything else `SHL` = 74.31 % = 296,788 B. Commands at parity in today's style: `CMD_par` =
-  36,864 + 65,000 + 74,500 = 176,364 B, the accounting of the competition prompt.
-- **Projection (E; linearity beyond the slice is U).**
-  `W_new = P_S0 + rho_sh x (SHL - B_S0) + rho_cmd x CMD_par + kappa x ENG`
-  `P_total_proj = J + W_new + 5,000`
-  `P_cold_proj = J_eager + P_S0 + lambda x rho_sh x (SHL - B_S0) + kappa x 38,062 + rho_cmd x 5,000`
-  where 38,062 B is the share of the engines every script needs (`glob`, `fs.rs`, `num`), 5,000 B stands for
-  today's bytes of the commands kept in the eager module (E), and `lambda` is the fraction of shell programs
-  loaded eagerly.
+- **`S_n` carries every check of `sh2`**; `W_n` has lost the branches of today's code that the corpus does
+  not reach. The densities of 5.4 are therefore high readings. The symmetric figure (`A_new` reduced too) is
+  reported as a diagnostic and never used in a threshold.
+- **Buckets are mutually exclusive by construction**: they are the steps of one sequence and sum to the
+  file. A helper used by several areas falls into the last of them in that order. The order is fixed here.
+- **Control.** `stub(A_new)` of `K` must be within 1 % of `K0`. Otherwise the feature build distorts
+  today's interpreter and every baseline is invalid.
+- **Diagnostics, never in a threshold:** raw code and data bytes; function-body bytes per area; the
+  function-list figure of SZ 6.4; bytes per non-test line of `sh2` (SZ 7).
 
-| Scenario | `kappa` (engine bytes kept) | `J` / `J_eager` | `lambda` |
-|---|---:|---:|---:|
-| pessimistic | 1.00: no engine work | 31,844 / 22,334 (M, today) | 1.0 |
-| central | 0.70: the reductions SZ already plans for glob and VFS (C7, C13) | 27,844 / 19,500 (E, flat ABI, SZ P5) | 0.6 (U) |
-| optimistic | 0.50: one shared pattern engine in addition | 26,000 / 18,000 (E) | 0.4 (U) |
+**Calibration gate KA (end of lot BC-2c).** Every baseline comes from the current VM, so all of them are
+measurable before `sh2` changes. The lot publishes `floor`, `W_full`, `W_A` to `W_D`, `W_wc`, `W_cut` and
+the buckets. The experiment continues only if `W_D >= 0.20 x W_full`, each stage step (`W_B - W_A`,
+`W_C - W_B`, `W_D - W_C`) is at least `0.03 x W_full`, and `W_cut >= 1,500 B`. Otherwise the conductor
+returns to the owner with the table (question Q3).
 
-- **Validity of the extrapolation.** The report states the coverage `(B_S1 - B_S0) / SHL` and
-  `dB_cmd / 36,864`. Below 5 % and 8 % respectively the projection is printed as `unproven` and cannot
-  satisfy threshold Z4 or Z5. The report also recomputes `CMD_par` at -30 % and +30 %.
+### 5.4 Density, projection and hold-out
+
+- **Stage ratio.** `r = S_D / W_D`: the whole stage D interpreter, fixed part included, against today's
+  bytes for the same corpus. This is the owner's example measure and needs no extrapolation.
+- **Fit.** `rho = (S_C - S_A) / (W_C - W_A)` and `F = S_A - rho x W_A`. The residual at B is reported.
+  `rho_max` is the largest of the three stage-to-stage slopes (A to B, B to C, C to D).
+- **Freeze.** `F` and `rho` are computed by the CI run that closes lot BC-6 and committed before lot BC-7
+  starts.
+- **Hold-out.** `S_D_pred = F + rho x W_D` and `e_D = (S_D - S_D_pred) / S_D_pred`.
+- **Projection.** Central: `INT_proj = F + rho x W_full`. Pessimistic:
+  `INT_pess = max(S_D, S_D_pred) + rho_max x (W_full - W_D)`, which is never below the central value.
+- **When the projection is `unproven`.** If `W_D < 0.20 x W_full` (extrapolation factor above 5), or if
+  `e_D > +0.15` (the fit underestimates the hold-out). An `unproven` projection cannot pass. With
+  `e_D < -0.15` the projection is kept and flagged as an upper reading.
+- **Programs.** `rho_cut = m_cut / W_cut`. `rho_wc = m_wc / W_wc` is reported only, since `wc` relies on a
+  dedicated primitive.
+
+### 5.5 How `sh2` and the families add up to 176,000 B
+
+The budget identity of SZ 2.1 is the frame: 29,000 (JS) + 67,500 (core) + 74,500 (families) + 5,000
+(reserve) = 176,000 B. The core is 41,410 (interpreter) + 24,190 (rest), plus 1,900 B left unallocated by
+the removal of the snapshot (OD12).
+
+| Term | Budget | Evidence so far | Measured by |
+|---|---:|---|---|
+| JS graph | 29,000 | 31,844 today (M) | probe A7p (flat ABI), not this lot |
+| Interpreter | 41,410 | spike: 25,100 B raw projected, about 10,300 B gzip (E, low reading) | this lot: `INT_proj`, `INT_pess` |
+| Rest of the core | 24,190 | no measure from C0 or B1 | this lot reports today's buckets; SZ-A, C7 and C13 reduce them |
+| Families | 74,500 | B1: at most 511 B raw per module (L), so 13 modules cost under 2,800 B gzip (E); the commands inside keep today's density | G-B1, trigger T1 (SZ P10), and the program track here |
+| Reserve | 5,000 | — | owner |
+
+- **What each spike contributes.** C0 can only lower the interpreter term. B1 moves bytes out of the core
+  at a small fixed cost per module and shortens the cold path; it lowers no total. Neither reduces the
+  bytes of the commands themselves: that is SZ P10, and the program track here.
+- **Headroom.** `H_int = 41,410 - INT_pess`. If the spike's projection held, `H_int` would be about
+  31,000 B (E). The report sets `H_int` against the known gaps of the other terms, first of all the `re`
+  family: built from today's engine, the four pilots weigh 27,134 B gzip (L), almost all of it `re`,
+  against a cap of 10,250 B.
+- **Two readings of `P_total`, both reported, neither a threshold.**
+  - *Plan reading:* every term other than the interpreter at its SZ budget. It holds exactly when
+    `INT_proj <= 41,410`.
+  - *Measured reading:* JS today, `INT_proj`, and today's buckets for commands, engines, ABI and `REST` at
+    their full measured cost, plus the parity growth of 2.1. No reduction that this lot does not measure is
+    credited. The distance between this reading and 176,000 B is the part that rests on other lots.
+- **`P_cold`.** `P_cold` = eager JS + core. `sh2` is compiled Rust in the core: no part of it is assumed
+  lazy. Program images are counted in the core unless the pack probe of lot BC-8c measures a lazy pack: its
+  file size, the bytes duplicated between the eager image and the pack, and the first-use time. Without the
+  probe, any lazy-pack saving reads `unproven`.
+- **Combined build (lot BC-9).** A merge of `spike/sz-bc` and `spike/sz-b1`: `grep` runs from `sh2` through
+  the interface into the `re` family. Reported: the per-file gzip sum of that build and M4 `grep -c`. If the
+  merge cannot be built inside the lot cap, the rows read `unmeasured` with the reason.
 
 ### 5.5 Speed
 
