@@ -1,0 +1,18 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/ga.txt": "a\n",
+    "/home/user/gb.txt": "b\n"
+  },
+  "id": "l9b-s5/34-chmod-shared-sink",
+  "steps": [
+    {
+      "script": "chmod -v 600 ga.txt missing.txt gb.txt 2>&1; echo rc=$?"
+    }
+  ],
+  "tags": [
+    "s5",
+    "chmod"
+  ],
+  "title": "chmod verbose and error share one sink in operand order"
+}

@@ -1,0 +1,51 @@
+{
+  "id": "l9b-s6/20-stat-fmt-common",
+  "title": "format directives common, literal and unknown",
+  "tags": [
+    "s6",
+    "stat"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "stat -c '%n %s %a %A %F' a.txt"
+    },
+    {
+      "script": "stat -c '%n %s %a %A %F' d"
+    },
+    {
+      "script": "stat -c '%U %G %u %g' a.txt"
+    },
+    {
+      "script": "stat -c '%N' a.txt"
+    },
+    {
+      "script": "stat -c '%Y %X %Z %W %h %b %B %o %i %d' a.txt"
+    },
+    {
+      "script": "stat -c '%% %Q %' a.txt"
+    },
+    {
+      "script": "stat -c '%05s' a.txt"
+    },
+    {
+      "script": "stat -c '%-10n' a.txt"
+    },
+    {
+      "script": "stat -c '' a.txt | grep -v '^Modify:'"
+    },
+    {
+      "script": "stat -c '%s%n' a.txt d"
+    }
+  ]
+}

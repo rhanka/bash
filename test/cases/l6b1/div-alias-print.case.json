@@ -36,6 +36,6 @@
     "alias",
     "divergence"
   ],
-  "title": "Expected divergence (V42/V43): alias listing escapes embedded quotes and multi-operand lookup prints every found name",
-  "divergence": "V42"
+  "title": "Expected divergence (V43/V44): alias listing escapes embedded quotes and multi-operand lookup prints every found name",
+  "divergence": "V43"
 }

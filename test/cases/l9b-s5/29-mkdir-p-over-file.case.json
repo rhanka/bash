@@ -1,0 +1,22 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/29-mkdir-p-over-file",
+  "steps": [
+    {
+      "script": "mkdir -p a.txt/sub"
+    },
+    {
+      "script": "mkdir -p a.txt/sub/deep"
+    }
+  ],
+  "tags": [
+    "s5",
+    "mkdir"
+  ],
+  "title": "mkdir -p onto a path whose parent is a file"
+}

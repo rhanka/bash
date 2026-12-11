@@ -3,7 +3,7 @@
 ## Objective
 Slice S3 of lot L6b-1 (`spec/lots/L6b-1.md` §3, §4.4, §4.7, §5.4): implement the
 `alias`/`unalias` fiber builtins over `BASH_ALIAS_*` env storage, plus exec-time
-alias expansion, with just-bash 3.6.0 parity except rows V42-V44 (§9).
+alias expansion, with just-bash 3.6.0 parity except rows V43-V45 (§9).
 
 ## Scope / Guardrails
 - Scope limited to the Allowed Paths below; kernel-only, frozen WIT, zero JS bytes.
@@ -12,7 +12,7 @@ alias expansion, with just-bash 3.6.0 parity except rows V42-V44 (§9).
 - Zero Python. All new text in English.
 - Room 1 prerequisite delegated by the conductor brief: record S3 cases
   (Cases 24-31, 52, 53-alias-half) against just-bash 3.6.0 with the black-box
-  oracle adapter, register V42-V44, in their own commits before code.
+  oracle adapter, register V43-V45, in their own commits before code.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -27,9 +27,9 @@ alias expansion, with just-bash 3.6.0 parity except rows V42-V44 (§9).
   - `kernel/src/fiber.rs` (one `mod alias;` line next to `mod test_builtin;`)
   - `kernel/src/fiber/builtins.rs` (ids 38-39 `EXT -> POST` flag change, §4.1/§3.2 rule 3)
   - `test/parity/l6b1-s3.test.mjs` (new), `test/l6b1-s3-security.test.mjs` (new)
-  - `test/parity/exclusions.json` (V42-V44 divergence kinds; removal of own
+  - `test/parity/exclusions.json` (V43-V45 divergence kinds; removal of own
     `pending-l6b1-s3` entries only)
-  - `DIVERGENCES.md` (rows V42-V44 only, Room 1 prerequisite)
+  - `DIVERGENCES.md` (rows V43-V45 only, Room 1 prerequisite)
   - `test/cases/l6b1/*.case.json` + `*.snap.json` (S3 cases 24-31, 52, 53-alias-half only)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
@@ -50,7 +50,7 @@ alias expansion, with just-bash 3.6.0 parity except rows V42-V44 (§9).
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Room 1 oracle cases + V42-V44 registration** (own commits)
+- [x] **Lot 0 — Room 1 oracle cases + V43-V45 registration** (own commits)
   - [x] Cases 24-31 + 52 + 53-alias-half; snapshots via oracle adapter only
 - [x] **Lot 1 — Measure first** (§3): helper delta +0 raw / +0 gzip (dead-stripped unused)
 - [x] **Lot 2 — alias/unalias builtins + expansion** (§5.4, §4.4), 19 unit tests
@@ -93,14 +93,14 @@ alias expansion, with just-bash 3.6.0 parity except rows V42-V44 (§9).
   contained in subshell/function/compound-body/eval/source contexts); lexer
   failures fall back to executing the unexpanded word.
 - B4: enforce `maxSourceDepth` before the classification parse of the value.
-- B6: assert `limitName` in the three V44 direct tests.
+- B6: assert `limitName` in the three V45 direct tests.
 - Exit measurement (`make size`, base judges at main `1bf5e963db`): PR core
   1121994 raw / 453237 gz (gate judges) vs base CI build 443453 gz (delta
   +9784 gz for the whole S3 slice vs main; the r2 fixes alone were +5857 raw /
   +2224 gz on the pre-merge tree). Every cap and rules r1-r10 pass (R4
   3516/3599, R10 265/266); only the three no-growth base rows fail, covered by
   the owner cap amendment (measured +10%), not edited here. Merge conflicts
-  resolved by renumbering the alias rows V31-V33 to V42-V44 (main reused
+  resolved by renumbering the alias rows V31-V33 to V43-V45 (main reused
   V31-V41 for the L6a deferrals) and regenerating `COVERAGE_BY_NAME` at 262.
 - B1 (slice cap) is amended by the owner decision of 11/12 (caps = measured
   +10%); B5 scope approval for EX1/EX2 remains the conductor's to record.

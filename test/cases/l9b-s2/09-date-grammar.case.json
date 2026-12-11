@@ -1,0 +1,41 @@
+{
+  "id": "l9b-s2/09-date-grammar",
+  "title": "date accepted grammar forms",
+  "tags": [
+    "s2",
+    "date"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "script": "date -u -d '2024-01-02T03:04:05Z' '+%F %T %s'"
+    },
+    {
+      "script": "date -u -d '2024-01-02T03:04:05+02:00' '+%F %T %s'"
+    },
+    {
+      "script": "date -u -d '2024/01/02' '+%F'"
+    },
+    {
+      "script": "date -u -d '01/02/2024' '+%F'"
+    },
+    {
+      "script": "date -u -d '2024-01-02' '+%F %T %s'"
+    },
+    {
+      "script": "date -u -d '2024-01-02 12:00' '+%F'"
+    },
+    {
+      "script": "date -u -d 'Jan 2 2024' '+%F'"
+    },
+    {
+      "script": "date -u -d '2 Jan 2024' '+%F'"
+    }
+  ]
+}
