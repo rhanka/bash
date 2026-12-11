@@ -19,6 +19,7 @@ enum Advance {
     Yielded,
     Finished(i32),
 }
+
 struct CompgenState {
     word: Option<KBytes>,
     has_word: bool,
@@ -42,6 +43,7 @@ struct CompgenState {
     c_done: bool,
     force_exit: Option<i32>,
 }
+
 struct SavedComp {
     cword: Option<EnvValue>,
     point: Option<EnvValue>,
@@ -111,15 +113,144 @@ impl CompgenState {
 
 impl Fiber {
     #[inline(never)]
-    pub(super) fn exec_compgen(&mut self, _args: &[KBytes]) -> Result<Flow, Fail> {
-        self.last_exit = 0;
-        Ok(Flow::Next)
+    fn compgen_diag(&mut self, parts: &[&[u8]]) -> Result<(), Fail> {
+        self.write_out(Chan::Stderr, b"compgen: ")?;
+        for p in parts {
+            self.write_out(Chan::Stderr, p)?;
+        }
+        self.write_out(Chan::Stderr, b"\n")
+    }
+
+    /// Exact-spelling option scan (snapshot-pinned: no bundle or glued-value forms).
+    #[inline(never)]
+    fn compgen_scan(&mut self, args: &[KBytes]) -> Result<Option<CompgenState>, Fail> {
+        let mut st = CompgenState::new(&self.live);
+        let mut i = 0usize;
+        while i < args.len() {
+            let arg = args[i].as_slice();
+            i += 1;
+            self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
+            if arg == b"--" {
+                continue;
+            }
+            match arg {
+                b"-W" | b"-F" | b"-C" | b"-A" | b"-G" | b"-X" | b"-P" | b"-S" | b"-o" => {
+                    let Some(raw) = args.get(i).map(|v| v.as_slice()) else {
+                        self.compgen_diag(&[arg, b": option requires an argument"])?;
+                        self.last_exit = 2;
+                        return Ok(None);
+                    };
+                    i += 1;
+                    let val = bytes_in(raw, &self.live)?;
+                    match arg {
+                        b"-W" => st.wordlist = Some(val),
+                        b"-F" => st.func = Some(val),
+                        b"-C" => st.cmd = Some(val),
+                        b"-X" => st.xpat = Some(val),
+                        b"-P" => st.pre = Some(val),
+                        b"-S" => st.suf = Some(val),
+                        b"-G" => {}
+                        b"-A" => {
+                            if !nul_has(COMP_ACTIONS, &val) {
+                                self.compgen_diag(&[&val, b": invalid action name"])?;
+                                self.last_exit = 2;
+                                return Ok(None);
+                            }
+                            st.actions.try_push(val)?;
+                        }
+                        _ => {
+                            if !nul_has(COMPGEN_OPTS, &val) {
+                                self.compgen_diag(&[&val, b": invalid option name"])?;
+                                self.last_exit = 2;
+                                return Ok(None);
+                            }
+                            match val.as_slice() {
+                                b"default" => st.opt_default = true,
+                                b"dirnames" => st.opt_dirnames = true,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                b"-f" => st.actions.try_push(bytes_in(b"file", &self.live)?)?,
+                b"-d" => st.actions.try_push(bytes_in(b"directory", &self.live)?)?,
+                b"-v" => st.actions.try_push(bytes_in(b"variable", &self.live)?)?,
+                b"-k" => st.actions.try_push(bytes_in(b"keyword", &self.live)?)?,
+                b"-a" | b"-b" | b"-c" | b"-e" | b"-g" | b"-j" | b"-s" | b"-u" => {}
+                _ if arg.len() > 1 && arg.first() == Some(&b'-') => {}
+                _ => {
+                    if !st.has_word {
+                        st.has_word = true;
+                        st.word = Some(bytes_in(arg, &self.live)?);
+                    }
+                }
+            }
+        }
+        Ok(Some(st))
+    }
+
+    #[inline(never)]
+    pub(super) fn exec_compgen(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
+        let Some(mut st) = self.compgen_scan(args)? else { return Ok(Flow::Next) };
+        if st.actions.iter().any(|a| a.as_slice() == b"command") {
+            self.compgen_path_dirs(&mut st)?;
+        }
+        let mut frame = CompgenFrame { state: st, probe: None };
+        let poll = frame.step(&mut CmdCtx { fiber: self, xpg_echo: false }, None)?;
+        Ok(match poll {
+            CmdPoll::Done(code) => { self.last_exit = code; Flow::Next }
+            CmdPoll::Yield | CmdPoll::Host(_) => {
+                self.active = Some(crate::cmd::dyn_frame(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?));
+                match poll { CmdPoll::Host(req) => Flow::Host(Pending::Kernel, req), _ => Flow::Yield }
+            }
+        })
+    }
+
+    fn compgen_path_dirs(&mut self, st: &mut CompgenState) -> Result<(), Fail> {
+        let Some(raw) = self.env.get(b"PATH").map(|v| v.value.as_slice()) else { return Ok(()) };
+        let mut start = 0usize;
+        loop {
+            let end = raw.iter().skip(start).position(|&b| b == b':').map(|p| start + p).unwrap_or(raw.len());
+            let part = &raw[start..end];
+            self.charge_work(1 + (part.len() / BYTE_CHUNK) as u64)?;
+            let disp: &[u8] = if part.is_empty() { b"." } else { part };
+            st.path_dirs.try_push(bytes_in(disp, &self.live)?)?;
+            if end >= raw.len() {
+                break;
+            }
+            start = end + 1;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn compgen_generate(&mut self, _st: &mut CompgenState) -> Result<(), Fail> {
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn compgen_advance(&mut self, st: &mut CompgenState) -> Result<Advance, Fail> {
+        Ok(Advance::Finished(i32::from(st.has_word)))
     }
 
     #[inline(never)]
     pub(super) fn compgen_continue(&mut self, c: KBox<CompgenCollect>) -> Result<Option<Step>, Fail> {
         let _ = KBox::into_inner(c);
         Ok(None)
+    }
+}
+impl CompgenFrame {
+    fn step(&mut self, _ctx: &mut CmdCtx<'_>, _outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        _ctx.fiber.compgen_generate(&mut self.state)?;
+        match _ctx.fiber.compgen_advance(&mut self.state)? {
+            Advance::Finished(code) => Ok(CmdPoll::Done(code)),
+            _ => Ok(CmdPoll::Done(0)),
+        }
+    }
+}
+impl CmdFrame for CompgenFrame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        self.step(ctx, outcome)
     }
 }
 
