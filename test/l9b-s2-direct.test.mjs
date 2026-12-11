@@ -1,5 +1,5 @@
-// L9b S2 direct tests (split parts 1+2: seq+sleep+yes+virtual-clock+base64;
-// the printf and date asserts ride in their follow-up patches).
+// L9b S2 direct tests (split parts 1-3: seq+sleep+yes+virtual-clock, base64,
+// printf; the date asserts ride in their follow-up patch).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash, INTERNAL, internal, module } from "./kt.mjs";
@@ -21,9 +21,12 @@ function probed(executionLimits, extra = {}) {
   return { bash: new Bash({ executionLimitProfile: "contain", executionLimits, ...extra, [INTERNAL]: hooks }), last };
 }
 
-test("case 25 (S-L9b-1): virtual clock drives SECONDS (date and printf T in follow-ups)", async () => {
+test("case 25 (S-L9b-1): virtual clock drives SECONDS and printf T (date in follow-up)", async () => {
   const b = new Bash();
-  assert.equal((await b.exec("sleep 3661; echo $SECONDS")).stdout, "3661\n");
+  // §5.11: `%(…)T` on -1 follows the virtual clock, on -2 it stays at the shell start.
+  const t = await b.exec("sleep 3661; printf '%(%H:%M:%S)T' -1; printf '|%(%H:%M:%S)T' -2");
+  assert.deepEqual([t.stdout, t.stderr, t.exitCode], ["01:01:01|00:00:00", "", 0]);
+  assert.equal((await b.exec("echo $SECONDS")).stdout, "3661\n");
   assert.equal((await b.exec("sleep 90; echo $SECONDS")).stdout, "3751\n");
   const bad = await b.exec("sleep 5 abc; echo \"[$?]\"; echo $SECONDS");
   assert.deepEqual([bad.stdout, bad.stderr, bad.exitCode], ["[1]\n3751\n", "sleep: invalid time interval 'abc'\n", 0]);
@@ -87,10 +90,11 @@ test("registry: new names, coverage tail and restricted shells", async () => {
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.equal(names.length, 261);
+  assert.equal(names.length, 262);
   for (const id of [
     "cmd:flag:seq:-w", "cmd:flag:seq:-s",
     "cmd:flag:base64:-d", "cmd:flag:base64:-w",
+    "cmd:flag:printf:-v",
   ]) {
     assert.ok(names.includes(id), id);
   }

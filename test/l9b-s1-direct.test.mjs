@@ -158,6 +158,6 @@ test("l9b-s1 registry: command names and coverage features", async () => {
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [261, 261]);
+  assert.deepEqual([names.length, new Set(names).size], [262, 262]);
   assert.deepEqual(names.slice(-2), ["cmd:flag:which:-a", "cmd:flag:which:-s"]);
 });

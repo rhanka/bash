@@ -71,7 +71,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [261, 261]);
+  assert.deepEqual([names.length, new Set(names).size], [262, 262]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:base64:-d", "cmd:flag:base64:-w",
@@ -83,6 +83,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:grep:-E", "cmd:flag:grep:-F", "cmd:flag:grep:-P", "cmd:flag:grep:-i", "cmd:flag:grep:-v", "cmd:flag:grep:-w", "cmd:flag:grep:-x", "cmd:flag:grep:-c", "cmd:flag:grep:-l", "cmd:flag:grep:-L", "cmd:flag:grep:-n", "cmd:flag:grep:-h", "cmd:flag:grep:-o", "cmd:flag:grep:-q", "cmd:flag:grep:-r", "cmd:flag:grep:-m", "cmd:flag:grep:-A", "cmd:flag:grep:-B", "cmd:flag:grep:-C", "cmd:flag:grep:-e", "cmd:flag:grep:-f",
     "cmd:flag:head:-n", "cmd:flag:head:-c", "cmd:flag:head:-q", "cmd:flag:head:-v",
     "cmd:flag:nl:-b", "cmd:flag:nl:-n", "cmd:flag:nl:-w", "cmd:flag:nl:-s", "cmd:flag:nl:-v", "cmd:flag:nl:-i",
+    "cmd:flag:printf:-v",
     "cmd:flag:seq:-w", "cmd:flag:seq:-s",
     "cmd:flag:sort:-r", "cmd:flag:sort:-n", "cmd:flag:sort:-u", "cmd:flag:sort:-f", "cmd:flag:sort:-h", "cmd:flag:sort:-V", "cmd:flag:sort:-d", "cmd:flag:sort:-M", "cmd:flag:sort:-b", "cmd:flag:sort:-s", "cmd:flag:sort:-k", "cmd:flag:sort:-t",
     "cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q", "cmd:flag:tail:-v",
