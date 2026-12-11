@@ -61,6 +61,11 @@ conductor-delegated prerequisite before code.
   expectation lines and the comment.
 
 ## Plan / Todo (lot-based)
+- [ ] **PR #130 review round 3 follow-up**
+  - [ ] Record strict oracle cases for operator-shaped binary operands.
+  - [ ] Charge work before scanning `test` and `[` operands and cover the work limit directly.
+  - [ ] Run native tests with and without `test-commands`, scoped Node tests, and the size gate.
+  - [ ] Publish the lane bundle and `tmp/REPORT-fix-r3.md`. Full `make check` runs in CI.
 - [ ] **Lot 0 — Baseline & constraints**
   - [ ] Confirm worktree `tmp/l6b1-s1-test` and this `BRANCH.md`.
   - [ ] Measure baseline core gzip (`gzip -9c dist/js/kernel/kernel.core.wasm | wc -c`) and R4 panic-site count.
