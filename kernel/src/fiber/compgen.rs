@@ -224,11 +224,13 @@ impl Fiber {
 
     fn compgen_path_dirs(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
         let Some(raw) = self.env.get(b"PATH").map(|v| v.value.as_slice()) else { return Ok(()) };
+        // Charge the whole PATH scan prospectively, before splitting or materializing any part.
+        self.charge_work(1 + (raw.len() / BYTE_CHUNK) as u64)?;
         let mut start = 0usize;
         loop {
             let end = raw.iter().skip(start).position(|&b| b == b':').map(|p| start + p).unwrap_or(raw.len());
             let part = &raw[start..end];
-            self.charge_work(1 + (part.len() / BYTE_CHUNK) as u64)?;
+            self.charge_work(1)?;
             let disp: &[u8] = if part.is_empty() { b"." } else { part };
             st.path_dirs.try_push(bytes_in(disp, &self.live)?)?;
             if end >= raw.len() {
@@ -556,8 +558,10 @@ impl Fiber {
                     out.try_push(bytes_in(name.bytes(), &self.live)?)?;
                 }
                 for name in self.arrays.arrays.keys() {
+                    self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
                     out.try_push(bytes_in(name, &self.live)?)?;
                 }
+                self.charge_work(1)?;
                 if self.arrays.pipestatus.is_some() || self.arrays.arrays.keys().any(|k| k.as_slice() == b"PIPESTATUS") {
                     out.try_push(bytes_in(b"PIPESTATUS", &self.live)?)?;
                 }
@@ -574,6 +578,7 @@ impl Fiber {
             }
             b"function" => {
                 for name in self.vm.functions.keys() {
+                    self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
                     out.try_push(bytes_in(name, &self.live)?)?;
                 }
                 Ok(())
@@ -590,6 +595,7 @@ impl Fiber {
             b"builtin" | b"helptopic" => {
                 for feat in COVERAGE_FEATURES.iter() {
                     if let Some(name) = feat.as_bytes().strip_prefix(b"bash:builtin:") {
+                        self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
                         out.try_push(bytes_in(name, &self.live)?)?;
                     }
                 }
@@ -598,14 +604,17 @@ impl Fiber {
             b"command" => {
                 self.compgen_action_set(st, b"builtin", out)?;
                 for spec in self.shell.commands.iter() {
+                    self.charge_work(1 + (spec.name.len() / BYTE_CHUNK) as u64)?;
                     out.try_push(bytes_in(spec.name.as_bytes(), &self.live)?)?;
                 }
                 for name in self.shell.custom.borrow().iter() {
+                    self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
                     out.try_push(bytes_in(name.as_bytes(), &self.live)?)?;
                 }
                 self.compgen_action_set(st, b"alias", out)?;
                 self.compgen_action_set(st, b"function", out)?;
                 for name in st.path_names.iter() {
+                    self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
                     out.try_push(bytes_in(name, &self.live)?)?;
                 }
                 Ok(())
@@ -613,9 +622,11 @@ impl Fiber {
             b"keyword" => {
                 let mut rest = KW_TOKS;
                 while let Some(kw) = nul_next(&mut rest) {
+                    self.charge_work(1 + (kw.len() / BYTE_CHUNK) as u64)?;
                     out.try_push(bytes_in(kw, &self.live)?)?;
                 }
                 for extra in [&b"!"[..], b"[[", b"]]", b"{"] {
+                    self.charge_work(1 + (extra.len() / BYTE_CHUNK) as u64)?;
                     out.try_push(bytes_in(extra, &self.live)?)?;
                 }
                 Ok(())
@@ -626,15 +637,19 @@ impl Fiber {
                     let mut rest = table;
                     while let Some(name) = nul_next(&mut rest) {
                         if name != b"globskipdots" {
+                            self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
                             out.try_push(bytes_in(name, &self.live)?)?;
                         }
                     }
                 }
+                self.charge_work(1)?;
                 out.try_push(bytes_in(b"assoc_expand_once", &self.live)?)?;
                 Ok(())
             }
             b"user" => {
+                self.charge_work(1)?;
                 out.try_push(bytes_in(b"nobody", &self.live)?)?;
+                self.charge_work(1)?;
                 out.try_push(bytes_in(b"root", &self.live)?)?;
                 Ok(())
             }
@@ -968,6 +983,7 @@ impl Fiber {
                 ShellArray::Indexed(v) if !v.is_empty() => {
                     let mut out = KVec::new_in(&self.live);
                     for (_, val) in v.iter() {
+                        self.charge_work(1 + (val.len() / BYTE_CHUNK) as u64)?;
                         out.try_push(bytes_in(val, &self.live)?)?;
                     }
                     vals = Some(out);
@@ -975,6 +991,7 @@ impl Fiber {
                 ShellArray::Assoc(v) => {
                     let mut out = KVec::new_in(&self.live);
                     for (_, val) in v.iter() {
+                        self.charge_work(1 + (val.len() / BYTE_CHUNK) as u64)?;
                         out.try_push(bytes_in(val, &self.live)?)?;
                     }
                     vals = Some(out);
