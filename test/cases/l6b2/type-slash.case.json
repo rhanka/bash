@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/type-slash",
+  "title": "type with slash names follows the reference quirks",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "type /usr/bin/ls; echo \"a:$?\"; type ./ls; echo \"b:$?\"; type /nonexistent/x; echo \"c:$?\"; type -t /usr/bin/ls; echo \"d:$?\""
+    }
+  ]
+}

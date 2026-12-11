@@ -2,24 +2,29 @@
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
+use crate::fs::Code;
 use crate::mem::{KBox, KBytes, KChunks, MemError};
 
 mod count;
 pub(crate) mod cut_list;
+pub(crate) mod fields;
 pub(crate) mod cut_ops;
+pub(crate) mod date_parse;
 pub(crate) mod fs_err;
 mod inputs;
 pub(crate) mod lines;
+pub(crate) mod mode_fmt;
 pub(crate) mod slice;
 mod slice_opts;
 mod slice_scan;
+pub(crate) mod tabs;
 pub(crate) mod utf8;
 pub(crate) mod wc_fmt;
 #[allow(unused_imports)]
 pub(crate) use count::{parse_count, Count};
 #[allow(unused_imports)]
 pub(crate) use inputs::{Dash, Input, Inputs};
-pub(crate) use slice::run_slice;
+pub(crate) use slice::{cp_frame, run_slice, SliceFrame};
 
 /// `true` when one argument is exactly `--help`.
 pub(crate) fn wants_help(args: &[KBytes]) -> bool {
@@ -109,11 +114,61 @@ pub(crate) fn unknown_option(ctx: &mut CmdCtx<'_>, cmd: &str, word: &[u8]) -> Re
 
 /// Reports the offending UTF-8 scalar or single invalid byte `X` at the head of `rest` in a short-option bundle.
 pub(crate) fn invalid_bundle_opt(ctx: &mut CmdCtx<'_>, cmd: &str, rest: &[u8]) -> Result<CmdPoll, Fail> {
-    let len = match rest.utf8_chunks().next() {
-        Some(chunk) if !chunk.valid().is_empty() => chunk.valid().chars().next().map_or(1, char::len_utf8),
-        _ => 1.min(rest.len()),
-    };
+    let len = utf8::next_char_len(rest);
     invalid_short(ctx, cmd, rest.get(..len).unwrap_or(rest))
+}
+
+/// Status 1 for an unreadable operand: `<cmd>: EISDIR: illegal operation on a directory, read '<path>'\n`
+/// for a directory, else `<cmd>: ENOENT: no such file or directory, open '<path>'\n`, where
+/// `<path>` is `operand` resolved against the cwd (or the operand itself when resolution fails).
+pub(crate) fn input_error(ctx: &mut CmdCtx<'_>, cmd: &str, operand: &[u8], code: Code) -> Result<CmdPoll, Fail> {
+    let resolved = ctx.vfs().resolve(ctx.cwd(), operand).unwrap_or_else(|_| {
+        let mut v = KBytes::new_in(ctx.live_budget());
+        let _ = v.try_extend_from_slice(operand);
+        v
+    });
+    let head: &[u8] = if code == Code::IsDirectory {
+        b": EISDIR: illegal operation on a directory, read '"
+    } else {
+        b": ENOENT: no such file or directory, open '"
+    };
+    write_stderr_parts(ctx, &[cmd.as_bytes(), head, resolved.as_slice(), b"'\n"])?;
+    Ok(CmdPoll::Done(1))
+}
+
+/// Fails with the output-size limit when `len` exceeds the smaller of the output and string caps.
+pub(crate) fn check_out_cap(ctx: &CmdCtx<'_>, cmd: &str, len: u64) -> Result<(), Fail> {
+    let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
+    let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
+    if len > cap { return Err(limit(ctx, cmd, "output size", cap, true, cname)); }
+    Ok(())
+}
+
+/// `check_out_cap` plus the fiber output-length limit, for incremental checks while building output.
+pub(crate) fn check_out_len(ctx: &CmdCtx<'_>, cmd: &str, len: u64) -> Result<(), Fail> {
+    check_out_cap(ctx, cmd, len)?;
+    if !ctx.fiber.out_len_ok(len) { return Err(Fail::Output); }
+    Ok(())
+}
+
+/// JS `parseInt(s, 10)` over bytes: skip ASCII whitespace, an optional sign, then digits.
+/// The magnitude saturates at `i64::MAX`; `None` when no digit follows the sign.
+pub(crate) fn parse_js_int(s: &[u8]) -> Option<i64> {
+    let mut i = 0usize;
+    while matches!(s.get(i), Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)) { i = i.saturating_add(1); }
+    let neg = matches!(s.get(i), Some(b'-'));
+    if matches!(s.get(i), Some(b'-' | b'+')) { i = i.saturating_add(1); }
+    let mut v: u64 = 0;
+    let mut any = false;
+    while let Some(&b) = s.get(i) {
+        if !b.is_ascii_digit() { break; }
+        any = true;
+        v = v.saturating_mul(10).saturating_add(u64::from(b - b'0'));
+        i = i.saturating_add(1);
+    }
+    if !any { return None; }
+    let capped = v.min(i64::MAX as u64);
+    Some(if neg { -(capped as i64) } else { capped as i64 })
 }
 
 /// Status `status` with `<cmd>: <text>\n` on stderr.
@@ -122,10 +177,9 @@ pub(crate) fn usage_error(ctx: &mut CmdCtx<'_>, cmd: &str, text: &[u8], status: 
     Ok(CmdPoll::Done(status))
 }
 
-fn push_u64_bytes(out: &mut KBytes, mut n: u64) -> Result<(), MemError> {
-    let (mut buf, mut i) = ([0u8; 20], 20);
-    loop { i -= 1; buf[i] = b'0' + (n % 10) as u8; n /= 10; if n == 0 { break; } }
-    out.try_extend_from_slice(&buf[i..])
+fn push_u64_bytes(out: &mut KBytes, n: u64) -> Result<(), MemError> {
+    let mut buf = [0u8; 20];
+    out.try_extend_from_slice(fmt_u64(n, &mut buf))
 }
 
 /// `Fail::CmdLimit` with the text `<cmd>: <what> limit exceeded (<n>)`, or `(<n> bytes)` when `bytes`.
@@ -141,16 +195,6 @@ pub(crate) fn limit(ctx: &CmdCtx<'_>, cmd: &str, what: &str, n: u64, bytes: bool
         Ok(()) => { if text.len() > 96 { text.truncate(96); } Fail::CmdLimit { text, limit } }
         Err(err) => Fail::Mem(err),
     }
-}
-
-/// The rule-5 output cap for `len` bytes of `cmd` output: the smaller of the
-/// output-size and string-length limits, then the fiber output-length check.
-pub(crate) fn check_out_cap(ctx: &CmdCtx<'_>, cmd: &str, len: u64) -> Result<(), Fail> {
-    let (max_out, max_str) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
-    let (cap, lim) = if max_out <= max_str { (max_out, "maxOutputSize") } else { (max_str, "maxStringLength") };
-    if len > cap { return Err(limit(ctx, cmd, "output size", cap, true, lim)); }
-    if !ctx.fiber.out_len_ok(len) { return Err(Fail::Output); }
-    Ok(())
 }
 
 #[cfg(test)]

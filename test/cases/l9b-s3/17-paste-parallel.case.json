@@ -1,0 +1,10 @@
+{ "id": "l9b-s3/17-paste-parallel", "title": "unequal lengths, three files, empty sides, unterminated", "tags": ["l9b-s3","paste"], "cwd": "/home/user"
+, "files": {"/home/user/f1.txt":"f1a\nf1b\nf1c\nf1d\n","/home/user/f2.txt":"f2a\nf2b\n","/home/user/f3.txt":"f3a\nf3b\nf3c","/home/user/e.txt":""}
+, "steps": [
+  {"script":"paste f1.txt f2.txt"},
+  {"script":"paste f3.txt f2.txt f1.txt"},
+  {"script":"paste e.txt f1.txt"},
+  {"script":"paste f1.txt e.txt"},
+  {"script":"paste f3.txt f2.txt"},
+  {"script":"paste f1.txt"}
+]}

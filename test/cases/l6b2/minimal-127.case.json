@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/minimal-127",
+  "title": "the minimal builtins the reference rejects return 127",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "ulimit; echo \"a:$?\"; umask; echo \"b:$?\"; times; echo \"c:$?\"; caller; echo \"d:$?\"; enable; echo \"e:$?\"; fc; echo \"f:$?\"; jobs; echo \"g:$?\"; fg; echo \"h:$?\"; bg; echo \"i:$?\"; disown; echo \"j:$?\"; suspend; echo \"k:$?\"; kill; echo \"l:$?\""
+    }
+  ]
+}

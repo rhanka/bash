@@ -1,0 +1,47 @@
+{
+  "id": "l9b-s2/08-date-epoch",
+  "title": "date epoch instants",
+  "tags": [
+    "s2",
+    "date"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "script": "date -u -d @0"
+    },
+    {
+      "script": "date -u -d @0 '+%F %T %s'"
+    },
+    {
+      "script": "date -u -d @0 '+%a %b %e %j %u %w %Z %z'"
+    },
+    {
+      "script": "date -u -d @0 '+%c'"
+    },
+    {
+      "script": "date -u -d @0 '+%D %r %R %T'"
+    },
+    {
+      "script": "date -u -d @-1 '+%F %T'"
+    },
+    {
+      "script": "date -u -d @1700000000 '+%F %T %s'"
+    },
+    {
+      "script": "date -u -d @253402300799 '+%F %T'"
+    },
+    {
+      "script": "date -u --date=@86400 '+%F'"
+    },
+    {
+      "script": "date -u --date @86400 '+%F'"
+    }
+  ]
+}

@@ -1,7 +1,5 @@
-// L6a-1 parity replay (declare/typeset) + direct Group D assertions (V35, V37, V38).
-// local, declaration array operands and nameref resolution on declaration writes move to
-// tmp/local-array-followup.patch (V32, V34, V36, V39, V40, V41 deferred to L6a-1b);
-// readonly/export L6a semantics move to tmp/readonly-export-followup.patch;
+// L6a-1 parity replay (declare/typeset, local) + direct Group D assertions (V32, V34–V38).
+// readonly/export L6a semantics move to the L6a-1b follow-up patch (tmp/readonly-export-followup.patch);
 // the declare -g hidden-global update (V31) and declaration caps (V33) move to tmp/declare-g-caps-followup.patch.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -20,6 +18,16 @@ defineParityTests({
   reportPath: path("../../tmp/parity-report-l6a.json"),
 });
 
+test("l6a/44-div-nameref-readonly-and-cycles (V32): readonly referent fatal via declare, cycle recoverable", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "(readonly R=keep; declare -n nr=R; declare nr=hack; echo no); echo d:$?; dest=old; declare -n nr=dest; declare nr=new; echo \"dest=$dest\"; declare -n c1=c2 c2=c1; declare c1=x; echo cyc:$?",
+  );
+  assert.deepEqual(
+    [r.stdout, r.stderr, r.exitCode],
+    ["d:1\ndest=new\ncyc:1\n", "bash: R: readonly variable\nbash: c1: circular name reference\n", 0],
+  );
+});
+
 test("l6a/04b-declare-f-listings-deferred (V35): -f/-F rejected as unknown, no side effects", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
     "alpha(){ :; }; declare -f alpha missing; echo \"m:$?|[${alpha-u}|${missing-u}]\"; declare -F alpha; echo \"f:$?|[${alpha-u}]\"; declare +f +F >/dev/null; echo done:$?",
@@ -28,6 +36,13 @@ test("l6a/04b-declare-f-listings-deferred (V35): -f/-F rejected as unknown, no s
     [r.stdout, r.stderr, r.exitCode],
     ["m:2|[u|u]\nf:2|[u]\ndone:0\n", "bash: typeset: -f: invalid option\nbash: typeset: -F: invalid option\n", 0],
   );
+});
+
+test("l6a/05b-assoc-decl-subscript (V36): associative declaration subscripts keep the raw key", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "declare -A m=(); declare m[kk]=vv; echo \"kk:${m[kk]}|${m[0]-none}\"; declare m[kk]+=tail; echo \"app:${m[kk]}\"; declare -A n[kk]=nv; echo \"n:${n[kk]}\"; declare -a a=(); declare a[1+2]=iv; echo \"idx:${a[3]}\"; declare -ia ia=(1); declare ia[0]+=2; echo \"isum:${ia[0]}\"",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["kk:vv|none\napp:vvtail\nn:nv\nidx:iv\nisum:3\n", "", 0]);
 });
 
 test("l6a/02-declare-print-arrays-filters (V37): declare -p rejected, bare -a/-A listings deferred", async () => {
@@ -40,4 +55,18 @@ test("l6a/02-declare-print-arrays-filters (V37): declare -p rejected, bare -a/-A
 test("l6a/01-declare-print-scalars (V38): bare declare listings deferred", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec("s1=x; declare; echo \"d:$?|$s1\"");
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["d:0|x\n", "", 0]);
+});
+
+test("l6a/52-div-subscript-above-max-safe-int (V34): oversized declaration subscript rejected", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "a=(x); declare a[9007199254740991]=edge; echo \"max:$?:${#a[@]}\"; declare a[9007199254740992]=over; echo \"over:$?:${#a[@]}:${a[9007199254740991]}\"; typeset a[9223372036854775807]=imax ok=1; echo \"imax:$?:${#a[@]}:$ok\"",
+  );
+  assert.deepEqual(
+    [r.stdout, r.stderr, r.exitCode],
+    [
+      "max:0:2\nover:1:2:edge\nimax:1:2:1\n",
+      "bash: line 1: a[9007199254740992]: bad array subscript\nbash: line 1: a[9223372036854775807]: bad array subscript\n",
+      0,
+    ],
+  );
 });
