@@ -809,33 +809,42 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 
 | Id | Point | Fallback if it does not hold |
 |---|---|---|
-| P1 | The instrumented named core loads through the facade's internal kernel option with the generated loader | instrument a core built with `--no-wasm-opt` and map names by function index from the named build |
-| P2 | Node in CI accepts a module with a second memory for the coverage map | counters in appended mutable globals read through one added export |
-| P3 | With the fixture mounted, every file operation of `wc` and `ls` reaches the host as `fs-batch` on today's core | report the operations served in-kernel and keep them out of W5 |
-| P4 | The shipped `wasm-opt` arguments and the `wasm-tools validate` feature list accept the prototype module | report the flag that differs; no other flag set is used for a gated number |
-| P5 | A `no_std` `cdylib` on `wasm32-wasip2` links with zero imports under the shipped `RUSTFLAGS`, and root `cargo` commands ignore `proto/bc` | stop and report; a second target is an owner decision (SZ OD2) |
-| P6 | Two CI builds of the prototype and of the reduced baseline are byte-identical | report the differing section; sizes are then the larger of the two |
-| P7 | Today's surfaces of `echo`, `wc` and `ls` and the four limit results, as frozen in BC-0a | the branch file lists every case where today's core and the frozen text disagree |
-| P8 | The reducer's function-level cross-check is above the block-level figure on every stage | a lower function-level figure is a tool defect: fix before the calibration gate |
+| PT1 | The instrumented named core loads through the facade's internal kernel option | instrument a core built with `--no-wasm-opt` and map names by function index from the named build |
+| PT2 | Node in CI accepts a module with a second memory for the coverage map | counters in appended mutable globals, read through one export added to the instrumented module only |
+| PT3 | With the fixture mounted, file operations reach the host as requests with either interpreter | report the operations served in-kernel and keep them out of the timed rows |
+| PT4 | The shipped `wasm-opt` arguments and the `wasm-tools validate` feature list accept reduced and stubbed modules | report the flag that differs; no other flag set is used for a gated number |
+| PT5 | With the feature off, the core is byte-identical to the base: `cfg` leaves no trace | stop and report; the experiment has no isolation without it |
+| PT6 | Two CI builds of `K0`, `K` and the reduced modules are byte-identical | report the differing section; sizes are then the larger of the two |
+| PT7 | After the stub of `A_old`, the function counts of `A_cmd` and `A_eng` are unchanged | stub in the order `A_eng`, `A_cmd`, `A_old`, `A_abi`, and report both orders |
+| PT8 | The function-level cross-check is above the block-level figure on every stage | a lower function-level figure is a tool defect: fix before KA |
+| PT9 | `spike/sz-c0` rebases on `main` with conflicts confined to `fiber.rs` and `fiber/syntax.rs` | report the conflicts; the rebase stays uncounted only if `sh2.rs` is unchanged by it |
+| PT10 | Today's commands can be driven through `CommandSpec::start` and `CmdFrame::resume` with no interpreter type in the interface | list the types that leak; the list is a finding against the C0 freeze, and BC-4b stops |
+| PT11 | The reserved environment entry selects the interpreter with no ABI change | a first-line directive `#!sh2`, consumed by the fiber in feature builds |
+| PT12 | The bisection of 5.7 is monotonic: an exec that succeeds at a limit succeeds at every larger one | report the cases that are not, and read live bytes through a test-only export of the feature build |
+| PT13 | Each of the 120 replay ids lies inside stage B | an id outside stage B is listed and required at the first stage that contains it; an id outside stage D is replaced in the branch file before BC-5, with the reason |
 
 ## 10. Risks
 
 | Id | Risk | Tag | Control |
 |---|---|---|---|
-| K1 | The slice is narrow: one control structure, three builtins. Linear extrapolation to the whole shell | U | three stages and marginal densities; validity rule of 5.4; `unproven` never satisfies Z4 or Z5 |
-| K2 | A defect in the reducer gives a wrong baseline | U | closure rule on C and G; validation; function-level cross-check (P8); bias direction stated in 5.2 |
-| K3 | Kernel proliferation: `wc` has a dedicated counting kernel; 84 commands may need many | U | variant R priced; the verdict lists, per family of `size-budget.json`, the kernels it would need (E) |
-| K4 | `awk`, `sed`, `jq` are interpreters; as bytecode programs they would be interpreted twice | U | out of the slice; assumed to stay Rust engines; their bytes sit in `CMD_par`, which the report varies by 30 % |
-| K5 | The target depends on engine reductions (`kappa`) that this test does not measure | E | scenarios of 5.4; question Q10 |
-| K6 | A full rewrite must pass every existing parity corpus again; its cost is not measured here | unknown | a `go` opens a plan lot, not the rewrite (2.4) |
-| K7 | A first-party language needs an assembler, diagnostics and review skills | E | authoring-cost reading of 5.3; assembler checks of 4.3 and 4.6 |
+| K1 | Extrapolation from four stages to the whole language | U | hold-out stage D; `unproven` rule of 5.4; pessimistic projection in Z1 |
+| K2 | A defect in the reducer gives a wrong baseline | U | closure rule; hand-built module tests of BC-2a and BC-2b; control of 5.3; cross-check PT8 |
+| K3 | Kernel proliferation: programs need a dedicated primitive per command | U | admission rule of 4.8; `cut` restricted to generic primitives; primitive inventory in the report |
+| K4 | `awk`, `sed`, `jq` are interpreters; as programs they would be interpreted twice | U | out of the program track; kept as Rust engines at their allocations (6.2) |
+| K5 | The target depends on reductions outside the interpreter that this lot does not measure | E | measured reading of 5.5; no credit for them in any row |
+| K6 | A full rewrite must pass every parity corpus again; its cost is not measured here | unknown | replay classification of 3.7 per stage; a `go` opens a plan lot (2.7) |
+| K7 | A first-party program language needs an assembler, diagnostics and review skills | E | lines of `*.bcs` against today's Rust lines in the report |
 | K8 | The interpreter is a new attack surface | U | checked operands, fail closed, adversarial set (4.9) |
-| K9 | The work unit changes, so the limit profiles of EVOL Annex B need new values | E | not compared in the slice (3.6); listed as a rewrite task |
-| K10 | Arena lifetime: long loops or large lists exhaust live memory earlier than today | U | marks per iteration; W7; limit cases in C |
-| K11 | CI timing noise on shared runners | M (known) | slopes, interleaving, three runs, spread reported |
-| K12 | Thresholds rest on estimated shares and on the +65,000 B parity figure | E | derivation printed in 6.1; sensitivity in the report |
-| K13 | The flat ABI of the prototype mixes the ABI saving with the bytecode saving | E | baseline also reported without glue and bindings (5.2, step 9) |
-| K14 | Three spikes (B1, C0, BC) compete for builders and overlap | — | question Q6 |
+| K9 | The work unit changes, so the limit profiles of EVOL Annex B need new values | E | not compared (3.5); listed as a rewrite task |
+| K10 | Arena lifetime: long loops or many functions hold more live memory than today | U | marks of 4.3; rows MEM1 to MEM3 |
+| K11 | CI timing noise on shared runners | M (known) | rounds, valid-slope rule, controls, three jobs (5.6) |
+| K12 | Gzip is not additive: a delta depends on the code around it | E | every quantity is a difference of whole files built the same way; floors on the same build; no proportional rule; symmetric figure reported |
+| K13 | Bytes duplicated between an eager image and a lazy pack | U | pack probe of BC-8c; otherwise `unproven` (5.5) |
+| K14 | Compilation escapes the budgets, or a re-executed instruction is charged twice | U | compilation inside `run` (4.4); commit rule and the four tests of 4.5 |
+| K15 | `sh2` and its corpus come from the same lanes: the corpus may fit the code | U | fresh-seed set; committed parity cases as replay; hold-out stage fixed before the code |
+| K16 | The fresh-seed set finds failures at the very end | U | bound of 1 % in EV5; each failure is listed and joins the corpus |
+| K17 | One module for `sh2` and `cur` hides a cost that only a separate module shows | E | `sh2-only` and `base` for M1, M2 and M5; `cur / base` control |
+| K18 | The spike grows into the rewrite without a decision | — | caps and checkpoints of section 7; question Q8 |
 
 ## 11. Open questions and amendments
 
@@ -843,25 +852,28 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 
 | Id | Question | Options | Recommendation |
 |---|---|---|---|
-| Q1 | Thresholds of section 6 | (a) as proposed; (b) the example values only: Z1 at 25 % and every speed row at 10 %; (c) other values | (a) |
-| Q2 | Evidence for the verdict | (a) one new workflow on the spike branch under a scope exception; (b) local runs accepted as evidence for this spike only | (a): SZ 8.1 stays intact |
-| Q3 | Content of the slice | (a) `for`, `wc`, `ls`; (b) `while` with `[` instead of `for`; (c) `cut` instead of `wc`: per-record work, the least favourable case | (a), widened only if checkpoint KA fails |
-| Q4 | Pipeline model of a rewrite | (a) sequential buffered stages as today; (b) concurrent stages with back-pressure | (a): parity model of today, and no scheduler in the substrate |
-| Q5 | Budget of the experiment | (a) eight lots, at most 7,600 lines, three stop checkpoints; (b) stop after S1 and decide on the shell part first | (a) |
-| Q6 | Order with spikes B1 and C0 of SZ | (a) BC first, C0 only if BC fails on builtins and passes on the shell part; (b) all three in parallel; (c) C0 first | (a): S1 covers most of C0 stage A |
-| Q7 | ABI of the prototype | (a) flat ABI, as OD4 (a) anticipates; (b) the canonical ABI must stay: the test then adds its glue | (a) |
-| Q8 | After a `go` | (a) the prototype crate seeds the rewrite and merges under a new plan; (b) rewrite from the spike's findings, spike discarded | decide at DP-BC |
-| Q9 | Approved parity PRs (about 25 commands, +65,000 B) during the test | (a) continue on the current core; (b) pause until DP-BC | (b) for commands not yet started: they would be written twice after a `go` |
-| Q10 | Engine reductions (`kappa`) | (a) plan them with the rewrite, since Z4 needs about 0.70; (b) treat the engines as fixed | (a) |
+| Q1 | Thresholds of section 6 | (a) as proposed; (b) the example values only: 25 % and 10 % on every row; (c) other values | (a), ratified with this spec |
+| Q2 | Evidence for the verdict | (a) one new workflow on the spike branch under exception EX2; (b) lane-machine runs accepted for this spike only | (a): SZ 8.1 stays intact |
+| Q3 | Content of the stages, if KA fails | (a) widen stage D; (b) accept a lower coverage and an `unproven` projection; (c) stop | (a) |
+| Q4 | Pipeline model of a rewrite | (a) sequential buffered stages as today; (b) concurrent stages with back-pressure | (a): today's model, and no scheduler in the loop |
+| Q5 | Budget of the experiment | (a) sixteen lots, at most 9,600 lines, four checkpoints; (b) interpreter track only: 7,900 lines; (c) stop at KB: 5,300 lines, and decide OD5 on stages A and B | (a) |
+| Q6 | Relation to G-C0 and G-B1 | (a) this lot replaces the open criteria of G-C0, and G-B1 continues in PR #93; (b) G-C0 is judged first on the SZ 6.4 formula | (a): the SZ 6.4 basis is a function list |
+| Q7 | Program track | (a) run it; (b) drop it: commands are Rust families, as SZ plans | (a): it is the subject of the owner decision of 10/12 |
+| Q8 | After a `go` | (a) `spike/sz-bc` seeds the SZ slices C1 to C6 under a new plan; (b) rewrite from the findings, spike discarded | decide at DP-BC |
+| Q9 | Approved parity PRs (about 25 commands, +65,000 B) during the test | (a) continue on the current core; (b) pause until DP-BC | (b) for commands not yet started |
+| Q10 | PR #95 | (a) keep it as the record of stage B and correct the units of its body; (b) close it in favour of `spike/sz-bc` | (a) |
 
-### 11.2 Amendments to SZ, applied only after a `go` at DP-BC
+### 11.2 Amendments to SZ, applied only by an owner decision at DP-BC
 
-- **SZ 4.6.** The row "Commands in a bytecode DSL" moves from rejected to adopted, with the measured speed.
-- **SZ 4.2, 2.3.** A family becomes a program pack (image bytes) plus, where needed, an engine module; the
-  family allocations are recomputed from `rho_cmd`.
-- **SZ 6.2.** A third path joins R and I: the substrate path of this lot. OD5 is asked with it.
-- **SZ 6.4.** G-C0 is replaced or kept according to Q6.
-- **SZ 8.3.** Per-builtin slope metrics W3 to W5 join the speed gate; the workloads move to `bench/`.
+- **SZ 6.4.** The exit criteria of G-C0 become the interpreter-track rows of section 6. The function-list
+  basis (`W_A`, `W_B`, `F`) is replaced by the file-delta quantities of 5.3 and the hold-out of 5.4.
+- **SZ 3.2, P2.** "Measured by" becomes this lot. The trigger is a `fail` or an `open` state of Z1.
+- **SZ 4.6.** After a `go` on the program track, the row "Commands in a bytecode DSL" moves from rejected to
+  adopted, with the measured speed.
+- **SZ 4.2, 2.3.** After a `go` on the program track, a plain-command family becomes a program pack; the
+  allocations are recomputed from `rho_cut` and `F_P`.
+- **SZ 8.3.** The M3b, M4 and M5 workloads and the slope rows L1 to L4 move to `bench/`.
+- **SZ 8.4.** DP1 takes the verdict table of this lot in place of G-C0.
 - **EVOL Annex B.** Limit profiles are recalibrated for the new work unit (K9).
 
 Nothing above is applied by this lot.
