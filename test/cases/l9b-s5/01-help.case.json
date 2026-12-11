@@ -1,0 +1,23 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/01-help",
+  "steps": [
+    {
+      "script": "mkdir --help"
+    },
+    {
+      "script": "rm --help"
+    }
+  ],
+  "tags": [
+    "s5",
+    "mkdir",
+    "rm"
+  ],
+  "title": "help texts and --help rejections"
+}

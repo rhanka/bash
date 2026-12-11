@@ -1,0 +1,41 @@
+{
+  "capture": {
+    "coverage": true,
+    "fs": false
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/covtree/f.txt": "x\n",
+    "/home/user/covtree2/f.txt": "x\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n",
+    "/home/user/rv.txt": "x\n",
+    "/home/user/rv2.txt": "x\n",
+    "/home/user/td/.keep": "",
+    "/tmp/seed": "x"
+  },
+  "id": "l9b-s5/02-coverage",
+  "steps": [
+    {
+      "script": "mkdir -p cov/a"
+    },
+    {
+      "script": "mkdir -v covb"
+    },
+    {
+      "script": "rm -r covtree"
+    },
+    {
+      "script": "rm -f covtree"
+    },
+    {
+      "script": "rm -v rv.txt"
+    }
+  ],
+  "tags": [
+    "s5",
+    "coverage"
+  ],
+  "title": "coverage flags of the kept S5 commands"
+}
