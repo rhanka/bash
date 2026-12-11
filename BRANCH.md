@@ -63,6 +63,9 @@ indexing for top-level strings, and registered divergences V42-V44.
   approval of scope exception `BR06b1-EX1` is pending.
 - Review 129 R4 confirms that there are no behavioral blockers. Its sole
   blocking finding is the pending conductor approval of `BR06b1-EX1`.
+- Review 129 R5 identifies `BR06b1-EX1` as the sole blocker. The R5 lane
+  brief covers behavioral findings, and R5 identifies none. Conductor
+  approval remains pending.
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
@@ -90,6 +93,9 @@ indexing for top-level strings, and registered divergences V42-V44.
 - [x] **Lot 6 — Review 129 R4 behavior scope**
   - [x] Merge `origin/main` with the owner's slice-cap amendment (PR #139).
   - [x] Confirm the review identifies no remaining behavioral blocker.
+- [x] **Lot 7 — Review 129 R5 behavior scope**
+  - [x] Confirm fetched `origin/main` is already merged.
+  - [x] Record the review outcome in the branch scope.
 - [x] **Lot N — Final validation**
   - [x] Merge `origin/main`; `make size` run: all caps and r1-r10 pass, the
     no-growth rows report +2895 B gzip, which needs a conductor raise.
