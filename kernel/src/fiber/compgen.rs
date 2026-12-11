@@ -284,8 +284,142 @@ impl Fiber {
         Ok(code)
     }
 
+    /// Parses one `-W` piece as a single word; `None` asks the caller for the literal fallback.
+    #[inline(never)]
+    fn compgen_parse_piece(&mut self, text: &[u8]) -> Result<Option<(KRc<Program>, WordId)>, Fail> {
+        let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
+        let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
+        let mut charge = |u: u64| -> Result<(), ()> {
+            let next = work_cell.get().checked_add(u).ok_or(())?;
+            if next > work_cap { return Err(()); }
+            work_cell.set(next);
+            Ok(())
+        };
+        let ast = match Ast::parse(text, max_hd, &self.live, &mut charge) {
+            Ok(a) => a,
+            Err(super::super::syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
+            Err(super::super::syntax::Error::Work) => return Err(Fail::Work),
+            Err(_) => return Ok(None),
+        };
+        let [first] = &ast.stmt_lists[ast.root.range()] else { return Ok(None) };
+        let stmt = ast.stmts[first.0 as usize];
+        let [pipe] = &ast.pipelines[stmt.pipelines.range()] else { return Ok(None) };
+        let [cmd] = &ast.cmd_lists[pipe.commands.range()] else { return Ok(None) };
+        let Command::Simple(s) = ast.commands[cmd.0 as usize] else { return Ok(None) };
+        let Some(wid) = s.name.or_else(|| ast.word_lists[s.args.range()].first().copied()) else {
+            return Ok(None);
+        };
+        let source = bytes_in(text, &self.live)?;
+        let prog = KRc::try_new_in(Program { source, ast, source_name: None }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
+        Ok(Some((prog, wid)))
+    }
+
+    #[inline(never)]
+    fn compgen_unquote(&mut self, s: &[u8]) -> Result<KBytes, Fail> {
+        let mut out = KBytes::new_in(&self.live);
+        let mut i = 0usize;
+        while i < s.len() {
+            match s[i] {
+                b'\\' if i + 1 < s.len() => {
+                    out.try_push(s[i + 1])?;
+                    i += 2;
+                }
+                b'\'' | b'"' => i += 1,
+                b => {
+                    out.try_push(b)?;
+                    i += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// One piece through the ordinary fields job with globbing turned off for this call.
+    #[inline(never)]
+    fn compgen_piece_run(&mut self, prog: &Program, wid: WordId, slot: &mut Option<KBox<WordEval>>, out: &mut KVec<KBytes>) -> Result<bool, Fail> {
+        let was = self.opts.noglob;
+        self.opts.noglob = true;
+        let r = self.fields_job(&prog.ast, wid, slot, out);
+        self.opts.noglob = was;
+        r
+    }
+
+    /// Parks a suspended `-W` word job: collect frame, program switch, substitution on top.
+    #[inline(never)]
+    fn compgen_suspend_w(&mut self, collect: CompgenCollect) -> Result<Advance, Fail> {
+        let part = self.vm.subst_req.take();
+        let prog = collect.prog.clone();
+        self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)?))?;
+        let Some(part) = part else { return Ok(Advance::Yielded) };
+        let Some(prog) = prog else { return Ok(Advance::Yielded) };
+        let prior = self.switch_program(prog.clone());
+        self.vm.source_depth += 1;
+        let pe = KBox::try_new_in(ProgEnd { prior, kind: ProgKind::Eval }, &self.live).map_err(|(_, e)| e)?;
+        self.vm.frames.try_push(Frame::ProgEnd(pe))?;
+        self.start_subst(&prog.ast, part, 1)?;
+        Ok(Advance::Pushed)
+    }
+
     #[inline(never)]
     fn compgen_advance(&mut self, st: &mut CompgenState) -> Result<Advance, Fail> {
+        if st.pieces.is_some() {
+            loop {
+                let Some(raw) = st.pieces.as_ref().and_then(|p| p.get(st.piece_idx)).map(|p| p.as_slice()) else { break };
+                let piece = bytes_in(raw, &self.live)?;
+                self.charge_work(1 + (piece.len() / BYTE_CHUNK) as u64)?;
+                let text: KBytes = if piece.starts_with(b"~/") {
+                    match self.env.get(b"HOME").map(|h| h.value.as_slice()) {
+                        Some(home) => {
+                            let mut t = bytes_in(home, &self.live)?;
+                            self.hit("bash:expansion:tilde")?;
+                            t.try_extend_from_slice(&piece[1..])?;
+                            t
+                        }
+                        None => piece,
+                    }
+                } else {
+                    piece
+                };
+                let mut prepared = self.compgen_parse_piece(&text)?;
+                let mut literal: Option<KBytes> = None;
+                if prepared.is_none() {
+                    let u = self.compgen_unquote(&text)?;
+                    if u.as_slice() != text.as_slice() {
+                        prepared = self.compgen_parse_piece(&u)?;
+                    }
+                    if prepared.is_none() {
+                        literal = Some(u);
+                    }
+                }
+                if let Some(u) = literal {
+                    self.hit("bash:expansion:word_glob")?;
+                    if st.word.as_ref().is_none_or(|w| u.starts_with(w)) {
+                        self.compgen_push_cand(st, &u)?;
+                    }
+                    st.piece_idx += 1;
+                    continue;
+                }
+                let Some((prog, wid)) = prepared else { continue };
+                let mut slot: Option<KBox<WordEval>> = None;
+                let mut fields = KVec::new_in(&self.live);
+                if self.compgen_piece_run(&prog, wid, &mut slot, &mut fields)? {
+                    for f in fields.iter() {
+                        if st.word.as_ref().is_none_or(|w| f.starts_with(w)) {
+                            self.compgen_push_cand(st, f)?;
+                        }
+                    }
+                    st.piece_idx += 1;
+                    continue;
+                }
+                let taken = core::mem::replace(st, CompgenState::new(&self.live));
+                return self.compgen_suspend_w(CompgenCollect {
+                    discard: false, mode: MODE_W, state: taken, saved: None, pipe: 0,
+                    saved_fd1: None, prog: Some(prog), word: Some(wid), slot,
+                });
+            }
+        }
+        st.f_done = true;
+        st.c_done = true;
         Ok(Advance::Finished(self.compgen_finish(st, false)?))
     }
 
