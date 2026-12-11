@@ -23,6 +23,7 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
   - `kernel/src/fiber/getopts_tests.rs`
   - `kernel/src/fiber/vm.rs` (dispatch arms and test `mod` declarations only)
   - `kernel/src/fiber.rs` (one `mod` line per new module)
+  - `kernel/src/fiber/scope.rs` (`Fiber::diag` visibility widening only, Lot 5)
   - `test/cases/l6b1/**` (this slice's Room-1 cases and oracle snapshots only)
   - `test/parity/l6b1-s2.test.mjs`
   - `test/parity/exclusions.json` (V31-V33 registration, this slice's
@@ -61,3 +62,18 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
   - [x] Merge `origin/main` (already up to date at fetch time), run `make size`
         (all rules pass; only the no-growth-over-base rows fail, as expected
         without a signed raise), bundle for the conductor.
+- [x] **Lot 5 — Review R1 fix round** (`tmp/review-128-r1.out.md`)
+  - [x] Dedupe `let_builtin::diag_line` onto `Fiber::diag` (`scope.rs`
+        visibility widened to `crate::fiber`; it was private to the `vm`
+        subtree).
+  - [x] Single-pass `find_opt`; borrowed `getopts` scan outcome (no per-call
+        copies of `?`, the option scalar or the rest).
+  - [x] Recorded corners: `getopts-optind-unicode-ws`,
+        `getopts-colon-option`, `let-quote-token` (strict) and
+        `let-quote-adjacency` (registered V36, direct assertion).
+  - [x] JS-whitespace prefix parse for `OPTIND`/`__GETOPTS_CHARINDEX`;
+        unterminated-quote diagnostic in `let` over the evaluator payload.
+  - [x] Native tests 12 `let` + 10 `getopts`; parity replay 22 pass / 7
+        skipped / 0 fail; merged `origin/main`; `make size` ceilings pass,
+        no-growth rows fail pending a signed raise (see `tmp/REPORT-fix.md`
+        in the worktree).
