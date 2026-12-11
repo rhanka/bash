@@ -140,3 +140,112 @@ newline is a line continuation. `for`, `in`, `do` and `done` are reserved only i
 - An unquoted expansion is split on the default `IFS` (space, tab, newline); empty fields are removed.
 - No tilde, brace, pathname, arithmetic or command substitution. The right-hand side of an assignment is not
   split.
+
+### 3.4 Execution semantics (S1)
+
+- **Simple command.** Words are expanded left to right. With no command word, the assignments change the
+  shell variables. With a command word, the assignments are visible to that command only. Lookup is by name
+  in the builtin table; an unknown name prints today's "command not found" text and returns 127.
+- **Lists.** `&&` and `||` short-circuit on the exit status, left to right, with equal precedence.
+- **Pipelines.** The model of 2.3: a stage runs to completion with its standard output bound to a buffer,
+  and the next stage reads that buffer as standard input. Variable changes made in a stage of a pipeline
+  with two or more stages do not persist. The status of a pipeline is the status of its last stage.
+- **`for`.** The word list is expanded once. The variable keeps its last value after the loop. The status
+  is the status of the last command run in the body, or 0 when the list is empty.
+
+### 3.5 Builtins
+
+Each surface below is the surface of today's core, restricted to what the corpus of 3.8 exercises. The
+builder freezes the exact option lists and message texts in the branch file of lot BC-0, from today's
+outputs.
+
+| Builtin | Stage | Surface in the slice |
+|---|---|---|
+| `echo` | S0 | operands joined by one space, newline at the end; `-n` (S1) |
+| `wc` | S2 | flags `-l`, `-w`, `-c`, `-m`, alone or combined; no operand reads standard input; file operands; a `total` line for two or more operands; column width as today; a missing file prints an error and the status is 1 |
+| `ls` | S2 | no option; zero or one path operand; a directory lists its names, sorted, one per line; a file prints its name; a missing path prints an error and the status is 2 |
+
+`wc` is the streaming builtin: it reads its whole input, so its cost per line is measurable. `ls` is the
+filesystem builtin: it issues `stat` and `read-dir` and formats the reply.
+
+### 3.6 Limits (S1)
+
+The prototype enforces `maxLoopIterations`, `maxCommandCount`, `maxOutputSize` and `maxStringLength` with
+the observable result of today's core: exit status 126, a limit status and the limit name. It also bounds one
+`run` slice by fuel and the whole exec by a work cap (4.6). The exact point at which the work cap fires is
+not compared with today's core; the unit differs by design (risk K9).
+
+### 3.7 Out of the slice: fail closed
+
+Any other syntax or option ends the exec with status 2 and the fixed message `bc: unsupported`. This covers
+redirections, `&`, subshells and groups, every other reserved word in command position, functions,
+here-documents, command and arithmetic substitution, backquotes, unquoted `*`, `?`, `[`, `{` and a leading
+`~`, positional and other special parameters, other parameter operators, an assignment to `IFS`, `echo -e`
+and `echo -E`. The prototype never guesses a behaviour outside the slice. The corpus contains no such input
+except in the adversarial set of lot BC-6.
+
+### 3.8 The corpus is the definition of "the same features"
+
+The slice is defined in executable form. Both sides run the same scripts and must give the same results.
+
+- **Cases.** A case is a script, optional standard input, an optional filesystem fixture and optional limit
+  overrides. The result is standard output, standard error, exit status and limit name.
+- **Hand-written set C.** At least 20 cases for S0, 60 more for S1 and 40 more for S2. At least 15 % are
+  error cases: unknown command, missing file, invalid option, each of the four limits.
+- **Generated set G.** 2,000 scripts from a seeded generator over the grammar of 3.2 and the builtin
+  surfaces of 3.5, split by stage in the proportions of C. The generator and its seed are committed; the
+  scripts are not.
+- **Expected results.** Today's shipped core at the base commit of the spike, through the public facade.
+  Today's core is the comparison baseline here; just-bash stays the parity authority for the product.
+- **Filesystem.** Every case runs with its working directory on a host mount backed by one first-party
+  in-memory JS object, so each file operation of `wc` and `ls` reaches the host as a request on both sides
+  (confirmation point P3). The prototype has no file store of its own.
+- **Stage corpora.** `C0`, `C1` and `C2` are cumulative: `C1` contains `C0`, and `C2` contains `C1`. The
+  same holds for `G0`, `G1` and `G2`.
+
+## 4. Architecture to prototype
+
+### 4.1 Principles
+
+1. **One interpreter.** A single dispatch loop executes every program: the script compiler, the shell
+   semantics, the builtins and the compiled user script. It is the only resumable code (SZ R6).
+2. **Programs are data.** Programs are assembled at build time into one image, embedded as read-only bytes.
+   Adding behaviour adds image bytes; it adds Rust only when a new primitive is needed.
+3. **No per-byte interpretation.** Bytecode iterates over tokens, words, records and chunks. Loops over
+   bytes (scanning, splitting, counting, copying, comparing) are Rust primitives driven by small tables.
+4. **No continuation in Rust.** Between two instructions the native stack is empty and every piece of state
+   is in the machine. Suspension is "keep the program counter and return" (4.5).
+5. **Accounting in the substrate.** Fuel, work, memory, output and loop charges are taken by primitives.
+   A program cannot skip a charge (4.6).
+6. **Fail closed.** Every operand is checked when used. A malformed instruction is a kernel error, never
+   undefined behaviour (4.9).
+
+### 4.2 Machine state
+
+| Part | Content | Notes |
+|---|---|---|
+| Frame stack | records of code id, program counter, slot base, arena mark | fixed cap of 256 frames; overflow is a kernel error |
+| Slot stack | typed values: `nil`, 64-bit integer, byte string (arena span), list (handle) | a frame addresses at most 32 slots |
+| Arena | bump region for strings and lists, with mark and release | released at `RET` and at loop marks; growth is charged to the live budget |
+| Variable store | name to value, plus a save stack for temporary assignments | one byte-keyed table, no generic container (SZ R1) |
+| Streams | standard input cursor, output buffers for fd 1 and 2, stack of pipeline buffers | the sequential pipeline model of 2.3 |
+| Chunk under construction | code bytes and constant pool of the script being compiled | becomes an executable chunk at `RUN` |
+| Host slot | pending request, epoch, reply | one request at a time (4.5) |
+| Meters | fuel, work, loop iterations, command count, output bytes, live bytes | 4.6 |
+
+Containers are byte-erased: one growable byte buffer type and one table type serve every use. The allocator
+is a first-party bump allocator over `memory.grow` with a ceiling. The crate does not link `alloc`.
+
+### 4.3 Image and encoding
+
+- **Image.** Header (magic, version, counts), routine table (16-bit offsets), constant pool (length-prefixed
+  byte strings, packed), option tables, name tables (sorted, packed), code.
+- **Instruction.** One opcode byte, then operands. Operand kinds: `r` slot (1 byte, relative to the frame),
+  `k` constant or table index (unsigned LEB128), `n` signed immediate (LEB128), `j` signed 16-bit relative
+  jump, `u` 1-byte immediate.
+- **Source.** Programs are written in a line-oriented assembly, files `*.bcs`: routines with named slots,
+  labels, constants, option tables. A first-party assembler (std-only Rust, a build dependency inside the
+  prototype workspace) emits the image and a map file. It rejects out-of-range jumps and slots, arity
+  mismatches and unknown names at build time.
+- **Script chunks** use the same instruction set and the same loop. They are produced at run time by the
+  compiler program (4.7), never loaded from outside.
