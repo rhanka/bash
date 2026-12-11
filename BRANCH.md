@@ -14,7 +14,8 @@ indexing for top-level strings, and registered divergences V36-V38.
 - Make-only workflow; no AI/agent attribution (hook + CI).
 - Zero Python. All new text in English.
 - Slice budget: <= 1000 changed lines (hard cap 1500); every commit <= 150
-  hand-written lines; core gzip delta reported (spec cap +700 B gzip).
+  hand-written lines; report raw and gzip core deltas. The owner's December
+  11 decision sets slice caps at measured size plus 10%.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -78,6 +79,8 @@ indexing for top-level strings, and registered divergences V36-V38.
   - [x] One-pass span collection (`collect_spans`); shared `push_char`.
   - [x] Top-level strings indexed by UTF-16 unit (oracle case recorded).
   - [x] Register V37 depth cap and V38 coverage drops; renumber V31 to V36.
+- [ ] **Lot 4 — Review 129 R2 fix round**
+  - Limit replay to the six S4 cases and assert V38 coverage counts per case.
 - [x] **Lot N — Final validation**
   - [x] Merge `origin/main`; `make size` run: all caps and r1-r10 pass, the
     no-growth rows report +2895 B gzip, which needs a conductor raise.
