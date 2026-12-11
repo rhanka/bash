@@ -1,36 +1,44 @@
-# Lot SZ-BC — Feasibility test of a bytecode substrate for shell semantics and builtins
+# Lot SZ-BC — Feasibility test of the bytecode core, built on spike C0 (`sh2`)
 
-Lot spec for a measured experiment, not for a shipped feature. Authorities: `rules/MASTER.md`;
-`spec/lots/SZ.md` ("SZ": budget tree of section 2, interpreter paths of section 6, gates of section 8, slice
-rules of 9.1); `spec/SPEC_EVOL_BASH_SANDBOX.md` ("EVOL": D4, D7, D20, D21, D22, Annex H); the size map of lane
-`perf/sz-map` ("SZ-MAP", measured 2026-12-10 at `b284057ffe32`); the two answers to strategy competition B.
-Where this document and SZ differ, section 11.2 lists the amendment. Nothing in SZ is amended before the owner
-decides on the measured table of section 6.
+Lot spec for a measured experiment, not for a shipped feature. Revision 2: it answers the blocking findings
+of the first review of PR #142 and rebuilds the experiment on the two spikes that already exist, C0 (PR #95,
+`sh2`) and B1 (PR #93, Rust families). Authorities: `rules/MASTER.md`; `spec/lots/SZ.md` ("SZ": budget tree
+of section 2, interpreter paths of section 6, gates of section 8, spikes of 6.4 and 9.2);
+`spec/SPEC_EVOL_BASH_SANDBOX.md` ("EVOL": D4, D7, D20, D21, D22, Annex H); the size map of lane
+`perf/sz-map` ("SZ-MAP", measured 2026-12-10 at `b284057ffe32`); the branch files and lane reports of
+`spike/sz-c0` (read at `0ffed7a6b4`) and `spike/sz-b1` (read at `91329a8b3c`). Where this document and SZ
+differ, section 11.2 lists the amendment. Nothing in SZ is amended before the owner decides on the verdict.
 
 - **Owner decision (10/12, 20:20).** The size target stays: `P_total` <= 176,000 B gzip (0.5x of just-bash
   3.6.0 at 353,000 B) and `P_cold` <= 87,500 B. A feasibility test runs before any decision to rewrite the
   core as a small Rust substrate that executes compact bytecode and tables for shell semantics and builtins.
-- **Outcome.** One verdict table (section 6): `go`, `no-go` or `owner decision`, backed by CI measurements.
-  No byte of the shipped package changes.
-- **Branch.** Integration branch `spike/sz-bc`; one branch per builder lot (section 7). Spikes are not merged
-  into `main` (SZ 9.1); measurements are archived in the PR and in Track.
+- **What revision 2 changes.** No new prototype crate: the experiment extends `kernel/src/fiber/sh2.rs` and
+  measures what PR #95 left open. Every size in a threshold is a gzip file size or a difference of two file
+  sizes. The verdict is given per track (interpreter, programs), with mutually exclusive outcomes.
+- **Outcome.** One verdict table (section 6), backed by CI measurements. No byte of the shipped package
+  changes.
+- **Branch.** Integration branch `spike/sz-bc`, started from `spike/sz-c0`; one branch per builder lot
+  (section 7). Spikes are not merged into `main` (SZ 9.1); measurements are archived in the PR and in Track.
 - **Builder / review.** Assigned by the conductor per lot. Review: full PR review of each lot.
 
-Tags as in SZ: **(M)** measured, with source; **(E)** estimated from measured numbers, derivation given;
-**(U)** unverified assumption, with the lot that verifies it. No threshold of section 6 passes on an (E) or a
-(U) alone.
+Tags as in SZ: **(M)** measured in CI, or read from the source at the stated commit; **(L)** measured on
+a lane machine, not in CI: an input to the design, never gate evidence (SZ 8.1); **(E)** estimated from
+measured numbers, derivation given; **(U)** unverified assumption, with the lot that verifies it. No
+threshold of section 6 passes on an (L), an (E) or a (U) alone.
 
 ## 1. Lane rules
 
 1. Clean room. No reference source is read; `tmp/refs/` and `tmp/bench-engines/` are never opened by a lane.
    The reference runs only as a black box through its public API, in CI (SZ 8.1, EVOL D20).
-2. Zero third-party dependency. The prototype is `no_std` on Wasm with zero imports. Tools use Node built-ins
-   only. No Python, no Docker. Temporary files go under the git-ignored `tmp/`, never `/tmp`.
-3. Isolation (section 8). Nothing under `kernel/`, `host/`, `wit/`, `tools/`, `bench/`, `test/`, `types/` or
-   the root manifests changes. The shipped core stays byte-identical to its base commit in every lot.
+2. Zero third-party dependency. Tools use Node built-ins only. No Python, no Docker. Temporary files go under
+   the git-ignored `tmp/`, never `/tmp`.
+3. Isolation (section 8). `sh2` is compiled only under a cargo feature that is off by default. The default
+   build of every lot is byte-identical to the build of its base commit.
 4. Commits through `make commit`, in English, at most 150 changed lines each, without attribution trailers.
-   A lot is at most 1,000 changed lines (counting rule in 7.1).
-5. Sizes are gzip level 9 from Node `zlib`, the measure of `tools/size-gate.mjs` (`measureFile`).
+   A lot stays under its cap of 7.2 (counting rule in 7.1).
+5. Sizes are gzip level 9 from Node `zlib`, the measure of `tools/size-gate.mjs` (`measureFile`), taken on
+   whole optimized files. Raw bytes and function-body bytes are diagnostics only.
+6. Evidence is a GitHub-hosted CI run on the spike branch. Lane-machine numbers are development feedback.
 
 ## 2. Position
 
@@ -42,33 +50,60 @@ Tags as in SZ: **(M)** measured, with source; **(E)** estimated from measured nu
 | JS browser graph (eager 22,334 + lazy 9,510) | 31,844 B | M, SZ-MAP |
 | Family allocations / reserve | 74,500 B / 5,000 B | `size-budget.json` |
 | Projected gate total today | 510,736 B | M plus the caps above, SZ-MAP |
-| Growth of the approved parity work (about 25 commands) | about +65,000 B | E, conductor (competition prompt) |
+| Growth of the approved parity work (about 25 commands) | about +65,000 B | E, conductor |
 | Projected gate total at parity, current architecture | 575,736 B | E, sum of the rows above |
 | Target `P_total` / `P_cold` | 176,000 B / 87,500 B | owner |
-| Core after every incremental lot, central projection | 320,392 B and 347,100 B | E, the two competition answers |
+| `fiber/**` plus `fiber.rs`, named code bodies | 525,692 B raw, 49.4 % of code | M, SZ-MAP |
+| Same, gzip-equivalent at the shipped ratio 0.4045 | about 212,600 B | E |
+| Budget of the new interpreter (SZ 2.2, SZ P2) | 101,000 B raw = 41,410 B gzip at 0.41 | allocation |
+| Budget of the rest of the core (SZ 2.2) | 59,000 B raw = 24,190 B gzip at 0.41 | allocation |
 
-Both competition answers conclude `unreachable` for the current architecture: the core alone stays above the
-whole package target after every deduplication lot they could name. SZ-MAP locates the bytes (share of named
-code bodies, M): `fiber/**` plus `fiber.rs` 49.4 %, `mem/**` 10.2 %, `cmd/**` 9.2 %, glue and bindings 7.5 %,
-pattern, number, format and VFS engines 16.5 %.
+The interpreter is the largest single term: about 212,600 B gzip-equivalent against a budget of 41,410 B.
+No lever outside the interpreter closes that distance (SZ 5.6: about 245 KB gzip of core without interpreter
+work, E).
 
-### 2.2 What SZ already plans and what this lot adds
+### 2.2 What exists: spike C0, the `sh2` interpreter (PR #95, not merged)
 
-SZ 6.2 path R rewrites the interpreter as bytecode with one resumable loop. Commands stay compiled Rust in
-family modules behind `kapi` (SZ 4.2). Spike C0 and gate G-C0 (SZ 6.4) measure that path. SZ 4.6 rejects
-"commands in a bytecode DSL" on an estimated speed risk for M4.
+| Fact | Value | Tag |
+|---|---|---|
+| Source | `kernel/src/fiber/sh2.rs`, 894 lines, 773 outside its test module | M (read) |
+| Front end | own lexer (18 token kinds, stored in the existing `lexer::Token`); recursive-descent emitter; depth cap 64 | M (read) |
+| Bytecode | 15 opcodes; one opcode byte and 32-bit little-endian operands; absolute jump targets; one string pool | M (read) |
+| Loop | `Vm::run`: one work charge and one yield test per instruction, dispatch by `match` | M (read) |
+| Stage B file delta, `sh2` linked next to the current interpreter | +21,015 B raw, +8,931 B gzip-9 | L, base `34531ea91d`, before five rework commits |
+| Projection inputs | `W_full` 514,400, `W_A` 283,000, `W_B` 360,100, `F` 11,560 B raw | E: function lists, no named build |
+| Projection of a full interpreter (SZ 6.4 formula) | 25,100 B raw against the 101,000 B raw budget | E |
+| Backtest, stage A formula applied to stage B | -9.8 % | E |
+| Tests | 4 unit tests, 12 scripts | L |
+| Named-build rules after the rework | r1 36/49, r3 41/61, r5 0/6, r6 21/21, r4 3,596/3,599, r10 266/266 | L |
 
-The owner decision of 10/12 puts that rejected alternative under measurement. SZ-BC tests a wider hypothesis,
-in three parts:
+Two corrections to the figures quoted from PR #95:
 
-- **H1, density.** Shell semantics and builtin behaviour, written as programs for one small interpreter, take
-  at most a quarter of the bytes of today's compiled code for the same behaviour, substrate included.
-- **H2, bounded substrate.** The fixed Rust part stays small and grows slowly when features are added.
-- **H3, speed.** Per-byte work stays in Rust primitives, so start-up and per-builtin speed stay inside the
-  thresholds of section 6.
+- **Units.** The PR body gives "25,100 B gzip against about 101,000 B for the current one". The lane report
+  gives both numbers in raw code-plus-data bytes, and 101,000 B is the SZ 2.2 budget of the *new*
+  interpreter. The current interpreter is `W_full` (514,400 B raw, E). At the ratio 0.41 the projection is
+  about 10,300 B gzip against a budget of 41,410 B. This spec uses the lane report's units.
+- **Basis.** `W_A` and `W_B` are whole-function lists: stage B is credited with 70 % of the current
+  interpreter because it touches those functions, while it implements one arm of several of them
+  (`eval_arith_core` is counted in full for `+` and `-` on two operands). The scale factor
+  `W_full / W_B` = 1.43 therefore says that the whole language costs 43 % more than stage B. The 25,100 B
+  figure is a low reading, and section 5 replaces its denominator by a measured one.
 
-SZ-BC measures H1 and H3 on a vertical slice and gives a first reading of H2 from three nested stages. It does
-not replace G-C0 or G-B1; question Q6 asks the owner how the three spikes are ordered.
+### 2.3 What exists: spike B1, Rust families on the core's memory (PR #93, not merged)
+
+| Fact | Value | Tag |
+|---|---|---|
+| Per-module overhead (file minus code minus data) | `dev` 160, `re` 511, `fs` 271, `tp` 256 B raw; SZ P3 allows 1,500 | L |
+| Core delta for the `k.*` exports | +177 B raw, +133 B gzip | L |
+| Core delta for the table dispatch of `grep` | +4,680 B raw, +1,993 B gzip | L |
+| `kapi_proj` | 354 B | L; computed while 11 of the 13 `k.*` services are stubs: SZ P8 stays (U) |
+| `P_total` with the pilots | 446,839 B = monolith 419,705 + families 27,134 | L; the regex engine is present twice, in `re` and in the core |
+| Call cost, M4 `grep -c`, split against monolith | one sample: 0.221 ms against 0.209 ms | L, info only |
+| M2 with families, M1c, RSS, browser | not measured | — |
+| Second Rust target `wasm32-unknown-unknown` | required by the link | L (OD2) |
+
+B1 shows that the link works and that a module costs a few hundred bytes. It does not reduce the total by
+itself: the families contain today's code, and the 27,134 B above are a second copy of the regex engine.
 
 ### 2.3 Facts of the current core that bind the design (M, read from `kernel/src` at `9a3a1fab6`)
 
