@@ -17,8 +17,8 @@ the existing `no_std` kernel, stacked on `feat/l6a-1b` (PR #132).
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `kernel/src/fiber/unset.rs`, `kernel/src/fiber/unset_tests.rs` (new)
-  - `kernel/src/fiber/scope.rs`, `kernel/src/fiber/vm.rs`, `kernel/src/fiber/array.rs`, `kernel/src/fiber/decl.rs`
+  - `kernel/src/fiber/unset.rs`, `kernel/src/fiber/unset_tests.rs` (new), `kernel/src/fiber/decl_tests.rs` (`check` visibility only)
+  - `kernel/src/fiber/scope.rs`, `kernel/src/fiber/vm.rs`, `kernel/src/fiber/array.rs`, `kernel/src/fiber/decl.rs` (`ref_end` visibility), `kernel/src/fiber/xform.rs` (`${r@a}` on a nameref)
   - `kernel/src/fiber.rs` (module declarations only)
   - `test/cases/l6a/**`
   - `test/parity/l6a.test.mjs`, `test/parity/exclusions.json` (rows `V42`-`V45` and any minimal deferral)
@@ -46,11 +46,11 @@ the existing `no_std` kernel, stacked on `feat/l6a-1b` (PR #132).
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Merge `origin/main`; baseline release build; core gzip 446,695.
-- [ ] **Lot 1 — Oracle cases and divergence rows**
-  - [ ] Cases `12`-`15`, `40`, `42`, `47`, `57` recorded with the black-box adapter; rows `V42`-`V45`.
-- [ ] **Lot 2 — `unset` implementation**
-  - [ ] Variable-first, flags, nameref, subscripts, cell retire, temp-env peel.
-  - [ ] Native tests (`>= 20`), parity file wiring, direct divergence assertions.
+- [x] **Lot 1 — Oracle cases and divergence rows**
+  - [x] Cases `12`-`15`, `40`, `42`, `47`, `57` recorded with the black-box adapter; rows `V42`-`V45`.
+- [x] **Lot 2 — `unset` implementation**
+  - [x] Variable-first, flags, nameref, subscripts, cell retire, temp-env peel.
+  - [x] Native tests (`>= 20`), parity file wiring, direct divergence assertions.
 - [ ] **Lot N — Final validation**
   - [ ] Merge `origin/main`; size gate as CI does; release build green.
   - [ ] Gzip and R4 delta recorded in `tmp/REPORT.md`; bundle written to `tmp/lane.bundle`.
