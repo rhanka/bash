@@ -11,6 +11,7 @@ pub(crate) mod date_parse;
 pub(crate) mod fs_err;
 mod inputs;
 pub(crate) mod lines;
+pub(crate) mod mode_fmt;
 pub(crate) mod slice;
 mod slice_opts;
 mod slice_scan;

@@ -21,6 +21,12 @@
       "script": "cp a.txt p1.txt; cat p1.txt | head -n 1"
     },
     {
+      "script": "stat -c '%s' p1.txt | cat"
+    },
+    {
+      "script": "readlink -f p1.txt | wc -c"
+    },
+    {
       "script": "cp -v a.txt /home/user/p3.txt | cat"
     }
   ]

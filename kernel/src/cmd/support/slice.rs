@@ -36,6 +36,11 @@ pub(crate) struct SliceFrame {
     pub(crate) dst_real: Option<KBytes>,
     pub(crate) out: KVec<u8>,
     pub(crate) err: KVec<u8>,
+    // `readlink`/`stat` reuse (BR-s6c-EX1): `cur_dest` holds the canonical path,
+    // `dst_real` the visited set (`readlink`) or the format (`stat`), `count.value`
+    // the hop count; none of the cp-only fields is touched under another `cmd`.
+    // `cp` flush cursor (BR109-EX1 addendum): chunk offset and whole-buffer length
+    // check done, so a yield mid-flush resumes the chunked flush without rewriting.
     pub(crate) fpos: usize,
     pub(crate) fchecked: bool,
 }
@@ -69,6 +74,17 @@ fn copy_seg(dst: &mut [u8], filled: &mut usize, seg: &[u8], seg_start: usize, po
 }
 
 impl SliceFrame {
+    /// Shared suspend tail (review size saving 1): box the folded frame and suspend
+    /// it unless the first resume already finished, paying this code once.
+    #[inline(never)]
+    pub(crate) fn finish(self, ctx: &mut CmdCtx<'_>, poll: CmdPoll) -> Result<CmdPoll, Fail> {
+        if !matches!(poll, CmdPoll::Done(_)) {
+            let boxed = KBox::try_new_in(self, ctx.live_budget()).map_err(|(_, e)| e)?;
+            ctx.suspend(dyn_frame(boxed));
+        }
+        Ok(poll)
+    }
+
     fn prepare_output(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let mut total: u64 = 0;
         for (i, ((inp, &start), &end)) in self.inputs.inputs().iter().zip(self.range_starts.iter()).zip(self.range_ends.iter()).enumerate() {
@@ -169,13 +185,14 @@ impl CmdFrame for SliceFrame {
 
 /// Entry point shared by `head` (`head = true`) and `tail` (`head = false`).
 #[inline(never)]
-pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, cmd: &'static str, flags: u8, operands: KVec<KBytes>, dest_is_dir: bool, cphase: u8) -> Result<SliceFrame, Fail> {
+pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, cmd: &'static str, flags: u8, operands: KVec<KBytes>, dest_is_dir: bool, cphase: u8, format: Option<KBytes>) -> Result<SliceFrame, Fail> {
     let inputs = Inputs::new(ctx, cmd, operands, Dash::Path)?;
     let mut frame = line_frame(K_CP, inputs, ctx.live_budget());
     frame.cmd = cmd;
     frame.flags = flags;
     frame.dest_is_dir = dest_is_dir;
     frame.cphase = cphase;
+    frame.dst_real = format;
     Ok(frame)
 }
 
@@ -193,9 +210,5 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
     frame.slice_count = opts.count;
     frame.show_headers = show_headers;
     let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    frame.finish(ctx, poll)
 }

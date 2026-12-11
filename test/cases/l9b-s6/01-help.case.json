@@ -25,6 +25,12 @@
     },
     {
       "script": "ln --help"
+    },
+    {
+      "script": "readlink --help"
+    },
+    {
+      "script": "stat --help"
     }
   ]
 }

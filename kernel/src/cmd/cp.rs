@@ -1,6 +1,6 @@
 // `cp` and the shared resumable machine of `mv` and `ln` (spec L9b sections 5.26-5.28).
 use super::support::{cp_frame, fs_err, SliceFrame};
-use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
+use super::{support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::{Code, Kind};
 use crate::limits::{I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
@@ -15,6 +15,8 @@ pub(crate) const F_NO_CLOBBER: u8 = 2;
 pub(crate) const F_VERBOSE: u8 = 4;
 pub(crate) const F_SYMBOLIC: u8 = 8;
 pub(crate) const F_FORCE: u8 = 16;
+/// `readlink -f` bit on the shared frame (per-command flag namespace, like `cp` bits).
+pub(crate) const F_CANON: u8 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -239,13 +241,9 @@ pub(crate) fn start_loop(
         Mode::Mv => "mv",
         Mode::Ln => "ln",
     };
-    let mut frame = cp_frame(ctx, name, flags, operands, dest_is_dir, phase)?;
+    let mut frame = cp_frame(ctx, name, flags, operands, dest_is_dir, phase, None)?;
     let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    frame.finish(ctx, poll)
 }
 
 fn constructed_dest(dest: &[u8], src: &[u8], budget: &crate::mem::Budget) -> Result<KBytes, Fail> {
@@ -297,6 +295,13 @@ impl Loop {
         self.cphase = if self.inputs.index().saturating_add(1) >= self.inputs.operands().len() { P_DONE } else { P_SRC_STAT };
     }
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
+        if self.cmd == "stat" {
+            return Ok(VfsAccess::stat(ctx, self.src(), true)?);
+        }
+        if self.cmd == "readlink" {
+            let path = if self.flags & F_CANON != 0 { self.cur_dest.as_slice() } else { self.src() };
+            return Ok(VfsAccess::read_link(ctx, path)?);
+        }
         let mode = self.mode();
         Ok(match mode {
             Mode::Cp | Mode::Mv => match self.cphase {
@@ -465,9 +470,11 @@ impl Loop {
                         *self.inputs.access() = None;
                         match reply {
                             Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
-                            ready => match self.mode() {
-                                Mode::Cp | Mode::Mv => self.reply_cp(ctx, phase, ready)?,
-                                Mode::Ln => self.reply_ln(ctx, phase, ready)?,
+                            ready => match self.cmd {
+                                "stat" => self.reply_stat(ctx, ready)?,
+                                "readlink" => self.reply_readlink(ctx, ready)?,
+                                "ln" => self.reply_ln(ctx, phase, ready)?,
+                                _ => self.reply_cp(ctx, phase, ready)?,
                             },
                         }
                     }
