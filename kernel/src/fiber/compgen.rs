@@ -854,8 +854,41 @@ impl Fiber {
 
     #[inline(never)]
     pub(super) fn compgen_continue(&mut self, c: KBox<CompgenCollect>) -> Result<Option<Step>, Fail> {
-        let _ = KBox::into_inner(c);
-        Ok(None)
+        let mut c = KBox::into_inner(c);
+        match c.mode {
+            MODE_F => {
+                if !c.discard {
+                    self.compgen_collect_reply(&mut c.state)?;
+                }
+                if let Some(saved) = c.saved.take() {
+                    self.compgen_restore_comp(saved)?;
+                }
+                if c.discard {
+                    return Ok(None);
+                }
+                let mut st = core::mem::replace(&mut c.state, CompgenState::new(&self.live));
+                Ok(Self::compgen_step_of(self.compgen_advance(&mut st)?))
+            }
+            MODE_W => {
+                let prog = c.prog.clone().ok_or(Fail::Unsupported("compgen: word program"))?;
+                let wid = c.word.ok_or(Fail::Unsupported("compgen: word id"))?;
+                let mut slot = c.slot.take();
+                let mut fields = KVec::new_in(&self.live);
+                if self.compgen_piece_run(&prog, wid, &mut slot, &mut fields)? {
+                    for f in fields.iter() {
+                        if c.state.word.as_ref().is_none_or(|w| f.starts_with(w)) {
+                            self.compgen_push_cand(&mut c.state, f)?;
+                        }
+                    }
+                    c.state.piece_idx += 1;
+                    let mut st = core::mem::replace(&mut c.state, CompgenState::new(&self.live));
+                    return Ok(Self::compgen_step_of(self.compgen_advance(&mut st)?));
+                }
+                c.slot = slot;
+                Ok(Self::compgen_step_of(self.compgen_suspend_w(c)?))
+            }
+            _ => Ok(None),
+        }
     }
 }
 fn compgen_listing_needed(st: &CompgenState) -> bool {
