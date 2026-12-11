@@ -672,29 +672,35 @@ result.
 
 - **Two timings.** `e`, end to end: the facade's `exec`. `k`, kernel time: the sum of the durations of the
   core export calls of that exec, taken by a wrapper that the harness installs through the internal kernel
-  option, identical for `sh2` and `cur`. Ratios between `sh2` and `cur` are gated on `k`: the host cost
-  that both share inside `e` would pull a ratio towards 1. `ref` has only `e`.
+  option, identical for every engine of this repository. Ratios between two such engines are gated on `k`:
+  the host cost that both share inside `e` would pull a ratio towards 1. `ref` has only `e`.
 - **Equal conditions.** Timed runs use unbounded fuel and limits that no engine reaches. For each cell the
   harness records the number of export calls, the host requests by kind and the bytes in and out. A row
-  that compares `sh2` with `cur` is valid only if these are equal. Fuel slices are measured apart (row Y).
+  that compares two engines of this repository is valid only if these are equal. Fuel slices are measured
+  apart (row Y).
+- **Equal pruning.** A row on whole-module properties (start, RSS) compares modules reduced by the same
+  rule on the same corpus: `new-only` and `new-only*` against `cur-only`. `cur-only / base` is reported
+  beside them: it is the effect of pruning alone.
 - **Cold start is measured directly**, in fresh processes, on real modules. Nothing is synthesized.
 
 | Id | Workload | Engines | Quantity |
 |---|---|---|---|
-| M1 | fresh process: import, constructor, first `echo hi`; 30 processes x 3 seeds | `sh2-only`, `base`, `ref` | ms |
-| M2 | warm `new Bash()`, method of `bench/` | `sh2-only`, `base`, `ref` | ms |
+| M1 | fresh process: import, constructor, first `echo hi`; 30 processes x 3 seeds | `new-only`, `new-only*`, `cur-only`, `base`, `ref` | ms |
+| M2 | warm `new Bash()`, method of `bench/` | as M1 | ms |
 | M3a | `echo hi`, method of `bench/` | `sh2`, `cur`, `base`, `ref` | `k` and `e` |
 | M3b | 1,000 iterations. Form F: `for i in <1,000 words>; do true; done`. Form W, once stage D exists: `while` with `$((i+1))` and `[[ != ]]` | `sh2`, `cur`, `base`, `ref` | `k` and `e` |
-| M4 | lines of 40 bytes on standard input: `grep -c hit` (today's command behind the interface), `wc -l` and `cut -d, -f2` (programs) | `sh2`, `cur`, `ref` | `k` and `e` at 10,000 lines; slope per line from 1,000 and 10,000 |
-| M5 | RSS delta after the first exec, Annex H method | `sh2-only`, `base`, `ref` | bytes |
+| M4g | lines of 40 bytes on standard input: `grep -c hit`, today's command behind the interface | `sh2`, `cur`, `ref` | `k` and `e` at 10,000 lines; slope per line from 1,000 and 10,000 |
+| M4p | same input: `wc -l` and `cut -d, -f2` | `prog`, `nat`, `ref` | as M4g |
+| M5 | RSS delta after the first exec, Annex H method | as M1 | bytes |
 | L1 | script of `echo hi` lines, 100 and 1,000 | `sh2`, `cur`, `ref` | slope per command, compilation included |
 | L2 | `v=a; echo "$v" \| wc -c`, repeated 100 and 1,000 times | `sh2`, `cur`, `ref` | slope per pipeline |
 | L3 | `x=$(echo $(echo a))`, repeated 100 and 1,000 times | `sh2`, `cur`, `ref` | slope per nested evaluation |
 | L4 | a function called in a loop, 1,000 and 10,000 calls | `sh2`, `cur`, `ref` | slope per call |
 | Y | M3b form F with a fuel slice of 4,096 | `sh2`, `cur` | time per slice, reported |
 
-`sed`, `awk` and `sort` of M4 do not exist in today's core: `N-A`. In the `wc` and `cut` rows, `sh2` is
-build `prog2`, where the programs replace the commands, and `cur` runs today's Rust commands.
+`sed`, `awk` and `sort` of M4 do not exist in today's core: `N-A`. In M4p both engines run `sh2`: `prog`
+serves the command by a routine and `nat` by today's Rust command. The current VM takes no part in the
+program rows.
 
 - **Rounds.** A CI job runs five rounds; a round times every cell once, in an order rotated per round. A
   cell has at least 1,000 samples and 2 s (200 samples for the 10,000-line cells). The job value of a row is
@@ -703,19 +709,30 @@ build `prog2`, where the programs replace the commands, and `cur` runs today's R
 - **Valid slope.** For each engine and in every round, the time at the larger size is at least three times
   the time at the smaller size, and the spread of the row is at most 0.20. Otherwise both sizes are
   multiplied by four, once, and the job is rerun. A row still not valid reads `invalid`.
-- **Controls.** `cur / base` on M3a and M3b lies within 0.95 to 1.05. The reference's value of M1, M2 and
+- **Controls.** `cur / base` on M3a and M3b, and `prog / nat` on M3a, lie within 0.95 to 1.05. The
+  reference's value of M1, M2 and
   M3a lies within 0.6x to 1.25x of its recorded value (SZ 8.3); for the new workloads the judged run of lot
   BC-3 records the value. A run that misses a control is void and is rerun, at most three times.
 
 ### 5.7 Heap
 
-Live bytes are read through the limit itself, with no new export: for a script and an interpreter, a
-bisection on `maxLiveBytes` finds the smallest value at which the exec succeeds (point PT12). Both
-interpreters allocate through the same budgets, so the two readings are comparable.
+Each script runs on a fresh instance of `K`, once per interpreter. Three readings are taken.
+
+- **Allocator reading `A` (gated).** `high-water` of the existing `usage()` call after the exec, minus
+  `used` before it. These counters belong to the wrapper around the global allocator (`mem/ceiling.rs`, M,
+  read): they see every allocation of the instance, including the source text, the compile stack, the
+  chunks, the pool, the frames and the buffers, and they do not depend on the budget accounting of either
+  interpreter (point PT17).
+- **Budget reading `B`.** A bisection on `maxLiveBytes` finds the smallest value at which the exec
+  succeeds (point PT12).
+- **Accounting gap `U = A - B`.** Live bytes that the limit does not see. A large gap for `sh2` means that
+  `maxLiveBytes` does not bound its memory.
+
+The size of memory 0 after the exec is reported with them.
 
 | Id | Script | Reading |
 |---|---|---|
-| MEM1 | 1,000 distinct simple commands | compile-dominated: stands for "live heap after compile" (SZ 6.3) |
+| MEM1 | one group `{ ...; }` of 1,000 distinct simple commands | one statement, so its whole chunk is live: stands for "live heap after compile" (SZ 6.3) |
 | MEM2 | 200 function definitions, then one call | code that must stay live |
 | MEM3 | M3b form F at 1,000 and at 10,000 iterations | growth per iteration |
 
@@ -729,7 +746,7 @@ interpreters allocate through the same budgets, so the two readings are comparab
   `sh2` appears in the r1, r3, r5, r6 or r10 lists.
 - **Rules without a gate.** R2 by the existing `size_of` test; R7, R9 and R11 by the option and name tables
   of 4.6 and 4.8; R8 and R13 by review. The report lists the 15 largest functions of `sh2`.
-- **Reproducibility.** Two CI builds from an empty cache give byte-identical `K0`, `K` and reduced modules.
+- **Reproducibility.** Two CI builds from an empty cache give byte-identical `K0`, `K` and measured modules.
 
 ## 6. Verdict
 
