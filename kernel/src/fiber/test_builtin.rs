@@ -109,7 +109,14 @@ fn parse_unary(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<NodeKind>
         return Ok(());
     }
     if args[*pos].as_slice() == b"(" {
+        let paren = *pos;
         *pos += 1;
+        if *pos >= args.len() || args[*pos].as_slice() == b")" {
+            // An empty group `( )` is true; a `(` with nothing after it is false (reference quirks).
+            let node = if *pos >= args.len() { push_node(nodes, NodeKind::False)? } else { *pos += 1; push_node(nodes, NodeKind::Str(paren))? };
+            *val = Some(if flip { push_node(nodes, NodeKind::Not(node))? } else { node });
+            return Ok(());
+        }
         stack.try_push(PTask::ContGroup(flip))?;
         stack.try_push(PTask::Bin(false))?;
         return Ok(());
@@ -120,11 +127,11 @@ fn parse_unary(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<NodeKind>
     Ok(())
 }
 
-fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<NodeKind>) -> Result<Result<usize, ParseErr>, Fail> {
+fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], start: usize, nodes: &mut KVec<NodeKind>) -> Result<Result<usize, ParseErr>, Fail> {
     let budget = ctx.live_budget().clone();
     let mut stack: KVec<PTask> = KVec::new_in(&budget);
     stack.try_push(PTask::Bin(false))?;
-    let (mut pos, mut val) = (0usize, None::<usize>);
+    let (mut pos, mut val) = (start, None::<usize>);
     while let Some(task) = stack.pop() {
         match task {
             PTask::Bin(and) => {
@@ -149,10 +156,11 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<NodeKin
                 } else { val = combined; }
             }
             PTask::ContGroup(flip) => {
-                let Some(v) = val.take() else { return Ok(Err(ParseErr::MissingParen)) };
-                if !arg_is(args, pos, b")") { return Ok(Err(ParseErr::MissingParen)); }
-                pos += 1;
-                val = Some(if flip { push_node(nodes, NodeKind::Not(v))? } else { v });
+                let v = val.take();
+                // A `(` without a matching `)` extends to the end of the argument list (reference quirk).
+                if arg_is(args, pos, b")") { pos += 1; }
+                let node = match v { Some(v) => v, None => push_node(nodes, NodeKind::False)? };
+                val = Some(if flip { push_node(nodes, NodeKind::Not(node))? } else { node });
             }
         }
     }
@@ -166,35 +174,38 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<NodeKin
 
 enum TestTask { EvalNode(usize), Not, LogicNode { and: bool, rhs: usize } }
 
-fn unary2_node(args: &[KBytes], nodes: &mut KVec<NodeKind>) -> Result<usize, Fail> {
-    let a0 = args[0].as_slice();
-    if a0 == b"!" {
-        let s = push_node(nodes, NodeKind::Str(1))?;
-        return push_node(nodes, NodeKind::Not(s));
-    }
-    if let Some(u) = unary_kind(a0) { return push_node(nodes, NodeKind::Unary(u, 1)); }
-    push_node(nodes, NodeKind::False)
-}
-
+/// Reference entry dispatch: arity forms of 1-4 arguments of `args[start..end]`, then the descent.
+/// A 2-argument `(` form is the only parse error; `!`-prefixed 3/4 forms negate the inner form.
 #[inline(never)]
-fn parse_entry(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<NodeKind>) -> Result<Result<usize, ParseErr>, Fail> {
-    let n = args.len();
-    if n == 1 { return Ok(Ok(push_node(nodes, NodeKind::Str(0))?)); }
-    if n == 2 && args[0].as_slice() != b"(" { return Ok(Ok(unary2_node(args, nodes)?)); }
-    match parse_descent(ctx, args, nodes)? {
-        Err(e) => Ok(Err(e)),
-        Ok(root) => {
-            let t = match nodes[root] {
-                NodeKind::Binary(..) if n == 3 => Some(root),
-                NodeKind::Not(inner) if n == 4 && args[0].as_slice() == b"!" => Some(inner),
-                _ => None,
-            };
-            if let Some(t) = t {
-                if let NodeKind::Binary(op, l, rr, _) = nodes[t] { nodes[t] = NodeKind::Binary(op, l, rr, true); }
-            }
-            Ok(Ok(root))
+fn parse_entry(ctx: &mut CmdCtx<'_>, args: &[KBytes], start: usize, end: usize, nodes: &mut KVec<NodeKind>) -> Result<Result<usize, ParseErr>, Fail> {
+    let n = end - start;
+    if n == 0 { return Ok(Ok(push_node(nodes, NodeKind::False)?)); }
+    if n > 4 { return parse_descent(ctx, args, start, nodes); }
+    let first = args[start].as_slice();
+    if n == 1 { return Ok(Ok(push_node(nodes, NodeKind::Str(start))?)); }
+    if n == 2 {
+        if first == b"!" {
+            let s = push_node(nodes, NodeKind::Str(start + 1))?;
+            return Ok(Ok(push_node(nodes, NodeKind::Not(s))?));
+        }
+        if let Some(u) = unary_kind(first) { return Ok(Ok(push_node(nodes, NodeKind::Unary(u, start + 1))?)); }
+        return Ok(if first == b"(" { Err(ParseErr::MissingParen) } else { Ok(push_node(nodes, NodeKind::False)?) });
+    }
+    if n == 3 {
+        if let Some(op) = binary_op_of_arg(args[start + 1].as_slice()) {
+            return Ok(Ok(push_node(nodes, NodeKind::Binary(op, start, start + 2, true))?));
         }
     }
+    if first == b"!" {
+        return Ok(match parse_entry(ctx, args, start + 1, end, nodes)? {
+            Ok(v) => Ok(push_node(nodes, NodeKind::Not(v))?),
+            Err(e) => Err(e),
+        });
+    }
+    if first == b"(" && arg_is(args, end - 1, b")") {
+        return parse_entry(ctx, args, start + 1, end - 1, nodes);
+    }
+    parse_descent(ctx, args, start, nodes)
 }
 
 struct TestFrame {
@@ -249,7 +260,7 @@ impl TestFrame {
                 UnKind::Z => { let v = self.args[ai].is_empty(); self.pv(v)?; }
                 UnKind::N => { let v = !self.args[ai].is_empty(); self.pv(v)?; }
                 UnKind::Opt => { let v = ctx.fiber.eval_cond_option(&self.args[ai]); self.pv(v)?; }
-                UnKind::Var => match ctx.fiber.eval_cond_var_set(&self.args[ai]) {
+                UnKind::Var => match ctx.fiber.test_var_set(&self.args[ai]) {
                     Ok(v) => self.pv(v)?,
                     Err(e) if e.is_limit() => return Err(e),
                     Err(other) => self.cond_abort(ctx, other)?,
@@ -314,7 +325,7 @@ impl TestFrame {
             }
             if !self.parsed {
                 self.parsed = true;
-                match parse_entry(ctx, &self.args, &mut self.nodes)? {
+                match parse_entry(ctx, &self.args, 0, self.args.len(), &mut self.nodes)? {
                     Ok(root) => self.pt(TestTask::EvalNode(root))?,
                     Err(ParseErr::TooMany) => { ctx.fiber.write_out(Chan::Stderr, b"test: too many arguments\n")?; return Ok(CmdPoll::Done(2)); }
                     Err(ParseErr::MissingParen) => { ctx.fiber.write_out(Chan::Stderr, b"test: '(' without matching ')'\n")?; return Ok(CmdPoll::Done(2)); }
@@ -344,6 +355,17 @@ impl CmdFrame for TestFrame {
 }
 
 impl Fiber {
+    /// `test -v <name>`: the shared `[[ -v ]]` helper plus the two answers the S1 snapshots pin
+    /// (`-v 0`/`-v 00` false, a dangling nameref true), which keep `[[ -v ]]` at its L5 behaviour.
+    fn test_var_set(&mut self, name: &[u8]) -> Result<bool, Fail> {
+        let n = crate::util::parse_u64(name);
+        if n == Some(0) { return Ok(false); }
+        if self.eval_cond_var_set(name)? { return Ok(true); }
+        if n.is_some() { return Ok(false); }
+        let resolved = self.deref_name(name)?;
+        Ok(resolved.as_slice() != name && self.arrays.has_attr(name, VarAttrs::NAMEREF))
+    }
+
     pub(super) fn exec_test_builtin(&mut self, raw: &[KBytes]) -> Result<Flow, Fail> {
         let mut args = KVec::with_capacity_in(raw.len(), &self.live)?;
         for a in raw { args.try_push(bytes_in(a, &self.live)?)?; }
