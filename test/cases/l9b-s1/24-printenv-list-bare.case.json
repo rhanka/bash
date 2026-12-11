@@ -1,0 +1,18 @@
+{
+  "env": {
+    "MYA": "1",
+    "MYB": "two"
+  },
+  "id": "l9b-s1/24-printenv-list-bare",
+  "steps": [
+    {
+      "script": "printenv"
+    }
+  ],
+  "tags": [
+    "s1",
+    "printenv",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b1-1): bare printenv lists exported variables only"
+}

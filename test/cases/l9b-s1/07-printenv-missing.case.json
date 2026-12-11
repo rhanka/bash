@@ -1,0 +1,23 @@
+{
+  "env": {
+    "MYA": "1",
+    "MYB": "two"
+  },
+  "id": "l9b-s1/07-printenv-missing",
+  "steps": [
+    {
+      "script": "printenv NOPE"
+    },
+    {
+      "script": "printenv MYA NOPE MYB"
+    },
+    {
+      "script": "C=3 printenv C"
+    }
+  ],
+  "tags": [
+    "s1",
+    "printenv"
+  ],
+  "title": "printenv missing names and prefix assignment"
+}

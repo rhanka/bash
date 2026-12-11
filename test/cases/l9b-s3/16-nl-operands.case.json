@@ -1,0 +1,6 @@
+{ "id": "l9b-s3/16-nl-operands", "title": "missing operand keeps numbering of printed inputs", "tags": ["l9b-s3","nl","divergence"], "cwd": "/home/user"
+, "files": {"/home/user/f1.txt":"f1a\nf1b\nf1c\nf1d\n","/home/user/f2.txt":"f2a\nf2b\n"}
+, "steps": [
+  {"script":"nl f1.txt nope.txt f2.txt"},
+  {"script":"nl nope.txt"}
+]}

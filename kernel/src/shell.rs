@@ -211,11 +211,12 @@ impl Shell {
         if self.cwd.as_slice() != b"/" {
             let _ = self.mkdir(&self.cwd);
         }
-        for command in self.commands.iter() {
-            self.stub(command.name);
-        }
+        // A growing default registry must not crowd out explicitly registered commands.
         for name in self.custom.borrow().iter() {
             self.stub(name.as_str());
+        }
+        for command in self.commands.iter() {
+            self.stub(command.name);
         }
         Ok(())
     }
