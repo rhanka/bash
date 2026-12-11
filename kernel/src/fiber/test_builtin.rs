@@ -183,7 +183,15 @@ impl TestFrame {
         self.tasks.clear();
     }
 
-    fn cond_abort(&mut self, ctx: &mut CmdCtx<'_>, msg: &[u8], suffix: &[u8], code: i32) -> Result<(), Fail> {
+    fn cond_abort(&mut self, ctx: &mut CmdCtx<'_>, e: Fail) -> Result<(), Fail> {
+        let (msg, suffix, code): (&[u8], &[u8], i32) = match &e {
+            Fail::Arith(m) => (m, b"", 1),
+            Fail::Nounset(n) => (n, b": unbound variable", 2),
+            Fail::BadSubstitution(t) => (t, b"", 2),
+            Fail::ParamExit(_) => (b"exit", b"", 2),
+            Fail::IndirectUnset(n) => (n, b": invalid variable name", 2),
+            _ => return Err(e),
+        };
         if !ctx.fiber.out_len_ok((31 + msg.len() + suffix.len()) as u64) { return Err(Fail::Output); }
         ctx.fiber.write_out(Chan::Stderr, b"bash: conditional expression: ")?;
         ctx.fiber.write_out(Chan::Stderr, msg)?;
@@ -193,6 +201,7 @@ impl TestFrame {
         Ok(())
     }
 
+    #[inline(never)]
     fn eval_node(&mut self, ctx: &mut CmdCtx<'_>, id: usize) -> Result<(), Fail> {
         match self.nodes[id].kind {
             NodeKind::False | NodeKind::Missing => self.vals.try_push(false)?,
@@ -207,12 +216,7 @@ impl TestFrame {
                 UnKind::Var => match ctx.fiber.eval_cond_var_set(&self.args[ai]) {
                     Ok(v) => self.vals.try_push(v)?,
                     Err(e) if e.is_limit() => return Err(e),
-                    Err(Fail::Arith(m)) => self.cond_abort(ctx, &m, b"", 1)?,
-                    Err(Fail::Nounset(n)) => self.cond_abort(ctx, &n, b": unbound variable", 2)?,
-                    Err(Fail::BadSubstitution(t)) => self.cond_abort(ctx, &t, b"", 2)?,
-                    Err(Fail::ParamExit(_)) => self.cond_abort(ctx, b"exit", b"", 2)?,
-                    Err(Fail::IndirectUnset(n)) => self.cond_abort(ctx, &n, b": invalid variable name", 2)?,
-                    Err(other) => return Err(other),
+                    Err(other) => self.cond_abort(ctx, other)?,
                 },
                 UnKind::File(TestOp::CharDevice) => { let v = is_char_device(ctx.vfs(), ctx.cwd(), &self.args[ai]); self.vals.try_push(v)?; }
                 UnKind::File(TestOp::NotStored) => self.vals.try_push(false)?,
