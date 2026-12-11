@@ -1,10 +1,7 @@
 {
   "case": "l6b1/getopts-cursor-init",
-  "caseHash": "ab5a72c30981b61de4f18568a1b9dcd072d9aa4983f728c0845d50f5104fada1",
+  "caseHash": "33eb0133695938ee1f661387953ed8cf48d05083e8950ba34bec987d48ac8cda",
   "coverage": [
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:unset",
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
