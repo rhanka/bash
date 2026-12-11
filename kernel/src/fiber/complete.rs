@@ -1,14 +1,16 @@
 //! `complete` and `compopt` builtins (L6b-1 S6, spec section 5.7): the
 //! completion-spec registry only stores specs; nothing here ever runs one.
+//!
+//! Storage shape (size gate r10: zero new drop-glue types): the registry is
+//! a `KVec<(KBytes, KBytes)>` of command name to encoded spec blob, plus one
+//! encoded blob for the `-D` default (empty bytes = no default spec). A blob
+//! is the four optional fields (`action`, `wordlist`, `function`, `command`;
+//! flag byte, length, bytes) then every `-o` option (count, length, bytes).
 use super::completion::COMPLETE_OPTS;
 use super::xform::quote_shell_word;
 use super::*;
-use crate::mem::{Budget, KBox, KBytes, KVec, MemResult, TryClone};
+use crate::mem::{KBytes, KVec, TryClone};
 use crate::util::bytes_in;
-
-/// The registry pair a subshell saves aside: named specs in registration
-/// order and the `-D` spec.
-pub(super) type CompRegistry = (KVec<(KBytes, CompSpec)>, Option<KBox<CompSpec>>);
 
 fn opt_valid(name: &[u8]) -> bool {
     let mut rest = COMPLETE_OPTS;
@@ -26,25 +28,121 @@ fn opt_valid(name: &[u8]) -> bool {
     false
 }
 
+fn put_len(out: &mut KBytes, n: usize) -> Result<(), Fail> {
+    Ok(out.try_extend_from_slice(&(n as u32).to_le_bytes())?)
+}
+
+fn get_len(b: &[u8], pos: &mut usize) -> usize {
+    let mut v = 0usize;
+    for i in 0..4 {
+        v |= (*b.get(*pos + i).unwrap_or(&0) as usize) << (8 * i);
+    }
+    *pos += 4;
+    v
+}
+
+/// Borrowed view of one encoded spec blob (no owned parts).
+struct SpecView<'a> {
+    wordlist: Option<&'a [u8]>,
+    function: Option<&'a [u8]>,
+    command: Option<&'a [u8]>,
+    action: Option<&'a [u8]>,
+    opts: &'a [u8],
+}
+
+fn enc_field(out: &mut KBytes, v: Option<&[u8]>) -> Result<(), Fail> {
+    match v {
+        None => out.try_push(0)?,
+        Some(b) => {
+            out.try_push(1)?;
+            put_len(out, b.len())?;
+            out.try_extend_from_slice(b)?;
+        }
+    }
+    Ok(())
+}
+
+fn enc_spec(
+    out: &mut KBytes,
+    action: Option<&[u8]>,
+    wordlist: Option<&[u8]>,
+    function: Option<&[u8]>,
+    command: Option<&[u8]>,
+    options: &KVec<KBytes>,
+) -> Result<(), Fail> {
+    enc_field(out, action)?;
+    enc_field(out, wordlist)?;
+    enc_field(out, function)?;
+    enc_field(out, command)?;
+    put_len(out, options.len())?;
+    for o in options.iter() {
+        put_len(out, o.len())?;
+        out.try_extend_from_slice(o)?;
+    }
+    Ok(())
+}
+
+fn dec_field<'a>(b: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let flag = b.get(*pos).copied().unwrap_or(0);
+    *pos += 1;
+    if flag == 0 {
+        return None;
+    }
+    let n = get_len(b, pos);
+    let s = b.get(*pos..*pos + n).unwrap_or(b"");
+    *pos += n;
+    Some(s)
+}
+
+fn spec_view(blob: &[u8]) -> SpecView<'_> {
+    let mut pos = 0;
+    let action = dec_field(blob, &mut pos);
+    let wordlist = dec_field(blob, &mut pos);
+    let function = dec_field(blob, &mut pos);
+    let command = dec_field(blob, &mut pos);
+    SpecView { wordlist, function, command, action, opts: blob.get(pos..).unwrap_or(b"") }
+}
+
+fn opts_count(opts: &[u8]) -> usize {
+    let mut p = 0;
+    get_len(opts, &mut p)
+}
+
+fn opt_slice<'a>(opts: &'a [u8], want: usize) -> Option<&'a [u8]> {
+    let mut p = 0;
+    let count = get_len(opts, &mut p);
+    let mut i = 0;
+    while i < count {
+        let n = get_len(opts, &mut p);
+        let s = opts.get(p..p + n).unwrap_or(b"");
+        if i == want {
+            return Some(s);
+        }
+        p += n;
+        i += 1;
+    }
+    None
+}
+
 /// One `-p` line: `complete` fields in `-o`/`-A`/`-W`/`-F`/`-C` order (Case 44),
 /// then the quoted name, or ` -D` for the default spec.
-fn spec_line(name: Option<&[u8]>, spec: &CompSpec, out: &mut KBytes) -> Result<(), Fail> {
+fn spec_line(name: Option<&[u8]>, view: &SpecView<'_>, out: &mut KBytes) -> Result<(), Fail> {
     out.try_extend_from_slice(b"complete")?;
-    for o in spec.options.iter() {
+    for i in 0..opts_count(view.opts) {
         out.try_extend_from_slice(b" -o ")?;
-        quote_shell_word(o, out)?;
+        quote_shell_word(opt_slice(view.opts, i).unwrap_or(b""), out)?;
     }
-    let field = |line: &mut KBytes, flag: &[u8], v: &Option<KBytes>| -> Result<(), Fail> {
+    let field = |out: &mut KBytes, flag: &[u8], v: Option<&[u8]>| -> Result<(), Fail> {
         if let Some(v) = v {
-            line.try_extend_from_slice(flag)?;
-            quote_shell_word(v, line)?;
+            out.try_extend_from_slice(flag)?;
+            quote_shell_word(v, out)?;
         }
         Ok(())
     };
-    field(out, b" -A ", &spec.action)?;
-    field(out, b" -W ", &spec.wordlist)?;
-    field(out, b" -F ", &spec.function)?;
-    field(out, b" -C ", &spec.command)?;
+    field(out, b" -A ", view.action)?;
+    field(out, b" -W ", view.wordlist)?;
+    field(out, b" -F ", view.function)?;
+    field(out, b" -C ", view.command)?;
     match name {
         Some(n) => {
             out.try_push(b' ')?;
