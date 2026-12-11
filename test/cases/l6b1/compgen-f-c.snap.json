@@ -1,6 +1,6 @@
 {
   "case": "l6b1/compgen-f-c",
-  "caseHash": "07ebf4cdaf043dcb072abb312d5b841a029b23b87882d73fd80deb709b779eda",
+  "caseHash": "8813ebc78b5bd08bced9743ceb6afab67e424323d2834e044fd5328f067f02ef",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:cmd:FunctionDef",
@@ -168,25 +168,7 @@
     "bash:cmd:SimpleCommand",
     "bash:builtin:pwd",
     "bash:cmd:SimpleCommand",
-    "bash:builtin:pwd",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:echo",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:builtin:compgen",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:echo",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:echo",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:exit"
+    "bash:builtin:pwd"
   ],
   "engine": {
     "name": "just-bash",
@@ -205,7 +187,9 @@
   "steps": [
     {
       "env": {
+        "?": "0",
         "BASHOPTS": "globskipdots",
+        "COMP_CWORD": "99",
         "HOME": "/",
         "HOSTNAME": "localhost",
         "HOSTTYPE": "x86_64",
@@ -215,12 +199,13 @@
         "OPTIND": "1",
         "OSTYPE": "linux-gnu",
         "PATH": "/usr/bin:/bin",
-        "PWD": "/w",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+        "PWD": "/w/d",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "X": "inner"
       },
-      "exitCode": 3,
-      "stderr": "compgen: -C: Parse error at 1:8: Expected DO, got DONE\nerr\n",
-      "stdout": "zeta\nalpha\nrc:0\n1=compgen 2=pre 3= cw=-1 pt=0 ln=[] words=0 reply=0\nrestored:99\n---\nzeta\nalpha\nrc:0\n1=compgen 2= 3= cw=-1 pt=0 ln=[] words=0 reply=0\n---\nsolo\nrc:0\n---\nv\nrc:0\n---\nrc:1\n---\nout1\nout2\nrc:0\n---\nx\n---\nrc:2\n---\ninner\nouter:inner\n/w/d\n/w/d\n---\nout\n"
+      "exitCode": 0,
+      "stderr": "compgen: -C: Parse error at 1:8: Expected DO, got DONE\n",
+      "stdout": "zeta\nalpha\nrc:0\n1=compgen 2=pre 3= cw=-1 pt=0 ln=[] words=0 reply=0\nrestored:99\n---\nzeta\nalpha\nrc:0\n1=compgen 2= 3= cw=-1 pt=0 ln=[] words=0 reply=0\n---\nsolo\nrc:0\n---\nv\nrc:0\n---\nrc:1\n---\nout1\nout2\nrc:0\n---\nx\n---\nrc:2\n---\ninner\nouter:inner\n/w/d\n/w/d\n"
     }
   ]
 }
