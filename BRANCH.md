@@ -29,5 +29,5 @@ Implement the L6a-3 dispatch, exec replacement, child-script isolation, and boun
 ## Plan / Todo (lot-based)
 - [x] Lot 0. Clone the committed stack and merge origin/main.
 - [x] Lot 1. Record and register the 17 slice cases.
-- [ ] Lot 2. Implement dispatch, exec replacement and bounded child and source programs.
+- [x] Lot 2. Implement dispatch, exec replacement and bounded child and source programs.
 - [ ] Lot 3. Run scoped native and parity tests, run the size gate, and verify the bundle.
