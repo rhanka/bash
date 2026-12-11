@@ -110,10 +110,10 @@ pub(super) struct Vm {
     switched: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
-    /// Completion specs by command name, in registration order (L6b-1 S6);
-    /// values are encoded spec blobs (see `complete.rs`).
-    pub(super) comps: KVec<(KBytes, KBytes)>,
-    /// The encoded `complete -D` default spec; empty bytes means none (L6b-1 S6).
+    /// Completion specs in registration order (L6b-1 S6): flat alternating
+    /// name and rendered-suffix blobs (see `complete.rs`).
+    pub(super) comps: KVec<KBytes>,
+    /// The rendered `complete -D` default suffix; empty bytes means none.
     pub(super) comp_default: KBytes,
     pub(super) call_depth: u64,
     pub(super) source_depth: u64,
@@ -336,7 +336,7 @@ struct SubshellEnd {
     env: Env,
     state: ShellState,
     /// Registry saved at the subshell boundary (Case 48: only `(...)` isolates).
-    comps: KVec<(KBytes, KBytes)>,
+    comps: KVec<KBytes>,
     comp_default: KBytes,
     parent_in_loop: bool,
 }
@@ -1365,14 +1365,7 @@ impl Fiber {
                 let parent_in_loop = self.vm.frames.iter().rev()
                     .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
-                let env = self.env.try_clone()?;
-                let state = self.save_state()?;
-                self.charge_work(self.comp_cost())?;
-                let mut comps = KVec::new_in(&self.live);
-                let mut comp_default = KBytes::new_in(&self.live);
-                self.save_comps(&mut comps, &mut comp_default)?;
-                let saved = KBox::try_new_in(SubshellEnd { env, state, comps, comp_default, parent_in_loop }, &self.live).map_err(|(_, e)| e)?;
-                self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
+                self.push_subshell_end(parent_in_loop)?;
                 self.vm.frames.try_push(Frame::BodyCatch)?;
                 self.push_stmt_list(body, in_cond)?;
             }
@@ -1478,6 +1471,20 @@ impl Fiber {
         self.setup_stage_fds(input, next_stage.is_some(), pipe_both)?;
         let end = KBox::try_new_in(end, &self.live).map_err(|(_, e)| e)?;
         self.vm.frames.try_push(Frame::StageEnd(end))?;
+        Ok(())
+    }
+
+    /// Saves env, shell state and the completion registry, then pushes the
+    /// `SubshellEnd` frame (shared by both subshell scheduling sites).
+    fn push_subshell_end(&mut self, parent_in_loop: bool) -> Result<(), Fail> {
+        let env = self.env.try_clone()?;
+        let state = self.save_state()?;
+        self.charge_work(self.comp_cost())?;
+        let mut comps = KVec::new_in(&self.live);
+        let mut comp_default = KBytes::new_in(&self.live);
+        self.save_comps(&mut comps, &mut comp_default)?;
+        let saved = KBox::try_new_in(SubshellEnd { env, state, comps, comp_default, parent_in_loop }, &self.live).map_err(|(_, e)| e)?;
+        self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
         Ok(())
     }
 
@@ -2212,8 +2219,7 @@ impl Fiber {
                 }
             }
             b"test" => return self.exec_test_builtin(args).map(Some),
-            b"complete" => return self.exec_complete_builtin(args, false).map(|()| Some(Flow::Next)),
-            b"compopt" => return self.exec_complete_builtin(args, true).map(|()| Some(Flow::Next)),
+            b"complete" | b"compopt" => return self.exec_complete_builtin(args, name == b"compopt").map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),

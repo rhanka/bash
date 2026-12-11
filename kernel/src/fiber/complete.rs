@@ -2,10 +2,10 @@
 //! completion-spec registry only stores specs; nothing here ever runs one.
 //!
 //! Storage shape (size gate r10: zero new drop-glue types): the registry is
-//! a `KVec<(KBytes, KBytes)>` of command name to the rendered suffix of its
-//! `-p` line (print order, no name), plus one such suffix for the `-D`
-//! default prefixed with a sentinel byte (empty bytes = no default spec, so
-//! a registered empty default stays distinguishable).
+//! a flat `KVec<KBytes>` of alternating command name and rendered spec
+//! suffix (its `-p` line without the name, in print order), plus one such
+//! suffix for the `-D` default prefixed with a sentinel byte (empty bytes =
+//! no default spec, so a registered empty default stays distinguishable).
 use super::completion::COMPLETE_OPTS;
 use super::xform::quote_shell_word;
 use super::*;
@@ -61,8 +61,8 @@ impl Fiber {
     /// Work units of cloning the whole registry (subshell save, §4.3).
     pub(super) fn comp_cost(&self) -> u64 {
         let mut cost = 1 + (self.vm.comp_default.len() / BYTE_CHUNK) as u64;
-        for (name, blob) in self.vm.comps.iter() {
-            cost += 1 + (name.len() / BYTE_CHUNK) as u64 + (blob.len() / BYTE_CHUNK) as u64;
+        for e in self.vm.comps.iter() {
+            cost += 1 + (e.len() / BYTE_CHUNK) as u64;
         }
         cost
     }
@@ -70,22 +70,24 @@ impl Fiber {
     /// Clones the registry into caller-provided storage for a subshell
     /// boundary (Case 48: pipeline stages and substitutions share the live
     /// registry instead).
-    pub(super) fn save_comps(&self, comps: &mut KVec<(KBytes, KBytes)>, def: &mut KBytes) -> Result<(), Fail> {
-        for (name, blob) in self.vm.comps.iter() {
-            comps.try_push((name.try_clone()?, blob.try_clone()?))?;
+    pub(super) fn save_comps(&self, comps: &mut KVec<KBytes>, def: &mut KBytes) -> Result<(), Fail> {
+        for e in self.vm.comps.iter() {
+            comps.try_push(e.try_clone()?)?;
         }
         *def = self.vm.comp_default.try_clone()?;
         Ok(())
     }
 
-    /// Index of `name` in the registry, charging one work unit per entry
-    /// examined (registries are script-sized; the scan is linear).
+    /// Pair index of `name` in the registry (name at `2*i`, blob at
+    /// `2*i + 1`), charging one work unit per entry examined.
     fn comp_find(&self, name: &[u8]) -> Result<Option<usize>, Fail> {
-        for (i, (n, _)) in self.vm.comps.iter().enumerate() {
+        let mut i = 0;
+        while let Some(n) = self.vm.comps.get(i) {
             self.charge_work(1 + n.len() as u64 / BYTE_CHUNK as u64)?;
             if n.as_slice() == name {
-                return Ok(Some(i));
+                return Ok(Some(i / 2));
             }
+            i += 2;
         }
         Ok(None)
     }
@@ -93,14 +95,21 @@ impl Fiber {
     /// Stores `blob` under `name`; replacement keeps the original position.
     fn register_blob(&mut self, name: &[u8], blob: &[u8]) -> Result<(), Fail> {
         match self.comp_find(name)? {
-            Some(i) => {
+            Some(p) => {
                 let encoded = bytes_in(blob, &self.live)?;
-                if let Some(entry) = self.vm.comps.get_mut(i) {
-                    entry.1 = encoded;
+                if let Some(slot) = self.vm.comps.get_mut(2 * p + 1) {
+                    *slot = encoded;
                 }
                 Ok(())
             }
-            None => Ok(self.vm.comps.try_push((bytes_in(name, &self.live)?, bytes_in(blob, &self.live)?))?),
+            None => {
+                let n = bytes_in(name, &self.live)?;
+                let b = bytes_in(blob, &self.live)?;
+                self.vm.comps.try_reserve(2)?;
+                self.vm.comps.try_push(n)?;
+                self.vm.comps.try_push(b)?;
+                Ok(())
+            }
         }
     }
 
@@ -113,13 +122,17 @@ impl Fiber {
     /// for each entry examined.
     fn unregister_spec(&mut self, name: &[u8]) -> Result<(), Fail> {
         let mut i = 0;
-        while i < self.vm.comps.len() {
-            let Some((n, b)) = self.vm.comps.get(i) else { break };
-            self.charge_work(1 + (n.len() + b.len()) as u64 / BYTE_CHUNK as u64)?;
-            if n.as_slice() == name {
+        while i + 1 < self.vm.comps.len() {
+            let (nl, bl, hit) = match (self.vm.comps.get(i), self.vm.comps.get(i + 1)) {
+                (Some(n), Some(b)) => (n.len(), b.len(), n.as_slice() == name),
+                _ => break,
+            };
+            self.charge_work(1 + (nl + bl) as u64 / BYTE_CHUNK as u64)?;
+            if hit {
+                drop(self.vm.comps.remove(i + 1));
                 drop(self.vm.comps.remove(i));
             } else {
-                i += 1;
+                i += 2;
             }
         }
         Ok(())
@@ -140,10 +153,10 @@ impl Fiber {
         let mut line = KBytes::new_in(&self.scratch);
         if names.is_empty() {
             let mut pos = 0;
-            while pos < self.vm.comps.len() {
+            while 2 * pos + 1 < self.vm.comps.len() {
                 line.clear();
-                let ready = match self.vm.comps.get(pos) {
-                    Some((name, blob)) => {
+                let ready = match (self.vm.comps.get(2 * pos), self.vm.comps.get(2 * pos + 1)) {
+                    (Some(name), Some(blob)) => {
                         self.charge_work(1 + (name.len() + blob.len()) as u64 / BYTE_CHUNK as u64)?;
                         line.try_extend_from_slice(b"complete")?;
                         line.try_extend_from_slice(blob)?;
@@ -152,7 +165,7 @@ impl Fiber {
                         line.try_push(b'\n')?;
                         true
                     }
-                    None => false,
+                    _ => false,
                 };
                 pos += 1;
                 if ready {
@@ -174,7 +187,10 @@ impl Fiber {
             let name = args.get(idx).map(KBytes::as_slice).unwrap_or(b"");
             let found = self.comp_find(name)?;
             line.clear();
-            match found.and_then(|i| self.vm.comps.get(i)) {
+            match found.and_then(|i| match (self.vm.comps.get(2 * i), self.vm.comps.get(2 * i + 1)) {
+                (Some(n), Some(b)) => Some((n, b)),
+                _ => None,
+            }) {
                 Some((n, blob)) => {
                     self.charge_work(1 + (n.len() + blob.len()) as u64 / BYTE_CHUNK as u64)?;
                     line.try_extend_from_slice(b"complete")?;
@@ -236,7 +252,7 @@ impl Fiber {
             let Some(at) = self.comp_find(name)? else { continue };
             let mut blob = KBytes::new_in(&self.live);
             {
-                let Some((_, entry_blob)) = self.vm.comps.get(at) else { continue };
+                let Some(entry_blob) = self.vm.comps.get(2 * at + 1) else { continue };
                 let mut options: KVec<KBytes> = KVec::new_in(&self.live);
                 let mut pos = 0;
                 while entry_blob.get(pos..).is_some_and(|r| r.starts_with(b" -o ")) {

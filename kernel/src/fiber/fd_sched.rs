@@ -39,12 +39,7 @@ impl Fiber {
                 let parent_in_loop = self.vm.frames.iter().rev()
                     .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
-                let (env, state) = (self.env.try_clone()?, self.save_state()?);
-                self.charge_work(self.comp_cost())?;
-                let mut comps = KVec::new_in(&self.live);
-                let mut comp_default = KBytes::new_in(&self.live);
-                self.save_comps(&mut comps, &mut comp_default)?;
-                self.vm.frames.try_push(Frame::SubshellEnd(KBox::try_new_in(SubshellEnd { env, state, comps, comp_default, parent_in_loop }, &self.live).map_err(|(_, e)| e)?))?;
+                self.push_subshell_end(parent_in_loop)?;
                 let policy = if body.is_empty() { self.last_exit = 0; RedirPolicy::Bare } else {
                     self.vm.frames.try_push(Frame::BodyCatch)?;
                     self.vm.frames.try_push(Frame::StmtList { list: body, index: 0, top: false, in_cond })?;
