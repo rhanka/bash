@@ -86,8 +86,8 @@ and this list is the spec-issue report:
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree and declare scope boundaries in this file.
   - [x] Baseline core size measured (raw 987484 B, gzip 399401 B at b284057f).
-- [ ] **Lot 1 — Room 1 oracle cases (Cases 44–48)**
-  - [ ] Record snapshots with the black-box oracle adapter; register
+- [x] **Lot 1 — Room 1 oracle cases (Cases 44–48)**
+  - [x] Record snapshots with the black-box oracle adapter; register
     `pending-l6b1-s6` exclusions; no S6 divergence rows exist in §9.
 - [x] **Lot 2 — Shared tables and quoting helper**
   - [x] `kernel/src/fiber/completion.rs` (§4.5 stored tables) and
@@ -96,9 +96,9 @@ and this list is the spec-issue report:
     unreferenced changes raw size by 0 B (gzip 399359 B, within noise) —
     the compiler strips unreferenced statics; the referenced cost is in the
     Lot 3 delta. S6 raw cap is +3500 B / gzip +1300 B (spec §3).
-- [ ] **Lot 3 — `complete`/`compopt` implementation**
-  - [ ] `complete.rs` scan/storage/print/edit logic; `vm.rs` fields, clone
-    wiring and dispatch arms; unit tests (spec §7 item 6: S6 >= 12).
+- [x] **Lot 3 — `complete`/`compopt` implementation**
+  - [x] `complete.rs` scan/storage/print/edit logic; `vm.rs` fields, clone
+    wiring and dispatch arms; unit tests (spec §7 item 6: S6 >= 12; 14 landed).
 - [ ] **Lot 4 — Final validation**
   - [ ] Parity replay green with zero failed/not-covered; remove own
     pending exclusions; narrow cargo/node tests; size gate vs `origin/main`.

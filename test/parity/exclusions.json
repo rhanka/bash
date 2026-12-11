@@ -14,12 +14,7 @@
     "l5/74-redir-fd-bounds": "V19",
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
-    "l5/81-div-rematch-array-cap": "V26",
-    "l6b1/complete-default-ei": "pending-l6b1-s6: complete -D/-E/-I lands in S6",
-    "l6b1/complete-register-print": "pending-l6b1-s6: complete registration and printing land in S6",
-    "l6b1/complete-scan": "pending-l6b1-s6: complete option scan lands in S6",
-    "l6b1/complete-scope": "pending-l6b1-s6: complete registry scope lands in S6",
-    "l6b1/compopt-forms": "pending-l6b1-s6: compopt lands in S6"
+    "l5/81-div-rematch-array-cap": "V26"
   },
   "divergences": {
     "V11": "sandbox",
