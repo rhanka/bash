@@ -1,0 +1,48 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": {
+      "content": "h",
+      "mode": 420
+    },
+    "/w/a.txt": {
+      "content": "a",
+      "mode": 420
+    },
+    "/w/b.txt": {
+      "content": "b",
+      "mode": 420
+    },
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/test-paren-divergence",
+  "steps": [
+    {
+      "script": "test '(' ')' -a x; echo rc:$?; test x -o '(' a; echo rc:$?; test '' -a '(' a; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s1",
+    "test"
+  ],
+  "title": "empty group in a compound and missing parenthesis on a short-circuited side (see V31)"
+}
