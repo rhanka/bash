@@ -199,6 +199,7 @@ impl TestFrame {
         self.tasks.clear();
     }
 
+    #[inline(never)]
     fn cond_abort(&mut self, ctx: &mut CmdCtx<'_>, e: Fail) -> Result<(), Fail> {
         let (msg, suffix, code): (&[u8], &[u8], i32) = match &e {
             Fail::Arith(m) => (m, b"", 1),
