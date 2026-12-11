@@ -246,13 +246,123 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_generate(&mut self, _st: &mut CompgenState) -> Result<(), Fail> {
-        Ok(())
+    fn compgen_finish(&mut self, st: &mut CompgenState, preserve: bool) -> Result<i32, Fail> {
+        let cands = core::mem::replace(&mut st.candidates, KVec::new_in(&self.live));
+        let extglob = self.shopt.extglob;
+        let mut printed = 0i64;
+        for cand in cands.iter() {
+            let keep = match st.xpat.as_ref() {
+                None => true,
+                Some(p) if p.first() == Some(&b'!') => self.match_glob_pattern(cand, &p[1..], extglob)?,
+                Some(p) => !self.match_glob_pattern(cand, p, extglob)?,
+            };
+            if !keep {
+                continue;
+            }
+            if let Some(pre) = st.pre.as_ref() {
+                self.write_out(Chan::Stdout, pre)?;
+            }
+            self.write_out(Chan::Stdout, cand)?;
+            if let Some(suf) = st.suf.as_ref() {
+                self.write_out(Chan::Stdout, suf)?;
+            }
+            self.write_out(Chan::Stdout, b"\n")?;
+            printed += 1;
+        }
+        let code = if preserve {
+            self.last_exit
+        } else if let Some(f) = st.force_exit {
+            f
+        } else if st.has_word && printed == 0 {
+            1
+        } else {
+            0
+        };
+        if !preserve {
+            self.last_exit = code;
+        }
+        Ok(code)
     }
 
     #[inline(never)]
     fn compgen_advance(&mut self, st: &mut CompgenState) -> Result<Advance, Fail> {
-        Ok(Advance::Finished(i32::from(st.has_word)))
+        Ok(Advance::Finished(self.compgen_finish(st, false)?))
+    }
+
+    /// One sorted action set: sort bytewise, dedup, prefix-filter, append.
+    #[inline(never)]
+    fn compgen_emit_set(&mut self, st: &mut CompgenState, set: &mut KVec<KBytes>) -> Result<(), Fail> {
+        self.compgen_charge_sort(set.len())?;
+        set.as_mut_slice().sort_unstable();
+        let mut i = 1usize;
+        while i < set.len() {
+            if set.as_slice()[i] == set.as_slice()[i - 1] {
+                set.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        for cand in set.iter() {
+            if st.word.as_ref().is_some_and(|w| !cand.starts_with(w)) {
+                continue;
+            }
+            self.compgen_push_cand(st, cand)?;
+        }
+        Ok(())
+    }
+
+    /// The shared file listing set of the current `word` (`dirpart + name`, base prefix).
+    #[inline(never)]
+    fn compgen_listing_set(&mut self, st: &CompgenState, dirs_only: bool, out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        let Some(entries) = st.main_entries.as_ref() else { return Ok(()) };
+        let (dirpart, base): (&[u8], &[u8]) = match st.word.as_ref() {
+            Some(w) => match w.iter().rposition(|&b| b == b'/') {
+                Some(i) => (&w[..=i], &w[i + 1..]),
+                None => (b"", w.as_slice()),
+            },
+            None => (b"", b""),
+        };
+        for (name, kind) in entries.iter() {
+            self.charge_work(1)?;
+            if dirs_only && *kind != Kind::Dir {
+                continue;
+            }
+            if !name.starts_with(base) {
+                continue;
+            }
+            let mut cand = bytes_in(dirpart, &self.live)?;
+            cand.try_extend_from_slice(name)?;
+            out.try_push(cand)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn compgen_action_set(&mut self, _st: &CompgenState, _action: &[u8], _out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        Ok(())
+    }
+
+    /// Synchronous generators: `-o` dirnames, `-o` default, then actions in appearance order.
+    #[inline(never)]
+    fn compgen_generate(&mut self, st: &mut CompgenState) -> Result<(), Fail> {
+        let mut set = KVec::new_in(&self.live);
+        if st.opt_dirnames {
+            self.compgen_listing_set(st, true, &mut set)?;
+            self.compgen_emit_set(st, &mut set)?;
+            set.clear();
+        }
+        if st.opt_default {
+            self.compgen_listing_set(st, false, &mut set)?;
+            self.compgen_emit_set(st, &mut set)?;
+            set.clear();
+        }
+        let actions = core::mem::replace(&mut st.actions, KVec::new_in(&self.live));
+        for action in actions.iter() {
+            self.compgen_action_set(st, action, &mut set)?;
+            self.compgen_emit_set(st, &mut set)?;
+            set.clear();
+        }
+        Ok(())
     }
 
     #[inline(never)]
