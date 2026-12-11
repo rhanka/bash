@@ -1,0 +1,43 @@
+{
+  "id": "l9b-s1/15-whoami-hostname",
+  "steps": [
+    {
+      "script": "whoami"
+    },
+    {
+      "script": "whoami some words"
+    },
+    {
+      "script": "whoami -x --bogus"
+    },
+    {
+      "script": "hostname"
+    },
+    {
+      "script": "hostname x y -z"
+    },
+    {
+      "script": "USER=alice whoami"
+    },
+    {
+      "script": "LOGNAME=bob whoami"
+    },
+    {
+      "script": "HOSTNAME=myhost hostname"
+    },
+    {
+      "env": {
+        "HOSTNAME": "",
+        "USER": ""
+      },
+      "replaceEnv": true,
+      "script": "whoami; hostname"
+    }
+  ],
+  "tags": [
+    "s1",
+    "whoami",
+    "hostname"
+  ],
+  "title": "whoami and hostname ignore words and variables"
+}
