@@ -200,6 +200,12 @@ impl TestFrame {
     }
 
     #[inline(never)]
+    fn pv(&mut self, v: bool) -> Result<(), Fail> { self.vals.try_push(v)?; Ok(()) }
+
+    #[inline(never)]
+    fn pt(&mut self, t: TestTask) -> Result<(), Fail> { self.tasks.try_push(t)?; Ok(()) }
+
+    #[inline(never)]
     fn cond_abort(&mut self, ctx: &mut CmdCtx<'_>, e: Fail) -> Result<(), Fail> {
         let (msg, suffix, code): (&[u8], &[u8], i32) = match &e {
             Fail::Arith(m) => (m, b"", 1),
@@ -218,27 +224,26 @@ impl TestFrame {
         Ok(())
     }
 
-    #[inline(never)]
     fn eval_node(&mut self, ctx: &mut CmdCtx<'_>, id: usize) -> Result<(), Fail> {
         match self.nodes[id].kind {
-            NodeKind::False => self.vals.try_push(false)?,
-            NodeKind::Str(i) => { let v = !self.args[i].is_empty(); self.vals.try_push(v)?; }
-            NodeKind::Not(c) => { self.tasks.try_push(TestTask::Not)?; self.tasks.try_push(TestTask::EvalNode(c))?; }
-            NodeKind::And(l, r) => { self.tasks.try_push(TestTask::LogicNode { and: true, rhs: r })?; self.tasks.try_push(TestTask::EvalNode(l))?; }
-            NodeKind::Or(l, r) => { self.tasks.try_push(TestTask::LogicNode { and: false, rhs: r })?; self.tasks.try_push(TestTask::EvalNode(l))?; }
+            NodeKind::False => self.pv(false)?,
+            NodeKind::Str(i) => { let v = !self.args[i].is_empty(); self.pv(v)?; }
+            NodeKind::Not(c) => { self.pt(TestTask::Not)?; self.pt(TestTask::EvalNode(c))?; }
+            NodeKind::And(l, r) => { self.pt(TestTask::LogicNode { and: true, rhs: r })?; self.pt(TestTask::EvalNode(l))?; }
+            NodeKind::Or(l, r) => { self.pt(TestTask::LogicNode { and: false, rhs: r })?; self.pt(TestTask::EvalNode(l))?; }
             NodeKind::Unary(u, ai) => match u {
-                UnKind::Z => { let v = self.args[ai].is_empty(); self.vals.try_push(v)?; }
-                UnKind::N => { let v = !self.args[ai].is_empty(); self.vals.try_push(v)?; }
-                UnKind::Opt => { let v = ctx.fiber.eval_cond_option(&self.args[ai]); self.vals.try_push(v)?; }
+                UnKind::Z => { let v = self.args[ai].is_empty(); self.pv(v)?; }
+                UnKind::N => { let v = !self.args[ai].is_empty(); self.pv(v)?; }
+                UnKind::Opt => { let v = ctx.fiber.eval_cond_option(&self.args[ai]); self.pv(v)?; }
                 UnKind::Var => match ctx.fiber.eval_cond_var_set(&self.args[ai]) {
-                    Ok(v) => self.vals.try_push(v)?,
+                    Ok(v) => self.pv(v)?,
                     Err(e) if e.is_limit() => return Err(e),
                     Err(other) => self.cond_abort(ctx, other)?,
                 },
-                UnKind::File(TestOp::CharDevice) => { let v = is_char_device(ctx.vfs(), ctx.cwd(), &self.args[ai]); self.vals.try_push(v)?; }
-                UnKind::File(TestOp::NotStored) => self.vals.try_push(false)?,
+                UnKind::File(TestOp::CharDevice) => { let v = is_char_device(ctx.vfs(), ctx.cwd(), &self.args[ai]); self.pv(v)?; }
+                UnKind::File(TestOp::NotStored) => self.pv(false)?,
                 UnKind::File(op) => {
-                    if self.args[ai].contains(&0) { self.vals.try_push(false)?; }
+                    if self.args[ai].contains(&0) { self.pv(false)?; }
                     else { let access = VfsAccess::stat(ctx, &self.args[ai], op.follow())?; self.probe = Some(Probe::Stat(op, access)); }
                 }
             },
@@ -260,7 +265,7 @@ impl TestFrame {
                             _ => None,
                         };
                         let Some(o) = ord else {
-                            if entry { self.abort(2); } else { self.vals.try_push(false)?; }
+                            if entry { self.abort(2); } else { self.pv(false)?; }
                             return Ok(());
                         };
                         match op {
@@ -270,7 +275,7 @@ impl TestFrame {
                     }
                     _ => false,
                 };
-                self.vals.try_push(v)?;
+                self.pv(v)?;
             }
         }
         Ok(())
@@ -285,19 +290,19 @@ impl TestFrame {
                         VfsPoll::Pending(poll) => { self.probe = Some(Probe::Stat(op, access)); return Ok(poll); }
                         VfsPoll::Ready(res) => {
                             let info = match res { Ok(VfsReply::Info(s)) => Some(s), _ => None };
-                            self.vals.try_push(test_predicate(op, info))?;
+                            self.pv(test_predicate(op, info))?;
                         }
                     },
                     Probe::Bin(mut probe) => match probe.poll_step(ctx, outcome.take())? {
                         VfsPoll::Pending(poll) => { self.probe = Some(Probe::Bin(probe)); return Ok(poll); }
-                        VfsPoll::Ready(res) => { let v = match res { Ok(b) => b, Err(_) => false }; self.vals.try_push(v)?; }
+                        VfsPoll::Ready(res) => { let v = match res { Ok(b) => b, Err(_) => false }; self.pv(v)?; }
                     },
                 }
             }
             if !self.parsed {
                 self.parsed = true;
                 match parse_entry(ctx, &self.args, &mut self.nodes)? {
-                    Ok(root) => self.tasks.try_push(TestTask::EvalNode(root))?,
+                    Ok(root) => self.pt(TestTask::EvalNode(root))?,
                     Err(ParseErr::TooMany) => { ctx.fiber.write_out(Chan::Stderr, b"test: too many arguments\n")?; return Ok(CmdPoll::Done(2)); }
                     Err(ParseErr::MissingParen) => { ctx.fiber.write_out(Chan::Stderr, b"test: '(' without matching ')'\n")?; return Ok(CmdPoll::Done(2)); }
                 }
@@ -305,14 +310,14 @@ impl TestFrame {
             let Some(task) = self.tasks.pop() else {
                 return Ok(CmdPoll::Done(i32::from(!self.vals.pop().unwrap_or(false))));
             };
-            if !ctx.fiber.tick() { self.tasks.try_push(task)?; return Ok(CmdPoll::Yield); }
+            if !ctx.fiber.tick() { self.pt(task)?; return Ok(CmdPoll::Yield); }
             match task {
                 TestTask::Not => if let Some(v) = self.vals.last_mut() { *v = !*v; }
                 TestTask::EvalNode(id) => self.eval_node(ctx, id)?,
                 TestTask::LogicNode { and, rhs } => {
                     let lhs = self.vals.pop().unwrap_or(false);
-                    if (and && !lhs) || (!and && lhs) { self.vals.try_push(lhs)?; }
-                    else { self.tasks.try_push(TestTask::EvalNode(rhs))?; }
+                    if (and && !lhs) || (!and && lhs) { self.pv(lhs)?; }
+                    else { self.pt(TestTask::EvalNode(rhs))?; }
                 }
             }
         }
