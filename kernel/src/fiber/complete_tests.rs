@@ -80,3 +80,72 @@ fn missing_value_per_option_is_exit2() -> Result<(), String> {
     )
 }
 
+#[test]
+fn no_name_forms_and_f_requirement() -> Result<(), String> {
+    check(
+        "complete -W onlyspec; echo a:$?; complete -A onlyact; echo b:$?; complete -F onlyfn; echo c:$?; complete; echo d:$?",
+        0,
+        "a:0\nb:0\nc:2\nd:0\n",
+        "complete: -F: option requires a command name\n",
+    )
+}
+
+#[test]
+fn default_spec_prints_last_and_satisfies_f() -> Result<(), String> {
+    check(
+        "complete -D -W d0; complete -W w1 n1; complete -p; complete -D -F dfn; echo a:$?; complete -p -D; echo b:$?; complete -p -D n1",
+        0,
+        "complete -W w1 n1\ncomplete -W d0 -D\na:0\ncomplete -W w1 n1\ncomplete -F dfn -D\nb:0\ncomplete -W w1 n1\n",
+        "",
+    )
+}
+
+#[test]
+fn remove_modes_and_bundled_pr_word() -> Result<(), String> {
+    check(
+        "complete -W w cmd1; complete -pr cmd1; complete -p cmd1; echo a:$?; complete -W w2 cmd2; complete -r cmd2; complete -p cmd2; echo b:$?; complete -W w3 cmd3; complete -D -W d0; complete -r -D; complete -p; echo c:$?",
+        0,
+        "complete cmd1\na:0\nb:1\nc:0\n",
+        "complete: cmd2: no completion specification\n",
+    )
+}
+
+#[test]
+fn glued_and_unknown_dash_words_are_ignored() -> Result<(), String> {
+    check(
+        "complete -Wglued cmdg; complete -p cmdg; complete -Z -W w cmd4; complete -p cmd4; complete -- wc; complete -p wc",
+        0,
+        "complete cmdg\ncomplete -W w cmd4\ncomplete wc\n",
+        "",
+    )
+}
+
+#[test]
+fn compopt_add_remove_create_and_dedupe() -> Result<(), String> {
+    check(
+        "compopt -o nospace -o nospace newcmd; complete -p newcmd; compopt -o bashdefault newcmd; compopt +o nospace newcmd; complete -p newcmd; compopt -o nosort other; complete -p other",
+        0,
+        "complete -o nospace newcmd\ncomplete -o bashdefault newcmd\ncomplete -o nosort other\n",
+        "",
+    )
+}
+
+#[test]
+fn compopt_errors() -> Result<(), String> {
+    check(
+        "compopt; echo a:$?; compopt -o nospace; echo b:$?; compopt -o; echo c:$?; compopt -o nosuchopt x; echo d:$?; compopt +o; echo e:$?",
+        0,
+        "a:1\nb:1\nc:2\nd:2\ne:2\n",
+        "compopt: not currently executing completion function\ncompopt: not currently executing completion function\ncompopt: -o: option requires an argument\ncompopt: nosuchopt: invalid option name\ncompopt: +o: option requires an argument\n",
+    )
+}
+
+#[test]
+fn scope_subshell_isolates_pipeline_and_substitution_leak() -> Result<(), String> {
+    check(
+        "complete -W outer outcmd; (complete -W inner incmd; complete -p incmd); complete -p incmd; echo a:$?; complete -p outcmd; complete -W pipe pipe1 | cat; complete -p pipe1; x=$(complete -W sub subcmd); complete -p subcmd; f(){ complete -W fnw fncmd; }; f; complete -p fncmd",
+        0,
+        "complete -W inner incmd\na:1\ncomplete -W outer outcmd\ncomplete -W pipe pipe1\ncomplete -W sub subcmd\ncomplete -W fnw fncmd\n",
+        "complete: incmd: no completion specification\n",
+    )
+}
