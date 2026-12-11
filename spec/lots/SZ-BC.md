@@ -617,3 +617,95 @@ calibration gate. The total is at most 7,600 changed lines.
 
 A stop produces the same verdict table with the rows measured so far and the verdict `no-go` or `owner
 decision`. Only an owner decision restarts a stopped spike.
+
+## 8. Isolation and allowed paths
+
+```
+proto/bc/Cargo.toml  proto/bc/Cargo.lock     standalone workspace: its own [workspace] table and the
+                                             release profile copied from the root manifest
+proto/bc/asm/**                              assembler crate (std only; build dependency and tests)
+proto/bc/src/**                              substrate (no_std on Wasm, zero imports)
+proto/bc/programs/**                         *.bcs sources
+proto/bc/corpus/**                           cases, generator, fixtures
+proto/bc/tools/**    proto/bc/test/**        Node tools and node:test suites
+proto/bc/reports/**                          lot reports and the verdict
+BRANCH.md
+.github/workflows/sz-bc.yml                  lot BC-0b onward, only under the exception of question Q2
+```
+
+- **Separate crate, separate workspace.** The root `Cargo.toml` and `Cargo.lock` do not change, so every
+  shipped build and the size gate see the same inputs as before. The prototype builds with
+  `cargo build --manifest-path proto/bc/Cargo.toml --target wasm32-wasip2` under the pinned toolchain, with
+  `CARGO_TARGET_DIR` under `tmp/bc/`. No second Rust target is added.
+- **Read-only use of repository code.** The tools may import `tools/wasm-sections.mjs`, `tools/size-gate.mjs`,
+  `tools/lib.mjs`, `bench/fetch-engines.mjs`, `bench/speed-gate.mjs` and the facade under `host/`. They do
+  not modify them. The reference is installed only by `installReference`, which refuses to run outside CI.
+- **Everything else is read-only**, including `kernel/**`, `host/**`, `wit/**`, `tools/**`, `bench/**`,
+  `test/**`, `types/**`, `size-budget.json`, `Makefile`, `package.json` and the existing workflows.
+- **Workflow exception.** `.github/workflows/**` is a forbidden default and an owner-protected path (SZ 8.1,
+  OD13). The spike needs one new workflow file that runs only for pull requests into `spike/sz-bc` and for
+  the draft PR of `spike/sz-bc`. The builder declares it as `BRxx-EX1` (reason: CI evidence for the
+  verdict; impact: one job on spike PRs, no effect on `main`; rollback: the file disappears with the
+  unmerged branch). Without owner approval the lot stops at this point.
+- **Not shipped.** `package.json` `files` is unchanged, so nothing under `proto/` can reach the tarball.
+
+## 9. Points the builder must confirm and report
+
+| Id | Point | Fallback if it does not hold |
+|---|---|---|
+| P1 | The instrumented named core loads through the facade's internal kernel option with the generated loader | instrument a core built with `--no-wasm-opt` and map names by function index from the named build |
+| P2 | Node in CI accepts a module with a second memory for the coverage map | counters in appended mutable globals read through one added export |
+| P3 | With the fixture mounted, every file operation of `wc` and `ls` reaches the host as `fs-batch` on today's core | report the operations served in-kernel and keep them out of W5 |
+| P4 | The shipped `wasm-opt` arguments and the `wasm-tools validate` feature list accept the prototype module | report the flag that differs; no other flag set is used for a gated number |
+| P5 | A `no_std` `cdylib` on `wasm32-wasip2` links with zero imports under the shipped `RUSTFLAGS`, and root `cargo` commands ignore `proto/bc` | stop and report; a second target is an owner decision (SZ OD2) |
+| P6 | Two CI builds of the prototype and of the reduced baseline are byte-identical | report the differing section; sizes are then the larger of the two |
+| P7 | Today's surfaces of `echo`, `wc` and `ls` and the four limit results, as frozen in BC-0a | the branch file lists every case where today's core and the frozen text disagree |
+| P8 | The reducer's function-level cross-check is above the block-level figure on every stage | a lower function-level figure is a tool defect: fix before the calibration gate |
+
+## 10. Risks
+
+| Id | Risk | Tag | Control |
+|---|---|---|---|
+| K1 | The slice is narrow: one control structure, three builtins. Linear extrapolation to the whole shell | U | three stages and marginal densities; validity rule of 5.4; `unproven` never satisfies Z4 or Z5 |
+| K2 | A defect in the reducer gives a wrong baseline | U | closure rule on C and G; validation; function-level cross-check (P8); bias direction stated in 5.2 |
+| K3 | Kernel proliferation: `wc` has a dedicated counting kernel; 84 commands may need many | U | variant R priced; the verdict lists, per family of `size-budget.json`, the kernels it would need (E) |
+| K4 | `awk`, `sed`, `jq` are interpreters; as bytecode programs they would be interpreted twice | U | out of the slice; assumed to stay Rust engines; their bytes sit in `CMD_par`, which the report varies by 30 % |
+| K5 | The target depends on engine reductions (`kappa`) that this test does not measure | E | scenarios of 5.4; question Q10 |
+| K6 | A full rewrite must pass every existing parity corpus again; its cost is not measured here | unknown | a `go` opens a plan lot, not the rewrite (2.4) |
+| K7 | A first-party language needs an assembler, diagnostics and review skills | E | authoring-cost reading of 5.3; assembler checks of 4.3 and 4.6 |
+| K8 | The interpreter is a new attack surface | U | checked operands, fail closed, adversarial set (4.9) |
+| K9 | The work unit changes, so the limit profiles of EVOL Annex B need new values | E | not compared in the slice (3.6); listed as a rewrite task |
+| K10 | Arena lifetime: long loops or large lists exhaust live memory earlier than today | U | marks per iteration; W7; limit cases in C |
+| K11 | CI timing noise on shared runners | M (known) | slopes, interleaving, three runs, spread reported |
+| K12 | Thresholds rest on estimated shares and on the +65,000 B parity figure | E | derivation printed in 6.1; sensitivity in the report |
+| K13 | The flat ABI of the prototype mixes the ABI saving with the bytecode saving | E | baseline also reported without glue and bindings (5.2, step 9) |
+| K14 | Three spikes (B1, C0, BC) compete for builders and overlap | — | question Q6 |
+
+## 11. Open questions and amendments
+
+### 11.1 Questions for the owner
+
+| Id | Question | Options | Recommendation |
+|---|---|---|---|
+| Q1 | Thresholds of section 6 | (a) as proposed; (b) the example values only: Z1 at 25 % and every speed row at 10 %; (c) other values | (a) |
+| Q2 | Evidence for the verdict | (a) one new workflow on the spike branch under a scope exception; (b) local runs accepted as evidence for this spike only | (a): SZ 8.1 stays intact |
+| Q3 | Content of the slice | (a) `for`, `wc`, `ls`; (b) `while` with `[` instead of `for`; (c) `cut` instead of `wc`: per-record work, the least favourable case | (a), widened only if checkpoint KA fails |
+| Q4 | Pipeline model of a rewrite | (a) sequential buffered stages as today; (b) concurrent stages with back-pressure | (a): parity model of today, and no scheduler in the substrate |
+| Q5 | Budget of the experiment | (a) eight lots, at most 7,600 lines, three stop checkpoints; (b) stop after S1 and decide on the shell part first | (a) |
+| Q6 | Order with spikes B1 and C0 of SZ | (a) BC first, C0 only if BC fails on builtins and passes on the shell part; (b) all three in parallel; (c) C0 first | (a): S1 covers most of C0 stage A |
+| Q7 | ABI of the prototype | (a) flat ABI, as OD4 (a) anticipates; (b) the canonical ABI must stay: the test then adds its glue | (a) |
+| Q8 | After a `go` | (a) the prototype crate seeds the rewrite and merges under a new plan; (b) rewrite from the spike's findings, spike discarded | decide at DP-BC |
+| Q9 | Approved parity PRs (about 25 commands, +65,000 B) during the test | (a) continue on the current core; (b) pause until DP-BC | (b) for commands not yet started: they would be written twice after a `go` |
+| Q10 | Engine reductions (`kappa`) | (a) plan them with the rewrite, since Z4 needs about 0.70; (b) treat the engines as fixed | (a) |
+
+### 11.2 Amendments to SZ, applied only after a `go` at DP-BC
+
+- **SZ 4.6.** The row "Commands in a bytecode DSL" moves from rejected to adopted, with the measured speed.
+- **SZ 4.2, 2.3.** A family becomes a program pack (image bytes) plus, where needed, an engine module; the
+  family allocations are recomputed from `rho_cmd`.
+- **SZ 6.2.** A third path joins R and I: the substrate path of this lot. OD5 is asked with it.
+- **SZ 6.4.** G-C0 is replaced or kept according to Q6.
+- **SZ 8.3.** Per-builtin slope metrics W3 to W5 join the speed gate; the workloads move to `bench/`.
+- **EVOL Annex B.** Limit profiles are recalibrated for the new work unit (K9).
+
+Nothing above is applied by this lot.
