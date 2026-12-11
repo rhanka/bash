@@ -44,17 +44,12 @@ fn render_spec(
         out.try_extend_from_slice(b" -o ")?;
         out.try_extend_from_slice(args.get(idx).map(KBytes::as_slice).unwrap_or(b""))?;
     }
-    let field = |out: &mut KBytes, flag: &[u8], v: Option<&[u8]>| -> Result<(), Fail> {
+    for (flag, v) in [(b" -A " as &[u8], action), (b" -W ", wordlist), (b" -F ", function), (b" -C ", command)] {
         if let Some(v) = v {
             out.try_extend_from_slice(flag)?;
             quote_shell_word(v, out)?;
         }
-        Ok(())
-    };
-    field(out, b" -A ", action)?;
-    field(out, b" -W ", wordlist)?;
-    field(out, b" -F ", function)?;
-    field(out, b" -C ", command)?;
+    }
     Ok(())
 }
 
@@ -64,6 +59,12 @@ fn arg_at<'a>(args: &'a [KBytes], o: Option<usize>) -> Option<&'a [u8]> {
 }
 
 impl Fiber {
+    /// Prospective work charge for touching `b` (§4.3).
+    #[inline(never)]
+    fn ch(&self, b: &[u8]) -> Result<(), Fail> {
+        self.charge_work(1 + b.len() as u64 / BYTE_CHUNK as u64)
+    }
+
     /// Work units of cloning the whole registry (subshell save, §4.3).
     pub(super) fn comp_cost(&self) -> u64 {
         let mut cost = 1 + (self.vm.comp_default.len() / BYTE_CHUNK) as u64;
@@ -89,7 +90,7 @@ impl Fiber {
     fn comp_find(&self, name: &[u8]) -> Result<Option<usize>, Fail> {
         let mut i = 0;
         while let Some(n) = self.vm.comps.get(i) {
-            self.charge_work(1 + n.len() as u64 / BYTE_CHUNK as u64)?;
+            self.ch(n)?;
             if n.as_slice() == name {
                 return Ok(Some(i / 2));
             }
@@ -120,12 +121,14 @@ impl Fiber {
     }
 
     /// Stores the empty spec under `name` (compopt creation path).
+    #[inline(never)]
     fn register_empty(&mut self, name: &[u8]) -> Result<(), Fail> {
         self.register_blob(name, b"")
     }
 
     /// Drops `name` from the registry, if present, charging prospectively
     /// for each entry examined.
+    #[inline(never)]
     fn unregister_spec(&mut self, name: &[u8]) -> Result<(), Fail> {
         let mut i = 0;
         while i + 1 < self.vm.comps.len() {
@@ -153,33 +156,34 @@ impl Fiber {
         Ok(())
     }
 
+    /// Charges prospectively for entry `at`, builds its `-p` line in `line`,
+    /// and writes it out.
+    #[inline(never)]
+    fn print_entry(&mut self, line: &mut KBytes, at: usize) -> Result<(), Fail> {
+        line.clear();
+        let (Some(name), Some(blob)) = (self.vm.comps.get(2 * at), self.vm.comps.get(2 * at + 1)) else { return Ok(()) };
+        self.charge_work(1 + (name.len() + blob.len()) as u64 / BYTE_CHUNK as u64)?;
+        line.try_extend_from_slice(b"complete")?;
+        line.try_extend_from_slice(blob)?;
+        line.try_push(b' ')?;
+        quote_shell_word(name, line)?;
+        line.try_push(b'\n')?;
+        self.write_out(Chan::Stdout, line)
+    }
+
     /// `complete -p` printing: borrow each blob only to build its line, then
     /// write it out, so no whole listing is ever materialised (§4.3).
+    #[inline(never)]
     fn print_comps(&mut self, args: &[KBytes], names: &[usize]) -> Result<(), Fail> {
         let mut line = KBytes::new_in(&self.scratch);
         if names.is_empty() {
             let mut pos = 0;
             while 2 * pos + 1 < self.vm.comps.len() {
-                line.clear();
-                let ready = match (self.vm.comps.get(2 * pos), self.vm.comps.get(2 * pos + 1)) {
-                    (Some(name), Some(blob)) => {
-                        self.charge_work(1 + (name.len() + blob.len()) as u64 / BYTE_CHUNK as u64)?;
-                        line.try_extend_from_slice(b"complete")?;
-                        line.try_extend_from_slice(blob)?;
-                        line.try_push(b' ')?;
-                        quote_shell_word(name, &mut line)?;
-                        line.try_push(b'\n')?;
-                        true
-                    }
-                    _ => false,
-                };
+                self.print_entry(&mut line, pos)?;
                 pos += 1;
-                if ready {
-                    self.write_out(Chan::Stdout, &line)?;
-                }
             }
             if !self.vm.comp_default.is_empty() {
-                self.charge_work(1 + self.vm.comp_default.len() as u64 / BYTE_CHUNK as u64)?;
+                self.ch(&self.vm.comp_default)?;
                 line.clear();
                 line.try_extend_from_slice(b"complete")?;
                 line.try_extend_from_slice(self.vm.comp_default.get(1..).unwrap_or(b""))?;
@@ -191,32 +195,20 @@ impl Fiber {
         }
         for &idx in names {
             let name = args.get(idx).map(KBytes::as_slice).unwrap_or(b"");
-            let found = self.comp_find(name)?;
-            line.clear();
-            match found.and_then(|i| match (self.vm.comps.get(2 * i), self.vm.comps.get(2 * i + 1)) {
-                (Some(n), Some(b)) => Some((n, b)),
-                _ => None,
-            }) {
-                Some((n, blob)) => {
-                    self.charge_work(1 + (n.len() + blob.len()) as u64 / BYTE_CHUNK as u64)?;
-                    line.try_extend_from_slice(b"complete")?;
-                    line.try_extend_from_slice(blob)?;
-                    line.try_push(b' ')?;
-                    quote_shell_word(n, &mut line)?;
-                    line.try_push(b'\n')?;
-                }
+            match self.comp_find(name)? {
+                Some(at) => self.print_entry(&mut line, at)?,
                 None => {
                     self.comp_diag(&[b"complete: ", name, b": no completion specification"], 1)?;
                     return Ok(());
                 }
             }
-            self.write_out(Chan::Stdout, &line)?;
         }
         self.last_exit = 0;
         Ok(())
     }
 
     /// `compopt`: apply the scanned `-o`/`+o` edits to each named spec.
+    #[inline(never)]
     fn exec_compopt(&mut self, args: &[KBytes]) -> Result<(), Fail> {
         let mut ops: KVec<(bool, usize)> = KVec::new_in(&self.scratch);
         let mut names: KVec<usize> = KVec::new_in(&self.scratch);
@@ -224,7 +216,7 @@ impl Fiber {
         let mut i = 0;
         while let Some(arg) = args.get(i) {
             let a = arg.as_slice();
-            self.charge_work(1 + a.len() as u64 / BYTE_CHUNK as u64)?;
+            self.ch(a)?;
             i += 1;
             if end_of_opts {
                 names.try_push(i - 1)?;
@@ -234,7 +226,7 @@ impl Fiber {
                 let Some(v) = args.get(i) else {
                     return self.comp_diag(&[b"compopt: ", a, b": option requires an argument"], 2);
                 };
-                self.charge_work(1 + v.len() as u64 / BYTE_CHUNK as u64)?;
+                self.ch(v)?;
                 if !opt_valid(v) {
                     return self.comp_diag(&[b"compopt: ", v, b": invalid option name"], 2);
                 }
@@ -251,14 +243,14 @@ impl Fiber {
         }
         for &idx in &names {
             let name = args.get(idx).map(KBytes::as_slice).unwrap_or(b"");
-            self.charge_work(1 + name.len() as u64 / BYTE_CHUNK as u64)?;
+            self.ch(name)?;
             if self.comp_find(name)?.is_none() {
                 self.register_empty(name)?;
             }
             let Some(at) = self.comp_find(name)? else { continue };
             for &(add, v_idx) in ops.iter() {
                 let Some(v) = args.get(v_idx).map(KBytes::as_slice) else { continue };
-                self.charge_work(1 + v.len() as u64 / BYTE_CHUNK as u64)?;
+                self.ch(v)?;
                 loop {
                     let (prefix_end, hit) = {
                         let Some(blob) = self.vm.comps.get(2 * at + 1) else { break };
@@ -321,7 +313,7 @@ impl Fiber {
         let mut i = 0;
         while let Some(arg) = args.get(i) {
             let a = arg.as_slice();
-            self.charge_work(1 + a.len() as u64 / BYTE_CHUNK as u64)?;
+            self.ch(a)?;
             i += 1;
             if end_of_opts {
                 names.try_push(i - 1)?;
@@ -338,7 +330,7 @@ impl Fiber {
                         let Some(v) = args.get(i).map(KBytes::as_slice) else {
                             return self.comp_diag(&[b"complete: ", a, b": option requires an argument"], 2);
                         };
-                        self.charge_work(1 + v.len() as u64 / BYTE_CHUNK as u64)?;
+                        self.ch(v)?;
                         match flag {
                             b'W' => wordlist = Some(i),
                             b'F' => function = Some(i),
@@ -396,7 +388,7 @@ impl Fiber {
         render_spec(&mut blob, args, &options, arg_at(args, action), arg_at(args, wordlist), arg_at(args, function), arg_at(args, command))?;
         for &idx in &names {
             let Some(name) = args.get(idx) else { continue };
-            self.charge_work(1 + name.len() as u64 / BYTE_CHUNK as u64)?;
+            self.ch(name)?;
             self.register_blob(name, &blob)?;
         }
         self.last_exit = 0;
