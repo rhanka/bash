@@ -2224,6 +2224,7 @@ impl Fiber {
             b"declare" | b"typeset" | b"local" => {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
+            b"unset" => return self.exec_unset(args).map(|()| Some(Flow::Next)),
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
             b"return" => return self.exec_return(args).map(Some),
