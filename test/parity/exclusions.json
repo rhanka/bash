@@ -15,7 +15,9 @@
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
     "l5/81-div-rematch-array-cap": "V26",
-    "l6b1/compgen-f-compopt": "pending-l6b1-s6: compopt lands in L6b-1 slice S6"
+    "l6b1/compgen-f-compopt": "pending-l6b1-s6: compopt lands in L6b-1 slice S6",
+    "l6b1-r2/unicode-ifs-supplementary": "V43",
+    "l6b1-r2/unicode-ifs-units": "V43"
   },
   "divergences": {
     "V11": "sandbox",
@@ -44,6 +46,7 @@
     "V39": "deferred-l6a-1b",
     "V40": "deferred-l6a-1b",
     "V41": "deferred-l6a-1b",
-    "V42": "sandbox"
+    "V42": "sandbox",
+    "V43": "upstream-defect"
   }
 }

@@ -51,6 +51,21 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   `test/parity/exclusions.json`. Reason: no Room 1 lane exists for this dispatch. Impact: one
   divergence row and one transient exclusions entry. Rollback: revert the registration commits;
   the strict cases then replay without the row.
+- `BR06b1-EX2` (round two, conductor acceptance requested): shared-path changes beyond
+  section 3.1 that the completion exit and wordlist paths forced. (a) `kernel/src/fiber.rs`
+  spawn/finish result-env handling and the two `Vm` flags in `kernel/src/fiber/vm.rs`, with the
+  flag set in `unwind_scope_exit_to`: an explicit `exit` crossing a `compgen -C` continuation
+  must report the starting environment; the flags default false and are set only on that
+  crossing (no subshell/stage/substitution boundary between), so ordinary executions keep the
+  previous env reporting. (b) `kernel/src/fiber/syntax.rs` + `syntax/parser.rs` standalone
+  `parse_word` entry and `syntax/word.rs` unterminated-quote EOF errors: `-W` pieces are parsed
+  as single words through the existing parser; a piece with an unterminated quote now takes the
+  literal fallback instead of being silently accepted to end of input, with the same
+  matching-quote diagnostic shape the lexer uses for scripts. Impact: no behaviour change for
+  executions that never enter `compgen` (env path) or never feed an unterminated quote to the
+  word builder (quote path); rollback is reverting the exit-env commits and the `word.rs`
+  hunks, which reopens the `exit-state` case and the unterminated-quote `-W` pieces. The S6
+  dependency note of the round-two review stands unchanged.
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
@@ -77,3 +92,14 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
 - Preserve main's divergence IDs. Reserve V42 for the S-L6b1-2 candidate cap
   authorized in BR06b1-EX1 and remove the unauthorized completion exit exclusion.
 - Validate the touched Rust and Node suites and the base-judged size gate.
+
+## PR #138 round-two follow-up
+
+- Address the four blocking findings of the round-two review (see `tmp/REPORT-fix-r2.md`):
+  astral-plane IFS code-unit splitting with recorded oracles (V43 for the host text boundary),
+  prospective work charges for the PATH split and the table generators, scalar `COMPREPLY`
+  status asserted immediately plus production-WASM replay cases, and the `BR06b1-EX2` scope
+  declaration above with non-regression runs over the shared execution and parsing paths.
+- Allow `test/cases/l6b1-r2/**`, `test/parity/l6b1-r2.test.mjs` and the V43 row/exclusions.
+- Slice size caps follow the owner decision of 11/12 (spec amendment on `main`); no feature is
+  removed for size.
