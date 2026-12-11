@@ -109,60 +109,35 @@ impl Fiber {
                     continue;
                 }
                 let rest = char_slice(w, cursor + 1, usize::MAX);
-                    match find_opt(def, ch) {
-                        None => {
-                            let (ni, nc) = adv(ind, exhausted, cursor);
-                            if silent {
-                                optarg_v = ch;
-                            }
-                            optind_v = Some(ni);
-                            ci_v = Some(nc);
-                            code_v = 0;
-                            if !silent && !opterr0 {
-                                diag_on = true;
-                                diag_ch = ch;
-                            }
+                let kind = find_opt(def, ch);
+                let take = kind == Some(true);
+                let nextw = words.get(ind as usize).filter(|_| take && rest.is_empty());
+                let next = nextw.is_some();
+                let miss = take && rest.is_empty() && !next;
+                let bad = kind.is_none() || miss;
+                let done = take || rest.is_empty();
+                optind_v = ind + i64::from(done) + i64::from(next);
+                ci_v = if done { 0 } else { cursor as i64 + 1 };
+                code_v = 0;
+                if bad {
+                    if silent {
+                        optarg_v = ch;
+                        if miss {
+                            name_v = b":";
                         }
-                        Some(false) => {
-                            let (ni, nc) = adv(ind, exhausted, cursor);
-                            name_v = ch;
-                            optind_v = Some(ni);
-                            ci_v = Some(nc);
-                            code_v = 0;
-                        }
-                        Some(true) if !rest.is_empty() => {
-                            name_v = ch;
-                            optarg_v = rest;
-                            optind_v = Some(ind + 1);
-                            ci_v = Some(0);
-                            code_v = 0;
-                        }
-                        Some(true) if ind < argc => {
-                            name_v = ch;
-                            optarg_v = words[ind as usize].as_slice();
-                            optind_v = Some(ind + 2);
-                            ci_v = Some(0);
-                            code_v = 0;
-                        }
-                        Some(true) => {
-                            name_v = if silent { b":" } else { b"?" };
-                            if silent {
-                                optarg_v = ch;
-                            }
-                            optind_v = Some(ind + 1);
-                            ci_v = Some(0);
-                            code_v = 0;
-                            if !silent && !opterr0 {
-                                diag_on = true;
-                                diag_missing = true;
-                                diag_ch = ch;
-                            }
-                        }
+                    } else if !opterr0 {
+                        diag_ch = ch;
+                        diag_t = if miss { b"option requires an argument -- " } else { b"illegal option -- " };
                     }
-                    break;
+                } else {
+                    name_v = ch;
+                    if take {
+                        optarg_v = nextw.map_or(rest, |w| w.as_slice());
+                    }
                 }
+                break;
             }
-        };
+        }
         // All-or-nothing: a too-long OPTARG writes no state at all (§5.3.3).
         if utf16_len(optarg_v) as u64 > self.shell.lim.vals[I_STRING_LENGTH] {
             return Err(Fail::StringLength);
