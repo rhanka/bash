@@ -226,8 +226,9 @@ impl Ast {
         source: &[u8],
         budget: &Budget,
         work: &mut dyn FnMut(u64) -> Result<(), ()>,
-    ) -> Result<(Self, WordId), Error> {
-        parser::parse_word(source, budget, work)
+        word: &mut WordId,
+    ) -> Result<Self, Error> {
+        parser::parse_word(source, budget, work, word)
     }
 
     /// Lexes and parses a normalized (or raw) script into a flat-arena `Ast`.

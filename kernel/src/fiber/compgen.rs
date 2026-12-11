@@ -300,7 +300,8 @@ impl Fiber {
 
     /// Parses one `-W` piece; `None` asks the caller for the literal fallback.
     fn compgen_parse_piece(&mut self, text: &[u8]) -> Result<Option<(KRc<Program>, WordId)>, Fail> {
-        let (ast, wid) = match Ast::parse_word(text, &self.live, &mut |u| self.charge_work(u).map_err(|_| ())) {
+        let mut wid = WordId(0);
+        let ast = match Ast::parse_word(text, &self.live, &mut |u| self.charge_work(u).map_err(|_| ()), &mut wid) {
             Ok(a) => a,
             Err(super::super::syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
             Err(super::super::syntax::Error::Work) => return Err(Fail::Work),
