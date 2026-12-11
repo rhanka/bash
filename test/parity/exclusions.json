@@ -14,7 +14,14 @@
     "l5/74-redir-fd-bounds": "V19",
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
-    "l5/81-div-rematch-array-cap": "V26"
+    "l5/81-div-rematch-array-cap": "V26",
+    "l6b1/div-let-readonly": "V31",
+    "l6b1/div-let-divzero": "V32",
+    "l6b1/div-getopts-opterr": "V33",
+    "l6b1/let-state": "V34",
+    "l6b1/getopts-badname": "V35",
+    "l6b1/getopts-basic-loop": "pending-l6b2: shift finisher step",
+    "l6b1/let-quote-adjacency": "V36"
   },
   "divergences": {
     "V11": "sandbox",
@@ -31,6 +38,12 @@
     "V24": "upstream-defect",
     "V25": "upstream-defect",
     "V26": "sandbox",
-    "V27": "sandbox"
+    "V27": "sandbox",
+    "V31": "upstream-defect",
+    "V32": "upstream-defect",
+    "V33": "upstream-defect",
+    "V34": "kernel-divergence",
+    "V35": "kernel-divergence",
+    "V36": "kernel-divergence"
   }
 }

@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/let-coverage",
+  "steps": [
+    {
+      "script": "let q=1; echo \"1:$q:$?\"; let(){ echo F; }; let q=2; echo \"2:$q:$?\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "let"
+  ],
+  "title": "let coverage hit and shadowing by a shell function"
+}

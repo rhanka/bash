@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/let-state",
+  "steps": [
+    {
+      "script": "tgt=1; declare -n ref=tgt; let 'ref=9'; echo \"n1:$tgt:${ref-unset}:$?\"; let 'tgt=5'; echo \"n2:$tgt:${ref-unset}\"; declare -i di=2; let 'di+=3'; echo \"i:$di:$?\"; f(){ local lv=1; let 'lv=8'; echo \"f:$lv:$?\"; let 'glob=4'; }; f; echo \"g:${lv-unset}:$glob:$?\"; sv=1; (let 'sv=9'; echo \"sub:$sv:$?\"); echo \"outer:$sv:$?\"; pv=1; let 'pv=9' | cat >/dev/null; echo \"pipe:$pv:$?\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "let"
+  ],
+  "title": "let state: nameref assignment, integer attribute append, function-local target, subshell and pipeline isolation"
+}

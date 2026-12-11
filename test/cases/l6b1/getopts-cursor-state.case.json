@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/getopts-cursor-state",
+  "steps": [
+    {
+      "script": "set -- -abc; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"abc\" o; echo \"1:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; getopts \"abc\" o; echo \"2:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; getopts \"abc\" o; echo \"3:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; getopts \"abc\" o; echo \"4:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- -abc; OPTIND=1; __GETOPTS_CHARINDEX=3; getopts \"abc\" o; echo \"h:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- -a; OPTIND=abc; __GETOPTS_CHARINDEX=; getopts \"a\" o; echo \"abc:$?:$o:$OPTARG:$OPTIND:${__GETOPTS_CHARINDEX-unset}\"; set -- -a; OPTIND=1x; __GETOPTS_CHARINDEX=; getopts \"a\" o; echo \"px:$?:$o:$OPTARG:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- -a; OPTIND=0; __GETOPTS_CHARINDEX=; getopts \"a\" o; echo \"z:$?:$o:$OPTIND\"; set -- -a; OPTIND=-1; __GETOPTS_CHARINDEX=; getopts \"a\" o; echo \"neg:$?:$o:$OPTIND\"; set -- -a; OPTIND=99; __GETOPTS_CHARINDEX=; getopts \"a\" o; echo \"big:$?:$o:$OPTARG:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- -abc; OPTIND=1; __GETOPTS_CHARINDEX=2; getopts \"abc\" o; echo \"nr:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- -éx; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"éx\" o; echo \"u1:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; getopts \"éx\" o; echo \"u2:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- -a -b; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a:\" o; echo \"dv:$?:$o:$OPTARG:$OPTIND\"; set -- -a \"\"; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a:\" o; echo \"ea:$?:[$OPTARG]:$OPTIND\"; set -- -a; OPTIND=; __GETOPTS_CHARINDEX=; getopts \"a\" o; echo \"em:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- -ab -c; OPTIND=1; __GETOPTS_CHARINDEX=abc; getopts \"abc\" o; echo \"adv:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "getopts"
+  ],
+  "title": "getopts cursor state: mid-bundle index, hand-set index, OPTIND clamp and invalid values, UTF-8 option, dash and empty arguments"
+}

@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/let-quote-token",
+  "steps": [
+    {
+      "script": "let 'a \"'; echo \"1:$?\"; let '\"'; echo \"2:$?\"; let 'a \")'; echo \"3:$?\"; let '1 \"x'; echo \"4:$?\"; let '1 2'; echo \"5:$?\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "let"
+  ],
+  "title": "let invalid-operator diagnostic reshaping when the error token contains a double quote"
+}

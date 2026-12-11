@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/getopts-errors-verbose",
+  "steps": [
+    {
+      "script": "set -- -x; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a\" o; echo \"u:$?:$o:$OPTARG:$OPTIND\"; getopts \"a\" o; echo \"e:$?:$o:$OPTARG:$OPTIND\"; set -- -b; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"b:\" o; echo \"m:$?:$o:$OPTARG:$OPTIND\"; set -- -x -a; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a\" o; echo \"c1:$?:$o:$OPTIND\"; getopts \"a\" o; echo \"c2:$?:$o:$OPTIND\"; set -- -ab; OPTIND=1; __GETOPTS_CHARINDEX=; while getopts \"ab:\" o; do echo \"w:$o:$OPTARG:$OPTIND\"; done; echo \"wend:$o:$OPTARG:$OPTIND\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "getopts"
+  ],
+  "title": "getopts verbose unknown and missing-argument diagnostics with continuation"
+}

@@ -1,0 +1,19 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "divergence": "V33",
+  "id": "l6b1/div-getopts-opterr",
+  "steps": [
+    {
+      "script": "OPTERR=0; set -- -x; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a\" o; echo \"1:$?:$o:$OPTARG\"; set -- -b; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"b:\" o; echo \"2:$?:$o:$OPTARG\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "getopts",
+    "divergence"
+  ],
+  "title": "Group D P-L6b1-3: OPTERR=0 suppresses the verbose getopts diagnostics"
+}

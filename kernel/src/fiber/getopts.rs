@@ -1,0 +1,161 @@
+//! `getopts optstring name [args ...]` (§5.3): a pure function of the
+//! `OPTIND` / `__GETOPTS_CHARINDEX` env vars plus the scanned words. One
+//! call consumes at most one option character. Number parsing follows the
+//! reference's prefix parse (unset or empty `OPTIND` starts at 1; a value
+//! with no digit prefix ends the scan without writing state).
+use crate::limits::I_STRING_LENGTH;
+use super::expand::number;
+use super::syntax::{identifier, space, utf16_len};
+use super::xform::char_slice;
+use super::*;
+
+/// JS `parseInt(s, 10)` prefix: leading JS whitespace (recorded in
+/// `getopts-optind-unicode-ws`), sign, digit prefix; saturating.
+fn parse_int_prefix(s: &[u8]) -> Option<i64> {
+    let lead = s.utf8_chunks().next().map_or("", |c| c.valid());
+    let t = s.get(lead.len() - lead.trim_start_matches(space).len()..).unwrap_or_default();
+    let (neg, digits) = match t {
+        [b'-', r @ ..] => (true, r),
+        [b'+', r @ ..] => (false, r),
+        _ => (false, t),
+    };
+    let mut n = 0;
+    let mut v = 0i64;
+    for d in digits.iter().take_while(|b| b.is_ascii_digit()) {
+        v = v.saturating_mul(10).saturating_add(i64::from(d - b'0'));
+        n += 1;
+    }
+    (n > 0).then_some(if neg { -v } else { v })
+}
+
+/// `Some(has_arg)` when `ch` (one non-empty scalar) occurs in the optstring
+/// remainder: the first occurrence wins and `has_arg` when the next byte is
+/// `:`. Byte search is scalar-aligned on valid UTF-8.
+fn find_opt(def: &[u8], ch: &[u8]) -> Option<bool> {
+    let at = def.windows(ch.len().max(1)).position(|w| w == ch)?;
+    Some(def.get(at + ch.len()) == Some(&b':'))
+}
+
+/// Direct env write preserving any existing exported flag, ignoring
+/// `readonly` (§5.3.3). Locals resolve through the env slot itself.
+#[inline(never)]
+fn set_preserve(env: &mut Env, name: &[u8], value: &[u8]) -> Result<(), Fail> {
+    let exported = env.get(name).is_some_and(|e| e.exported);
+    env.set(name, value, exported)?;
+    Ok(())
+}
+
+impl Fiber {
+    #[inline(never)]
+    pub(super) fn exec_getopts_builtin(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
+        if args.len() < 2 {
+            self.diag(&[b"getopts: usage: getopts optstring name [arg ...]"], 1)?;
+            return Ok(Flow::Next);
+        }
+        let full = args[0].as_slice();
+        let silent = full.first() == Some(&b':');
+        let def = if silent { &full[1..] } else { full };
+        let name = args[1].as_slice();
+        let bad_name = !identifier(name);
+        let opterr0 = self.env.get(b"OPTERR").is_some_and(|e| e.value.as_slice() == b"0");
+        let (oi, ci0) = (self.env.get(b"OPTIND"), self.env.get(b"__GETOPTS_CHARINDEX"));
+        let held = oi.map_or(0, |e| e.value.len()) + ci0.map_or(0, |e| e.value.len());
+        self.charge_work(1 + ((full.len() + name.len() + held) / BYTE_CHUNK) as u64)?;
+        // The scanned list, borrowed in place: explicit args, else the
+        // positional parameters. Only the taken values are copied out.
+        let words: &[KBytes] = if args.len() > 2 { &args[2..] } else { self.params.as_slice() };
+        let argc = words.len() as i64;
+        // Unset or empty `OPTIND` starts at 1; no digit prefix ends the scan.
+        let ind0 = oi.map_or(Some(1), |e| if e.value.is_empty() { Some(1) } else { parse_int_prefix(e.value.as_slice()) });
+        // Cursor: 0 = at word start, -1 = unusable, else a 1-based scalar index.
+        let mut ci = ci0.map_or(0, |e| if e.value.is_empty() { 0 } else { parse_int_prefix(e.value.as_slice()).map_or(-1, |n| n.max(-1)) });
+        // The scan outcome as borrowed slices of `args`/`words`, copied by the
+        // env writes themselves.
+        let mut name_v: &[u8] = b"?";
+        let mut optarg_v: &[u8] = b"";
+        let mut optind_v = 0i64;
+        let mut ci_v = 0i64;
+        let mut code_v = 1;
+        let mut diag_t: &[u8] = b"";
+        let mut diag_ch: &[u8] = b"";
+        // Invalid OPTIND ends without touching OPTIND or the charindex.
+        if let Some(start) = ind0 {
+            let mut ind = start.max(1);
+            loop {
+                let Some(w) = usize::try_from(ind - 1).ok().and_then(|i| words.get(i)) else {
+                    (optind_v, ci_v) = (argc + 1, 0);
+                    break;
+                };
+                let w = w.as_slice();
+                self.charge_work(2 + ((w.len() + def.len()) / BYTE_CHUNK) as u64)?;
+                if ci == 0 {
+                    if w == b"--".as_slice() {
+                        (optind_v, ci_v) = (ind + 1, 0);
+                        break;
+                    }
+                    if !w.starts_with(b"-") || w == b"-".as_slice() {
+                        // Recorded behaviour: this end path writes only the
+                        // name and OPTARG.
+                        break;
+                    }
+                }
+                // 1-based scalar index of the option; none when the cursor is
+                // unusable or past the word.
+                let cursor = if ci == 0 { 1 } else { usize::try_from(ci).unwrap_or(0) };
+                let ch = char_slice(w, cursor, cursor.saturating_add(1));
+                if ch.is_empty() || cursor == 0 {
+                    ind += 1;
+                    ci = 0;
+                    continue;
+                }
+                let rest = char_slice(w, cursor + 1, usize::MAX);
+                let kind = find_opt(def, ch);
+                let take = kind == Some(true);
+                let nextw = words.get(ind as usize).filter(|_| take && rest.is_empty());
+                let next = nextw.is_some();
+                let miss = take && rest.is_empty() && !next;
+                let bad = kind.is_none() || miss;
+                let done = take || rest.is_empty();
+                optind_v = ind + i64::from(done) + i64::from(next);
+                ci_v = if done { 0 } else { cursor as i64 + 1 };
+                code_v = 0;
+                if bad {
+                    if silent {
+                        optarg_v = ch;
+                        if miss {
+                            name_v = b":";
+                        }
+                    } else if !opterr0 {
+                        diag_ch = ch;
+                        diag_t = if miss { b"option requires an argument -- " } else { b"illegal option -- " };
+                    }
+                } else {
+                    name_v = ch;
+                    if take {
+                        optarg_v = nextw.map_or(rest, |w| w.as_slice());
+                    }
+                }
+                break;
+            }
+        }
+        // All-or-nothing: a too-long OPTARG writes no state at all (§5.3.3).
+        if utf16_len(optarg_v) as u64 > self.shell.lim.vals[I_STRING_LENGTH] {
+            return Err(Fail::StringLength);
+        }
+        let code = if bad_name { 2 } else { code_v };
+        if !bad_name {
+            set_preserve(&mut self.env, name, name_v)?;
+        }
+        set_preserve(&mut self.env, b"OPTARG", optarg_v)?;
+        if optind_v > 0 {
+            set_preserve(&mut self.env, b"OPTIND", number(optind_v).bytes())?;
+            set_preserve(&mut self.env, b"__GETOPTS_CHARINDEX", number(ci_v).bytes())?;
+        }
+        self.last_exit = code;
+        if !bad_name && !diag_t.is_empty() {
+            let diag_ch = bytes_in(diag_ch, &self.live)?;
+            self.diag(&[diag_t, &diag_ch], code)?;
+        }
+        Ok(Flow::Next)
+    }
+}
