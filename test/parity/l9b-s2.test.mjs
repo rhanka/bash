@@ -31,15 +31,17 @@ defineParityTests({
 
 test("l9b-s2/33-seq-outputcap (Group D S-L9b-4): Fail::Output text, step 1 strict", async () => {
   const c = JSON.parse(readFileSync(path("../cases/l9b-s2/33-seq-outputcap.case.json"), "utf8"));
+  const snap = JSON.parse(readFileSync(path("../cases/l9b-s2/33-seq-outputcap.snap.json"), "utf8"));
   const bash = new Bash({
     executionLimitProfile: "contain",
     executionLimits: c.engine.executionLimits,
     cwd: c.cwd,
   });
   const limitText = "bash: pipeline: total output size exceeded (>25 bytes), increase executionLimits.maxOutputSize\n";
+  // Step 1 is unaffected: assert snapshot equality for it (section 2.4 item 5).
   const expected = [
     ["", limitText, 126],
-    ["1\n2\n3\n4\n5\n", "", 0],
+    [snap.steps[1].stdout, snap.steps[1].stderr, snap.steps[1].exitCode],
     ["pre\n", limitText, 126],
   ];
   for (let i = 0; i < c.steps.length; i++) {

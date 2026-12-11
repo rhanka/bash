@@ -1,6 +1,6 @@
 {
   "case": "l9b-s2/35-mixed-pipelines",
-  "caseHash": "4c5898c14350b99a765a1ae92712bd5b0003c7911436065488e648c006a18575",
+  "caseHash": "39347498919db10b2e16c78069203989190a8bc7df5b58a857536866f2e16188",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
@@ -10,13 +10,26 @@
     "cmd:flag:head:-n",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:builtin:printf",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",
     "cmd:flag:head:-n",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
-    "cmd:flag:wc:-l"
+    "cmd:flag:wc:-l",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:printf",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "cmd:flag:base64:-d",
+    "bash:cmd:SimpleCommand"
   ],
   "engine": {
     "name": "just-bash",
@@ -65,7 +78,49 @@
       },
       "exitCode": 0,
       "stderr": "",
+      "stdout": "YS1iCg==\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
       "stdout": "2\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "hello\n"
     }
   ]
 }
