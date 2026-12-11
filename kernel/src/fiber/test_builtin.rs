@@ -28,7 +28,7 @@ enum ParseErr { TooMany, MissingParen }
 enum Probe { Stat(TestOp, VfsAccess), Bin(FileBinProbe) }
 
 #[derive(Clone, Copy)]
-enum PTask { Or, And, Unary, ContOr(Option<usize>), ContAnd(Option<usize>), ContGroup, ApplyNot }
+enum PTask { Unary, Bin(bool), Cont(bool, Option<usize>), ContGroup(bool) }
 
 fn push_node(nodes: &mut KVec<Node>, kind: NodeKind) -> Result<usize, Fail> {
     let id = nodes.len();
@@ -81,9 +81,8 @@ fn parse_unary(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>, st
     }
     if args[*pos].as_slice() == b"(" {
         *pos += 1;
-        if flip { stack.try_push(PTask::ApplyNot)?; }
-        stack.try_push(PTask::ContGroup)?;
-        stack.try_push(PTask::Or)?;
+        stack.try_push(PTask::ContGroup(flip))?;
+        stack.try_push(PTask::Bin(false))?;
         return Ok(());
     }
     ctx.fiber.charge_work(1)?;
@@ -95,16 +94,16 @@ fn parse_unary(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>, st
 fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) -> Result<Result<usize, ParseErr>, Fail> {
     let budget = ctx.live_budget().clone();
     let mut stack: KVec<PTask> = KVec::new_in(&budget);
-    stack.try_push(PTask::Or)?;
+    stack.try_push(PTask::Bin(false))?;
     let (mut pos, mut val) = (0usize, None::<usize>);
     while let Some(task) = stack.pop() {
         match task {
-            PTask::Or => { stack.try_push(PTask::ContOr(None))?; stack.try_push(PTask::And)?; }
-            PTask::And => { stack.try_push(PTask::ContAnd(None))?; stack.try_push(PTask::Unary)?; }
+            PTask::Bin(and) => {
+                stack.try_push(PTask::Cont(and, None))?;
+                stack.try_push(if and { PTask::Unary } else { PTask::Bin(true) })?;
+            }
             PTask::Unary => parse_unary(ctx, args, nodes, &mut stack, &mut pos, &mut val)?,
-            t @ (PTask::ContAnd(_) | PTask::ContOr(_)) => {
-                let and = matches!(t, PTask::ContAnd(_));
-                let lhs = match t { PTask::ContAnd(l) | PTask::ContOr(l) => l, _ => None };
+            PTask::Cont(and, lhs) => {
                 let v = val.take();
                 let combined = match (lhs, v) {
                     (Some(l), Some(r)) => push_node(nodes, if and { NodeKind::And(l, r) } else { NodeKind::Or(l, r) })?,
@@ -112,21 +111,16 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) 
                 };
                 if arg_is(args, pos, if and { b"-a" } else { b"-o" }) {
                     pos += 1;
-                    stack.try_push(if and { PTask::ContAnd(Some(combined)) } else { PTask::ContOr(Some(combined)) })?;
-                    stack.try_push(PTask::And)?;
+                    stack.try_push(PTask::Cont(and, Some(combined)))?;
+                    stack.try_push(if and { PTask::Unary } else { PTask::Bin(true) })?;
                 } else { val = Some(combined); }
             }
-            PTask::ContGroup => {
+            PTask::ContGroup(flip) => {
                 let v = val.take();
                 let v = match v { Some(v) => v, None => push_node(nodes, NodeKind::Missing)? };
                 if matches!(nodes[v].kind, NodeKind::Missing) || !arg_is(args, pos, b")") { return Ok(Err(ParseErr::MissingParen)); }
                 pos += 1;
-                val = Some(v);
-            }
-            PTask::ApplyNot => {
-                let v = val.take();
-                let v = match v { Some(v) => v, None => push_node(nodes, NodeKind::Missing)? };
-                val = Some(push_node(nodes, NodeKind::Not(v))?);
+                val = Some(if flip { push_node(nodes, NodeKind::Not(v))? } else { v });
             }
         }
     }
