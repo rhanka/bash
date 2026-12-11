@@ -117,6 +117,9 @@ pub(super) struct Vm {
     pub(super) source_tail: KVec<KBytes>,
     /// Names whose alias expansion is currently running (§4.4 active set).
     pub(super) alias_active: KVec<KBytes>,
+    /// Armed by a single-shape alias expansion: arg-word index from which the spliced
+    /// simple command suppresses its duplicate `word_glob` hits (`usize::MAX`: disarmed).
+    pub(super) alias_wg_from: usize,
     pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
@@ -160,6 +163,7 @@ impl Vm {
             cur_source: None,
             source_tail: KVec::new_in(live),
             alias_active: KVec::new_in(live),
+            alias_wg_from: usize::MAX,
             saved_source_tails: KVec::new_in(live),
             call_line: 0,
             pipes: KVec::new_in(live),
@@ -406,6 +410,10 @@ pub(super) struct Simple {
     alias_pending: bool,
     alias_bounds: KVec<usize>,
     cov_mark: usize,
+    /// Coverage length at each argument word start (parallel to `alias_bounds`).
+    alias_cov_bounds: KVec<usize>,
+    /// Suppress duplicate `word_glob` hits for arg words from this index (spliced simple).
+    cov_wg_from: usize,
 }
 
 #[derive(Default)]
@@ -851,6 +859,8 @@ impl Fiber {
                         alias_pending: false,
                         alias_bounds: KVec::new_in(&self.live),
                         cov_mark: 0,
+                        alias_cov_bounds: KVec::new_in(&self.live),
+                        cov_wg_from: usize::MAX,
                     });
                     let flow = match self.simple(program, scmd, &mut simple) {
                         Ok(Some(flow)) => flow,
@@ -1764,6 +1774,7 @@ impl Fiber {
         let has_command = scmd.name.is_some();
         if !s.entered {
             s.cov_mark = self.coverage.len();
+            s.cov_wg_from = core::mem::replace(&mut self.vm.alias_wg_from, usize::MAX);
             self.hit("bash:cmd:SimpleCommand")?;
             s.entered = true;
             self.vm.last_subst_exit = None;
@@ -1810,10 +1821,14 @@ impl Fiber {
             if s.alias_pending && s.alias_bounds.len() == s.arg_idx {
                 let at = s.args.len();
                 s.alias_bounds.try_push(at)?;
+                let cov_at = self.coverage.len();
+                s.alias_cov_bounds.try_push(cov_at)?;
             }
             let word = arg_words[s.arg_idx];
             if word_has_brace(ast, word) {
-                self.hit("bash:expansion:word_glob")?;
+                if s.arg_idx < s.cov_wg_from {
+                    self.hit("bash:expansion:word_glob")?;
+                }
                 self.expand_brace_word_args(ast, word, &mut s.args)?;
                 s.arg_idx += 1;
                 continue;
@@ -1825,8 +1840,10 @@ impl Fiber {
                 s.arg_idx += 1;
                 continue;
             }
-            if s.arg.is_none() {
+            if s.arg.is_none() && s.arg_idx < s.cov_wg_from {
                 self.hit("bash:expansion:word_glob")?;
+            }
+            if s.arg.is_none() {
                 let (split, positional) = self.expander(program).splitting(word);
                 if split && !positional {
                     self.hit("bash:expansion:word_split")?;
@@ -1843,6 +1860,8 @@ impl Fiber {
         if s.alias_pending && s.alias_bounds.len() == arg_words.len() {
             let at = s.args.len();
             s.alias_bounds.try_push(at)?;
+            let cov_at = self.coverage.len();
+            s.alias_cov_bounds.try_push(cov_at)?;
         }
 
         if !s.dispatch_ready {
@@ -1899,7 +1918,7 @@ impl Fiber {
         }
         self.vm.call_line = scmd.line;
         if s.alias_pending
-            && self.try_expand_alias(ast, cmd_word, name, &s.args, &s.alias_bounds, arg_words, s.cov_mark)?
+            && self.try_expand_alias(ast, cmd_word, name, &s.args, &s.alias_bounds, arg_words, s.cov_mark, &s.alias_cov_bounds)?
         {
             return Ok(Some(Flow::Next));
         }
@@ -3000,7 +3019,7 @@ impl Fiber {
 
 
 /// Returns the builtin name when a command word is a literal assignment builtin.
-fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
+pub(super) fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
     match ast.parts[ast.words[word.0 as usize].parts.range()] {
         [WordPart::Literal(s)] => Some(ast.bytes(s))
             .filter(|b| matches!(*b, b"declare" | b"typeset" | b"export" | b"readonly" | b"local")),

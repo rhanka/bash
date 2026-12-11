@@ -1,7 +1,7 @@
 //! `alias`/`unalias` builtins and exec-time alias expansion (L6b-1 S3, §5.4, §4.4).
 use super::array::I_SOURCE_DEPTH;
 use super::syntax::{Ast, Command, WordId, WordPart};
-use super::vm::split_builtin_array_arg;
+use super::vm::{literal_assign_builtin, split_builtin_array_arg};
 use super::xform::{quote_shell_word, shell_word_bare};
 use super::*;
 use crate::limits::{I_SOURCE_BYTES, I_STRING_LENGTH};
@@ -171,9 +171,23 @@ fn quoted_len(s: &[u8]) -> u64 {
 struct ValueShape {
     single: bool,
     name_only: bool,
+    argc: usize,
+    named: bool,
+    lit_assign: bool,
 }
 
 impl Fiber {
+    /// Presence check without copying the value: expansion is on, the name is not being
+    /// expanded, and a non-empty `BASH_ALIAS_<name>` exists.
+    #[inline(always)]
+    fn alias_present(&self, name: &[u8]) -> Result<bool, Fail> {
+        if !self.shopt.expand_aliases || self.vm.alias_active.iter().any(|n| n.as_slice() == name) {
+            return Ok(false);
+        }
+        let key = alias_key(name, &self.live)?;
+        Ok(self.env.get(&key).is_some_and(|e| !e.value.is_empty()))
+    }
+
     fn alias_value(&mut self, name: &[u8]) -> Option<KBytes> {
         if !self.shopt.expand_aliases || self.vm.alias_active.iter().any(|n| n.as_slice() == name) {
             return None;
@@ -201,7 +215,7 @@ impl Fiber {
     /// reference) and, for the trailing-blank rule, a bare command name with no
     /// assignments, arguments or redirections of its own.
     fn value_shape(&mut self, value: &[u8]) -> ValueShape {
-        let shape = ValueShape { single: false, name_only: false };
+        let shape = ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false };
         let max_hd = crate::limits::index_of("maxHeredocSize")
             .and_then(|i| self.shell.lim.vals.get(i).copied())
             .unwrap_or(u64::MAX);
@@ -230,7 +244,17 @@ impl Fiber {
         let Some(&cmd_id) = ast.cmd_lists.get(pipe.commands.start as usize) else { return shape };
         let Some(Command::Simple(scmd)) = ast.commands.get(cmd_id.0 as usize) else { return shape };
         let name_only = scmd.name.is_some() && scmd.args.is_empty() && scmd.assigns.is_empty() && scmd.redirs.is_empty();
-        ValueShape { single: true, name_only }
+        let lit_assign = match scmd.name {
+            Some(w) if literal_assign_builtin(&ast, w).is_some() => {
+                let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+                match parts {
+                    [WordPart::Literal(span)] => !self.alias_present(ast.bytes(*span)).unwrap_or(true),
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        ValueShape { single: true, name_only, argc: scmd.args.len(), named: scmd.name.is_some(), lit_assign }
     }
 
     fn alias_cap_fail(&self, name: &[u8], what: &[u8], cap: u64, limit: &'static str) -> Result<Fail, Fail> {
@@ -277,7 +301,7 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn try_expand_alias(
         &mut self, ast: &Ast, cmd_word: WordId, name: &[u8], args: &[KBytes],
-        bounds: &[usize], arg_words: &[WordId], cov_mark: usize,
+        bounds: &[usize], arg_words: &[WordId], cov_mark: usize, cov_bounds: &[usize],
     ) -> Result<bool, Fail> {
         if !self.shopt.expand_aliases {
             return Ok(false);
@@ -291,7 +315,7 @@ impl Fiber {
         let Some(mut eff_value) = self.alias_value(name) else { return Ok(false) };
         let mut eff_name = bytes_in(name, &self.live)?;
         let mut skip = 0usize;
-        let shape = self.value_shape(&eff_value);
+        let mut shape = self.value_shape(&eff_value);
         // Recorded reference behaviour (§9.1 contrary to §5.4.3 text): a bare-name value
         // ending in a blank makes the first argument word the expanded command instead.
         if eff_value.ends_with(b" ") && shape.single && shape.name_only {
@@ -312,7 +336,10 @@ impl Fiber {
                 }
             }
         }
-        let single = if skip > 0 { self.value_shape(&eff_value).single } else { shape.single };
+        if skip > 0 {
+            shape = self.value_shape(&eff_value);
+        }
+        let single = shape.single;
         let mut text = KBytes::new_in(&self.scratch);
         self.alias_push(&mut text, &eff_value, &eff_name)?;
         for wi in skip..arg_words.len() {
@@ -344,17 +371,62 @@ impl Fiber {
             msg.try_extend_from_slice(b") exceeded, increase executionLimits.maxSourceDepth")?;
             return Err(Fail::CmdLimit { text: msg, limit: "maxSourceDepth" });
         }
-        self.coverage.truncate(cov_mark.min(self.coverage.len()));
+        // Spliced commands that do not re-emit per-argument word_glob hits in the ordinary
+        // simple loop (assignment builtins) and the trailing-blank shape keep only the
+        // hits recorded before argument expansion; the entered program re-emits the rest.
+        let trunc_args = single && shape.named && (shape.lit_assign || skip > 0);
+        if trunc_args {
+            let keep = cov_bounds.first().copied().unwrap_or(self.coverage.len());
+            self.coverage.truncate(keep.min(self.coverage.len()));
+        }
         if !single {
+            // Eval-shaped value: emit the eval dispatch hits and replay the outer hits
+            // (prefix assigns and argument expansions) minus the outer SimpleCommand hit
+            // and each argument word's own word_glob hit, which the entered program
+            // re-emits for the rendered arguments.
+            let sc_id = crate::cmd::coverage_id("bash:cmd:SimpleCommand");
+            let wg_id = crate::cmd::coverage_id("bash:expansion:word_glob");
+            let cov_len = self.coverage.len();
+            let mut saved: KVec<u16> = KVec::new_in(&self.scratch);
+            for seg in 0..=cov_bounds.len() {
+                let from = (if seg == 0 { cov_mark } else { cov_bounds[seg - 1] }).clamp(cov_mark.min(cov_len), cov_len);
+                let to = (if seg < cov_bounds.len() { cov_bounds[seg] } else { cov_len }).clamp(from, cov_len);
+                let mut dropped_wg = false;
+                for pos in from..to {
+                    let id = self.coverage[pos];
+                    if seg == 0 && pos == from && sc_id == Some(id) {
+                        continue;
+                    }
+                    if seg > 0 && !dropped_wg && wg_id == Some(id) {
+                        dropped_wg = true;
+                        continue;
+                    }
+                    saved.try_push(id)?;
+                }
+            }
+            self.coverage.truncate(cov_mark.min(self.coverage.len()));
             self.hit_coverage("bash:cmd:SimpleCommand")?;
             self.hit_coverage("bash:expansion:word_glob")?;
             self.hit_coverage("bash:builtin:eval")?;
+            for id in saved.as_slice() {
+                self.hit_coverage_id(*id)?;
+            }
         }
         let live_text = bytes_in(&text, &self.live)?;
         let active = bytes_in(&eff_name, &self.live)?;
         self.vm.alias_active.try_push(active)?;
         self.vm.frames.try_push(super::vm::Frame::AliasPop)?;
+        let frames_before = self.vm.frames.len();
         self.parse_and_enter(live_text, b"eval", None, None)?;
+        if single && shape.named && self.vm.frames.len() == frames_before + 2 {
+            // The spliced simple command reuses the outer hits already recorded; suppress
+            // its duplicate SimpleCommand hit and, outside `trunc_args`, the word_glob
+            // hits of rendered arguments.
+            self.vm.io.skip_cmd_hit = true;
+            if !trunc_args {
+                self.vm.alias_wg_from = shape.argc;
+            }
+        }
         Ok(true)
     }
 
