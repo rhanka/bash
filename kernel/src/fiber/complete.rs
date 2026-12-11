@@ -2,10 +2,10 @@
 //! completion-spec registry only stores specs; nothing here ever runs one.
 //!
 //! Storage shape (size gate r10: zero new drop-glue types): the registry is
-//! a `KVec<(KBytes, KBytes)>` of command name to encoded spec blob, plus one
-//! encoded blob for the `-D` default (empty bytes = no default spec). A blob
-//! is the four optional fields (`action`, `wordlist`, `function`, `command`;
-//! flag byte, length, bytes) then every `-o` option (count, length, bytes).
+//! a `KVec<(KBytes, KBytes)>` of command name to the rendered suffix of its
+//! `-p` line (print order, no name), plus one such suffix for the `-D`
+//! default prefixed with a sentinel byte (empty bytes = no default spec, so
+//! a registered empty default stays distinguishable).
 use super::completion::COMPLETE_OPTS;
 use super::xform::quote_shell_word;
 use super::*;
@@ -54,124 +54,6 @@ fn render_spec(
     field(out, b" -W ", wordlist)?;
     field(out, b" -F ", function)?;
     field(out, b" -C ", command)?;
-    Ok(())
-}
-
-fn put_len(out: &mut KBytes, n: usize) -> Result<(), Fail> {
-    Ok(out.try_extend_from_slice(&(n as u32).to_le_bytes())?)
-}
-
-fn get_len(b: &[u8], pos: &mut usize) -> usize {
-    let mut v = 0usize;
-    for i in 0..4 {
-        v |= (*b.get(*pos + i).unwrap_or(&0) as usize) << (8 * i);
-    }
-    *pos += 4;
-    v
-}
-
-/// Borrowed view of one encoded spec blob (no owned parts).
-struct SpecView<'a> {
-    wordlist: Option<&'a [u8]>,
-    function: Option<&'a [u8]>,
-    command: Option<&'a [u8]>,
-    action: Option<&'a [u8]>,
-    opts: &'a [u8],
-}
-
-fn enc_field(out: &mut KBytes, v: Option<&[u8]>) -> Result<(), Fail> {
-    match v {
-        None => out.try_push(0)?,
-        Some(b) => {
-            out.try_push(1)?;
-            put_len(out, b.len())?;
-            out.try_extend_from_slice(b)?;
-        }
-    }
-    Ok(())
-}
-
-fn enc_spec(
-    out: &mut KBytes,
-    action: Option<&[u8]>,
-    wordlist: Option<&[u8]>,
-    function: Option<&[u8]>,
-    command: Option<&[u8]>,
-    options: &KVec<KBytes>,
-) -> Result<(), Fail> {
-    enc_field(out, action)?;
-    enc_field(out, wordlist)?;
-    enc_field(out, function)?;
-    enc_field(out, command)?;
-    put_len(out, options.len())?;
-    for o in options.iter() {
-        put_len(out, o.len())?;
-        out.try_extend_from_slice(o)?;
-    }
-    Ok(())
-}
-
-fn dec_field<'a>(b: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
-    let flag = b.get(*pos).copied().unwrap_or(0);
-    *pos += 1;
-    if flag == 0 {
-        return None;
-    }
-    let n = get_len(b, pos);
-    let s = b.get(*pos..*pos + n).unwrap_or(b"");
-    *pos += n;
-    Some(s)
-}
-
-fn spec_view(blob: &[u8]) -> SpecView<'_> {
-    let mut pos = 0;
-    let action = dec_field(blob, &mut pos);
-    let wordlist = dec_field(blob, &mut pos);
-    let function = dec_field(blob, &mut pos);
-    let command = dec_field(blob, &mut pos);
-    SpecView { wordlist, function, command, action, opts: blob.get(pos..).unwrap_or(b"") }
-}
-
-/// Sequential walk over the encoded options (count, then length+bytes each):
-/// one pass, no repeated scans.
-fn opts_walk(opts: &[u8], mut f: impl FnMut(&[u8]) -> Result<(), Fail>) -> Result<(), Fail> {
-    let mut p = 0;
-    let count = get_len(opts, &mut p);
-    for _ in 0..count {
-        let n = get_len(opts, &mut p);
-        f(opts.get(p..p + n).unwrap_or(b""))?;
-        p += n;
-    }
-    Ok(())
-}
-
-/// One `-p` line: `complete` fields in `-o`/`-A`/`-W`/`-F`/`-C` order (Case 44),
-/// then the quoted name, or ` -D` for the default spec.
-fn spec_line(name: Option<&[u8]>, view: &SpecView<'_>, out: &mut KBytes) -> Result<(), Fail> {
-    out.try_extend_from_slice(b"complete")?;
-    opts_walk(view.opts, |o| {
-        out.try_extend_from_slice(b" -o ")?;
-        quote_shell_word(o, out)
-    })?;
-    let field = |out: &mut KBytes, flag: &[u8], v: Option<&[u8]>| -> Result<(), Fail> {
-        if let Some(v) = v {
-            out.try_extend_from_slice(flag)?;
-            quote_shell_word(v, out)?;
-        }
-        Ok(())
-    };
-    field(out, b" -A ", view.action)?;
-    field(out, b" -W ", view.wordlist)?;
-    field(out, b" -F ", view.function)?;
-    field(out, b" -C ", view.command)?;
-    match name {
-        Some(n) => {
-            out.try_push(b' ')?;
-            quote_shell_word(n, out)?;
-        }
-        None => out.try_extend_from_slice(b" -D")?,
-    }
-    out.try_push(b'\n')?;
     Ok(())
 }
 
