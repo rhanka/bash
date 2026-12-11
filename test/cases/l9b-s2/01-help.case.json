@@ -20,6 +20,9 @@
       "script": "sleep --help"
     },
     {
+      "script": "date --help"
+    },
+    {
       "script": "yes --help"
     }
   ]

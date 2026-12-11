@@ -34,6 +34,21 @@ pub(crate) fn dyn_frame<T: CmdFrame + 'static>(frame: KBox<T>) -> KBox<dyn CmdFr
     crate::kbox_unsize!(frame, dyn CmdFrame)
 }
 
+/// Resumes `frame` once and suspends it boxed unless it is done: the tail
+/// every resumable command start would otherwise repeat.
+#[inline(never)]
+pub(crate) fn finish_frame<T: CmdFrame + 'static>(
+    ctx: &mut CmdCtx<'_>,
+    mut frame: T,
+) -> Result<CmdPoll, Fail> {
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) {
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
+        ctx.suspend(dyn_frame(boxed));
+    }
+    Ok(poll)
+}
+
 pub struct CommandSpec {
     pub name: &'static str,
     pub kind: CommandKind,

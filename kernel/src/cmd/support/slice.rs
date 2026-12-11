@@ -1,6 +1,6 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7),
 //! plus the folded state of the L9b S3 line filters (one drop glue for every frame).
-use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess};
+use super::super::{dyn_frame, finish_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess};
 use super::lines::{K_NL, K_PASTE, K_REV, K_TAC, K_UNIQ};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
@@ -223,6 +223,5 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
     frame.mode = opts.mode;
     frame.slice_count = opts.count;
     frame.show_headers = show_headers;
-    let poll = frame.resume(ctx, None)?;
-    frame.finish(ctx, poll)
+    finish_frame(ctx, frame)
 }
