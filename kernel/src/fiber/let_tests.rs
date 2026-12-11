@@ -129,6 +129,18 @@ fn let_array_elements_and_integer_attribute() -> Result<(), String> {
 }
 
 #[test]
+fn let_unterminated_quote_reports_eof() -> Result<(), String> {
+    eq(
+        run("let 'a \"'; echo \"1:$?\"; let '\"'; echo \"2:$?\"; let 'a \"x'; echo \"3:$?\"; let \"a '\"; echo \"4:$?\"; let '1 2'; echo \"5:$?\"; let 'a=\"x\"'; echo \"6:$a:$?\"")?,
+        (
+            0,
+            "1:1\n2:1\n3:1\n4:1\n5:1\n6:0:1\n",
+            "bash: let: a \": line 1: unexpected EOF while looking for matching `\"'\nbash: let: \": line 1: unexpected EOF while looking for matching `\"'\nbash: let: a \"x: line 1: unexpected EOF while looking for matching `\"'\nbash: let: a ': line 1: unexpected EOF while looking for matching `''\nbash: let: 1 2: 2: syntax error: invalid arithmetic operator (error token is \"2\")\n",
+        ),
+    )
+}
+
+#[test]
 fn let_shadowed_by_function() -> Result<(), String> {
     eq(run("let q=1; echo \"1:$q\"; let(){ echo F; }; let q=2; echo \"2:$q\"")?, (0, "1:1\nF\n2:1\n", ""))
 }

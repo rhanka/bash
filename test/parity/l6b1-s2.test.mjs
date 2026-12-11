@@ -77,12 +77,34 @@ test("l6b1/let-state (V34): nameref assignment removes the binding; all other st
   const { snapObj, results } = await runCaseSteps("let-state");
   const want = snapObj.steps[0].stdout.replace("n1:1:9:0\nn2:5:9\n", "n1:1:unset:0\nn2:5:unset\n");
   assert.deepEqual([results[0].stdout, results[0].stderr, results[0].exitCode], [want, snapObj.steps[0].stderr, snapObj.steps[0].exitCode]);
+  assert.equal(results[0].env.tgt, snapObj.steps[0].env.tgt);
+  assert.equal(results[0].env.ref, snapObj.steps[0].env.ref);
 });
 
 test("l6b1/getopts-badname (V35): $arr prefers the array element; every other line matches the snapshot", async () => {
   const { snapObj, results } = await runCaseSteps("getopts-badname");
   const want = snapObj.steps[0].stdout.replace("ar:0:a:x:y:2\n", "ar:0:x:x:y:2\n");
   assert.deepEqual([results[0].stdout, results[0].stderr, results[0].exitCode], [want, snapObj.steps[0].stderr, snapObj.steps[0].exitCode]);
+  assert.equal(results[0].env.arr, snapObj.steps[0].env.arr);
+});
+
+test("l6b1/let-quote-adjacency (V36): a closed quote after an operand is a syntax error here", async () => {
+  const { results } = await runCaseSteps("let-quote-adjacency");
+  assert.deepEqual(
+    [results[0].stdout, results[0].stderr, results[0].exitCode],
+    [
+      "1::1\n2::1\n3:1\n4::1\n5:1\n6:1\n",
+      "bash: let: a \"x\": \"x\": syntax error: invalid arithmetic operator (error token is \"\"x\"\")\n" +
+        "bash: let: b=7 \"x\": \"x\": syntax error: invalid arithmetic operator (error token is \"\"x\"\")\n" +
+        "bash: let: \"x\" 1: 1: syntax error: invalid arithmetic operator (error token is \"1\")\n" +
+        "bash: let: a \"x\" 1: \"x\" 1: syntax error: invalid arithmetic operator (error token is \"\"x\" 1\")\n" +
+        "bash: let: a 'x': 'x': syntax error: invalid arithmetic operator (error token is \"'x'\")\n" +
+        "bash: let: a \"x\" + 1: \"x\" + 1: syntax error: invalid arithmetic operator (error token is \"\"x\" + 1\")\n",
+      0,
+    ],
+  );
+  assert.equal(results[0].env.b, undefined);
+  assert.equal(results[0].env.c, undefined);
 });
 
 test("l6b1/getopts-basic-loop (pending-l6b2): loop step matches; shift finisher is still 127", async () => {

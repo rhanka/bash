@@ -118,6 +118,14 @@ fn getopts_optstring_edges() -> Result<(), String> {
 }
 
 #[test]
+fn getopts_optind_unicode_whitespace_prefix() -> Result<(), String> {
+    eq(
+        run("set -- -a -b; OPTIND=\" 1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"1:$?:$o:$OPTIND\"; set -- -a -b; OPTIND=\" 2\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"2:$?:$o:$OPTIND\"; set -- -a -b; OPTIND=\" 1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"ls:$?:$o\"; set -- -a -b; OPTIND=\"1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"nel:$?:$o:${#OPTIND}\"; set -- -a -b; OPTIND=\"﻿1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"bom:$?:$o\"; set -- -ab; OPTIND=1; __GETOPTS_CHARINDEX=\" 2\"; getopts \"ab\" o; echo \"ci:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"")?,
+        (0, "1:0:a:2\n2:0:b:3\nls:0:a\nnel:1:?:2\nbom:0:a\nci:0:b:2:0\n", ""),
+    )
+}
+
+#[test]
 fn getopts_function_scope_shared_cursor() -> Result<(), String> {
     eq(
         run("f(){ local OPTIND; OPTIND=1; set -- -x -y; while getopts \"xy\" q; do echo \"in:$q\"; done; }; set -- -ab -c; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"abc\" o; echo \"o1:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; f; echo \"mid:$OPTIND:$__GETOPTS_CHARINDEX\"; getopts \"abc\" o; echo \"o2:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; getopts \"abc\" o; echo \"o3:$o:$OPTIND\"; set -- -a -b; OPTIND=1; __GETOPTS_CHARINDEX=; out=$(getopts \"ab\" o; echo \"sub:$o:$OPTIND\"); echo \"cap:$out:$OPTIND\"")?,
