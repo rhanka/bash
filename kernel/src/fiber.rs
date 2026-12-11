@@ -207,6 +207,10 @@ pub enum Fail {
     SubstDepth { proc: bool, cap: u64 },
     ProcSubstCap(u64),
     DeferredSyntax(KBytes),
+    /// A malformed alias expansion at a non-containing site: exit 2 with stdout
+    /// cleared and `bash: syntax error: <msg>` where `<msg>` is the full
+    /// `Parse error at L:C: ...` text (review-131-r2 B3).
+    SyntaxFatal(KBytes),
     BadSubstitution(KBytes),
     Nounset(KBytes),
     ParamExit(KBytes),
@@ -254,6 +258,7 @@ impl Fail {
             | Self::CmdLimit { .. }
             | Self::Mem(_) => true,
             Self::GlobHost
+            | Self::SyntaxFatal(_)
             | Self::DeferredSyntax(_)
             | Self::BadSubstitution(_)
             | Self::Nounset(_)
@@ -1755,6 +1760,13 @@ impl Fiber {
                 self.out_total = 0;
                 let msg = core::str::from_utf8(&msg).unwrap_or("syntax error");
                 self.finish_msg(2, Status::Completed, None, true, &[b"bash: syntax error: Parse error at 1:1: ", msg.as_bytes(), b"\n"]);
+                return self.done_step();
+            }
+            Fail::SyntaxFatal(msg) => {
+                self.stdout.clear();
+                self.out_total = 0;
+                let msg = core::str::from_utf8(&msg).unwrap_or("syntax error");
+                self.finish_msg(2, Status::Completed, None, true, &[b"bash: syntax error: ", msg.as_bytes(), b"\n"]);
                 return self.done_step();
             }
             Fail::Mem(MemError::Limit(id)) if id == limits::id_of_index(I_LIVE_BYTES) => {

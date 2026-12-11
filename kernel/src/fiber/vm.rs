@@ -2716,6 +2716,111 @@ impl Fiber {
         Ok(flow)
     }
 
+    fn alias_is_body(frame: &Frame) -> bool {
+        matches!(frame, Frame::BodyCatch | Frame::Loop { phase: LoopPhase::AfterBody, .. })
+            || matches!(frame, Frame::ForLoop(fl) if fl.ran_body)
+            || matches!(frame, Frame::CStyleFor(cf) if cf.phase == CForPhase::AfterBody)
+    }
+
+    /// Malformed alias expansion (B3): scans past substitution/stage frames for a
+    /// containing site (compound body, subshell, function, eval/source program).
+    /// Contained sites write the diagnostic (bare, `bash: eval:`, or the source
+    /// name prefix) and unwind like `handle_containable` kind 1/2/0 with status 1;
+    /// otherwise returns the fatal `SyntaxFatal` for the caller to raise.
+    #[inline(never)]
+    pub(super) fn alias_syntax_abort(&mut self, bare: &[u8]) -> Result<Option<Fail>, Fail> {
+        let mut mode = 0u8; // 0 fatal, 1 bare, 2 eval, 3 source
+        for frame in self.vm.frames.iter().rev() {
+            match frame {
+                f if Self::alias_is_body(f) => {
+                    mode = 1;
+                    break;
+                }
+                Frame::SubshellEnd(_) | Frame::Func(_) => {
+                    mode = 1;
+                    break;
+                }
+                Frame::ProgEnd(pe) => {
+                    mode = match &pe.kind {
+                        program::ProgKind::Eval => 2,
+                        program::ProgKind::Source { .. } => 3,
+                        program::ProgKind::Trap { .. } => 1,
+                    };
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if mode == 0 {
+            return Ok(Some(Fail::SyntaxFatal(crate::util::bytes_in(bare, &self.live)?)));
+        }
+        let mut msg = KBytes::with_capacity_in(bare.len() + 40, &self.live)?;
+        match mode {
+            2 => msg.try_extend_from_slice(b"bash: eval: ")?,
+            3 => {
+                if let Some(src) = self.vm.cur_source.as_deref() {
+                    msg.try_extend_from_slice(b"bash: ")?;
+                    msg.try_extend_from_slice(src)?;
+                    msg.try_extend_from_slice(b": ")?;
+                }
+            }
+            _ => {}
+        }
+        msg.try_extend_from_slice(bare)?;
+        msg.try_push(b'\n')?;
+        self.write_out(Chan::Stderr, &msg)?;
+        self.last_exit = 1;
+        let mut kind = 0u8;
+        for f in self.vm.frames.iter().rev() {
+            if Self::alias_is_body(f) {
+                kind = 1;
+                break;
+            }
+            if matches!(f, Frame::ProgEnd(_)) {
+                kind = 2;
+                break;
+            }
+            if matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)) {
+                break;
+            }
+        }
+        if kind == 1 {
+            let mut undo = KVec::new_in(&self.live);
+            while let Some(frame) = self.vm.frames.pop() {
+                if Self::alias_is_body(&frame) {
+                    break;
+                }
+                Self::keep_undo(frame, &mut undo)?;
+            }
+            while let Some(frame) = undo.pop() {
+                self.vm.frames.try_push(frame)?;
+            }
+            self.vm.switched = true;
+            return Ok(None);
+        }
+        if kind == 2 {
+            let mut undo = KVec::new_in(&self.live);
+            while let Some(frame) = self.vm.frames.pop() {
+                if matches!(frame, Frame::ProgEnd(_)) {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                Self::keep_undo(frame, &mut undo)?;
+            }
+            while let Some(frame) = undo.pop() {
+                self.vm.frames.try_push(frame)?;
+            }
+            self.vm.switched = true;
+            return Ok(None);
+        }
+        if matches!(self.unwind_scope_exit()?, Flow::Exit) {
+            self.vm.exit_script = true;
+        } else {
+            self.vm.switched = true;
+        }
+        Ok(None)
+    }
+
     pub(super) fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
         let flags = self.arrays.attrs.get(name).map_or(0, |a| a.0);
         if flags & VarAttrs::INTEGER != 0 {
