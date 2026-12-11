@@ -23,7 +23,9 @@ parity on Cases 44–48, plus the shared `completion.rs` option table and the
     requires, see Snapshot-vs-spec notes)
   - `kernel/src/fiber/xform.rs` (§4.7 `quote_shell_word` helper only)
   - `kernel/src/fiber.rs` (one `mod` line per new module, next to `mod test_builtin;`)
+  - `kernel/src/fiber/fd_sched.rs` (only under exception BR06b1-EX1 below)
   - `test/parity/l6b1-s6.test.mjs`
+  - `test/l6b1-s6-caps.test.mjs` (review-fix round: direct sandbox-cap tests)
   - `test/parity/exclusions.json` (Room 1: add own `pending-l6b1-s6` entries;
     implementation exit: remove only those)
   - `test/cases/l6b1/**` (Room 1 cases 44–48 and their recorded snapshots,
@@ -82,7 +84,23 @@ and this list is the spec-issue report:
    subshell boundaries — putting it in `ShellState` would also isolate
    pipelines/substitutions, which item 8 shows the reference does not do.
    The `fd_sched.rs` subshell site (a `vm.rs` submodule) gets the same
-   two-line save wiring the `vm.rs` site has.
+   two-line save wiring the `vm.rs` site has. Formalised below as exception
+   BR06b1-EX1 (review r1 finding B2).
+
+## Scope exception BR06b1-EX1 — `kernel/src/fiber/fd_sched.rs` (review r1 finding B2)
+
+- **Reason**: Case 48 (`complete-scope`) pins that a `(...)` subshell isolates
+  the completion registry. There are two subshell-end construction sites: the
+  `vm.rs` site (allowed) and the `fd_sched.rs` site for a subshell carrying
+  compound redirections (`Command::Subshell` with redirs, in `schedule_cmd`).
+  Without the second site, `(complete -W x y) >file` would leak registrations
+  into the parent, contradicting the recorded snapshot.
+- **Impact**: 6 changed lines in one match arm — prospective `comp_cost`
+  charge, clone the registry into the `SubshellEnd` payload, exactly mirroring
+  the `vm.rs` site. No behaviour change outside the S6 registry.
+- **Rollback**: revert the `fd_sched.rs` hunk; the `vm.rs` site alone then
+  covers redir-free subshells and Case 48 fails only on its redir-carrying
+  subshell steps.
 
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
