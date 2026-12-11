@@ -1,0 +1,55 @@
+{
+  "capture": {
+    "coverage": false
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n",
+    "/w/s.sh": {
+      "content": "bad; echo in-source\n",
+      "mode": 420
+    }
+  },
+  "id": "l6b1/alias-syntax-error-contained",
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias bad='if'; (bad; echo in-sub); echo survived:$?"
+    },
+    {
+      "script": "shopt -s expand_aliases; alias bad='if'; f() { bad; echo in-f; }; f; echo survived:$?"
+    },
+    {
+      "script": "shopt -s expand_aliases; alias bad='if'; if true; then bad; echo in-if; fi; echo survived:$?"
+    },
+    {
+      "script": "shopt -s expand_aliases; alias bad='if'; eval bad; echo survived:$?"
+    },
+    {
+      "script": "shopt -s expand_aliases; alias bad='if'; . ./s.sh; echo survived:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "malformed alias value: contained with status 1 in subshell, function, compound body, eval and source contexts"
+}
