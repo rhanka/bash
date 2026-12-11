@@ -102,6 +102,11 @@ impl Fiber {
     /// `unalias` (§5.4.2 as recorded): `-a` only as the first word clears all and ignores the rest.
     #[inline(never)]
     pub(super) fn exec_unalias(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        for arg in args {
+            if arg.as_slice() == b"-a" {
+                self.hit_coverage("cmd:flag:unalias:-a")?;
+            }
+        }
         if args.is_empty() {
             self.write_out(Chan::Stderr, b"unalias: usage: unalias [-a] name [name ...]\n")?;
             self.last_exit = 1;
