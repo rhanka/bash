@@ -23,7 +23,7 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
   - `kernel/src/fiber/getopts_tests.rs`
   - `kernel/src/fiber/vm.rs` (dispatch arms and test `mod` declarations only)
   - `kernel/src/fiber.rs` (one `mod` line per new module)
-  - `kernel/src/fiber/scope.rs` (`Fiber::diag` visibility widening only, Lot 5)
+  - `kernel/src/fiber/scope.rs` (`Fiber::diag` visibility widening only, Lot 5; exception `BR06b1-EX1`)
   - `test/cases/l6b1/**` (this slice's Room-1 cases and oracle snapshots only)
   - `test/parity/l6b1-s2.test.mjs`
   - `test/parity/exclusions.json` (V31-V33 registration, this slice's
@@ -44,6 +44,11 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+- BR06b1-EX1 (scope exception, requested; conductor `acknowledge` pending): `kernel/src/fiber/scope.rs` is
+  not an S2 path (spec §3.1). Reason: `Fiber::diag` was `pub(super)`, private to the `vm` subtree, so the
+  `fiber`-level `let`/`getopts` modules could not reuse it and each would have needed its own copy of the
+  diagnostic writer (R1 Blocking 1). Impact: one visibility word (`pub(in crate::fiber)`), no behaviour or size
+  effect. Rollback: revert that line and re-add a module-local writer (about +300 B).
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
@@ -77,3 +82,7 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
         skipped / 0 fail; merged `origin/main`; `make size` ceilings pass,
         no-growth rows fail pending a signed raise (see `tmp/REPORT-fix.md`
         in the worktree).
+- [x] **Lot 6 — Review R2 fix round** (`tmp/review-128-r2.out.md`)
+  - [x] getopts cursor compared as `i64` before narrowing; scan of `OPTIND`/charindex values charged to work.
+  - [x] Recorded `getopts-cursor-init` (oracle leaves `__GETOPTS_CHARINDEX` unset on invalid `OPTIND`).
+  - [x] getopts reshaped (single decision path, shared `syntax::space`, byte search); see `tmp/REPORT-fix-r2.md`.
