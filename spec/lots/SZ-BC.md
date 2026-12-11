@@ -904,47 +904,59 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
 - **Judges tag.** Lot BC-3 ends with the tag `sz-bc-judges` on `spike/sz-bc`. The workflow takes the corpus
   and its expectations, the harness, the reducer and the thresholds file from that tag, not from the PR
   (SZ 8.1). A change to any of them is a new owner-reviewed tag. Two additions need no new tag, both
-  append-only: closure cases of 5.2 and failing fresh-seed scripts. Neither edits an existing case.
+  append-only: pinned leaders with their cause (5.2) and failing fresh-seed scripts. Neither edits an
+  existing case.
+- **Freeze tag.** The conductor sets `sz-bc-freeze` on `spike/sz-bc` once BC-7, BC-8c and BC-9 are merged.
+  After it, no file of `sh2` changes. Every verdict quantity is measured at that tag, and the fresh-seed
+  run starts after it. A repair of `sh2` needs a new freeze tag and a new measurement of every quantity.
+- **Two dependency columns.** A lot is implemented once the lots of "Starts after" are merged. Its exit
+  gate is evaluated only once the lots of "Gate also needs" are merged too. Implementation runs in
+  parallel; a measurement gate never runs ahead of what it measures.
 - A lot report under `proto/bc/reports/` gives sizes, deviations from section 4 and answers to the points of
   section 9 that the lot meets.
 
 ### 7.2 Lot table
 
-| Lot | Content | After | Cap | Exit gate |
-|---|---|---|---:|---|
-| BC-0 | `spike/sz-bc`: the commits of `spike/sz-c0` rebased on `main`; the features of 4.2 replace the retention flag; stage B code behind `sh2-b`; the 120 ids and the thresholds file committed; branch file with the stage tables and the areas | thresholds ratified | 300 | `K0` equals the base; the 4 unit tests pass with the feature; the PR #95 file delta is measured again at the new base |
-| BC-1 | corpus of 3.7 for A, B, C, D and P; generator; host-mount fixture; replay runner with the selector | BC-0 | 800 | every case gives the same result twice on `cur` |
-| BC-2a | instrumenter and map reader | BC-0 | 500 | `node --test` on hand-built modules: valid, same results, exact counts |
-| BC-2b | reducer, areas, stub, closure loop | BC-2a | 500 | `node --test` on hand-built modules; `red(A_old, corpus A)` passes corpus A |
-| BC-2c | baseline report; workflow file | BC-2b, BC-1 | 300 | calibration gate KA, from CI |
-| BC-3 | speed and heap harness of 5.6 and 5.7: timings `k` and `e`, equal-conditions counters, rounds, slope and control rules, thresholds check | BC-1, BC-2c | 700 | a CI table for `cur`, `base` and `ref` with every validity rule evaluated; judges tag |
-| BC-4a | machine of 4.3; selector; compilation inside `run`; meters and limits | BC-0 | 800 | `cargo test` with the feature: slicing and limit invariance, compile charge, stale epoch |
-| BC-4b | interface of 4.6 and its adapter; variable store; removal of the hard-coded commands | BC-4a | 600 | `echo`, `cat` on a host mount and `grep` pass through the facade with `sh2`; suspension matrix |
-| BC-5 | corrections N1 to N13; rejection contract | BC-4b, BC-1, BC-3 | 800 | corpora A and B and the replay set pass on `sh2`; EVOL D4 tests; checkpoint KB |
-| BC-6 | stage C-lang | BC-5 | 1,000 | corpus C passes; `S_C`; `F` and `rho` frozen; checkpoint KC |
-| BC-7 | stage D | BC-6 | 800 | corpus D passes; `e_D` computed by the judges |
-| BC-8a | routine machinery, image, assembler, generic primitives (build `prog0`) | BC-5 | 800 | assembler tests; a test routine runs under `cargo test`; `F_P` |
-| BC-8b | `wc`, then `cut` (builds `prog1`, `prog2`) | BC-8a | 600 | corpus P passes on the programs; checkpoint KP |
-| BC-8c | pack probe of 5.5, only if KP does not stop the program track | BC-8b | 300 | pack size, duplicated bytes and first-use time from CI |
-| BC-9 | combined build with `spike/sz-b1` | BC-5 | 300 | the rows of 5.5, or `unmeasured` with the reason |
-| BC-10 | adversarial set, fresh-seed set, rule report, verdict table | BC-7, BC-8b, BC-9 | 500 | verdict of section 6 from three CI runs |
+| Lot | Content | Starts after | Gate also needs | Cap | Exit gate |
+|---|---|---|---|---:|---|
+| BC-0 | `spike/sz-bc`: the commits of `spike/sz-c0` rebased on `main`; the features of 4.2 replace the retention flag; stage B code behind `sh2-b`; the 120 ids and the thresholds file committed; branch file with the stage tables and the areas | thresholds ratified | — | 300 | `K0` equals the base; the 4 unit tests pass with the feature; the PR #95 file delta is measured again at the new base |
+| BC-1 | corpus of 3.7 for A, B, C, D and P; side-effect capture; generator; host-mount fixture; replay runner with the selector | BC-0 | — | 800 | every case gives the same result, streams and side effects, twice on `cur` |
+| BC-2a | instrumenter, coverage and counting modes; map reader | BC-0 | — | 600 | `node --test` on hand-built modules: valid, same results, exact counts |
+| BC-2b | reducer, areas, retention set, closure rule with the pin list, stub | BC-2a | BC-1 | 600 | `node --test` on hand-built modules; then `C[A]` is a valid module on corpus A |
+| BC-2c | baseline report; workflow file | BC-2b, BC-1 | — | 200 | calibration gate KA, from CI |
+| BC-3 | speed and heap harness of 5.6 and 5.7: timings `k` and `e`, equal-conditions counters, rounds, slope and control rules, allocator reading, thresholds check | BC-1, BC-2c | — | 700 | a CI table for `cur`, `base` and `ref` with every validity rule evaluated; judges tag |
+| BC-4a | machine of 4.3; selector; resumable compilation; quanta, meters and limits | BC-0 | BC-2a | 900 | `cargo test` with the feature: slicing and limit invariance, tick bound, overflow, resumable compile, stale epoch; work bound with the counting mode |
+| BC-4b | interface of 4.6 and its adapter; variable store; removal of the hard-coded commands | BC-4a | — | 600 | `echo`, `cat` on a host mount and `grep` pass through the facade with `sh2`; suspension matrix |
+| BC-5 | corrections N1 to N13; rejection contract | BC-4b, BC-1 | BC-2c, BC-3 | 800 | corpora A and B and the replay set pass on `sh2`; every test of 4.5; EVOL D4 tests; checkpoint KB |
+| BC-6 | stage C-lang | BC-5 | BC-3 | 1,000 | corpus C passes; `n_C`; `rho` frozen; checkpoint KC |
+| BC-7 | stage D | BC-6 | — | 800 | corpus D passes; `e_D` computed by the judges |
+| BC-8a | routine machinery, image, assembler, generic primitives (build `P0`) | BC-5 | BC-6 | 800 | assembler tests; a test routine runs under `cargo test`; then `F_P` against `NAT` |
+| BC-8b | `wc`, then `cut` (builds `P1a` to `P2`) | BC-8a | BC-6 | 600 | corpus P passes on `NAT` and on `P2`; the chain of 5.3; checkpoint KP |
+| BC-8c | pack probe of 5.5; if KP stops the program track, the lot is its recorded skip | BC-8b | — | 200 | pack size, duplicated bytes and first-use time from CI, or the skip record |
+| BC-9 | combined build with `spike/sz-b1` | BC-5 | BC-3 | 200 | the rows of 5.5, or `unmeasured` with the reason |
+| BC-10 | adversarial set, fresh-seed run, rule report, verdict table | BC-7, BC-8c, BC-9, freeze tag | — | 500 | verdict of section 6 from three CI jobs at the freeze tag |
 
 BC-1, BC-2a and BC-4a can start together after BC-0 (disjoint paths: `proto/bc/corpus`, `proto/bc/tools`,
-`kernel/src/fiber`). BC-6 and BC-8a can run in parallel after BC-5; both need the judges tag of BC-3 before
-their numbers count. The total is at most 9,600 changed lines: 3,100 for the corpus and the instruments,
-4,000 for the interpreter track, 1,700 for the program track, 800 for the combined build and the verdict.
+`kernel/src/fiber`). BC-6 and BC-8a can be implemented in parallel after BC-5. The total is at most 9,600
+changed lines: 3,200 for the corpus and the instruments, 4,100 for the interpreter track, 1,600 for the
+program track, 700 for the combined build and the verdict.
 
-### 7.3 Checkpoints that stop early
+### 7.3 Checkpoints: preliminary stops
 
 | Id | When | Stop if | Lines spent so far |
 |---|---|---|---:|
-| KA | end of BC-2c | the calibration gate of 5.3 fails | 2,400 |
-| KB | end of BC-5 | `S_B > W_B`, or a `fail` on V1 or on V2 form F in one CI run | 5,300 |
-| KC | end of BC-6 | `INT_proj` from the A to C fit above 62,000 B, 1.5 times the budget | 6,300 |
-| KP | end of BC-8b | `rho_cut` > 0.50, or a `fail` on V7; stops the program track only | — |
+| KA | end of BC-2c | the calibration gate of 5.3 fails | 2,500 |
+| KB | end of BC-5 | `n_B > c_B`, or a `fail` on V1 or on V2 form F | 5,500 |
+| KC | end of BC-6 | `SAVE_proj` from the A to C fit below 150,000 B: an interpreter 1.5 times its budget | 6,500 |
+| KP | end of BC-8b | `rho_cut` exists and is above 0.50, or a `fail` on V7; stops the program track only | — |
 
-A stop produces the verdict table with the rows measured so far and the outcome of 6.4 on those rows. Only
-an owner decision restarts a stopped track.
+- **Same protocol as the verdict.** A timed condition of a checkpoint uses verdict values: the median of
+  three CI jobs (5.6). A size condition uses measured modules (5.1).
+- **A stop is not a verdict.** At a checkpoint the validity gates of 6.1 are not complete. The conductor
+  publishes the rows measured so far, marked `preliminary`, and the track is `stopped`.
+- **Owner choice.** (a) Complete the gates of 6.1 on the stages that exist, with a freeze tag on that
+  state: the rule of 6.4 then gives a final verdict. (b) Leave the track `stopped`, which is not a
+  `no-go`. (c) Continue. Only an owner decision restarts a stopped track.
 
 ## 8. Isolation and allowed paths
 
