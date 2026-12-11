@@ -120,6 +120,11 @@ pub(super) struct Vm {
     /// Armed by a single-shape alias expansion: arg-word index from which the spliced
     /// simple command suppresses its duplicate `word_glob` hits (`usize::MAX`: disarmed).
     pub(super) alias_wg_from: usize,
+    /// Per-expansion coverage reorder records (`args_start`, `entered_start` pairs):
+    /// at `AliasPop` the spliced value hits move before the outer argument hits.
+    pub(super) alias_cov_stack: KVec<usize>,
+    /// Coverage length recorded at the spliced simple command's dispatch point.
+    pub(super) alias_dispatch_at: usize,
     pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
@@ -164,6 +169,8 @@ impl Vm {
             source_tail: KVec::new_in(live),
             alias_active: KVec::new_in(live),
             alias_wg_from: usize::MAX,
+            alias_cov_stack: KVec::new_in(live),
+            alias_dispatch_at: 0,
             saved_source_tails: KVec::new_in(live),
             call_line: 0,
             pipes: KVec::new_in(live),
@@ -744,6 +751,7 @@ impl Fiber {
                 }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
                 Frame::AliasPop => {
+                    self.alias_cov_finish(true);
                     drop(self.vm.alias_active.pop());
                 }
                 frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
@@ -1922,6 +1930,9 @@ impl Fiber {
         {
             return Ok(Some(Flow::Next));
         }
+        if s.cov_wg_from != usize::MAX {
+            self.vm.alias_dispatch_at = self.coverage.len();
+        }
         self.dispatch(name, &mut s.args, &mut s.last_arg, &mut s.path)
     }
 
@@ -2306,7 +2317,7 @@ impl Fiber {
         if !s.dispatch_ready {
             s.dispatch_ready = true;
             if self.shell.coverage {
-                for &w in words {
+                for (wi, &w) in words.iter().enumerate() {
                     let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
                     let is_assign = matches!(
                         parts.first(),
@@ -2316,9 +2327,12 @@ impl Fiber {
                                 identifier(lhs.strip_suffix(b"+").unwrap_or(lhs))
                             })
                     );
-                    if !is_assign {
+                    if !is_assign && wi < s.cov_wg_from {
                         self.hit("bash:expansion:word_glob")?;
                     }
+                }
+                if s.cov_wg_from != usize::MAX {
+                    self.vm.alias_dispatch_at = self.coverage.len();
                 }
                 self.hit_builtin(builtin)?;
             }

@@ -831,6 +831,10 @@ impl Fiber {
         if n == 0 {
             return;
         }
+        for v in self.vm.alias_cov_stack.as_mut_slice() {
+            *v = v.saturating_sub(n);
+        }
+        self.vm.alias_dispatch_at = self.vm.alias_dispatch_at.saturating_sub(n);
         let remain = self.coverage.len().saturating_sub(n);
         let sl = self.coverage.as_mut_slice();
         for i in 0..remain {

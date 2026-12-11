@@ -418,6 +418,32 @@ impl Fiber {
         Ok(true)
     }
 
+    /// Pops one coverage reorder record at `AliasPop`. When `reorder`, moves the
+    /// spliced value's pre-dispatch hits before the outer argument hits so the
+    /// sequence matches the reference's interleaved expansion order (B2).
+    #[inline(never)]
+    pub(super) fn alias_cov_finish(&mut self, reorder: bool) {
+        let entered = self.vm.alias_cov_stack.pop();
+        let args_at = self.vm.alias_cov_stack.pop();
+        let (Some(entered), Some(args_at)) = (entered, args_at) else { return };
+        if !reorder || entered <= args_at {
+            return;
+        }
+        let len = self.coverage.len();
+        let disp = self.vm.alias_dispatch_at;
+        let disp = if (entered..=len).contains(&disp) { disp } else { len };
+        self.vm.alias_dispatch_at = disp;
+        if disp <= entered {
+            return;
+        }
+        let mid = entered - args_at;
+        if let Some(seg) = self.coverage.as_mut_slice().get_mut(args_at..disp) {
+            seg[..mid].reverse();
+            seg[mid..].reverse();
+            seg.reverse();
+        }
+    }
+
     /// Renders one `name=(...)` argument word per §4.4 item 2 into `text` (with its leading
     /// blank). Returns `false` when the word is not that shape or lacks the outer shape.
     #[inline(never)]
