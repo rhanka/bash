@@ -94,6 +94,14 @@ alias expansion, with just-bash 3.6.0 parity except rows V42-V44 (§9).
   failures fall back to executing the unexpanded word.
 - B4: enforce `maxSourceDepth` before the classification parse of the value.
 - B6: assert `limitName` in the three V44 direct tests.
+- Exit measurement (`make size`, base judges at main `1bf5e963db`): PR core
+  1121994 raw / 453237 gz (gate judges) vs base CI build 443453 gz (delta
+  +9784 gz for the whole S3 slice vs main; the r2 fixes alone were +5857 raw /
+  +2224 gz on the pre-merge tree). Every cap and rules r1-r10 pass (R4
+  3516/3599, R10 265/266); only the three no-growth base rows fail, covered by
+  the owner cap amendment (measured +10%), not edited here. Merge conflicts
+  resolved by renumbering the alias rows V31-V33 to V42-V44 (main reused
+  V31-V41 for the L6a deferrals) and regenerating `COVERAGE_BY_NAME` at 262.
 - B1 (slice cap) is amended by the owner decision of 11/12 (caps = measured
   +10%); B5 scope approval for EX1/EX2 remains the conductor's to record.
 - Allowed for this fix lot, in addition to the paths above:
