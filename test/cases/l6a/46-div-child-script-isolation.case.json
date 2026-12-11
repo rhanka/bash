@@ -1,0 +1,11 @@
+{
+  "id": "l6a/46-div-child-script-isolation",
+  "title": "div child script isolation",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": "V51",
+  "files": {"/mybin/iso":{"content":"#!/no/such/interp\necho \"L=$LINENO|EX=${EX-u}|UN=${UN-u}|10=${10-u}|-=$-\"\nfn 2>/dev/null; echo \"fn:$?\"\nlocal z=1; echo \"loc:$?\"\nreturn 7; echo \"ret:$?\"\nbreak\ntrap 'echo CHILD_EXIT' EXIT\n","mode":493}},
+  "steps": [
+    {"script":"export EX=1; UN=2; set -e; fn(){ echo LEAK; }; trap 'echo PARENT_EXIT' EXIT; wrap(){ local UN=loc; for i in 1 2; do iso p1 p2 p3 p4 p5 p6 p7 p8 p9 p10; echo \"iter:$i:$?\"; done; }; PATH=/mybin:/usr/bin; wrap"}
+  ]
+}

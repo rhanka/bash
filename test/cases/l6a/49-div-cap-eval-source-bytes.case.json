@@ -1,0 +1,15 @@
+{
+  "id": "l6a/49-div-cap-eval-source-bytes",
+  "title": "div cap eval source bytes",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": "V53",
+  "files": {"/big.sh":"echo 01234567890123456789012345\n"},
+  "engine": {"executionLimits":{"maxStringLength":24}},
+  "steps": [
+    {"script":"eval 'echo 0123456' '789012345678'"},
+    {"script":"eval 'echo 0123456' '789012345678'"},
+    {"script":". /big.sh"},
+    {"script":". /big.sh"}
+  ]
+}
