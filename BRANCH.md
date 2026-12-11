@@ -65,3 +65,14 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
 - [ ] **Lot 3 — Final validation**
   - [ ] Merge `origin/main`, `make size` gate green except no-growth-over-base (reported).
   - [ ] Bundle for the conductor; report in `tmp/REPORT.md`.
+
+## PR #138 round-one follow-up
+
+- Replay the completion review cases, then fix word parsing, IFS delimiters, brace
+  expansion, work accounting, completion reply collection and the mount grant probe.
+- Allow `kernel/src/fiber/syntax/parser.rs` and `kernel/src/fiber/syntax.rs` for the
+  existing standalone word parser entry point. Allow `kernel/src/fiber.rs` and
+  `kernel/src/fiber/vm.rs` for the completion exit path.
+- Preserve main's divergence IDs. Reserve V42 for the S-L6b1-2 candidate cap
+  authorized in BR06b1-EX1 and remove the unauthorized completion exit exclusion.
+- Validate the touched Rust and Node suites and the base-judged size gate.
