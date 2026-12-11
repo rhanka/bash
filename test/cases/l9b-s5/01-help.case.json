@@ -15,13 +15,17 @@
     },
     {
       "script": "rm --help"
+    },
+    {
+      "script": "touch --help"
     }
   ],
   "tags": [
     "s5",
     "mkdir",
     "rmdir",
-    "rm"
+    "rm",
+    "touch"
   ],
   "title": "help texts and --help rejections"
 }

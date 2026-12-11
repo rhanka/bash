@@ -1,5 +1,4 @@
-// L9b S5 parity replay (mkdir rmdir rm; touch, chmod and mktemp moved to follow-up
-// branches by the splits) + direct Group D assertion (case 08: P-L9b-10).
+// L9b S5 oracle replay and exact assertions for decided divergences.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -18,6 +17,7 @@ const L9BS5_EXCLUSIONS = {
   divergences: { ...baseExclusions.divergences },
   cases: {
     "l9b-s5/08-rmdir-parents": "P-L9b-10",
+    "l9b-s5/15-touch-ref-stamp": "P-L9b-11+P-L9b-16",
     ...baseExclusions.cases,
   },
 };
@@ -93,4 +93,24 @@ test("l9b-s5/08-rmdir-parents (P-L9b-10)", async () => {
   assert.equal((await bash.fs.lstat("/home/user/qa")).isDirectory, true, "l9b-s5/08-rmdir-parents: qa remains a directory");
   assert.equal((await bash.fs.lstat("/home/user/qa/keep.txt")).isFile, true, "l9b-s5/08-rmdir-parents: qa/keep.txt remains a file");
   assert.deepEqual(Buffer.from(await bash.fs.readFileBuffer("/home/user/qa/keep.txt")), Buffer.alloc(0), "l9b-s5/08-rmdir-parents: qa/keep.txt content");
+});
+
+test("l9b-s5/15-touch-ref-stamp (P-L9b-11, P-L9b-16)", async () => {
+  const bash = await runCaseDirect("15-touch-ref-stamp.case.json", [
+    ["rc=0\n", "", 0],
+    ["rc=1\n", "touch: failed to get attributes of 'missing-ref.txt': No such file or directory\n", 0],
+    ["rc=0\n", "", 0],
+    ["rc=1\n", "touch: invalid date format 'abc'\n", 0],
+    ["rc=1\n", "touch: invalid date format 'Wed, 01 Jan 2025 00:00:00 GMT'\n", 0],
+  ], ["cmd:flag:touch:-d", "cmd:flag:touch:-d"]);
+  assert.equal((await bash.fs.stat("/home/user/stamped.txt")).mtime.getTime(), -152366400000);
+  assert.equal((await bash.fs.stat("/home/user/stamped3.txt")).mtime.getTime(), -152366370000);
+  assert.equal(await bash.fs.readFile("/home/user/a.txt"), "hello\n");
+  assert.equal(await bash.fs.readFile("/home/user/ref.txt"), "");
+  const home = bash.fs.getAllPaths().filter((p) => p.startsWith("/home/user")).sort();
+  assert.deepEqual(home, [
+    "/home/user", "/home/user/a.txt", "/home/user/d", "/home/user/d/f.txt",
+    "/home/user/d/sub", "/home/user/d/sub/g.txt", "/home/user/ref.txt",
+    "/home/user/stamped.txt", "/home/user/stamped3.txt",
+  ]);
 });
