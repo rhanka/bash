@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { InMemoryFs, MountableFs } from "../host/index.js";
 import { bash as ktBash } from "./kt.mjs";
 
-// L6b-1 S5 caps (spec 7.4): the S-L6b1-2 row (V42). Each probe asserts the instance stays
+// L6b-1 S5 caps (spec 7.4): the S-L6b1-2 row (V43). Each probe asserts the instance stays
 // reusable afterwards (alive check) and records the engine limit name through onEngine.
 async function probed(options, script, configureEngine) {
   const last = {};
@@ -31,7 +31,7 @@ async function probed(options, script, configureEngine) {
   return { r, lim, calls };
 }
 
-test("S5 caps: compgen -W candidate count fires maxArrayElements (V42)", async () => {
+test("S5 caps: compgen -W candidate count fires maxArrayElements (V43)", async () => {
   const { r, lim } = await probed({ executionLimits: { maxArrayElements: 2 } }, "compgen -W 'a b c d'; echo unreachable");
   assert.deepEqual(
     { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr },

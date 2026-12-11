@@ -51,6 +51,9 @@ mod cond_ops;
 #[path = "source_io.rs"] mod source_io;
 #[path = "trap_cmd.rs"] mod trap_cmd;
 #[path = "trap_exec.rs"] mod trap_exec;
+#[path = "simple.rs"] mod simple;
+#[path = "dirstack.rs"] mod dirstack;
+#[path = "type_builtin.rs"] mod type_builtin;
 use super::fdio::FdIo;
 use super::fdtab::{FdTable, FdUndo};
 use fd_sched::is_redir_exec;
@@ -97,6 +100,9 @@ mod trap_tests;
 #[cfg(test)]
 #[path = "trap_extra_tests.rs"]
 mod trap_extra_tests;
+#[cfg(test)]
+#[path = "simple_tests.rs"]
+mod simple_tests;
 
 /// A defined function: its body and definition redirections, read against `prog` (§4.3).
 #[derive(Clone)]
@@ -348,6 +354,7 @@ struct ShellState {
     bash_pid: u32,
     params: KVec<KBytes>,
     cwd: KBytes,
+    dirs: KVec<KBytes>,
     pub(super) functions: KMap<KBytes, FuncBody>,
     fds: FdTable,
     traps: Traps,
@@ -1475,18 +1482,24 @@ impl Fiber {
         Ok(())
     }
 
+    fn clone_bytes(&self, src: &[KBytes]) -> Result<KVec<KBytes>, Fail> {
+        let mut out = KVec::with_capacity_in(src.len(), &self.live)?;
+        for b in src.iter() {
+            out.try_push(bytes_in(b, &self.live)?)?;
+        }
+        Ok(out)
+    }
+
     /// Copies the state a subshell or pipeline stage may change, and gives the child its own
     /// `BASHPID`.
     fn save_state(&mut self) -> Result<ShellState, Fail> {
         self.charge_work(self.state_cost())?;
-        let mut params = KVec::with_capacity_in(self.params.len(), &self.live)?;
-        for p in self.params.iter() {
-            params.try_push(bytes_in(p, &self.live)?)?;
-        }
+        let params = self.clone_bytes(&self.params)?;
         let mut functions = KMap::new_in(&self.live);
         for (k, v) in self.vm.functions.iter() {
             functions.try_insert(bytes_in(k, &self.live)?, v.clone())?;
         }
+        let dirs = self.clone_bytes(&self.dirs)?;
         let state = ShellState {
             arrays: self.arrays.try_clone_in(&self.live)?,
             opts: self.opts,
@@ -1494,6 +1507,7 @@ impl Fiber {
             bash_pid: self.bash_pid,
             params,
             cwd: bytes_in(&self.cwd, &self.live)?,
+            dirs,
             functions,
             fds: self.fds.try_clone_in(&self.live)?,
             traps: self.traps.enter_subshell(&self.live)?,
@@ -1510,8 +1524,8 @@ impl Fiber {
     fn state_cost(&self) -> u64 {
         let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
         let mut cost = 1 + bytes(&self.cwd);
-        for p in self.params.iter() {
-            cost = cost.wrapping_add(bytes(p));
+        for b in self.dirs.iter().chain(self.params.iter()) {
+            cost = cost.wrapping_add(bytes(b));
         }
         cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64);
         cost = cost.wrapping_add(self.traps.state_cost());
@@ -1543,6 +1557,7 @@ impl Fiber {
         self.bash_pid = s.bash_pid;
         self.params = s.params;
         self.cwd = s.cwd;
+        self.dirs = s.dirs;
         self.vm.functions = s.functions;
         self.fds = s.fds;
         self.traps = s.traps;
@@ -2083,7 +2098,7 @@ impl Fiber {
             groups.try_push(&ast.parts[ast.words[w.0 as usize].parts.range()])?;
         }
         let res = self.prepare_array(name, is_assoc, !append, prev_scalar.as_ref().map(|e| e.value.as_slice()), cap);
-        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some(words), pre));
+        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some(words), pre, false));
         if let Err(e) = res {
             match prev_arr {
                 Some(old) => drop(self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, old)),
@@ -2124,6 +2139,7 @@ impl Fiber {
         groups: &[&[WordPart]],
         words: Option<&[WordId]>,
         pre: &mut [Option<KVec<KBytes>>],
+        raw: bool,
     ) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index);
@@ -2131,7 +2147,8 @@ impl Fiber {
         let mut gi = 0;
         while gi < groups.len() {
             let mut vals = KVec::new_in(&self.live);
-            if let Some((key, parts, elem_append)) = split_keyed_array_parts(ast, groups[gi], &self.scratch)? {
+            if !raw {
+                if let Some((key, parts, elem_append)) = split_keyed_array_parts(ast, groups[gi], &self.scratch)? {
                 let val = self.expand_part_slice_l4(ast, &parts, true, true)?;
                 let val = self.apply_var_attrs(name, val)?;
                 if assoc {
@@ -2147,6 +2164,7 @@ impl Fiber {
                 }
                 gi += 1;
                 continue;
+                }
             }
             if assoc {
                 let key = self.expand_part_slice_l4(ast, groups[gi], false, false)?;
@@ -2210,7 +2228,11 @@ impl Fiber {
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
-            b"export" | b"readonly" | b"local" => {
+            b"shift" => return self.exec_shift(args).map(|()| Some(Flow::Next)),
+            b"wait" => 0,
+            b"dirs" | b"pushd" | b"popd" => return self.exec_dir_stack(name, args).map(|()| Some(Flow::Next)),
+            b"type" => return self.exec_type(args).map(|()| Some(Flow::Next)),
+            b"export" | b"readonly" => {
                 let mut flags = DeclareFlags::new(name, self.vm.call_depth > 0);
                 let start = args.iter().take_while(|a| flags.parse(a)).count();
                 let start = start + usize::from(args.get(start).is_some_and(|a| a.as_slice() == b"--"));
@@ -2225,7 +2247,7 @@ impl Fiber {
                 }
                 i32::from(failed)
             }
-            b"declare" | b"typeset" => {
+            b"declare" | b"typeset" | b"local" => {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
@@ -2272,7 +2294,7 @@ impl Fiber {
                 self.hit_builtin(builtin)?;
             }
         }
-        if matches!(builtin, b"export" | b"readonly" | b"local") {
+        if matches!(builtin, b"export" | b"readonly") {
             let mut flags = DeclareFlags::new(builtin, self.vm.call_depth > 0);
             let mut i = 0;
             while let Some(&[WordPart::Literal(lit)]) = words.get(i).map(|w| &ast.parts[ast.words[w.0 as usize].parts.range()]) {
@@ -2288,6 +2310,7 @@ impl Fiber {
             s.arg_idx = s.arg_idx.max(i);
             return self.assign_operands(ast, words, s, AssignMode::Legacy(&flags));
         }
+        let kind = decl::DeclKind::from_name(builtin).unwrap_or(decl::DeclKind::Declare);
         let mut flag_words: KVec<&[u8]> = KVec::new_in(&self.scratch);
         for w in words {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
@@ -2296,27 +2319,29 @@ impl Fiber {
                 _ => break,
             }
         }
-        let (flags, consumed) = decl::parse_flag_words(flag_words.as_slice());
-        if self.decl_precheck(&flags, &mut s.decl_exit)? {
+        let (flags, consumed) = decl::parse_flag_words(kind, flag_words.as_slice());
+        if self.decl_precheck(kind, &flags, &mut s.decl_exit)? {
             return Ok(true);
         }
         s.arg_idx = s.arg_idx.max(consumed);
         if consumed >= words.len() {
-            // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
-            self.last_exit = 0;
+            self.listing_no_operands(kind, &flags)?;
+            if self.last_exit != 0 {
+                s.decl_exit = self.last_exit;
+            }
             return Ok(true);
         }
-        self.assign_operands(ast, words, s, AssignMode::Decl(&flags))
+        self.assign_operands(ast, words, s, AssignMode::Decl(kind, &flags))
     }
 
     /// Runs the operand loop of an assignment builtin for either dispatch flavour
-    /// (legacy `export`/`readonly`/`local` or `declare`/`typeset`); `false` means an operand
+    /// (legacy `export`/`readonly` or the declaration kinds); `false` means an operand
     /// waits on a substitution (resumed by the caller at `s.arg_idx`).
     #[inline(never)]
     fn assign_operands(&mut self, ast: &Ast, words: &[WordId], s: &mut Simple, mode: AssignMode) -> Result<bool, Fail> {
         while let Some(&w) = words.get(s.arg_idx) {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
-            let suppress = matches!(mode, AssignMode::Decl(f) if f.suppress_array);
+            let suppress = matches!(mode, AssignMode::Decl(_, f) if f.suppress_array);
             let split = if suppress { None } else { split_builtin_array_arg(ast, parts, &self.scratch)? };
             let Some((name, append, groups)) = split else {
                 let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
@@ -2329,12 +2354,15 @@ impl Fiber {
                             s.decl_exit = 1;
                         }
                     }
-                    AssignMode::Decl(flags) => {
-                        if item.as_slice() == b"--" {
+                    AssignMode::Decl(kind, flags) => {
+                        if kind.is_declare() && item.as_slice() == b"--" {
                             continue;
                         }
                         self.last_exit = 0;
-                        self.apply_operand(flags, item.as_slice())?;
+                        if self.apply_operand(kind, flags, item.as_slice())? {
+                            s.decl_exit = 1;
+                            break;
+                        }
                         if self.last_exit != 0 {
                             s.decl_exit = self.last_exit;
                         }
@@ -2344,7 +2372,7 @@ impl Fiber {
             };
             let assoc = (match mode {
                 AssignMode::Legacy(f) => f.assoc,
-                AssignMode::Decl(f) => f.assoc,
+                AssignMode::Decl(_, f) => f.assoc,
             }) || self.arrays.is_assoc(&name);
             if !self.prefill_literal(ast, assoc, &groups, &mut s.arr_vals, &mut s.ev)? {
                 return Ok(false);
@@ -2352,29 +2380,31 @@ impl Fiber {
             let mut pre = core::mem::replace(&mut s.arr_vals, KVec::new_in(&self.live));
             s.arg_idx += 1;
             self.last_exit = 0;
-            let (set, clear, make_local, local_fatal) = match mode {
-                AssignMode::Legacy(f) => (f.set, f.clear, f.local, f.is_local),
-                AssignMode::Decl(f) => (f.set, f.clear, f.local_effective(self.vm.call_depth), false),
-            };
-            if self.is_readonly(&name) {
-                if local_fatal {
-                    return Err(Fail::Readonly(name));
+            match mode {
+                AssignMode::Legacy(flags) => {
+                    if self.is_readonly(&name) {
+                        if flags.is_local {
+                            return Err(Fail::Readonly(name));
+                        }
+                        return self.command_error(&name, b"readonly variable", 1).map(|()| true);
+                    }
+                    if flags.local {
+                        self.declare_local(&name)?;
+                    }
+                    if flags.set != 0 {
+                        self.arrays.set_attr(&name, flags.set, &self.live)?;
+                    }
+                    self.arrays.clear_attr(&name, flags.clear);
+                    self.fill_literal(ast, &name, assoc, append, &groups, &mut pre, false)?;
+                    if self.last_exit != 0 && s.decl_exit == 0 {
+                        s.decl_exit = 1;
+                    }
                 }
-                return self.command_error(&name, b"readonly variable", 1).map(|()| true);
-            }
-            if make_local {
-                self.declare_local(&name)?;
-            }
-            if set != 0 {
-                self.arrays.set_attr(&name, set, &self.live)?;
-            }
-            self.arrays.clear_attr(&name, clear);
-            self.fill_literal(ast, &name, assoc, append, &groups, &mut pre)?;
-            if self.last_exit != 0 {
-                match mode {
-                    AssignMode::Legacy(_) if s.decl_exit == 0 => s.decl_exit = 1,
-                    AssignMode::Decl(_) => s.decl_exit = self.last_exit,
-                    _ => {}
+                AssignMode::Decl(kind, flags) => {
+                    self.apply_literal_operand(kind, flags, ast, name.as_slice(), append, &groups, &mut pre)?;
+                    if self.last_exit != 0 {
+                        s.decl_exit = self.last_exit;
+                    }
                 }
             }
         }
@@ -2402,7 +2432,7 @@ impl Fiber {
 
     /// Prepares the literal array `name` and fills it from `groups` (both assign-builtin paths).
     #[inline(never)]
-    fn fill_literal(&mut self, ast: &Ast, name: &[u8], assoc: bool, append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>]) -> Result<(), Fail> {
+    fn fill_literal(&mut self, ast: &Ast, name: &[u8], assoc: bool, append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], raw: bool) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         self.prepare_array(name, assoc, !append, None, cap)?;
         if let Some(pos) = self.env.position(name) {
@@ -2412,7 +2442,7 @@ impl Fiber {
         for g in groups {
             slices.try_push(g.as_slice())?;
         }
-        self.fill_array(ast, name, assoc, &slices, None, pre)
+        self.fill_array(ast, name, assoc, &slices, None, pre, raw)
     }
 
     /// An unkeyed, brace-free array-literal element that may substitute or glob: it expands
@@ -2423,7 +2453,7 @@ impl Fiber {
     }
 
     /// Applies one `name`, `name=value` or `name+=value` operand of the legacy
-    /// `export`/`readonly`/`local` path (pre-L6a-1 scaffolding, retained until L6a-1b).
+    /// `export`/`readonly` path (pre-L6a-1 scaffolding, retained until L6a-1b).
     fn apply_declare_item(&mut self, item: &[u8], flags: &DeclareFlags) -> Result<(), Fail> {
         let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
             Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
@@ -2508,27 +2538,67 @@ impl Fiber {
     }
 
     fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        let arg = args.first().map(KBytes::as_slice);
-        let target = match arg {
-            None => self.env.get(b"HOME").map_or(b"/home/user".as_slice(), |e| &e.value),
-            Some(b"-") => self.env.get(b"OLDPWD").map_or(self.cwd.as_slice(), |e| &e.value),
+        let (idx, _, last) = opts::scan_flags(args, b"PL");
+        let physical = last == Some(b'P');
+        let arg = args.get(idx).map(KBytes::as_slice);
+        if arg == Some(b"") {
+            self.last_exit = 0;
+            return Ok(());
+        }
+        let mut print = false;
+        let target: &[u8] = match arg {
+            None => match self.env.get(b"HOME") {
+                Some(e) if !e.value.is_empty() => e.value.as_slice(),
+                _ => b"/",
+            },
+            Some(b"-") => {
+                print = true;
+                match self.env.get(b"OLDPWD") {
+                    Some(e) => e.value.as_slice(),
+                    None => self.cwd.as_slice(),
+                }
+            }
             Some(p) => p,
         };
-        let target = bytes_in(target, &self.scratch)?;
-        let resolved = self.resolve_path(&self.cwd, &target)?;
-        if !self.shell.root.stat_normalized(&resolved).is_ok_and(|st| st.kind == Kind::Dir) {
-            return self.command_error(b"cd", b"No such file or directory", 1);
+        let explicit = matches!(arg, Some(p) if p != b"-");
+        let skip_cdpath = target.starts_with(b"/")
+            || target == b".".as_slice()
+            || target == b"..".as_slice()
+            || target.starts_with(b"./")
+            || target.starts_with(b"../");
+        let mut resolved: Option<KBytes> = None;
+        if explicit && !skip_cdpath {
+            if let Some(cp) = self.env.get(b"CDPATH").map(|e| e.value.as_slice()) {
+                for entry in cp.split(|&b| b == b':') {
+                    let cand = if entry.is_empty() {
+                        self.resolve_path(&self.cwd, target)?
+                    } else {
+                        let base = self.resolve_path(&self.cwd, entry)?;
+                        self.resolve_path(&base, target)?
+                    };
+                    if self.dir_exists(&cand) {
+                        print = print || !entry.is_empty();
+                        resolved = Some(cand);
+                        break;
+                    }
+                }
+            }
         }
-        let old = core::mem::replace(&mut self.cwd, bytes_in(&resolved, &self.live)?);
-        self.env.set(b"OLDPWD", &old, true)?;
-        self.env.set(b"PWD", &self.cwd, true)?;
-        if arg == Some(b"-") {
-            let out = bytes_in(&self.cwd, &self.scratch)?;
-            self.write_out(Chan::Stdout, &out)?;
-            self.write_out(Chan::Stdout, b"\n")?;
-        }
-        self.last_exit = 0;
-        Ok(())
+        let resolved = match resolved {
+            Some(r) => r,
+            None => {
+                let cand = self.resolve_path(&self.cwd, target)?;
+                if !self.dir_exists(&cand) {
+                    let mut msg = bytes_in(target, &self.scratch)?;
+                    msg.try_extend_from_slice(b": No such file or directory")?;
+                    self.last_exit = 1;
+                    return self.write_error(b"cd", &msg);
+                }
+                cand
+            }
+        };
+        let resolved = if physical { self.real_path(&resolved)? } else { resolved };
+        self.apply_cwd(&resolved, print)
     }
 
     /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n` (§5.4).
@@ -3116,14 +3186,14 @@ fn split_builtin_array_arg(
     Ok(Some((bytes_in(name, budget)?, append, groups)))
 }
 
-/// Operand flavour of `assign_operands`: the legacy `export`/`readonly`/`local` flags or the `declare` flags.
+/// Operand flavour of `assign_operands`: the legacy `export`/`readonly` flags or a declaration kind.
 #[derive(Clone, Copy)]
 enum AssignMode<'a> {
     Legacy(&'a DeclareFlags),
-    Decl(&'a decl::DeclFlags),
+    Decl(decl::DeclKind, &'a decl::DeclFlags),
 }
 
-/// Attribute options of the legacy `export`/`readonly`/`local` path (until L6a-1b).
+/// Attribute options of the legacy `export`/`readonly` path (until L6a-1b).
 struct DeclareFlags {
     set: u8,
     clear: u8,

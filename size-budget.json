@@ -15,13 +15,13 @@
   "targets": { "pTotal": 176000, "pCold": 87500 },
   "initialCaps": "SZ-0a: existing artefacts carry the base CI values (base and PR built on one runner and compared); nodes not yet built carry the §2 caps. All values are gzip-9 per-file sums; raw is indicative.",
   "nodes": [
-    { "id": "eager", "label": "Eager JS (browser.js + shared.js)", "files": ["dist/js/browser.js", "dist/js/shared.js"], "cap": 22733, "rawCap": 57999 },
+    { "id": "eager", "label": "Eager JS (browser.js + shared.js)", "files": ["dist/js/browser.js", "dist/js/shared.js"], "cap": 23245, "rawCap": 57999 },
     { "id": "lazy", "label": "Lazy JS (core/ext.js)", "files": ["dist/js/core/ext.js"], "cap": 9530, "rawCap": 24159 },
-    { "id": "js-graph", "label": "JS browser graph", "derived": ["eager", "lazy"], "cap": 32263, "rawCap": 82158 },
-    { "id": "core", "label": "Core wasm", "files": ["dist/js/kernel/kernel.core.wasm"], "cap": 467415, "rawCap": 1041997 },
+    { "id": "js-graph", "label": "JS browser graph", "derived": ["eager", "lazy"], "cap": 32775, "rawCap": 82158 },
+    { "id": "core", "label": "Core wasm", "files": ["dist/js/kernel/kernel.core.wasm"], "cap": 531415, "rawCap": 1041997 },
     { "id": "reserve", "label": "Reserve (owner release only)", "files": [], "cap": 5000 },
-    { "id": "p-total", "label": "P_total = js-graph + core + families + reserve", "derived": ["js-graph", "core", "families", "reserve"], "cap": 579178 },
-    { "id": "p-cold", "label": "P_cold = eager + core", "derived": ["eager", "core"], "cap": 490148 }
+    { "id": "p-total", "label": "P_total = js-graph + core + families + reserve", "derived": ["js-graph", "core", "families", "reserve"], "cap": 643690 },
+    { "id": "p-cold", "label": "P_cold = eager + core", "derived": ["eager", "core"], "cap": 554660 }
   ],
   "families": [
     { "id": "fs", "cap": 7000, "rawCap": 17000, "files": [], "unbuilt": true, "names": ["cat", "ls", "mkdir", "rmdir", "rm", "cp", "mv", "ln", "chmod", "stat", "readlink", "mktemp", "tree", "du", "file"], "merged": [] },
@@ -56,8 +56,10 @@
   },
   "raise": [
     { "decision": "01M9HVTNWMRWCJFN9V2MMRQQM7", "node": "core", "bytes": 45568 },
-    { "decision": "01M9HNFDAFR35VQNE9D594S929", "node": "eager", "bytes": 256 }
+    { "decision": "01M9HNFDAFR35VQNE9D594S929", "node": "eager", "bytes": 256 },
+    { "decision": "01M9KD2MS17XNW329JZ8MVF1NW", "node": "core", "bytes": 64000 },
+    { "decision": "01M9KD2N1A105625JZ43PWDXK2", "node": "eager", "bytes": 512 }
   ],
-  "raiseHistory": ["01M9HVTNWMRWCJFN9V2MMRQQM7", "01M9HNFDAFR35VQNE9D594S929"],
+  "raiseHistory": ["01M9HVTNWMRWCJFN9V2MMRQQM7", "01M9HNFDAFR35VQNE9D594S929", "01M9KD2MS17XNW329JZ8MVF1NW", "01M9KD2N1A105625JZ43PWDXK2"],
   "projectionEnforced": false
 }

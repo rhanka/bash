@@ -89,17 +89,17 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
 - Allow `kernel/src/fiber/syntax/{parser,word}.rs` and `kernel/src/fiber/syntax.rs` for the
   existing standalone word parser entry point. Allow `kernel/src/fiber.rs` and
   `kernel/src/fiber/vm.rs` for the completion exit path.
-- Preserve main's divergence IDs. Reserve V42 for the S-L6b1-2 candidate cap
+- Preserve main's divergence IDs. Reserve V43 (renumbered at the merge with current main, where V42 is taken) for the S-L6b1-2 candidate cap
   authorized in BR06b1-EX1 and remove the unauthorized completion exit exclusion.
 - Validate the touched Rust and Node suites and the base-judged size gate.
 
 ## PR #138 round-two follow-up
 
 - Address the four blocking findings of the round-two review (see `tmp/REPORT-fix-r2.md`):
-  astral-plane IFS code-unit splitting with recorded oracles (V43 for the host text boundary),
+  astral-plane IFS code-unit splitting with recorded oracles (V44 for the host text boundary),
   prospective work charges for the PATH split and the table generators, scalar `COMPREPLY`
   status asserted immediately plus production-WASM replay cases, and the `BR06b1-EX2` scope
   declaration above with non-regression runs over the shared execution and parsing paths.
-- Allow `test/cases/l6b1-r2/**`, `test/parity/l6b1-r2.test.mjs` and the V43 row/exclusions.
+- Allow `test/cases/l6b1-r2/**`, `test/parity/l6b1-r2.test.mjs` and the V44 row/exclusions.
 - Slice size caps follow the owner decision of 11/12 (spec amendment on `main`); no feature is
   removed for size.

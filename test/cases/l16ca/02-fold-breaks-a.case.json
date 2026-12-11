@@ -1,0 +1,26 @@
+{
+  "id": "l16ca/02-fold-breaks-a",
+  "title": "fold -s break-at-spaces wrapping (part 1)",
+  "steps": [
+    {
+      "script": "fold -s -w 5",
+      "stdin": "aaaa bbbb cccc dddd\n"
+    },
+    {
+      "script": "fold -s -w 4",
+      "stdin": "aa bb cc dd\n"
+    },
+    {
+      "script": "fold -s -w 3",
+      "stdin": "a b c d e f\n"
+    },
+    {
+      "script": "fold -s -w 3",
+      "stdin": "aaa bbb ccc ddd\n"
+    },
+    {
+      "script": "fold -s -w 6",
+      "stdin": "aaa bbbbbbbbbb ccc\n"
+    }
+  ]
+}
