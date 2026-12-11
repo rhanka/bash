@@ -35,6 +35,8 @@ test("the generated registry sorts standard commands and filters each shell", as
   assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
   assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
   assert.deepEqual(bash.getCommandNames(), ["base64", "basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
+  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "rev", "tac", "tail", "wc"]);
+  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "rev", "tac", "tail", "wc"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
