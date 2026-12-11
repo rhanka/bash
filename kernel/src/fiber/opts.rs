@@ -90,7 +90,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    pub(self) fn write_parts(&mut self, ch: Chan, parts: &[&[u8]]) -> Result<(), Fail> { for p in parts { self.write_out(ch, p)?; } Ok(()) }
+    pub(super) fn write_parts(&mut self, ch: Chan, parts: &[&[u8]]) -> Result<(), Fail> { for p in parts { self.write_out(ch, p)?; } Ok(()) }
     #[inline(never)]
     fn set_invalid(&mut self, arg: &[u8], is_name: bool) -> Result<(), Fail> {
         let suf: &[u8] = if is_name { b": invalid option name\n" } else { b": invalid option\n" };
