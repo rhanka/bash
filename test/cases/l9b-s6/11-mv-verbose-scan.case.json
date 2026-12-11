@@ -1,0 +1,47 @@
+{
+  "id": "l9b-s6/11-mv-verbose-scan",
+  "title": "renamed lines, missing operands, scan errors",
+  "tags": [
+    "s6",
+    "mv",
+    "divergence",
+    "P-L9b-13"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "mv -v a.txt mv1.txt"
+    },
+    {
+      "script": "mv --verbose mv1.txt mv2.txt"
+    },
+    {
+      "script": "mv"
+    },
+    {
+      "script": "mv a.txt"
+    },
+    {
+      "script": "mv --bogus a.txt x"
+    },
+    {
+      "script": "mv -x a.txt x"
+    },
+    {
+      "script": "mv -f mv2.txt mv3.txt; cat mv3.txt"
+    },
+    {
+      "script": "mv -v mv3.txt d"
+    }
+  ]
+}

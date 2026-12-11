@@ -169,10 +169,10 @@ impl CmdFrame for SliceFrame {
 
 /// Entry point shared by `head` (`head = true`) and `tail` (`head = false`).
 #[inline(never)]
-pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, flags: u8, operands: KVec<KBytes>, dest_is_dir: bool, cphase: u8) -> Result<SliceFrame, Fail> {
-    let inputs = Inputs::new(ctx, "cp", operands, Dash::Path)?;
+pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, cmd: &'static str, flags: u8, operands: KVec<KBytes>, dest_is_dir: bool, cphase: u8) -> Result<SliceFrame, Fail> {
+    let inputs = Inputs::new(ctx, cmd, operands, Dash::Path)?;
     let mut frame = line_frame(K_CP, inputs, ctx.live_budget());
-    frame.cmd = "cp";
+    frame.cmd = cmd;
     frame.flags = flags;
     frame.dest_is_dir = dest_is_dir;
     frame.cphase = cphase;

@@ -34,6 +34,27 @@
     },
     {
       "script": "cp -v a.txt /home/user/cov-v.txt"
+    },
+    {
+      "script": "mv -f cov-r.txt cov-mf.txt"
+    },
+    {
+      "script": "mv -n cov-R.txt cov-mn.txt"
+    },
+    {
+      "script": "mv -v cov-n.txt /home/user/cov-mv.txt"
+    },
+    {
+      "script": "ln -s a.txt cov-ls"
+    },
+    {
+      "script": "ln -f a.txt cov-lf"
+    },
+    {
+      "script": "ln -n a.txt cov-ln"
+    },
+    {
+      "script": "ln -v -s b.txt cov-lv"
     }
   ]
 }
