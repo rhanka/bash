@@ -307,7 +307,7 @@ impl LeafFrame {
                 if !is_matched && (self.a_flag[1] || self.v_flag[1]) { self.emit_unpaired(1, j)?; }
                 self.mj = j.saturating_add(1);
             }
-            support::check_out_cap(ctx, "join", self.out_buf.len())?;
+            support::check_out_len(ctx, "join", self.out_buf.len())?;
             if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
             self.sphase = Phase::Flush;
         }

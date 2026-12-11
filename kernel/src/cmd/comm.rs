@@ -93,7 +93,7 @@ impl LeafFrame {
                 self.out_buf.try_append(line)?;
                 self.out_buf.try_append(b"\n")?;
             }
-            support::check_out_cap(ctx, "comm", self.out_buf.len())?;
+            support::check_out_len(ctx, "comm", self.out_buf.len())?;
             if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
             self.sphase = Phase::Flush;
         }

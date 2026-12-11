@@ -226,7 +226,7 @@ impl LeafFrame {
             let total: u64 = self.text_lines.as_slice().iter().fold(0u64, |a, l| a.saturating_add(l.len() as u64));
             ctx.charge_work(total.div_ceil(crate::fiber::BYTE_CHUNK as u64).max(1))?;
             if self.table { self.emit_table()?; } else { self.emit_fill()?; }
-            support::check_out_cap(ctx, "column", self.out_buf.len())?;
+            support::check_out_len(ctx, "column", self.out_buf.len())?;
             if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
             self.sphase = Phase::Flush;
         }

@@ -138,7 +138,6 @@ pub(crate) fn input_error(ctx: &mut CmdCtx<'_>, cmd: &str, operand: &[u8], code:
 
 /// Fails with the output-size limit when `len` exceeds the smaller of the output and string caps.
 pub(crate) fn check_out_cap(ctx: &CmdCtx<'_>, cmd: &str, len: u64) -> Result<(), Fail> {
-    use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
     let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
     let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
     if len > cap { return Err(limit(ctx, cmd, "output size", cap, true, cname)); }
@@ -196,16 +195,6 @@ pub(crate) fn limit(ctx: &CmdCtx<'_>, cmd: &str, what: &str, n: u64, bytes: bool
         Ok(()) => { if text.len() > 96 { text.truncate(96); } Fail::CmdLimit { text, limit } }
         Err(err) => Fail::Mem(err),
     }
-}
-
-/// The rule-5 output cap for `len` bytes of `cmd` output: the smaller of the
-/// output-size and string-length limits, then the fiber output-length check.
-pub(crate) fn check_out_cap(ctx: &CmdCtx<'_>, cmd: &str, len: u64) -> Result<(), Fail> {
-    let (max_out, max_str) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
-    let (cap, lim) = if max_out <= max_str { (max_out, "maxOutputSize") } else { (max_str, "maxStringLength") };
-    if len > cap { return Err(limit(ctx, cmd, "output size", cap, true, lim)); }
-    if !ctx.fiber.out_len_ok(len) { return Err(Fail::Output); }
-    Ok(())
 }
 
 #[cfg(test)]
