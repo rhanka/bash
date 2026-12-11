@@ -1,9 +1,10 @@
 # Lot SZ-BC — Feasibility test of the bytecode core, built on spike C0 (`sh2`)
 
-Lot spec for a measured experiment, not for a shipped feature. Revision 2: it answers the blocking findings
-of the first review of PR #142 and rebuilds the experiment on the two spikes that already exist, C0 (PR #95,
-`sh2`) and B1 (PR #93, Rust families). Authorities: `rules/MASTER.md`; `spec/lots/SZ.md` ("SZ": budget tree
-of section 2, interpreter paths of section 6, gates of section 8, spikes of 6.4 and 9.2);
+Lot spec for a measured experiment, not for a shipped feature. Revision 3: it answers the blocking findings
+of the second review of PR #142 and keeps the experiment of revision 2, built on the two spikes that already
+exist, C0 (PR #95, `sh2`) and B1 (PR #93, Rust families). Authorities: `rules/MASTER.md`;
+`spec/lots/SZ.md` ("SZ": budget tree of section 2, interpreter paths of section 6, gates of section 8,
+spikes of 6.4 and 9.2);
 `spec/SPEC_EVOL_BASH_SANDBOX.md` ("EVOL": D4, D7, D20, D21, D22, Annex H); the size map of lane
 `perf/sz-map` ("SZ-MAP", measured 2026-12-10 at `b284057ffe32`); the branch files and lane reports of
 `spike/sz-c0` (read at `0ffed7a6b4`) and `spike/sz-b1` (read at `91329a8b3c`). Where this document and SZ
@@ -12,9 +13,13 @@ differ, section 11.2 lists the amendment. Nothing in SZ is amended before the ow
 - **Owner decision (10/12, 20:20).** The size target stays: `P_total` <= 176,000 B gzip (0.5x of just-bash
   3.6.0 at 353,000 B) and `P_cold` <= 87,500 B. A feasibility test runs before any decision to rewrite the
   core as a small Rust substrate that executes compact bytecode and tables for shell semantics and builtins.
-- **What revision 2 changes.** No new prototype crate: the experiment extends `kernel/src/fiber/sh2.rs` and
-  measures what PR #95 left open. Every size in a threshold is a gzip file size or a difference of two file
-  sizes. The verdict is given per track (interpreter, programs), with mutually exclusive outcomes.
+- **What revision 2 changed.** No new prototype crate: the experiment extends `kernel/src/fiber/sh2.rs` and
+  measures what PR #95 left open. The verdict is given per track (interpreter, programs).
+- **What revision 3 changes.** Every size in a threshold is the gzip size of a whole module that passes its
+  corpus, or a difference of two such sizes: no stubbed module and no floor enters a threshold (5.2 to 5.4).
+  Program builds are compared with retained-native builds on the same interpreter (4.8). Compilation is
+  resumable and every counted effect is tested before it happens (4.4, 4.5). A checkpoint gives a
+  preliminary stop, not a verdict, and a `go` states component-level feasibility only (6.4).
 - **Outcome.** One verdict table (section 6), backed by CI measurements. No byte of the shipped package
   changes.
 - **Branch.** Integration branch `spike/sz-bc`, started from `spike/sz-c0`; one branch per builder lot
@@ -123,7 +128,7 @@ stage it is credited with.
 ### 2.5 Hypotheses under test
 
 - **H1, interpreter density (SZ P2).** The whole shell language on the `sh2` design fits the interpreter
-  budget of 41,410 B gzip.
+  budget of 41,410 B gzip. It is tested as a saving on the whole core file (5.4, row Z1).
 - **H2, bounded fixed part.** Lexer, emitter, loop, frames and arena stay small when stages are added.
 - **H3, speed (SZ P14).** `sh2` is not slower than the current VM, and the Annex H positions hold.
 - **H4, builtins as programs.** A command written as a program for the same loop, with per-byte work in
@@ -223,15 +228,16 @@ files where today's code sits in large functions (M, SZ-MAP: `fiber/arith.rs` 34
 | `wc` | `-l -w -c -m` and their long forms, alone or combined; standard input; file operands; the `total` line; today's column width; a missing file prints an error and the status is 1 | counting sits in one dedicated primitive: prices a kernel-backed command |
 | `cut` | `-d`, `-f`, `-c`, `-s` and `--only-delimited`, attached and separate option arguments, `--help`, file operands and `-`; today's messages for a missing list, an invalid list and an unknown option | work per record and per field with no dedicated kernel: the least favourable case, and the binding one |
 
-The two programs replace the Rust commands only in the stage P build. In every other build `wc` and `cut`
-are today's commands, called through the interface of 4.6.
+Stage P has retained-native builds and program builds on the same interpreter (4.8). Outside stage P, `wc`
+and `cut` are today's commands, called through the interface of 4.6.
 
 ### 3.5 Limits
 
 `sh2` enforces `maxLoopIterations`, `maxCommandCount`, `maxOutputSize`, `maxStringLength` and
 `maxLiveBytes` with the observable result of today's core: exit status 126, a limit status and the limit
-name. It bounds one `run` slice by fuel and the whole exec by `maxWorkUnits` (4.5). The exact point at which
-the work cap fires is not compared with today's core: the unit differs by design (risk K9).
+name. No counted effect happens beyond its limit: the test precedes the effect (4.5). `sh2` bounds one `run`
+slice by fuel and the whole exec by `maxWorkUnits`. The exact point at which the work cap fires is not
+compared with today's core: the unit differs by design (risk K9).
 
 ### 3.6 Rejection contract
 
@@ -242,7 +248,15 @@ the current VM: a measured run never mixes the two interpreters.
 ### 3.7 Corpus
 
 A case is a script, optional standard input, an optional filesystem fixture and optional limit overrides.
-Its result is standard output, standard error, exit status and limit name. Each case belongs to one class:
+Its result has two parts, and both are compared:
+
+- **Streams.** Standard output, standard error, exit status and limit name.
+- **Side effects.** The final tree of the host-mount fixture (path, kind, bytes); the ordered list of the
+  mutating host requests (kind, path, payload); the set of paths read through the host; and the final tree
+  of the in-kernel VFS, read after the exec through the existing `vfs.op` calls `all-paths` and
+  `read-file` (point PT14). No export is added.
+
+Each case belongs to one class:
 
 | Class | Content | Requirement on `sh2` | Used for |
 |---|---|---|---|
@@ -260,10 +274,12 @@ interface or a program that implements the complete surface of 3.4.
   class `err`. A further 40 cases are class `unsupported`.
 - **Generated set G.** 2,000 scripts per stage from a seeded generator over the stage grammar. The generator
   and its seed are committed; the scripts are not.
-- **Fresh-seed set G'.** 2,000 scripts from a seed that does not exist while `sh2` is written: the first
-  eight hexadecimal digits of the last commit of lot BC-7. It runs once, in lot BC-10 (risk K15).
+- **Fresh-seed set G'.** 2,000 scripts over the stage D grammar and the stage P surface, from a seed that no
+  builder lane selects or can know: the numeric id of the CI run that executes the set, started by the
+  conductor after the tag `sz-bc-freeze` (7.1). The rule of 6.1 (EV5) applies to its result (risk K15).
 - **Expected results.** The committed expectation where one exists; otherwise today's core at the base
-  commit, through the public facade. just-bash stays the parity authority for the product.
+  commit, through the public facade, for streams and side effects alike. just-bash stays the parity
+  authority for the product.
 - **Filesystem.** File cases run with the working directory on a host mount backed by one first-party
   in-memory JS object, so file operations reach the host as requests with either interpreter (point PT3).
 - **Stage corpora** are cumulative, like the stage builds.
@@ -274,8 +290,9 @@ interface or a program that implements the complete surface of 3.4.
 
 1. **One loop.** A single dispatch loop executes compiled scripts and, in stage P, shipped routines. It is
    the only resumable code (SZ R6).
-2. **No continuation in Rust.** Between two instructions the native stack is empty and all state is in the
-   machine. At run time nothing recurses natively; the front end recurses under the depth limit (SZ 6.3).
+2. **No continuation in Rust.** Between two quanta (4.5) the native stack is empty and all state is in the
+   machine. Nothing recurses natively: neither execution nor the front end, which keeps its nesting in an
+   explicit stack (4.4). This is stricter than SZ 6.3, and its bytes are part of what is measured.
 3. **Accounting in the loop.** Fuel, work, loop, command, output and memory charges follow the rules of 4.5.
 4. **No per-byte interpretation.** Bytecode iterates over tokens, words, records and chunks. Loops over
    bytes are Rust.
@@ -311,44 +328,78 @@ The encoding stays the builder's choice (32-bit operands or LEB128). The opcode 
 its growth from A to D is the first reading of H2. No handler exceeds 6,000 B of body in the named build,
 and none relies on `#[inline(never)]` to stay under that size.
 
-### 4.4 Compilation runs inside `run`
+### 4.4 Compilation runs inside `run` and is resumable
 
 `exec` stores the source and returns. Compilation happens in `run(fuel)`, one top-level statement at a time:
 compile the statement, execute it, release its chunk unless a function or a loop still refers to it.
 
-- The front end charges one tick per token and one per 256 source bytes on the meter of 4.5.
-- A statement is compiled without yielding. Its compilation is bounded by a per-statement cap; beyond it the
-  exec ends as a limit result named `maxWorkUnits`. The loop tests fuel between statements.
-- Nesting is bounded by the configured depth limit, as a limit result.
+- **Explicit state.** The spike's recursive-descent emitter becomes a state machine. It keeps one compile
+  frame per open construct (kind, state, patch list) on a stack in the machine, bounded by the configured
+  depth limit. The lexer keeps its cursor and its quoting state in the machine.
+- **Compile quantum.** One compile step consumes at most 8 tokens and scans at most 2 KiB of source. A token
+  longer than 2 KiB is scanned in several steps. A step charges one tick per token and one per 256 source
+  bytes scanned, so at most 16 ticks (4.5).
+- **No per-statement cap.** A statement of any length is compiled over as many steps, and as many `run`
+  calls, as its size needs. `maxWorkUnits`, `maxStringLength`, `maxLiveBytes` and the depth limit bound it
+  like any other work.
+- **Storage.** The chunk, the pool and the compile stack are charged to `maxLiveBytes` before each growth.
 - A syntax error prints today's message for the corpus cases of class `err` and ends with today's status.
 
-### 4.5 Suspension and exactly-once accounting
+### 4.5 Quanta, suspension and accounting
 
-- **Outcome of a handler.** `next` (advance), `more` (progress made, run the same instruction again),
+- **Quantum.** The loop runs quanta. A quantum is one execution of an instruction handler or one compile
+  step. Its native work is bounded: it charges at most `T_q` = 16 ticks, where a tick stands for one
+  dispatch, one token, or at most 256 bytes read, written, compared or copied. A handler over bulk data
+  processes at most 3,840 bytes per quantum, keeps its cursor in the machine and returns `more`.
+- **Outcome of a quantum.** `next` (advance), `more` (progress made, run the same instruction again),
   `host` (a request is pending) or `fail(code)`.
-- **Tick meter.** One 64-bit counter for the exec, never reset. `run(fuel)` sets the end of the slice at
-  the current count plus 16 ticks per fuel unit. The loop returns `out-of-fuel` at the first instruction
-  boundary at or beyond that end. `maxWorkUnits` is compared with the same counter.
-- **Commit rule.** An instruction charges its tick, and applies its counted effects (command count, loop
-  count, output bytes), only in the execution that returns `next`.
-- **Bounded progress.** A handler over bulk data processes at most 64 KiB per execution, keeps its cursor in
-  the machine, charges one tick per 256 bytes for the bytes it consumed in that execution, and returns
-  `more`. Each byte is charged once because the cursor only moves forward.
-- **Restart rule.** A handler that needs the host stores the request and returns `host` without advancing
-  and without a counted effect. After `resume` the same instruction runs again and consumes the reply
-  once. A second `run` before the reply returns the same request. A stale epoch is rejected. A `resume`
-  with no pending request is a kernel error.
-- **Commands.** A command charges its own work through the interface. `sh2` adds only the tick of the
-  calling instruction.
+- **Tick meter.** One 64-bit counter for the exec, never reset. Every addition to it, and to every other
+  meter, is a checked addition: an overflow is the limit result of that meter (`maxWorkUnits` for ticks).
+  The end of a slice is the current count plus 16 ticks per fuel unit, saturating.
+- **Loop order.** Before every quantum: (1) if the count has reached the slice end, return `out-of-fuel`;
+  (2) if it has reached `maxWorkUnits`, end with that limit result; (3) run the quantum. Fuel is therefore
+  tested after every quantum, whatever its outcome: after `next`, after `more` and after a compile step.
+- **Work bound.** One `run(fuel)` adds fewer than `16 x fuel + 16` ticks. An exec passes `maxWorkUnits` by
+  fewer than 16 ticks.
+- **Test before effect.** A counted effect is an output append, a command start, a loop iteration, a live
+  allocation or a string growth. Its amount is known before it happens. The quantum tests
+  `meter + amount <= limit` and only then applies the effect and adds the amount. If the test fails, no
+  part of the effect is applied and the exec ends with that limit result. Today's `write_out` already
+  behaves this way for output (M, read). No effect is deferred to a later quantum.
+- **Exactly once.** Fuel is tested only between two quanta, so slicing never changes the sequence of
+  quanta. Each quantum charges its ticks and its effects once, when it runs. A bulk cursor only moves
+  forward.
+- **Restart rule.** A quantum that needs the host stores the request, applies no counted effect, charges one
+  tick and returns `host`; the program counter does not move. After `resume` the same instruction runs as a
+  new quantum and consumes the reply once. A second `run` before the reply runs no quantum and returns the
+  same request. A stale epoch is rejected. A `resume` with no pending request is a kernel error.
+- **Commands.** One `poll` of a command is one quantum of the calling instruction. The command charges its
+  work through `charge_work` on the same counter, and `should_yield` reports the slice end. Its output goes
+  through the writers of the interface, which apply the test-before-effect rule. The work of one `poll` is
+  bounded by today's command contract, not by `T_q`: the tests below report command polls apart.
+- **Readings.** In a feature build with `sh2` selected, the result environment carries one reserved entry,
+  `SENTROPIC_TICKS`: the final count and the largest value of "ticks added by one `run` minus 16 x its
+  fuel" (point PT15). The second reading does not come from `sh2`: the instrumenter of 5.2, in counting
+  mode, gives the number of leaders executed inside each `run` call.
 - **Tests required**, on unit scripts in lots BC-4a and BC-4b and on every corpus case from lot BC-5 on.
-  - *Slicing invariance.* For every case of class `ok` or `err`, the result and the final tick count
-    are equal with fuel 1, 7, 4,096 and unbounded.
+  - *Slicing invariance.* For every case of class `ok` or `err`, the result (streams and side effects)
+    and the final tick count are equal with fuel 1, 7, 4,096 and unbounded.
   - *Limit invariance.* Each limit fires at the same tick count and with the same partial output under those
     four slicings.
+  - *Effect bound, seen from the host.* For every limit case, the harness counts output bytes, commands
+    started and host requests on its own side: none exceeds its limit.
+  - *Tick bound.* For every case and each fuel of 1, 7 and 4,096, the reported excess is below 16 ticks on
+    every `run` without a command poll.
+  - *Work bound, independent reading.* `L(f)` is the largest leader count of one `run(f)` without a
+    command poll. Over the corpus and the adversarial set, `L(1)` with a 1 MiB word, a statement of
+    100,000 tokens and 16 MiB of standard input is at most 1.05 times `L(1)` over the small cases, and
+    `L(f) <= f x L(1)` for f = 7 and 4,096. `L(1)` is reported.
+  - *Resumable compile.* The statement of 100,000 tokens and the 1 MiB word compile under fuel 1 with the
+    two bounds above, and give the same result as with unbounded fuel.
+  - *Overflow.* With the tick counter preset within 8 of its maximum and unbounded fuel, the exec ends with
+    the limit result `maxWorkUnits`; the same test presets the output meter.
   - *Suspension matrix.* Every instruction that can return `host`, with a successful reply, a failed
     reply, a stale epoch and a `resume` without request.
-  - *Compile charge.* A script of N statements charges compile ticks linearly in N; one statement beyond the
-    cap gives the limit result.
 
 ### 4.6 Command-call interface
 
