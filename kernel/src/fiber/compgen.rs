@@ -66,6 +66,10 @@ pub(super) struct CompgenCollect {
 }
 
 impl CompgenCollect {
+    pub(super) fn is_command(&self) -> bool {
+        self.mode == MODE_C
+    }
+
     fn new(b: &Budget) -> Result<Self, Fail> {
         let prog = KRc::try_new_in(
             Program { source: KBytes::new_in(b), ast: Ast::new_in(b), source_name: None },

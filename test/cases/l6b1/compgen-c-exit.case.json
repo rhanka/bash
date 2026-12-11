@@ -35,5 +35,5 @@
     "l6b1-s5",
     "compgen"
   ],
-  "title": "compgen -C exit inside ends the exec; final env snapshot is the reference throw artifact (V32)"
+  "title": "An explicit exit inside compgen -C terminates the exec"
 }

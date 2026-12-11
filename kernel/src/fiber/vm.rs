@@ -127,6 +127,8 @@ pub(super) struct Vm {
     pub(super) io: FdIo,
     exit_script: bool,
     pub(super) early_exit: bool,
+    pub(super) report_initial_env: bool,
+    pub(super) initial_env_from_shell: bool,
     /// The substitution a suspended word waits on, and its captured output once it ran.
     pub(super) subst_req: Option<WordPart>,
     pub(super) subst_out: Option<KBytes>,
@@ -168,6 +170,8 @@ impl Vm {
             io: FdIo::new_in(live),
             exit_script: false,
             early_exit: false,
+            report_initial_env: false,
+            initial_env_from_shell: false,
             subst_req: None,
             subst_out: None,
             subst_depth: 0,
@@ -2678,6 +2682,12 @@ impl Fiber {
                 2
             }
         };
+        if self.vm.frames.iter().any(|frame| matches!(frame, Frame::CompgenCollect(c) if c.is_command()))
+            && !self.vm.frames.iter().any(|frame| matches!(frame, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)))
+        {
+            // An explicit exit from a completion command terminates the whole exec.
+            self.vm.report_initial_env = true;
+        }
         self.unwind_scope_exit()
     }
 
