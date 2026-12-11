@@ -620,67 +620,99 @@ interpreters allocate through the same budgets, so the two readings are comparab
   of 4.6 and 4.8; R8 and R13 by review. The report lists the 15 largest functions of `sh2`.
 - **Reproducibility.** Two CI builds from an empty cache give byte-identical `K0`, `K` and reduced modules.
 
-## 6. Go / no-go thresholds
+## 6. Verdict
 
-Proposed values; the owner ratifies or changes them before lot BC-2 starts (question Q1). They are fixed
-before any prototype number exists and are not adjusted afterwards.
+Thresholds are proposed values. The owner ratifies or changes them with this spec (question Q1), before
+lot BC-0 starts. Lot BC-0 commits them as a data file; from lot BC-3 on they sit under the judges tag of 7.1
+and are not edited. They are set knowing the lane numbers of 2.2 and 2.3. None of the quantities of 5.3 to
+5.7 has been measured.
 
-### 6.1 Size
+### 6.1 Validity gates
 
-| Id | Quantity | `go` if | `no-go` if |
-|---|---|---:|---:|
-| Z1 | slice ratio `r = P_S2 / B_S2` | <= 0.25 | > 0.40 |
-| Z2 | shell density `rho_sh` | reported | > 0.30 |
-| Z3 | command density `rho_cmd` | reported | > 0.35 |
-| Z4 | `P_total_proj`, valid extrapolation (5.4) | central <= 176,000 B | optimistic > 176,000 B |
-| Z5 | `P_cold_proj`, valid extrapolation | central <= 87,500 B | optimistic > 87,500 B |
-| Z6 | substrate at S2, `P_S2 - I_S2` | <= 20,000 B | > 32,000 B |
-| Z7 | opcodes at S2 | <= 64 | — |
+A verdict exists only if every gate below holds. A failed gate gives the outcome `invalid evidence`, which
+is neither `go` nor `no-go`: the lot repairs the cause and reruns. After three void CI runs the conductor
+returns to the owner.
+
+| Id | Gate |
+|---|---|
+| EV1 | `K0` is byte-identical to the base build; builds are reproducible (5.8) |
+| EV2 | `sh2` gives the expected result on every `ok` and `err` case of every stage corpus and on the replay set, and satisfies the rejection contract on every `unsupported` case |
+| EV3 | every reduction is at a fixed point; the control of 5.3 holds |
+| EV4 | slicing invariance, limit invariance, the suspension matrix and the compile-charge test pass (4.5) |
+| EV5 | the adversarial set passes (4.9); at most 1 % of the fresh-seed set fails, and each failure is listed |
+| EV6 | every timed row is valid: equal conditions, valid slopes, controls (5.6) |
+| EV7 | the rule counts of 5.8 hold |
+| EV8 | the thresholds file, the harness, the reducer and the corpus are those of the judges tag |
+
+### 6.2 Size rows
+
+A row is `fail` if its fail condition holds; otherwise `pass` if its pass condition holds; otherwise
+`open`. The fail condition is tested first, so a row has exactly one state.
+
+| Id | Track | Quantity | `fail` if | `pass` if |
+|---|---|---|---:|---:|
+| Z1 | interpreter | projection | `INT_proj` > 41,410 B | `INT_pess` <= 41,410 B and the projection is not `unproven` |
+| Z2 | interpreter | stage ratio `r = S_D / W_D` | > 0.40 | <= 0.25 |
+| Z3 | programs | `rho_cut` | > 0.50 | <= 0.35 |
+| Z4 | programs | fixed part `F_P` | > 10,000 B | <= 5,000 B |
 
 Derivation (E).
 
-- **Z1.** Today's style at parity is 399,392 + 65,000 + 74,500 = 538,892 B on the Wasm side. The target
-  leaves 176,000 - 27,844 (JS, central) - 5,000 (reserve) = 143,156 B, which is 26.6 % of it. A slice that
-  carries its whole substrate and still stays at or under 25 % is consistent with the target; the owner's
-  example value is kept.
-- **Z2, Z3.** In the central scenario the engines keep 0.70 x 65,740 = 46,018 B, which leaves 97,138 B for
-  `P_S0 + rho_sh x (296,788 - B_S0) + rho_cmd x 176,364`. With `P_S0` = 10,000 B and `B_S0` = 30,000 B
-  (placeholders until measured), `rho_sh` = 0.18 and `rho_cmd` = 0.22 give 96,822 B: about the densities a
-  `go` needs. They are not thresholds by themselves, because Z4 combines them with measured values. At a
-  `no-go` bound, even the optimistic scenario reaches the target only if the other density is under about
-  0.15 (same placeholders).
-- **Z6.** The competition answer that proposes this architecture allocates 62,000 B to the full substrate.
-  The slice contains every kind of substrate part except the engines, so about a third of that allocation
-  is the expected ceiling at S2.
+- **Z1.** The SZ 2.2 budget of the interpreter.
+- **Z2.** That budget is about 0.20 of today's interpreter: 41,410 B over 207,000 B (`W_full` of the spike
+  at 0.403) or over 212,600 B (2.1). A stage that carries its whole fixed part and stays at or under 0.25
+  is consistent with it; the owner's example value is kept.
+- **Z3, Z4.** The seven families of plain commands (`fs`, `txa`, `txb`, `find`, `arch`, `hash`, `fmt`) are
+  allocated 33,000 B. That allocation assumes SZ P10, half of today's density, so about 66,000 B in today's
+  style. Programs cost `F_P + rho x 66,000`. With `F_P` = 5,000 and `rho` = 0.35 that is 28,100 B, under the
+  allocation. With `rho` = 0.50, or with `F_P` = 10,000 at `rho` = 0.35, programs do no better than the
+  families already assume. `re`, `sed`, `awk` and `jq` stay Rust engines at their allocations in both cases:
+  no density is applied to them.
 
-### 6.2 Speed
+### 6.3 Speed and memory rows
 
-| Id | Quantity (median of three CI runs) | `go` if | `no-go` if |
-|---|---|---:|---:|
-| V1 | W1 slope, `P / T` | <= 1.00 | > 1.30 |
-| V2 | W2 slope, `P / T` | <= 1.00 | > 1.30 |
-| V3 | W3 slope, `P / T` | <= 1.10 | > 1.50 |
-| V4 | W4 slope, variant K, `P / T` | <= 1.10 | > 1.50 |
-| V5 | W5 slope, `P / T` | <= 1.10 | > 1.50 |
-| V6 | W6 compile and instantiate, `P / T` | <= 1.00 | — |
-| V7 | W7 peak memory, `P / T` | <= 1.00 | > 1.50 |
-| V8 | W1 to W5 against the reference | `P / R` <= 1.10 x `T / R` on each | `P` slower than `R` on any |
+Same rule: `fail` first, then `pass`, else `open`. Values are verdict values of 5.6.
 
-V1 and V2 use 1.00, the value SZ 8.3 and G-C0 already require of a new VM on M3a and M3b. V3 to V5 use the
-owner's example of 10 %. Variant R of `wc` has no threshold: its slope and its ratio to variant K are
-reported, and a ratio above 3 is flagged as evidence for risk K3.
+| Id | Track | Quantity | `fail` if | `pass` if |
+|---|---|---|---:|---:|
+| V1 | interpreter | M3a, `k`, `sh2 / cur` | > 1.30 | <= 1.00 |
+| V2 | interpreter | M3b forms F and W, `k`, `sh2 / cur` | > 1.30 on either | <= 1.00 on both |
+| V3 | interpreter | slopes L1 to L4, `k`, `sh2 / cur` | > 1.50 on any | <= 1.10 on each |
+| V4 | interpreter | M4 `grep -c`, `k`, `sh2 / cur` (call path) | > 1.30 | <= 1.05 |
+| V5 | interpreter | M1, M2, M5: `sh2-only / base` | > 1.10 on any | <= 1.00 on each, and parts (a) and (b) of the SZ 8.3 rule hold for `sh2-only` |
+| V6 | interpreter | MEM1, MEM2, and the growth per iteration of MEM3: `sh2 / cur` | > 1.50 on any | <= 1.00 on each |
+| V7 | programs | M4 `cut`, slope per line, `k`, `sh2 / cur` | > 1.50 | <= 1.10 |
+| V8 | programs | M4 `wc`, slope per line, `k`, `sh2 / cur` | > 1.50 | <= 1.10 |
+| V9 | both | each of M3a, M3b, L1 to L4 and the M4 rows, `e`, against `ref` | `sh2 / ref` > 1.00 | `sh2 / ref` <= 1.10 x `cur / ref` |
 
-### 6.3 Decision rule
+- V1 and V2 are the G-C0 criterion (SZ 6.4, 8.3). V4 is the call-cost criterion of G-B1. V3, V7 and V8 use
+  the owner's example of 10 %.
+- **Pre-existing breach.** A workload on which today's core is already slower than the reference
+  (`cur / ref` > 1.00) is listed as a breach of today's core, and its V9 row is not evaluated: the bytecode
+  is judged on that workload by its `sh2 / cur` row only. The same holds in V5 for a part of the SZ 8.3
+  rule that `base` already misses.
+- In MEM3, when the growth per iteration of `cur` is zero, `fail` is a growth of `sh2` above 64 B per
+  iteration and `pass` is zero.
 
-- **`go`**: every `go` condition of 6.1 and 6.2 holds, the three reductions are valid (5.2), the prototype passes
-  `C2`, `G2` and the adversarial set, and the builds are reproducible.
-- **`no-go`**: any `no-go` condition holds.
-- **`owner decision`**: anything else. The report then states H1 for shell semantics (Z2, V1 to V3), H1 for
-  builtins (Z3, V4, V5), H2 (Z6, Z7) and H3 separately, because a partial result maps onto existing options:
-  shell part passes and builtin part fails supports path R of SZ 6.2 with commands as Rust families; the
-  reverse supports command programs on a smaller change of the interpreter.
+### 6.4 Decision rule
 
-The verdict table lists, for every row: the measured value, its tag, the CI run and the commit.
+Applied in this order. A step is reached only if the previous one did not conclude.
+
+1. **`invalid evidence`**: a validity gate of 6.1 fails. No track verdict is given.
+2. **Per track**, over its rows (interpreter: Z1, Z2, V1 to V6 and its V9 rows; programs: Z3, Z4, V7, V8 and
+   its V9 rows): `no-go` if any row is `fail`; else `go` if every row is `pass`; else `inconclusive`.
+3. **Outcome for the owner.**
+
+| Interpreter track | Program track | Outcome |
+|---|---|---|
+| `go` | `go` | the bytecode core is feasible; plain commands may be programs, with Rust engines as families |
+| `go` | `no-go` or `inconclusive` | the bytecode core is feasible with commands as Rust families: path R of SZ 6.2 |
+| `inconclusive` | any | owner decision on the table: extend the spike, or decide OD5 with the open rows named |
+| `no-go` | any | the bytecode core fails, and programs have no loop to run on: OD5 options (I) or (c) |
+
+The outcomes separate an architectural failure (`no-go`: a measured value in a fail band), evidence that is
+valid but not strong enough (`inconclusive`: at least one `open` row) and a defect of the experiment
+(`invalid evidence`). The verdict table lists, for every row: the value, its tag, the CI runs and the commit.
 
 ## 7. Builder lots
 
