@@ -256,56 +256,49 @@ impl Fiber {
                 self.register_empty(name)?;
             }
             let Some(at) = self.comp_find(name)? else { continue };
-            let mut blob = KBytes::new_in(&self.live);
-            {
-                let Some(entry_blob) = self.vm.comps.get(2 * at + 1) else { continue };
-                let mut options: KVec<KBytes> = KVec::new_in(&self.live);
-                let mut pos = 0;
-                while entry_blob.get(pos..).is_some_and(|r| r.starts_with(b" -o ")) {
-                    self.charge_work(1)?;
-                    let start = pos + 4;
-                    let end = entry_blob
-                        .get(start..)
-                        .and_then(|r| r.iter().position(|&c| c == b' '))
-                        .map_or(entry_blob.len(), |e| start + e);
-                    options.try_push(bytes_in(entry_blob.get(start..end).unwrap_or(b""), &self.live)?)?;
-                    pos = end;
-                }
-                let rest = entry_blob.get(pos..).unwrap_or(b"");
-                for &(add, v_idx) in ops.iter() {
-                    let Some(v) = args.get(v_idx).map(KBytes::as_slice) else { continue };
-                    self.charge_work(1 + v.len() as u64 / BYTE_CHUNK as u64)?;
-                    if add {
-                        let mut present = false;
-                        for o in options.iter() {
+            for &(add, v_idx) in ops.iter() {
+                let Some(v) = args.get(v_idx).map(KBytes::as_slice) else { continue };
+                self.charge_work(1 + v.len() as u64 / BYTE_CHUNK as u64)?;
+                loop {
+                    let (prefix_end, hit) = {
+                        let Some(blob) = self.vm.comps.get(2 * at + 1) else { break };
+                        let mut pos = 0;
+                        let mut hit = None;
+                        while blob.get(pos..).is_some_and(|r| r.starts_with(b" -o ")) {
                             self.charge_work(1)?;
-                            if o.as_slice() == v {
-                                present = true;
-                                break;
+                            let start = pos + 4;
+                            let end = blob
+                                .get(start..)
+                                .and_then(|r| r.iter().position(|&c| c == b' '))
+                                .map_or(blob.len(), |e| start + e);
+                            if hit.is_none() && blob.get(start..end) == Some(v) {
+                                hit = Some((pos, end));
                             }
+                            pos = end;
                         }
-                        if !present {
-                            options.try_push(bytes_in(v, &self.live)?)?;
+                        (pos, hit)
+                    };
+                    let Some(blob) = self.vm.comps.get_mut(2 * at + 1) else { break };
+                    match (add, hit) {
+                        (true, Some(_)) => break,
+                        (true, None) => {
+                            let sl = 4 + v.len();
+                            let old = blob.len();
+                            blob.try_resize(old + sl, 0)?;
+                            blob.copy_within(prefix_end..old, prefix_end + sl);
+                            blob[prefix_end..prefix_end + 4].copy_from_slice(b" -o ");
+                            blob[prefix_end + 4..prefix_end + sl].copy_from_slice(v);
+                            break;
                         }
-                    } else {
-                        let mut j = 0;
-                        while j < options.len() {
-                            self.charge_work(1)?;
-                            if options.get(j).map(KBytes::as_slice) == Some(v) {
-                                drop(options.remove(j));
-                            } else {
-                                j += 1;
-                            }
+                        (false, None) => break,
+                        (false, Some((s, e))) => {
+                            let len = blob.len();
+                            blob.copy_within(e..len, s);
+                            blob.truncate(len - (e - s));
                         }
                     }
                 }
-                for o in options.iter() {
-                    blob.try_extend_from_slice(b" -o ")?;
-                    blob.try_extend_from_slice(o)?;
-                }
-                blob.try_extend_from_slice(rest)?;
             }
-            self.register_blob(name, &blob)?;
         }
         self.last_exit = 0;
         Ok(())
