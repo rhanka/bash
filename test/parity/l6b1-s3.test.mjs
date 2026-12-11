@@ -5,6 +5,25 @@ import { test } from "node:test";
 import { Bash } from "../../host/index.js";
 import sentropic from "../../harness/parity/sentropic-adapter.mjs";
 import { defineParityTests } from "../../harness/parity/replay.mjs";
+import { bash as ktBash } from "../kt.mjs";
+
+/** A test-kernel Bash recording the status and limit name of the last finished run. */
+function probed(options) {
+  const last = {};
+  const hooks = {
+    onEngine({ Fiber }) {
+      for (const name of ["run", "resume"]) {
+        const original = Fiber.prototype[name];
+        Fiber.prototype[name] = function (...args) {
+          const result = original.apply(this, args);
+          if (result.tag === "done") Object.assign(last, { status: result.val.status, limit: result.val.limitName });
+          return result;
+        };
+      }
+    },
+  };
+  return { bash: ktBash(options, hooks), last };
+}
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 
@@ -26,32 +45,38 @@ test("l6b1/div-alias-print (V31/V32): listing escapes embedded quotes and multi-
 });
 
 test("l6b1/div-sandbox-caps-alias (V33): joined expansion over maxStringLength exits 126 with the alias name", async () => {
-  const bash = new Bash({ executionLimitProfile: "normal", executionLimits: { maxStringLength: 48 } });
+  const { bash, last } = probed({ executionLimitProfile: "normal", executionLimits: { maxStringLength: 48 } });
   const r = await bash.exec(
     "shopt -s expand_aliases; alias big='echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'; big xxxxxxxxxxxxxxxxxxxxxxxx",
   );
   assert.equal(r.exitCode, 126);
+  assert.equal(last.limit, "maxStringLength");
+  assert.equal(last.status, "limit-exceeded");
   assert.equal(r.stderr, "bash: big: string length limit exceeded (48 bytes)\n");
   assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
 });
 
 test("l6b1/div-sandbox-caps-alias (V33): joined expansion over maxSourceBytes exits 126 with the alias name", async () => {
-  const bash = new Bash({
+  const { bash, last } = probed({
     executionLimitProfile: "normal",
     executionLimits: { maxSourceBytes: 48 },
     env: { BASH_ALIAS_b: "echo", v: "x".repeat(60) },
   });
   const r = await bash.exec("shopt -s expand_aliases; b $v");
   assert.equal(r.exitCode, 126);
+  assert.equal(last.limit, "maxSourceBytes");
+  assert.equal(last.status, "limit-exceeded");
   assert.equal(r.stderr, "bash: b: script input size limit exceeded (48 bytes)\n");
   assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
 });
 
 test("l6b1/div-sandbox-caps-alias (V33): alias chain through eval stops at maxSourceDepth with the alias name", async () => {
-  const bash = new Bash({ executionLimitProfile: "normal", executionLimits: { maxSourceDepth: 4 } });
+  const { bash, last } = probed({ executionLimitProfile: "normal", executionLimits: { maxSourceDepth: 4 } });
   const defs = Array.from({ length: 10 }, (_, i) => `alias a${i}='eval a${i + 1}'`).join("; ");
   const r = await bash.exec(`shopt -s expand_aliases; ${defs}; a0`);
   assert.equal(r.exitCode, 126);
+  assert.equal(last.limit, "maxSourceDepth");
+  assert.equal(last.status, "limit-exceeded");
   assert.equal(r.stderr, "bash: a2: maximum nesting depth (4) exceeded, increase executionLimits.maxSourceDepth\n");
   assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
 });
