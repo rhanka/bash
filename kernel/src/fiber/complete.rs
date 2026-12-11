@@ -28,6 +28,35 @@ fn opt_valid(name: &[u8]) -> bool {
     false
 }
 
+/// Renders the stored suffix of a `-p` line in print order (`-o` options,
+/// then `-A`, `-W`, `-F`, `-C`) so printing is a plain concatenation.
+/// Validated `-o` names are bare words and need no quoting.
+fn render_spec(
+    out: &mut KBytes,
+    options: &KVec<KBytes>,
+    action: Option<&[u8]>,
+    wordlist: Option<&[u8]>,
+    function: Option<&[u8]>,
+    command: Option<&[u8]>,
+) -> Result<(), Fail> {
+    for o in options.iter() {
+        out.try_extend_from_slice(b" -o ")?;
+        out.try_extend_from_slice(o)?;
+    }
+    let field = |out: &mut KBytes, flag: &[u8], v: Option<&[u8]>| -> Result<(), Fail> {
+        if let Some(v) = v {
+            out.try_extend_from_slice(flag)?;
+            quote_shell_word(v, out)?;
+        }
+        Ok(())
+    };
+    field(out, b" -A ", action)?;
+    field(out, b" -W ", wordlist)?;
+    field(out, b" -F ", function)?;
+    field(out, b" -C ", command)?;
+    Ok(())
+}
+
 fn put_len(out: &mut KBytes, n: usize) -> Result<(), Fail> {
     Ok(out.try_extend_from_slice(&(n as u32).to_le_bytes())?)
 }
@@ -195,10 +224,7 @@ impl Fiber {
 
     /// Stores the empty spec under `name` (compopt creation path).
     fn register_empty(&mut self, name: &[u8]) -> Result<(), Fail> {
-        let mut blob = KBytes::new_in(&self.live);
-        let none: KVec<KBytes> = KVec::new_in(&self.live);
-        enc_spec(&mut blob, None, None, None, None, &none)?;
-        self.register_blob(name, &blob)
+        self.register_blob(name, b"")
     }
 
     /// Drops `name` from the registry, if present, charging prospectively
@@ -237,7 +263,11 @@ impl Fiber {
                 let ready = match self.vm.comps.get(pos) {
                     Some((name, blob)) => {
                         self.charge_work(1 + (name.len() + blob.len()) as u64 / BYTE_CHUNK as u64)?;
-                        spec_line(Some(name), &spec_view(blob), &mut line)?;
+                        line.try_extend_from_slice(b"complete")?;
+                        line.try_extend_from_slice(blob)?;
+                        line.try_push(b' ')?;
+                        quote_shell_word(name, &mut line)?;
+                        line.try_push(b'\n')?;
                         true
                     }
                     None => false,
@@ -250,7 +280,9 @@ impl Fiber {
             if !self.vm.comp_default.is_empty() {
                 self.charge_work(1 + self.vm.comp_default.len() as u64 / BYTE_CHUNK as u64)?;
                 line.clear();
-                spec_line(None, &spec_view(&self.vm.comp_default), &mut line)?;
+                line.try_extend_from_slice(b"complete")?;
+                line.try_extend_from_slice(self.vm.comp_default.get(1..).unwrap_or(b""))?;
+                line.try_extend_from_slice(b" -D\n")?;
                 self.write_out(Chan::Stdout, &line)?;
             }
             self.last_exit = 0;
@@ -263,7 +295,11 @@ impl Fiber {
             match found.and_then(|i| self.vm.comps.get(i)) {
                 Some((n, blob)) => {
                     self.charge_work(1 + (n.len() + blob.len()) as u64 / BYTE_CHUNK as u64)?;
-                    spec_line(Some(n), &spec_view(blob), &mut line)?;
+                    line.try_extend_from_slice(b"complete")?;
+                    line.try_extend_from_slice(blob)?;
+                    line.try_push(b' ')?;
+                    quote_shell_word(n, &mut line)?;
+                    line.try_push(b'\n')?;
                 }
                 None => {
                     self.comp_diag(&[b"complete: ", name, b": no completion specification"], 1)?;
@@ -319,12 +355,19 @@ impl Fiber {
             let mut blob = KBytes::new_in(&self.live);
             {
                 let Some((_, entry_blob)) = self.vm.comps.get(at) else { continue };
-                let view = spec_view(entry_blob);
                 let mut options: KVec<KBytes> = KVec::new_in(&self.live);
-                opts_walk(view.opts, |o| {
-                    self.charge_work(1 + o.len() as u64 / BYTE_CHUNK as u64)?;
-                    Ok(options.try_push(bytes_in(o, &self.live)?)?)
-                })?;
+                let mut pos = 0;
+                while entry_blob.get(pos..).is_some_and(|r| r.starts_with(b" -o ")) {
+                    self.charge_work(1)?;
+                    let start = pos + 4;
+                    let end = entry_blob
+                        .get(start..)
+                        .and_then(|r| r.iter().position(|&c| c == b' '))
+                        .map_or(entry_blob.len(), |e| start + e);
+                    options.try_push(bytes_in(entry_blob.get(start..end).unwrap_or(b""), &self.live)?)?;
+                    pos = end;
+                }
+                let rest = entry_blob.get(pos..).unwrap_or(b"");
                 for &(add, v_idx) in ops.iter() {
                     let Some(v) = args.get(v_idx).map(KBytes::as_slice) else { continue };
                     self.charge_work(1 + v.len() as u64 / BYTE_CHUNK as u64)?;
@@ -352,7 +395,11 @@ impl Fiber {
                         }
                     }
                 }
-                enc_spec(&mut blob, view.action, view.wordlist, view.function, view.command, &options)?;
+                for o in options.iter() {
+                    blob.try_extend_from_slice(b" -o ")?;
+                    blob.try_extend_from_slice(o)?;
+                }
+                blob.try_extend_from_slice(rest)?;
             }
             self.register_blob(name, &blob)?;
         }
@@ -436,13 +483,14 @@ impl Fiber {
         }
         if default {
             self.vm.comp_default.clear();
-            enc_spec(
+            self.vm.comp_default.try_push(1)?;
+            render_spec(
                 &mut self.vm.comp_default,
+                &options,
                 action.as_ref().map(KBytes::as_slice),
                 wordlist.as_ref().map(KBytes::as_slice),
                 function.as_ref().map(KBytes::as_slice),
                 command.as_ref().map(KBytes::as_slice),
-                &options,
             )?;
             self.last_exit = 0;
             return Ok(());
@@ -455,13 +503,13 @@ impl Fiber {
             return Ok(());
         }
         let mut blob = KBytes::new_in(&self.live);
-        enc_spec(
+        render_spec(
             &mut blob,
+            &options,
             action.as_ref().map(KBytes::as_slice),
             wordlist.as_ref().map(KBytes::as_slice),
             function.as_ref().map(KBytes::as_slice),
             command.as_ref().map(KBytes::as_slice),
-            &options,
         )?;
         for &idx in &names {
             let Some(name) = args.get(idx) else { continue };
