@@ -52,19 +52,13 @@ conductor-delegated prerequisite before code.
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 - `BR06b1-EX1` (declared by this lane, pending conductor approval): update stale expectations in
-  `kernel/src/fiber/tests.rs` (3 assertions) and `kernel/src/fiber/cond_tests.rs` (1 assertion)
-  that encode pre-S1 `test`/`[` behaviour. Reason: the deliberate spec 5.1 behaviour changes
-  (empty path stats the cwd for `test`/`[`, invalid integer operands exit 2, unknown 2-argument
-  unary is false, shared file-probe empty operands) invalidate them, and spec 7.6 requires
-  `cargo test --lib` green. Impact: test expectations and one comment only, no production code.
-  Rollback: revert the four expectation lines.
-- `BR06b1-EX2` (declared by this lane, pending conductor approval): register divergence `V31`
-  in `DIVERGENCES.md` and `test/parity/exclusions.json` for the PR #130 review-r1 B2 probe
-  divergences (empty parenthesis group in a compound; missing `)` on a short-circuited side),
-  pinned by case `l6b1/test-paren-divergence`. Reason: review B2 requires registration or a
-  fix; matching the oracle needs lazy parse/evaluation intertwining, which the parse-first
-  descent parser (needed for host suspension) does not support. Impact: docs and one exclusion
-  entry only, no behaviour change. Rollback: remove the `V31` row and entries.
+  `kernel/src/fiber/tests.rs` (2 assertions and 1 comment) and `kernel/src/fiber/cond_tests.rs`
+  (1 assertion) that encode pre-S1 `test`/`[` behaviour. Reason: the deliberate spec 5.1 behaviour
+  changes (empty path stats the cwd for `test`/`[`, invalid integer operands exit 2, unknown
+  2-argument unary is false, shared file-probe empty operands, the 4-argument `! x -o y` shape
+  negating its whole compound) invalidate them, and spec 7.6 requires `cargo test --lib` green.
+  Impact: test expectations and one comment only, no production code. Rollback: revert the three
+  expectation lines and the comment.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & constraints**

@@ -16,7 +16,6 @@
     "l5/79-redir-subshell-and-unlink-identity": "V22",
     "l5/81-div-rematch-array-cap": "V26",
     "l6b1/test-coverage": "pending-l6a: command lands in L6a",
-    "l6b1/test-paren-divergence": "V31",
     "l6b1/test-file-symlink": "pending-fs-fixture: symlink fixtures land with the conductor fixture shape"
   },
   "divergences": {
@@ -34,7 +33,6 @@
     "V24": "upstream-defect",
     "V25": "upstream-defect",
     "V26": "sandbox",
-    "V27": "sandbox",
-    "V31": "upstream-defect"
+    "V27": "sandbox"
   }
 }
