@@ -156,6 +156,32 @@ alias expansion, with just-bash 3.6.0 parity except rows V43-V45 (§9).
 - No new paths: fiber.rs stays under BR06b1-EX3, vm.rs/scope.rs under EX4.
 - Exit measurement recorded in tmp/REPORT-fix-r4.md after the size gate.
 
+## Fix lot r5 (review-131-r5, fix-forward on HEAD)
+- B8: chain dispatch propagation in `alias_mark_dispatch` (vm.rs) stops at the
+  first non-chained ancestor, so a mixed single/multi-statement chain rotates
+  at its final argument-bearing command instead of an intermediate dispatch;
+  the multi-statement replay (`alias_multi_cov`, alias.rs) re-emits the outer
+  `SimpleCommand` hit only when it actually dropped one (an enclosing
+  single-shape expansion may already have suppressed it). New strict oracle
+  case `alias-expand-coverage-mixchain`.
+- B7: completed coverage rotations finalize on every fatal path, not only at
+  drains: `alias_cov_finish` applies a completed rotation on the fatal-unwind
+  `AliasPop` arm (scope.rs) as well, and `finish` (fiber.rs, EX3) finalizes all
+  completed reorders before an early finish discards the VM. New strict oracle
+  case `alias-expand-coverage-fatal` (output limit inside the alias target);
+  native drain-schedule tests in `alias_tests.rs` compare undrained, drained
+  and `consume_coverage(0)` schedules for identical coverage, exit 126 and
+  limit name, and assert drains and drain-finalization actually occur before
+  completion.
+- B2 (mixed-chain coverage ordering) closes with the mixchain case; B3/B3b
+  remain closed with no new divergence row. Compound-tail argument handling
+  stays an open note (see tmp/REPORT-fix-r5.md): the oracle runs appended
+  words as a following command after a compound last statement, while the
+  kernel takes the syntax-containment path; no case is kept for that shape.
+- No new paths: fiber.rs stays under BR06b1-EX3; vm.rs/scope.rs/alias.rs as
+  before (EX4/allowed).
+- Exit measurement recorded in tmp/REPORT-fix-r5.md after the size gate.
+
 ## Feedback Loop entries
 - `BR06b1-EX4` (conductor/owner: `acknowledge` requested via REPORT-fix-r3.md; approval
   pending, review-131-r3 B5): the unit `Frame::AliasPop` variant in
