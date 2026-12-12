@@ -1,0 +1,24 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-17",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-d17-hash-n-file",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf '#n\\np\\n' > f; sed -f f a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "#n on the first line of a script file"
+}
