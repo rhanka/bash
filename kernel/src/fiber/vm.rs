@@ -3020,6 +3020,9 @@ impl Fiber {
     /// Records the target simple's dispatch point on its own expansion record (B8).
     /// Consumed ancestors whose target simple alias-expanded into this dispatch
     /// share the endpoint: their spliced chain dispatches here (alias chains).
+    /// Propagation stops at the first ancestor that is not chained to the
+    /// dispatching expansion (a mixed single/multi-statement chain reaches its
+    /// own target later, so an intermediate dispatch must not set its endpoint).
     fn alias_mark_dispatch(&mut self, s: &Simple) {
         if s.cov_key == u32::MAX {
             return;
@@ -3033,7 +3036,10 @@ impl Fiber {
                 stack[idx].dispatch_at = at;
                 while idx > 0 {
                     idx -= 1;
-                    if stack[idx].chained && stack[idx].dispatch_at == 0 {
+                    if !stack[idx].chained {
+                        break;
+                    }
+                    if stack[idx].dispatch_at == 0 {
                         stack[idx].dispatch_at = at;
                     }
                 }
