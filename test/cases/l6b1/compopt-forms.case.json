@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "",
+    "/w/b.txt": "",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/compopt-forms",
+  "steps": [
+    {
+      "script": "compopt -o nospace mycmd; echo rc:$?; complete -p mycmd; echo rc:$?; compopt -o nospace -o bashdefault mycmd; echo rc:$?; complete -p mycmd; echo rc:$?; compopt +o nospace mycmd; echo rc:$?; complete -p mycmd; echo rc:$?; compopt -o nosort newcmd; echo rc:$?; complete -p newcmd; echo rc:$?; compopt -o nosuchopt mycmd; echo rc:$?; complete -p mycmd; echo rc:$?; compopt; echo rc:$?; compopt -o nospace; echo rc:$?; compopt -o; echo rc:$?; compopt +o nosuchopt mycmd; echo rc:$?; compopt -onospace gluedcmd; echo rc:$?; complete -p gluedcmd; echo rc:$?; f(){ compopt -o nospace mycmd; echo in_rc:$?; compopt; echo in_rc:$?; }; f; echo rc:$?; complete -p mycmd; echo rc:$?; compopt -o nospace -o nospace mycmd; echo rc:\\0; complete -p mycmd; echo rc:\\0"
+    }
+  ],
+  "tags": [
+    "l6b1-s6",
+    "compopt"
+  ],
+  "title": "compopt -o/+o edits, creation, validation and no-name error"
+}

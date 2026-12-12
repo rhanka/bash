@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "",
+    "/w/b.txt": "",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/complete-default-ei",
+  "steps": [
+    {
+      "script": "complete -p -D; echo rc:$?; complete -p -E; echo rc:$?; complete -p -I; echo rc:$?; complete -D -W d0; echo rc:$?; complete -W w1 n1; echo rc:$?; complete -p; echo rc:$?; complete -p -D; echo rc:$?; complete -D -F dfn; echo rc:$?; complete -p -D; echo rc:$?; complete -D -W dw2 operandname; echo rc:$?; complete -p -D; echo rc:$?; complete -p operandname; echo rc:$?; complete -r -D; echo rc:$?; complete -p -D; echo rc:$?; complete -p; echo rc:$?; complete -E -W ew ecmd; echo rc:$?; complete -p ecmd; echo rc:$?; complete -E -F efn; echo rc:$?; complete -I -W iw; echo rc:$?; complete -E -W; echo rc:$?; complete -I -o nosuchopt x1; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s6",
+    "complete"
+  ],
+  "title": "complete -D default spec and -E/-I no-op registrations"
+}
