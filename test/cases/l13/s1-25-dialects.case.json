@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-25-dialects",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo a+b | sed s/a+/x/"
+    },
+    {
+      "script": "echo aab | sed 's/a\\+/x/'"
+    },
+    {
+      "script": "sed -n '/o\\|w/p' a.txt"
+    },
+    {
+      "script": "echo aaa | sed -E 's/a{2}/x/'"
+    },
+    {
+      "script": "sed -E 's/a{,2}/x/' a.txt"
+    },
+    {
+      "script": "echo 'a1 b2' | sed 's/\\w/W/g;s/\\s/_/'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "BRE, ERE and the sed dialect"
+}
