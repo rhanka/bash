@@ -1,6 +1,6 @@
 {
   "case": "l6b1/div-alias-print",
-  "caseHash": "95f1d4a20f429c97dcbdd34f084cb0de8f98cce27d3f8dd145dd8145dcd5440f",
+  "caseHash": "220f82d19765486a5221e8e79855bccd786378afd4896b462c5a2ab973483aee",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
