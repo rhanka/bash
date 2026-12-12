@@ -21,6 +21,12 @@
     },
     {
       "script": "printf -v pv x | cat; printf '[%s]' \"$pv\""
+    },
+    {
+      "script": "a=(one two); printf -v a newval; echo \"[$a][${a[0]}][${a[1]}]\""
+    },
+    {
+      "script": "a=(one two); printf -v a newval; a[1]=later; echo \"[$a][${a[0]}][${a[1]}]\""
     }
   ]
 }
