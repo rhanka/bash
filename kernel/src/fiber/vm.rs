@@ -101,6 +101,7 @@ mod trap_extra_tests;
 #[cfg(test)]
 #[path = "complete_tests.rs"]
 mod complete_tests;
+#[cfg(test)]
 #[path = "simple_tests.rs"]
 mod simple_tests;
 
