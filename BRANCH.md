@@ -108,7 +108,41 @@ alias expansion, with just-bash 3.6.0 parity except rows V43-V45 (§9).
   `kernel/src/fiber.rs` and `kernel/src/fiber/scope.rs` under `BR06b1-EX3`;
   new oracle cases under `test/cases/l6b1/`.
 
+## Fix lot r3 (review-131-r3, fix-forward on HEAD, origin/main merged first)
+- B2: multi-statement alias values keep the ordered reference coverage
+  sequence: outer argument hits rotate to the last entered statement's
+  argument point at `AliasPop` (eval-shaped prefix replay unchanged); new
+  coverage-enabled oracle case `alias-expand-coverage-multi`.
+- B3: `alias_syntax_abort` selects one containment target (body, program,
+  subshell, function) and unwinds to it consistently, restoring crossed
+  substitution/subshell shell state inline; new oracle case
+  `alias-syntax-error-nested`.
+- B3b: malformed-alias coverage is captured by the new coverage-enabled
+  oracle case `alias-syntax-error-coverage` (fatal top level, contained
+  subshell, nested substitution); the kernel reproduces it with no
+  divergence row.
+- B7: `consume_coverage` drains through `shift_coverage_indices` (vm.rs),
+  which finalizes a completed alias reorder before publication and shifts
+  suspended `Simple.cov_mark`/`alias_cov_bounds`; native drain-boundary
+  regression test in `alias_tests.rs`.
+- B5: no new paths beyond `BR06b1-EX4` below; EX1-EX3 approval remains the
+  conductor's to record (pending, see Feedback Loop entries).
+- Spec amendments (review note): §3.2 rule 8, §4.4 items 3-4, §5.4.2 and
+  §9.1 now record the trailing-blank and first-word `unalias -a` semantics.
+- Alias divergence rows renumbered V43-V45 at the origin/main merge (main
+  took V42 for the empty-operand rejection).
+
 ## Feedback Loop entries
+- `BR06b1-EX4` (conductor/owner: `acknowledge` requested via REPORT-fix-r3.md; approval
+  pending, review-131-r3 B5): the unit `Frame::AliasPop` variant in
+  `kernel/src/fiber/vm.rs` (kept in `keep_undo` and both unwind lists) records the
+  §3.2 rule 8 deviation now amended in the spec, and `shift_coverage_indices` in
+  vm.rs (called from `consume_coverage` in `kernel/src/fiber.rs`, EX3) finalizes
+  completed alias reorders and shifts suspended simple coverage indices on drain.
+  Reason: the specified `ProgKind::Alias` breached R10 at the first slice, and
+  drains during a suspended alias argument otherwise invalidate pending indices.
+  Impact: one unit variant, two unwind-list entries, one drain helper. Rollback:
+  restore `ProgKind::Alias` handling and remove the variant, lists and helper.
 - `BR06b1-EX3` (conductor/owner: `acknowledge` requested via REPORT-fix-r2.md):
   `kernel/src/fiber.rs` gains `Fail::SyntaxFatal` (fatal alias-expansion syntax
   error: exit 2, stdout cleared, `bash: syntax error: Parse error at L:C: msg`)
