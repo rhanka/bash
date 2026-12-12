@@ -146,3 +146,119 @@ fn kind(op: &Op) -> &'static str {
 fn too_long(ctx: &CmdCtx<'_>, what: &str) -> Fail {
     support::limit(ctx, "sed", what, ctx.limits().vals[I_STRING_LENGTH], true, "maxStringLength")
 }
+
+fn emit_pattern(ctx: &mut CmdCtx<'_>, m: &mut Machine) -> Result<(), Fail> {
+    let cap = ctx.limits().vals[I_STRING_LENGTH];
+    let add = (m.pattern.len() as u64)
+        .saturating_add(u64::from(m.newline))
+        .saturating_add(u64::from(m.pending_nl));
+    if m.out.len().saturating_add(add) > cap {
+        return Err(support::limit(ctx, "sed", "output size", cap, true, "maxStringLength"));
+    }
+    ctx.charge_work((m.pattern.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+    if m.pending_nl {
+        m.out.try_append(b"\n")?;
+    }
+    m.out.try_append(m.pattern.as_slice())?;
+    if m.newline {
+        m.out.try_append(b"\n")?;
+    }
+    m.pending_nl = !m.newline;
+    Ok(())
+}
+
+fn substitute(
+    ctx: &mut CmdCtx<'_>,
+    m: &mut Machine,
+    rx: &mut KVec<CompiledRegex>,
+    sub: &super::Sub,
+) -> Result<bool, Fail> {
+    let index = effective(m, sub.re);
+    m.last_re = Some(index);
+    let Some(re) = rx.get_mut(index as usize) else { return Ok(false) };
+    let mode = match (sub.global, sub.nth) {
+        (false, None) => ReplaceMode::First,
+        (false, Some(k)) => ReplaceMode::Nth(ordinal(k)),
+        (true, None) => ReplaceMode::All,
+        (true, Some(k)) => ReplaceMode::From(ordinal(k)),
+    };
+    let cap = ctx.limits().vals[I_STRING_LENGTH];
+    let budget = ctx.live_budget().clone();
+    let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
+    let replaced = re.replace_sed(
+        m.pattern.as_slice(),
+        sub.rep.as_slice(),
+        mode,
+        EmptyAdvance::PosixSed,
+        cap,
+        &budget,
+        &mut charge,
+    );
+    match replaced {
+        Ok((bytes, changed)) => {
+            m.pattern = bytes;
+            Ok(changed)
+        }
+        Err(ReplaceFail::TooLarge) => Err(too_long(ctx, "string length")),
+        Err(ReplaceFail::Match(MatchError::Mem(e))) => Err(Fail::Mem(e)),
+        Err(ReplaceFail::Match(_)) => Err(Fail::Work),
+    }
+}
+
+fn ordinal(n: u64) -> usize {
+    match usize::try_from(n) {
+        Ok(v) => v,
+        Err(_) => usize::MAX,
+    }
+}
+
+/// The regex a point or a substitution uses: its own, or the last one executed for the empty regex.
+fn effective(m: &Machine, index: u32) -> u32 {
+    if index == u32::MAX {
+        m.last_re.unwrap_or(m.empty_re)
+    } else {
+        index
+    }
+}
+
+fn selected(
+    ctx: &mut CmdCtx<'_>,
+    m: &mut Machine,
+    cmd: &Cmd,
+    rx: &mut KVec<CompiledRegex>,
+    at_last: bool,
+) -> Result<bool, Fail> {
+    Ok(address(ctx, m, cmd, rx, at_last)? != cmd.negate)
+}
+
+fn address(
+    ctx: &mut CmdCtx<'_>,
+    m: &mut Machine,
+    cmd: &Cmd,
+    rx: &mut KVec<CompiledRegex>,
+    at_last: bool,
+) -> Result<bool, Fail> {
+    let Addr { first, second } = cmd.addr;
+    if first == Point::None {
+        return Ok(true);
+    }
+    if second == Point::None {
+        return point_match(ctx, m, first, rx, at_last);
+    }
+    if let (Point::Line(_) | Point::Step(_, _), Point::Line(end)) = (first, second) {
+        // The stateless interval of §5.3: a numeric or step start with a fixed numeric end.
+        let start = match first {
+            Point::Line(n) => n,
+            _ => 0,
+        };
+        let end = end.max(start);
+        return Ok(match (start, end) {
+            (0, 0) => match first {
+                Point::Line(_) => true,
+                _ => m.line_no == 1,
+            },
+            _ => m.line_no >= start && m.line_no <= end,
+        });
+    }
+    range_step(ctx, m, cmd.slot, first, second, rx, at_last)
+}
