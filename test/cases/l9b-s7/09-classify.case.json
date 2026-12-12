@@ -1,0 +1,39 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/Apple.txt": "abc",
+    "/home/user/sub/inner.txt": "inner\n",
+    "/home/user/sub/deep/leaf.txt": "leaf\n",
+    "/home/user/exec.sh": {
+      "content": "#!/bin/sh\n",
+      "mode": 493
+    },
+    "/home/user/small": "x"
+  },
+  "id": "l9b-s7/09-classify",
+  "steps": [
+    {
+      "script": "ls -F"
+    },
+    {
+      "script": "ls -F sub"
+    },
+    {
+      "script": "ls --classify"
+    },
+    {
+      "script": "ls -F exec.sh"
+    },
+    {
+      "script": "ls -F sub/inner.txt"
+    },
+    {
+      "script": "ls -Fd exec.sh sub banana.txt"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls -F classify indicators",
+  "cwd": "/home/user"
+}

@@ -1,0 +1,32 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789"
+  },
+  "id": "l9b-s7/11-long-human",
+  "steps": [
+    {
+      "script": "printf '%1023s' '' > f1023; printf '%1024s' '' > f1024; printf '%1536s' '' > f1536; printf '%1999s' '' > f1999"
+    },
+    {
+      "script": "printf '%1048575s' '' > f1048575; printf '%1048576s' '' > f1048576; printf '%123456s' '' > f123456; printf '%3000s' '' > f3000"
+    },
+    {
+      "script": "touch -d '1965-03-04 12:00:00' f1023 f1024 f1536 f1999 f1048575 f1048576 f123456 f3000"
+    },
+    {
+      "script": "ls -lh f1023 f1024 f1536 f1999"
+    },
+    {
+      "script": "ls -lh f1048575 f1048576 f123456 f3000"
+    },
+    {
+      "script": "ls -l f1024"
+    }
+  ],
+  "tags": [
+    "ls",
+    "pending-s5"
+  ],
+  "title": "ls -lh human sizes (pending touch, S5)",
+  "cwd": "/home/user"
+}

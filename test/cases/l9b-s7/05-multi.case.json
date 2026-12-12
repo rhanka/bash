@@ -1,0 +1,44 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/Apple.txt": "abc",
+    "/home/user/cherry.txt": "0123456789",
+    "/home/user/.dotfile": "dot\n",
+    "/home/user/.dotdir/x": "x\n",
+    "/home/user/sub/inner.txt": "inner\n",
+    "/home/user/sub/deep/leaf.txt": "leaf\n",
+    "/home/user/small": "x"
+  },
+  "id": "l9b-s7/05-multi",
+  "steps": [
+    {
+      "script": "ls banana.txt sub"
+    },
+    {
+      "script": "ls sub banana.txt"
+    },
+    {
+      "script": "ls sub .dotdir"
+    },
+    {
+      "script": "ls sub sub"
+    },
+    {
+      "script": "ls banana.txt missing.txt sub; echo rc:$?"
+    },
+    {
+      "script": "ls missing.txt; echo rc:$?"
+    },
+    {
+      "script": "ls ''"
+    },
+    {
+      "script": "ls banana.txt Apple.txt"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls multiple operands, headers and status 2",
+  "cwd": "/home/user"
+}
