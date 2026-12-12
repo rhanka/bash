@@ -15,6 +15,10 @@
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
     "l5/81-div-rematch-array-cap": "V26",
+    "l6b1/test-bracket-invalid-integer": "V47",
+    "l6b1/test-coverage": "pending-l6a: command lands in L6a",
+    "l6b1/test-file-symlink": "pending-fs-fixture: symlink fixtures land with the conductor fixture shape",
+    "l6b1/test-file-unary-matrix": "V46",
     "l16ca/22-empty-operand-a": "V42"
   },
   "divergences": {
@@ -45,8 +49,13 @@
     "V40": "deferred-l6a-1b",
     "V41": "deferred-l6a-1b",
     "V42": "sandbox",
-    "V43": "upstream-defect",
-    "V44": "upstream-defect",
-    "V45": "sandbox"
+    "V43": "sandbox",
+    "V44": "sandbox",
+    "V45": "kernel-divergence",
+    "V46": "kernel-divergence",
+    "V47": "kernel-divergence",
+    "V48": "upstream-defect",
+    "V49": "upstream-defect",
+    "V50": "sandbox"
   }
 }

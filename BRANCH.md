@@ -180,6 +180,9 @@ alias expansion, with just-bash 3.6.0 parity except rows V43-V45 (§9).
   kernel takes the syntax-containment path; no case is kept for that shape.
 - No new paths: fiber.rs stays under BR06b1-EX3; vm.rs/scope.rs/alias.rs as
   before (EX4/allowed).
+- Alias divergence rows renumbered V43-V45 to V48-V50 at the origin/main merge
+  (main took V43-V47 for history/test); case fields, exclusions and direct
+  test titles follow.
 - Exit measurement recorded in tmp/REPORT-fix-r5.md after the size gate.
 
 ## Feedback Loop entries

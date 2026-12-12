@@ -1,0 +1,48 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": {
+      "content": "h",
+      "mode": 420
+    },
+    "/w/a.txt": {
+      "content": "a",
+      "mode": 420
+    },
+    "/w/b.txt": {
+      "content": "b",
+      "mode": 420
+    },
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/test-o-v-r-t",
+  "steps": [
+    {
+      "script": "a=(1 2); declare -A m=([k]=v); ev=; declare -n ref=a; declare -n dang=nosuchvar; set -- p1 p2; test -o errexit; echo rc:$?; test -o e; echo rc:$?; test -o nounset; echo rc:$?; test -o u; echo rc:$?; test -o pipefail; echo rc:$?; test -o xtrace; echo rc:$?; test -o x; echo rc:$?; test -o posix; echo rc:$?; test -o nullglob; echo rc:$?; test -o nosuch; echo rc:$?; test -o ''; echo rc:$?; set -e; if test -o errexit; then echo on-e:0; else echo on-e:1; fi; if test -o e; then echo on:0; else echo on:1; fi; set +e; set -u; if test -o nounset; then echo on-u:0; else echo on-u:1; fi; if test -o u; then echo ou:0; else echo ou:1; fi; set +u; set -o pipefail; if test -o pipefail; then echo on-pf:0; else echo on-pf:1; fi; set +o pipefail; set -x; if test -o xtrace; then echo on-x:0; else echo on-x:1; fi; if test -o x; then echo ox:0; else echo ox:1; fi; set +x; set -o posix; if test -o posix; then echo posix:0; else echo posix:1; fi; set +o posix; test -o errexit -a x; echo rc:$?; test -o errexit -a ''; echo rc:$?; test -o -o errexit; echo rc:$?; test -v ev; echo rc:$?; test -v nosuchvar; echo rc:$?; test -v a; echo rc:$?; test -v a[0]; echo rc:$?; test -v a[5]; echo rc:$?; test -v a[-1]; echo rc:$?; test -v a[-9]; echo rc:$?; test -v m[k]; echo rc:$?; test -v m[zz]; echo rc:$?; test -v 1; echo rc:$?; test -v 2; echo rc:$?; test -v 3; echo rc:$?; test -v 0; echo rc:$?; test -v @; echo rc:$?; test -v '#'; echo rc:$?; test -v ref; echo rc:$?; test -v dang; echo rc:$?; test -v ref[1]; echo rc:$?; test -R ref; echo rc:$?; test -R ev; echo rc:$?; test -R nosuchvar; echo rc:$?; test -R ref -o y; echo rc:$?; for fd in 0 1 2 3 99 abc '' -1 1.5; do test -t \"$fd\"; echo \"t:$fd:$?\"; done"
+    }
+  ],
+  "tags": [
+    "l6b1-s1",
+    "test"
+  ],
+  "title": "test -o, -v, -R, and -t operators on and off"
+}

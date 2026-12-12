@@ -1,0 +1,49 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": {
+      "content": "h",
+      "mode": 420
+    },
+    "/w/a.txt": {
+      "content": "a",
+      "mode": 420
+    },
+    "/w/b.txt": {
+      "content": "b",
+      "mode": 420
+    },
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/test-file-symlink",
+  "steps": [
+    {
+      "script": "test -L link; echo rc:$?; test -h link; echo rc:$?; test -e link; echo rc:$?; test -f link; echo rc:$?; test -e dangle; echo rc:$?; test -L dangle; echo rc:$?; test link -ef f; echo rc:$?; test f -ef link; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s1",
+    "test",
+    "fs"
+  ],
+  "title": "test symlink predicates (pending-fs-fixture: symlink fixtures)"
+}
