@@ -534,24 +534,24 @@ impl Fiber {
             None if single && shape.named => (cov_bounds.first().copied().unwrap_or(self.coverage.len()), self.coverage.len()),
             None => (self.coverage.len(), self.coverage.len()),
         };
-        self.vm.alias_cov_stack.try_push(args_at)?;
-        self.vm.alias_cov_stack.try_push(entered_at)?;
-        self.vm.alias_dispatch_at = 0;
+        let target_key = if single && shape.named {
+            shape.target_key
+        } else if multi_cov.is_some() {
+            shape.target_key
+        } else {
+            u32::MAX
+        };
+        let rec = AliasCovRec { args_at, entered_at, dispatch_at: 0, prog: 0, target_key, wg_from: if single { shape.argc } else { shape.target_argc }, single: single && target_key != u32::MAX, consumed: false, chained: false, finalized: target_key == u32::MAX };
+        self.vm.alias_cov_stack.try_push(rec)?;
         let active = bytes_in(&eff_name, &self.live)?;
         self.vm.alias_active.try_push(active)?;
         self.vm.frames.try_push(super::vm::Frame::AliasPop)?;
         let frames_before = self.vm.frames.len();
         self.parse_and_enter(live_text, b"syntax error", None, None)?;
-        if single && shape.named && self.vm.frames.len() == frames_before + 2 {
-            // The spliced simple command reuses the outer hits already recorded; suppress
-            // its duplicate SimpleCommand hit and the word_glob hits of rendered arguments.
-            self.vm.io.skip_cmd_hit = true;
-            self.vm.alias_wg_from = shape.argc;
-        } else if multi_cov.is_some() && self.vm.frames.len() == frames_before + 2 {
-            // Multi-statement value: only the last entered simple command owns the
-            // rendered arguments; earlier ones consume the defer count untouched.
-            self.vm.alias_wg_defer = shape.pre_simples;
-            self.vm.alias_wg_from = shape.tail_argc;
+        if self.vm.frames.len() == frames_before + 2 {
+            if let Some(top) = self.vm.alias_cov_stack.as_mut_slice().last_mut() {
+                top.prog = self.vm.cur.as_ref().map_or(0, |rc| &**rc as *const super::Program as usize);
+            }
         }
         Ok(true)
     }
@@ -597,26 +597,19 @@ impl Fiber {
         Ok(if tail_ok { Some((arg_block_at, self.coverage.len())) } else { None })
     }
 
-    /// Pops one coverage reorder record at `AliasPop`. When `reorder`, moves the
-    /// spliced value's pre-dispatch hits before the outer argument hits so the
-    /// sequence matches the reference's interleaved expansion order (B2).
+    /// Pops one coverage reorder record at `AliasPop` and rotates its segment.
     #[inline(never)]
     pub(super) fn alias_cov_finish(&mut self, reorder: bool) {
-        let entered = self.vm.alias_cov_stack.pop();
-        let args_at = self.vm.alias_cov_stack.pop();
-        let (Some(entered), Some(args_at)) = (entered, args_at) else { return };
-        if !reorder || entered <= args_at {
+        let Some(rec) = self.vm.alias_cov_stack.pop() else { return };
+        if !reorder || rec.finalized || rec.dispatch_at <= rec.entered_at || rec.entered_at <= rec.args_at {
             return;
         }
-        let len = self.coverage.len();
-        let disp = self.vm.alias_dispatch_at;
-        let disp = if (entered..=len).contains(&disp) { disp } else { len };
-        self.vm.alias_dispatch_at = disp;
-        if disp <= entered {
+        let disp = rec.dispatch_at.min(self.coverage.len());
+        if disp <= rec.entered_at {
             return;
         }
-        let mid = entered - args_at;
-        if let Some(seg) = self.coverage.as_mut_slice().get_mut(args_at..disp) {
+        let mid = rec.entered_at - rec.args_at;
+        if let Some(seg) = self.coverage.as_mut_slice().get_mut(rec.args_at..disp) {
             seg[..mid].reverse();
             seg[mid..].reverse();
             seg.reverse();

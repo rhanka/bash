@@ -1,7 +1,7 @@
 //! Native unit tests for L6b-1 S3 (`alias`/`unalias` forms, quoting, active-set cycle).
 use super::super::xform::quote_shell_word;
 use super::super::*;
-use super::{Credit, Delimiters, Frame, PathSearch, Simple};
+use super::{AliasCovRec, Credit, Delimiters, Frame, PathSearch, Simple};
 use crate::shell::Config;
 use crate::util::OrderedNames;
 use crate::util::bytes_in;
@@ -237,9 +237,7 @@ fn coverage_drain_shifts_suspended_alias_indices() {
     for id in 0..10u16 {
         let _ = f.coverage.try_push(id);
     }
-    let _ = f.vm.alias_cov_stack.try_push(2);
-    let _ = f.vm.alias_cov_stack.try_push(5);
-    f.vm.alias_dispatch_at = 8;
+    let _ = f.vm.alias_cov_stack.try_push(AliasCovRec { args_at: 2, entered_at: 5, dispatch_at: 8, prog: 0, target_key: 1, wg_from: 0, single: false, consumed: true, chained: false, finalized: false });
     let mk = |mark: usize, bounds: &[usize], live: &Budget| {
         let mut cov_bounds = KVec::new_in(live);
         for b in bounds {
@@ -280,7 +278,8 @@ fn coverage_drain_shifts_suspended_alias_indices() {
     f.vm.simple = Some(mk(4, &[4], &f.live));
     f.shift_coverage_indices(3);
     assert_eq!(f.coverage.as_slice(), &[0, 1, 5, 6, 7, 2, 3, 4, 8, 9]);
-    assert_eq!(f.vm.alias_cov_stack.as_slice(), &[0, 0]);
+    let rec = f.vm.alias_cov_stack.as_slice()[0];
+    assert_eq!((rec.finalized, rec.args_at, rec.entered_at, rec.dispatch_at), (true, 0, 2, 5));
     assert_eq!(f.vm.simple.as_ref().map_or(usize::MAX, |s| s.cov_mark), 1);
     assert_eq!(f.vm.simple.as_ref().map_or(usize::MAX, |s| s.alias_cov_bounds.first().copied().unwrap_or(usize::MAX)), 1);
     let mut seen = (usize::MAX, usize::MAX);

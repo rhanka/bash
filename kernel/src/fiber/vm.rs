@@ -150,17 +150,9 @@ pub(super) struct Vm {
     pub(super) source_tail: KVec<KBytes>,
     /// Names whose alias expansion is currently running (§4.4 active set).
     pub(super) alias_active: KVec<KBytes>,
-    /// Armed by a single-shape alias expansion: arg-word index from which the spliced
-    /// simple command suppresses its duplicate `word_glob` hits (`usize::MAX`: disarmed).
-    pub(super) alias_wg_from: usize,
-    /// Multi-statement expansions: entered simples that pass before `alias_wg_from`
-    /// applies to the last one.
-    pub(super) alias_wg_defer: usize,
-    /// Per-expansion coverage reorder records (`args_start`, `entered_start` pairs):
-    /// at `AliasPop` the spliced value hits move before the outer argument hits.
-    pub(super) alias_cov_stack: KVec<usize>,
-    /// Coverage length recorded at the spliced simple command's dispatch point.
-    pub(super) alias_dispatch_at: usize,
+    /// Per-expansion coverage records, bound to the spliced program and its target
+    /// simple so nested execution cannot consume another expansion's state (B2/B8).
+    pub(super) alias_cov_stack: KVec<AliasCovRec>,
     pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
@@ -204,10 +196,7 @@ impl Vm {
             cur_source: None,
             source_tail: KVec::new_in(live),
             alias_active: KVec::new_in(live),
-            alias_wg_from: usize::MAX,
-            alias_wg_defer: 0,
             alias_cov_stack: KVec::new_in(live),
-            alias_dispatch_at: 0,
             saved_source_tails: KVec::new_in(live),
             call_line: 0,
             pipes: KVec::new_in(live),
@@ -1834,13 +1823,26 @@ impl Fiber {
         let has_command = scmd.name.is_some();
         if !s.entered {
             s.cov_mark = self.coverage.len();
-            s.cov_wg_from = if self.vm.alias_wg_defer > 0 {
-                self.vm.alias_wg_defer -= 1;
-                usize::MAX
-            } else {
-                core::mem::replace(&mut self.vm.alias_wg_from, usize::MAX)
-            };
-            self.hit("bash:cmd:SimpleCommand")?;
+            s.cov_wg_from = usize::MAX;
+            s.cov_prog = 0;
+            s.cov_key = u32::MAX;
+            let mut skip_hit = false;
+            if let Some(key) = scmd.name.map(|w| w.0) {
+                let prog = program as *const Program as usize;
+                for rec in self.vm.alias_cov_stack.as_mut_slice().iter_mut().rev() {
+                    if rec.prog == prog && rec.target_key == key && !rec.consumed {
+                        rec.consumed = true;
+                        s.cov_wg_from = rec.wg_from;
+                        s.cov_prog = prog;
+                        s.cov_key = key;
+                        skip_hit = rec.single;
+                        break;
+                    }
+                }
+            }
+            if !skip_hit {
+                self.hit("bash:cmd:SimpleCommand")?;
+            }
             s.entered = true;
             self.vm.last_subst_exit = None;
         }
@@ -1988,7 +1990,7 @@ impl Fiber {
             return Ok(Some(Flow::Next));
         }
         if s.cov_wg_from != usize::MAX {
-            self.vm.alias_dispatch_at = self.coverage.len();
+            self.alias_mark_dispatch(s);
         }
         self.dispatch(name, &mut s.args, &mut s.last_arg, &mut s.path)
     }
@@ -2399,7 +2401,7 @@ impl Fiber {
                     }
                 }
                 if s.cov_wg_from != usize::MAX {
-                    self.vm.alias_dispatch_at = self.coverage.len();
+                    self.alias_mark_dispatch(s);
                 }
                 self.hit_builtin(builtin)?;
             }
@@ -3015,37 +3017,28 @@ impl Fiber {
         Ok(None)
     }
 
-    /// Keeps every coverage index consistent after the host drains the first
-    /// `n` hits (B7): a pending alias reorder whose entered segment is
-    /// complete is rotated into its final order before the drained prefix is
-    /// published, and suspended simples (`vm.simple`, `SimpleResume` frames)
-    /// shift their marks and bounds by `n`.
+    fn alias_mark_dispatch(&mut self, s: &Simple) {
+        if s.cov_key == u32::MAX {
+            return;
+        }
+        let at = self.coverage.len();
+        for rec in self.vm.alias_cov_stack.as_mut_slice().iter_mut().rev() {
+            if rec.prog == s.cov_prog && rec.target_key == s.cov_key {
+                rec.dispatch_at = at;
+                return;
+            }
+        }
+    }
+
     pub(crate) fn shift_coverage_indices(&mut self, n: usize) {
         if n == 0 {
             return;
         }
-        let len = self.coverage.len();
-        let disp = self.vm.alias_dispatch_at;
-        let stack = self.vm.alias_cov_stack.as_mut_slice();
-        if stack.len() >= 2 {
-            let top = stack.len() - 1;
-            let (args_at, entered) = (stack[top - 1], stack[top]);
-            if entered > args_at && (entered..=len).contains(&disp) && disp > entered {
-                if let Some(seg) = self.coverage.as_mut_slice().get_mut(args_at..disp) {
-                    let mid = entered - args_at;
-                    seg[..mid].reverse();
-                    seg[mid..].reverse();
-                    seg.reverse();
-                }
-                stack[top] = 0;
-                stack[top - 1] = 0;
-                self.vm.alias_dispatch_at = 0;
-            }
+        for rec in self.vm.alias_cov_stack.as_mut_slice() {
+            rec.args_at = rec.args_at.saturating_sub(n);
+            rec.entered_at = rec.entered_at.saturating_sub(n);
+            rec.dispatch_at = rec.dispatch_at.saturating_sub(n);
         }
-        for v in self.vm.alias_cov_stack.as_mut_slice() {
-            *v = v.saturating_sub(n);
-        }
-        self.vm.alias_dispatch_at = self.vm.alias_dispatch_at.saturating_sub(n);
         if let Some(s) = self.vm.simple.as_mut() {
             s.cov_mark = s.cov_mark.saturating_sub(n);
             for b in s.alias_cov_bounds.as_mut_slice() {
