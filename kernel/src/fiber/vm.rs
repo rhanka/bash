@@ -102,6 +102,9 @@ mod trap_tests;
 #[path = "trap_extra_tests.rs"]
 mod trap_extra_tests;
 #[cfg(test)]
+#[path = "alias_tests.rs"]
+mod alias_tests;
+#[cfg(test)]
 #[path = "simple_tests.rs"]
 mod simple_tests;
 
@@ -113,8 +116,30 @@ pub(super) struct FuncBody {
     redirs: Span,
 }
 
+/// One alias expansion's coverage reorder record (B2/B7/B8): outer argument hits
+/// at `args_at..entered_at` rotate to just before `dispatch_at` (the target
+/// simple's dispatch) at `AliasPop` or at drain finalization. `prog`/`target_key`
+/// bind suppression and dispatch marking to the spliced program's target simple;
+/// `finalized` marks records whose rotation is already applied (dummy records
+/// with `target_key == u32::MAX` start finalized).
+#[derive(Clone, Copy)]
+pub(super) struct AliasCovRec {
+    pub(super) args_at: usize,
+    pub(super) entered_at: usize,
+    pub(super) dispatch_at: usize,
+    pub(super) prog: usize,
+    pub(super) target_key: u32,
+    pub(super) wg_from: usize,
+    pub(super) single: bool,
+    pub(super) consumed: bool,
+    /// The target simple alias-expanded into a nested spliced program, so the
+    /// nested dispatch is this record's rotation endpoint too (alias chains).
+    pub(super) chained: bool,
+    pub(super) finalized: bool,
+}
+
 pub(super) struct Vm {
-    frames: KVec<Frame>,
+    pub(super) frames: KVec<Frame>,
     /// The program whose AST ids the running frames hold.
     pub(super) cur: Option<KRc<Program>>,
     /// Set when a frame switched `cur`: `run_vm` re-enters with the new program.
@@ -126,6 +151,11 @@ pub(super) struct Vm {
     pub(super) source_frames: u32,
     pub(super) cur_source: Option<KRc<KBytes>>,
     pub(super) source_tail: KVec<KBytes>,
+    /// Names whose alias expansion is currently running (§4.4 active set).
+    pub(super) alias_active: KVec<KBytes>,
+    /// Per-expansion coverage records, bound to the spliced program and its target
+    /// simple so nested execution cannot consume another expansion's state (B2/B8).
+    pub(super) alias_cov_stack: KVec<AliasCovRec>,
     pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
@@ -168,6 +198,8 @@ impl Vm {
             source_frames: 0,
             cur_source: None,
             source_tail: KVec::new_in(live),
+            alias_active: KVec::new_in(live),
+            alias_cov_stack: KVec::new_in(live),
             saved_source_tails: KVec::new_in(live),
             call_line: 0,
             pipes: KVec::new_in(live),
@@ -202,7 +234,7 @@ impl Drop for Vm {
     }
 }
 
-enum Frame {
+pub(super) enum Frame {
     StmtList {
         list: Span,
         index: usize,
@@ -284,6 +316,8 @@ enum Frame {
     Func(KBox<scope::FuncFrame>),
     ProgEnd(KBox<program::ProgEnd>),
     SourceLoad(KBox<source_io::SourceLoad>),
+    /// Pushed below an alias expansion's program; pops its name from the active set.
+    AliasPop,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -352,6 +386,7 @@ struct ShellState {
     cwd: KBytes,
     dirs: KVec<KBytes>,
     pub(super) functions: KMap<KBytes, FuncBody>,
+    alias_active: KVec<KBytes>,
     fds: FdTable,
     traps: Traps,
     last_arg: Option<KRc<KBytes>>,
@@ -407,6 +442,19 @@ pub(super) struct Simple {
     pub(super) path: PathSearch,
     ev: Option<KBox<WordEval>>,
     pub(super) trace: opts::TraceBuf,
+    /// Alias expansion may apply: argument field boundaries and the coverage length
+    /// at entry (outer hits are truncated when the expansion enters, §4.4).
+    alias_pending: bool,
+    alias_bounds: KVec<usize>,
+    cov_mark: usize,
+    /// Coverage length at each argument word start (parallel to `alias_bounds`).
+    alias_cov_bounds: KVec<usize>,
+    /// Suppress duplicate `word_glob` hits for arg words from this index (spliced simple).
+    cov_wg_from: usize,
+    /// Spliced program and target-simple word key this simple matched at entry
+    /// (`0`/`u32::MAX` when it owns no alias coverage record).
+    cov_prog: usize,
+    cov_key: u32,
 }
 
 #[derive(Default)]
@@ -736,6 +784,10 @@ impl Fiber {
                     }
                 }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
+                Frame::AliasPop => {
+                    self.alias_cov_finish();
+                    drop(self.vm.alias_active.pop());
+                }
                 frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
                 | Frame::ShorthandRead | Frame::Define { .. }) => {
                     if let Some(step) = self.step_cold_io(program, frame)? { return Ok(Some(step)); }
@@ -846,6 +898,13 @@ impl Fiber {
                         path: PathSearch::default(),
                         ev: None,
                         trace: opts::TraceBuf::new(&self.live),
+                        alias_pending: false,
+                        alias_bounds: KVec::new_in(&self.live),
+                        cov_mark: 0,
+                        alias_cov_bounds: KVec::new_in(&self.live),
+                        cov_wg_from: usize::MAX,
+                        cov_prog: 0,
+                        cov_key: u32::MAX,
                     });
                     let flow = match self.simple(program, scmd, &mut simple) {
                         Ok(Some(flow)) => flow,
@@ -1494,6 +1553,10 @@ impl Fiber {
         for (k, v) in self.vm.functions.iter() {
             functions.try_insert(bytes_in(k, &self.live)?, v.clone())?;
         }
+        let mut alias_active = KVec::with_capacity_in(self.vm.alias_active.len(), &self.live)?;
+        for n in self.vm.alias_active.iter() {
+            alias_active.try_push(bytes_in(n, &self.live)?)?;
+        }
         let dirs = self.clone_bytes(&self.dirs)?;
         let state = ShellState {
             arrays: self.arrays.try_clone_in(&self.live)?,
@@ -1504,6 +1567,7 @@ impl Fiber {
             cwd: bytes_in(&self.cwd, &self.live)?,
             dirs,
             functions,
+            alias_active,
             fds: self.fds.try_clone_in(&self.live)?,
             traps: self.traps.enter_subshell(&self.live)?,
             last_arg: self.last_arg.clone(),
@@ -1522,7 +1586,7 @@ impl Fiber {
         for b in self.dirs.iter().chain(self.params.iter()) {
             cost = cost.wrapping_add(bytes(b));
         }
-        cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64);
+        cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len() + self.vm.alias_active.len()) as u64);
         cost = cost.wrapping_add(self.traps.state_cost());
         for (n, e) in self.env.iter() {
             cost = cost.wrapping_add(bytes(n.bytes()).wrapping_add((e.value.len() / BYTE_CHUNK) as u64));
@@ -1554,6 +1618,7 @@ impl Fiber {
         self.cwd = s.cwd;
         self.dirs = s.dirs;
         self.vm.functions = s.functions;
+        self.vm.alias_active = s.alias_active;
         self.fds = s.fds;
         self.traps = s.traps;
         self.last_arg = s.last_arg;
@@ -1760,7 +1825,27 @@ impl Fiber {
         let ast = &program.ast;
         let has_command = scmd.name.is_some();
         if !s.entered {
-            self.hit("bash:cmd:SimpleCommand")?;
+            s.cov_mark = self.coverage.len();
+            s.cov_wg_from = usize::MAX;
+            s.cov_prog = 0;
+            s.cov_key = u32::MAX;
+            let mut skip_hit = false;
+            if let Some(key) = scmd.name.map(|w| w.0) {
+                let prog = program as *const Program as usize;
+                for rec in self.vm.alias_cov_stack.as_mut_slice().iter_mut().rev() {
+                    if rec.prog == prog && rec.target_key == key && !rec.consumed {
+                        rec.consumed = true;
+                        s.cov_wg_from = rec.wg_from;
+                        s.cov_prog = prog;
+                        s.cov_key = key;
+                        skip_hit = rec.single;
+                        break;
+                    }
+                }
+            }
+            if !skip_hit {
+                self.hit("bash:cmd:SimpleCommand")?;
+            }
             s.entered = true;
             self.vm.last_subst_exit = None;
         }
@@ -1775,8 +1860,13 @@ impl Fiber {
             return Ok(Some(Flow::Next));
         };
 
-        if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
-            return self.simple_literal_assign(ast, builtin, scmd, s);
+        if !s.name_done {
+            s.alias_pending = self.alias_pending(ast, cmd_word)?;
+        }
+        if !s.alias_pending {
+            if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
+                return self.simple_literal_assign(ast, builtin, scmd, s);
+            }
         }
 
         if !s.name_done {
@@ -1798,9 +1888,17 @@ impl Fiber {
 
         let arg_words = &ast.word_lists[scmd.args.range()];
         while s.arg_idx < arg_words.len() {
+            if s.alias_pending && s.alias_bounds.len() == s.arg_idx {
+                let at = s.args.len();
+                s.alias_bounds.try_push(at)?;
+                let cov_at = self.coverage.len();
+                s.alias_cov_bounds.try_push(cov_at)?;
+            }
             let word = arg_words[s.arg_idx];
             if word_has_brace(ast, word) {
-                self.hit("bash:expansion:word_glob")?;
+                if s.arg_idx < s.cov_wg_from {
+                    self.hit("bash:expansion:word_glob")?;
+                }
                 self.expand_brace_word_args(ast, word, &mut s.args)?;
                 s.arg_idx += 1;
                 continue;
@@ -1812,8 +1910,10 @@ impl Fiber {
                 s.arg_idx += 1;
                 continue;
             }
-            if s.arg.is_none() {
+            if s.arg.is_none() && s.arg_idx < s.cov_wg_from {
                 self.hit("bash:expansion:word_glob")?;
+            }
+            if s.arg.is_none() {
                 let (split, positional) = self.expander(program).splitting(word);
                 if split && !positional {
                     self.hit("bash:expansion:word_split")?;
@@ -1826,6 +1926,12 @@ impl Fiber {
             }
             s.arg = None;
             s.arg_idx += 1;
+        }
+        if s.alias_pending && s.alias_bounds.len() == arg_words.len() {
+            let at = s.args.len();
+            s.alias_bounds.try_push(at)?;
+            let cov_at = self.coverage.len();
+            s.alias_cov_bounds.try_push(cov_at)?;
         }
 
         if !s.dispatch_ready {
@@ -1881,6 +1987,14 @@ impl Fiber {
             )?;
         }
         self.vm.call_line = scmd.line;
+        if s.alias_pending
+            && self.try_expand_alias(ast, cmd_word, name, &s.args, &s.alias_bounds, arg_words, s.cov_mark, &s.alias_cov_bounds)?
+        {
+            return Ok(Some(Flow::Next));
+        }
+        if s.cov_wg_from != usize::MAX {
+            self.alias_mark_dispatch(s);
+        }
         self.dispatch(name, &mut s.args, &mut s.last_arg, &mut s.path)
     }
 
@@ -2173,7 +2287,9 @@ impl Fiber {
                 gi += 2;
                 continue;
             }
-            self.hit("bash:expansion:word_glob")?;
+            if words.is_some() {
+                self.hit("bash:expansion:word_glob")?;
+            }
             match (pre.get_mut(gi).and_then(Option::take), words) {
                 (Some(done), _) => vals = done,
                 (None, Some(words)) => self.expand_mut_arg(ast, words[gi], &mut vals)?,
@@ -2219,6 +2335,8 @@ impl Fiber {
                 }
             }
             b"test" => return self.exec_test_builtin(args, false).map(Some),
+            b"alias" => return self.exec_alias(args).map(|()| Some(Flow::Next)),
+            b"unalias" => return self.exec_unalias(args).map(|()| Some(Flow::Next)),
             b"history" => return self.exec_history_builtin(args).map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
@@ -2272,7 +2390,7 @@ impl Fiber {
         if !s.dispatch_ready {
             s.dispatch_ready = true;
             if self.shell.coverage {
-                for &w in words {
+                for (wi, &w) in words.iter().enumerate() {
                     let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
                     let is_assign = matches!(
                         parts.first(),
@@ -2282,9 +2400,12 @@ impl Fiber {
                                 identifier(lhs.strip_suffix(b"+").unwrap_or(lhs))
                             })
                     );
-                    if !is_assign {
+                    if !is_assign && wi < s.cov_wg_from {
                         self.hit("bash:expansion:word_glob")?;
                     }
+                }
+                if s.cov_wg_from != usize::MAX {
+                    self.alias_mark_dispatch(s);
                 }
                 self.hit_builtin(builtin)?;
             }
@@ -2689,7 +2810,7 @@ impl Fiber {
                 undo.try_push(Frame::StageEnd(end))?;
             }
             Frame::Restore { .. } | Frame::FdRestore(_) | Frame::BareFdEnd(_)
-            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) => {
+            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) | Frame::AliasPop => {
                 trap_exec::mark_trap_unwind(&mut frame);
                 undo.try_push(frame)?;
             }
@@ -2768,7 +2889,7 @@ impl Fiber {
                     break;
                 }
                 Frame::Restore { .. } | Frame::FdRestore(_) | Frame::SetLastArg(_) | Frame::ProcCleanup { .. }
-                | Frame::Func(_) | Frame::ProgEnd(_) => {
+                | Frame::Func(_) | Frame::ProgEnd(_) | Frame::AliasPop => {
                     trap_exec::mark_trap_unwind(&mut frame);
                     undo.try_push(frame)?;
                 }
@@ -2791,6 +2912,231 @@ impl Fiber {
             self.vm.frames.try_push(frame)?;
         }
         Ok(flow)
+    }
+
+    fn alias_is_body(frame: &Frame) -> bool {
+        matches!(frame, Frame::BodyCatch | Frame::Loop { phase: LoopPhase::AfterBody, .. })
+            || matches!(frame, Frame::ForLoop(fl) if fl.ran_body)
+            || matches!(frame, Frame::CStyleFor(cf) if cf.phase == CForPhase::AfterBody)
+    }
+
+    /// Malformed alias expansion (B3): scans past substitution/stage frames for a
+    /// containing site (compound body, subshell, function, eval/source program).
+    /// Contained sites write the diagnostic (bare, `bash: eval:`, or the source
+    /// name prefix) and unwind to that same site with status 1; otherwise
+    /// returns the fatal `SyntaxFatal` for the caller to raise.
+    #[inline(never)]
+    pub(super) fn alias_syntax_abort(&mut self, bare: &[u8]) -> Result<Option<Fail>, Fail> {
+        let mut mode = 0u8; // 0 fatal, 1 bare, 2 eval, 3 source
+        let mut target = 0u8; // 1 body, 2 program, 3 subshell, 4 function
+        for frame in self.vm.frames.iter().rev() {
+            match frame {
+                f if Self::alias_is_body(f) => {
+                    mode = 1;
+                    target = 1;
+                    break;
+                }
+                Frame::SubshellEnd(_) => {
+                    mode = 1;
+                    target = 3;
+                    break;
+                }
+                Frame::Func(_) => {
+                    mode = 1;
+                    target = 4;
+                    break;
+                }
+                Frame::ProgEnd(pe) => {
+                    mode = match &pe.kind {
+                        program::ProgKind::Eval => 2,
+                        program::ProgKind::Source { .. } => 3,
+                        program::ProgKind::Trap { .. } => 1,
+                    };
+                    target = 2;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if mode == 0 {
+            return Ok(Some(Fail::SyntaxFatal(crate::util::bytes_in(bare, &self.live)?)));
+        }
+        let mut msg = KBytes::with_capacity_in(bare.len() + 40, &self.live)?;
+        match mode {
+            2 => msg.try_extend_from_slice(b"bash: eval: ")?,
+            3 => {
+                if let Some(src) = self.vm.cur_source.as_deref() {
+                    msg.try_extend_from_slice(b"bash: ")?;
+                    msg.try_extend_from_slice(src)?;
+                    msg.try_extend_from_slice(b": ")?;
+                }
+            }
+            _ => {}
+        }
+        msg.try_extend_from_slice(bare)?;
+        msg.try_push(b'\n')?;
+        self.write_out(Chan::Stderr, &msg)?;
+        self.last_exit = 1;
+        // Unwind to the one containment target selected above, crossing any
+        // substitution or subshell frames in between: their saved shell state
+        // is restored inline (as `unwind_scopes` does) so the outer shell
+        // resumes at the target with its own variables and status 1.
+        let mut undo = KVec::new_in(&self.live);
+        while let Some(frame) = self.vm.frames.pop() {
+            match frame {
+                f if target == 1 && Self::alias_is_body(&f) => break,
+                Frame::ProgEnd(_) if target == 2 => {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                Frame::SubshellEnd(_) if target == 3 => {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                Frame::Func(_) if target == 4 => {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                Frame::SubstEnd(end) => {
+                    let SubstEnd { env, state, kind } = KBox::into_inner(end);
+                    self.env = env;
+                    self.restore_state(state);
+                    if !matches!(kind, subst::SubstKind::Consumer(_)) {
+                        drop(self.vm.pipes.pop());
+                        self.vm.subst_depth = self.vm.subst_depth.saturating_sub(1);
+                    }
+                }
+                Frame::SubshellEnd(saved) => {
+                    let SubshellEnd { env, state, .. } = KBox::into_inner(saved);
+                    self.env = env;
+                    self.restore_state(state);
+                }
+                frame => Self::keep_undo(frame, &mut undo)?,
+            }
+        }
+        while let Some(frame) = undo.pop() {
+            self.vm.frames.try_push(frame)?;
+        }
+        self.vm.switched = true;
+        Ok(None)
+    }
+
+    /// Records the target simple's dispatch point on its own expansion record (B8).
+    /// Consumed ancestors whose target simple alias-expanded into this dispatch
+    /// share the endpoint: their spliced chain dispatches here (alias chains).
+    /// Propagation stops at the first ancestor that is not chained to the
+    /// dispatching expansion (a mixed single/multi-statement chain reaches its
+    /// own target later, so an intermediate dispatch must not set its endpoint).
+    fn alias_mark_dispatch(&mut self, s: &Simple) {
+        if s.cov_key == u32::MAX {
+            return;
+        }
+        let at = self.coverage.len();
+        let stack = self.vm.alias_cov_stack.as_mut_slice();
+        let mut idx = stack.len();
+        while idx > 0 {
+            idx -= 1;
+            if stack[idx].prog == s.cov_prog && stack[idx].target_key == s.cov_key {
+                stack[idx].dispatch_at = at;
+                while idx > 0 {
+                    idx -= 1;
+                    if !stack[idx].chained {
+                        break;
+                    }
+                    if stack[idx].dispatch_at == 0 {
+                        stack[idx].dispatch_at = at;
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    /// Rotates `[args_at, disp)` left by the outer argument block so the spliced
+    /// hits precede it (shared by `AliasPop` finish and drain finalization).
+    pub(super) fn rotate_coverage(&mut self, args_at: usize, entered_at: usize, disp: usize) {
+        if entered_at <= args_at || disp <= entered_at {
+            return;
+        }
+        if let Some(seg) = self.coverage.as_mut_slice().get_mut(args_at..disp) {
+            let mid = entered_at - args_at;
+            seg[..mid].reverse();
+            seg[mid..].reverse();
+            seg.reverse();
+        }
+    }
+
+    /// Finalizes every pending record whose target already dispatched, innermost
+    /// first, so a drain never publishes a segment before its final order (B7)
+    /// and an early finish discarding the VM keeps that same order.
+    pub(super) fn finish_coverage_reorders(&mut self) {
+        let len = self.coverage.len();
+        let mut idx = self.vm.alias_cov_stack.len();
+        while idx > 0 {
+            idx -= 1;
+            let rec = self.vm.alias_cov_stack.as_slice()[idx];
+            if !rec.finalized && rec.dispatch_at > rec.entered_at && rec.dispatch_at <= len {
+                self.rotate_coverage(rec.args_at, rec.entered_at, rec.dispatch_at);
+                self.vm.alias_cov_stack.as_mut_slice()[idx].finalized = true;
+            }
+        }
+    }
+
+    /// First coverage index that may be published now: pending (unfinalized)
+    /// reorder segments and suspended alias-candidate simples hold back every
+    /// hit from their segment start until their ordering is final (B7).
+    /// Bounded by the memory budget like the coverage buffer itself.
+    pub(crate) fn coverage_barrier(&self) -> usize {
+        let mut barrier = self.coverage.len();
+        for rec in self.vm.alias_cov_stack.as_slice() {
+            if !rec.finalized {
+                barrier = barrier.min(rec.args_at);
+            }
+        }
+        if let Some(s) = self.vm.simple.as_ref() {
+            if s.alias_pending || !s.name_done {
+                barrier = barrier.min(s.cov_mark);
+            }
+        }
+        for frame in self.vm.frames.as_slice() {
+            if let Frame::SimpleResume(_, s) = frame {
+                if s.alias_pending || !s.name_done {
+                    barrier = barrier.min(s.cov_mark);
+                }
+            }
+        }
+        barrier
+    }
+
+    /// Keeps every coverage index consistent after the host drains the first
+    /// `n` hits (B7): completed alias reorders rotate into final order before
+    /// any prefix is published, then pending indices and suspended simples
+    /// (`vm.simple`, `SimpleResume` frames) shift by `n`. The host only drains
+    /// up to `coverage_barrier`, so pending segment indices shift exactly.
+    pub(crate) fn shift_coverage_indices(&mut self, n: usize) {
+        self.finish_coverage_reorders();
+        if n == 0 {
+            return;
+        }
+        for rec in self.vm.alias_cov_stack.as_mut_slice() {
+            rec.args_at = rec.args_at.saturating_sub(n);
+            rec.entered_at = rec.entered_at.saturating_sub(n);
+            rec.dispatch_at = rec.dispatch_at.saturating_sub(n);
+        }
+        if let Some(s) = self.vm.simple.as_mut() {
+            s.cov_mark = s.cov_mark.saturating_sub(n);
+            for b in s.alias_cov_bounds.as_mut_slice() {
+                *b = b.saturating_sub(n);
+            }
+        }
+        for frame in self.vm.frames.as_mut_slice() {
+            if let Frame::SimpleResume(_, s) = frame {
+                s.cov_mark = s.cov_mark.saturating_sub(n);
+                for b in s.alias_cov_bounds.as_mut_slice() {
+                    *b = b.saturating_sub(n);
+                }
+            }
+        }
     }
 
     pub(super) fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
@@ -3110,7 +3456,7 @@ impl Fiber {
 
 
 /// Returns the builtin name when a command word is a literal assignment builtin.
-fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
+pub(super) fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
     match ast.parts[ast.words[word.0 as usize].parts.range()] {
         [WordPart::Literal(s)] => Some(ast.bytes(s))
             .filter(|b| matches!(*b, b"declare" | b"typeset" | b"export" | b"readonly" | b"local")),
@@ -3121,7 +3467,7 @@ fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
 /// Splits a builtin operand `name=(...)` / `name+=(...)` into its name, the append flag, and
 /// the element part groups (literal text splits on blanks).
 #[allow(clippy::type_complexity)]
-fn split_builtin_array_arg(
+pub(super) fn split_builtin_array_arg(
     ast: &Ast,
     parts: &[WordPart],
     budget: &Budget,

@@ -1,0 +1,47 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/div-sandbox-caps-alias",
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias big='echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'; big xxxxxxxxxxxxxxxxxxxxxxxx; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias",
+    "divergence",
+    "sandbox"
+  ],
+  "title": "Expected divergence (V50): alias expansion length caps exit 126 with the alias name",
+  "divergence": "V50",
+  "engine": {
+    "executionLimits": {
+      "maxStringLength": 48
+    }
+  }
+}

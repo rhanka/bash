@@ -109,4 +109,5 @@ const BASE_FEATURES: &[(&str, &str)] = &[
     ("awk:expr", "number string regex field variable array_access binary unary ternary call assignment pre_increment pre_decrement post_increment post_decrement in getline tuple"),
     ("sed:cmd", "substitute print printFirstLine delete deleteFirstLine append insert change hold holdAppend get getAppend exchange next nextAppend quit quitSilent transliterate lineNumber branch branchOnSubst branchOnNoSubst label zap group list printFilename version readFile readFileLine writeFile writeFirstLine execute"),
     ("jq:node", "Identity Field Index Slice Iterate Pipe Comma Literal Array Object Paren BinaryOp UnaryOp Cond Try Call VarBind VarRef Recurse Optional StringInterp UpdateOp Reduce Foreach Label Break Def"),
+    ("cmd:flag:unalias", "-a"),
 ];

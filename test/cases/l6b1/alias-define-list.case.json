@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/alias-define-list",
+  "steps": [
+    {
+      "script": "alias ll='ls -l' pf='printf' tab=$'echo A\\tB'; alias; echo rc:$?; alias ll='ls -la'; alias; echo rc:$?; alias ev=; alias; alias --; echo dd:$?; alias v='echo $HOME x'; alias v"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "alias definitions, insertion-order listing, redefinition, empty value, alias --"
+}

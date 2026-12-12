@@ -1,0 +1,41 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/div-alias-print",
+  "steps": [
+    {
+      "script": "alias q=\"echo 'a b'\"; alias q; alias e1='echo 1' e2='echo 2'; alias e1 nosuch e2; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias",
+    "divergence"
+  ],
+  "title": "Expected divergence (V48/V49): alias listing escapes embedded quotes and multi-operand lookup prints every found name",
+  "divergence": "V48"
+}
