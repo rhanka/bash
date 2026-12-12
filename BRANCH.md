@@ -66,15 +66,22 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   word builder (quote path); rollback is reverting the exit-env commits and the `word.rs`
   hunks, which reopens the `exit-state` case and the unterminated-quote `-W` pieces. The S6
   dependency note of the round-two review stands unchanged.
-- `BR06b1-EX3` (round three): `host/core/bytes.js` `decodeLenient` accepts the
-  `ED A0`–`ED BF` WTF-8 form of a lone UTF-16 surrogate half and emits that code unit.
-  Reason: the kernel carries astral-IFS pieces as WTF-8 bytes and the byte interface is
+- `BR06b1-EX3` (round three, revised round four): the kernel carries a generated
+  lone UTF-16 surrogate half with the sentinel lead byte `0xF5` (never a valid
+  UTF-8 lead), distinct from raw `ED B8 81`-style bytes. `host/core/bytes.js`
+  keeps generic `decodeUtf8` on the Annex D.2 contract (one character per byte
+  for invalid sequences, `countBytes` counting 6 for `ED B8 81`) and adds
+  `decodeKernelText` for kernel-emitted text only (exec stdout/stderr/env in
+  `driver.js`, custom-command env/cwd/args in `serve-custom.js`), which also
+  decodes the sentinel form to that code unit (`countBytes` counts 3).
+  Reason: the kernel carries astral-IFS pieces as bytes and the byte interface is
   the only production path, so production parity for `l6b1-r2/unicode-ifs-*` is
   impossible inside the kernel alone; this closes V44 instead of asking for its
-  acceptance. Impact: only byte sequences that previously fell back to one latin-1
-  character per byte decode differently (one code unit instead; `countBytes` counts
-  3 bytes for the sequence instead of 6); valid UTF-8 and every other invalid shape
-  keep the Annex D.2 fallback. Rollback: revert the `bytes.js` hunk and restore the
+  acceptance. Impact: generic decoding is unchanged; the only differently
+  decoded inputs are kernel-emitted sentinel sequences, which ordinary invalid
+  UTF-8 never produces (a user-supplied `F5 80`–`F5 9F` byte pattern in kernel
+  text would decode as a surrogate half instead of per-byte text). Rollback:
+  revert the sentinel encoder and the `decodeKernelText` wiring, restore the
   V44 row and exclusions.
 - Round-three narrowing of `BR06b1-EX2`: the `word.rs` unterminated-quote errors now
   fire only under `parse_word` (`word_eof_strict` on the standalone-word parser), so
@@ -130,3 +137,18 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
 - Record the exact scalar-after-`unset` oracle under `test/cases/l6b1-r3/**` as a
   deferred L6a-2 replay (the kernel scalar path stays pinned by the native test);
   acceptance of that deferment is requested from the conductor.
+
+## PR #138 round-four follow-up
+
+- Close the prospective work accounting remainder: byte-proportional charges
+  before the prefix compare in the listing set (rejected entries included),
+  before copying a wordlist piece in `compgen_advance`, before copying `IFS`
+  in `compgen_wordlist_pieces`, and before the single operand scan in `step`.
+- Close the global byte-decoding regression under the revised `BR06b1-EX3`
+  above: generic `decodeUtf8` returns to Annex D.2, generated lone surrogates
+  travel with the `0xF5` sentinel lead, and only kernel-emitted text decodes
+  that sentinel. Recorded oracles under `test/cases/l6b1-r4/**` pin raw
+  `ED B8 81` bytes (echo, variable, wordlist) against a captured astral piece.
+- Allow `test/cases/l6b1-r4/**`, `test/parity/l6b1-r4.test.mjs`,
+  `host/core/driver.js` and `host/core/serve-custom.js` (kernel-text wiring
+  only, under the revised `BR06b1-EX3`).
