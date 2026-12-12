@@ -1,0 +1,29 @@
+{
+  "id": "l9b-s2/21-printf-v-basic",
+  "title": "printf -v happy rows",
+  "tags": [
+    "s2",
+    "printf"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "printf -v v hello; echo \"$v\""
+    },
+    {
+      "script": "printf -v a '%s-%s' one two; printf -v b '%s!' \"$a\"; echo \"$b\""
+    },
+    {
+      "script": "export ev=old; printf -v ev new; env | grep '^ev=new'"
+    },
+    {
+      "script": "printf -v nl 'a\\nb'; printf '%s' \"$nl\" | wc -c"
+    },
+    {
+      "script": "printf -v _underscore x; printf -v A1 y; printf '%s' \"$_underscore$A1\""
+    }
+  ]
+}
