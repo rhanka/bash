@@ -9,11 +9,16 @@ use crate::util::bytes_in;
 const CEIL: u64 = 1 << 30;
 
 fn spawn_fiber(script: &str, overrides: &[(&str, u64)]) -> Fiber {
+    spawn_fiber_cov(script, overrides, false)
+}
+
+fn spawn_fiber_cov(script: &str, overrides: &[(&str, u64)], coverage: bool) -> Fiber {
     crate::mem::testing::reset(CEIL);
     let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
     let vfs = KRc::try_new_in(crate::fs::Vfs::create(1 << 20, LimitId(30)).unwrap(), &meta).ok().unwrap();
     let cfg = Config {
         profile: 1,
+        coverage,
         overrides,
         env: &[(b"SHELLOPTS", b"braceexpand:hashall:interactive-comments", true), (b"BASHOPTS", b"globskipdots", true), (b"PATH", b"/usr/bin:/bin", true)],
         ..Config::default()
@@ -289,4 +294,61 @@ fn coverage_drain_shifts_suspended_alias_indices() {
         }
     }
     assert_eq!(seen, (3, 3));
+}
+
+fn run_cov_plain(script: &str) -> (Vec<u16>, String) {
+    let mut f = spawn_fiber_cov(script, &[], true);
+    loop {
+        match f.run(100_000) {
+            Step::Done(_) => break,
+            Step::OutOfFuel => {}
+            Step::Host { .. } => panic!("host"),
+        }
+    }
+    let hits = f.coverage.as_slice().to_vec();
+    let mut out = String::new();
+    f.drain_output(false, 65536, |c| out.push_str(&String::from_utf8_lossy(c)));
+    (hits, out)
+}
+
+/// Runs coverage-enabled execution, draining only publishable prefixes at each
+/// slice boundary exactly like the host glue (`coverage_barrier` + consume).
+fn run_cov_drained(script: &str) -> (Vec<u16>, String) {
+    let mut f = spawn_fiber_cov(script, &[], true);
+    let mut seen: Vec<u16> = Vec::new();
+    loop {
+        let step = f.run(100_000);
+        loop {
+            let take = f.coverage_barrier().min(4096);
+            if take == 0 {
+                break;
+            }
+            seen.extend_from_slice(&f.coverage[..take]);
+            f.consume_coverage(take);
+        }
+        if matches!(step, Step::Done(_)) {
+            break;
+        }
+    }
+    let mut out = String::new();
+    f.drain_output(false, 65536, |c| out.push_str(&String::from_utf8_lossy(c)));
+    (seen, out)
+}
+
+#[test]
+fn coverage_drains_during_alias_execution_match_undrained() {
+    // The 4096-hit cap trips inside the unfinished multi-statement expansion
+    // (while loop before the target dispatch): publication must hold the
+    // reorder segment until its order is final (B7).
+    let script = "shopt -s expand_aliases; alias m='i=0; while [ $i -lt 900 ]; do i=$((i+1)); done; echo two'; m $(echo sub); echo rc:$?";
+    let (plain, plain_out) = run_cov_plain(script);
+    let (drained, drained_out) = run_cov_drained(script);
+    assert_eq!(plain_out, "two sub\nrc:0\n");
+    assert_eq!(drained_out, plain_out);
+    assert_eq!(drained, plain);
+    // Nested alias expansion inside the long-running outer expansion.
+    let nested = "shopt -s expand_aliases; alias n='echo nested'; alias m='i=0; while [ $i -lt 900 ]; do i=$((i+1)); done; n; echo two'; m $(echo sub); echo rc:$?";
+    let (plain_n, _) = run_cov_plain(nested);
+    let (drained_n, _) = run_cov_drained(nested);
+    assert_eq!(drained_n, plain_n);
 }
