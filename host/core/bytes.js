@@ -60,7 +60,7 @@ export function stdoutAsBytes(result) {
   return stdoutKind(result) === "bytes" ? result.stdout : encodeUtf8ToBytes(result.stdout);
 }
 
-/** Decodes bytes by the rule of Annex D.2: valid UTF-8 sequences, else one character per byte. */
+/** Decodes bytes by the rule of Annex D.2: valid UTF-8 sequences and WTF-8 lone-surrogate halves, else one character per byte. */
 export function decodeUtf8(bytes, countBytes) {
   if (!bytes.length) {
     countBytes?.(0);
@@ -86,10 +86,13 @@ function decodeLenient(b, countBytes) {
     const len = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
     let ok = len > 0 && i + len <= b.length;
     for (let j = 1; ok && j < len; j++) if ((b[i + j] & 0xc0) !== 0x80) ok = false;
-    if (ok && ((len === 3 && ((c === 0xe0 && b[i + 1] < 0xa0) || (c === 0xed && b[i + 1] >= 0xa0))) ||
+    if (ok && ((len === 3 && c === 0xe0 && b[i + 1] < 0xa0) ||
         (len === 4 && ((c === 0xf0 && b[i + 1] < 0x90) || (c === 0xf4 && b[i + 1] >= 0x90))))) ok = false;
     if (ok) {
-      run += strictDecoder.decode(b.subarray(i, i + len));
+      // WTF-8 form of a lone surrogate half, as the kernel emits for UTF-16 code-unit tokenising.
+      run += len === 3 && c === 0xed && b[i + 1] >= 0xa0
+        ? String.fromCharCode(((c & 0x0f) << 12) | ((b[i + 1] & 0x3f) << 6) | (b[i + 2] & 0x3f))
+        : strictDecoder.decode(b.subarray(i, i + len));
       if (countBytes && !hasBom(b, i)) size += len;
       i += len;
     } else {
