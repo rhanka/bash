@@ -218,7 +218,12 @@ impl VarAttrs {
     pub const LOWER: u8 = 1 << 3;
     pub const UPPER: u8 = 1 << 4;
     pub const NAMEREF: u8 = 1 << 5;
+    pub const DECLARED: u8 = 1 << 6;
+    pub const INERT_NAMEREF: u8 = 1 << 7;
 }
+
+/// Largest accepted positive indexed subscript (L6a §4.2, S-L6a-5).
+pub(crate) const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
 
 pub(crate) enum ShellArray {
     Indexed(KVec<(u64, KBytes)>),

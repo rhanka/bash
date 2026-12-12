@@ -1,0 +1,44 @@
+{
+  "id": "l9b-s2/03-seq-basic",
+  "title": "seq basic ranges",
+  "tags": [
+    "s2",
+    "seq"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "seq 3"
+    },
+    {
+      "script": "seq 2 4"
+    },
+    {
+      "script": "seq 1 2 7"
+    },
+    {
+      "script": "seq 5 -1 1"
+    },
+    {
+      "script": "seq 0"
+    },
+    {
+      "script": "seq -3"
+    },
+    {
+      "script": "seq 3 1"
+    },
+    {
+      "script": "seq 2 2"
+    },
+    {
+      "script": "seq 0 0"
+    },
+    {
+      "script": "seq 10 -2 0"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "l9b-s6/12-ln-hard",
+  "title": "hard link creation, write isolation, exists, force, verbose",
+  "tags": [
+    "s6",
+    "ln"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "ln a.txt harda; cat harda"
+    },
+    {
+      "script": "echo appended >> harda; cat a.txt"
+    },
+    {
+      "script": "ln a.txt harda"
+    },
+    {
+      "script": "ln -f b.txt harda; cat harda"
+    },
+    {
+      "script": "ln -v modefile hardm"
+    }
+  ]
+}

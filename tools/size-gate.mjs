@@ -536,8 +536,9 @@ export function checkRaise(budget, base, resolve, measured = null, baseRoot = nu
   if (new Set(keys).size !== keys.length) problems.push({ fail: `raise carries the same record twice (${keys.join(", ")}); one raise, one record` });
   for (const rec of fresh) {
     if (rec.bad) continue;
-    if (fresh.length > 1) {
-      problems.push({ fail: `${rec.node}: raise carries ${fresh.length} fresh records; a PR carries one raise (one decision, one node) only` });
+    const sameNode = fresh.filter((x) => !x.bad && x.node === rec.node).length;
+    if (sameNode > 1) {
+      problems.push({ fail: `${rec.node}: raise carries ${sameNode} fresh records for ${rec.node}; a PR carries one raise per node (one decision, one node)` });
       continue;
     }
     if (!prHist.includes(rec.decision)) problems.push({ fail: `${rec.node}: decision ${rec.decision} must be appended to raiseHistory in the same PR` });
@@ -578,12 +579,20 @@ export function checkRaise(budget, base, resolve, measured = null, baseRoot = nu
   // may not exceed them either.
   const ancestors = ancestorsOf(budget);
   const baseCaps = budgetCaps(base);
+  // An ancestor above several raised nodes may grow by at most the SUM of the
+  // fresh record bytes below it; implied derived deltas never add to that sum.
+  const below = new Map();
+  for (const rec of fresh) {
+    if (rec.bad || !authorized.includes(rec.node) || bytesById.get(rec.node) !== rec.bytes) continue;
+    for (const id of ancestors.get(rec.node) ?? []) below.set(id, (below.get(id) ?? 0) + rec.bytes);
+  }
   for (const [node, bytes] of [...bytesById]) {
     for (const id of ancestors.get(node) ?? []) {
       if (!authorized.includes(id)) authorized.push(id);
-      bytesById.set(id, Math.max(bytesById.get(id) ?? 0, bytes));
+      const bound = Math.max(below.get(id) ?? 0, bytes);
+      bytesById.set(id, Math.max(bytesById.get(id) ?? 0, bound));
       const delta = (budgetCaps(budget).get(id) ?? 0) - (baseCaps.get(id) ?? 0);
-      if (delta > bytes) problems.push({ fail: `${id}: cap rose ${delta} B over the base, above the ${bytes} B raised below it` });
+      if (delta > bound) problems.push({ fail: `${id}: cap rose ${delta} B over the base, above the ${bound} B raised below it` });
     }
   }
   return { problems, consumed, authorized, bytesById };

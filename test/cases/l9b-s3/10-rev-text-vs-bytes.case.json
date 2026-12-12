@@ -1,0 +1,7 @@
+{ "id": "l9b-s3/10-rev-text-vs-bytes", "title": "scalar order, byte preservation, CR ordinary", "tags": ["l9b-s3","rev","divergence"], "cwd": "/home/user"
+, "files": {"/home/user/comb.txt":"éx\n","/home/user/bin.dat":{"base64":"Yf9iCmOACg=="},"/home/user/crlf.txt":"ab\r\ncd\r\n"}
+, "steps": [
+  {"script":"rev comb.txt | base64"},
+  {"script":"rev bin.dat | base64"},
+  {"script":"rev crlf.txt"}
+]}

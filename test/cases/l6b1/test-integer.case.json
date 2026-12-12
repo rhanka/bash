@@ -1,0 +1,48 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": {
+      "content": "h",
+      "mode": 420
+    },
+    "/w/a.txt": {
+      "content": "a",
+      "mode": 420
+    },
+    "/w/b.txt": {
+      "content": "b",
+      "mode": 420
+    },
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/test-integer",
+  "steps": [
+    {
+      "script": "test 1 -eq 1; echo rc:$?; test 1 -ne 1; echo rc:$?; test 1 -lt 2; echo rc:$?; test 2 -le 2; echo rc:$?; test 3 -gt 2; echo rc:$?; test 3 -ge 4; echo rc:$?; test 010 -eq 10; echo rc:$?; test +5 -eq 5; echo rc:$?; test -0 -eq 0; echo rc:$?; test ' 5 ' -eq 5; echo rc:$?; test '' -eq 0; echo rc:$?; test '  ' -eq 0; echo rc:$?; test 0x10 -eq 16; echo rc:$?; test 1.5 -eq 1; echo rc:$?; test 2e3 -eq 2000; echo rc:$?; test 5x -eq 5; echo rc:$?; test abc -eq 0; echo rc:$?; test x -eq y; echo rc:$?; test 9007199254740993 -eq 9007199254740992; echo rc:$?; test 9007199254740993 -gt 9007199254740992; echo rc:$?; test x -o 1.5 -eq 1; echo rc:$?; test '' -a 1.5 -eq 1; echo rc:$?; test '' -o 1.5 -eq 1; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s1",
+    "test"
+  ],
+  "title": "test integer comparisons, grammar, f64 equality, and short-circuit errors"
+}

@@ -942,6 +942,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_suffix(&mut self, mut atom: u32) -> Result<u32, RegexError> {
+        let expr = matches!(self.mode, RegexMode::Basic(BreDialect::Expr));
         let mut q_depth = 0u32;
         loop {
             let (min, max) = if self.is_bre_escaped_ops() {
@@ -1004,7 +1005,12 @@ impl<'a> Parser<'a> {
                     _ => break,
                 }
             };
-            let lazy = if self.perl && self.peek() == Some(b'?') {
+            // The Expr dialect rejects a quantifier directly after a quantifier
+            // (`a**`, `a*{2}`); a single `?` after one is its lazy marker.
+            if expr && q_depth >= 1 {
+                return self.err(SyntaxKind::DanglingQuantifier);
+            }
+            let lazy = if (self.perl || expr) && self.peek() == Some(b'?') {
                 self.pos += 1;
                 true
             } else {

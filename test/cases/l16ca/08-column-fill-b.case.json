@@ -1,0 +1,31 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/08-column-fill-b",
+  "title": "column fill mode layout (part 2)",
+  "files": {
+    "/home/user/f1.txt": "abcdef",
+    "/home/user/f2.txt": "ghij\nklm\n"
+  },
+  "steps": [
+    {
+      "script": "column -c 10",
+      "stdin": "aa\nbb\ncc\ndd\nee\nff\n"
+    },
+    {
+      "script": "column -c 10",
+      "stdin": "aaa bbb ccc ddd eee fff\n"
+    },
+    {
+      "script": "column -c 5",
+      "stdin": "longword x y\n"
+    },
+    {
+      "script": "column -o '|'",
+      "stdin": "aa b ccc d\n"
+    },
+    {
+      "script": "column -o '|'",
+      "stdin": "a b\nc d\n"
+    }
+  ]
+}

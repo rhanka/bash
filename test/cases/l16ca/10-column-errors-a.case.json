@@ -1,0 +1,25 @@
+{
+  "id": "l16ca/10-column-errors-a",
+  "title": "column help, option and file errors (part 1)",
+  "steps": [
+    {
+      "script": "column --help"
+    },
+    {
+      "script": "column -x",
+      "stdin": "a\nb\nc\nd\n"
+    },
+    {
+      "script": "column -z",
+      "stdin": "a\n"
+    },
+    {
+      "script": "column --bogus",
+      "stdin": "a\n"
+    },
+    {
+      "script": "column --rows",
+      "stdin": "a b\nc d\n"
+    }
+  ]
+}

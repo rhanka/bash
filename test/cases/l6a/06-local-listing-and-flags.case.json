@@ -1,0 +1,10 @@
+{
+  "id": "l6a/06-local-listing-and-flags",
+  "title": "local raw listings in nested frames, array and nameref locals, ignored flags",
+  "tags": ["l6a-1"],
+  "steps": [
+    {
+      "script": "inner(){ local c='sp ace'; local -p; }; outer(){ local b=2 a=1 unset_l; local; echo --; local -p; echo --; inner; local -p x=9; echo \"x=$x\"; }; outer; f(){ local -a arr=(x y); arr+=(z); local arr[5]=end; local s=ab; s+=cd; local -n nr=s; nr=ef; local -z -- -r g=ok; echo \"${arr[*]}|${!arr[*]}|$s|$g\"; }; f"
+    }
+  ]
+}

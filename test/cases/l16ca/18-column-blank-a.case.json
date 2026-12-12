@@ -1,0 +1,24 @@
+{
+  "id": "l16ca/18-column-blank-a",
+  "title": "column drops blank-ish lines, keeps separator-only rows (part 1)",
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/e.txt": "a b\n\nc d\n",
+    "/home/user/e2.txt": "a,b\n\nc,d\n",
+    "/home/user/w.txt": "a b\n   \n\t\nc d\n",
+    "/home/user/w2.txt": "a,b\n   \nc,d\n",
+    "/home/user/s.txt": "a,b\n,,\nc,d\n",
+    "/home/user/t.txt": "a,b\n,\nc,d\n"
+  },
+  "steps": [
+    {
+      "script": "column -tn e.txt; column -t w.txt; column -t -s ',' w2.txt"
+    },
+    {
+      "script": "column -t -s ',' -n e2.txt; column -t -s ',' -n s.txt; column -t -s ',' t.txt"
+    },
+    {
+      "script": "printf 'a b\\n\\x0b\\n\\x0c\\nc d\\n' | column -tn; printf 'a b\\n\\r\\nc d\\n' | column"
+    }
+  ]
+}

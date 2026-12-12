@@ -180,10 +180,10 @@ test("raise needs an exact single-use Track decision, not a commit substring", (
   assert.match(raised([], []).problems.map((p) => p.fail).join(), /without an exact raise record/);
   assert.deepEqual(raised([{ decision: "D1", node: "core", bytes: 1 }], ["D1"]).problems, []);
   assert.match(raised([{ decision: "D2", node: "core", bytes: 1 }], ["D2"]).problems.map((p) => p.fail).join(), /does not resolve/);
-  // Two fresh records are rejected: a PR carries one raise, whatever the nodes.
+  // Two fresh records on the same node are rejected: one raise per node.
   const two = fixtureBudget({ raise: [{ decision: "D1", node: "core", bytes: 1 }, { decision: "D2", node: "core", bytes: 1 }], raiseHistory: ["D1", "D2"] });
   two.nodes.find((n) => n.id === "core").cap = 1002;
-  assert.match(checkRaise(two, base, resolve, evalBudget(two, prDir), baseDir).problems.map((p) => p.fail).join(), /one raise \(one decision, one node\) only/);
+  assert.match(checkRaise(two, base, resolve, evalBudget(two, prDir), baseDir).problems.map((p) => p.fail).join(), /carries 2 fresh records for core; a PR carries one raise per node/);
   const same = raised([{ decision: "D1", node: "core", bytes: 1 }, { decision: "D1", node: "core", bytes: 1 }], ["D1"]);
   assert.match(same.problems.map((p) => p.fail).join(), /same record twice/);
   // A NEW record reusing a decision already in the base raise history is inert:
@@ -367,22 +367,23 @@ test("measured totals include unbuilt families and the reserve at their caps", (
 
 test("checkIdentity enforces every derived and families cap sum (B5)", () => {
   const budget = loadBudget(join(ROOT, "size-budget.json"));
-  assert.equal(budget.nodes.find((n) => n.id === "js-graph").cap, 32007);
-  assert.equal(budget.nodes.find((n) => n.id === "core").cap, 421847);
+  // Caps move with authorized raises, so the identity is checked against the
+  // live budget values rather than pinned numbers.
+  const capOf = (id) => budget.nodes.find((n) => n.id === id).cap;
+  const js = capOf("js-graph"), total = capOf("p-total");
   assert.equal(budget.familiesNode.cap, 74500);
-  assert.equal(budget.nodes.find((n) => n.id === "reserve").cap, 5000);
-  assert.equal(32007 + 421847 + 74500 + 5000, 533354);
-  assert.equal(budget.nodes.find((n) => n.id === "p-total").cap, 533354);
+  assert.equal(capOf("reserve"), 5000);
+  assert.equal(js + capOf("core") + 74500 + 5000, total);
   assert.deepEqual(checkIdentity(budget), []);
   const lowTotal = JSON.parse(JSON.stringify(budget));
-  lowTotal.nodes.find((n) => n.id === "p-total").cap = 531354;
-  assert.match(checkIdentity(lowTotal).map((p) => p.fail).join("\n"), /p-total: cap 531354 B does not equal the sum/);
+  lowTotal.nodes.find((n) => n.id === "p-total").cap = total - 2000;
+  assert.match(checkIdentity(lowTotal).map((p) => p.fail).join("\n"), new RegExp(`p-total: cap ${total - 2000} B does not equal the sum`));
   const lowFam = JSON.parse(JSON.stringify(budget));
   lowFam.familiesNode.cap = 74499;
   assert.match(checkIdentity(lowFam).map((p) => p.fail).join("\n"), /families: cap 74499 B/);
   const lowJs = JSON.parse(JSON.stringify(budget));
-  lowJs.nodes.find((n) => n.id === "js-graph").cap = 32006;
-  assert.match(checkIdentity(lowJs).map((p) => p.fail).join("\n"), /js-graph: cap 32006 B does not equal the sum/);
+  lowJs.nodes.find((n) => n.id === "js-graph").cap = js - 1;
+  assert.match(checkIdentity(lowJs).map((p) => p.fail).join("\n"), new RegExp(`js-graph: cap ${js - 1} B does not equal the sum`));
   const unknown = JSON.parse(JSON.stringify(budget));
   unknown.nodes.find((n) => n.id === "js-graph").derived = ["eager", "nope"];
   assert.match(checkIdentity(unknown).map((p) => p.fail).join("\n"), /js-graph: unknown component/);
@@ -961,17 +962,19 @@ test("a consumed raise never blocks a fresh raise on the same node", (t) => {
   assert.deepEqual(freshRaises(pr, base).map((x) => x.decision), ["D1"]);
 });
 
-test("one fresh raise per PR: two fail with a clear message", (t) => {
+test("one fresh raise per node: duplicates fail, distinct nodes are judged each", (t) => {
   const { baseDir, prDir, resolve } = growingCore(t);
   const base = fixtureBudget();
   const two = fixtureBudget({ raise: [{ decision: "D1", node: "core", bytes: 1 }, { decision: "D1", node: "core", bytes: 1 }], raiseHistory: ["D1"] });
   two.nodes.find((n) => n.id === "core").cap = 1002;
   assert.match(checkRaise(two, base, resolve, evalBudget(two, prDir), baseDir).problems.map((p) => p.fail).join(), /same record twice/);
-  // Two distinct fresh decisions are rejected too, even on unrelated nodes.
+  // Two fresh decisions on distinct nodes are each judged on their own merits:
+  // here eager did not grow, so only that record fails.
   const split = fixtureBudget({ raise: [{ decision: "D1", node: "core", bytes: 1 }, { decision: "D2", node: "eager", bytes: 1 }], raiseHistory: ["D1", "D2"] });
   split.nodes.find((n) => n.id === "core").cap = 1001;
   split.nodes.find((n) => n.id === "eager").cap = 1001;
-  assert.match(checkRaise(split, base, resolve, evalBudget(split, prDir), baseDir).problems.map((p) => p.fail).join(), /carries 2 fresh records; a PR carries one raise/);
+  assert.match(checkRaise(split, base, resolve, evalBudget(split, prDir), baseDir).problems.map((p) => p.fail).join(), /eager: decision D2 does not resolve/);
+  assert.doesNotMatch(checkRaise(split, base, resolve, evalBudget(split, prDir), baseDir).problems.map((p) => p.fail).join(), /carries 2 fresh records/);
 });
 
 test("a raise on a node that did not grow fails: a raise travels with its code", (t) => {
@@ -1006,9 +1009,8 @@ test("every raise entry shape is validated without a crash", (t) => {
   const mixed = fixtureBudget({ raise: [null, { decision: "D1", node: "core", bytes: 1 }], raiseHistory: ["D1"] });
   mixed.nodes.find((n) => n.id === "core").cap = 1001;
   const r = checkRaise(mixed, base, resolve, evalBudget(mixed, prDir), baseDir);
-  assert.equal(r.problems.length, 2);
+  assert.equal(r.problems.length, 1);
   assert.ok(r.problems.some((p) => /must be an object/.test(p.fail)));
-  assert.ok(r.problems.some((p) => /carries 2 fresh records/.test(p.fail)));
   assert.match(checkStructure(mixed, base, [], evalBudget(mixed, prDir)).map((p) => p.fail).join(), /raise record must be an object/);
   // A scalar is never a silently absent raise: the whole value and an entry
   // alike fail on their shape, in checkRaise and in checkStructure.
@@ -1345,4 +1347,19 @@ test("every gate input refuses a FIFO before reading it", (t) => {
   const track = fixtureRoot(t, {});
   spawnSync("mkfifo", [join(track, "events.jsonl")]);
   assert.equal(resolveRaiseDecision(track, "01ABC", { runCli: () => null }), null);
+});
+
+test("one raise per node: two grown leaves each carry a record and ancestors take the sum", (t) => {
+  const { baseDir, prDir, resolve } = growingCore(t);
+  writeFileSync(join(baseDir, "js", "eager.js"), "a");
+  writeFileSync(join(prDir, "js", "eager.js"), rnd(400));
+  const both = (id) => (id === "D2" ? { node: "eager", bytes: 2, via: "file" } : resolve(id));
+  const base = fixtureBudget();
+  const pr = fixtureBudget({ raise: [{ decision: "D1", node: "core", bytes: 1 }, { decision: "D2", node: "eager", bytes: 2 }], raiseHistory: ["D1", "D2"] });
+  const cap = (id, d) => { pr.nodes.find((n) => n.id === id).cap += d; };
+  cap("core", 1); cap("eager", 2); cap("js-graph", 2); cap("p-total", 3); cap("p-cold", 3);
+  const r = checkRaise(pr, base, both, evalBudget(pr, prDir), baseDir);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.bytesById.get("p-total"), 3);
+  assert.equal(r.bytesById.get("p-cold"), 3);
 });

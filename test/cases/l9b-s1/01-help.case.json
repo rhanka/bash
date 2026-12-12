@@ -1,0 +1,31 @@
+{
+  "id": "l9b-s1/01-help",
+  "steps": [
+    {
+      "script": "dirname --help"
+    },
+    {
+      "script": "dirname /a/b --help"
+    },
+    {
+      "script": "printenv --help"
+    },
+    {
+      "script": "which --help"
+    },
+    {
+      "script": "whoami --help"
+    },
+    {
+      "script": "hostname --help"
+    },
+    {
+      "script": "clear --help"
+    }
+  ],
+  "tags": [
+    "s1",
+    "help"
+  ],
+  "title": "S1 --help texts and ignored help words"
+}

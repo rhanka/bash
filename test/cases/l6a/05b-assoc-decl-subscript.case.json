@@ -1,0 +1,11 @@
+{
+  "id": "l6a/05b-assoc-decl-subscript",
+  "title": "Expected divergence V36: oracle arith-evaluates declare subscripts and rejects name[sub]+=",
+  "tags": ["l6a-1", "divergence"],
+  "divergence": "V36",
+  "steps": [
+    {
+      "script": "declare -A m=(); declare m[kk]=vv; echo \"keys:${!m[*]}|${m[0]-none}|${m[kk]-none}\"; declare m[1+2]=sum; echo \"k2:${!m[*]}\"; declare m[kk]+=tail; echo \"app:$?\"; declare -A n[kk]=nv; echo \"n:${!n[*]}:${n[kk]}\"; declare -A n[kk]+=tail; echo \"napp:${n[kk]-none}\"; declare -a a=(); declare a[1]+=x; echo \"ia:$?|${!a[*]-none}\"; declare a[kk]=iv; echo \"a:${!a[*]}:${a[0]-none}\""
+    }
+  ]
+}

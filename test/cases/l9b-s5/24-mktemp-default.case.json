@@ -1,0 +1,28 @@
+{
+  "capture": {
+    "fs": false
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n",
+    "/home/user/subd/.keep": "",
+    "/home/user/td/.keep": "",
+    "/tmp/seed": "x"
+  },
+  "id": "l9b-s5/24-mktemp-default",
+  "steps": [
+    {
+      "script": "(x=$(mktemp); echo \"${x%??????????} ${#x} $(test -f \"$x\"; echo $?)\")"
+    },
+    {
+      "script": "(x=$(mktemp -d); echo \"${x%??????????} ${#x} $(test -d \"$x\"; echo $?)\")"
+    }
+  ],
+  "tags": [
+    "s5",
+    "mktemp"
+  ],
+  "title": "mktemp default template shapes"
+}

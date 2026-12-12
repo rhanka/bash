@@ -18,9 +18,9 @@ test("the probe lives exclusively in the test build", () => {
 test("the generated registry sorts standard commands and filters each shell", async () => {
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "wc"]);
   const bash = new Bash();
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "wc"]);
+  assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "seq", "sleep", "sort", "stat", "tac", "tail", "tee", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "yes"]);
+  assert.deepEqual(bash.getCommandNames(), ["base64", "basename", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "seq", "sleep", "sort", "stat", "tac", "tail", "tee", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "yes"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,22 +71,46 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [225, 225]);
+  assert.deepEqual([names.length, new Set(names).size], [328, 328]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
-    "cmd:flag:basename:-a", "cmd:flag:basename:-s",
-    "cmd:flag:cut:-d", "cmd:flag:cut:-f", "cmd:flag:cut:-c", "cmd:flag:cut:-s",
-    "cmd:flag:echo:-n", "cmd:flag:echo:-e", "cmd:flag:echo:-E",
-    "cmd:flag:env:-i", "cmd:flag:env:-u",
+    "cmd:flag:base64:-d", "cmd:flag:base64:-w", "cmd:flag:basename:-a", "cmd:flag:basename:-s",
+    "cmd:flag:cat:-A", "cmd:flag:cat:-b", "cmd:flag:cat:-e", "cmd:flag:cat:-n",
+    "cmd:flag:cat:-s", "cmd:flag:cat:-t", "cmd:flag:cat:-v", "cmd:flag:chmod:-R",
+    "cmd:flag:chmod:-v", "cmd:flag:column:-t", "cmd:flag:column:-s", "cmd:flag:column:-o",
+    "cmd:flag:column:-c", "cmd:flag:column:-n", "cmd:flag:comm:-1", "cmd:flag:comm:-2",
+    "cmd:flag:comm:-3", "cmd:flag:cp:-r", "cmd:flag:cp:-R", "cmd:flag:cp:-n",
+    "cmd:flag:cp:-p", "cmd:flag:cp:-v", "cmd:flag:cut:-d", "cmd:flag:cut:-f",
+    "cmd:flag:cut:-c", "cmd:flag:cut:-s", "cmd:flag:date:-d", "cmd:flag:date:-u",
+    "cmd:flag:date:-I", "cmd:flag:date:-R", "cmd:flag:echo:-n", "cmd:flag:echo:-e",
+    "cmd:flag:echo:-E", "cmd:flag:env:-i", "cmd:flag:env:-u", "cmd:flag:expand:-t",
+    "cmd:flag:expand:-i", "cmd:flag:fold:-w", "cmd:flag:fold:-s", "cmd:flag:fold:-b",
     "cmd:flag:grep:-E", "cmd:flag:grep:-F", "cmd:flag:grep:-P", "cmd:flag:grep:-i",
     "cmd:flag:grep:-v", "cmd:flag:grep:-w", "cmd:flag:grep:-x", "cmd:flag:grep:-c",
     "cmd:flag:grep:-l", "cmd:flag:grep:-L", "cmd:flag:grep:-n", "cmd:flag:grep:-h",
     "cmd:flag:grep:-o", "cmd:flag:grep:-q", "cmd:flag:grep:-r", "cmd:flag:grep:-m",
     "cmd:flag:grep:-A", "cmd:flag:grep:-B", "cmd:flag:grep:-C", "cmd:flag:grep:-e",
-    "cmd:flag:grep:-f",
-    "cmd:flag:head:-n", "cmd:flag:head:-c", "cmd:flag:head:-q", "cmd:flag:head:-v",
-    "cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q", "cmd:flag:tail:-v",
-    "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c", "cmd:flag:wc:-m",
+    "cmd:flag:grep:-f", "cmd:flag:head:-n", "cmd:flag:head:-c", "cmd:flag:head:-q",
+    "cmd:flag:head:-v", "cmd:flag:join:-1", "cmd:flag:join:-2", "cmd:flag:join:-t",
+    "cmd:flag:join:-a", "cmd:flag:join:-v", "cmd:flag:join:-e", "cmd:flag:join:-o",
+    "cmd:flag:join:-i", "cmd:flag:ln:-s", "cmd:flag:ln:-f", "cmd:flag:ln:-n",
+    "cmd:flag:ln:-v", "cmd:flag:mkdir:-p", "cmd:flag:mkdir:-v", "cmd:flag:mktemp:-d",
+    "cmd:flag:mktemp:-u", "cmd:flag:mktemp:-q", "cmd:flag:mktemp:-p", "cmd:flag:mktemp:-t",
+    "cmd:flag:mv:-f", "cmd:flag:mv:-n", "cmd:flag:mv:-v", "cmd:flag:nl:-b",
+    "cmd:flag:nl:-n", "cmd:flag:nl:-w", "cmd:flag:nl:-s", "cmd:flag:nl:-v",
+    "cmd:flag:nl:-i", "cmd:flag:paste:-d", "cmd:flag:paste:-s", "cmd:flag:readlink:-f",
+    "cmd:flag:readlink:-e", "cmd:flag:rm:-r", "cmd:flag:rm:-f", "cmd:flag:rm:-v",
+    "cmd:flag:rmdir:-p", "cmd:flag:rmdir:-v", "cmd:flag:seq:-w", "cmd:flag:seq:-s",
+    "cmd:flag:sort:-r", "cmd:flag:sort:-n", "cmd:flag:sort:-u", "cmd:flag:sort:-f",
+    "cmd:flag:sort:-h", "cmd:flag:sort:-V", "cmd:flag:sort:-d", "cmd:flag:sort:-M",
+    "cmd:flag:sort:-b", "cmd:flag:sort:-s", "cmd:flag:sort:-k", "cmd:flag:sort:-t",
+    "cmd:flag:stat:-c", "cmd:flag:stat:-L", "cmd:flag:tail:-n", "cmd:flag:tail:-c",
+    "cmd:flag:tail:-q", "cmd:flag:tail:-v", "cmd:flag:tee:-a", "cmd:flag:touch:-a",
+    "cmd:flag:touch:-c", "cmd:flag:touch:-d", "cmd:flag:touch:-m", "cmd:flag:tr:-c",
+    "cmd:flag:tr:-C", "cmd:flag:tr:-d", "cmd:flag:tr:-s", "cmd:flag:unexpand:-t",
+    "cmd:flag:unexpand:-a", "cmd:flag:uniq:-c", "cmd:flag:uniq:-d", "cmd:flag:uniq:-u",
+    "cmd:flag:uniq:-i", "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c",
+    "cmd:flag:wc:-m", "cmd:flag:which:-a", "cmd:flag:which:-s",
   ]);
   const fs = engine.Vfs.create(128n << 20n);
   const shell = engine.Shell.create(fs, {
