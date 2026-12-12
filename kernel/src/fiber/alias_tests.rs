@@ -1,12 +1,14 @@
 //! Native unit tests for L6b-1 S3 (`alias`/`unalias` forms, quoting, active-set cycle).
 use super::super::xform::quote_shell_word;
 use super::super::*;
+use super::{Credit, Delimiters, Frame, PathSearch, Simple};
 use crate::shell::Config;
+use crate::util::OrderedNames;
 use crate::util::bytes_in;
 
 const CEIL: u64 = 1 << 30;
 
-fn run_with(script: &str, overrides: &[(&str, u64)]) -> (ExecResult, String, String) {
+fn spawn_fiber(script: &str, overrides: &[(&str, u64)]) -> Fiber {
     crate::mem::testing::reset(CEIL);
     let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
     let vfs = KRc::try_new_in(crate::fs::Vfs::create(1 << 20, LimitId(30)).unwrap(), &meta).ok().unwrap();
@@ -17,7 +19,11 @@ fn run_with(script: &str, overrides: &[(&str, u64)]) -> (ExecResult, String, Str
         ..Config::default()
     };
     let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).unwrap(), &meta).ok().unwrap();
-    let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).unwrap();
+    Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).unwrap()
+}
+
+fn run_with(script: &str, overrides: &[(&str, u64)]) -> (ExecResult, String, String) {
+    let mut f = spawn_fiber(script, overrides);
     let res = loop {
         match f.run(100_000) {
             Step::Done(r) => break r,
@@ -223,4 +229,63 @@ fn quote_shell_word_table() {
         quote_shell_word(input, &mut out).unwrap();
         assert_eq!(out.as_slice(), want);
     }
+}
+
+#[test]
+fn coverage_drain_shifts_suspended_alias_indices() {
+    let mut f = spawn_fiber("", &[]);
+    for id in 0..10u16 {
+        let _ = f.coverage.try_push(id);
+    }
+    let _ = f.vm.alias_cov_stack.try_push(2);
+    let _ = f.vm.alias_cov_stack.try_push(5);
+    f.vm.alias_dispatch_at = 8;
+    let mk = |mark: usize, bounds: &[usize], live: &Budget| {
+        let mut cov_bounds = KVec::new_in(live);
+        for b in bounds {
+            let _ = cov_bounds.try_push(*b);
+        }
+        Simple {
+            entered: true,
+            assign_idx: 0,
+            name_done: false,
+            arg_idx: 0,
+            assignment: None,
+            scalar: None,
+            arg: None,
+            name: None,
+            args: KVec::new_in(live),
+            undo: OrderedNames::new_in(live),
+            undo_credit: Credit::new(live),
+            delims: Delimiters::new(),
+            last_arg: KBytes::new_in(live),
+            dispatch_ready: false,
+            decl_exit: 0,
+            arr_vals: KVec::new_in(live),
+            path: PathSearch::default(),
+            ev: None,
+            trace: super::opts::TraceBuf::new(live),
+            alias_pending: true,
+            alias_bounds: KVec::new_in(live),
+            cov_mark: mark,
+            alias_cov_bounds: cov_bounds,
+            cov_wg_from: usize::MAX,
+        }
+    };
+    if let Ok(frame) = KBox::try_new_in(mk(6, &[6, 9], &f.live), &f.live) {
+        let _ = f.vm.frames.try_push(Frame::SimpleResume(super::super::syntax::CmdId(0), frame));
+    }
+    f.vm.simple = Some(mk(4, &[4], &f.live));
+    f.shift_coverage_indices(3);
+    assert_eq!(f.coverage.as_slice(), &[0, 1, 5, 6, 7, 2, 3, 4, 8, 9]);
+    assert_eq!(f.vm.alias_cov_stack.as_slice(), &[0, 0]);
+    assert_eq!(f.vm.simple.as_ref().map_or(usize::MAX, |s| s.cov_mark), 1);
+    assert_eq!(f.vm.simple.as_ref().map_or(usize::MAX, |s| s.alias_cov_bounds.first().copied().unwrap_or(usize::MAX)), 1);
+    let mut seen = (usize::MAX, usize::MAX);
+    for frame in f.vm.frames.as_mut_slice() {
+        if let Frame::SimpleResume(_, s) = frame {
+            seen = (s.cov_mark, s.alias_cov_bounds.first().copied().unwrap_or(usize::MAX));
+        }
+    }
+    assert_eq!(seen, (3, 3));
 }
