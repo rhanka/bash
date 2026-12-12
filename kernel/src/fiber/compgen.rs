@@ -562,6 +562,7 @@ impl Fiber {
             if !name.starts_with(base) {
                 continue;
             }
+            self.charge_work(((dirpart.len() + name.len()) / BYTE_CHUNK) as u64)?;
             let mut cand = bytes_in(dirpart, &self.live)?;
             cand.try_extend_from_slice(name)?;
             out.try_push(cand)?;
@@ -583,8 +584,9 @@ impl Fiber {
                     self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
                     out.try_push(bytes_in(name, &self.live)?)?;
                 }
-                self.charge_work(1)?;
-                if self.arrays.pipestatus.is_some() || self.arrays.arrays.keys().any(|k| k.as_slice() == b"PIPESTATUS") {
+                // A materialized PIPESTATUS was already charged and copied in the loop above.
+                if self.arrays.pipestatus.is_some() {
+                    self.charge_work(1)?;
                     out.try_push(bytes_in(b"PIPESTATUS", &self.live)?)?;
                 }
                 Ok(())
@@ -607,7 +609,7 @@ impl Fiber {
             }
             b"alias" => {
                 for (name, _) in self.env.iter() {
-                    self.charge_work(1)?;
+                    self.charge_work(1 + (name.bytes().len() / BYTE_CHUNK) as u64)?;
                     if let Some(suffix) = name.bytes().strip_prefix(b"BASH_ALIAS_") {
                         out.try_push(bytes_in(suffix, &self.live)?)?;
                     }
@@ -1058,9 +1060,13 @@ impl Fiber {
             }
             return Ok(());
         }
-        if let Some(v) = self.env.get(b"COMPREPLY").map(|v| v.value.as_slice()) {
-            let val = bytes_in(v, &self.live)?;
-            self.compgen_push_cand(st, &val)?;
+        let vlen = self.env.get(b"COMPREPLY").map(|v| v.value.len());
+        if let Some(vlen) = vlen {
+            self.charge_work(1 + (vlen / BYTE_CHUNK) as u64)?;
+            if let Some(v) = self.env.get(b"COMPREPLY").map(|v| v.value.as_slice()) {
+                let val = bytes_in(v, &self.live)?;
+                self.compgen_push_cand(st, &val)?;
+            }
         }
         Ok(())
     }
@@ -1164,6 +1170,7 @@ impl CompgenCollect {
             for (name, stat) in list.iter() {
                 fiber.charge_work(1)?;
                 if stat.kind == Kind::File && stat.mode & 0o111 != 0 {
+                    fiber.charge_work((name.len() / BYTE_CHUNK) as u64)?;
                     self.path_names.try_push(bytes_in(name, &fiber.live)?)?;
                 }
             }
@@ -1184,6 +1191,14 @@ impl CompgenCollect {
             }
             if self.probe.is_none() {
                 if !self.main_done && compgen_listing_needed(self) {
+                    let disp_len = match self.word.as_ref() {
+                        Some(w) => match w.iter().rposition(|&b| b == b'/') {
+                            Some(i) => i + 1,
+                            None => 1,
+                        },
+                        None => 1,
+                    };
+                    ctx.fiber.charge_work(1 + (disp_len / BYTE_CHUNK) as u64)?;
                     let display: KBytes = match self.word.as_ref() {
                         Some(w) => match w.iter().rposition(|&b| b == b'/') {
                             Some(i) => bytes_in(&w[..=i], &ctx.fiber.live)?,
@@ -1191,14 +1206,13 @@ impl CompgenCollect {
                         },
                         None => bytes_in(b".", &ctx.fiber.live)?,
                     };
-                    ctx.fiber.charge_work(1 + (display.len() / BYTE_CHUNK) as u64)?;
                     let access = VfsAccess::read_dir(ctx, &display, false)?;
                     self.probe = Some((0, access));
                     continue;
                 }
                 if self.path_idx < self.path_dirs.len() {
+                    ctx.fiber.charge_work(1 + (self.path_dirs[self.path_idx].len() / BYTE_CHUNK) as u64)?;
                     let dir = bytes_in(&self.path_dirs[self.path_idx], &ctx.fiber.live)?;
-                    ctx.fiber.charge_work(1 + (dir.len() / BYTE_CHUNK) as u64)?;
                     let access = VfsAccess::read_dir(ctx, &dir, true)?;
                     self.probe = Some((1, access));
                     continue;
