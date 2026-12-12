@@ -26,8 +26,8 @@
 {"id":"a/positional-first","stage":"A","class":"ok","script":"set -- a b; echo $1 $2","expect":{"out":"a b\n","err":"","exit":0,"host":null,"vfs":{}}}
 {"id":"a/positional-zero","stage":"A","class":"ok","script":"echo $0","expect":{"out":"bash\n","err":"","exit":0,"host":null,"vfs":{}}}
 {"id":"a/grep-count","stage":"A","class":"ok","script":"printf 'a\\nb\\na\\n' | grep -c a","expect":{"out":"2\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/cat-fixture","stage":"A","class":"ok","script":"cat in.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"one\ntwo\n"},"expect":{"out":"one\ntwo\n","err":"","exit":0,"hread":["/w/in.txt"],"host":{"/w/in.txt":{"k":"file","b":"one\ntwo\n"}},"vfs":{"mount":"host"}}}
-{"id":"a/ls-fixture","stage":"A","class":"ok","script":"ls /w","host":true,"cwd":"/w","files":{"/w/in.txt":"x","/w/sub/y":"y"},"expect":{"out":"in.txt\nsub\n","err":"","exit":0,"host":{"/w/in.txt":{"k":"file","b":"x"},"/w/sub":{"k":"directory"},"/w/sub/y":{"k":"file","b":"y"}},"vfs":{"mount":"host"}}}
+{"id":"a/cat-fixture","stage":"A","class":"ok","script":"cat in.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"one\ntwo\n"},"expect":{"out":"one\ntwo\n","err":"","exit":0,"hread":["/w/in.txt"],"host":{},"vfs":{"mount":"host"}}}
+{"id":"a/ls-fixture","stage":"A","class":"ok","script":"ls /w","host":true,"cwd":"/w","files":{"/w/in.txt":"x","/w/sub/y":"y"},"expect":{"out":"in.txt\nsub\n","err":"","exit":0,"host":{},"vfs":{"mount":"host"}}}
 {"id":"a/err-unknown-command","stage":"A","class":"err","script":"nosuchcmd","expect":{"out":"","err":"bash: nosuchcmd: command not found\n","exit":127,"host":null,"vfs":{}}}
 {"id":"a/err-cat-missing","stage":"A","class":"err","script":"cat missing.txt","host":true,"cwd":"/w","expect":{"out":"","err":"cat: missing.txt: No such file or directory\n","exit":1,"hread":["/w/missing.txt"],"host":{},"vfs":{"mount":"host"}}}
 {"id":"a/err-unclosed-quote","stage":"A","class":"err","script":"echo \"abc","expect":{"out":"","err":"bash: line 1: unexpected EOF while looking for matching `\"'\n","exit":2,"host":null,"vfs":{}}}

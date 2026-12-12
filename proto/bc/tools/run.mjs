@@ -3,7 +3,9 @@
 // standard error, exit status, limit name. Side effects: the final tree of the host-mount fixture
 // (path, kind, bytes), the ordered mutating host requests with their complete operands and payloads,
 // the paths read through the host, and the final tree of the in-kernel VFS read back through
-// `vfs.op` `all-paths` and `read-file` (point PT14). The selector of 4.2 is the reserved
+// `vfs.op` `all-paths`, `lstat`, `read-link` and `read-file` (point PT14). Both trees are captured
+// whole, before and after the exec: what is recorded is the case's own effect, so an entry the case
+// changes still shows up and no path is excluded by name. The selector of 4.2 is the reserved
 // `SENTROPIC_INTERP` entry of the exec environment: the runner adds it alone and never records it.
 import { readFileSync } from "node:fs";
 import { readdirSync } from "node:fs";
@@ -16,9 +18,6 @@ export const INTERNAL = Symbol.for("@sentropic/bash.internal");
 const HAND = fileURLToPath(new URL("../corpus/hand/", import.meta.url));
 const dec = new TextDecoder();
 const enc = new TextEncoder();
-/** The layout every shell seeds: the stub directories and the starting directories of a case. */
-const SYSTEM = /^\/(bin|usr|sbin|dev|proc)(\/|$)/;
-const LAYOUT = new Set(["/", "/home", "/home/user", "/tmp", "/w"]);
 /** Limits of 3.5 with the message the kernel writes for each; some messages carry no limit name. */
 const LIMITS = [
   ["maxWorkUnits", /aggregate work limit exceeded/],
@@ -80,13 +79,10 @@ function requests(reqs) {
   return { mutating, read: [...read].sort() };
 }
 
-/** The paths of a tree of 3.7: the layout every shell seeds is identical in every case and stays out. */
-const observed = (path) => !LAYOUT.has(path) && !SYSTEM.test(path);
-
-/** The final tree of the host-mount fixture, through its public methods; a failed read fails the capture. */
+/** The complete tree of the host-mount fixture, through its public methods; a failed read fails the capture. */
 async function hostTree(fs) {
   const out = {};
-  for (const path of fs.getAllPaths().filter(observed).sort()) {
+  for (const path of fs.getAllPaths().sort()) {
     const st = await fs.lstat(path);
     if (st.isFile) out[path] = { k: "file", b: content(await fs.readFileBuffer(path)) };
     else if (st.isDirectory) out[path] = { k: "directory" };
@@ -97,8 +93,10 @@ async function hostTree(fs) {
 }
 
 /**
- * The final tree of the in-kernel VFS through the two ops of PT14. A root that is the host mount
- * has no in-kernel tree: the kernel answers `unsupported` to `all-paths` and the mount is recorded.
+ * The complete tree of the in-kernel VFS through the ops of PT14: `all-paths`, then `lstat` for the kind
+ * and `read-file` for the bytes. `read-file` clamps `len` to the remaining bytes, so `u32::MAX` reads a
+ * file whole. A root that is the host mount has no in-kernel tree: the kernel answers `unsupported` to
+ * `all-paths` and the mount is recorded.
  */
 function kernelTree(vfs) {
   if (!vfs) throw new Error("the case ran no shell on a kernel VFS");
@@ -108,13 +106,52 @@ function kernelTree(vfs) {
     throw new Error(`all-paths: ${all.val.code}`);
   }
   const out = {};
-  for (const path of all.val.val.map((p) => dec.decode(p)).filter(observed).sort()) {
-    const r = vfs.op({ tag: "read-file", val: { path: enc.encode(path), offset: 0n, len: 1 << 20 } });
-    if (r.tag === "ok") out[path] = { k: "file", b: content(r.val.val) };
-    else if (r.val.code === "is-directory") out[path] = { k: "directory" };
-    else throw new Error(`read-file ${path}: ${r.val.code}`);
+  for (const path of all.val.val.map((p) => dec.decode(p)).sort()) {
+    const p = enc.encode(path);
+    const info = vfs.op({ tag: "lstat", val: p });
+    if (info.tag === "err") throw new Error(`lstat ${path}: ${info.val.code}`);
+    const kind = info.val.val.kind;
+    if (kind === "directory") out[path] = { k: "directory" };
+    else if (kind === "file") {
+      const r = vfs.op({ tag: "read-file", val: { path: p, offset: 0n, len: 0xffff_ffff } });
+      if (r.tag === "err") throw new Error(`read-file ${path}: ${r.val.code}`);
+      out[path] = { k: "file", b: content(r.val.val) };
+    } else if (kind === "symlink") {
+      const r = vfs.op({ tag: "read-link", val: p });
+      if (r.tag === "err") throw new Error(`read-link ${path}: ${r.val.code}`);
+      out[path] = { k: "symlink", t: dec.decode(r.val.val) };
+    } else throw new Error(`${path}: unknown node kind ${kind}`);
   }
   return out;
+}
+
+/**
+ * The final tree of one side of 3.7: the entries the case added or changed, the setup every build shares
+ * being excluded only when its kind and bytes are the ones captured before the exec.
+ */
+function effectOf(before, after) {
+  if (after.mount) return after;
+  const out = {};
+  for (const [path, entry] of Object.entries(after)) {
+    if (before?.[path] !== undefined && JSON.stringify(before[path]) === JSON.stringify(entry)) continue;
+    out[path] = entry;
+  }
+  return out;
+}
+
+/**
+ * The setup trees of one core, by the options of a case. The fixture's seeded layout and the starting VFS
+ * are a deterministic function of those options and of the loaded core — the host layout is seeded by the
+ * facade, the VFS by `Shell.create` — so two cases with the same setup start from the same entries, and
+ * those are the only entries `effectOf` may drop. `cur` and each feature build get their own map.
+ */
+const CUR = {};
+const setups = new WeakMap();
+function setupTrees(kernel) {
+  const id = kernel ? kernel.module : CUR;
+  let map = setups.get(id);
+  if (!map) setups.set(id, (map = new Map()));
+  return map;
 }
 
 /** The limit of 3.5 that ended an exec, from the message of the refused effect. */
@@ -153,6 +190,15 @@ export async function runCase(c, { engine = "cur", kernel, capture = true, memor
   if (fixture) options.fs = fixture;
   else if (c.files) options.files = c.files;
   const bash = new Bash(options);
+  // The tree the case inherits, captured once per setup: `effectOf` excludes those entries only by
+  // comparing kind and bytes, so a path the case changes still shows up.
+  const cache = capture ? setupTrees(kernel) : null;
+  const setupKey = capture ? JSON.stringify([engine, c.cwd, c.host, c.files, c.env, c.limits]) : null;
+  let before = cache?.get(setupKey);
+  if (cache && before === undefined) {
+    before = { host: fixture ? await hostTree(fixture) : {}, vfs: kernelTree(vfs) };
+    cache.set(setupKey, before);
+  }
   const env = engine === "cur" ? undefined : { SENTROPIC_INTERP: engine };
   const r = await bash.exec(c.script, { stdin: c.stdin, stdinKind: c.stdinKind, args: c.args, env });
   const result = { out: r.stdout, err: r.stderr, exit: r.exitCode };
@@ -162,8 +208,8 @@ export async function runCase(c, { engine = "cur", kernel, capture = true, memor
   const { mutating, read } = requests(reqs);
   if (mutating.length) result.hreq = mutating;
   if (read.length) result.hread = read;
-  if (capture) result.host = fixture ? await hostTree(fixture) : null;
-  if (capture) result.vfs = kernelTree(vfs);
+  if (capture) result.host = fixture ? effectOf(before.host, await hostTree(fixture)) : null;
+  if (capture) result.vfs = effectOf(before.vfs, kernelTree(vfs));
   // After the exec: the peak of the instance, against the ceiling the case configured.
   if (memory !== undefined) {
     const u = instance.usage();
