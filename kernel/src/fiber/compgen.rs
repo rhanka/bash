@@ -601,51 +601,9 @@ impl Fiber {
                 }
                 Ok(())
             }
-            b"command" => {
-                self.compgen_action_set(st, b"builtin", out)?;
-                for spec in self.shell.commands.iter() {
-                    self.charge_work(1 + (spec.name.len() / BYTE_CHUNK) as u64)?;
-                    out.try_push(bytes_in(spec.name.as_bytes(), &self.live)?)?;
-                }
-                for name in self.shell.custom.borrow().iter() {
-                    self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
-                    out.try_push(bytes_in(name.as_bytes(), &self.live)?)?;
-                }
-                self.compgen_action_set(st, b"alias", out)?;
-                self.compgen_action_set(st, b"function", out)?;
-                for name in st.path_names.iter() {
-                    self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
-                    out.try_push(bytes_in(name, &self.live)?)?;
-                }
-                Ok(())
-            }
-            b"keyword" => {
-                let mut rest = KW_TOKS;
-                while let Some(kw) = nul_next(&mut rest) {
-                    self.charge_work(1 + (kw.len() / BYTE_CHUNK) as u64)?;
-                    out.try_push(bytes_in(kw, &self.live)?)?;
-                }
-                for extra in [&b"!"[..], b"[[", b"]]", b"{"] {
-                    self.charge_work(1 + (extra.len() / BYTE_CHUNK) as u64)?;
-                    out.try_push(bytes_in(extra, &self.live)?)?;
-                }
-                Ok(())
-            }
-            b"shopt" => {
-                let (eff, stubs) = self.shopt_name_tables();
-                for table in [eff, stubs] {
-                    let mut rest = table;
-                    while let Some(name) = nul_next(&mut rest) {
-                        if name != b"globskipdots" {
-                            self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
-                            out.try_push(bytes_in(name, &self.live)?)?;
-                        }
-                    }
-                }
-                self.charge_work(1)?;
-                out.try_push(bytes_in(b"assoc_expand_once", &self.live)?)?;
-                Ok(())
-            }
+            b"command" => self.compgen_command_set(st, out),
+            b"keyword" => self.compgen_keyword_set(out),
+            b"shopt" => self.compgen_shopt_set(out),
             b"user" => {
                 self.charge_work(1)?;
                 out.try_push(bytes_in(b"nobody", &self.live)?)?;
@@ -655,6 +613,57 @@ impl Fiber {
             }
             _ => Ok(()),
         }
+    }
+
+    #[inline(never)]
+    fn compgen_command_set(&mut self, st: &CompgenCollect, out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        self.compgen_action_set(st, b"builtin", out)?;
+        for spec in self.shell.commands.iter() {
+            self.charge_work(1 + (spec.name.len() / BYTE_CHUNK) as u64)?;
+            out.try_push(bytes_in(spec.name.as_bytes(), &self.live)?)?;
+        }
+        for name in self.shell.custom.borrow().iter() {
+            self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
+            out.try_push(bytes_in(name.as_bytes(), &self.live)?)?;
+        }
+        self.compgen_action_set(st, b"alias", out)?;
+        self.compgen_action_set(st, b"function", out)?;
+        for name in st.path_names.iter() {
+            self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
+            out.try_push(bytes_in(name, &self.live)?)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn compgen_keyword_set(&mut self, out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        let mut rest = KW_TOKS;
+        while let Some(kw) = nul_next(&mut rest) {
+            self.charge_work(1 + (kw.len() / BYTE_CHUNK) as u64)?;
+            out.try_push(bytes_in(kw, &self.live)?)?;
+        }
+        for extra in [&b"!"[..], b"[[", b"]]", b"{"] {
+            self.charge_work(1 + (extra.len() / BYTE_CHUNK) as u64)?;
+            out.try_push(bytes_in(extra, &self.live)?)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn compgen_shopt_set(&mut self, out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        let (eff, stubs) = self.shopt_name_tables();
+        for table in [eff, stubs] {
+            let mut rest = table;
+            while let Some(name) = nul_next(&mut rest) {
+                if name != b"globskipdots" {
+                    self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
+                    out.try_push(bytes_in(name, &self.live)?)?;
+                }
+            }
+        }
+        self.charge_work(1)?;
+        out.try_push(bytes_in(b"assoc_expand_once", &self.live)?)?;
+        Ok(())
     }
 
     /// Synchronous generators: `-o` dirnames, `-o` default, then actions in appearance order.
