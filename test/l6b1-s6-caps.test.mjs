@@ -27,11 +27,16 @@ function probed(executionLimits = {}) {
 const manyOpts = (n) => "-o nospace ".repeat(n);
 
 test("l6b1-s6 caps: registering thousands of -o options then printing hits maxWorkUnits", async () => {
-  const { bash, last } = probed({ maxWorkUnits: 300 });
-  const r = await bash.exec(`complete ${manyOpts(400)}-W w cmd; complete -p cmd; echo unreachable`);
+  // Measured post-fix: registration plus the probe echo costs 1633 units
+  // and printing the 4408-byte spec needs 32 more, so 1648 lets
+  // registration complete and fails inside printing, before any line.
+  const { bash, last } = probed({ maxWorkUnits: 1648 });
+  const r = await bash.exec(`complete ${manyOpts(400)}-W w cmd; echo registered; complete -p cmd; echo unreachable`);
   assert.equal(r.exitCode, 126, r.stderr);
   assert.equal(last.limit, "maxWorkUnits");
   assert.equal(last.status, "limit-exceeded");
+  assert.ok(r.stdout.includes("registered\n"), r.stdout);
+  assert.ok(!r.stdout.includes("complete -o"), r.stdout.slice(0, 80));
   assert.ok(!r.stdout.includes("unreachable"), r.stdout);
   const ok = await bash.exec("echo ok");
   assert.equal(ok.exitCode, 0);
@@ -49,7 +54,9 @@ test("l6b1-s6 caps: compopt editing a huge spec hits maxWorkUnits after registra
 });
 
 test("l6b1-s6 caps: printing a huge spec hits maxWorkUnits before the line is written", async () => {
-  const { bash, last } = probed({ maxWorkUnits: 350 });
+  // Registration of the 50 KB wordlist now charges its spec copy too
+  // (406 units with the probe echo); printing needs about 200 more.
+  const { bash, last } = probed({ maxWorkUnits: 500 });
   const r = await bash.exec(`complete -W ${"a".repeat(50000)} cmd; echo registered; complete -p cmd; echo unreachable`);
   assert.equal(r.exitCode, 126, r.stderr);
   assert.equal(last.limit, "maxWorkUnits");
@@ -60,7 +67,7 @@ test("l6b1-s6 caps: printing a huge spec hits maxWorkUnits before the line is wr
 });
 
 test("l6b1-s6 caps: deleting the whole registry hits maxWorkUnits after registration", async () => {
-  const { bash, last } = probed({ maxWorkUnits: 350 });
+  const { bash, last } = probed({ maxWorkUnits: 500 });
   const r = await bash.exec(`complete -W ${"a".repeat(50000)} cmd; echo registered; complete -r; echo unreachable`);
   assert.equal(r.exitCode, 126, r.stderr);
   assert.equal(last.limit, "maxWorkUnits");
