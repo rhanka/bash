@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-10-change",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed '2c\\\nCC' a.txt"
+    },
+    {
+      "script": "sed '1,2!c CC' a.txt"
+    },
+    {
+      "script": "sed '2,3{c X\n}' a.txt"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed '2c X\ns/^/y/'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "c deletes the pattern space and writes its text"
+}

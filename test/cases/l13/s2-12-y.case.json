@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-12-y",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo abc | sed y/abc/xyz/"
+    },
+    {
+      "script": "echo 'a/b\\c' | sed 'y/\\/\\\\/|_/'"
+    },
+    {
+      "script": "echo abc | sed 'y/aa/xy/'"
+    },
+    {
+      "script": "echo abc | sed y/abc/xy/"
+    },
+    {
+      "script": "echo abc | sed 'y|abc|xyz|g'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "y transliterates characters"
+}
