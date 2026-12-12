@@ -1,0 +1,13 @@
+{
+  "id": "l6b2/type-flags-anywhere",
+  "title": "type parses its flags anywhere in the argument list",
+  "tags": ["l6b2"],
+  "steps": [
+    {"script": "type ls -t; echo s:$?"},
+    {"script": "type ls -a; echo s:$?"},
+    {"script": "type nonexistent-xyz -t; echo s:$?"},
+    {"script": "type ls -- -p; echo s:$?"},
+    {"script": "type -- -t; echo s:$?"},
+    {"script": "type -; echo s:$?"}
+  ]
+}

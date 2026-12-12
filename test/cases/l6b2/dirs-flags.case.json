@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/dirs-flags",
+  "title": "dirs -v, -p, -l and -c output modes",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "pushd /; pushd /home; dirs -v; dirs -p; dirs -l; dirs -lp; dirs -c; dirs"
+    }
+  ]
+}

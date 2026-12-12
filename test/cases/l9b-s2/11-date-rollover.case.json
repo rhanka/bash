@@ -1,0 +1,32 @@
+{
+  "id": "l9b-s2/11-date-rollover",
+  "title": "date field rollover",
+  "tags": [
+    "s2",
+    "date"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "script": "date -u -d '2024-02-30' '+%F %T'"
+    },
+    {
+      "script": "date -u -d '2023-02-29' '+%F %T'"
+    },
+    {
+      "script": "date -u -d '2024-02-31' '+%F %T'"
+    },
+    {
+      "script": "date -u -d '2024-04-31' '+%F %T'"
+    },
+    {
+      "script": "date -u -d '2024-01-02T24:00:00Z' '+%F %T'"
+    }
+  ]
+}

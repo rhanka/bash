@@ -1,0 +1,35 @@
+{
+  "case": "l9b-s5/33-rm-shared-sink",
+  "caseHash": "96c4c77687ae8ec09820a8700d9b7ccafa3813c906c28f9af4b1a418440b4fd6",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/home/user/fa.txt": null,
+    "/home/user/fb.txt": null
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "removed 'fa.txt'\nremoved 'fb.txt'\nrm: cannot remove 'missing.txt': No such file or directory\nrc=1\n"
+    }
+  ]
+}

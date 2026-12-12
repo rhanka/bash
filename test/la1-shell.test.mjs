@@ -345,7 +345,8 @@ test("kernel-mounted ls charges visited keys to the remaining execution work", a
     const files = { "/input/only": "" };
     for (let i = 0; i < 144; i++) files[`/else/f${i}`] = "";
     const executionLimits = { maxWorkUnits: 256 };
-    const options = { cwd: "/input", executionLimits };
+    // Keep the scan workload independent of how many command stubs the registry seeds.
+    const options = { cwd: "/input", executionLimits, commands: ["ls"] };
     const shell = new Shell({ ...options, fs: new Volume(files) });
     const failure = "bash: execution: aggregate work limit exceeded (256)\n";
     await expectExec(shell, "ls", ["only\n", "", 0]);

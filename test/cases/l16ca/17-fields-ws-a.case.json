@@ -1,0 +1,21 @@
+{
+  "id": "l16ca/17-fields-ws-a",
+  "title": "field splitting only on space and tab, CRLF kept (part 1)",
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/crlf.txt": "aa bb\r\nc d\r\n",
+    "/home/user/cr1.txt": "a 1\r\nb 2\r\n",
+    "/home/user/cr2.txt": "a x\r\nb y\r\n"
+  },
+  "steps": [
+    {
+      "script": "printf 'a b\\nc\\x09d\\ne\\x0bf\\ng\\x0ch\\ni\\x0dj\\n' | column -t"
+    },
+    {
+      "script": "column -t crlf.txt; column crlf.txt"
+    },
+    {
+      "script": "join cr1.txt cr2.txt; join -t ' ' cr1.txt cr2.txt"
+    }
+  ]
+}

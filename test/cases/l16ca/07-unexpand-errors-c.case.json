@@ -1,0 +1,17 @@
+{
+  "id": "l16ca/07-unexpand-errors-c",
+  "title": "unexpand help, option and file errors (part 3)",
+  "steps": [
+    {
+      "script": "unexpand --tabsize=4",
+      "stdin": "        a\n"
+    },
+    {
+      "script": "unexpand -at4",
+      "stdin": "a   b\n"
+    },
+    {
+      "script": "unexpand /nope"
+    }
+  ]
+}

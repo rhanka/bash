@@ -74,3 +74,22 @@ impl Utf8Scan {
         (is_utf8, has_bom, chars)
     }
 }
+
+/// UTF-16 unit count of the lossy UTF-8 view: scalars by UTF-16 units, invalid bytes by 1 each.
+pub(crate) fn utf16_len(bytes: &[u8]) -> u64 {
+    if bytes.is_ascii() {
+        return bytes.len() as u64;
+    }
+    bytes
+        .utf8_chunks()
+        .map(|c| c.valid().encode_utf16().count() as u64 + c.invalid().len() as u64)
+        .sum()
+}
+
+/// Byte length of the first scalar in `s`, or 1 when `s` is empty or starts with an invalid byte.
+pub(crate) fn next_char_len(s: &[u8]) -> usize {
+    match s.utf8_chunks().next() {
+        Some(chunk) if !chunk.valid().is_empty() => chunk.valid().chars().next().map_or(1, char::len_utf8),
+        _ => 1,
+    }
+}

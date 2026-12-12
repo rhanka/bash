@@ -1,0 +1,34 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/13-touch-create",
+  "steps": [
+    {
+      "script": "touch new1.txt"
+    },
+    {
+      "script": "touch a.txt"
+    },
+    {
+      "script": "touch t1.txt t2.txt"
+    },
+    {
+      "script": "touch dir1/sub/f.txt"
+    },
+    {
+      "script": "touch d"
+    },
+    {
+      "script": "touch ''"
+    }
+  ],
+  "tags": [
+    "s5",
+    "touch"
+  ],
+  "title": "touch creates, keeps content, parents, directory, empty"
+}

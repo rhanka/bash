@@ -1,0 +1,20 @@
+{
+  "id": "l16ca/19-join-unsorted-a",
+  "title": "join pairs in left-file order for unsorted input (part 1)",
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/u1.txt": "b 1\na 2\nc 3\n",
+    "/home/user/u2.txt": "a x\nd y\nb z\n"
+  },
+  "steps": [
+    {
+      "script": "join u1.txt u2.txt; join u2.txt u1.txt"
+    },
+    {
+      "script": "join -a 1 -a 2 u1.txt u2.txt; join -a 1 u1.txt u2.txt; join -a 2 u1.txt u2.txt"
+    },
+    {
+      "script": "join -v 1 u1.txt u2.txt; join -v 2 u1.txt u2.txt; join -v 1 -v 2 u1.txt u2.txt"
+    }
+  ]
+}

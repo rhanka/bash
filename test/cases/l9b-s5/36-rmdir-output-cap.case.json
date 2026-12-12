@@ -1,0 +1,13 @@
+{
+  "cwd": "/home/user",
+  "engine": { "executionLimits": { "maxOutputSize": 40 } },
+  "files": {},
+  "id": "l9b-s5/36-rmdir-output-cap",
+  "steps": [
+    { "script": "mkdir aaaa bbbb cccc" },
+    { "script": "rmdir -v aaaa bbbb cccc" },
+    { "script": "test -d aaaa && echo A; test -d bbbb && echo B; test -d cccc && echo C; echo done" }
+  ],
+  "tags": ["s5", "rmdir", "limits"],
+  "title": "rmdir verbose output size limit (maxOutputSize: 40)"
+}

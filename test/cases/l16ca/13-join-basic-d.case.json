@@ -1,0 +1,20 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/13-join-basic-d",
+  "title": "join inner and outer modes, fields, case and duplicates (part 4)",
+  "files": {
+    "/home/user/a.txt": "1 apple red\n2 banana yellow\n3 cherry\n",
+    "/home/user/b.txt": "1 fruit\n2 fruit\n4 veg\n",
+    "/home/user/c.txt": "1:one:x\n2:two:y\n",
+    "/home/user/d.txt": "x 1\n y 2\n",
+    "/home/user/e.txt": "1 a\n1 b\n2 c\n",
+    "/home/user/f.txt": "1 X\n1 Y\n3 Z\n",
+    "/home/user/i.txt": "A one\nb two\n",
+    "/home/user/j.txt": "a ONE\nB TWO\n"
+  },
+  "steps": [
+    {
+      "script": "join -- a.txt b.txt"
+    }
+  ]
+}

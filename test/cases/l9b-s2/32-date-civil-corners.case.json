@@ -1,0 +1,32 @@
+{
+  "id": "l9b-s2/32-date-civil-corners",
+  "title": "date civil calendar corners",
+  "tags": [
+    "s2",
+    "date"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "script": "date -u -d @951782400 '+%F'"
+    },
+    {
+      "script": "date -u -d @-86400 '+%F %T'"
+    },
+    {
+      "script": "date -u -d '10000-01-02' '+%Y-%m-%d'"
+    },
+    {
+      "script": "date -u -d '1900-02-29' '+%F'"
+    },
+    {
+      "script": "date -u -d '0999-01-02' '+%Y-%m-%d'"
+    }
+  ]
+}

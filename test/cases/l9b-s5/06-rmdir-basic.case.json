@@ -1,0 +1,31 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/06-rmdir-basic",
+  "steps": [
+    {
+      "script": "mkdir -p rd/a rd/b"
+    },
+    {
+      "script": "rmdir rd/a rd/b"
+    },
+    {
+      "script": "rmdir -v rd"
+    },
+    {
+      "script": "mkdir rd2"
+    },
+    {
+      "script": "rmdir -- rd2"
+    }
+  ],
+  "tags": [
+    "s5",
+    "rmdir"
+  ],
+  "title": "rmdir empty, several, verbose, dashdash"
+}

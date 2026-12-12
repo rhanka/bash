@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/cd-cdpath",
+  "title": "CDPATH search prints the directory, with silent fallback",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "CDPATH=/home; cd user; pwd; cd /home; CDPATH=/nonexistent; cd user; pwd; CDPATH=; cd nonexistent-xyz; echo \"e:$?\""
+    }
+  ]
+}

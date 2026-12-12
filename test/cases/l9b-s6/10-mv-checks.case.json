@@ -1,0 +1,41 @@
+{
+  "id": "l9b-s6/10-mv-checks",
+  "title": "same file, into own subdir, no-clobber, auto-parent, dir into dir",
+  "tags": [
+    "s6",
+    "mv",
+    "divergence",
+    "P-L9b-13"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "mv a.txt a.txt"
+    },
+    {
+      "script": "mv d d/sub"
+    },
+    {
+      "script": "mv -n a.txt b.txt; cat a.txt; cat b.txt"
+    },
+    {
+      "script": "mv a.txt no/dir/m.txt; cat no/dir/m.txt"
+    },
+    {
+      "script": "mv d/sub d/movedsub; cat d/movedsub/g.txt"
+    },
+    {
+      "script": "mv b.txt modefile notdir"
+    }
+  ]
+}

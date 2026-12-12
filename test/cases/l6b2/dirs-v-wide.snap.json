@@ -1,0 +1,32 @@
+{
+  "case": "l6b2/dirs-v-wide",
+  "caseHash": "0e59754cef0499c29ff148a28deeef6f568173b58f0f8aa23cf913d743596abf",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user/d10",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user/d11",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/home/user/d1 /home/user\n/home/user/d2 /home/user/d1 /home/user\n/home/user/d3 /home/user/d2 /home/user/d1 /home/user\n/home/user/d4 /home/user/d3 /home/user/d2 /home/user/d1 /home/user\n/home/user/d5 /home/user/d4 /home/user/d3 /home/user/d2 /home/user/d1 /home/user\n/home/user/d6 /home/user/d5 /home/user/d4 /home/user/d3 /home/user/d2 /home/user/d1 /home/user\n/home/user/d7 /home/user/d6 /home/user/d5 /home/user/d4 /home/user/d3 /home/user/d2 /home/user/d1 /home/user\n/home/user/d8 /home/user/d7 /home/user/d6 /home/user/d5 /home/user/d4 /home/user/d3 /home/user/d2 /home/user/d1 /home/user\n/home/user/d9 /home/user/d8 /home/user/d7 /home/user/d6 /home/user/d5 /home/user/d4 /home/user/d3 /home/user/d2 /home/user/d1 /home/user\n/home/user/d10 /home/user/d9 /home/user/d8 /home/user/d7 /home/user/d6 /home/user/d5 /home/user/d4 /home/user/d3 /home/user/d2 /home/user/d1 /home/user\n/home/user/d11 /home/user/d10 /home/user/d9 /home/user/d8 /home/user/d7 /home/user/d6 /home/user/d5 /home/user/d4 /home/user/d3 /home/user/d2 /home/user/d1 /home/user\n 0  /home/user/d11\n 1  /home/user/d10\n 2  /home/user/d9\n 3  /home/user/d8\n 4  /home/user/d7\n 5  /home/user/d6\n 6  /home/user/d5\n 7  /home/user/d4\n 8  /home/user/d3\n 9  /home/user/d2\n 10  /home/user/d1\n 11  /home/user\n 0  /home/user/d11\n 1  /home/user/d10\n 2  /home/user/d9\n 3  /home/user/d8\n 4  /home/user/d7\n 5  /home/user/d6\n 6  /home/user/d5\n 7  /home/user/d4\n 8  /home/user/d3\n 9  /home/user/d2\n 10  /home/user/d1\n 11  /home/user\n"
+    }
+  ]
+}

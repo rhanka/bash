@@ -1,0 +1,18 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/fa.txt": "a\n",
+    "/home/user/fb.txt": "b\n"
+  },
+  "id": "l9b-s5/33-rm-shared-sink",
+  "steps": [
+    {
+      "script": "rm -v fa.txt missing.txt fb.txt 2>&1; echo rc=$?"
+    }
+  ],
+  "tags": [
+    "s5",
+    "rm"
+  ],
+  "title": "rm verbose and error share one sink in operand order"
+}

@@ -4,7 +4,7 @@ use super::{limit, write_stderr_parts};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::Code;
 use crate::limits::I_INPUT_BYTES;
-use crate::mem::{KBytes, KChunks, KVec, MemError};
+use crate::mem::{KBytes, KChunks, KVec, MemError, TryClone};
 
 /// Meaning of the operand `-` for a command.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,8 +23,10 @@ pub(crate) struct Inputs {
     in_flight: Option<VfsAccess>,
     aggregate: u64,
     inputs: KVec<Input>,
-    failed: KVec<usize>,
+    failed: KVec<(usize, Code)>,
     stdin_done: bool,
+    repeat_stdin: bool,
+    stdin_cache: Option<KChunks>,
 }
 
 impl Inputs {
@@ -34,12 +36,28 @@ impl Inputs {
         Ok(Self {
             cmd, operands, dash, cursor: 0, in_flight: None, aggregate: 0,
             inputs: KVec::new_in(budget), failed: KVec::new_in(budget), stdin_done: false,
+            repeat_stdin: false, stdin_cache: None,
         })
     }
 
+    /// Opt-in: every `-` operand receives the full standard input (the reference behaviour
+    /// of `comm` and `join`), instead of draining it at the first `-`.
+    pub(crate) fn set_repeat_stdin(&mut self) { self.repeat_stdin = true; }
+
     fn take_stdin(&mut self, ctx: &mut CmdCtx<'_>, operand: Option<usize>) -> Result<(), Fail> {
         let budget = ctx.live_budget().clone();
-        let data = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
+        let data = if self.repeat_stdin && operand.is_some() {
+            match &self.stdin_cache {
+                Some(cached) => cached.try_clone()?,
+                None => {
+                    let drained = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
+                    self.stdin_cache = Some(drained.try_clone()?);
+                    drained
+                }
+            }
+        } else {
+            core::mem::replace(ctx.stdin(), KChunks::new_in(&budget))
+        };
         let units = data.len().div_ceil(BYTE_CHUNK as u64);
         ctx.charge_work(if operand.is_none() { units.max(1) } else { units })?;
         self.inputs.try_push(Input { operand, data })?;
@@ -68,13 +86,13 @@ impl Inputs {
                                 self.aggregate = self.aggregate.saturating_add(data.len());
                                 self.inputs.try_push(Input { operand: Some(self.cursor), data })?;
                             }
-                            Ok(_) => self.failed.try_push(self.cursor)?,
+                            Ok(_) => self.failed.try_push((self.cursor, Code::Io))?,
                             Err(Code::TooLarge) => {
                                 let max = ctx.limits().vals[I_INPUT_BYTES];
                                 return Err(limit(ctx, self.cmd, "aggregate input size", max, true, "maxInputBytes"));
                             }
                             Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
-                            Err(_) => self.failed.try_push(self.cursor)?,
+                            Err(code) => self.failed.try_push((self.cursor, code))?,
                         }
                         self.cursor += 1;
                     }
@@ -91,7 +109,7 @@ impl Inputs {
             }
             // Reject empty and NUL-containing operands before VfsAccess::read_all (spec §4.2, S7).
             if op.is_empty() || op.contains(&0) {
-                self.failed.try_push(self.cursor)?;
+                self.failed.try_push((self.cursor, Code::NotFound))?;
                 self.cursor += 1;
                 continue;
             }
@@ -101,6 +119,14 @@ impl Inputs {
         Ok(None)
     }
 
+    /// The cursor cp rides on (`BR109-EX1`): its current operand index, advanced per source.
+    pub(crate) fn index(&self) -> usize { self.cursor }
+    pub(crate) fn advance(&mut self) { self.cursor = self.cursor.saturating_add(1); }
+    /// The in-flight slot cp rides on (`BR109-EX1`): `poll` never runs for cp, so it stays free.
+    pub(crate) fn access(&mut self) -> &mut Option<VfsAccess> { &mut self.in_flight }
+
+    /// Index and failure code of the first unreadable operand, if any (failures are recorded in operand order).
+    pub(crate) fn first_failed(&self) -> Option<(usize, Code)> { self.failed.first().copied() }
     #[allow(dead_code)]
     pub(crate) fn operands(&self) -> &[KBytes] { &self.operands }
     /// Inputs that were read, in operand order. Unreadable operands are absent.
@@ -109,7 +135,7 @@ impl Inputs {
 
     /// Writes `<cmd>: <operand>: No such file or directory\n` to stderr for each unreadable operand.
     pub(crate) fn write_failures(&self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        for &idx in self.failed.iter() {
+        for &(idx, _) in self.failed.iter() {
             let op = self.operands[idx].as_slice();
             write_stderr_parts(ctx, &[self.cmd.as_bytes(), b": ", op, b": No such file or directory\n"])?;
         }

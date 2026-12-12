@@ -1,0 +1,14 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/15-join-errors-e",
+  "title": "join help, option and file errors (part 5)",
+  "files": {
+    "/home/user/a.txt": "1 apple red\n",
+    "/home/user/b.txt": "1 fruit\n"
+  },
+  "steps": [
+    {
+      "script": "join a.txt /nope"
+    }
+  ]
+}

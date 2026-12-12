@@ -1,0 +1,23 @@
+{
+  "id": "l16ca/22-empty-operand-a",
+  "title": "empty operand reports ENOENT with resolved cwd instead of EISDIR (part 1)",
+  "cwd": "/d",
+  "files": {
+    "/d/x": "1\n",
+    "/f": "1 p\n"
+  },
+  "steps": [
+    {
+      "script": "fold \"\""
+    },
+    {
+      "script": "join \"\" /f"
+    },
+    {
+      "script": "comm \"\" /f"
+    },
+    {
+      "script": "expand \"\"; column \"\""
+    }
+  ]
+}

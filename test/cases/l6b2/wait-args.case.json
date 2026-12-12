@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/wait-args",
+  "title": "wait accepts every operand shape with status 0",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "wait; echo \"a:$?\"; wait 12345; echo \"b:$?\"; wait -n x %1; echo \"c:$?\""
+    }
+  ]
+}

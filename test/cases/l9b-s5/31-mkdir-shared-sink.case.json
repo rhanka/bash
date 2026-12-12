@@ -1,0 +1,17 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/exists.txt": "hello\n"
+  },
+  "id": "l9b-s5/31-mkdir-shared-sink",
+  "steps": [
+    {
+      "script": "mkdir -v newa exists.txt newb 2>&1; echo rc=$?"
+    }
+  ],
+  "tags": [
+    "s5",
+    "mkdir"
+  ],
+  "title": "mkdir verbose and error share one sink in operand order"
+}

@@ -1,4 +1,4 @@
-use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
+use super::{finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, Outcome};
 use crate::fiber::BYTE_CHUNK;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "basename", kind: CommandKind::Standard, flags: &["-a", "-s"], start }];
@@ -84,13 +84,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
 
-    let mut frame = Basename { args, op_start, count, suffix_loc, delim: if zero { b'\0' } else { b'\n' }, idx: 0, pos: 0 };
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    let frame = Basename { args, op_start, count, suffix_loc, delim: if zero { b'\0' } else { b'\n' }, idx: 0, pos: 0 };
+    finish_frame(ctx, frame)
 }
 
 pub(crate) fn compute_basename<'a>(name: &'a [u8], suffix: &[u8]) -> &'a [u8] {

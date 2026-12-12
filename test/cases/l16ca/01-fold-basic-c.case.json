@@ -1,0 +1,31 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/01-fold-basic-c",
+  "title": "fold basic wrapping, byte mode, tabs and operands (part 3)",
+  "files": {
+    "/home/user/f1.txt": "abcdef",
+    "/home/user/f2.txt": "ghij\nklm\n"
+  },
+  "steps": [
+    {
+      "script": "fold -b -w 4",
+      "stdin": "ab\tcd\n"
+    },
+    {
+      "script": "fold -w 1",
+      "stdin": "ab\n\ncd\n"
+    },
+    {
+      "script": "fold -w 3 -w 5",
+      "stdin": "abcdefghij\n"
+    },
+    {
+      "script": "fold -w 3.9",
+      "stdin": "abcdefg\n"
+    },
+    {
+      "script": "fold -w 99999999999999999999",
+      "stdin": "abcdef\n"
+    }
+  ]
+}

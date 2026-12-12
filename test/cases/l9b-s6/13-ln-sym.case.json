@@ -1,0 +1,36 @@
+{
+  "id": "l9b-s6/13-ln-sym",
+  "title": "symbolic links with byte-exact targets",
+  "tags": [
+    "s6",
+    "ln"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "ln -s a.txt syma"
+    },
+    {
+      "script": "ln -s missing-target symm"
+    },
+    {
+      "script": "ln -s /home/user/b.txt symabs"
+    },
+    {
+      "script": "ln --symbolic b.txt symb"
+    },
+    {
+      "script": "ln -sv a.txt symv"
+    }
+  ]
+}

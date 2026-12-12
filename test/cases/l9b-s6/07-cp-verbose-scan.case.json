@@ -1,0 +1,50 @@
+{
+  "id": "l9b-s6/07-cp-verbose-scan",
+  "title": "verbose lines and option scan errors",
+  "tags": [
+    "s6",
+    "cp",
+    "divergence",
+    "P-L9b-13"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "cp -v a.txt v1.txt"
+    },
+    {
+      "script": "cp -v a.txt d"
+    },
+    {
+      "script": "cp --verbose a.txt v2.txt"
+    },
+    {
+      "script": "cp -a a.txt v3.txt"
+    },
+    {
+      "script": "cp -f a.txt v3.txt"
+    },
+    {
+      "script": "cp --bogus a.txt v3.txt"
+    },
+    {
+      "script": "cp"
+    },
+    {
+      "script": "cp a.txt"
+    },
+    {
+      "script": "cp -- a.txt dashdest.txt; cat dashdest.txt"
+    }
+  ]
+}

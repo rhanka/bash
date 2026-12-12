@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "",
+    "/w/b.txt": "",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/complete-scan",
+  "steps": [
+    {
+      "script": "complete -G '*.txt' -X '!*.md' -P pre -S suf -W w cmd1; echo rc:$?; complete -p cmd1; echo rc:$?; complete -A nosuchact cmd2; echo rc:$?; complete -p cmd2; echo rc:$?; complete -o nosuchopt -W w cmd3; echo rc:$?; complete -p cmd3; echo rc:$?; complete -W; echo rc:$?; complete -F; echo rc:$?; complete -C; echo rc:$?; complete -A; echo rc:$?; complete -G; echo rc:$?; complete -X; echo rc:$?; complete -P; echo rc:$?; complete -S; echo rc:$?; complete -o; echo rc:$?; complete -W onlyspec; echo rc:$?; complete -C onlyspec2; echo rc:$?; complete -F onlyfn; echo rc:$?; complete -A onlyact; echo rc:$?; complete -Z -W w cmd4; echo rc:$?; complete -p cmd4; echo rc:$?; complete -- wc; echo rc:$?; complete -p wc; echo rc:$?; complete -W w5 cmd5; complete -p cmd5; echo rc:$?; complete -p -r cmd5; echo rc:$?; complete -p cmd5; echo rc:$?; complete -W w6 cmd6; complete -pr cmd6; echo rc:$?; complete -p cmd6; echo rc:$?; complete -W w7 cmd7; complete -rp cmd7; echo rc:$?; complete -p cmd7; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s6",
+    "complete"
+  ],
+  "title": "complete option scan: dropped options, validation, missing values, no-name forms, -p/-r modes"
+}

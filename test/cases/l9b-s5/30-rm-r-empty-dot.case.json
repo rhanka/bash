@@ -1,0 +1,23 @@
+{
+  "cwd": "/home/user/d",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n",
+    "/home/user/d/sub2/.keep": ""
+  },
+  "id": "l9b-s5/30-rm-r-empty-dot",
+  "steps": [
+    {
+      "script": "(cd sub && rm -r '')"
+    },
+    {
+      "script": "(cd sub2 && rm -r .)"
+    }
+  ],
+  "tags": [
+    "s5",
+    "rm"
+  ],
+  "title": "rm -r of empty operand and dot inside subdirs"
+}

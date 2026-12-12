@@ -1,0 +1,24 @@
+{
+  "id": "l16ca/21-join-blank-a",
+  "title": "join skips exact-empty lines, keeps whitespace and missing-key rows (part 1)",
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/b1.txt": "\na 1\n   \nb 2\n",
+    "/home/user/b2.txt": "a x\n\nb y\n",
+    "/home/user/c1.txt": "a,1\n,2\nb,3\n",
+    "/home/user/c2.txt": "a,x\n,y\nb,z\n",
+    "/home/user/m1.txt": "x\nb 2\n",
+    "/home/user/m2.txt": "y\nb x\n"
+  },
+  "steps": [
+    {
+      "script": "join -a 1 -a 2 b1.txt b2.txt"
+    },
+    {
+      "script": "join -t ',' -a 1 -a 2 c1.txt c2.txt"
+    },
+    {
+      "script": "join -1 2 -2 2 m1.txt m2.txt; join -a 1 -a 2 -1 2 -2 2 m1.txt m2.txt"
+    }
+  ]
+}

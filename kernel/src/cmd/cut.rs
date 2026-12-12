@@ -1,5 +1,5 @@
 use super::support::{self, cut_list::parse_cut_list, cut_ops::{emit_line, CutState, Phase}, utf8::Utf8Scan, Dash, Inputs};
-use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
+use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, Outcome};
 use crate::fiber::BYTE_CHUNK;
 use crate::limits::{self, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::TryClone;
@@ -49,13 +49,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let list = match parse_cut_list(ctx, list_spec)? { Ok(l) => l, Err(poll) => return Ok(poll) };
     let delim = bytes_in(if delim_loc.is_some() { support::slice_loc(&args, delim_loc) } else { b"\t" }, ctx.live_budget())?;
     let inputs = Inputs::new(ctx, "cut", operands, Dash::Stdin)?;
-    let mut frame = CutFrame { inputs, st: CutState::new(char_mode, delim, only_delimited, list, ctx.live_budget()) };
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    let frame = CutFrame { inputs, st: CutState::new(char_mode, delim, only_delimited, list, ctx.live_budget()) };
+    finish_frame(ctx, frame)
 }
 
 struct CutFrame { inputs: Inputs, st: CutState }

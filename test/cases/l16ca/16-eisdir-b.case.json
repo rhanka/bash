@@ -1,0 +1,15 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/16-eisdir-b",
+  "title": "directory operand errors as second operand and for comm (part 2)",
+  "files": {
+    "/d/b.txt": "1 p\n",
+    "/home/user/b.txt": "1 p\n"
+  },
+  "steps": [
+    { "script": "join b.txt /d" },
+    { "script": "comm /d b.txt" },
+    { "script": "comm b.txt /d" },
+    { "script": "fold b.txt /d" }
+  ]
+}

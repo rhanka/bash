@@ -414,40 +414,7 @@ impl Fiber {
             return Ok(false);
         }
         if rhs.is_none() {
-            if kind.is_declare() && flags.assoc {
-                match self.arrays.arrays.get(target.as_slice()) {
-                    Some(ShellArray::Assoc(_)) => return Ok(false),
-                    Some(ShellArray::Indexed(_)) => {
-                        self.arrays.arrays.remove(target.as_slice());
-                        self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
-                        return Ok(false);
-                    }
-                    None => {
-                        if let Some(pos) = self.env.position(target.as_slice()) {
-                            drop(self.env.remove_at(pos));
-                        }
-                        self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
-                        return Ok(false);
-                    }
-                }
-            }
-            if self.arrays.arrays.contains_key(target.as_slice()) {
-                return Ok(false);
-            }
-            if flags.indexed {
-                self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
-                return Ok(false);
-            }
-            if local_eff {
-                return Ok(false);
-            }
-            if kind.is_declare() && flags.set & VarAttrs::EXPORTED != 0 {
-                self.env.set(target.as_slice(), b"", true)?;
-                return Ok(false);
-            }
-            if self.env.get(target.as_slice()).is_none() {
-                self.arrays.set_attr(target.as_slice(), VarAttrs::DECLARED, &self.live)?;
-            }
+            self.decl_no_rhs(kind, flags, target.as_slice(), local_eff)?;
             return Ok(false);
         }
         let rhs_val = rhs.unwrap_or(b"");
@@ -467,6 +434,47 @@ impl Fiber {
         }
         self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
         Ok(false)
+    }
+
+    /// Cold arm of `apply_operand` for an operand without a value: every path
+    /// ends the operand, so the caller only propagates errors.
+    #[inline(never)]
+    fn decl_no_rhs(&mut self, kind: DeclKind, flags: &DeclFlags, target: &[u8], local_eff: bool) -> Result<(), Fail> {
+        if kind.is_declare() && flags.assoc {
+            match self.arrays.arrays.get(target) {
+                Some(ShellArray::Assoc(_)) => return Ok(()),
+                Some(ShellArray::Indexed(_)) => {
+                    self.arrays.arrays.remove(target);
+                    self.arrays.ensure_assoc(target, &self.live)?;
+                    return Ok(());
+                }
+                None => {
+                    if let Some(pos) = self.env.position(target) {
+                        drop(self.env.remove_at(pos));
+                    }
+                    self.arrays.ensure_assoc(target, &self.live)?;
+                    return Ok(());
+                }
+            }
+        }
+        if self.arrays.arrays.contains_key(target) {
+            return Ok(());
+        }
+        if flags.indexed {
+            self.arrays.ensure_indexed(target, &self.live)?;
+            return Ok(());
+        }
+        if local_eff {
+            return Ok(());
+        }
+        if kind.is_declare() && flags.set & VarAttrs::EXPORTED != 0 {
+            self.env.set(target, b"", true)?;
+            return Ok(());
+        }
+        if self.env.get(target).is_none() {
+            self.arrays.set_attr(target, VarAttrs::DECLARED, &self.live)?;
+        }
+        Ok(())
     }
 }
 

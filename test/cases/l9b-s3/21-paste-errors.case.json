@@ -1,0 +1,11 @@
+{ "id": "l9b-s3/21-paste-errors", "title": "missing file cancels output, scan errors", "tags": ["l9b-s3","paste"], "cwd": "/home/user"
+, "files": {"/home/user/f1.txt":"f1a\nf1b\nf1c\nf1d\n","/home/user/f2.txt":"f2a\nf2b\n"}
+, "steps": [
+  {"script":"paste nope.txt f1.txt"},
+  {"script":"paste f1.txt nope.txt f2.txt"},
+  {"script":"paste -d"},
+  {"script":"paste --bogus f1.txt"},
+  {"script":"paste -x f1.txt"},
+  {"script":"paste -- f1.txt"},
+  {"script":"paste --delimiters"}
+]}

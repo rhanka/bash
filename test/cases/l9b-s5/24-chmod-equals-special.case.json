@@ -1,0 +1,62 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/f4755.txt": {
+      "content": "x\n",
+      "mode": 2541
+    },
+    "/home/user/f6777.txt": {
+      "content": "x\n",
+      "mode": 3583
+    },
+    "/home/user/f7777a.txt": {
+      "content": "x\n",
+      "mode": 4095
+    },
+    "/home/user/f7777o.txt": {
+      "content": "x\n",
+      "mode": 4095
+    },
+    "/home/user/f7777s.txt": {
+      "content": "x\n",
+      "mode": 4095
+    },
+    "/home/user/f7777u.txt": {
+      "content": "x\n",
+      "mode": 4095
+    },
+    "/home/user/f7777ug.txt": {
+      "content": "x\n",
+      "mode": 4095
+    }
+  },
+  "id": "l9b-s5/24-chmod-equals-special",
+  "steps": [
+    {
+      "script": "chmod u=rwx f4755.txt"
+    },
+    {
+      "script": "chmod a= f7777a.txt"
+    },
+    {
+      "script": "chmod u=rwx f7777u.txt"
+    },
+    {
+      "script": "chmod o=rwx f7777o.txt"
+    },
+    {
+      "script": "chmod ug=rwx f7777ug.txt"
+    },
+    {
+      "script": "chmod g=rx f6777.txt"
+    },
+    {
+      "script": "chmod a=rws f7777s.txt"
+    }
+  ],
+  "tags": [
+    "s5",
+    "chmod"
+  ],
+  "title": "chmod equals clauses clear special bits of named classes"
+}

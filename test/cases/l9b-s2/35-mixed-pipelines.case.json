@@ -24,6 +24,9 @@
     },
     {
       "script": "printf 'aGVsbG8K' | base64 -d | cat"
+    },
+    {
+      "script": "date -u -d @86400 '+%F' | cat"
     }
   ]
 }

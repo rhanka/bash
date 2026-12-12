@@ -1,14 +1,10 @@
 //! Line processing for `cut` (spec L9b-1 §5.5.3, §5.6, §5.7).
 use super::cut_list::{CutList, Range};
+use super::fields::find_subslice;
 use super::{limit, utf8::Utf8Scan};
 use crate::cmd::CmdCtx;
 use crate::fiber::Fail;
 use crate::mem::{Budget, KBytes, KChunks, KVec};
-
-fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() { return None; }
-    hay.windows(needle.len()).position(|w| w == needle)
-}
 
 fn charge_expansion(ctx: &CmdCtx<'_>, raw: &[Range], n: u64, expansion: &mut u64, max_loop: u64) -> Result<(), Fail> {
     for r in raw {

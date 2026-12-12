@@ -1,0 +1,12 @@
+{
+  "id": "train2-fix/wait-and-ls",
+  "title": "wait returns successfully and repeated ls visits the mounted directory",
+  "cwd": "/input",
+  "files": {
+    "/else/unrelated": "",
+    "/input/only": ""
+  },
+  "steps": [
+    { "script": "false; wait -n 5 && ls && ls" }
+  ]
+}

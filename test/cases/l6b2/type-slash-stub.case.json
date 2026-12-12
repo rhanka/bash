@@ -1,0 +1,16 @@
+{
+  "id": "l6b2/type-slash-stub",
+  "title": "type slash stub missing and directory names stay silent",
+  "tags": ["l6b2"],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/xtool": {"content": "x\n", "mode": 493}
+  },
+  "steps": [
+    {"script": "type -a /home/user/xtool"},
+    {"script": "type /usr/bin/ls"},
+    {"script": "type -t /usr/bin/ls"},
+    {"script": "type /nonexistent/x"},
+    {"script": "type /home/user"}
+  ]
+}

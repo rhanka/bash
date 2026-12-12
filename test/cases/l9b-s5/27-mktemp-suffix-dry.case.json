@@ -1,0 +1,40 @@
+{
+  "capture": {
+    "fs": false
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n",
+    "/home/user/subd/.keep": "",
+    "/home/user/td/.keep": "",
+    "/tmp/seed": "x"
+  },
+  "id": "l9b-s5/27-mktemp-suffix-dry",
+  "steps": [
+    {
+      "script": "(x=$(mktemp --suffix=.txt -u); echo \"${x%??????????.txt} ${#x}\")"
+    },
+    {
+      "script": "(x=$(mktemp --suffix=.txt foo.XXXXXX); echo \"${x%??????.txt} ${#x} $(test -f \"$x\"; echo $?)\")"
+    },
+    {
+      "script": "mktemp --suffix=a/b -u"
+    },
+    {
+      "script": "mktemp -q -p missing"
+    },
+    {
+      "script": "(x=$(mktemp -u); test -e \"$x\"; echo \"exists=$?\")"
+    },
+    {
+      "script": "(a=$(mktemp -u); b=$(mktemp -u); if [ \"$a\" != \"$b\" ]; then echo differ; else echo same; fi)"
+    }
+  ],
+  "tags": [
+    "s5",
+    "mktemp"
+  ],
+  "title": "mktemp suffix, dry-run and quiet"
+}

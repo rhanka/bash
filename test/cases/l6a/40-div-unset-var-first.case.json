@@ -5,7 +5,7 @@
     "l6a-2",
     "divergence"
   ],
-  "divergence": "V42",
+  "divergence": "V48",
   "steps": [
     {
       "script": "both(){ echo fn_ok; }; both=val; unset both; echo \"v=[${both-u}]\"; both; unset -v both; both; unset both; both 2>/dev/null; echo \"gone:$?\"; declare decl_only; decl_only(){ echo fn2_ok; }; unset decl_only; decl_only"

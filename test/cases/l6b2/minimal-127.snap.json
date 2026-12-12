@@ -1,0 +1,32 @@
+{
+  "case": "l6b2/minimal-127",
+  "caseHash": "7d45c231152fbf81d8a55f3e17a4bd5dcb5720547d002fba3cf46b78350d09e7",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "bash: ulimit: command not found\nbash: umask: command not found\nbash: times: command not found\nbash: caller: command not found\nbash: enable: command not found\nbash: fc: command not found\nbash: jobs: command not found\nbash: fg: command not found\nbash: bg: command not found\nbash: disown: command not found\nbash: suspend: command not found\nbash: kill: command not found\n",
+      "stdout": "a:127\nb:127\nc:127\nd:127\ne:127\nf:127\ng:127\nh:127\ni:127\nj:127\nk:127\nl:127\n"
+    }
+  ]
+}

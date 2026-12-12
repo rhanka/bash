@@ -1,0 +1,24 @@
+{
+  "id": "l16ca/20-join-unsorted-b",
+  "title": "join unsorted duplicates, case-insensitive and format modes (part 2)",
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/l2.txt": "b 1\na 2\nb 3\n",
+    "/home/user/r2.txt": "a x\nb y\na z\n",
+    "/home/user/i1.txt": "B 1\na 2\n",
+    "/home/user/i2.txt": "A x\nb y\n",
+    "/home/user/f1.txt": "x 9\nz 8\n",
+    "/home/user/f2.txt": "y 9 w\n"
+  },
+  "steps": [
+    {
+      "script": "join -a 1 -a 2 l2.txt r2.txt"
+    },
+    {
+      "script": "join -i i1.txt i2.txt; join -1 2 -2 2 f1.txt f2.txt"
+    },
+    {
+      "script": "join -o 1.0,2.0,1.2,2.2 -a 1 -a 2 i1.txt i2.txt"
+    }
+  ]
+}

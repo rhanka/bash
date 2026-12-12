@@ -1,0 +1,28 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/03-mkdir-basic",
+  "steps": [
+    {
+      "script": "mkdir newdir"
+    },
+    {
+      "script": "mkdir d2 e2"
+    },
+    {
+      "script": "mkdir -v vdir"
+    },
+    {
+      "script": "mkdir trail/"
+    }
+  ],
+  "tags": [
+    "s5",
+    "mkdir"
+  ],
+  "title": "mkdir create, several, verbose, trailing slash"
+}

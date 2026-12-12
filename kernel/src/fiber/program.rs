@@ -90,7 +90,11 @@ impl Fiber {
         let source = KRc::try_new_in(invoked, &self.live).map_err(|(_, e)| e)?;
         self.vm.frames.try_reserve(1)?;
         let state = self.save_state()?;
-        let parent = SubshellEnd { env: core::mem::replace(&mut self.env, env), state, parent_in_loop: false };
+        self.charge_work(self.comp_cost())?;
+        let mut comps = KVec::new_in(&self.live);
+        let mut comp_default = KBytes::new_in(&self.live);
+        self.save_comps(&mut comps, &mut comp_default)?;
+        let parent = SubshellEnd { env: core::mem::replace(&mut self.env, env), state, comps, comp_default, parent_in_loop: false };
         let end = ScriptEnd {
             parent,
             source: self.vm.cur_source.replace(source),
@@ -107,6 +111,8 @@ impl Fiber {
         self.arrays = ArrayStore::new_in(&self.live);
         self.opts = ShellOpts { posix: self.env.get(b"POSIXLY_CORRECT").is_some(), ..ShellOpts::default() };
         self.shopt = ShoptOpts::default();
+        self.vm.comps = KVec::new_in(&self.live);
+        self.vm.comp_default = KBytes::new_in(&self.live);
         self.vm.functions = KMap::new_in(&self.live);
         self.traps = Traps::new_in(&self.live);
         self.last_arg = None;
@@ -126,6 +132,8 @@ impl Fiber {
 
     fn restore_script_state(&mut self, state: ScriptEnd) {
         self.env = state.parent.env;
+        self.vm.comps = state.parent.comps;
+        self.vm.comp_default = state.parent.comp_default;
         self.vm.cur_source = state.source;
         self.vm.call_depth = state.call_depth;
         self.vm.source_frames = state.source_frames;

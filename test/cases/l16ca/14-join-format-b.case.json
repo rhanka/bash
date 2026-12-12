@@ -1,0 +1,30 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/14-join-format-b",
+  "title": "join -o format, -e replacement and -t separators (part 2)",
+  "files": {
+    "/home/user/a.txt": "1 apple red\n2 banana yellow\nshort\n",
+    "/home/user/b.txt": "1 fruit\n2 fruit\n",
+    "/home/user/g.txt": "1::aX\n2::b\n",
+    "/home/user/h.txt": "1::Y\n2::Z\n",
+    "/home/user/p.txt": "x 9\nz 8\n",
+    "/home/user/q.txt": "y 9 w\n"
+  },
+  "steps": [
+    {
+      "script": "join -e 'E E' -o 1.1,1.9 a.txt b.txt"
+    },
+    {
+      "script": "join -o 01.1,2.1 a.txt b.txt"
+    },
+    {
+      "script": "join -o 1.1,1.1 a.txt b.txt"
+    },
+    {
+      "script": "join -1 2 -2 2 -o 1.0,2.0,1.1,2.1 p.txt q.txt"
+    },
+    {
+      "script": "join -1 2 -2 2 -a 1 -o 1.0,2.1 p.txt q.txt"
+    }
+  ]
+}

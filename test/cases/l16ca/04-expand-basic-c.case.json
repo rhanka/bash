@@ -1,0 +1,29 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/04-expand-basic-c",
+  "title": "expand tab conversion forms (part 3)",
+  "files": {
+    "/home/user/t.txt": "a\tb\n\tc\n"
+  },
+  "steps": [
+    {
+      "script": "expand -t 2,4,6,8,10",
+      "stdin": "\ta\tb\tc\td\te\tf\tg\n"
+    },
+    {
+      "script": "expand -t 4 -t 8",
+      "stdin": "\ta\n"
+    },
+    {
+      "script": "expand -t ' 4'",
+      "stdin": "\ta\n"
+    },
+    {
+      "script": "expand t.txt"
+    },
+    {
+      "script": "expand -t 4,8",
+      "stdin": "abcde\tf\n"
+    }
+  ]
+}

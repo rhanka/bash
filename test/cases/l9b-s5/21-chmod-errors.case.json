@@ -1,0 +1,48 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/f1.txt": {
+      "content": "x\n",
+      "mode": 420
+    },
+    "/home/user/f2.txt": {
+      "content": "x\n",
+      "mode": 420
+    }
+  },
+  "id": "l9b-s5/21-chmod-errors",
+  "steps": [
+    {
+      "script": "chmod xyz f1.txt"
+    },
+    {
+      "script": "chmod 999 f1.txt"
+    },
+    {
+      "script": "chmod u f1.txt"
+    },
+    {
+      "script": "chmod q+x f1.txt"
+    },
+    {
+      "script": "chmod g=u f1.txt"
+    },
+    {
+      "script": "chmod"
+    },
+    {
+      "script": "chmod 600"
+    },
+    {
+      "script": "chmod 600 missing.txt"
+    },
+    {
+      "script": "chmod 600 f1.txt missing.txt f2.txt"
+    }
+  ],
+  "tags": [
+    "s5",
+    "chmod"
+  ],
+  "title": "chmod invalid modes and missing words"
+}

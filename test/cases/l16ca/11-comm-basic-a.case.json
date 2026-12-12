@@ -1,0 +1,29 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/11-comm-basic-a",
+  "title": "comm column suppression, stdin and duplicates (part 1)",
+  "files": {
+    "/home/user/a.txt": "apple\nbanana\ndate\n",
+    "/home/user/b.txt": "banana\ncherry\ndate\nfig\n",
+    "/home/user/dup.txt": "x\nx\ny\n",
+    "/home/user/empty.txt": "",
+    "/home/user/nonl.txt": "kiwi"
+  },
+  "steps": [
+    {
+      "script": "comm a.txt b.txt"
+    },
+    {
+      "script": "comm -12 a.txt b.txt"
+    },
+    {
+      "script": "comm -23 a.txt b.txt"
+    },
+    {
+      "script": "comm -3 a.txt b.txt"
+    },
+    {
+      "script": "comm -1 a.txt b.txt"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "id": "l9b-s6/29-stat-home-dot",
+  "title": "kinds of slash home and dot",
+  "tags": [
+    "s6",
+    "stat"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "stat -c '%F %n' /home"
+    },
+    {
+      "script": "stat -c '%F' ."
+    },
+    {
+      "script": "stat -c '%F %n' /"
+    }
+  ]
+}

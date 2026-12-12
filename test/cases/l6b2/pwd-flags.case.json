@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/pwd-flags",
+  "title": "pwd ignores operands and unknown options",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "pwd; pwd -L; pwd -P; pwd -x extra; pwd --; echo \"done:$?\""
+    }
+  ]
+}

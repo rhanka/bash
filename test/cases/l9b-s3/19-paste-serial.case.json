@@ -1,0 +1,8 @@
+{ "id": "l9b-s3/19-paste-serial", "title": "one file at a time, cycle restarts per file", "tags": ["l9b-s3","paste"], "cwd": "/home/user"
+, "files": {"/home/user/f1.txt":"f1a\nf1b\nf1c\nf1d\n","/home/user/f2.txt":"f2a\nf2b\n"}
+, "steps": [
+  {"script":"paste -s f1.txt"},
+  {"script":"paste -s f1.txt f2.txt"},
+  {"script":"paste -s -d , f1.txt f2.txt"},
+  {"script":"paste -s -d ',:' f1.txt f2.txt"}
+]}

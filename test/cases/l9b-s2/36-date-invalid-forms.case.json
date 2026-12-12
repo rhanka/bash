@@ -1,0 +1,23 @@
+{
+  "id": "l9b-s2/36-date-invalid-forms",
+  "title": "date forms outside the closed grammar (Group D P-L9b-16)",
+  "tags": [
+    "s2",
+    "date"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "script": "date -u -d 'Thu, 01 Jan 1970 00:00:00 GMT' '+%F %T'; echo \"[$?]\""
+    },
+    {
+      "script": "date -u -d '1970-01-01T00:00:00.123456Z' '+%F %T'; echo \"[$?]\""
+    }
+  ]
+}

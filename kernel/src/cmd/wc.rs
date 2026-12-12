@@ -1,5 +1,5 @@
 use super::support::{self, utf8::Utf8Scan, wc_fmt::{digits, push_wc_line, WcCounts, WcMask}, Dash, Inputs};
-use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
+use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KChunks, KVec, Outcome};
 use crate::fiber::BYTE_CHUNK;
 use crate::mem::TryClone;
 
@@ -43,17 +43,12 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     let inputs = Inputs::new(ctx, "wc", operands, Dash::Stdin)?;
     let b = ctx.live_budget().clone();
-    let mut frame = WcFrame {
+    let frame = WcFrame {
         inputs, mask, phase: Phase::Acquire, idx: 0, chunk_idx: 0, off: 0,
         cur_lines: 0, cur_words: 0, in_word: false, utf8: Utf8Scan::new(),
         counts: KVec::new_in(&b), totals: WcCounts::default(), out_buf: KChunks::new_in(&b), written: 0,
     };
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    finish_frame(ctx, frame)
 }
 
 enum Phase { Acquire, Scan, Flush }

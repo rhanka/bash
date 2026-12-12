@@ -1,0 +1,49 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/10-rm-dirs",
+  "steps": [
+    {
+      "script": "rm d"
+    },
+    {
+      "script": "mkdir emptyd"
+    },
+    {
+      "script": "rm emptyd"
+    },
+    {
+      "script": "rm -r emptyd"
+    },
+    {
+      "script": "mkdir t3; : > t3/f"
+    },
+    {
+      "script": "rm --recursive t3"
+    },
+    {
+      "script": "mkdir t2; : > t2/f"
+    },
+    {
+      "script": "rm -R t2"
+    },
+    {
+      "script": "mkdir -p t1/sub; : > t1/sub/f"
+    },
+    {
+      "script": "rm -rf t1"
+    },
+    {
+      "script": "rm -v -r d"
+    }
+  ],
+  "tags": [
+    "s5",
+    "rm"
+  ],
+  "title": "rm directories with and without -r"
+}

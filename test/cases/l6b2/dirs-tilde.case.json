@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/dirs-tilde",
+  "title": "dirs tilde display matches HOME exactly, with no slash stripping",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "HOME=/; dirs; cd /; dirs; pushd /home; dirs; HOME=/home/user/; dirs; pushd /home/user; dirs; HOME=; dirs"
+    }
+  ]
+}

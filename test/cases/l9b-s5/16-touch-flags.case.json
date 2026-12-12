@@ -1,0 +1,31 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/16-touch-flags",
+  "steps": [
+    {
+      "script": "touch -c missing1.txt; echo rc=$?"
+    },
+    {
+      "script": "touch --no-create missing2.txt; echo rc=$?"
+    },
+    {
+      "script": "touch -a a.txt"
+    },
+    {
+      "script": "touch -m a.txt"
+    },
+    {
+      "script": "touch"
+    }
+  ],
+  "tags": [
+    "s5",
+    "touch"
+  ],
+  "title": "touch -c, --no-create, -a, -m, missing operand"
+}

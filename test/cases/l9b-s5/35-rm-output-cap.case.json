@@ -1,0 +1,12 @@
+{
+  "cwd": "/home/user",
+  "engine": { "executionLimits": { "maxOutputSize": 40 } },
+  "files": { "/home/user/aaaa": "x", "/home/user/bbbb": "x", "/home/user/cccc": "x" },
+  "id": "l9b-s5/35-rm-output-cap",
+  "steps": [
+    { "script": "rm -v aaaa bbbb cccc" },
+    { "script": "test -e aaaa && echo A; test -e bbbb && echo B; test -e cccc && echo C; echo done" }
+  ],
+  "tags": ["s5", "rm", "limits"],
+  "title": "rm verbose output size limit (maxOutputSize: 40)"
+}

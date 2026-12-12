@@ -1,0 +1,6 @@
+{ "id": "l9b-s3/23-uniq-non-ascii-fold", "title": "non-ASCII case folding difference probe", "tags": ["l9b-s3","uniq"], "cwd": "/home/user"
+, "files": {"/home/user/fold.txt":"É\né\n"}
+, "steps": [
+  {"script":"uniq -i fold.txt"},
+  {"script":"uniq fold.txt"}
+]}

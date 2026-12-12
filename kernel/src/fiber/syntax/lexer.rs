@@ -362,7 +362,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     #[inline(never)]
     fn fail_heredoc_limit(&mut self, line_num: u32) {
         let mut buf = [0u8; 20];
-        let num = fmt_u64(self.max_heredoc_size, &mut buf);
+        let num = crate::cmd::support::fmt_u64(self.max_heredoc_size, &mut buf);
         self.err = Some(make_lexer_err(
             line_num,
             self.budget,
@@ -1867,26 +1867,9 @@ fn make_lexer_err(line: u32, budget: &Budget, parts: &[&[u8]]) -> Error {
 
 #[cold]
 #[inline(never)]
-fn fmt_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        if let Some(slot) = buf.get_mut(i) {
-            *slot = b'0' + (n % 10) as u8;
-        }
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    buf.get(i..).unwrap_or(b"0")
-}
-
-#[cold]
-#[inline(never)]
 fn err_token_cap(budget: &Budget, total_tokens: usize) -> Error {
     let mut buf = [0u8; 20];
-    let num = fmt_u64(total_tokens as u64, &mut buf);
+    let num = crate::cmd::support::fmt_u64(total_tokens as u64, &mut buf);
     make_parser_err(
         Pos { line: 1, col: 1 },
         budget,

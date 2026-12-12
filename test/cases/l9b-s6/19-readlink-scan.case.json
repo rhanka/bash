@@ -1,0 +1,45 @@
+{
+  "id": "l9b-s6/19-readlink-scan",
+  "title": "rejected option letters and canonicalize long form",
+  "tags": [
+    "s6",
+    "readlink"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "readlink -e a.txt"
+    },
+    {
+      "script": "readlink -m a.txt"
+    },
+    {
+      "script": "readlink -n a.txt"
+    },
+    {
+      "script": "readlink -q a.txt"
+    },
+    {
+      "script": "readlink -v a.txt"
+    },
+    {
+      "script": "readlink -z a.txt"
+    },
+    {
+      "script": "readlink --canonicalize a.txt"
+    },
+    {
+      "script": "readlink"
+    }
+  ]
+}

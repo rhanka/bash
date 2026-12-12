@@ -1,0 +1,30 @@
+{
+  "id": "l9b-s6/04-cp-multi",
+  "title": "two files to a directory, target error, missing source",
+  "tags": [
+    "s6",
+    "cp"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "cp a.txt b.txt d; cat d/a.txt; cat d/b.txt"
+    },
+    {
+      "script": "cp a.txt b.txt a.txt"
+    },
+    {
+      "script": "cp missing.txt b.txt d; cat d/b.txt"
+    }
+  ]
+}

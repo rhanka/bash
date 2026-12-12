@@ -1,0 +1,6 @@
+{ "id": "l9b-s3/27-uniq-sigma-fold", "title": "Greek final sigma folding difference probe", "tags": ["l9b-s3","uniq"], "cwd": "/home/user"
+, "files": {"/home/user/sigma.txt":"ΑΣ\nας\nΑΣΑ\nασα\nΣ\nσ\n"}
+, "steps": [
+  {"script":"uniq -i sigma.txt"},
+  {"script":"uniq sigma.txt"}
+]}

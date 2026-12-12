@@ -1,0 +1,77 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/c0.txt": {
+      "content": "x\n",
+      "mode": 420
+    },
+    "/home/user/c0000.txt": {
+      "content": "x\n",
+      "mode": 420
+    },
+    "/home/user/c12345.txt": {
+      "content": "x\n",
+      "mode": 420
+    },
+    "/home/user/c4755.txt": {
+      "content": "x\n",
+      "mode": 420
+    },
+    "/home/user/c600.txt": {
+      "content": "x\n",
+      "mode": 420
+    },
+    "/home/user/c64.txt": {
+      "content": "x\n",
+      "mode": 420
+    },
+    "/home/user/c644.txt": {
+      "content": "x\n",
+      "mode": 420
+    },
+    "/home/user/ca.txt": {
+      "content": "x\n",
+      "mode": 420
+    },
+    "/home/user/cb.txt": {
+      "content": "x\n",
+      "mode": 420
+    },
+    "/home/user/d/f.txt": "x\n"
+  },
+  "id": "l9b-s5/18-chmod-octal",
+  "steps": [
+    {
+      "script": "chmod 600 c600.txt"
+    },
+    {
+      "script": "chmod 64 c64.txt"
+    },
+    {
+      "script": "chmod 0644 c644.txt"
+    },
+    {
+      "script": "chmod 4755 c4755.txt"
+    },
+    {
+      "script": "chmod 0000 c0000.txt"
+    },
+    {
+      "script": "chmod 12345 c12345.txt"
+    },
+    {
+      "script": "chmod 0 c0.txt"
+    },
+    {
+      "script": "chmod 755 ca.txt cb.txt"
+    },
+    {
+      "script": "chmod 700 d"
+    }
+  ],
+  "tags": [
+    "s5",
+    "chmod"
+  ],
+  "title": "chmod octal modes"
+}

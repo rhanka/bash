@@ -1,0 +1,17 @@
+{
+  "id": "l6b2/type-slash-exec",
+  "title": "type slash names report executable files only",
+  "tags": ["l6b2"],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/mytool": {"content": "x\n", "mode": 420},
+    "/home/user/xtool": {"content": "x\n", "mode": 493}
+  },
+  "steps": [
+    {"script": "type /home/user/mytool"},
+    {"script": "type /home/user/xtool"},
+    {"script": "type ./xtool"},
+    {"script": "type -t /home/user/xtool; type -t /home/user/mytool"},
+    {"script": "type -p /home/user/xtool; type -P ./xtool"}
+  ]
+}

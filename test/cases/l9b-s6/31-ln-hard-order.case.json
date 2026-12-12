@@ -1,0 +1,20 @@
+{
+  "id": "l9b-s6/31-ln-hard-order",
+  "title": "hard ln without -f: existing LINK_NAME beats missing or directory TARGET",
+  "tags": ["s6", "ln"],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {"content": "M\n", "mode": 384},
+    "/home/user/harda": "alpha\n"
+  },
+  "steps": [
+    {"script": "ln missing.txt harda"},
+    {"script": "ln d harda"},
+    {"script": "ln missing.txt newhard"},
+    {"script": "ln d newdirhard"}
+  ]
+}

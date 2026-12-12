@@ -1,5 +1,5 @@
 use super::{
-    dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes,
+    finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes,
     KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply,
 };
 use crate::fiber::BYTE_CHUNK;
@@ -69,13 +69,8 @@ fn start_mode(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, forced: Mode) -> Result<
         Ok(p) => p,
         Err(poll) => return Ok(poll),
     };
-    let mut frame = GrepFrame::new(parsed, ctx.live_budget());
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    let frame = GrepFrame::new(parsed, ctx.live_budget());
+    finish_frame(ctx, frame)
 }
 
 fn push_diag(out: &mut KBytes, parts: &[&[u8]]) -> MemResult<()> {

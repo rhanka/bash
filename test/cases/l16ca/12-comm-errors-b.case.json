@@ -1,0 +1,26 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/12-comm-errors-b",
+  "title": "comm help, operand and file errors (part 2)",
+  "files": {
+    "/home/user/a.txt": "apple\nbanana\ndate\n",
+    "/home/user/b.txt": "banana\ncherry\ndate\nfig\n"
+  },
+  "steps": [
+    {
+      "script": "comm -x a.txt b.txt"
+    },
+    {
+      "script": "comm --bogus a.txt b.txt"
+    },
+    {
+      "script": "comm -- a.txt b.txt"
+    },
+    {
+      "script": "comm -0 a.txt a.txt"
+    },
+    {
+      "script": "comm -1234 a.txt a.txt"
+    }
+  ]
+}

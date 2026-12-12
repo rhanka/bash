@@ -1,0 +1,26 @@
+{
+  "id": "l16ca/07-unexpand-errors-b",
+  "title": "unexpand help, option and file errors (part 2)",
+  "steps": [
+    {
+      "script": "unexpand -t 4,",
+      "stdin": "        a\n"
+    },
+    {
+      "script": "unexpand -t",
+      "stdin": "a\n"
+    },
+    {
+      "script": "unexpand -i -t 4",
+      "stdin": "    a\n"
+    },
+    {
+      "script": "unexpand --initial -t 4",
+      "stdin": "    a\n"
+    },
+    {
+      "script": "unexpand --first-only -t 4",
+      "stdin": "        a   b\n"
+    }
+  ]
+}

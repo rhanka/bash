@@ -1,0 +1,17 @@
+{
+  "id": "l6b2/type-path-exec",
+  "title": "type PATH search honours executable bits and empty entries",
+  "tags": ["l6b2"],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/mytool": {"content": "x\n", "mode": 420},
+    "/home/user/xtool": {"content": "x\n", "mode": 493}
+  },
+  "steps": [
+    {"script": "PATH=/home/user; type mytool"},
+    {"script": "PATH=/home/user; type xtool"},
+    {"script": "PATH=/home/user:/home/user; type -a xtool"},
+    {"script": "PATH=/home/user:; type -a xtool"},
+    {"script": "PATH=:; type xtool"}
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/11-rm-scan",
+  "steps": [
+    {
+      "script": "rm -x f"
+    },
+    {
+      "script": "rm --bogus f"
+    },
+    {
+      "script": "rm -d f"
+    },
+    {
+      "script": "rm -i f"
+    },
+    {
+      "script": "rm"
+    },
+    {
+      "script": "rm -f"
+    }
+  ],
+  "tags": [
+    "s5",
+    "rm"
+  ],
+  "title": "rm option scan errors and missing operand"
+}
