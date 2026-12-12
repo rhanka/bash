@@ -2,7 +2,11 @@
 // lot BC-0) replayed on `cur` and on a feature build of 4.2, each case read against the expectation
 // committed with it (3.7, Expected results) — the snapshot the parity oracle recorded, never a fresh
 // run of today's core. A build that reproduces `cur` reproduces `cur`'s divergences from bash, and
-// those show up as `fail`: the divergence rows of `test/parity` are what makes them expected.
+// those show up as `fail`: the divergence rows of `test/parity` are what makes them expected. A
+// rejection of 3.6 counts as one only when it is the whole observable of its statement: the status and
+// the single line, nothing on standard output beyond what the statements before it print, and no entry
+// of the tree the case does not touch (`breachOf`). Otherwise the build is at fault and the case is a
+// `fail`, never an `unsupported` that would hide it.
 // Two gaps of the parity suites are mirrored here so that the reading is not polluted by them (see
 // `engineOf` and `create`).
 import { existsSync, readFileSync } from "node:fs";
@@ -11,7 +15,8 @@ import { join } from "node:path";
 import { defineCommand } from "../../../host/index.js";
 import sentropic from "../../../harness/parity/sentropic-adapter.mjs";
 import { compare, formatDiffs } from "../../../harness/parity/compare.mjs";
-import { runCase } from "../../../harness/parity/run.mjs";
+import { canonicalize } from "../../../harness/parity/canonical.mjs";
+import { diffFs, runCase } from "../../../harness/parity/run.mjs";
 import { loadCases, validateSnapshot } from "../../../harness/parity/validate.mjs";
 import { INTERNAL, rejects } from "./run.mjs";
 
@@ -39,6 +44,31 @@ function engineOf(engine, kernel) {
   return { ...rest, customCommands: [...(rest.customCommands ?? []), ...shims] };
 }
 
+/**
+ * The rejection contract of 3.6 is the whole observable of the statement that ends the exec: status 2 and
+ * the single line on standard error, nothing more on standard output, and no entry of the tree the case
+ * does not touch. The statements before it do run, so their output is a prefix of the committed step and
+ * their effects are the entries the committed expectation holds; anything beyond is the build's own and
+ * the case is no `unsupported`.
+ * @param {{at: number, stdout: string, diff: object}} reject what the rejected step emitted and changed.
+ * @param {{steps?: object[], fs?: object}} snap the committed expectation of the case.
+ * @returns {string | undefined} why the rejection is not the contract's own, `undefined` when it is.
+ */
+export function breachOf({ at, stdout, diff }, snap) {
+  const want = snap.steps?.[at]?.stdout ?? "";
+  const bad = [];
+  if (!want.startsWith(stdout)) bad.push(`standard output ${JSON.stringify(stdout)}`);
+  // A snapshot that declares no tree leaves nothing to read a change against; every other one holds the
+  // entries the case ends with, and the step of a rejection adds none of its own.
+  if (snap.fs !== undefined) {
+    const untold = Object.entries(diff)
+      .filter(([path, entry]) => snap.fs[path] === undefined || canonicalize(snap.fs[path]) !== canonicalize(entry))
+      .map(([path]) => path);
+    if (untold.length) bad.push(`files ${untold.join(", ")}`);
+  }
+  return bad.length ? `the rejection of 3.6 came with ${bad.join(" and ")}` : undefined;
+}
+
 /** An adapter on the case protocol of `harness/parity`: `cur`, or a feature build with `sh2`. */
 export function adapter({ engine = "cur", kernel } = {}) {
   const build = {
@@ -46,8 +76,11 @@ export function adapter({ engine = "cur", kernel } = {}) {
     version: sentropic.version,
     /** Set by the exec of a build that ended with the contract of 3.6: the case is `unsupported`. */
     rejected: false,
+    /** What that rejection emitted and left behind, read against the committed expectation. */
+    reject: null,
     async create(init) {
       build.rejected = false;
+      build.reject = null;
       const lim = init.engine?.executionLimits ?? {};
       const session = await sentropic.create({ ...init, engine: engineOf(init.engine, kernel) });
       // `test/parity/l4.test.mjs`: the host fs API caps a path at `maxStringLength` (EFBIG), so listing
@@ -62,19 +95,24 @@ export function adapter({ engine = "cur", kernel } = {}) {
                 throw e;
               })
           : readFs;
+      let at = 0;
       return {
         ...session,
         readFs: capped,
         async exec(step) {
           if (engine === "cur") return session.exec(step);
+          // The tree this step starts from: what the statements before the rejected one leave is theirs.
+          const before = await capped();
           const r = await session.exec({ ...step, env: { ...step.env, SENTROPIC_INTERP: engine } });
           // A build that does not implement the construct ends the exec with the contract of 3.6: the
           // step is recorded before it throws, so the run stays a classification and never a defect.
-          if (rejects({ exit: r.exitCode, err: r.stderr })) {
-            build.rejected = true;
-            throw Object.assign(new Error("unsupported"), { code: "UNSUPPORTED" });
+          if (!rejects({ exit: r.exitCode, err: r.stderr })) {
+            at++;
+            return r;
           }
-          return r;
+          build.reject = { at, stdout: r.stdout, diff: diffFs(before, await capped()) };
+          build.rejected = true;
+          throw Object.assign(new Error("unsupported"), { code: "UNSUPPORTED" });
         },
       };
     },
@@ -91,9 +129,12 @@ function expectationOf(entry) {
 }
 
 /** What one case did on one build: its result, the rejection of 3.6, or the reason the harness stopped. */
-async function outcomeOf(ad, obj) {
+async function outcomeOf(ad, obj, snap) {
   const r = await runCase(ad, obj);
-  if (ad.rejected) return { kind: "unsupported" };
+  if (ad.rejected) {
+    const breach = breachOf(ad.reject, snap);
+    return breach === undefined ? { kind: "unsupported" } : { kind: "defect", reason: breach };
+  }
   if (r.outcome === "ok") return { kind: "ok", result: r.result };
   return { kind: "defect", reason: `step ${r.defect.step}: ${r.defect.message}` };
 }
@@ -128,7 +169,8 @@ export async function classify({ engine = "cur", kernel, ids, lots = LOTS } = {}
   const out = [];
   for (const entry of loadCases(CASES).cases) {
     if (picked ? !picked.has(entry.id) : !lots.includes(entry.lot)) continue;
-    out.push({ id: entry.id, ...statusOf(expectationOf(entry), await outcomeOf(build, entry.obj)) });
+    const snap = expectationOf(entry);
+    out.push({ id: entry.id, ...statusOf(snap, await outcomeOf(build, entry.obj, snap)) });
   }
   return out;
 }
