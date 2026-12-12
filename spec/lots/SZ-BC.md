@@ -848,10 +848,10 @@ measures again. After three void CI runs the conductor returns to the owner.
 | Id | Gate | Interpreter track | Program track |
 |---|---|---|---|
 | EV1 | `K0` is byte-identical to the base build; builds are reproducible (5.8) | yes | yes |
-| EV2 | `sh2` gives the expected result, streams and side effects, on every `ok` and `err` case, and satisfies the rejection contract on every `unsupported` case | corpora A to D, replay set | corpus P, on `NAT` and on `P2` |
-| EV3 | every measured module is valid: closure rule, retention check and control (5.2, 5.3) | `C[n]`, `N[n]`, `N*[n]` | the chain of 4.8 |
-| EV4 | every test of 4.5 passes | corpora A to D | corpus P |
-| EV5 | the adversarial set passes (4.9); the fresh-seed set shows no unexplained mismatch | stage D grammar | stage P surface |
+| EV2 | `sh2` gives the expected result, streams and side effects, on every `ok` and `err` case, and satisfies the rejection contract on every `unsupported` case | corpora A to D, replay set | corpus P, on `NAT` and on `P2`; the probe cases on `P0` to `P2` |
+| EV3 | every measured module is valid: closure rule, retention check and control (5.2, 5.3) | `C[n]`, `N[n]`, `N*[n]` | the chain of 4.8, under its one map, with `A_prog` retained |
+| EV4 | every test of 4.5 passes, command polls included; a command-step miss is listed, and passes only under an owner ruling on Q12 | corpora A to D | corpus P |
+| EV5 | the adversarial set of the judges tag passes (4.9); the fresh-seed set shows no unexplained mismatch | stage D grammar | stage P surface |
 | EV6 | every timed row is valid: equal conditions, valid slopes, controls (5.6) | its rows | its rows |
 | EV7 | the rule counts of 5.8 hold | on `K` | on `K[P]` |
 | EV8 | the thresholds file, the harness, the reducer and the corpus are those of the judges tag | yes | yes |
@@ -1028,13 +1028,13 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
 | BC-2b | reducer, areas, retention set, closure rule with the pin list, stub | BC-2a | BC-1 | 600 | `node --test` on hand-built modules; then `C[A]` is a valid module on corpus A |
 | BC-2c | baseline report; workflow file | BC-2b, BC-1 | — | 200 | calibration gate KA, from CI |
 | BC-3 | speed and heap harness of 5.6 and 5.7: timings `k` and `e`, equal-conditions counters, rounds, slope and control rules, paired sampler (feature `sh2-mem`) with its two controls, thresholds check | BC-1, BC-2c | — | 700 | a CI table for `cur`, `base` and `ref` with every validity rule evaluated; judges tag |
-| BC-4a | machine of 4.3; selector; resumable compilation; quanta, meters and limits | BC-0 | BC-2a | 900 | `cargo test` with the feature: slicing and limit invariance, tick bound, overflow, resumable compile, stale epoch; work bound with the counting mode |
-| BC-4b | interface of 4.6 and its adapter; variable store; removal of the hard-coded commands | BC-4a | — | 600 | `echo`, `cat` on a host mount and `grep` pass through the facade with `sh2`; suspension matrix |
+| BC-4a | machine of 4.3; selector; resumable compilation; quanta, meters and limits | BC-0 | BC-2a | 900 | `cargo test` with the feature: slicing and limit invariance, tick bound with the reserved limit, overflow, resumable compile, stale epoch; work bound with the counting mode |
+| BC-4b | interface of 4.6 and its adapter; variable store; removal of the hard-coded commands | BC-4a | — | 600 | `echo`, `cat` on a host mount and `grep` pass through the facade with `sh2`; suspension matrix; tick and work bounds on command polls, with the step table of the fourteen commands for Q12 |
 | BC-5 | corrections N1 to N13; rejection contract | BC-4b, BC-1 | BC-2c, BC-3 | 800 | corpora A and B and the replay set pass on `sh2`; every test of 4.5; EVOL D4 tests; checkpoint KB |
 | BC-6 | stage C-lang | BC-5 | BC-3 | 1,000 | corpus C passes; `n_C`; fit file and fit tag; checkpoint KC |
 | BC-7 | stage D, under `sh2-d` only | BC-6 | — | 800 | corpus D passes; the nine fit modules are byte-identical to the fit tag; `e_D` computed by the judges; checkpoint KD |
-| BC-8a | routine machinery, image, assembler, generic primitives (build `P0`) | BC-5 | BC-6 | 800 | assembler tests; a test routine runs under `cargo test`; then `F_P` against `NAT` |
-| BC-8b | `wc`, then `cut` (builds `P1a` to `P2`) | BC-8a | BC-6 | 600 | corpus P passes on `NAT` and on `P2`; the chain of 5.3; checkpoint KP |
+| BC-8a | routine machinery, image, assembler, generic primitives, probe routine (build `P0`), under `sh2-p` only | BC-5 | BC-6 | 800 | assembler tests; the probe executes every stage P opcode under `cargo test` and its cases pass on `P0`; then `F_P` against `NAT` |
+| BC-8b | `wc`, then `cut` (builds `P1a` to `P2`); the chain map | BC-8a | BC-6 | 600 | corpus P passes on `NAT` and on `P2`; the chain of 5.3 under one map, with `A_prog` equal in `P0` to `P2`; checkpoint KP |
 | BC-8c | pack probe of 5.5; if KP stops the program track, the lot is its recorded skip | BC-8b | — | 200 | pack size, duplicated bytes and first-use time from CI, or the skip record |
 | BC-9 | combined build with `spike/sz-b1` | BC-5 | BC-3 | 200 | the rows of 5.5, or `unmeasured` with the reason |
 | BC-10 | run of the adversarial set, fresh-seed run, rule report, verdict table | BC-7, BC-8c, BC-9, freeze tag | — | 400 | verdict of section 6 from three CI jobs at the freeze tag |
@@ -1125,15 +1125,16 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | PT16 | binaryen 132 keeps every function referenced by an element segment of an exported table | one export per function of `R`, under generated names; the cost is reported by the control of 5.3 |
 | PT17 | On a fresh instance, `usage()` gives `high-water` and `used` that cover every allocation of the exec | wrap the allocator entry points with the instrumenter of 5.2 and count live bytes in the instrumented module |
 | PT18 | In `K[M]`, `usage()` arms the sampler and a reserved entry of the result environment carries its readings, with no ABI change; the top-level budget of the exec can be registered from `fiber.rs` | arm the sampler at the first allocation after `usage()` returns; carry the readings in a trace event of the feature build |
+| PT19 | A stage build is byte-identical at the fit tag and at the freeze tag when only code under `sh2-d` or `sh2-p` was added in between | compare, per module, the gzip size and the names and bodies of the `A_new` functions in the named twin; a difference in either still voids the hold-out |
 | PT13 | Each of the 120 replay ids lies inside stage B | an id outside stage B is listed and required at the first stage that contains it; an id outside stage D is replaced in the branch file before BC-5, with the reason |
 
 ## 10. Risks
 
 | Id | Risk | Tag | Control |
 |---|---|---|---|
-| K1 | Extrapolation from four stages to the whole language | U | hold-out stage D; `unproven` rule of 5.4; pessimistic projection in Z1 |
+| K1 | Extrapolation from four stages to the whole language | U | hold-out stage D on fit modules that stay byte-identical; `unproven` rule of 5.4; pessimistic projection in Z1; `SAVE_D` kept out of the rows |
 | K2 | A defect in the reducer gives a wrong baseline | U | bounded closure rule with a named cause per pinned leader, else `invalid` (5.2); hand-built module tests of BC-2a and BC-2b; retention check PT7; inclusion check PT8 |
-| K3 | Kernel proliferation: programs need a dedicated primitive per command | U | admission rule of 4.8; `cut` restricted to generic primitives; primitive inventory in the report |
+| K3 | Kernel proliferation: programs need a dedicated primitive per command | U | admission rule of 4.8; `cut` restricted to generic primitives; primitive inventory in the report; `dF` charged in the hold-out of 6.5 |
 | K4 | `awk`, `sed`, `jq` are interpreters; as programs they would be interpreted twice | U | out of the program track; kept as Rust engines at their allocations (6.2) |
 | K5 | The target depends on reductions outside the interpreter that this lot does not measure | E | measured reading of 5.5; no credit for them in any row |
 | K6 | A full rewrite must pass every parity corpus again; its cost is not measured here | unknown | replay classification of 3.7 per stage; a `go` opens a plan lot (2.7) |
@@ -1144,7 +1145,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | K11 | CI timing noise on shared runners | M (known) | rounds, valid-slope rule, controls, three jobs (5.6) |
 | K12 | Gzip is not additive: a delta depends on the code around it | E | every quantity is a difference of two working modules with the same retained functions; no floor, no stub, no proportional rule; denominators bounded below; stability rule of 5.4; second reading with `N*[n]` |
 | K13 | Bytes duplicated between an eager image and a lazy pack | U | pack probe of BC-8c; otherwise `unproven` (5.5) |
-| K14 | Compilation escapes the budgets, an effect precedes its test, or a quantum is charged twice | U | resumable compilation (4.4); quanta, loop order and test before effect (4.5); the tick bound and the independent work bound |
+| K14 | Compilation escapes the budgets, an effect precedes its test, or a quantum is charged twice | U | resumable compilation (4.4); quanta, reservation before each quantum and test before effect (4.5); the tick bound and the independent work bound, command polls included |
 | K15 | `sh2` and its corpus come from the same lanes: the corpus may fit the code | U | fresh-seed set; committed parity cases as replay; hold-out stage fixed before the code |
 | K16 | The fresh-seed set finds a defect at the very end, and every quantity is measured again | U | zero unexplained mismatch (6.1); at most two repair cycles before the owner is asked; generated set G run in every lot from BC-5 |
 | K17 | One module for `sh2` and `cur` hides a cost that only a separate module shows | E | `new-only` and `new-only*` against `cur-only` for M1, M2 and M5; `cur-only / base` reported as the effect of pruning |
@@ -1153,6 +1154,9 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | K20 | The explicit-stack front end costs more bytes or more lines than the spike's recursive emitter | U | it is inside `n_n` from stage A on; cap of BC-4a; opcode and frame counts reported |
 | K21 | `cut` and `wc` do not represent the plain-command families | U | `go` of the program track limited to the two commands (6.4); hold-out of 6.5 before any allocation changes |
 | K22 | The retention construct or the pruned current interpreter distorts a whole-file difference | U | control of 5.3; same construct in every module; second reading with `N*[n]` |
+| K23 | A repair of stage A to C code after the fit tag voids the hold-out, and Z1 stays `open` | U | generated set G and the adversarial set run in every lot from BC-5; stages D and P additive under their features; a new hold-out stage by owner decision (5.4) |
+| K24 | A Rust command works for a whole step before the slice end or the work limit is tested, and its step has no constant bound | M (read, `cut`) | composite bound and step table of 4.5; identical with the current VM; owner ruling Q12; routines of stage P have no such step |
+| K25 | The probe routine and the retained machinery raise `F_P` above what two commands need | E | by design: `F_P` prices the whole shared machinery; the probe's image bytes are reported |
 
 ## 11. Open questions and amendments
 
@@ -1171,6 +1175,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | Q9 | Approved parity PRs (about 25 commands, +65,000 B) during the test | (a) continue on the current core; (b) pause until DP-BC | (b) for commands not yet started |
 | Q10 | PR #95 | (a) keep it as the record of stage B and correct the units of its body; (b) close it in favour of `spike/sz-bc` | (a) |
 | Q11 | Program hold-out of 6.5, after a `go` of the program track | (a) open `SZ-BC-PH` with two commands chosen by the owner; (b) keep the families in Rust and adopt programs for no further command | decide at DP-BC |
+| Q12 | Step of today's Rust commands (4.5): a `run` can pass its fuel by one command step, and a command can work for one step before its charge is tested; the count itself never passes `maxWorkUnits` | (a) approve this bounded overshoot for the experiment, with the step table of lot BC-4b in the verdict; (b) require a constant step bound first: the commands are changed on `main` before lot BC-5 | (a): the step is today's behaviour with either interpreter, and `kernel/src/cmd/` is outside the experiment |
 
 ### 11.2 Amendments to SZ, applied only by an owner decision at DP-BC
 
