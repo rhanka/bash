@@ -66,6 +66,21 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   word builder (quote path); rollback is reverting the exit-env commits and the `word.rs`
   hunks, which reopens the `exit-state` case and the unterminated-quote `-W` pieces. The S6
   dependency note of the round-two review stands unchanged.
+- `BR06b1-EX3` (round three): `host/core/bytes.js` `decodeLenient` accepts the
+  `ED A0`–`ED BF` WTF-8 form of a lone UTF-16 surrogate half and emits that code unit.
+  Reason: the kernel carries astral-IFS pieces as WTF-8 bytes and the byte interface is
+  the only production path, so production parity for `l6b1-r2/unicode-ifs-*` is
+  impossible inside the kernel alone; this closes V44 instead of asking for its
+  acceptance. Impact: only byte sequences that previously fell back to one latin-1
+  character per byte decode differently (one code unit instead; `countBytes` counts
+  3 bytes for the sequence instead of 6); valid UTF-8 and every other invalid shape
+  keep the Annex D.2 fallback. Rollback: revert the `bytes.js` hunk and restore the
+  V44 row and exclusions.
+- Round-three narrowing of `BR06b1-EX2`: the `word.rs` unterminated-quote errors now
+  fire only under `parse_word` (`word_eof_strict` on the standalone-word parser), so
+  ordinary word building keeps its previous acceptance; the spawn-time result-env
+  merge reports failure through the existing `failed` path instead of failing
+  `spawn` itself.
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
@@ -103,3 +118,15 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
 - Allow `test/cases/l6b1-r2/**`, `test/parity/l6b1-r2.test.mjs` and the V44 row/exclusions.
 - Slice size caps follow the owner decision of 11/12 (spec amendment on `main`); no feature is
   removed for size.
+
+## PR #138 round-three follow-up
+
+- Close finding 3 (prospective work accounting) in the alias, variable, listing and
+  PATH-name generators, with discriminating budget tests.
+- Close finding 1 by restoring production parity for the astral IFS cases under
+  `BR06b1-EX3` (host WTF-8 decoding); V44 is removed once the strict replay passes.
+- Narrow `BR06b1-EX2` as declared above; acceptance of the remaining shared-path
+  changes is still requested from the conductor.
+- Record the exact scalar-after-`unset` oracle under `test/cases/l6b1-r3/**` as a
+  deferred L6a-2 replay (the kernel scalar path stays pinned by the native test);
+  acceptance of that deferment is requested from the conductor.
