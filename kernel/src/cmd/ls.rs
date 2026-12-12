@@ -122,14 +122,6 @@ impl Frame {
         Ok(())
     }
 
-    fn append_block(&mut self, block: &[u8]) -> Result<(), Fail> {
-        if block.is_empty() { return Ok(()); }
-        if self.emitted { self.out.try_push(b'\n')?; }
-        self.out.try_extend_from_slice(block)?;
-        self.emitted = true;
-        Ok(())
-    }
-
     fn typed_at(&self, idx: usize) -> &[u8] {
         match self.op_idx.get(idx) {
             Some(&ai) => if ai == usize::MAX { b".".as_slice() } else { self.args.get(ai).map_or(b"".as_slice(), KBytes::as_slice) },
@@ -207,40 +199,18 @@ impl Frame {
     }
 
     #[inline(never)]
-    fn render_directory(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        let mut block = KVec::new_in(ctx.live_budget());
+    fn render_directory_head(&mut self) -> Result<(), Fail> {
+        if self.cur.headed || self.opts.long {
+            begin_block(&mut self.out, &mut self.emitted, &mut self.block_started)?;
+        }
         if self.cur.headed {
-            block.try_extend_from_slice(&self.cur.path)?;
-            block.try_extend_from_slice(b":\n")?;
+            self.out.try_extend_from_slice(&self.cur.path)?;
+            self.out.try_extend_from_slice(b":\n")?;
         }
         if self.opts.long {
-            block.try_extend_from_slice(b"total ")?;
-            push_plain_u64(&mut block, self.entries.len() as u64)?;
-            block.try_push(b'\n')?;
-        }
-        for p in 0..self.order.len() {
-            if let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) {
-                if let Some(e) = self.entries.as_slice().get(i) { render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?; }
-            }
-        }
-        self.append_block(&block)?;
-        if self.opts.recursive {
-            for p in (0..self.order.len()).rev() {
-                let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) else { continue; };
-                let Some(e) = self.entries.as_slice().get(i) else { continue; };
-                if e.pseudo { continue; }
-                let is_dir = match e.node.kind {
-                    Kind::Dir => true,
-                    Kind::Symlink => e.followed.is_some_and(|s| s.kind == Kind::Dir),
-                    Kind::File => false,
-                };
-                if !is_dir { continue; }
-                let mut path = KVec::new_in(ctx.live_budget());
-                path.try_extend_from_slice(&self.cur.path)?;
-                path.try_push(b'/')?;
-                path.try_extend_from_slice(&e.name)?;
-                self.stack.try_push(DirJob { path, operand: self.cur.operand, depth: self.cur.depth.saturating_add(1), headed: true, dir_stat: e.followed.unwrap_or(e.node) })?;
-            }
+            self.out.try_extend_from_slice(b"total ")?;
+            push_plain_u64(&mut self.out, self.entries.len() as u64)?;
+            self.out.try_push(b'\n')?;
         }
         Ok(())
     }
@@ -493,6 +463,10 @@ impl Frame {
                                 return Ok(CmdPoll::Yield);
                             }
                         }
+                        3 => {
+                            if !self.render_step(ctx)? { return Ok(CmdPoll::Yield); }
+                            self.sub = 0;
+                        }
                         _ => {
                             loop {
                                 if self.follow_idx >= self.entries.len() { break; }
@@ -500,7 +474,11 @@ impl Frame {
                                     Some(e) => !e.pseudo && e.followed.is_none() && e.node.kind == Kind::Symlink && (self.opts.long || self.opts.recursive),
                                     None => false,
                                 };
-                                if !need { self.follow_idx = self.follow_idx.saturating_add(1); continue; }
+                                if !need {
+                                    if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                                    self.follow_idx += 1;
+                                    continue;
+                                }
                                 let mut p = KVec::new_in(ctx.live_budget());
                                 p.try_extend_from_slice(&self.cur.path)?;
                                 p.try_push(b'/')?;
@@ -514,10 +492,8 @@ impl Frame {
                                 }
                                 self.follow_idx = self.follow_idx.saturating_add(1);
                             }
-                            self.render_directory(ctx)?;
-                            self.entries.clear();
-                            self.order.clear();
-                            self.sub = 0;
+                            self.render_directory_head()?;
+                            self.sub = 3;
                         }
                     }
                 }

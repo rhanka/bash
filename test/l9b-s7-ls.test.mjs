@@ -131,3 +131,22 @@ test("l9b-s7 mounted listing errors follow operand order after stdout", async ()
   assert.equal(r.stderr,
     "ls: z: Permission denied\nls: missing: No such file or directory\nls: a: Permission denied\n");
 });
+
+test("l9b-s7 size sorting stays within bounded work and charges traversal", async () => {
+  const names = Array.from({ length: 2048 }, (_, i) => `f${String(i).padStart(4, "0")}`);
+  const files = Object.fromEntries(names.map((name, i) => [`/d/${name}`, "x".repeat(i)]));
+  const options = { cwd: "/d", files };
+  const bounded = new Bash({
+    ...options, executionLimits: { maxWorkUnits: 180_000, maxTraversalWork: 120_000 },
+  });
+  const sorted = await bounded.exec("ls -S");
+  assert.equal(sorted.exitCode, 0, sorted.stderr);
+  assert.equal(sorted.stdout, names.toReversed().join("\n") + "\n");
+
+  // The scan alone fits. Sorting must charge the same traversal budget.
+  const limited = new Bash({ ...options, executionLimits: { maxTraversalWork: 16_384 } });
+  const overflow = await limited.exec("ls -S");
+  assert.equal(overflow.exitCode, 126);
+  assert.equal(overflow.stdout, "");
+  assert.equal(overflow.stderr, "bash: maxTraversalWork exceeded\n");
+});
