@@ -1,8 +1,8 @@
 # Lot SZ-BC — Feasibility test of the bytecode core, built on spike C0 (`sh2`)
 
-Lot spec for a measured experiment, not for a shipped feature. Revision 6: it answers the blocking finding
-of the fifth review of PR #142 and keeps the experiment of revisions 2 to 5, built on the two spikes that
-already exist, C0 (PR #95, `sh2`) and B1 (PR #93, Rust families). Authorities: `rules/MASTER.md`;
+Lot spec for a measured experiment, not for a shipped feature. Revision 7 addresses the remaining
+finalization finding from round 6 of PR #142. The experiment extends C0 (PR #95, `sh2`) and measures it
+alongside B1 (PR #93, Rust families). Authorities: `rules/MASTER.md`;
 `spec/lots/SZ.md` ("SZ": budget tree of section 2, interpreter paths of section 6, gates of section 8,
 spikes of 6.4 and 9.2);
 `spec/SPEC_EVOL_BASH_SANDBOX.md` ("EVOL": D4, D7, D20, D21, D22, Annex H); the size map of lane
@@ -41,12 +41,15 @@ differ, section 11.2 lists the amendment. Nothing in SZ is amended before the ow
   - The heap sampler runs after every update of the allocator counter or of the budget counter, and
     separates the bytes that the exec owns from the net growth of the heap (5.7).
   - `dF` of the program hold-out is a difference of two modules reduced with one map (6.5).
-- **What revision 6 changes.**
+- **What revision 6 changed.**
   - The freeze tag and lot BC-10 depend on the tracks that are complete, not on a fixed list of lots. A
     track is `complete`, `stopped` or `not run`; every lot that does not run has a record (7.4).
   - A checkpoint stops the tracks of its row only. The program track can reach a verdict on the stage C
     loop with the interpreter track `stopped`, and the interpreter track can reach one with the program
     track `stopped` or `not run` (6.1, 6.4, 7.3).
+- **What revision 7 changes.** An owner stop decision can give an unmerged lot the `abandoned`
+  disposition. The freeze can proceed when no complete track depends on that lot, and the record
+  preserves the failed exit gate and its evidence (7.4).
 - **Outcome.** One verdict table (section 6), backed by CI measurements. No byte of the shipped package
   changes.
 - **Branch.** Integration branch `spike/sz-bc`, started from `spike/sz-c0`; one branch per builder lot
@@ -129,13 +132,14 @@ Two corrections to the figures quoted from PR #95:
 | Core delta for the `k.*` exports | +177 B raw, +133 B gzip | L |
 | Core delta for the table dispatch of `grep` | +4,680 B raw, +1,993 B gzip | L |
 | `kapi_proj` | 354 B | L; computed while 11 of the 13 `k.*` services are stubs: SZ P8 stays (U) |
-| `P_total` with the pilots | 446,839 B = monolith 419,705 + families 27,134 | L; the regex engine is present twice, in `re` and in the core |
+| B1 pilot Wasm sum (reported as `P_total` in PR #93) | 446,839 B = core 419,705 + pilots 27,134 | L, gzip-9; includes test-only `tp` |
 | Call cost, M4 `grep -c`, split against monolith | one sample: 0.221 ms against 0.209 ms | L, info only |
 | M2 with families, M1c, RSS, browser | not measured | — |
 | Second Rust target `wasm32-unknown-unknown` | required by the link | L (OD2) |
 
-B1 shows that the link works and that a module costs a few hundred bytes. It does not reduce the total by
-itself: the families contain today's code, and the 27,134 B above are a second copy of the regex engine.
+B1 shows that the link works and that a module costs a few hundred bytes. The pilot sum includes the full
+regex engine in `re` and a second copy in the core. The measurement script sums the core and the four Wasm
+pilots. The SZ package budget also counts JS and covers the full parity command set (5.5).
 
 ### 2.4 What PR #95 leaves unmeasured, and the cause found in the spike
 
@@ -812,8 +816,11 @@ the removal of the snapshot (OD12).
   probe of lot BC-8c measures a lazy pack: its file size, the bytes duplicated between the eager image and
   the pack, and the first-use time. Without the probe, any lazy-pack saving reads `unproven`.
 - **Combined build (lot BC-9).** A merge of `spike/sz-bc` and `spike/sz-b1`: `grep` runs from `sh2` through
-  the interface into the `re` family. Reported: the per-file gzip sum of that build and M4 `grep -c`. If the
-  merge cannot be built inside the lot cap, the rows read `unmeasured` with the reason.
+  the interface into the `re` family. Report the gzip-9 size of the combined core and each family file,
+  with test-only `tp` identified, and M4 `grep -c`. For the SZ budget, sum the JS graph, the combined core and
+  each shipped family once, then account for missing parity commands and reserve as separate terms. Count
+  both regex copies for as long as both are linked. If the merge cannot be built inside the lot cap, the
+  rows read `unmeasured` with the reason.
 
 ### 5.6 Speed
 
@@ -1189,9 +1196,8 @@ BC-1, BC-2a and BC-4a can start together after BC-0 (disjoint paths: `proto/bc/c
 changed lines: 3,300 for the corpus and the instruments, 4,100 for the interpreter track, 1,600 for the
 program track, 600 for the combined build and the verdict.
 
-The table gives the dependencies of a lot that runs. A lot that does not run has a skip record (7.4), and
-neither the freeze tag nor lot BC-10 waits for it. Lot BC-0 also commits the track file of 7.4, with the
-plan.
+The table gives the dependencies of a lot that runs. An unmerged lot can receive a `skipped` or `abandoned`
+disposition under 7.4. Lot BC-0 also commits the track file of 7.4, with the plan.
 
 ### 7.3 Checkpoints: preliminary stops
 
@@ -1222,8 +1228,8 @@ plan.
 
 ### 7.4 Finalization per track
 
-The freeze tag and lot BC-10 wait for the tracks that are complete. They wait for no lot of a track that
-is `stopped` or `not run`.
+The freeze tag and lot BC-10 require the merged lots of each complete track, the combined build lot BC-9,
+and a recorded disposition for each remaining unmerged lot.
 
 - **Track file.** `proto/bc/reports/tracks.md`, committed by lot BC-0 and append-only afterwards. Its
   first entry is the plan: the tracks that the owner's answers to Q5 and Q7 put in the experiment. The
@@ -1231,14 +1237,21 @@ is `stopped` or `not run`.
   leaves out is `not run`. Under Q5 (c) the plan ends at KB: both tracks are stopped there, whatever KB
   reads, by a stop record that names the plan.
 - **Stop record.** One entry per stop: the checkpoint, the tracks stopped, the condition with its
-  measured values, their CI runs and the commit, and the lots that will not run. The owner choice of 7.3
+  measured values, their CI runs and the commit, and the lots omitted or halted. The owner choice of 7.3
   is appended when it is made. A decision to continue names the record and the tracks that it restarts;
   those tracks are in progress again. The owner can also stop a track outside a checkpoint, for instance
   on a lot over its cap (7.1): the record then names that decision in place of a checkpoint.
-- **Skip record.** One entry per lot that does not run: the lot, its cause, the feature that holds no
-  code as a result (`sh2-d`, `sh2-p`), and the gates and rows that do not exist. The cause is the plan
-  or a stop record, and nothing else. A lot that misses its exit gate is not skipped: it stops and
-  reports (7.1).
+- **Skip record (`skipped`).** One entry per lot that never starts because of the plan or a stop record.
+  It names the lot, the cause, the omitted feature code, and the gates and rows left unmeasured.
+- **Abandonment record (`abandoned`).** One entry per started, unmerged lot whose work ends under an
+  owner decision to leave its track `stopped`. It names the lot, the stop record and owner decision, and
+  the unmerged commit if one exists. If the lot failed its exit gate, the entry preserves the failed gate,
+  its observed results and the evidence (CI runs and commit, or the lot report for a non-CI gate). If the
+  gate was never evaluated, the entry records that status. The disposition leaves the gate result intact
+  and is eligible for the freeze only when no complete track depends on the lot, directly or transitively.
+- **Reopening a lot.** When the owner restarts a track, the conductor appends a reopening entry for
+  each `skipped` or `abandoned` lot that the track still needs. From that point the earlier disposition
+  remains in the history and no longer counts for a freeze. The lot must pass its exit gate before merge.
 - **Who writes.** The conductor, in a PR against `spike/sz-bc` that changes the track file only. No
   builder lane writes an entry, and the entries count against no cap.
 
@@ -1261,16 +1274,19 @@ BC-5. Lot BC-9 belongs to no track: it is required whenever a tag is set, and it
 - **Freeze tag.** The conductor sets `sz-bc-freeze` when the three conditions hold:
   1. every track of the plan is `complete` or `stopped`, and at least one is `complete`;
   2. lot BC-9 is merged;
-  3. every lot from BC-0 to BC-9 is merged or has a skip record.
+  3. every lot from BC-0 to BC-9 is merged, or has an active `skipped` or `abandoned` disposition and no
+     complete track depends on it.
 
-| Interpreter | Programs | Cause | Lots with a skip record | Merged before the tag |
+| Interpreter | Programs | Cause | Dispositions of unmerged lots | Merged before the tag |
 |---|---|---|---|---|
 | `complete` | `complete` | — | none | BC-7, BC-8c, BC-9 |
-| `complete` | `not run` | Q5 (b) or Q7 (b) | BC-8a, BC-8b, BC-8c | BC-7, BC-9 |
-| `complete` | `stopped` | KP | BC-8c | BC-7, BC-8b, BC-9 |
-| `stopped` | `complete` | KC; or KB, with the program track alone restarted by the owner | BC-7 | BC-6, BC-8c, BC-9 |
+| `complete` | `not run` | Q5 (b) or Q7 (b) | BC-8a, BC-8b, BC-8c `skipped` | BC-7, BC-9 |
+| `complete` | `stopped` | KP | BC-8c `skipped` if unstarted, `abandoned` if started and the owner stops its work | BC-7, BC-8b, BC-9 |
+| `complete` | `stopped` | BC-8b fails its exit gate and the owner stops the program track | BC-8b `abandoned`, BC-8c `skipped` | BC-7, BC-9 |
+| `stopped` | `complete` | KC; or KB, with the program track alone restarted by the owner | BC-7 `skipped` if unstarted, `abandoned` if started and the owner stops its work | BC-6, BC-8c, BC-9 |
+| `stopped` | `complete` | BC-7 fails its exit gate and the owner stops the interpreter track | BC-7 `abandoned` | BC-6, BC-8c, BC-9 |
 | `stopped` | `complete` | KD | none: BC-7 is merged, and its code stays under `sh2-d` | BC-7, BC-8c, BC-9 |
-| `stopped` | `stopped` or `not run` | KA or KB; KC or KD with KP, Q5 (b) or Q7 (b); Q5 (c) | every lot that is not merged | no freeze tag |
+| `stopped` | `stopped` or `not run` | KA or KB; KC or KD with KP, Q5 (b) or Q7 (b); Q5 (c) | entries for unmerged lots follow the rules above | no freeze tag |
 
 - **What the tag measures.** The gates of 6.1 and the rows of 6.2 and 6.3 of each complete track, and no
   verdict quantity of another track. The fresh-seed set draws its scripts for the complete tracks only
@@ -1385,7 +1401,7 @@ proto/bc/reports/**                  lot reports, thresholds file, track file, f
 | K24 | A Rust command works for a whole step before the slice end or the work limit is tested, its step has no constant bound, or it works on after a positive yield check | M (read, `cut`) | composite bound, yield discipline and step table of 4.5; work limit tested per charge, never per poll; identical with the current VM; owner ruling Q12; routines of stage P have no such step |
 | K26 | A heap gap escapes the sampler: it opens at a budget update, or a release of earlier memory hides it in the net growth | U | a sample after every update of either counter; block set with `x` and `p`; identity `da = x - p` as a control (5.7) |
 | K25 | The probe routine and the retained machinery raise `F_P` above what two commands need | E | by design: `F_P` prices the whole shared machinery; the probe's image bytes are reported |
-| K27 | A lot is left out to avoid its gate, or the verdict of one track is read as a verdict on the other | — | two causes only for a skip, and records written by the conductor alone (7.4); a `stopped` track never receives a verdict (7.3); outcome rows of 6.4 for a `stopped` interpreter track |
+| K27 | A lot is left out to avoid its gate, or the verdict of one track is read as a verdict on the other | — | conductor records every skip and every owner-authorized abandonment with its gate result; the freeze checks dependencies of complete tracks (7.4); a `stopped` track has no verdict (6.4, 7.3) |
 
 ## 11. Open questions and amendments
 
