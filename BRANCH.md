@@ -44,3 +44,11 @@ set of 4.9 and the calibration cases of 4.5, so that every later lot measures on
   with the case instead of a fresh `cur` run (B3); the memory reading of 4.9 covers every input, with
   the raw byte entry of the kernel (B7). Lot gate: `node --test proto/bc/test/*.test.mjs` 21 of 22 with
   the frozen set skipped, replay 240 of 240 on `cur`, `511,518 B` gzip-9 and `3,474` panic sites, delta 0.
+- [x] **Lot 6 — Review fix round 3**: the blocking findings of the third review. A removal is an effect of
+  the case like a creation or a change, on the host-mount fixture and on the in-kernel VFS alike, with a
+  regression test over the three and one case per tree in stage B (B2, B5); the file cases of the
+  `unsupported` set run on the host-mount fixture like every other file case, re-recorded (B1); a
+  rejection of 3.6 counts as `unsupported` only when it is the whole observable of its statement — status
+  and single line, no output beyond the statements before it, no entry the case does not hold — and a
+  `fail` otherwise (B3). Lot gate: `node --test proto/bc/test/*.test.mjs` 24 of 25 with the frozen set
+  skipped, replay 242 of 242 on `cur`, `511,518 B` gzip-9 and `3,474` panic sites, delta 0.
