@@ -3,12 +3,14 @@
 // standard error, exit status, limit name. Side effects: the final tree of the host-mount fixture
 // (path, kind, bytes), the ordered mutating host requests with their complete operands and payloads,
 // the paths read through the host, and the final tree of the in-kernel VFS read back through
-// `vfs.op` `all-paths` and `read-file` (point PT14).
+// `vfs.op` `all-paths` and `read-file` (point PT14). The selector of 4.2 is the reserved
+// `SENTROPIC_INTERP` entry of the exec environment: the runner adds it alone and never records it.
+import { readFileSync } from "node:fs";
 import { readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { Bash, InMemoryFs } from "../../../host/index.js";
-import { inputOf, loadDir, loadSet, writeSet } from "./case.mjs";
+import { inputOf, loadDir, loadSet, STAGES, writeSet } from "./case.mjs";
 
 export const INTERNAL = Symbol.for("@sentropic/bash.internal");
 const HAND = fileURLToPath(new URL("../corpus/hand/", import.meta.url));
@@ -27,6 +29,10 @@ const LIMITS = [
   ["maxLiveBytes", /live byte limit exceeded/],
 ];
 const MUTATING = new Set(["write-file", "mkdir", "remove", "copy", "rename", "symlink", "hard-link", "chmod", "utimes", "create-exclusive", "write-lazy"]);
+/** Stage selectors of 3.1: A inside B inside C inside D, and P built on C. */
+export const CUMULATIVE = { A: ["A"], B: ["A", "B"], C: ["A", "B", "C"], D: ["A", "B", "C", "D"], P: ["A", "B", "C", "P"] };
+/** The rejection contract of 3.6: status 2 and one line `sh2: unsupported` on standard error. */
+export const rejects = (r) => r.exit === 2 && /^sh2: unsupported\n?$/.test(r.err);
 
 /** File bytes as text when they round-trip UTF-8, as base64 otherwise: lossless either way. */
 function content(v) {
@@ -104,21 +110,31 @@ function limitOf(r) {
 
 /**
  * Runs one case and returns its recorded result. `engine` selects the interpreter: `cur` (default)
- * or `sh2`, which only adds the reserved environment entry of 4.2.
+ * or `sh2`, which only adds the reserved environment entry of 4.2. `kernel` is a feature build as
+ * `test/kt.mjs` loads it (`{instantiate, module}`), through the facade's internal kernel option.
  */
-export async function runCase(c, { engine = "cur", capture = true } = {}) {
+export async function runCase(c, { engine = "cur", kernel, capture = true, memory } = {}) {
   const reqs = [];
   let vfs = null;
+  let instance = null;
   const fixture = c.host ? new InMemoryFs(c.files ?? {}) : null;
   // `snapshotCapture` is the documented way for a capture tool to take the ordinary setup path: the
-  // restored default shell keeps its VFS out of the harness, and PT14 reads that VFS.
+  // restored default shell keeps its VFS out of the harness, and PT14 reads that VFS. `memory` sets
+  // the ceiling of the instance and reads its high-water mark, the reading of 4.9.
   const hooks = {
     snapshotCapture: true,
+    ...(memory === undefined ? {} : { ceilingBytes: memory }),
     onHostCall: (r) => reqs.push(r),
     onEngine(e) {
+      if (memory !== undefined) instance = e;
+      const create = e.Shell.create;
+      e.Shell.create = function (v, config) {
+        vfs = v;
+        return create.call(e.Shell, v, config);
+      };
     },
   };
-  const options = { env: c.env, cwd: c.cwd, executionLimits: c.limits, [INTERNAL]: hooks };
+  const options = { env: c.env, cwd: c.cwd, executionLimits: c.limits, [INTERNAL]: { ...hooks, ...(kernel ? { kernel } : {}) } };
   if (fixture) options.fs = fixture;
   else if (c.files) options.files = c.files;
   const bash = new Bash(options);
@@ -133,16 +149,26 @@ export async function runCase(c, { engine = "cur", capture = true } = {}) {
   if (read.length) result.hread = read;
   if (capture) result.host = fixture ? await hostTree(fixture) : null;
   if (capture) result.vfs = kernelTree(vfs);
+  // After the exec: the peak of the instance, against the ceiling the case configured.
+  if (memory !== undefined) {
+    const u = instance.usage();
+    result.mem = { ceiling: Number(u.ceiling), highWater: Number(u.highWater) };
+  }
   return JSON.parse(JSON.stringify(result));
 }
 
+/** A feature build loaded through the internal kernel option: the module and its binding. */
+export async function kernelOf(core, js = core.replace(/\.core\.wasm$/, ".js")) {
+  return { module: new WebAssembly.Module(readFileSync(core)), instantiate: (await import(pathToFileURL(js).href)).instantiate };
+}
+
 /** Records every case of the hand-written sets, in place, and reports the outcome distribution. */
-export async function record({ engine = "cur", dir = HAND } = {}) {
+export async function record({ engine = "cur", kernel, dir = HAND } = {}) {
   const seen = new Map();
   for (const file of readdirSync(dir).filter((f) => f.endsWith(".jsonl")).sort().map((f) => join(dir, f))) {
     const cases = loadSet(file);
     for (const c of cases) {
-      c.expect = await runCase(inputOf(c), { engine });
+      c.expect = await runCase(inputOf(c), { engine, kernel });
       const key = `${c.class}/${c.expect.exit}`;
       seen.set(key, (seen.get(key) ?? 0) + 1);
     }
@@ -151,27 +177,35 @@ export async function record({ engine = "cur", dir = HAND } = {}) {
   return seen;
 }
 
-/** Replays every case: `times` runs must agree with each other and with the recorded expectation. */
-export async function replay({ engine = "cur", dir = HAND, times = 2 } = {}) {
-  const cases = loadDir(dir);
+/**
+ * Replays the cumulative stage corpus of a build: `times` runs must agree with each other and, for
+ * `cur`, with the recorded expectation. On a feature build a case of class `unsupported` answers to
+ * the rejection contract of 3.6 instead, and every other class to the expectation of today's core.
+ */
+export async function replay({ engine = "cur", kernel, dir = HAND, stage, times = 2 } = {}) {
+  const stages = stage ? CUMULATIVE[stage] ?? [stage] : STAGES;
+  const cases = loadDir(dir).filter((c) => c.class === "unsupported" || stages.includes(c.stage));
+  const contract = engine !== "cur";
   const failures = [];
   for (const c of cases) {
     const runs = [];
-    for (let i = 0; i < times; i++) runs.push(await runCase(inputOf(c), { engine }));
+    for (let i = 0; i < times; i++) runs.push(await runCase(inputOf(c), { engine, kernel }));
     const actual = JSON.stringify(runs[0]);
     if (new Set(runs.map((r) => JSON.stringify(r))).size !== 1) failures.push({ id: c.id, why: "the runs differ" });
-    else if (c.expect === undefined) failures.push({ id: c.id, why: "no recorded expectation" });
+    else if (contract && c.class === "unsupported") {
+      if (!rejects(runs[0])) failures.push({ id: c.id, why: `no rejection of 3.6: ${actual}` });
+    } else if (c.expect === undefined) failures.push({ id: c.id, why: "no recorded expectation" });
     else if (JSON.stringify(c.expect) !== actual) failures.push({ id: c.id, why: `expected ${JSON.stringify(c.expect)} got ${actual}` });
   }
   return { cases, failures };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [command = "replay", engine = "cur"] = process.argv.slice(2);
+  const [command = "replay", engine = "cur", stage] = process.argv.slice(2);
   if (command === "record") {
     for (const [key, n] of await record({ engine })) console.log(`recorded ${key}: ${n}`);
   } else {
-    const { cases, failures } = await replay({ engine });
+    const { cases, failures } = await replay({ engine, stage });
     for (const f of failures) console.error(`FAIL ${f.id}: ${f.why}`);
     console.log(`replay: ${cases.length} cases, ${cases.length - failures.length} passed, ${failures.length} failed`);
     process.exitCode = failures.length === 0 ? 0 : 1;
