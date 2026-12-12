@@ -51,7 +51,8 @@ conductor-delegated prerequisite before code.
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- `BR06b1-EX1` (declared by this lane, pending conductor approval): update stale expectations in
+- `BR06b1-EX1` ([approved by the conductor on PR #130](https://github.com/rhanka/bash/pull/130#issuecomment-7641410620)):
+  update stale expectations in
   `kernel/src/fiber/tests.rs` (2 assertions and 1 comment) and `kernel/src/fiber/cond_tests.rs`
   (1 assertion) that encode pre-S1 `test`/`[` behaviour. Reason: the deliberate spec 5.1 behaviour
   changes (empty path stats the cwd for `test`/`[`, invalid integer operands exit 2, unknown
@@ -61,6 +62,10 @@ conductor-delegated prerequisite before code.
   expectation lines and the comment.
 
 ## Plan / Todo (lot-based)
+- [x] **PR #130 round 5 registry investigation**
+  - [x] Confirm `origin/main` is merged and the PR merge tree matches the branch tree.
+  - [x] Confirm a clean build generates 328 unique coverage features. The registry inputs
+    match `origin/main`, which already registers `test` and `[`.
 - [ ] **PR #130 review round 3 follow-up**
   - [ ] Record strict oracle cases for operator-shaped binary operands.
   - [ ] Charge work before scanning `test` and `[` operands and cover the work limit directly.
