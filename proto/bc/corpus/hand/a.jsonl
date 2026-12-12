@@ -1,0 +1,40 @@
+{"id":"a/echo-hi","stage":"A","class":"ok","script":"echo hi","expect":{"out":"hi\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/echo-args","stage":"A","class":"ok","script":"echo one two three","expect":{"out":"one two three\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/echo-quoted-space","stage":"A","class":"ok","script":"echo \"a  b\"","expect":{"out":"a  b\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/echo-single-quote","stage":"A","class":"ok","script":"echo 'a $HOME b'","expect":{"out":"a $HOME b\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/echo-empty-arg","stage":"A","class":"ok","script":"echo \"\" | cat","expect":{"out":"\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/true-status","stage":"A","class":"ok","script":"true; echo $?","expect":{"out":"0\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/false-status","stage":"A","class":"ok","script":"false; echo $?","expect":{"out":"1\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/exit-code","stage":"A","class":"ok","script":"exit 3","expect":{"out":"","err":"","exit":3,"vfs":{}}}
+{"id":"a/assign-echo","stage":"A","class":"ok","script":"v=1; echo $v","expect":{"out":"1\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/assign-brace","stage":"A","class":"ok","script":"name=x; echo ${name}y","expect":{"out":"xy\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/assign-unset","stage":"A","class":"ok","script":"echo \"[$unset]\"","expect":{"out":"[]\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/assign-chain","stage":"A","class":"ok","script":"a=1 b=2; echo $a$b","expect":{"out":"12\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/pipeline-two","stage":"A","class":"ok","script":"echo hi | cat","expect":{"out":"hi\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/pipeline-three","stage":"A","class":"ok","script":"printf 'a\\nb\\n' | cat | wc -l","expect":{"out":"2\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/pipeline-status","stage":"A","class":"ok","script":"false | true; echo $?","expect":{"out":"0\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/list-and","stage":"A","class":"ok","script":"true && echo yes","expect":{"out":"yes\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/list-or","stage":"A","class":"ok","script":"false || echo no","expect":{"out":"no\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/not-status","stage":"A","class":"ok","script":"! false; echo $?","expect":{"out":"0\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/if-true","stage":"A","class":"ok","script":"if true; then echo t; fi","expect":{"out":"t\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/if-else","stage":"A","class":"ok","script":"if false; then echo t; else echo f; fi","expect":{"out":"f\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/if-nested","stage":"A","class":"ok","script":"if true; then if false; then echo a; else echo b; fi; fi","expect":{"out":"b\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/while-state","stage":"A","class":"ok","script":"v=1; while [ \"$v\" = 1 ]; do echo once; v=0; done","expect":{"out":"once\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/for-words","stage":"A","class":"ok","script":"for w in a b c; do echo $w; done","expect":{"out":"a\nb\nc\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/for-empty","stage":"A","class":"ok","script":"for w in; do echo never; done; echo after","expect":{"out":"after\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/positional-count","stage":"A","class":"ok","script":"set -- a b; echo $#","expect":{"out":"2\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/positional-first","stage":"A","class":"ok","script":"set -- a b; echo $1 $2","expect":{"out":"a b\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/positional-zero","stage":"A","class":"ok","script":"echo $0","expect":{"out":"bash\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/grep-count","stage":"A","class":"ok","script":"printf 'a\\nb\\na\\n' | grep -c a","expect":{"out":"2\n","err":"","exit":0,"vfs":{}}}
+{"id":"a/cat-fixture","stage":"A","class":"ok","script":"cat in.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"one\ntwo\n"},"expect":{"out":"one\ntwo\n","err":"","exit":0,"host":{},"hread":["/w/in.txt"],"vfs":{}}}
+{"id":"a/ls-fixture","stage":"A","class":"ok","script":"ls /w","host":true,"cwd":"/w","files":{"/w/in.txt":"x","/w/sub/y":"y"},"expect":{"out":"in.txt\nsub\n","err":"","exit":0,"host":{},"vfs":{}}}
+{"id":"a/err-unknown-command","stage":"A","class":"err","script":"nosuchcmd","expect":{"out":"","err":"bash: nosuchcmd: command not found\n","exit":127,"vfs":{}}}
+{"id":"a/err-cat-missing","stage":"A","class":"err","script":"cat missing.txt","expect":{"out":"","err":"cat: missing.txt: No such file or directory\n","exit":1,"vfs":{}}}
+{"id":"a/err-unclosed-quote","stage":"A","class":"err","script":"echo \"abc","expect":{"out":"","err":"bash: line 1: unexpected EOF while looking for matching `\"'\n","exit":2,"vfs":{}}}
+{"id":"a/err-if-unclosed","stage":"A","class":"err","script":"if true; then echo x","expect":{"out":"","err":"bash: syntax error: Parse error at 1:21: Expected FI, got EOF\n","exit":2,"vfs":{}}}
+{"id":"a/err-for-unclosed","stage":"A","class":"err","script":"for w in a b; do echo $w","expect":{"out":"","err":"bash: syntax error: Parse error at 1:25: Expected DONE, got EOF\n","exit":2,"vfs":{}}}
+{"id":"a/err-bad-option","stage":"A","class":"err","script":"wc -Z","expect":{"out":"","err":"wc: invalid option -- 'Z'\n","exit":1,"vfs":{}}}
+{"id":"a/err-limit-loop","stage":"A","class":"err","script":"while true; do echo x; done","limits":{"maxLoopIterations":3},"expect":{"out":"x\nx\nx\n","err":"bash: while loop: too many iterations (3), increase executionLimits.maxLoopIterations\n","exit":126,"limit":"maxLoopIterations","vfs":{}}}
+{"id":"a/err-limit-commands","stage":"A","class":"err","script":"echo a; echo b; echo c","limits":{"maxCommandCount":2},"expect":{"out":"a\nb\n","err":"bash: too many commands executed (>2), increase executionLimits.maxCommandCount\n","exit":126,"limit":"maxCommandCount","vfs":{}}}
+{"id":"a/err-limit-output","stage":"A","class":"err","script":"echo aaaaaaaaaaaaaaaaaaaa","limits":{"maxOutputSize":8},"expect":{"out":"","err":"bash: pipeline: total output size exceeded (>8 bytes), increase executionLimits.maxOutputSize\n","exit":126,"limit":"maxOutputSize","vfs":{}}}
+{"id":"a/err-leading-semicolon","stage":"A","class":"err","script":"; echo x","expect":{"out":"","err":"bash: syntax error: Parse error at 1:1: syntax error near unexpected token `;'\n","exit":2,"vfs":{}}}
