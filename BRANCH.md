@@ -34,32 +34,22 @@ Stacked on that tip; `date` + `support/date_parse` stay in the S2c follow-up.
     `harness/**`, `DIVERGENCES.md`, `test/parity/exclusions.json`, `size-budget.json`,
     `spec/lots/L9b.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed)**:
-  - None.
+  - `kernel/src/fiber/vars.rs`: bare expansion of a scalar that coexists with an array.
+  - `kernel/src/fiber/vm.rs`: preserve that scalar during later indexed element writes.
+  - `kernel/src/fiber.rs`: assignment to the resolved `printf -v` destination.
 - **Exception process**:
-  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden
-    path, with reason, impact and rollback. The only pre-authorised candidate of spec §3
-    (`Fiber::assign_from_command`, and only if the function-local gate fails) is **not** used:
-    case 22 step 0 passes with the plain env set, so `kernel/src/fiber*` stays untouched.
+  - Declare the exception in `## Feedback Loop` before touching any conditional path.
 
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- **STOP LINE (spec §5.11 + §9.3 item 8), lane report section "Open divergences"**: the recorded
-  oracle chases the nameref and reads the scalar beside an array; the spec orders the plain env
-  set with no chase. The two rows of §6.2 case 22 — `a=(one two); printf -v a newval` (reference
-  `[newval][one][two]`, our kernel `[one][one][two]`) and
-  `declare -n r=target; target=old; printf -v r newval` (reference `[newval][newval]declare -n
-  r="target"`, our kernel `[][old]` plus `bash: typeset: -p: invalid option`, status 2) — are
-  **not** landed: their fixes live in `kernel/src/fiber/vars.rs` (scalar-before-array read) and
-  `kernel/src/fiber.rs` (nameref chase), both read-only here, and `declare -p` is a pre-existing
-  pilot gap outside this lot. Per §1/§5.11 a chasing snapshot stops the lane instead of being
-  amended or keyed by a row the spec does not propose. Case 22 carries only the four rows this
-  slice reproduces; the conductor either signs a variance + spec amendment for the fibre paths or
-  maps a divergence row.
-- Rejected alternative: the moved-out `tmp/printf-followup.patch` implemented that chase through
-  `Fiber::assign_from_command` + two `fiber/vars.rs` edits under `BR01-EX1`; review 118-r2/r3
-  rejected it as a forbidden-path change and the exception is withdrawn on the base branch. This
-  slice re-derives `printf.rs` from the spec instead and does not resurrect it.
+- **BR01-EX2 (PR #144 round 3, B1).** The fix-forward brief requests the case 22 scalar/array parity
+  fix. Prefer the environment scalar on bare expansion when it coexists with an array. Explicit
+  array element reads and writes still use the array. Rollback: revert the B1 fix and its replay.
+- **BR01-EX3 (PR #144 round 3, B2).** The fix-forward brief requests the oracle's through-write
+  despite the §5.11 stop recorded in the earlier rounds. Resolve the destination with the
+  existing nameref chain and store the formatted bytes there. Retain V37 for declaration listing.
+  Rollback: revert the B2 fix and its replay assertions to restore the plain named write.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
