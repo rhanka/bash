@@ -105,6 +105,9 @@ pub(super) struct SavedCell {
     pub(super) was_exported: bool,
     /// Prior `VarAttrs::DECLARED` bit before this local scope.
     pub(super) was_global_declared: bool,
+    /// The prefix temp-env binding of this name was materialised before the `local` (L6a §4.1):
+    /// a same-frame `unset` then reveals that binding instead of wiping the value (§5.5.1 item 3).
+    pub(super) temp_env_revealed: bool,
     /// Non-restoring tombstone left by a cross-frame `unset` (L6a §4.1 item 5).
     pub(super) fully_unset: bool,
 }
@@ -359,9 +362,10 @@ impl Fiber {
         restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array) + extra_key)?;
         let was_exported = self.arrays.has_attr(name, VarAttrs::EXPORTED);
         let was_global_declared = self.arrays.has_attr(name, VarAttrs::DECLARED);
+        let temp_env_revealed = prefixed && pos.and_then(|p| self.env.entry(p)).is_some_and(|(_, v)| v.materialized.get());
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
         let slot = frame.cells.len();
-        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false, fully_unset: false };
+        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false, temp_env_revealed: false, fully_unset: false };
         match &existing_name {
             Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
             None => { frame.cells.insert(name, placeholder)?; }
@@ -373,7 +377,7 @@ impl Fiber {
         };
         let array = self.arrays.arrays.remove(name);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
-        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared, fully_unset: false }));
+        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared, temp_env_revealed, fully_unset: false }));
         Ok(())
     }
 

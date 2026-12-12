@@ -379,7 +379,7 @@ impl Fiber {
             if let Some(pos) = self.env.position(target.as_slice()) {
                 if let Some((_, e)) = self.env.entry(pos) {
                     let val = e.value.clone();
-                    self.env.replace_at(pos, EnvValue { value: val, exported: false });
+                    self.env.replace_at(pos, EnvValue { value: val, exported: false, materialized: core::cell::Cell::new(false) });
                 }
             }
         }

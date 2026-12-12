@@ -31,17 +31,13 @@ impl Fiber {
         None
     }
 
-    /// True when the call of the frame owning a cell carried a prefix binding for `name`: its
-    /// temp-env value is what a same-frame `unset` reveals instead of wiping (§5.5.1 item 3).
-    fn temp_env_below(&self, name: &[u8], frame: usize) -> bool {
-        for f in self.vm.frames[..frame].iter().rev() {
-            match f {
-                Frame::Func(_) | Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => return false,
-                Frame::Restore { undo, .. } if undo.position(name).is_some() => return true,
-                _ => {}
-            }
+    /// True when the cell of frame `i` recorded a materialised prefix temp-env binding (§4.1):
+    /// a same-frame `unset` then retires it and reveals that binding (§5.5.1 item 3).
+    fn cell_revealed(&self, i: usize, t: &[u8]) -> bool {
+        match &self.vm.frames[i] {
+            Frame::Func(fr) => fr.cells.get(t).is_some_and(|c| c.temp_env_revealed && !c.fully_unset),
+            _ => false,
         }
-        false
     }
 
     fn wipe(&mut self, t: &[u8], declared: bool) {
@@ -63,7 +59,7 @@ impl Fiber {
         let Frame::Func(fr) = &mut self.vm.frames[i] else { return Ok(()) };
         let Some(pos) = fr.cells.position(t) else { return Ok(()) };
         let name = fr.cells.entry(pos).map(|(n, _)| n.clone());
-        let tomb = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false, fully_unset: true };
+        let tomb = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false, temp_env_revealed: false, fully_unset: true };
         let old = fr.cells.replace_at(pos, tomb);
         let mut err = None;
         if let Some(n) = name {
@@ -113,9 +109,10 @@ impl Fiber {
                 self.peel(t)
             }
             // §5.5.1 item 3: a same-frame `unset` wipes the value and keeps the shadow, unless the
-            // call carried a prefix binding for `target`: then the cell is retired and the saved
-            // temp-env value becomes visible again, with no `Frame::Restore` entry peeled (Case 58).
-            Some((i, true, inner)) if inner && !self.temp_env_below(t, i) => {
+            // call materialised a prefix binding for `target` before this `local`: then the cell is
+            // retired and that binding becomes visible again, with no `Frame::Restore` entry peeled
+            // (Case 61; an unread prefix reveals nothing, Case 63).
+            Some((i, true, inner)) if inner && !self.cell_revealed(i, t) => {
                 self.wipe(t, false);
                 Ok(())
             }

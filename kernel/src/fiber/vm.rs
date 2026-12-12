@@ -1767,6 +1767,9 @@ impl Fiber {
                 self.precharge_undo(&mut s.undo_credit)?;
             }
             let value = self.env.own_value(value, exported)?;
+            // §4.1: a plain assignment materialises the binding; a prefix assignment of this
+            // command is the unmaterialised temp-env value `local` may find beneath it.
+            value.materialized.set(!has_command);
             let (key, previous) = if let Some(pos) = a.position {
                 let previous = self.env.replace_at(pos, value);
                 (self.env.entry(pos).expect("just replaced").0, Some(previous))
