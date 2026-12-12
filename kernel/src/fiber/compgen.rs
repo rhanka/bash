@@ -379,8 +379,9 @@ impl Fiber {
         if st.pieces_on {
             loop {
                 let Some(raw) = st.pieces.get(st.piece_idx).map(|p| p.as_slice()) else { break };
+                let raw_len = raw.len();
+                self.charge_work(1 + (raw_len / BYTE_CHUNK) as u64)?;
                 let piece = bytes_in(raw, &self.live)?;
-                self.charge_work(1 + (piece.len() / BYTE_CHUNK) as u64)?;
                 let text: KBytes = if piece.starts_with(b"~/") {
                     match self.env.get(b"HOME").map(|h| h.value.as_slice()) {
                         Some(home) => {
@@ -547,6 +548,10 @@ impl Fiber {
     #[inline(never)]
     fn compgen_listing_set(&mut self, st: &CompgenCollect, dirs_only: bool, out: &mut KVec<KBytes>) -> Result<(), Fail> {
         let entries = &st.main_entries;
+        // Charge the word scan prospectively, before locating its last slash.
+        if let Some(w) = st.word.as_ref() {
+            self.charge_work(1 + (w.len() / BYTE_CHUNK) as u64)?;
+        }
         let (dirpart, base): (&[u8], &[u8]) = match st.word.as_ref() {
             Some(w) => match w.iter().rposition(|&b| b == b'/') {
                 Some(i) => (&w[..=i], &w[i + 1..]),
@@ -555,14 +560,15 @@ impl Fiber {
             None => (b"", b""),
         };
         for (name, kind) in entries.iter() {
-            self.charge_work(1)?;
+            // Charge byte-proportionally before the kind and prefix examinations,
+            // so rejected long names cannot escape the accounting.
+            self.charge_work(1 + ((dirpart.len() + name.len()) / BYTE_CHUNK) as u64)?;
             if dirs_only && *kind != Kind::Dir {
                 continue;
             }
             if !name.starts_with(base) {
                 continue;
             }
-            self.charge_work(((dirpart.len() + name.len()) / BYTE_CHUNK) as u64)?;
             let mut cand = bytes_in(dirpart, &self.live)?;
             cand.try_extend_from_slice(name)?;
             out.try_push(cand)?;
@@ -720,11 +726,15 @@ impl Fiber {
         let Some(list) = st.wordlist.take() else { return Ok(()) };
         // The reference splits on UTF-16 code units: an astral IFS character delimits by each
         // surrogate half, so a piece may carry one lone half (encoded WTF-8 by `push_wtf8`).
+        let ifs_len = match self.env.get(b"IFS") {
+            Some(v) => v.value.len(),
+            None => 3,
+        };
+        self.charge_work(1 + (ifs_len / BYTE_CHUNK) as u64)?;
         let ifs = match self.env.get(b"IFS") {
             Some(v) => bytes_in(v.value.as_slice(), &self.live)?,
             None => bytes_in(b" \t\n", &self.live)?,
         };
-        self.charge_work(1 + (ifs.len() / BYTE_CHUNK) as u64)?;
         // Delimiter units: a stack array for the common tiny IFS, a bitmap past eight units
         // (the `Delimiters::load` shape, so no new owned-type drop instantiation appears).
         let mut small = [0u16; 8];
@@ -1195,20 +1205,13 @@ impl CompgenCollect {
             }
             if self.probe.is_none() {
                 if !self.main_done && compgen_listing_needed(self) {
-                    let disp_len = match self.word.as_ref() {
-                        Some(w) => match w.iter().rposition(|&b| b == b'/') {
-                            Some(i) => i + 1,
-                            None => 1,
-                        },
-                        None => 1,
-                    };
-                    ctx.fiber.charge_work(1 + (disp_len / BYTE_CHUNK) as u64)?;
-                    let display: KBytes = match self.word.as_ref() {
-                        Some(w) => match w.iter().rposition(|&b| b == b'/') {
-                            Some(i) => bytes_in(&w[..=i], &ctx.fiber.live)?,
-                            None => bytes_in(b".", &ctx.fiber.live)?,
-                        },
-                        None => bytes_in(b".", &ctx.fiber.live)?,
+                    // Charge the whole operand before scanning it, and scan it once.
+                    let word_len = self.word.as_ref().map_or(0, |w| w.len());
+                    ctx.fiber.charge_work(1 + (word_len / BYTE_CHUNK) as u64)?;
+                    let slash = self.word.as_ref().and_then(|w| w.iter().rposition(|&b| b == b'/'));
+                    let display: KBytes = match (self.word.as_ref(), slash) {
+                        (Some(w), Some(i)) => bytes_in(&w[..=i], &ctx.fiber.live)?,
+                        _ => bytes_in(b".", &ctx.fiber.live)?,
                     };
                     let access = VfsAccess::read_dir(ctx, &display, false)?;
                     self.probe = Some((0, access));

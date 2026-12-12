@@ -381,6 +381,60 @@ fn listing_set_charges_long_names_before_copying() -> Result<(), &'static str> {
 }
 
 #[test]
+fn listing_set_charges_rejected_long_names_before_prefix_compare() -> Result<(), &'static str> {
+    // Entry differs from the 768-byte word only at its final byte, so the prefix
+    // comparison scans the whole name before rejecting it.
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 5)], &[])?;
+    let mut state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+    state.word = Some(bytes_in(&[b'y'; 768], &fiber.live).map_err(|_| "word")?);
+    let mut entry = [b'y'; 768];
+    entry[767] = b'z';
+    let entry = bytes_in(&entry, &fiber.live).map_err(|_| "entry")?;
+    state.main_entries.try_push((entry, crate::fs::Kind::File)).map_err(|_| "entry")?;
+    let mut out = KVec::new_in(&fiber.live);
+    if !matches!(fiber.compgen_listing_set(&state, false, &mut out), Err(Fail::Work)) || !out.is_empty() {
+        return Err("a rejected long directory name must be charged byte-proportionally before the prefix compare");
+    }
+    Ok(())
+}
+
+#[test]
+fn advance_and_ifs_charges_precede_piece_copies() -> Result<(), &'static str> {
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 2)], &[])?;
+    let mut state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+    state.pieces_on = true;
+    let piece = bytes_in(&[b'x'; 768], &fiber.live).map_err(|_| "piece")?;
+    state.pieces.try_push(piece).map_err(|_| "piece")?;
+    if !matches!(fiber.compgen_advance(&mut state), Err(Fail::Work)) || !state.candidates.is_empty() {
+        return Err("a long wordlist piece must be charged before it is copied");
+    }
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 2)], &[])?;
+    fiber.env.set(b"IFS", &[b'x'; 768], false).map_err(|_| "IFS seed")?;
+    let mut state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+    state.wordlist = Some(bytes_in(b"ab", &fiber.live).map_err(|_| "wordlist")?);
+    if !matches!(fiber.compgen_wordlist_pieces(&mut state), Err(Fail::Work)) || state.pieces_on {
+        return Err("a long IFS value must be charged before it is copied");
+    }
+    Ok(())
+}
+
+#[test]
+fn step_charges_the_word_before_the_listing_probe() -> Result<(), &'static str> {
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 2)], &[])?;
+    let mut state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+    state.opt_default = true;
+    state.word = Some(bytes_in(&[b'y'; 768], &fiber.live).map_err(|_| "word")?);
+    let res = {
+        let mut ctx = crate::cmd::CmdCtx { fiber: &mut fiber, xpg_echo: false };
+        state.step(&mut ctx, None)
+    };
+    if !matches!(res, Err(Fail::Work)) || state.probe.is_some() {
+        return Err("a long listing operand must exhaust work before any directory probe starts");
+    }
+    Ok(())
+}
+
+#[test]
 fn path_names_charge_long_names_before_copying() -> Result<(), &'static str> {
     let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 2)], &[])?;
     let mut state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
