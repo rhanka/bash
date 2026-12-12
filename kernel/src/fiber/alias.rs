@@ -575,14 +575,17 @@ impl Fiber {
         Ok(if record { Some((arg_block_at, self.coverage.len())) } else { None })
     }
 
-    /// Pops one coverage reorder record at `AliasPop`. When `reorder` and the
-    /// record was not already finalized by a drain, moves the spliced value's
-    /// pre-dispatch hits before the outer argument hits so the sequence matches
-    /// the reference's interleaved expansion order (B2/B7).
+    /// Pops one coverage reorder record at `AliasPop` (normal completion or
+    /// fatal unwind). A completed rotation (target dispatched, not already
+    /// finalized by a drain) is applied in both cases, so the published
+    /// coverage order never depends on whether a drain finalized the record
+    /// before the fatal unwind reached it (B7); unfinished rotations are
+    /// discarded. Moves the spliced value's pre-dispatch hits before the
+    /// outer argument hits to match the reference order (B2).
     #[inline(never)]
-    pub(super) fn alias_cov_finish(&mut self, reorder: bool) {
+    pub(super) fn alias_cov_finish(&mut self) {
         let Some(rec) = self.vm.alias_cov_stack.pop() else { return };
-        if !reorder || rec.finalized || rec.dispatch_at <= rec.entered_at || rec.entered_at <= rec.args_at {
+        if rec.finalized || rec.dispatch_at <= rec.entered_at || rec.entered_at <= rec.args_at {
             return;
         }
         let disp = rec.dispatch_at.min(self.coverage.len());

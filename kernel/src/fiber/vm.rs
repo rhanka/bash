@@ -782,7 +782,7 @@ impl Fiber {
                 }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
                 Frame::AliasPop => {
-                    self.alias_cov_finish(true);
+                    self.alias_cov_finish();
                     drop(self.vm.alias_active.pop());
                 }
                 frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
