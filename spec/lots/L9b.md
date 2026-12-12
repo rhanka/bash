@@ -1015,7 +1015,7 @@ an operand; a third operand is rejected, below).
 | `-c`, `--count` | Prefix each printed line with its run count (§5.13 output) |
 | `-d`, `--repeated` | Print only runs of length at least 2 |
 | `-u`, `--unique` | Print only runs of length 1 |
-| `-i`, `--ignore-case` | Compare lines after ASCII case folding (`A-Z` → `a-z`; every other byte compares as itself — the reference folds by JavaScript `toLowerCase`, which also folds non-ASCII: `unverified` for non-ASCII pairs, the probe fixed ASCII only) |
+| `-i`, `--ignore-case` | Compare lines after Unicode case folding (the reference folds by JavaScript `toLowerCase`: `ref`, pinned by S3 cases 23 and 27 — `É`/`é` and the `İ` expansion fold together, and `Σ` follows the Final_Sigma context (word-final `ς`, medial `σ`); invalid UTF-8 falls back to ASCII folding per byte) |
 | Another `X` in a bundle (`-D`, `-f`, `-s`, `-w` included) | `uniq: invalid option -- 'X'`, status 1 |
 | Another word starting with `--` | `uniq: unrecognized option '<word>'`, status 1 |
 
@@ -1049,11 +1049,10 @@ final newline gains one on its first printed line (`ref`). No operand reads stdi
 ### 5.15 `rev` (S3)
 
 Usage: `rev [FILE]...`. Reverses each line of each input and prints it. Word scan (`ref`): `--help`
-rule first; then a word starting with `--` is `rev: unrecognized option '<word>'` and any other word
-starting with `-` and longer than one is `rev: invalid option -- 'X'` (the whole rest after the dash is
-**not** quoted — `rev -xy` fails on `x`, one byte as in the bundle form; `unverified` for multi-letter
-words, the probe fixed `-x`), status 1; there is no `--` (`unverified`, no probe step reached it: a lone
-`--` therefore fails as an unrecognized option of the same table). `-` and every other word is a FILE,
+rule first; then the first `--` ends the options (pinned by S3 case 11: `rev -- f1` reverses `f1`), a
+word starting with `--` is `rev: unrecognized option '<word>'` and any other word starting with `-`
+and longer than one is `rev: invalid option -- '<rest>'` with the whole rest after the dash quoted
+(`rev -xy` fails on `xy`; pinned by an S3 probe recording), status 1. `-` and every other word is a FILE,
 `-` naming stdin. Inputs go through `support::Inputs` with `Dash::Stdin`; an unreadable operand gives
 the §5.2 diagnostic and status 1, the others still print (`GNU`, `P-L9b-6`: the reference cancels the
 whole stdout on one bad operand and reports it as an `ENOENT … open '<resolved path>'` message that
@@ -1097,8 +1096,8 @@ Validation, after the scan, in this order, each `ref` (status 1, nothing read):
 |---|---|---|
 | STYLE not in `a t n` | exactly those three strings | `nl: invalid body numbering style: '<value>'` |
 | FORMAT not in `ln rn rz` | | `nl: invalid line numbering format: '<value>'` |
-| WIDTH | a finite `parse_f64_strict` integer at least 1 (so `0`, `-1`, `abc` and the empty value fail; `2.5` is `unverified`, the spec takes: not an integer) | `nl: invalid line number field width: '<value>'` |
-| START, INCR | `parse_f64_strict` integers of any sign (`-3` and `0` are legal) | `nl: invalid line number: '<value>'` for START, `nl: invalid line number increment: '<value>'` for INCR — both `unverified` texts (no probe reached them; the slice records them and amends this row if the snapshot differs) |
+| WIDTH | a finite `parse_f64_strict` integer at least 1 (so `0`, `-1`, `abc`, `2.5` and the empty value fail; `2.5` pinned `ref` by an S3 probe recording) | `nl: invalid line number field width: '<value>'` |
+| START, INCR | `parse_f64_strict` integers of any sign (`-3` and `0` are legal) | `nl: invalid starting line number: '<value>'` for START, `nl: invalid line number increment: '<value>'` for INCR — both `ref`, pinned by S3 case 15 |
 
 Any other option letter or `--` word fails with the two usual `invalid`/`unrecognized` forms, at once.
 
@@ -2628,7 +2627,7 @@ leaf lot and every rejected string fails with a diagnostic, never with other dat
 | `P-L9b-10` | `rmdir -p` | Ancestor failures (incl. not-empty) diagnosed, status 1 (§5.21). Rollback: stop silently at the first failing ancestor |
 | `P-L9b-11` | `touch` | `-d` uses §5.8.1 (so `@N` is epoch), `-t` parses stamps, `-r` reads the reference file, with their error rows (§5.23). Rollback: `-r`/`-t` consumed and ignored, `-d` keeps reference texts only where its JS-year read is also ours — there is no cheap exact rollback for the `@` forms; refusing this row keeps `touch -d` on the §5.8.1 grammar minus `@` (invalid) |
 | `P-L9b-12` | `chmod` | `X` conditional (dir or already executable) (§5.24). Rollback: `X` is `x` |
-| `P-L9b-13` | `cp`, `mv` | Same-file and into-itself compare literal normalized keys (never `real_path`), and all two-path messages quote the constructed destination, never a resolved absolute path (§§5.26-5.27). Rollback: resolved-path comparison and printing (mismatches literal-key `transfer` on link cases) |
+| `P-L9b-13` | `cp`, `mv` | Same-file and into-itself compare literal normalized keys (never `real_path`), all two-path messages quote the constructed destination, never a resolved absolute path (§§5.26-5.27), and the into-itself diagnostics keep the §5.26-5.27 kernel wordings (`cp: cannot copy a directory, '<SOURCE>', into itself, '<destination>'`; `mv: cannot move '<SOURCE>' to a subdirectory of itself, '<destination>'`) where the reference prints `cannot copy '<SOURCE>' into itself, '<resolved destination>'` and `cannot move '<SOURCE>' into itself, '<resolved destination>'` (cases `l9b-s6/06`, `l9b-s6/10`). Rollback: resolved-path comparison and printing (mismatches literal-key `transfer` on link cases) |
 | `P-L9b-14` | `ls -R` | Descends below symlinked directories (§5.31). Rollback: error on the second level below any operand reached through a symlink |
 | `P-L9b-15` | `ls -l` | Prints true permission bits via the shared mode string (§5.31). Rollback: constant per-kind strings via `mode_fmt` flag |
 | `P-L9b-16` | `date`, `touch -d` | The `-d` grammar is the closed table of §5.8.1 with its probed field bounds (day 1-31, no second 60, hour 24 only as `24:00`); strings the reference's JavaScript `Date` parse accepts outside it (RFC/GMT forms, loose spacing, over-long fractions) answer "invalid date" (§§5.8.1, 5.23, 6.2, 6.5). A reverse (kernel-accepts/reference-rejects) string a §6 recording finds does not join this row by itself: it stops the lane (§1, §5.8.1) and joins only with architect approval recorded in the report. Rollback: widen `parse_date_ms` row by row toward the JS grammar (no cheap exact rollback; refusing this row blocks `date -d` on those forms in a later lot instead) |

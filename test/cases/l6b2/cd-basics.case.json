@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/cd-basics",
+  "title": "cd targets, options, HOME fallback and error message",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "cd /nonexistent-xyz; echo \"a:$?\"; cd /; pwd; cd -; pwd; cd; pwd; cd -L /home; pwd; cd -P /; pwd; cd -x /home/user; pwd; cd ''; echo \"b:$?\"; pwd; HOME=; cd; pwd"
+    }
+  ]
+}

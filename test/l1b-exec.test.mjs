@@ -231,7 +231,7 @@ test("runtime options (EVOL D13, V5)", async () => {
   }
   assert.deepEqual(getPythonCommandNames(), ["python3", "python"]);
   assert.deepEqual(getJavaScriptCommandNames(), ["js-exec", "node"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "wc"]);
+  assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "seq", "sleep", "sort", "stat", "tac", "tail", "tee", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "yes"]);
   assert.deepEqual(getNetworkCommandNames(), ["curl"]);
   const pkg = await import("@sentropic/bash");
   assert.deepEqual(Object.keys(pkg).filter((k) => /DefenseInDepth|SecurityViolation/.test(k)), []);

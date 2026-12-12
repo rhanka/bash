@@ -1,0 +1,38 @@
+{
+  "id": "l9b-s2/12-date-forms",
+  "title": "date output forms and literals",
+  "tags": [
+    "s2",
+    "date"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "script": "date -u -d @0 -I"
+    },
+    {
+      "script": "date -u -d @0 --iso-8601"
+    },
+    {
+      "script": "date -u -d @0 -R"
+    },
+    {
+      "script": "date -u -d @0 --rfc-email"
+    },
+    {
+      "script": "date -u -d @0 +"
+    },
+    {
+      "script": "date -u -d @0 +a '+%Y'"
+    },
+    {
+      "script": "date -u -d @0 '+%Q %% %'"
+    }
+  ]
+}

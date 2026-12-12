@@ -433,6 +433,8 @@ pub struct Fiber {
     pub(crate) dyn_vars: core::cell::RefCell<[Option<(KRc<KBytes>, u64)>; 2]>,
     pub(crate) next_virtual_pid: u32,
     pub(crate) cwd: KBytes,
+    /// Directory stack, top first; empty means `[cwd]` (lazily materialised by `dirs`).
+    pub(crate) dirs: KVec<KBytes>,
     pub(crate) last_exit: i32,
     last_arg: Option<KRc<KBytes>>,
     params: KVec<KBytes>,
@@ -560,6 +562,7 @@ impl Fiber {
             fs_write_data: None,
             kept: KVec::new_in(&live),
             vm: Vm::new(&live),
+            dirs: KVec::new_in(&live),
             params: KVec::new_in(&live),
             last_arg: None,
             coverage: KVec::new_in(&live),

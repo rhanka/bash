@@ -1,0 +1,38 @@
+{
+  "id": "l9b-s6/06-cp-checks",
+  "title": "same file, into itself, no-clobber, auto-parent destination",
+  "tags": [
+    "s6",
+    "cp",
+    "divergence",
+    "P-L9b-13"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "cp a.txt a.txt"
+    },
+    {
+      "script": "cp -r d d/sub"
+    },
+    {
+      "script": "cp -n a.txt b.txt; cat b.txt"
+    },
+    {
+      "script": "cp -n a.txt fresh.txt; cat fresh.txt"
+    },
+    {
+      "script": "cp a.txt no/dir/f.txt; cat no/dir/f.txt"
+    }
+  ]
+}

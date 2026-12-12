@@ -1,0 +1,15 @@
+{
+  "id": "train1-fix/ls-directory",
+  "title": "ls lists immediate visible entries of the requested directory",
+  "cwd": "/input",
+  "files": {
+    "/else/unrelated": "",
+    "/input/.hidden": "",
+    "/input/b": "",
+    "/input/a/item": ""
+  },
+  "steps": [
+    { "script": "ls" },
+    { "script": "ls a" }
+  ]
+}

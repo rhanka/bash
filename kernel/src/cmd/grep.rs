@@ -1,5 +1,5 @@
 use super::{
-    dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes,
+    finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes,
     KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply,
 };
 use crate::fiber::BYTE_CHUNK;
@@ -69,24 +69,8 @@ fn start_mode(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, forced: Mode) -> Result<
         Ok(p) => p,
         Err(poll) => return Ok(poll),
     };
-    let mut frame = GrepFrame::new(parsed, ctx.live_budget());
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
-}
-
-fn fmt_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
-    let mut i = buf.len();
-    loop {
-        i = i.saturating_sub(1);
-        if let Some(s) = buf.get_mut(i) { *s = b'0' + (n % 10) as u8; }
-        n /= 10;
-        if n == 0 { break; }
-    }
-    buf.get(i..).unwrap_or(b"0")
+    let frame = GrepFrame::new(parsed, ctx.live_budget());
+    finish_frame(ctx, frame)
 }
 
 fn push_diag(out: &mut KBytes, parts: &[&[u8]]) -> MemResult<()> {
@@ -463,14 +447,16 @@ enum ScanStage {
     Lines,
 }
 
-struct WindowState { pat_idx: usize, search: PikeSearch, line_num: u64 }
 struct OnlyMatchState { pos: usize, matched_any: bool, line_num: u64 }
 
 struct InputScan {
     idx: usize, name: KBytes, data: KChunks, stage: ScanStage,
     chunk_idx: usize, chunk_off: usize, line_buf: KBytes, reading_line: bool,
     line_num: u64, selected_count: u64, match_count: u64, records: u64, match_work: u64,
-    window: Option<WindowState>, only_match: Option<OnlyMatchState>,
+    // The window-match fields are plain fields with an active flag rather than an
+    // `Option<WindowState>`, so dropping a scan needs no drop for that wrapper type.
+    window_active: bool, window_pat: usize, window_search: PikeSearch, window_line: u64,
+    only_match: Option<OnlyMatchState>,
 }
 
 impl InputScan {
@@ -546,7 +532,7 @@ impl GrepFrame {
         if self.show_filename() { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
         if self.opts.line_number {
             let mut num = [0u8; 20];
-            self.out_buf.try_append(fmt_u64(line_num, &mut num))?;
+            self.out_buf.try_append(support::fmt_u64(line_num, &mut num))?;
             self.out_buf.try_append(b":")?;
         }
         self.out_buf.try_append(content)?;
@@ -594,18 +580,19 @@ impl GrepFrame {
         Ok(())
     }
 
-    fn start_scan(&self, ctx: &CmdCtx<'_>, idx: usize, name: KBytes, data: KChunks) -> InputScan {
+    fn start_scan(&self, ctx: &CmdCtx<'_>, idx: usize, name: KBytes, data: KChunks) -> MemResult<InputScan> {
         let b = ctx.live_budget();
         let stage = if !self.operands.is_empty() && self.matcher.prefilter.is_some() {
             ScanStage::Prefilter { chunk_idx: 0, offset: 0, tail: KBytes::new_in(b) }
         } else {
             ScanStage::CountNewlines { chunk_idx: 0, offset: 0, newlines: 0 }
         };
-        InputScan {
+        Ok(InputScan {
             idx, name, data, stage, chunk_idx: 0, chunk_off: 0, line_buf: KBytes::new_in(b),
             reading_line: false, line_num: 1, selected_count: 0, match_count: 0, records: 0,
-            match_work: 0, window: None, only_match: None,
-        }
+            match_work: 0, window_active: false, window_pat: 0,
+            window_search: PikeSearch::new(0, 0, b)?, window_line: 0, only_match: None,
+        })
     }
 
     fn finish_input(&mut self, ctx: &CmdCtx<'_>, name: &[u8], selected: u64, count: u64, idx: usize) -> Result<(), Fail> {
@@ -614,7 +601,7 @@ impl GrepFrame {
             OutputMode::Count => {
                 if self.show_filename() { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
                 let mut num = [0u8; 20];
-                self.out_buf.try_append(fmt_u64(count, &mut num))?;
+                self.out_buf.try_append(support::fmt_u64(count, &mut num))?;
                 self.append_out(ctx, b"\n")?;
             }
             _ => {}
@@ -728,7 +715,7 @@ impl CmdFrame for GrepFrame {
                             if !is_default { self.stdin_used_by_operand = true; }
                             self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b))
                         };
-                        let scan = self.start_scan(ctx, idx, bytes_in(b"(standard input)", &b)?, data);
+                        let scan = self.start_scan(ctx, idx, bytes_in(b"(standard input)", &b)?, data)?;
                         self.phase = Phase::Scan(scan);
                         continue;
                     }
@@ -750,7 +737,7 @@ impl CmdFrame for GrepFrame {
                         VfsPoll::Pending(poll) => { self.phase = Phase::ReadInput { idx, name, vfs }; return Ok(poll); }
                         VfsPoll::Ready(Ok(VfsReply::Bytes(chunks))) => {
                             ctx.charge_work(chunks.len().div_ceil(BYTE_CHUNK as u64))?;
-                            let scan = self.start_scan(ctx, idx, name, chunks);
+                            let scan = self.start_scan(ctx, idx, name, chunks)?;
                             self.phase = Phase::Scan(scan);
                         }
                         VfsPoll::Ready(Err(Code::NoSpace)) => return Err(Fail::Mem(MemError::Ceiling)),
@@ -860,21 +847,26 @@ impl GrepFrame {
             ScanStage::Lines => {}
         }
 
-        if let Some(mut win) = scan.window.take() {
+        if scan.window_active {
             let mut charge = |u| ctx.fiber.charge_work(u).map_err(|_| ());
-            let res = self.matcher.regexes.as_mut_slice().get_mut(win.pat_idx)
-                .map_or(Ok(Some(false)), |re| re.is_match_window(&scan.line_buf, &mut win.search, BYTE_CHUNK, b, &mut charge))
+            let res = self.matcher.regexes.as_mut_slice().get_mut(scan.window_pat)
+                .map_or(Ok(Some(false)), |re| re.is_match_window(&scan.line_buf, &mut scan.window_search, BYTE_CHUNK, b, &mut charge))
                 .map_err(map_match_err)?;
             return match res {
-                None => { scan.window = Some(win); Ok(None) }
-                Some(true) => self.on_line_matched(ctx, scan, win.line_num, true, max_arr),
+                None => Ok(None),
+                Some(true) => {
+                    scan.window_active = false;
+                    self.on_line_matched(ctx, scan, scan.window_line, true, max_arr)
+                }
                 Some(false) => {
-                    if let Some(re) = self.matcher.regexes.as_slice().get(win.pat_idx + 1) {
-                        win.pat_idx += 1;
-                        win.search = re.start_match(b)?;
-                        scan.window = Some(win);
+                    if let Some(re) = self.matcher.regexes.as_slice().get(scan.window_pat + 1) {
+                        scan.window_pat += 1;
+                        scan.window_search = re.start_match(b)?;
                         Ok(None)
-                    } else { self.on_line_matched(ctx, scan, win.line_num, false, max_arr) }
+                    } else {
+                        scan.window_active = false;
+                        self.on_line_matched(ctx, scan, scan.window_line, false, max_arr)
+                    }
                 }
             };
         }
@@ -924,7 +916,10 @@ impl GrepFrame {
                 return self.step_only_matching(ctx, scan, OnlyMatchState { pos: 0, matched_any: false, line_num }, max_arr, work_cap, b);
             }
             if let Some(re) = self.matcher.regexes.first() {
-                scan.window = Some(WindowState { pat_idx: 0, search: re.start_match(b)?, line_num });
+                scan.window_search = re.start_match(b)?;
+                scan.window_pat = 0;
+                scan.window_line = line_num;
+                scan.window_active = true;
                 return Ok(None);
             }
         }

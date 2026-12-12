@@ -161,7 +161,7 @@ impl Listing {
         let entries = limits::index_of("maxTraversalEntries").expect("entry limit");
         let work = limits::index_of("maxTraversalWork").expect("work limit");
         let start = self.next_key.take();
-        match ctx.vfs().scan_dir(path, start.as_deref(), |key, entry| {
+        match ctx.vfs().scan_dir(path, start.as_deref(), false, |key, entry| {
             if ctx.should_yield() {
                 self.next_key = Some(bytes_in(key, ctx.live_budget()).map_err(|e| ListError::Execution(e.into()))?);
                 return Ok(ControlFlow::Break(()));

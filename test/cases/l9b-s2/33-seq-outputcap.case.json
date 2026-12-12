@@ -1,0 +1,36 @@
+{
+  "id": "l9b-s2/33-seq-outputcap",
+  "title": "seq and date output caps",
+  "tags": [
+    "s2",
+    "seq",
+    "date",
+    "limits"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 25
+    }
+  },
+  "steps": [
+    {
+      "script": "seq 20"
+    },
+    {
+      "script": "seq 5"
+    },
+    {
+      "script": "echo pre; seq 20"
+    },
+    {
+      "script": "date -u -d @0"
+    }
+  ]
+}
