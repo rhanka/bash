@@ -13,6 +13,7 @@ mod word;
 mod tests;
 
 pub use ast::*;
+pub(super) use lexer::KW_TOKS;
 
 pub(super) const TOKEN_CAP: usize = 100_000;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -220,6 +221,16 @@ pub(super) fn parser_err(pos: Pos, budget: &Budget, args: fmt::Arguments<'_>) ->
 }
 
 impl Ast {
+    /// Parses one already delimited word without applying command grammar.
+    pub(super) fn parse_word(
+        source: &[u8],
+        budget: &Budget,
+        work: &mut dyn FnMut(u64) -> Result<(), ()>,
+        word: &mut WordId,
+    ) -> Result<Self, Error> {
+        parser::parse_word(source, budget, work, word)
+    }
+
     /// Lexes and parses a normalized (or raw) script into a flat-arena `Ast`.
     pub fn parse(
         source: &[u8],

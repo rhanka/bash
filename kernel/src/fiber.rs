@@ -503,7 +503,7 @@ impl Fiber {
         let out_cap = shell.lim.vals[I_OUTPUT_SIZE];
         let out_budget = Budget::root(limits::id_of_index(I_OUTPUT_SIZE), u64::MAX)?;
         let scratch = Budget::root(LimitId::HEADROOM, u64::MAX)?;
-        let result = ExecResult {
+        let mut result = ExecResult {
             exit: 0,
             status: Status::Completed,
             limit_name: None,
@@ -541,11 +541,20 @@ impl Fiber {
                     }
                 }
             }
+            if failed.is_none() {
+                if let Some(initial) = KRc::get_mut(&mut result.env) {
+                    if let Err(e) = initial.merge_shared(&env) {
+                        failed = Some(Fail::Mem(e));
+                    }
+                }
+            }
         }
         let overflow = if simple_opts { None } else {
             o.overflow.or_else(|| (o.script.len() as u64 > shell.lim.vals[I_SOURCE_BYTES]).then(|| (utf16_len(o.script), o.script.len() as u64)))
         };
         let bypass = o.bypass_custom.map(|b| str_in(b, &scratch)).transpose()?;
+        let mut vm = Vm::new(&live);
+        vm.initial_env_from_shell = simple_opts;
         Ok(Self {
             in_cap: shell.lim.vals[I_INPUT_BYTES].min(shell.lim.vals[I_STRING_LENGTH]),
             stdout: KChunks::new_in(&out_budget),
@@ -561,7 +570,7 @@ impl Fiber {
             #[cfg(feature = "test-commands")]
             fs_write_data: None,
             kept: KVec::new_in(&live),
-            vm: Vm::new(&live),
+            vm,
             dirs: KVec::new_in(&live),
             params: KVec::new_in(&live),
             last_arg: None,
@@ -1840,6 +1849,8 @@ impl Fiber {
         if !early {
             self.unwind_scopes(exit);
         }
+        let initial_env = !early && status == Status::Completed && self.vm.report_initial_env;
+        let from_shell = initial_env && self.vm.initial_env_from_shell;
         self.vm = Vm::new(&self.live);
         self.fds = FdTable::new_in(&self.live);
         self.traps = Traps::new_in(&self.live);
@@ -1869,7 +1880,7 @@ impl Fiber {
         self.stdin_error = None;
         self.failed = None;
         let mut env = core::mem::replace(&mut self.env, Env::new_in(&self.scratch));
-        if early {
+        if early || from_shell {
             drop(env);
             env = reserve_scope(|| {
                 let mut env = Env::new_in(&self.scratch);
@@ -1894,10 +1905,12 @@ impl Fiber {
             limit.and_then(|name| str_in(name, &self.scratch).ok())
         });
         self.last_exit = exit;
-        if let Some(slot) = KRc::get_mut(&mut self.result.env) {
-            *slot = env;
-        } else if let Ok(replacement) = reserve_scope(|| KRc::try_new_in(env, &self.scratch)) {
-            self.result.env = replacement;
+        if !initial_env || from_shell {
+            if let Some(slot) = KRc::get_mut(&mut self.result.env) {
+                *slot = env;
+            } else if let Ok(replacement) = reserve_scope(|| KRc::try_new_in(env, &self.scratch)) {
+                self.result.env = replacement;
+            }
         }
         self.result.exit = exit;
         self.result.status = status;
@@ -1960,6 +1973,7 @@ mod testcmd;
 
 mod file_pred;
 mod predicate;
+mod completion;
 mod test_builtin;
 
 #[cfg(not(feature = "test-commands"))]

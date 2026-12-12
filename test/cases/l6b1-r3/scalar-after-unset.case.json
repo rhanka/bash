@@ -1,0 +1,17 @@
+{
+  "id": "l6b1-r3/scalar-after-unset",
+  "title": "Scalar COMPREPLY after unset inside the completion function",
+  "cwd": "/w",
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "steps": [
+    {
+      "script": "f(){ unset COMPREPLY; COMPREPLY=solo; }; compgen -F f -- x"
+    },
+    {
+      "script": "f(){ unset COMPREPLY; COMPREPLY=solo; }; COMPREPLY=before; compgen -F f -- x; echo rc:$?; echo $COMPREPLY"
+    }
+  ]
+}

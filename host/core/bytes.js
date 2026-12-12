@@ -62,6 +62,15 @@ export function stdoutAsBytes(result) {
 
 /** Decodes bytes by the rule of Annex D.2: valid UTF-8 sequences, else one character per byte. */
 export function decodeUtf8(bytes, countBytes) {
+  return decodeWith(bytes, countBytes, false);
+}
+
+/** Decodes kernel-emitted text: Annex D.2, plus the kernel sentinel form (lead 0xF5) of a lone surrogate half. */
+export function decodeKernelText(bytes, countBytes) {
+  return decodeWith(bytes, countBytes, true);
+}
+
+function decodeWith(bytes, countBytes, sentinel) {
   if (!bytes.length) {
     countBytes?.(0);
     return "";
@@ -70,7 +79,7 @@ export function decodeUtf8(bytes, countBytes) {
   try {
     text = strictDecoder.decode(bytes);
   } catch {
-    return decodeLenient(bytes, countBytes);
+    return decodeLenient(bytes, countBytes, sentinel);
   }
   if (countBytes) countBytes(bytes.length - (hasBom(bytes, 0) ? 3 : 0));
   return text;
@@ -78,18 +87,21 @@ export function decodeUtf8(bytes, countBytes) {
 
 const hasBom = (b, i) => b[i] === 0xef && b[i + 1] === 0xbb && b[i + 2] === 0xbf;
 
-function decodeLenient(b, countBytes) {
+function decodeLenient(b, countBytes, sentinel) {
   const out = [];
   let i = 0, size = 0, run = "";
   while (i < b.length) {
     const c = b[i];
-    const len = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+    const len = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : sentinel && c === 0xf5 ? 3 : 0;
     let ok = len > 0 && i + len <= b.length;
     for (let j = 1; ok && j < len; j++) if ((b[i + j] & 0xc0) !== 0x80) ok = false;
-    if (ok && ((len === 3 && ((c === 0xe0 && b[i + 1] < 0xa0) || (c === 0xed && b[i + 1] >= 0xa0))) ||
+    if (ok && ((len === 3 && c === 0xe0 && b[i + 1] < 0xa0) || (len === 3 && c === 0xed && b[i + 1] >= 0xa0) || (len === 3 && c === 0xf5 && b[i + 1] > 0x9f) ||
         (len === 4 && ((c === 0xf0 && b[i + 1] < 0x90) || (c === 0xf4 && b[i + 1] >= 0x90))))) ok = false;
     if (ok) {
-      run += strictDecoder.decode(b.subarray(i, i + len));
+      // Sentinel form of a lone surrogate half, as the kernel emits for UTF-16 code-unit tokenising.
+      run += c === 0xf5
+        ? String.fromCharCode(0xd800 + (((b[i + 1] & 0x1f) << 6) | (b[i + 2] & 0x3f)))
+        : strictDecoder.decode(b.subarray(i, i + len));
       if (countBytes && !hasBom(b, i)) size += len;
       i += len;
     } else {

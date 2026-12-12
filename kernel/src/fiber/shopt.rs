@@ -2,11 +2,11 @@
 use super::{lookup_set_opt, nul_lookup, nul_next, set_opt_is_on, SET_OPT_KIND, SET_OPT_NAMES};
 use super::super::*;
 
-const SHOPT_EFF: &[u8] = b"\
+pub(super) const SHOPT_EFF: &[u8] = b"\
 extglob\0dotglob\0nullglob\0failglob\0globstar\0globskipdots\0\
 nocaseglob\0nocasematch\0expand_aliases\0lastpipe\0xpg_echo";
 
-const SHOPT_STUBS: &[u8] = b"\
+pub(super) const SHOPT_STUBS: &[u8] = b"\
 autocd\0cdable_vars\0cdspell\0checkhash\0checkjobs\0checkwinsize\0cmdhist\0\
 compat31\0compat32\0compat40\0compat41\0compat42\0compat43\0compat44\0\
 complete_fullquote\0direxpand\0dirspell\0execfail\0extdebug\0extquote\0\
@@ -22,6 +22,9 @@ fn lookup_shopt(name: &[u8]) -> Option<Option<u8>> {
 }
 
 impl Fiber {
+    /// The two name tables for `compgen -A shopt` (L6b-1 S5 access without a second stored copy).
+    pub(crate) fn shopt_name_tables(&self) -> (&'static [u8], &'static [u8]) { (SHOPT_EFF, SHOPT_STUBS) }
+
     #[inline(never)]
     fn shopt_diag(&mut self, parts: &[&[u8]]) -> Result<(), Fail> {
         self.write_out(Chan::Stderr, b"shopt: ")?;

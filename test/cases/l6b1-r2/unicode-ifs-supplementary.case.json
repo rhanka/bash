@@ -1,0 +1,20 @@
+{
+  "id": "l6b1-r2/unicode-ifs-supplementary",
+  "title": "Astral IFS delimits by UTF-16 code unit in the wordlist",
+  "cwd": "/w",
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "steps": [
+    {
+      "script": "IFS=😀 compgen -W '😁😀x'"
+    },
+    {
+      "script": "IFS=😀 compgen -W 'x😁y'"
+    },
+    {
+      "script": "IFS=😀 compgen -W 'a\\😀b'"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "id": "l6b1-r1/unicode-ifs",
+  "title": "IFS matches complete Unicode characters",
+  "cwd": "/w",
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "steps": [
+    {
+      "script": "IFS=é compgen -W 'êéx'"
+    }
+  ]
+}

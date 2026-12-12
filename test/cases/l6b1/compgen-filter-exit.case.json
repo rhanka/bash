@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "A",
+    "/w/b.txt": "B",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/compgen-filter-exit",
+  "steps": [
+    {
+      "script": "compgen -W 'aa ab bb' -X 'a*' -- ''; echo rc:$?; echo ---; compgen -W 'aa ab bb' -X '!a*' -- ''; echo rc:$?; echo ---; f(){ COMPREPLY=(aa bb); }; compgen -F f -X 'a*' -- ''; echo rc:$?; echo ---; compgen -W 'aa bb' -P 'pre:' -S ':suf' -- a; echo rc:$?; echo ---; compgen -W 'zz' -X 'z*'; echo rc:$?; compgen -W 'zz' -X 'z*' -- ''; echo rc:$?; compgen -W 'aa' -- zz; echo rc:$?; compgen -W 'aa' -- a; echo rc:$?; echo ---; compgen -W 'aa' -P 'x' -- aa; echo rc:$?; compgen -P 'x' -- ''; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "title": "compgen -X filter, -P/-S decoration, and the exit-code matrix"
+}
