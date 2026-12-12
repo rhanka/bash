@@ -1,0 +1,37 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/mytool": {
+      "content": "x\n",
+      "mode": 493
+    },
+    "/home/user/notexec": {
+      "content": "x\n",
+      "mode": 420
+    }
+  },
+  "id": "l9b-s1/13-which-slash",
+  "steps": [
+    {
+      "script": "which /home/user/mytool"
+    },
+    {
+      "script": "which ./mytool"
+    },
+    {
+      "script": "which /usr/bin/cat"
+    },
+    {
+      "script": "which /usr/bin/nosuchcmd"
+    },
+    {
+      "script": "which -- ./mytool"
+    }
+  ],
+  "tags": [
+    "s1",
+    "which",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b-3): which resolves slashed programs against the cwd"
+}

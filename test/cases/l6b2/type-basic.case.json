@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/type-basic",
+  "title": "type classifies files, builtins and keywords",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "type ls; type echo; type cd; type if; type for; type nonexistent-xyz; echo \"t:$?\""
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "cwd": "/home/user/d",
+  "files": {
+    "/home/user/d/f": "x\n",
+    "/home/user/mytool": {
+      "content": "x\n",
+      "mode": 493
+    }
+  },
+  "id": "l9b-s1/17-cwd-relative",
+  "steps": [
+    {
+      "script": "dirname ../d/f"
+    },
+    {
+      "script": "dirname f"
+    },
+    {
+      "script": "which ../mytool"
+    }
+  ],
+  "tags": [
+    "s1",
+    "dirname",
+    "which",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b-3): relative cwd operands"
+}

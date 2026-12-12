@@ -1,0 +1,12 @@
+{
+  "cwd": "/home/user",
+  "engine": { "executionLimits": { "maxOutputSize": 40 } },
+  "files": {},
+  "id": "l9b-s5/34-mkdir-output-cap",
+  "steps": [
+    { "script": "mkdir -v aaaa bbbb cccc" },
+    { "script": "test -d aaaa && echo A; test -d bbbb && echo B; test -d cccc && echo C; echo done" }
+  ],
+  "tags": ["s5", "mkdir", "limits"],
+  "title": "mkdir verbose output size limit (maxOutputSize: 40)"
+}

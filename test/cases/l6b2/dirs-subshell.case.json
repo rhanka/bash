@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/dirs-subshell",
+  "title": "the directory stack is restored after a subshell",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "pushd /; (pushd /home/user; dirs; cd /home); dirs; pwd; cd /home; dirs"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-49-expr-lazy-quantifier",
+  "steps": [
+    {
+      "script": "expr match aaa 'a*?'; echo $?"
+    },
+    {
+      "script": "expr match aaa 'a+?'; echo $?"
+    },
+    {
+      "script": "expr match aaa 'a??'; echo $?"
+    },
+    {
+      "script": "expr match aaa 'a*?a'; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr lazy quantifier marker after star, plus, and question"
+}

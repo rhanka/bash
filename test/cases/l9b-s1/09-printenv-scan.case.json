@@ -1,0 +1,33 @@
+{
+  "env": {
+    "MYA": "1",
+    "MYB": "two"
+  },
+  "id": "l9b-s1/09-printenv-scan",
+  "steps": [
+    {
+      "script": "printenv -0 MYA"
+    },
+    {
+      "script": "printenv --null MYA MYB"
+    },
+    {
+      "script": "printenv -0 MYA MYB; echo done"
+    },
+    {
+      "script": "printenv --bogus"
+    },
+    {
+      "script": "printenv -x HOME"
+    },
+    {
+      "script": "printenv -- MYA"
+    }
+  ],
+  "tags": [
+    "s1",
+    "printenv",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b-2): printenv GNU option scan"
+}

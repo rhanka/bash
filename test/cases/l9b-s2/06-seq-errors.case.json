@@ -1,0 +1,57 @@
+{
+  "id": "l9b-s2/06-seq-errors",
+  "title": "seq operand errors",
+  "tags": [
+    "s2",
+    "seq",
+    "errors"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "seq"
+    },
+    {
+      "script": "seq a"
+    },
+    {
+      "script": "seq 1 a 3"
+    },
+    {
+      "script": "seq 3abc"
+    },
+    {
+      "script": "seq 0x10"
+    },
+    {
+      "script": "seq 1e"
+    },
+    {
+      "script": "seq ''"
+    },
+    {
+      "script": "seq ' 3'"
+    },
+    {
+      "script": "seq 1 0 5"
+    },
+    {
+      "script": "seq 1 0.0 5"
+    },
+    {
+      "script": "seq 1 2 3 4"
+    },
+    {
+      "script": "seq --separator=: 3"
+    },
+    {
+      "script": "seq -f %g 3"
+    },
+    {
+      "script": "seq -s"
+    }
+  ]
+}

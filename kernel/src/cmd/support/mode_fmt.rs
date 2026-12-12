@@ -1,8 +1,8 @@
-//! Mode rendering shared by `stat` and `ls` (spec L9b section 4.2).
+//! Mode rendering shared by `stat` and `ls` (spec L9b section 4.2, owner S6).
 use crate::fs::Kind;
 
 /// The 10-byte mode string of `stat %A`: kind char, then `rwx`/`-` for the low 9 permission bits.
-/// Setuid, setgid and sticky bits are not lettered (§5.30, `ref`).
+/// Setuid, setgid and sticky bits are not lettered (section 5.30, `ref`).
 pub(crate) fn mode_string(kind: Kind, mode: u32, out: &mut [u8; 10]) {
     if let Some(slot) = out.get_mut(0) {
         *slot = match kind {
@@ -20,3 +20,11 @@ pub(crate) fn mode_string(kind: Kind, mode: u32, out: &mut [u8; 10]) {
     }
 }
 
+/// File-type words of `stat %F` and the long format: directory / regular file / symbolic link.
+pub(crate) fn kind_words(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Dir => "directory",
+        Kind::File => "regular file",
+        Kind::Symlink => "symbolic link",
+    }
+}

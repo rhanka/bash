@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/type-modes",
+  "title": "type -a, -t, -p and -P modes",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "type -a ls; type -a echo; type -t ls; type -t echo; type -t if; type -p ls; type -P ls; type -p echo; echo \"p:$?\"; type -p nonexistent-xyz ls; echo \"q:$?\"; type -P nonexistent-xyz ls; echo \"r:$?\""
+    }
+  ]
+}

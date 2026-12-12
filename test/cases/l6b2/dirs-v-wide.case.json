@@ -1,0 +1,24 @@
+{
+  "id": "l6b2/dirs-v-wide",
+  "title": "dirs -v prints a leading space at two-digit indices",
+  "tags": ["l6b2"],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/d1/f": "x\n",
+    "/home/user/d2/f": "x\n",
+    "/home/user/d3/f": "x\n",
+    "/home/user/d4/f": "x\n",
+    "/home/user/d5/f": "x\n",
+    "/home/user/d6/f": "x\n",
+    "/home/user/d7/f": "x\n",
+    "/home/user/d8/f": "x\n",
+    "/home/user/d9/f": "x\n",
+    "/home/user/d10/f": "x\n",
+    "/home/user/d11/f": "x\n"
+  },
+  "steps": [
+    {
+      "script": "pushd /home/user/d1; pushd /home/user/d2; pushd /home/user/d3; pushd /home/user/d4; pushd /home/user/d5; pushd /home/user/d6; pushd /home/user/d7; pushd /home/user/d8; pushd /home/user/d9; pushd /home/user/d10; pushd /home/user/d11; dirs -v; dirs -vp"
+    }
+  ]
+}

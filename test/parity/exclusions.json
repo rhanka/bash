@@ -14,7 +14,8 @@
     "l5/74-redir-fd-bounds": "V19",
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
-    "l5/81-div-rematch-array-cap": "V26"
+    "l5/81-div-rematch-array-cap": "V26",
+    "l16ca/22-empty-operand-a": "V42"
   },
   "divergences": {
     "V11": "sandbox",
@@ -31,6 +32,16 @@
     "V24": "upstream-defect",
     "V25": "upstream-defect",
     "V26": "sandbox",
-    "V27": "sandbox"
+    "V27": "sandbox",
+    "V31": "deferred-l6a-1b",
+    "V32": "upstream-defect",
+    "V33": "deferred-l6a-1b",
+    "V34": "sandbox",
+    "V35": "deferred-l6a-1b",
+    "V36": "upstream-defect",
+    "V37": "deferred-l6a-1b",
+    "V38": "deferred-l6a-1b",
+    "V41": "deferred-l6a-1b",
+    "V42": "sandbox"
   }
 }

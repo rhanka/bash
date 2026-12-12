@@ -1,0 +1,14 @@
+{
+  "id": "l9b-s1/23-dirname-dash-word",
+  "steps": [
+    {
+      "script": "dirname -"
+    }
+  ],
+  "tags": [
+    "s1",
+    "dirname",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b-1): dirname keeps a lone dash word"
+}

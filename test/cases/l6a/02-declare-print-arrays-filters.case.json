@@ -1,0 +1,12 @@
+{
+  "id": "l6a/02-declare-print-arrays-filters",
+  "title": "Expected divergence V37: declare -p and bare -a/-A listings deferred to L6a-1b (oracle steps 2#0-2#7)",
+  "tags": ["l6a-1", "divergence"],
+  "divergence": "V37",
+  "steps": [
+    {
+      "script": "declare -a ei=() pi=([0]=a [5]='b \"c\"'); declare -A em=() pm=(['k 1']='v 1' [\"it's\"]=ok); declare -a; echo --; declare -A; echo --; declare -pa; echo --; declare -pA; export ex=1; y=2; declare -px; echo --; readonly ro=2; declare -pr; echo --; t=1; declare -n nr=t; declare -pn; echo --; declare -rx both=3; declare -prx; echo --; declare -paA; echo --; export x=1; declare -px x y; echo s:$?",
+      "replaceEnv": true
+    }
+  ]
+}

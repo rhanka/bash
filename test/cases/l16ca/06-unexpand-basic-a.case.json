@@ -1,0 +1,30 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/06-unexpand-basic-a",
+  "title": "unexpand blank conversion forms (part 1)",
+  "files": {
+    "/home/user/s.txt": "        a\n    b c\n"
+  },
+  "steps": [
+    {
+      "script": "unexpand",
+      "stdin": "        a\n    b\n                c\n"
+    },
+    {
+      "script": "unexpand -t 4",
+      "stdin": "        a\n    b c\nabcd    e\nx       y\n"
+    },
+    {
+      "script": "unexpand -t 4,8",
+      "stdin": "        a\n                b\n"
+    },
+    {
+      "script": "unexpand -a -t 4",
+      "stdin": "a   b    c\n        d\n"
+    },
+    {
+      "script": "unexpand --all -t 4",
+      "stdin": "a   b    c\n"
+    }
+  ]
+}

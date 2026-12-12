@@ -60,10 +60,9 @@ enum StatStep {
 }
 
 fn push_diag(diags: &mut KVec<u8>, dir_form: bool, typed: &[u8], code: Code) -> Result<(), Fail> {
+    if dir_form { return support::fs_err::diag_to(diags, "ls", "access", typed, code); }
     diags.try_extend_from_slice(b"ls: ")?;
-    if dir_form { diags.try_extend_from_slice(b"cannot access '")?; }
     diags.try_extend_from_slice(typed)?;
-    if dir_form { diags.try_extend_from_slice(b"'")?; }
     diags.try_extend_from_slice(b": ")?;
     diags.try_extend_from_slice(support::fs_err::reason(code).as_bytes())?;
     diags.try_extend_from_slice(b"\n")?;

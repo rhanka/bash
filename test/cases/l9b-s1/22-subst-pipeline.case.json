@@ -1,0 +1,24 @@
+{
+  "id": "l9b-s1/22-subst-pipeline",
+  "steps": [
+    {
+      "script": "echo $(whoami) $(hostname)"
+    },
+    {
+      "script": "clear | wc -c"
+    },
+    {
+      "script": "whoami | cat"
+    },
+    {
+      "script": "echo \"$(hostname)x\""
+    }
+  ],
+  "tags": [
+    "s1",
+    "whoami",
+    "hostname",
+    "clear"
+  ],
+  "title": "whoami hostname and clear in substitution and pipelines"
+}

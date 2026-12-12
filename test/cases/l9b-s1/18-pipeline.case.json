@@ -1,0 +1,22 @@
+{
+  "env": {
+    "MYA": "1"
+  },
+  "id": "l9b-s1/18-pipeline",
+  "steps": [
+    {
+      "script": "dirname /a/b/c | cat"
+    },
+    {
+      "script": "printenv MYA | wc -c"
+    },
+    {
+      "script": "which cat | head -n 1"
+    }
+  ],
+  "tags": [
+    "s1",
+    "pipeline"
+  ],
+  "title": "S1 commands in pipelines"
+}

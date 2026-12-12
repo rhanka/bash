@@ -1,0 +1,30 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/03-fold-errors-b",
+  "title": "fold help, option and file errors (part 2)",
+  "files": {
+    "/home/user/f1.txt": "abcdef"
+  },
+  "steps": [
+    {
+      "script": "fold -w -1",
+      "stdin": "a\n"
+    },
+    {
+      "script": "fold -w",
+      "stdin": "a\n"
+    },
+    {
+      "script": "fold -w -s",
+      "stdin": "abcdef\n"
+    },
+    {
+      "script": "fold -ws",
+      "stdin": "abcdef\n"
+    },
+    {
+      "script": "fold --width=3",
+      "stdin": "abcdefg\n"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "l9b-s1/04-dirname-roots",
+  "steps": [
+    {
+      "script": "dirname /"
+    },
+    {
+      "script": "dirname //"
+    },
+    {
+      "script": "dirname /a"
+    }
+  ],
+  "tags": [
+    "s1",
+    "dirname",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b-1): dirname of root names"
+}
