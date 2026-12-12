@@ -2,7 +2,7 @@
 // (virtual-clock date forms, -t ordering, human sizes, traversal limits).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Bash } from "@sentropic/bash";
+import { Bash, InMemoryFs } from "@sentropic/bash";
 
 const OLD = new Date(Date.UTC(1965, 2, 4, 12, 0, 0));
 
@@ -88,4 +88,26 @@ test("l9b-s7 statuses: scan error 1, missing operand 2", async () => {
   assert.equal((await bash.exec("ls -d nope")).exitCode, 2);
   const r = await bash.exec("ls -d nope");
   assert.equal(r.stderr, "ls: cannot access 'nope': No such file or directory\n");
+});
+
+test("l9b-s7 mounted realpath ENOSPC terminates the command", async () => {
+  const ram = new InMemoryFs({ "/d/file": "" });
+  let reads = 0;
+  const fs = {
+    stat: ram.stat.bind(ram),
+    lstat: ram.lstat.bind(ram),
+    async realpath(path) {
+      assert.equal(path, "/d");
+      throw new Error("ENOSPC: injected realpath failure");
+    },
+    async readdirWithFileTypes(path) {
+      reads++;
+      return ram.readdirWithFileTypes(path);
+    },
+  };
+  const r = await new Bash({ cwd: "/", fs }).exec("ls -R d");
+  assert.equal(r.exitCode, 126);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /memory/i);
+  assert.equal(reads, 0);
 });

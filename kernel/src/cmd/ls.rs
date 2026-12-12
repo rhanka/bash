@@ -1,7 +1,7 @@
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, HostReq, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::io;
 use crate::fiber::BYTE_CHUNK;
-use crate::fs::{Code, Kind, Ok_, Op, Stat};
+use crate::fs::{Code, Kind, Stat};
 use crate::limits;
 use crate::mem::MemError;
 use crate::util::bytes_in;
@@ -221,15 +221,16 @@ impl Frame {
     #[inline(never)]
     fn collect_entries(&mut self, ctx: &mut CmdCtx<'_>, mut list: KVec<(KBytes, Stat)>) -> Result<(), Fail> {
         let passes = u64::from(list.len().max(1).ilog2()) + 1;
+        let prefix = ctx.vfs().resolve_host_mount(&self.cur_path).map_or(&*self.cur_path, |(_, path)| path);
         for i in 0..list.len() {
             let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
             let st = slot.1;
             let mut name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
             // Host mounts return full guest paths; the local VFS returns bare names.
-            let drop = if self.cur_path.as_slice() == b"/" {
+            let drop = if prefix == b"/" {
                 usize::from(name.starts_with(b"/"))
-            } else if name.starts_with(&self.cur_path) && name.get(self.cur_path.len()) == Some(&b'/') {
-                self.cur_path.len().saturating_add(1)
+            } else if name.starts_with(prefix) && name.get(prefix.len()) == Some(&b'/') {
+                prefix.len().saturating_add(1)
             } else {
                 0
             };
@@ -330,18 +331,14 @@ impl Frame {
                     if self.opts.dir { self.phase = 3; continue; }
                     match self.sub {
                         0 => {
+                            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
                             match self.stack.pop() {
                                 None => { self.phase = 3; }
                                 Some(job) => {
                                     over_limit(ctx, "maxTraversalDepth", u64::from(job.depth))?;
                                     io::charge_resolve(ctx, &job.path)?;
                                     match ctx.vfs().resolve(ctx.cwd(), &job.path) {
-                                        Ok(p) => {
-                                            self.cur_path = match ctx.vfs().op(Op::RealPath(&p)) {
-                                                Ok(Ok_::Path(rp)) => rp,
-                                                _ => p,
-                                            };
-                                        }
+                                        Ok(p) => self.cur_path = p,
                                         Err(code) => {
                                             if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
                                             self.fail2 = true;
@@ -353,6 +350,28 @@ impl Frame {
                                     self.dir_scanned = false;
                                     self.dir_err = None;
                                     self.entries.clear();
+                                    self.in_flight = Some(VfsAccess::real_path(ctx, &self.cur_path)?);
+                                    self.sub = 4;
+                                }
+                            }
+                        }
+                        4 => {
+                            let reply = match self.in_flight.as_mut() {
+                                Some(vfs) => vfs.poll(ctx, outcome.take())?,
+                                None => return Err(support::fs_err::fail_of(Code::Io)),
+                            };
+                            match reply {
+                                VfsPoll::Pending(poll) => return Ok(poll),
+                                VfsPoll::Ready(Err(Code::NoSpace)) => return Err(support::fs_err::fail_of(Code::NoSpace)),
+                                VfsPoll::Ready(reply) => {
+                                    // Host paths are relative to their mount. Its read-dir follows
+                                    // symlinks itself, so keep the guest path for routing.
+                                    if let Ok(VfsReply::Path(path)) = reply {
+                                        if ctx.vfs().resolve_host_mount(&self.cur_path).is_none() {
+                                            self.cur_path = path;
+                                        }
+                                    }
+                                    self.in_flight = None;
                                     self.sub = 1;
                                 }
                             }
