@@ -51,6 +51,12 @@ the existing `no_std` kernel, based on `origin/main`.
 - [x] **Lot 2 — `unset` implementation**
   - [x] Variable-first, flags, nameref, subscripts, cell retire, temp-env peel.
   - [x] Native tests (`>= 20`), parity file wiring, direct divergence assertions.
+- [x] **Lot 3 — Review fix round 1 (`review-143-r1`)**
+  - [x] `B1` cyclic nameref unsets the operand; an element target is a no-op.
+  - [x] `B2` a same-frame value-unset clears the binding, so the second `unset` removes the function.
+  - [x] `B3` a prefixed call reveals the cell's saved temp-env binding (§5.5.1 item 3, Case `61`).
+  - [x] `B4` peel rule kept as the oracle requires (`h:F`), Case `62` records it against §5.5.1 prose.
+  - [x] `B5` retire+peel and `-n` attribute clearing charge before mutating (§4.2, S3/S4).
 - [ ] **Lot N — Final validation**
   - [ ] Merge `origin/main`; size gate as CI does; release build green.
   - [ ] Gzip and R4 delta recorded in `tmp/REPORT.md`; bundle written to `tmp/lane.bundle`.
