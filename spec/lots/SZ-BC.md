@@ -430,8 +430,8 @@ compile the statement, execute it, release its chunk unless a function or a loop
   part of the effect is applied and the exec ends with that limit result. Today's `write_out` already
   behaves this way for output (M, read). No effect is deferred to a later quantum.
 - **Exactly once.** Fuel is tested only between two quanta, at the entry of a poll and between two command
-  steps, so slicing never changes the sequence of quanta and steps. Each one charges its ticks and its effects once, when it runs.
-  A bulk cursor only moves forward.
+  steps, so slicing never changes the sequence of quanta and steps. Each one charges its ticks and its
+  effects once, when it runs. A bulk cursor only moves forward.
 - **Restart rule.** A quantum that needs the host stores the request, applies no counted effect, charges one
   tick and returns `host`; the program counter does not move. After `resume` the same instruction runs as a
   new quantum and consumes the reply once. A second `run` before the reply runs no quantum and returns the
