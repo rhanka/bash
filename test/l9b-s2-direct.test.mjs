@@ -38,7 +38,8 @@ test("case 25 (S-L9b-1): virtual clock drives date, printf T and SECONDS", async
   const fresh = new Bash();
   assert.deepEqual(await fresh.exec("date -u").then((r) => [r.stdout, r.stderr, r.exitCode]),
     ["Thu Jan  1 00:00:00 UTC 1970\n", "", 0]);
-  assert.equal((await fresh.exec("sleep 90; echo $SECONDS")).stdout, "90\n");
+  const seconds = await new Bash().exec("sleep 90; echo $SECONDS");
+  assert.deepEqual([seconds.stdout, seconds.stderr, seconds.exitCode], ["90\n", "", 0]);
   // Saturation: a huge suffix product saturates the millisecond total.
   assert.equal((await new Bash().exec("sleep 100000000d; echo $SECONDS")).stdout, "8640000000000\n");
   assert.equal((await new Bash().exec("sleep 999999999999999999d; echo $SECONDS")).stdout, "18446744073709551\n");
