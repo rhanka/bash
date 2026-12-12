@@ -127,3 +127,149 @@ impl Frame {
         }
         self.pick(ctx)
     }
+
+    /// Without `-e` and `-f`, the first operand that is not `-` is the script (§5.1).
+    fn pick(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        if self.parts.is_empty() {
+            let mut taken = false;
+            for value in self.positionals.iter() {
+                if !taken && value.as_slice() != b"-" {
+                    self.parts.try_push((true, value.try_clone()?))?;
+                    taken = true;
+                } else {
+                    self.operands.try_push(value.try_clone()?)?;
+                }
+            }
+            if !taken {
+                return Ok(Some(support::usage_error(ctx, "sed", b"no script specified", 1)?));
+            }
+        } else {
+            for value in self.positionals.iter() {
+                self.operands.try_push(value.try_clone()?)?;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Reads the `-f` files and assembles the script (§5.1).
+    fn step_scripts(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        if let Some(access) = self.read.as_mut() {
+            match access.poll(ctx, outcome)? {
+                VfsPoll::Pending(poll) => return Ok(Some(poll)),
+                VfsPoll::Ready(reply) => {
+                    self.read = None;
+                    match reply {
+                        Ok(VfsReply::Bytes(data)) => {
+                            ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64).max(1))?;
+                            self.aggregate = self.aggregate.saturating_add(data.len());
+                            for chunk in data.chunks() {
+                                self.script.try_extend_from_slice(chunk)?;
+                            }
+                        }
+                        Err(Code::TooLarge) => {
+                            let max = ctx.limits().vals[I_INPUT_BYTES];
+                            return Err(support::limit(ctx, "sed", "aggregate input size", max, true, "maxInputBytes"));
+                        }
+                        Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
+                        _ => return Ok(Some(self.script_error(ctx, self.part_index.saturating_sub(1))?)),
+                    }
+                }
+            }
+        }
+        while let Some((is_text, value)) = self.parts.get(self.part_index) {
+            let is_text = *is_text;
+            let value = value.try_clone()?;
+            if !self.script.is_empty() {
+                self.script.try_push(b'\n')?;
+            }
+            self.part_index = self.part_index.saturating_add(1);
+            if is_text {
+                self.script.try_extend_from_slice(value.as_slice())?;
+                continue;
+            }
+            if value.is_empty() || value.contains(&0) {
+                return Ok(Some(self.script_error(ctx, self.part_index.saturating_sub(1))?));
+            }
+            let max = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.aggregate);
+            self.read = Some(VfsAccess::read_all(ctx, value.as_slice(), max)?);
+            return Ok(None);
+        }
+        self.prepare(ctx)
+    }
+
+    fn script_error(&self, ctx: &mut CmdCtx<'_>, index: usize) -> Result<CmdPoll, Fail> {
+        let name = self.parts.get(index).map_or(b"".as_slice(), |(_, n)| n.as_slice());
+        support::write_stderr_parts(
+            ctx,
+            &[b"sed: couldn't open file ", name, b": No such file or directory\n"],
+        )?;
+        Ok(CmdPoll::Done(1))
+    }
+
+    /// `#n` on the first line turns `-n` on (`P-L13-17`), then parses and compiles the program.
+    fn prepare(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        if self.script.starts_with(b"#n") && self.script.get(2).map_or(true, |&b| b == b'\n') {
+            self.quiet = true;
+        }
+        let tokens = ctx.limits().vals[I_ARRAY_ELEMENTS];
+        let mut prog = match parse::run(self.script.as_slice(), ctx.live_budget(), tokens) {
+            Ok(prog) => prog,
+            Err(parse::ParseFail::Diag(diag)) => {
+                support::write_stderr_parts(ctx, &[b"sed: ", diag.text.as_bytes(), diag.arg.as_slice(), b"\n"])?;
+                return Ok(Some(CmdPoll::Done(1)));
+            }
+            Err(parse::ParseFail::Tokens) => {
+                return Err(support::limit(ctx, "sed", "token", tokens, false, "maxArrayElements"));
+            }
+            Err(parse::ParseFail::Mem(e)) => return Err(Fail::Mem(e)),
+        };
+        prog.quiet |= self.quiet;
+        let mode = if self.extended { RegexMode::Extended } else { RegexMode::Basic(BreDialect::Sed) };
+        for (i, pattern) in prog.pats.iter().enumerate() {
+            let icase = prog.icase.get(i).copied().unwrap_or(false);
+            let flags = RegexFlags {
+                ignore_case: icase,
+                allow_backrefs: true,
+                comma_first_interval: true,
+                ..RegexFlags::default()
+            };
+            match CompiledRegex::compile(pattern.as_slice(), mode, flags, CompileLimits::default(), ctx.live_budget()) {
+                Ok(re) => self.regexes.try_push(re)?,
+                Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
+                Err(_) => {
+                    support::write_stderr_parts(
+                        ctx,
+                        &[b"sed: invalid regular expression: ", pattern.as_slice(), b"\n"],
+                    )?;
+                    return Ok(Some(CmdPoll::Done(1)));
+                }
+            }
+        }
+        let empty_re = if prog.needs_empty {
+            match CompiledRegex::compile(b"", mode, RegexFlags::default(), CompileLimits::default(), ctx.live_budget()) {
+                Ok(re) => {
+                    let index = self.regexes.len() as u32;
+                    self.regexes.try_push(re)?;
+                    index
+                }
+                Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
+                Err(_) => u32::MAX,
+            }
+        } else {
+            u32::MAX
+        };
+        self.machine = Some(Machine::new(ctx, &prog, empty_re)?);
+        self.prog = Some(prog);
+        self.scan = Some(LineScan::new(ctx.live_budget()));
+        let operands = core::mem::replace(&mut self.operands, KVec::new_in(ctx.live_budget()));
+        let mut inputs = Inputs::new(ctx, "sed", operands, Dash::Stdin)?;
+        inputs.set_repeat_stdin();
+        inputs.set_aggregate(self.aggregate);
+        self.inputs = Some(inputs);
+        self.phase = Phase::Inputs;
+        Ok(None)
+    }
