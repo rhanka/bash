@@ -38,3 +38,9 @@ set of 4.9 and the calibration cases of 4.5, so that every later lot measures on
   the 64 KiB calibration shapes of 4.5.
 - [x] **Lot 4 — Final validation**: `node --test proto/bc/test/` 13 of 13, replay 240 of 240 on `cur`,
   `make check` left to CI; lot report in `tmp/REPORT.md` (reports are not committed, 7.1), PR body = this.
+- [x] **Lot 5 — Review fix round 2**: the blocking findings of the second review. The generated cases now
+  cover the host mount (B1); the trees are captured whole, with no name filter and 1 MiB kernel reads
+  (B2, B5); a replay reads the stage-relative rejection contract of 3.6 and the expectation committed
+  with the case instead of a fresh `cur` run (B3); the memory reading of 4.9 covers every input, with
+  the raw byte entry of the kernel (B7). Lot gate: `node --test proto/bc/test/*.test.mjs` 21 of 22 with
+  the frozen set skipped, replay 240 of 240 on `cur`, `511,518 B` gzip-9 and `3,474` panic sites, delta 0.
