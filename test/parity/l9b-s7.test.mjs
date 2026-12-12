@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Bash } from "@sentropic/bash";
+import { compare, formatDiffs } from "../../harness/parity/compare.mjs";
+import { runCase } from "../../harness/parity/run.mjs";
 import { defineParityTests } from "../../harness/parity/replay.mjs";
 import sentropic from "../../harness/parity/sentropic-adapter.mjs";
 
@@ -13,12 +15,8 @@ const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"
 const L9BS7_EXCLUSIONS = {
   divergences: { ...baseExclusions.divergences },
   cases: {
-    "l9b-s7/10-long-files": "pending-l9b-s5",
-    "l9b-s7/11-long-human": "pending-l9b-s5",
-    "l9b-s7/17-long-two-dirs": "pending-l9b-s5",
-    "l9b-s7/12-long-links": "P-L9b-15 pending-l9b-s5 pending-l9b-s6",
-    "l9b-s7/15-recursive-link": "P-L9b-14 pending-l9b-s6",
-    "l9b-s7/19-operand-classify": "pending-l9b-s6",
+    "l9b-s7/12-long-links": "P-L9b-15",
+    "l9b-s7/15-recursive-link": "P-L9b-14",
     ...baseExclusions.cases,
   },
 };
@@ -33,57 +31,36 @@ defineParityTests({
 
 const OLD = new Date(Date.UTC(1965, 2, 4, 12, 0, 0));
 
-async function linkShell() {
-  const bash = new Bash({
-    cwd: "/home/user",
-    files: {
-      "/home/user/banana.txt": "0123456789",
-      "/home/user/sub/inner.txt": "inner\n",
-      "/home/user/sub/deep/leaf.txt": "leaf\n",
-      "/home/user/zero.txt": { content: "z\n", mode: 0 },
-    },
-  });
-  await bash.fs.symlink("banana.txt", "/home/user/link.txt");
-  await bash.fs.symlink("missing-target", "/home/user/dangling.txt");
-  await bash.fs.symlink("sub", "/home/user/dirlink");
-  for (const p of ["banana.txt", "sub", "sub/inner.txt", "sub/deep", "sub/deep/leaf.txt"]) {
-    await bash.fs.utimes(`/home/user/${p}`, OLD, OLD);
+async function assertDivergence(name, expectedChanges) {
+  const caseSpec = JSON.parse(readFileSync(path(`../cases/l9b-s7/${name}.case.json`), "utf8"));
+  const snapshot = JSON.parse(readFileSync(path(`../cases/l9b-s7/${name}.snap.json`), "utf8"));
+  const strict = { steps: snapshot.steps, fs: snapshot.fs };
+  const replay = await runCase(sentropic, caseSpec);
+  assert.equal(replay.outcome, "ok", JSON.stringify(replay.defect));
+
+  const expected = structuredClone(strict);
+  for (const [step, change] of expectedChanges) {
+    Object.assign(expected.steps[step], change);
+    if (change.exitCode !== undefined) expected.steps[step].env["?"] = String(change.exitCode);
   }
-  return bash;
+  const actualDiffs = compare(expected, replay.result);
+  assert.equal(actualDiffs.length, 0, formatDiffs(actualDiffs));
+  assert.deepEqual(compare(strict, replay.result), compare(strict, expected));
+  assert.notDeepEqual(strict, expected);
 }
 
-test("l9b-s7/12-long-links direct (P-L9b-15)", async () => {
-  const bash = await linkShell();
-  const run = async (script) => {
-    const r = await bash.exec(script);
-    return [r.stdout, r.stderr, r.exitCode];
-  };
-  assert.deepEqual(await run("ls -l"), [
+test("l9b-s7/12-long-links direct (P-L9b-15)", () => assertDivergence("12-long-links", [
+  [2, { stdout:
     "total 6\n" +
     "-rw-r--r-- 1 user user    10 Mar  4  1965 banana.txt\n" +
     "-rw-r--r-- 1 user user     0 Jan  1 00:00 dangling.txt\n" +
     "drwxr-xr-x 1 user user     0 Mar  4  1965 dirlink\n" +
     "-rw-r--r-- 1 user user    10 Mar  4  1965 link.txt\n" +
     "drwxr-xr-x 1 user user     0 Mar  4  1965 sub\n" +
-    "---------- 1 user user     2 Jan  1 00:00 zero.txt\n",
-    "", 0,
-  ]);
-  assert.deepEqual(await run("ls -l dirlink"), [
-    "total 2\n" +
-    "drwxr-xr-x 1 user user     0 Mar  4  1965 deep\n" +
-    "-rw-r--r-- 1 user user     6 Mar  4  1965 inner.txt\n",
-    "", 0,
-  ]);
-  assert.deepEqual(await run("ls -ld dirlink"), [
-    "drwxr-xr-x 1 user user     0 Mar  4  1965 dirlink\n", "", 0,
-  ]);
-  assert.deepEqual(await run("ls -l zero.txt"), [
-    "---------- 1 user user     2 Jan  1 00:00 zero.txt\n", "", 0,
-  ]);
-  assert.deepEqual(await run("ls -F"), [
-    "banana.txt\ndangling.txt@\ndirlink@\nlink.txt@\nsub/\nzero.txt\n", "", 0,
-  ]);
-});
+    "---------- 1 user user     2 Jan  1 00:00 zero.txt\n"
+  }],
+  [5, { stdout: "---------- 1 user user     2 Jan  1 00:00 zero.txt\n" }],
+]));
 
 async function triple(bash, script) {
   const r = await bash.exec(script);
@@ -94,7 +71,7 @@ async function touchOld(bash, paths) {
   for (const p of paths) await bash.fs.utimes(`/home/user/${p}`, OLD, OLD);
 }
 
-test("l9b-s7/10-long-files direct (pending touch, S5)", async () => {
+test("l9b-s7/10-long-files direct", async () => {
   const bash = new Bash({
     cwd: "/home/user",
     files: {
@@ -121,7 +98,7 @@ test("l9b-s7/10-long-files direct (pending touch, S5)", async () => {
   ]);
 });
 
-test("l9b-s7/11-long-human direct (pending touch, S5)", async () => {
+test("l9b-s7/11-long-human direct", async () => {
   const sizes = [1023, 1024, 1536, 1999, 1048575, 1048576, 123456, 3000];
   const files = {};
   for (const n of sizes) files[`/home/user/f${n}`] = "x".repeat(n);
@@ -137,7 +114,7 @@ test("l9b-s7/11-long-human direct (pending touch, S5)", async () => {
   assert.deepEqual(await triple(bash, "ls -l f1024"), [line(" 1024", "f1024"), "", 0]);
 });
 
-test("l9b-s7/17-long-two-dirs direct (pending touch, S5)", async () => {
+test("l9b-s7/17-long-two-dirs direct", async () => {
   const bash = new Bash({
     cwd: "/home/user",
     files: {
@@ -156,7 +133,7 @@ test("l9b-s7/17-long-two-dirs direct (pending touch, S5)", async () => {
   assert.deepEqual(await triple(bash, "ls -l . sub"), expected);
 });
 
-test("l9b-s7/19-operand-classify direct (pending ln, S6)", async () => {
+test("l9b-s7/19-operand-classify direct", async () => {
   const bash = new Bash({
     cwd: "/home/user",
     files: {
@@ -180,10 +157,10 @@ test("l9b-s7/19-operand-classify direct (pending ln, S6)", async () => {
   ]);
 });
 
-test("l9b-s7/15-recursive-link direct (P-L9b-14)", async () => {
-  const bash = await linkShell();
-  const r = await bash.exec("ls -R dirlink");
-  assert.deepEqual([r.stdout, r.stderr, r.exitCode], [
-    "dirlink:\ndeep\ninner.txt\n\ndirlink/deep:\nleaf.txt\n", "", 0,
-  ]);
-});
+test("l9b-s7/15-recursive-link direct (P-L9b-14)", () => assertDivergence("15-recursive-link", [
+  [1, {
+    stdout: "dirlink:\ndeep\ninner.txt\n\ndirlink/deep:\nleaf.txt\n",
+    stderr: "",
+    exitCode: 0,
+  }],
+]));
