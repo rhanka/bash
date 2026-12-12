@@ -26,19 +26,20 @@ test("case 25 (S-L9b-1): virtual clock drives date, printf T and SECONDS", async
   assert.deepEqual(await b.exec("date -u").then((r) => [r.stdout, r.stderr, r.exitCode]),
     ["Thu Jan  1 00:00:00 UTC 1970\n", "", 0]);
   assert.equal((await b.exec("date -u '+%F %T'")).stdout, "1970-01-01 00:00:00\n");
-  // printf %(...)T on -1 following sleep rides with the printf follow-up
-  // (s2b): the pilot printf here still formats T at the epoch.
   const r = await b.exec("sleep 3661; date -u '+%H:%M:%S'");
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["01:01:01\n", "", 0]);
   assert.equal((await b.exec("echo $SECONDS")).stdout, "3661\n");
   assert.equal((await b.exec("date -u '+%H:%M:%S'")).stdout, "01:01:01\n");
+  const t = await b.exec("printf '%(%H:%M:%S)T' -1; printf '|%(%H:%M:%S)T' -2");
+  assert.deepEqual([t.stdout, t.stderr, t.exitCode], ["01:01:01|00:00:00", "", 0]);
   assert.equal((await b.exec("sleep 90; echo $SECONDS")).stdout, "3751\n");
   const bad = await b.exec("sleep 5 abc; echo \"[$?]\"; echo $SECONDS; date -u '+%H:%M:%S'");
   assert.deepEqual([bad.stdout, bad.stderr, bad.exitCode], ["[1]\n3751\n01:02:31\n", "sleep: invalid time interval 'abc'\n", 0]);
   const fresh = new Bash();
   assert.deepEqual(await fresh.exec("date -u").then((r) => [r.stdout, r.stderr, r.exitCode]),
     ["Thu Jan  1 00:00:00 UTC 1970\n", "", 0]);
-  assert.equal((await fresh.exec("sleep 90; echo $SECONDS")).stdout, "90\n");
+  const seconds = await new Bash().exec("sleep 90; echo $SECONDS");
+  assert.deepEqual([seconds.stdout, seconds.stderr, seconds.exitCode], ["90\n", "", 0]);
   // Saturation: a huge suffix product saturates the millisecond total.
   assert.equal((await new Bash().exec("sleep 100000000d; echo $SECONDS")).stdout, "8640000000000\n");
   assert.equal((await new Bash().exec("sleep 999999999999999999d; echo $SECONDS")).stdout, "18446744073709551\n");
@@ -110,11 +111,12 @@ test("registry: new names, coverage tail and restricted shells", async () => {
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.equal(names.length, 328);
+  assert.equal(names.length, 329);
   for (const id of [
     "cmd:flag:seq:-w", "cmd:flag:seq:-s",
     "cmd:flag:base64:-d", "cmd:flag:base64:-w",
     "cmd:flag:date:-d", "cmd:flag:date:-u", "cmd:flag:date:-I", "cmd:flag:date:-R",
+    "cmd:flag:printf:-v",
   ]) {
     assert.ok(names.includes(id), id);
   }
