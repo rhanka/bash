@@ -1,40 +1,40 @@
-{"id":"c/func-basic","stage":"C","class":"ok","script":"f() { echo hi; }; f","expect":{"out":"hi\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/func-args","stage":"C","class":"ok","script":"f() { echo \"$1-$2\"; }; f a b","expect":{"out":"a-b\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/func-star","stage":"C","class":"ok","script":"f() { echo \"$*\"; }; f a b","expect":{"out":"a b\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/func-return","stage":"C","class":"ok","script":"f() { return 3; }; f; echo $?","expect":{"out":"3\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/func-local","stage":"C","class":"ok","script":"v=1; f() { local v=2; echo $v; }; f; echo $v","expect":{"out":"2\n1\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/func-nested-call","stage":"C","class":"ok","script":"g() { echo g; }; f() { g; }; f","expect":{"out":"g\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/case-basic","stage":"C","class":"ok","script":"case b in a) echo A;; b) echo B;; esac","expect":{"out":"B\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/case-glob","stage":"C","class":"ok","script":"case abc in a*) echo yes;; esac","expect":{"out":"yes\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/case-default","stage":"C","class":"ok","script":"case z in a) echo A;; *) echo other;; esac","expect":{"out":"other\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/group","stage":"C","class":"ok","script":"{ echo a; echo b; }","expect":{"out":"a\nb\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/subshell","stage":"C","class":"ok","script":"v=1; (v=2; echo $v); echo $v","expect":{"out":"2\n1\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/subshell-cd","stage":"C","class":"ok","script":"(cd / && pwd); pwd","expect":{"out":"/\n/home/user\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/until","stage":"C","class":"ok","script":"v=0; until [ \"$v\" = 1 ]; do echo once; v=1; done","expect":{"out":"once\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/break","stage":"C","class":"ok","script":"for w in a b c; do echo $w; break; done","expect":{"out":"a\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/continue","stage":"C","class":"ok","script":"for w in a b c; do continue; echo $w; done; echo end","expect":{"out":"end\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/heredoc","stage":"C","class":"ok","script":"cat <<EOF\nhi\nEOF","expect":{"out":"hi\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/heredoc-expand","stage":"C","class":"ok","script":"v=x; cat <<EOF\n$v\nEOF","expect":{"out":"x\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/heredoc-quoted","stage":"C","class":"ok","script":"cat <<'EOF'\n$x\nEOF","expect":{"out":"$x\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/heredoc-cmdsub","stage":"C","class":"ok","script":"cat <<EOF\n$(echo in)\nEOF","expect":{"out":"in\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/heredoc-pipe","stage":"C","class":"ok","script":"cat <<EOF | wc -l\na\nb\nEOF","expect":{"out":"2\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/redirect-group","stage":"C","class":"ok","script":"{ echo a; echo b; } > f; cat f","expect":{"out":"a\nb\n","err":"","exit":0,"vfs":{"/home/user/f":{"k":"file","b":"a\nb\n"}}}}
-{"id":"c/redirect-func","stage":"C","class":"ok","script":"f() { echo hi; }; f > f; cat f","expect":{"out":"hi\n","err":"","exit":0,"vfs":{"/home/user/f":{"k":"file","b":"hi\n"}}}}
-{"id":"c/redirect-fd","stage":"C","class":"ok","script":"echo err 1>&2","expect":{"out":"","err":"err\n","exit":0,"vfs":{}}}
-{"id":"c/redirect-stderr","stage":"C","class":"ok","script":"cat missing 2> e; cat e","expect":{"out":"cat: missing: No such file or directory\n","err":"","exit":0,"vfs":{"/home/user/e":{"k":"file","b":"cat: missing: No such file or directory\n"}}}}
-{"id":"c/cmdsub-for","stage":"C","class":"ok","script":"for w in $(printf 'a b'); do echo $w; done","expect":{"out":"a\nb\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/subshell-exit","stage":"C","class":"ok","script":"(exit 2); echo $?","expect":{"out":"2\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/redirect-fixture","stage":"C","class":"ok","script":"cat < in.txt > out.txt; cat out.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"z\n"},"expect":{"out":"z\n","err":"","exit":0,"host":{"/w/out.txt":{"k":"file","b":"z\n"}},"hreq":[{"k":"write-file","p":"/w/out.txt","n":0},{"k":"write-file","p":"/w/out.txt","n":2}],"hread":["/w/in.txt","/w/out.txt"],"vfs":{"/w/out.txt":{"k":"file","b":"z\n"}}}}
-{"id":"c/func-redirect-fixture","stage":"C","class":"ok","script":"f() { cat in.txt; }; f > out.txt; cat out.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"z\n"},"expect":{"out":"z\n","err":"","exit":0,"host":{"/w/out.txt":{"k":"file","b":"z\n"}},"hreq":[{"k":"write-file","p":"/w/out.txt","n":0},{"k":"write-file","p":"/w/out.txt","n":2}],"hread":["/w/in.txt","/w/out.txt"],"vfs":{"/w/out.txt":{"k":"file","b":"z\n"}}}}
-{"id":"c/err-case-syntax","stage":"C","class":"err","script":"case x in a) echo A","expect":{"out":"","err":"bash: syntax error: Parse error at 1:20: Expected ESAC, got EOF\n","exit":2,"vfs":{}}}
-{"id":"c/err-func-syntax","stage":"C","class":"err","script":"f() { echo hi;","expect":{"out":"","err":"bash: syntax error: Parse error at 1:15: Expected RBRACE, got EOF\n","exit":2,"vfs":{}}}
-{"id":"c/err-heredoc-delimiter","stage":"C","class":"err","script":"cat <<","expect":{"out":"","err":"bash: syntax error: Parse error at 1:7: Expected here-document delimiter\n","exit":2,"vfs":{}}}
-{"id":"c/err-local-outside","stage":"C","class":"err","script":"local x=1","expect":{"out":"","err":"bash: local: can only be used in a function\n","exit":1,"vfs":{}}}
-{"id":"c/err-until-syntax","stage":"C","class":"err","script":"until true; do echo x","expect":{"out":"","err":"bash: syntax error: Parse error at 1:22: Expected DONE, got EOF\n","exit":2,"vfs":{}}}
-{"id":"c/break-outside","stage":"C","class":"ok","script":"break; echo $?","expect":{"out":"0\n","err":"","exit":0,"vfs":{}}}
-{"id":"c/redirect-missing-dir-created","stage":"C","class":"ok","script":"{ echo a; } > /nope/f; cat /nope/f","expect":{"out":"a\n","err":"","exit":0,"vfs":{"/nope":{"k":"directory"},"/nope/f":{"k":"file","b":"a\n"}}}}
-{"id":"c/err-unclosed-subshell","stage":"C","class":"err","script":"(echo a","expect":{"out":"","err":"bash: syntax error: Parse error at 1:8: Expected RPAREN, got EOF\n","exit":2,"vfs":{}}}
-{"id":"c/err-unclosed-group","stage":"C","class":"err","script":"{ echo a;","expect":{"out":"","err":"bash: syntax error: Parse error at 1:10: Expected RBRACE, got EOF\n","exit":2,"vfs":{}}}
-{"id":"c/err-limit-commands","stage":"C","class":"err","script":"for w in a b c d; do true; done","limits":{"maxCommandCount":3},"expect":{"out":"","err":"bash: too many commands executed (>3), increase executionLimits.maxCommandCount\n","exit":126,"limit":"maxCommandCount","vfs":{}}}
-{"id":"c/err-limit-loop","stage":"C","class":"err","script":"until false; do echo x; done","limits":{"maxLoopIterations":2},"expect":{"out":"x\nx\n","err":"bash: until loop: too many iterations (2), increase executionLimits.maxLoopIterations\n","exit":126,"limit":"maxLoopIterations","vfs":{}}}
-{"id":"c/err-limit-output","stage":"C","class":"err","script":"cat <<EOF\naaaaaaaaaaaa\nEOF","limits":{"maxOutputSize":8},"expect":{"out":"","err":"bash: pipeline: total output size exceeded (>8 bytes), increase executionLimits.maxOutputSize\n","exit":126,"limit":"maxOutputSize","vfs":{}}}
+{"id":"c/func-basic","stage":"C","class":"ok","script":"f() { echo hi; }; f","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/func-args","stage":"C","class":"ok","script":"f() { echo \"$1-$2\"; }; f a b","expect":{"out":"a-b\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/func-star","stage":"C","class":"ok","script":"f() { echo \"$*\"; }; f a b","expect":{"out":"a b\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/func-return","stage":"C","class":"ok","script":"f() { return 3; }; f; echo $?","expect":{"out":"3\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/func-local","stage":"C","class":"ok","script":"v=1; f() { local v=2; echo $v; }; f; echo $v","expect":{"out":"2\n1\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/func-nested-call","stage":"C","class":"ok","script":"g() { echo g; }; f() { g; }; f","expect":{"out":"g\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/case-basic","stage":"C","class":"ok","script":"case b in a) echo A;; b) echo B;; esac","expect":{"out":"B\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/case-glob","stage":"C","class":"ok","script":"case abc in a*) echo yes;; esac","expect":{"out":"yes\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/case-default","stage":"C","class":"ok","script":"case z in a) echo A;; *) echo other;; esac","expect":{"out":"other\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/group","stage":"C","class":"ok","script":"{ echo a; echo b; }","expect":{"out":"a\nb\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/subshell","stage":"C","class":"ok","script":"v=1; (v=2; echo $v); echo $v","expect":{"out":"2\n1\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/subshell-cd","stage":"C","class":"ok","script":"(cd / && pwd); pwd","expect":{"out":"/\n/home/user\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/until","stage":"C","class":"ok","script":"v=0; until [ \"$v\" = 1 ]; do echo once; v=1; done","expect":{"out":"once\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/break","stage":"C","class":"ok","script":"for w in a b c; do echo $w; break; done","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/continue","stage":"C","class":"ok","script":"for w in a b c; do continue; echo $w; done; echo end","expect":{"out":"end\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/heredoc","stage":"C","class":"ok","script":"cat <<EOF\nhi\nEOF","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/heredoc-expand","stage":"C","class":"ok","script":"v=x; cat <<EOF\n$v\nEOF","expect":{"out":"x\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/heredoc-quoted","stage":"C","class":"ok","script":"cat <<'EOF'\n$x\nEOF","expect":{"out":"$x\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/heredoc-cmdsub","stage":"C","class":"ok","script":"cat <<EOF\n$(echo in)\nEOF","expect":{"out":"in\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/heredoc-pipe","stage":"C","class":"ok","script":"cat <<EOF | wc -l\na\nb\nEOF","expect":{"out":"2\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/redirect-group","stage":"C","class":"ok","script":"{ echo a; echo b; } > f; cat f","expect":{"out":"a\nb\n","err":"","exit":0,"host":null,"vfs":{"/home/user/f":{"k":"file","b":"a\nb\n"}}}}
+{"id":"c/redirect-func","stage":"C","class":"ok","script":"f() { echo hi; }; f > f; cat f","host":true,"cwd":"/w","expect":{"out":"hi\n","err":"","exit":0,"hreq":[{"k":"write-file","path":"/w/f","b":"","truncate":true},{"k":"write-file","path":"/w/f","b":"hi\n","truncate":false}],"hread":["/w/f"],"host":{"/w/f":{"k":"file","b":"hi\n"}},"vfs":{"mount":"host"}}}
+{"id":"c/redirect-fd","stage":"C","class":"ok","script":"echo err 1>&2","expect":{"out":"","err":"err\n","exit":0,"host":null,"vfs":{}}}
+{"id":"c/redirect-stderr","stage":"C","class":"ok","script":"cat missing 2> e; cat e","host":true,"cwd":"/w","expect":{"out":"cat: missing: No such file or directory\n","err":"","exit":0,"hreq":[{"k":"write-file","path":"/w/e","b":"","truncate":true},{"k":"write-file","path":"/w/e","b":"cat: missing: No such file or directory\n","truncate":false}],"hread":["/w/e","/w/missing"],"host":{"/w/e":{"k":"file","b":"cat: missing: No such file or directory\n"}},"vfs":{"mount":"host"}}}
+{"id":"c/cmdsub-for","stage":"C","class":"ok","script":"for w in $(printf 'a b'); do echo $w; done","expect":{"out":"a\nb\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/subshell-exit","stage":"C","class":"ok","script":"(exit 2); echo $?","expect":{"out":"2\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/redirect-fixture","stage":"C","class":"ok","script":"cat < in.txt > out.txt; cat out.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"z\n"},"expect":{"out":"z\n","err":"","exit":0,"hreq":[{"k":"write-file","path":"/w/out.txt","b":"","truncate":true},{"k":"write-file","path":"/w/out.txt","b":"z\n","truncate":false}],"hread":["/w/in.txt","/w/out.txt"],"host":{"/w/in.txt":{"k":"file","b":"z\n"},"/w/out.txt":{"k":"file","b":"z\n"}},"vfs":{"mount":"host"}}}
+{"id":"c/func-redirect-fixture","stage":"C","class":"ok","script":"f() { cat in.txt; }; f > out.txt; cat out.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"z\n"},"expect":{"out":"z\n","err":"","exit":0,"hreq":[{"k":"write-file","path":"/w/out.txt","b":"","truncate":true},{"k":"write-file","path":"/w/out.txt","b":"z\n","truncate":false}],"hread":["/w/in.txt","/w/out.txt"],"host":{"/w/in.txt":{"k":"file","b":"z\n"},"/w/out.txt":{"k":"file","b":"z\n"}},"vfs":{"mount":"host"}}}
+{"id":"c/err-case-syntax","stage":"C","class":"err","script":"case x in a) echo A","expect":{"out":"","err":"bash: syntax error: Parse error at 1:20: Expected ESAC, got EOF\n","exit":2,"host":null,"vfs":{}}}
+{"id":"c/err-func-syntax","stage":"C","class":"err","script":"f() { echo hi;","expect":{"out":"","err":"bash: syntax error: Parse error at 1:15: Expected RBRACE, got EOF\n","exit":2,"host":null,"vfs":{}}}
+{"id":"c/err-heredoc-delimiter","stage":"C","class":"err","script":"cat <<","expect":{"out":"","err":"bash: syntax error: Parse error at 1:7: Expected here-document delimiter\n","exit":2,"host":null,"vfs":{}}}
+{"id":"c/err-local-outside","stage":"C","class":"err","script":"local x=1","expect":{"out":"","err":"bash: local: can only be used in a function\n","exit":1,"host":null,"vfs":{}}}
+{"id":"c/err-until-syntax","stage":"C","class":"err","script":"until true; do echo x","expect":{"out":"","err":"bash: syntax error: Parse error at 1:22: Expected DONE, got EOF\n","exit":2,"host":null,"vfs":{}}}
+{"id":"c/break-outside","stage":"C","class":"ok","script":"break; echo $?","expect":{"out":"0\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/redirect-missing-dir-created","stage":"C","class":"ok","script":"{ echo a; } > /nope/f; cat /nope/f","host":true,"cwd":"/w","expect":{"out":"a\n","err":"","exit":0,"hreq":[{"k":"write-file","path":"/nope/f","b":"","truncate":true},{"k":"write-file","path":"/nope/f","b":"a\n","truncate":false}],"hread":["/nope/f"],"host":{"/nope":{"k":"directory"},"/nope/f":{"k":"file","b":"a\n"}},"vfs":{"mount":"host"}}}
+{"id":"c/err-unclosed-subshell","stage":"C","class":"err","script":"(echo a","expect":{"out":"","err":"bash: syntax error: Parse error at 1:8: Expected RPAREN, got EOF\n","exit":2,"host":null,"vfs":{}}}
+{"id":"c/err-unclosed-group","stage":"C","class":"err","script":"{ echo a;","expect":{"out":"","err":"bash: syntax error: Parse error at 1:10: Expected RBRACE, got EOF\n","exit":2,"host":null,"vfs":{}}}
+{"id":"c/err-limit-commands","stage":"C","class":"err","script":"for w in a b c d; do true; done","limits":{"maxCommandCount":3},"expect":{"out":"","err":"bash: too many commands executed (>3), increase executionLimits.maxCommandCount\n","exit":126,"limit":"maxCommandCount","host":null,"vfs":{}}}
+{"id":"c/err-limit-loop","stage":"C","class":"err","script":"until false; do echo x; done","limits":{"maxLoopIterations":2},"expect":{"out":"x\nx\n","err":"bash: until loop: too many iterations (2), increase executionLimits.maxLoopIterations\n","exit":126,"limit":"maxLoopIterations","host":null,"vfs":{}}}
+{"id":"c/err-limit-output","stage":"C","class":"err","script":"cat <<EOF\naaaaaaaaaaaa\nEOF","limits":{"maxOutputSize":8},"expect":{"out":"","err":"bash: pipeline: total output size exceeded (>8 bytes), increase executionLimits.maxOutputSize\n","exit":126,"limit":"maxOutputSize","host":null,"vfs":{}}}
