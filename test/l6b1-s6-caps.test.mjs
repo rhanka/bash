@@ -25,6 +25,7 @@ function probed(executionLimits = {}) {
 }
 
 const manyOpts = (n) => "-o nospace ".repeat(n);
+const bigWord = "a".repeat(50000);
 
 test("l6b1-s6 caps: registering thousands of -o options then printing hits maxWorkUnits", async () => {
   // Measured post-fix: registration plus the probe echo costs 1633 units
@@ -81,4 +82,49 @@ test("l6b1-s6 caps: printing under a generous limit still works", async () => {
   const r = await bash.exec(`complete ${manyOpts(50)}-W w cmd; complete -p cmd; echo rc:$?`);
   assert.equal(r.exitCode, 0, r.stderr);
   assert.equal(r.stdout, `complete ${"-o nospace ".repeat(50)}-W w cmd\nrc:0\n`);
+});
+
+test("l6b1-s6 caps: multi-target registration charges the spec copy per target", async () => {
+  // Single-target registration with the probe echo measures 406 units;
+  // copying the 50 KB spec to two more targets needs about 600 more, so
+  // 700 fails inside the multi-target invocation copies.
+  const { bash, last } = probed({ maxWorkUnits: 700 });
+  const r = await bash.exec(`complete -W ${bigWord} firstcmd; echo registered; complete -W ${bigWord} cmd_a cmd_b; echo unreachable`);
+  assert.equal(r.exitCode, 126, r.stderr);
+  assert.equal(last.limit, "maxWorkUnits");
+  assert.equal(last.status, "limit-exceeded");
+  assert.ok(r.stdout.includes("registered\n"), r.stdout);
+  assert.ok(!r.stdout.includes("unreachable"), r.stdout);
+});
+
+test("l6b1-s6 caps: repeated compopt toggles on a huge spec hit maxWorkUnits", async () => {
+  // Each toggle moves the 50 KB suffix (about 200 units); ten pairs far
+  // exceed what option scanning alone would cost under this limit.
+  const { bash, last } = probed({ maxWorkUnits: 1200 });
+  const toggles = "compopt -o nospace cmd; compopt +o nospace cmd; ".repeat(10);
+  const r = await bash.exec(`complete -W ${bigWord} cmd; echo registered; ${toggles}echo unreachable`);
+  assert.equal(r.exitCode, 126, r.stderr);
+  assert.equal(last.limit, "maxWorkUnits");
+  assert.equal(last.status, "limit-exceeded");
+  assert.ok(r.stdout.includes("registered\n"), r.stdout);
+  assert.ok(!r.stdout.includes("unreachable"), r.stdout);
+});
+
+test("l6b1-s6 caps: compopt toggles preserve the wordlist under a generous limit", async () => {
+  const { bash } = probed({});
+  const r = await bash.exec(`complete -W ${bigWord} cmd; compopt -o nospace cmd; compopt +o nospace cmd; compopt -o nospace cmd; complete -p cmd; echo rc:$?`);
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.equal(r.stdout, `complete -o nospace -W ${bigWord} cmd\nrc:0\n`);
+});
+
+test("l6b1-s6 caps: named deletion before a huge entry charges the shifted registry", async () => {
+  // Registration with the probe echo measures about 642 units; deleting
+  // `target` must then charge for shifting the 50 KB entry behind it.
+  const { bash, last } = probed({ maxWorkUnits: 800 });
+  const r = await bash.exec(`complete -W a aaa; complete -W t target; complete -W ${bigWord} big; echo registered; complete -r target; echo unreachable`);
+  assert.equal(r.exitCode, 126, r.stderr);
+  assert.equal(last.limit, "maxWorkUnits");
+  assert.equal(last.status, "limit-exceeded");
+  assert.ok(r.stdout.includes("registered\n"), r.stdout);
+  assert.ok(!r.stdout.includes("unreachable"), r.stdout);
 });
