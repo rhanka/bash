@@ -147,6 +147,10 @@ struct ValueShape {
     argc: usize,
     named: bool,
     lit_assign: bool,
+    tail_argc: usize,
+    tail_named: bool,
+    pre_simples: usize,
+    tail_ok: bool,
 }
 
 impl Fiber {
@@ -186,7 +190,7 @@ impl Fiber {
     /// assignments, arguments or redirections of its own.
     #[inline(never)]
     fn value_shape(&mut self, value: &[u8]) -> ValueShape {
-        let shape = ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false };
+        let mut shape = ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, tail_argc: 0, tail_named: false, pre_simples: 0, tail_ok: false };
         let max_hd = crate::limits::index_of("maxHeredocSize")
             .and_then(|i| self.shell.lim.vals.get(i).copied())
             .unwrap_or(u64::MAX);
@@ -200,6 +204,46 @@ impl Fiber {
             Ok(())
         };
         let Ok(ast) = Ast::parse(value, max_hd, &self.live, &mut charge) else { return shape };
+        // Tail shape for multi-statement values: the last statement receives the
+        // appended arguments, so coverage interleaving needs its argument count
+        // and how many plain simple statements precede it.
+        {
+            let mut tail_ok = true;
+            let mut seen_any = false;
+            let mut idx = ast.root.start;
+            while idx < ast.root.end {
+                let this = (|| -> Option<(bool, usize)> {
+                    let &stmt_id = ast.stmt_lists.get(idx as usize)?;
+                    let stmt = ast.stmts.get(stmt_id.0 as usize)?;
+                    if stmt.background || stmt.pipelines.len() != 1 {
+                        return None;
+                    }
+                    let pipe = ast.pipelines.get(stmt.pipelines.start as usize)?;
+                    if pipe.commands.len() != 1 {
+                        return None;
+                    }
+                    let &cmd_id = ast.cmd_lists.get(pipe.commands.start as usize)?;
+                    let Some(Command::Simple(scmd)) = ast.commands.get(cmd_id.0 as usize) else { return None };
+                    Some((scmd.name.is_some(), scmd.args.len()))
+                })();
+                match this {
+                    Some((named, argc)) => {
+                        if seen_any {
+                            shape.pre_simples += 1;
+                        }
+                        seen_any = true;
+                        shape.tail_named = named;
+                        shape.tail_argc = argc;
+                    }
+                    None => {
+                        tail_ok = false;
+                        break;
+                    }
+                }
+                idx += 1;
+            }
+            shape.tail_ok = tail_ok && seen_any;
+        }
         if ast.root.len() != 1 {
             return shape;
         }
@@ -225,7 +269,7 @@ impl Fiber {
             }
             _ => false,
         };
-        ValueShape { single: true, name_only, argc: scmd.args.len(), named: scmd.name.is_some(), lit_assign }
+        ValueShape { single: true, name_only, argc: scmd.args.len(), named: scmd.name.is_some(), lit_assign, tail_argc: shape.tail_argc, tail_named: shape.tail_named, pre_simples: shape.pre_simples, tail_ok: shape.tail_ok }
     }
 
     #[inline(never)]
@@ -454,42 +498,55 @@ impl Fiber {
             }
             self.coverage.truncate(write);
         }
+        let mut multi_cov: Option<(usize, usize)> = None;
         if !single {
-            // Eval-shaped value: emit the eval dispatch hits and replay the outer hits
-            // (prefix assigns and argument expansions) minus the outer SimpleCommand hit
-            // and each argument word's own word_glob hit, which the entered program
-            // re-emits for the rendered arguments.
+            // Eval-shaped value: emit the eval dispatch hits, replay the prefix
+            // hits (assignments before the command word) minus the outer
+            // SimpleCommand hit, then place every outer argument-expansion hit
+            // in a block that `AliasPop` rotates to the last entered statement's
+            // argument-expansion point, just before its dispatch hit (B2). The
+            // entered program suppresses its own word_glob hits for the rendered
+            // arguments (`alias_wg_defer`/`alias_wg_from` below).
             let sc_id = crate::cmd::coverage_id("bash:cmd:SimpleCommand");
-            let wg_id = crate::cmd::coverage_id("bash:expansion:word_glob");
             let cov_len = self.coverage.len();
-            let mut saved: KVec<usize> = KVec::new_in(&self.scratch);
+            let mut prefix: KVec<usize> = KVec::new_in(&self.scratch);
+            let mut arg_hits: KVec<usize> = KVec::new_in(&self.scratch);
             for seg in 0..=cov_bounds.len() {
                 let from = (if seg == 0 { cov_mark } else { cov_bounds[seg - 1] }).clamp(cov_mark.min(cov_len), cov_len);
                 let to = (if seg < cov_bounds.len() { cov_bounds[seg] } else { cov_len }).clamp(from, cov_len);
-                let mut dropped_wg = false;
                 for pos in from..to {
                     let id = self.coverage[pos];
                     if seg == 0 && pos == from && sc_id == Some(id) {
                         continue;
                     }
-                    if seg > 0 && !dropped_wg && wg_id == Some(id) {
-                        dropped_wg = true;
-                        continue;
+                    if seg == 0 {
+                        prefix.try_push(id as usize)?;
+                    } else {
+                        arg_hits.try_push(id as usize)?;
                     }
-                    saved.try_push(id as usize)?;
                 }
             }
             self.coverage.truncate(cov_mark.min(self.coverage.len()));
             self.hit_coverage("bash:cmd:SimpleCommand")?;
             self.hit_coverage("bash:expansion:word_glob")?;
             self.hit_coverage("bash:builtin:eval")?;
-            for id in saved.as_slice() {
+            for id in prefix.as_slice() {
                 self.hit_coverage_id(u16::try_from(*id).unwrap_or(0))?;
+            }
+            let arg_block_at = self.coverage.len();
+            for id in arg_hits.as_slice() {
+                self.hit_coverage_id(u16::try_from(*id).unwrap_or(0))?;
+            }
+            if shape.tail_ok && shape.tail_named {
+                multi_cov = Some((arg_block_at, self.coverage.len()));
             }
         }
         let live_text = bytes_in(&text, &self.live)?;
-        let args_at = if single && shape.named { cov_bounds.first().copied().unwrap_or(self.coverage.len()) } else { self.coverage.len() };
-        let entered_at = self.coverage.len();
+        let (args_at, entered_at) = match multi_cov {
+            Some(rec) => rec,
+            None if single && shape.named => (cov_bounds.first().copied().unwrap_or(self.coverage.len()), self.coverage.len()),
+            None => (self.coverage.len(), self.coverage.len()),
+        };
         self.vm.alias_cov_stack.try_push(args_at)?;
         self.vm.alias_cov_stack.try_push(entered_at)?;
         self.vm.alias_dispatch_at = 0;
@@ -503,6 +560,11 @@ impl Fiber {
             // its duplicate SimpleCommand hit and the word_glob hits of rendered arguments.
             self.vm.io.skip_cmd_hit = true;
             self.vm.alias_wg_from = shape.argc;
+        } else if multi_cov.is_some() && self.vm.frames.len() == frames_before + 2 {
+            // Multi-statement value: only the last entered simple command owns the
+            // rendered arguments; earlier ones consume the defer count untouched.
+            self.vm.alias_wg_defer = shape.pre_simples;
+            self.vm.alias_wg_from = shape.tail_argc;
         }
         Ok(true)
     }

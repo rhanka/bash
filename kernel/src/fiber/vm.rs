@@ -131,6 +131,9 @@ pub(super) struct Vm {
     /// Armed by a single-shape alias expansion: arg-word index from which the spliced
     /// simple command suppresses its duplicate `word_glob` hits (`usize::MAX`: disarmed).
     pub(super) alias_wg_from: usize,
+    /// Multi-statement expansions: entered simples that pass before `alias_wg_from`
+    /// applies to the last one.
+    pub(super) alias_wg_defer: usize,
     /// Per-expansion coverage reorder records (`args_start`, `entered_start` pairs):
     /// at `AliasPop` the spliced value hits move before the outer argument hits.
     pub(super) alias_cov_stack: KVec<usize>,
@@ -180,6 +183,7 @@ impl Vm {
             source_tail: KVec::new_in(live),
             alias_active: KVec::new_in(live),
             alias_wg_from: usize::MAX,
+            alias_wg_defer: 0,
             alias_cov_stack: KVec::new_in(live),
             alias_dispatch_at: 0,
             saved_source_tails: KVec::new_in(live),
@@ -1802,7 +1806,12 @@ impl Fiber {
         let has_command = scmd.name.is_some();
         if !s.entered {
             s.cov_mark = self.coverage.len();
-            s.cov_wg_from = core::mem::replace(&mut self.vm.alias_wg_from, usize::MAX);
+            s.cov_wg_from = if self.vm.alias_wg_defer > 0 {
+                self.vm.alias_wg_defer -= 1;
+                usize::MAX
+            } else {
+                core::mem::replace(&mut self.vm.alias_wg_from, usize::MAX)
+            };
             self.hit("bash:cmd:SimpleCommand")?;
             s.entered = true;
             self.vm.last_subst_exit = None;
