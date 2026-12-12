@@ -1,0 +1,70 @@
+{
+  "case": "l6b1/history-astral-string",
+  "caseHash": "962eb8e2a91ef403ba71a21a9cfe8790e26d92977f4105152a82e60467ff18a5",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:history",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:history",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:history",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:history",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:history",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "BASH_HISTORY": "\"😀\"",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "    1  a\n    2  \ud83d\n    3  \ude00\n    4  b\nrc:0\n    3  \ude00\n    4  b\nrc:0\n    1  a\n    2  \ud83d\n    3  \ude00\n    4  b\nrc:0\n    1  \ud83d\n    2  \ude00\nrc:0\nrc:0\n"
+    }
+  ]
+}

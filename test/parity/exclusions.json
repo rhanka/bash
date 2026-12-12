@@ -42,6 +42,9 @@
     "V37": "deferred-l6a-1b",
     "V38": "deferred-l6a-1b",
     "V41": "deferred-l6a-1b",
-    "V42": "sandbox"
+    "V42": "sandbox",
+    "V43": "sandbox",
+    "V44": "sandbox",
+    "V45": "kernel-divergence"
   }
 }
