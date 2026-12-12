@@ -193,7 +193,8 @@ impl Frame {
         while let Some((is_text, value)) = self.parts.get(self.part_index) {
             let is_text = *is_text;
             let value = value.try_clone()?;
-            if !self.script.is_empty() {
+            // The separator follows the fragment index, so a leading empty fragment keeps its newline.
+            if self.part_index > 0 {
                 self.script.try_push(b'\n')?;
             }
             self.part_index = self.part_index.saturating_add(1);
