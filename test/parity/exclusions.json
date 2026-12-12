@@ -25,7 +25,7 @@
     "l6b1/div-getopts-opterr": "V50",
     "l6b1/let-state": "V51",
     "l6b1/getopts-badname": "V52",
-    "l6b1/getopts-basic-loop": "pending-l6b2: shift finisher step",
+    "l6b1/getopts-basic-loop": "pending-l6b2: shift coverage ids",
     "l6b1/let-quote-adjacency": "V53"
   },
   "divergences": {

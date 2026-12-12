@@ -1,6 +1,5 @@
 // L6b-1 slice S2 parity replay (let, getopts) + direct Group D assertions
-// (V48-V50), V51/V52 partial-case assertions, the pending-l6b2 shift step,
-// and the getopts string-length cap.
+// (V48-V50), V51/V52 partial-case assertions, and the getopts caps.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -107,7 +106,7 @@ test("l6b1/let-quote-adjacency (V53): a closed quote after an operand is a synta
   assert.equal(results[0].env.c, undefined);
 });
 
-test("l6b1/getopts-basic-loop (pending-l6b2): loop step matches; shift finisher is still 127", async () => {
+test("l6b1/getopts-basic-loop (pending-l6b2 coverage): loop and shift finisher steps match the snapshot", async () => {
   const { snapObj, results } = await runCaseSteps("getopts-basic-loop");
   assert.deepEqual(
     [results[0].stdout, results[0].stderr, results[0].exitCode],
@@ -115,7 +114,7 @@ test("l6b1/getopts-basic-loop (pending-l6b2): loop step matches; shift finisher 
   );
   assert.deepEqual(
     [results[1].stdout, results[1].stderr, results[1].exitCode],
-    ["rem:127:-a -b val -c rest\n", "bash: shift: command not found\n", 0],
+    [snapObj.steps[1].stdout, snapObj.steps[1].stderr, snapObj.steps[1].exitCode],
   );
 });
 
