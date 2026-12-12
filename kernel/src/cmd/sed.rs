@@ -51,6 +51,10 @@ struct Frame {
     cur: Option<LineOut>,
     look: Option<LineOut>,
     look_filled: bool,
+    /// A cycle is running: a resume continues it instead of starting a new one (§5.4).
+    active: bool,
+    /// `$` for the running cycle, fixed when it started.
+    at_last: bool,
     written: u64,
 }
 
@@ -80,6 +84,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         cur: None,
         look: None,
         look_filled: false,
+        active: false,
+        at_last: false,
         written: 0,
     };
     if let Some(poll) = frame.options(ctx, &args)? {
@@ -333,44 +339,47 @@ impl Frame {
     #[inline(never)]
     fn step_run(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         loop {
-            if self.cur.is_none() {
+            if !self.active {
+                if self.cur.is_none() {
+                    if !self.look_filled && !self.fill_look(ctx)? {
+                        return Ok(CmdPoll::Yield);
+                    }
+                    match self.look.take() {
+                        Some(line) => {
+                            self.cur = Some(line);
+                            self.look_filled = false;
+                        }
+                        None => {
+                            self.phase = Phase::Flush;
+                            return self.step_flush(ctx);
+                        }
+                    }
+                }
                 if !self.look_filled && !self.fill_look(ctx)? {
                     return Ok(CmdPoll::Yield);
                 }
-                match self.look.take() {
-                    Some(line) => {
-                        self.cur = Some(line);
-                        self.look_filled = false;
-                    }
-                    None => {
-                        self.phase = Phase::Flush;
-                        return self.step_flush(ctx);
-                    }
+                let at_last = self.look.is_none();
+                let Some(line) = self.cur.take() else { continue };
+                let cap = ctx.limits().vals[I_STRING_LENGTH];
+                if line.text.len() as u64 > cap {
+                    let fail = support::limit(ctx, "sed", "string length", cap, true, "maxStringLength");
+                    return limit_poll(ctx, fail);
                 }
+                let next = self.machine.line_no.saturating_add(1);
+                self.machine.start_cycle(next, line.text, line.newline);
+                self.at_last = at_last;
+                self.active = true;
             }
-            if !self.look_filled && !self.fill_look(ctx)? {
-                return Ok(CmdPoll::Yield);
-            }
-            let at_last = self.look.is_none();
-            let Some(line) = self.cur.take() else { continue };
-            let cap = ctx.limits().vals[I_STRING_LENGTH];
-            if line.text.len() as u64 > cap {
-                let fail = support::limit(ctx, "sed", "string length", cap, true, "maxStringLength");
-                return limit_poll(ctx, fail);
-            }
-            let machine = &mut self.machine;
-            let prog = &self.prog;
-            let next = machine.line_no.saturating_add(1);
-            machine.start_cycle(next, line.text, line.newline);
-            let step = match exec::run(ctx, machine, prog, &mut self.regexes, at_last) {
+            let step = match exec::run(ctx, &mut self.machine, &self.prog, &mut self.regexes, self.at_last) {
                 Ok(step) => step,
                 Err(fail @ Fail::CmdLimit { .. }) => return limit_poll(ctx, fail),
                 Err(e) => return Err(e),
             };
             match step {
-                Step::NeedLine => {}
+                Step::NeedLine => self.active = false,
                 Step::Yield => return Ok(CmdPoll::Yield),
                 Step::Quit => {
+                    self.active = false;
                     self.phase = Phase::Flush;
                     return self.step_flush(ctx);
                 }
