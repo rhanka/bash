@@ -34,7 +34,7 @@ pub(super) fn char_slice(s: &[u8], start: usize, end: usize) -> &[u8] {
     if end < k { &s[from.min(to)..to] } else { &s[from..] }
 }
 
-fn push_char(out: &mut KBytes, c: char) -> Result<(), Fail> {
+pub(super) fn push_char(out: &mut KBytes, c: char) -> Result<(), Fail> {
     let mut b = [0u8; 4];
     Ok(out.try_extend_from_slice(c.encode_utf8(&mut b).as_bytes())?)
 }
