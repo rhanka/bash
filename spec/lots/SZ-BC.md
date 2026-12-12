@@ -1130,8 +1130,9 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
   append-only: pinned leaders with their cause (5.2) and failing fresh-seed scripts. Neither edits an
   existing case.
 - **Fit tag.** The conductor sets `sz-bc-fit` when lot BC-6 closes, on the commit of the fit file (5.4).
-- **Freeze tag.** The conductor sets `sz-bc-freeze` on `spike/sz-bc` once BC-7, BC-8c and BC-9 are merged.
-  After it, no file of `sh2` changes. Every verdict quantity is measured at that tag, the nine fit modules
+- **Freeze tag.** The conductor sets `sz-bc-freeze` on `spike/sz-bc` under the conditions of 7.4, which
+  depend on the tracks that are complete and not on a fixed list of lots. After it, no file of `sh2`
+  changes. Every verdict quantity of the complete tracks is measured at that tag, the nine fit modules
   are compared with their fit-tag files (5.4), and the fresh-seed run starts after it. A repair of `sh2`
   needs a new freeze tag and a new measurement of every quantity.
 - **Two dependency columns.** A lot is implemented once the lots of "Starts after" are merged. Its exit
@@ -1157,37 +1158,116 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
 | BC-7 | stage D, under `sh2-d` only | BC-6 | — | 800 | corpus D passes; the nine fit modules are byte-identical to the fit tag; `e_D` computed by the judges; checkpoint KD |
 | BC-8a | routine machinery, image, assembler, generic primitives, probe routine (build `P0`), under `sh2-p` only | BC-5 | BC-6 | 800 | assembler tests; the probe executes every shared opcode under `cargo test` and its cases pass on `P0`, which holds no dedicated opcode; then `F_P` against `NAT` |
 | BC-8b | `wc`, then `cut` (builds `P1a` to `P2`); the chain map | BC-8a | BC-6 | 600 | corpus P passes on `NAT` and on `P2`; `KCOUNT` is executed by the `wc` cases in `P1a` to `P2` and is a kernel error without `sh2-p-wc`; the chain of 5.3 under one map, with `A_prog` equal in `P0` to `P2`; checkpoint KP |
-| BC-8c | pack probe of 5.5; if KP stops the program track, the lot is its recorded skip | BC-8b | — | 200 | pack size, duplicated bytes and first-use time from CI, or the skip record |
+| BC-8c | pack probe of 5.5 | BC-8b | — | 200 | pack size, duplicated bytes and first-use time from CI |
 | BC-9 | combined build with `spike/sz-b1` | BC-5 | BC-3 | 200 | the rows of 5.5, or `unmeasured` with the reason |
-| BC-10 | run of the adversarial set, fresh-seed run, rule report, verdict table | BC-7, BC-8c, BC-9, freeze tag | — | 400 | verdict of section 6 from three CI jobs at the freeze tag |
+| BC-10 | for each complete track: run of the adversarial set, fresh-seed run, rule report and verdict rows; for every other track: its state and its record | the freeze tag (7.4) | — | 400 | from three CI jobs at the freeze tag: the verdict of section 6 for each complete track; `stopped` or `not run`, with its record, for every other track |
 
 BC-1, BC-2a and BC-4a can start together after BC-0 (disjoint paths: `proto/bc/corpus`, `proto/bc/tools`,
 `kernel/src/fiber`). BC-6 and BC-8a can be implemented in parallel after BC-5. The total is at most 9,600
 changed lines: 3,300 for the corpus and the instruments, 4,100 for the interpreter track, 1,600 for the
 program track, 600 for the combined build and the verdict.
 
+The table gives the dependencies of a lot that runs. A lot that does not run has a skip record (7.4), and
+neither the freeze tag nor lot BC-10 waits for it. Lot BC-0 also commits the track file of 7.4, with the
+plan.
+
 ### 7.3 Checkpoints: preliminary stops
 
-| Id | When | Stop if | Lines spent so far |
-|---|---|---|---:|
-| KA | end of BC-2c | the calibration gate of 5.3 fails | 2,600 |
-| KB | end of BC-5 | `n_B > c_B`, or a `fail` on V1 or on V2 form F | 5,600 |
-| KC | end of BC-6 | `SAVE_proj` from the A to C fit below 150,000 B: an interpreter 1.5 times its budget | 6,600 |
-| KD | end of BC-7 | `SAVE_D` below 171,000 B: the files of stage D do not show the saving. The stop asks for an owner decision; it is not a `fail` of Z1 | 7,400 |
-| KP | end of BC-8b | `rho_cut` exists and is above 0.50, or a `fail` on V7; stops the program track only | — |
+| Id | When | Stop if | Tracks stopped | Lines spent so far |
+|---|---|---|---|---:|
+| KA | end of BC-2c | the calibration gate of 5.3 fails | both | 2,600 |
+| KB | end of BC-5 | `n_B > c_B`, or a `fail` on V1 or on V2 form F | both: stage C does not exist yet, so programs have no loop | 5,600 |
+| KC | end of BC-6 | `SAVE_proj` from the A to C fit below 150,000 B: an interpreter 1.5 times its budget | interpreter | 6,600 |
+| KD | end of BC-7 | `SAVE_D` below 171,000 B: the files of stage D do not show the saving. The stop asks for an owner decision; it is not a `fail` of Z1 | interpreter | 7,400 |
+| KP | end of BC-8b | `rho_cut` exists and is above 0.50, or a `fail` on V7 | programs | — |
 
+- **A stop is per track.** A checkpoint stops the tracks of its row and no other. After KC or KD the
+  program track goes on, on the stage C loop that lot BC-6 merged, and can reach a verdict (7.4). After
+  KP the interpreter track goes on. Each stop has a stop record (7.4).
 - **Same protocol as the verdict.** A timed condition of a checkpoint uses verdict values: the median of
   three CI jobs (5.6). A size condition uses measured modules (5.1).
 - **A stop is not a verdict.** At a checkpoint the validity gates of 6.1 are not complete. The conductor
   publishes the rows measured so far, marked `preliminary`, and the track is `stopped`.
 - **A stopped track stays `stopped`.** The rule of 6.4 is never applied to an incomplete set of stages:
-  EV2 needs stages A to D, and rows Z1, Z2 and V2 need stage D. Completing the gates on the stages that
-  exist does not turn a stop into a verdict.
+  for the interpreter track, EV2 needs stages A to D, and rows Z1, Z2 and V2 need stage D; for the
+  program track, every gate and row needs stage P. Completing the gates on the stages that exist does
+  not turn a stop into a verdict. A track that is `stopped` does not block the verdict of the other.
 - **Owner choice.** (a) Continue: only an owner decision restarts a stopped track. (b) Leave the track
   `stopped`, which is not a `no-go`. (c) Ratify a separate verdict contract, in writing and before any
   further measurement: the stages it covers, the gates and rows that apply to them, their thresholds and
   the wording of its outcomes. A result under such a contract carries the name of the contract. It is not
   a verdict of section 6.
+
+### 7.4 Finalization per track
+
+The freeze tag and lot BC-10 wait for the tracks that are complete. They wait for no lot of a track that
+is `stopped` or `not run`.
+
+- **Track file.** `proto/bc/reports/tracks.md`, committed by lot BC-0 and append-only afterwards. Its
+  first entry is the plan: the tracks that the owner's answers to Q5 and Q7 put in the experiment. The
+  interpreter track is always in the plan, since programs run on its loop. A program track that the plan
+  leaves out is `not run`. Under Q5 (c) the plan ends at KB: both tracks are stopped there, whatever KB
+  reads, by a stop record that names the plan.
+- **Stop record.** One entry per stop: the checkpoint, the tracks stopped, the condition with its
+  measured values, their CI runs and the commit, and the lots that will not run. The owner choice of 7.3
+  is appended when it is made. A decision to continue names the record and the tracks that it restarts;
+  those tracks are in progress again. The owner can also stop a track outside a checkpoint, for instance
+  on a lot over its cap (7.1): the record then names that decision in place of a checkpoint.
+- **Skip record.** One entry per lot that does not run: the lot, its cause, the feature that holds no
+  code as a result (`sh2-d`, `sh2-p`), and the gates and rows that do not exist. The cause is the plan
+  or a stop record, and nothing else. A lot that misses its exit gate is not skipped: it stops and
+  reports (7.1).
+- **Who writes.** The conductor, in a PR against `spike/sz-bc` that changes the track file only. No
+  builder lane writes an entry, and the entries count against no cap.
+
+| State of a track | Condition |
+|---|---|
+| `not run` | the plan leaves it out |
+| `stopped` | a stop record names it, and no later owner decision restarts it |
+| `complete` | neither of the above, and its closing lots are merged with their exit gates passed |
+| in progress | otherwise |
+
+| Track | Stages | Closing lots | Stopped by |
+|---|---|---|---|
+| interpreter | A to D | BC-7 | KA, KB, KC, KD |
+| programs | P on C | BC-6 and BC-8c | KA, KB, KP |
+
+A closing lot brings the lots that it depends on (7.2): BC-7 needs BC-6, and BC-8c needs BC-8b, BC-8a and
+BC-5. Lot BC-9 belongs to no track: it is required whenever a tag is set, and its exit gate admits
+`unmeasured` with the reason.
+
+- **Freeze tag.** The conductor sets `sz-bc-freeze` when the three conditions hold:
+  1. every track of the plan is `complete` or `stopped`, and at least one is `complete`;
+  2. lot BC-9 is merged;
+  3. every lot from BC-0 to BC-9 is merged or has a skip record.
+
+| Interpreter | Programs | Cause | Lots with a skip record | Merged before the tag |
+|---|---|---|---|---|
+| `complete` | `complete` | — | none | BC-7, BC-8c, BC-9 |
+| `complete` | `not run` | Q5 (b) or Q7 (b) | BC-8a, BC-8b, BC-8c | BC-7, BC-9 |
+| `complete` | `stopped` | KP | BC-8c | BC-7, BC-8b, BC-9 |
+| `stopped` | `complete` | KC | BC-7 | BC-6, BC-8c, BC-9 |
+| `stopped` | `complete` | KD | none: BC-7 is merged, and its code stays under `sh2-d` | BC-7, BC-8c, BC-9 |
+| `stopped` | `stopped` or `not run` | KA or KB; KC or KD with KP, Q5 (b) or Q7 (b); Q5 (c) | every lot that is not merged | no freeze tag |
+
+- **What the tag measures.** The gates of 6.1 and the rows of 6.2 and 6.3 of each complete track, and no
+  verdict quantity of another track. The fresh-seed set draws its scripts for the complete tracks only
+  (3.7). The comparison of the nine fit modules conditions the hold-out, so the interpreter track alone
+  (5.4). With the interpreter track `stopped` it is still run and reported: it tells whether a later
+  restart of that track keeps its hold-out.
+- **Programs without the interpreter track.** The builds of the program track, `K[C]`, `K[P]` and the
+  chain of 4.8, enable neither `sh2-d` nor any code of lot BC-7. The track carries the stage A to C
+  gates itself (6.1). Its verdict is a verdict on `cut` and `wc` over the stage C loop, and states
+  nothing on the core (6.4).
+- **Lot BC-10** starts at the freeze tag. It applies 6.4 to each complete track. For every other track
+  the verdict table gives the state, the record and the rows measured before the stop, marked
+  `preliminary` (7.3). It computes no verdict row for such a track.
+- **No complete track.** No freeze tag is set and lot BC-10 does not run. The conductor publishes the
+  preliminary rows and the track file. The experiment has no verdict of section 6, and the owner chooses
+  as in 7.3.
+- **Restart after the tag.** A track that the owner restarts after the freeze tag adds code to `sh2`. A
+  new freeze tag is set under the same three conditions, and every quantity of every complete track is
+  measured again at it.
 
 ## 8. Isolation and allowed paths
 
