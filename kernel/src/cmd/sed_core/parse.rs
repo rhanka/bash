@@ -235,3 +235,118 @@ impl Parser<'_> {
         }
         Ok(value)
     }
+
+    /// Bytes up to the first unescaped `delim`, `None` when the script ends first. `\<delim>` is a
+    /// literal `delim`, and with `brackets` a `delim` inside a bracket expression is not a delimiter.
+    fn until(&mut self, delim: u8, brackets: bool) -> Option<KBytes> {
+        let mut out = KBytes::new_in(self.b);
+        let mut class = false;
+        let mut leading = false;
+        loop {
+            let c = *self.s.get(self.pos)?;
+            self.pos += 1;
+            if c == b'\\' {
+                let next = *self.s.get(self.pos)?;
+                self.pos += 1;
+                if next == delim && !class {
+                    out.try_push(delim).ok()?;
+                } else {
+                    out.try_push(b'\\').ok()?;
+                    out.try_push(next).ok()?;
+                }
+                continue;
+            }
+            if c == delim && !class {
+                return Some(out);
+            }
+            if brackets {
+                if class {
+                    if c == b']' && !leading {
+                        class = false;
+                    }
+                    leading = false;
+                } else if c == b'[' {
+                    class = true;
+                    leading = true;
+                }
+            }
+            out.try_push(c).ok()?;
+        }
+    }
+
+    /// A replacement: `\\` collapses to `\` before the escapes of §5.2 are expanded, so `\\n` is a
+    /// backslash then `n` while `\n` is a newline.
+    fn replacement(&mut self, delim: u8) -> Option<KBytes> {
+        let rep = self.until(delim, false)?;
+        let mut out = KBytes::new_in(self.b);
+        let mut i = 0;
+        while let Some(&c) = rep.get(i) {
+            out.try_push(c).ok()?;
+            i += if c == b'\\' && rep.get(i + 1) == Some(&b'\\') { 2 } else { 1 };
+        }
+        Some(out)
+    }
+
+    /// Index of `pat` in the pattern table, deduplicated, `u32::MAX` for the empty regex.
+    fn pattern(&mut self, pat: KBytes, icase: bool) -> Result<u32, ParseFail> {
+        if pat.is_empty() {
+            self.prog.needs_empty = true;
+            return Ok(u32::MAX);
+        }
+        for (i, known) in self.prog.pats.iter().enumerate() {
+            let known_icase = self.prog.icase.get(i).copied().unwrap_or(false);
+            if known.as_slice() == pat.as_slice() && known_icase == icase {
+                return Ok(i as u32);
+            }
+        }
+        let index = self.prog.pats.len() as u32;
+        self.prog.pats.try_push(pat).map_err(ParseFail::Mem)?;
+        self.prog.icase.try_push(icase).map_err(ParseFail::Mem)?;
+        Ok(index)
+    }
+
+    fn subst(&mut self, addr: Addr, negate: bool) -> Result<(), ParseFail> {
+        self.pos += 1;
+        let Some(&delim) = self.s.get(self.pos) else {
+            return Err(self.diag(INVALID_COMMAND, b"s"));
+        };
+        if matches!(delim, b'\\' | b'\n' | b' ' | b'\t') {
+            return Err(self.diag(INVALID_COMMAND, b"s"));
+        }
+        self.pos += 1;
+        let Some(pat) = self.until(delim, true) else {
+            return Err(self.diag(UNTERMINATED, b""));
+        };
+        let Some(rep) = self.replacement(delim) else {
+            return Err(self.diag(UNTERMINATED, b""));
+        };
+        let (mut global, mut print, mut nth, mut icase) = (false, false, None, false);
+        loop {
+            let Some(&flag) = self.s.get(self.pos) else { break };
+            match flag {
+                b'g' => global = true,
+                b'p' => print = true,
+                b'i' | b'I' => icase = true,
+                b'0'..=b'9' => {
+                    // `0` selects nothing, like an absent ordinal.
+                    let n = self.number()?;
+                    nth = (n != 0).then_some(n);
+                    continue;
+                }
+                _ => break,
+            }
+            self.pos += 1;
+        }
+        let re = self.pattern(pat, icase)?;
+        self.token()?;
+        self.push(addr, negate, Op::Sub(Sub { re, rep, global, nth, print }))
+    }
+}
+
+/// True when the address keeps a slot: a second point and not the stateless interval form.
+fn stateful(addr: Addr) -> bool {
+    !matches!(
+        (addr.first, addr.second),
+        (Point::None, _) | (_, Point::None) | (Point::Line(_) | Point::Step(_, _), Point::Line(_))
+    )
+}
