@@ -55,6 +55,24 @@ test("l6b1-s1 caps: deep negation and parenthesis lists do not overflow", async 
   assert.equal(ok.stdout, "ok\n");
 });
 
+test("l6b1-s1 resumes binary and unary file probes in the same expression", async () => {
+  const paths = [];
+  const fs = {
+    async stat(path) {
+      paths.push(path);
+      const modifiedLater = path === "/new" || path === "/later";
+      return {
+        isFile: true, isDirectory: false, isSymbolicLink: false,
+        mode: 0o644, size: 1, mtime: new Date(modifiedLater ? 2 : 1),
+      };
+    },
+  };
+  const bash = new Bash(T({ fs }));
+  const result = await bash.exec("test /new -nt /old -a -f /regular -a /earlier -ot /later");
+  assert.deepEqual([result.stdout, result.stderr, result.exitCode], ["", "", 0]);
+  assert.deepEqual(paths, ["/new", "/old", "/regular", "/earlier", "/later"]);
+});
+
 test("l6b1-s1 security: test on an ungranted host mount emits zero host requests", () => {
   let engine;
   new Bash(T({}, { onEngine: (e) => (engine = e) }));

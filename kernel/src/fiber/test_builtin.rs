@@ -1,5 +1,5 @@
 //! Iterative, host-suspendable evaluator for the `test` and `[` builtins.
-use super::file_pred::{file_bin_op_of, FileBinProbe};
+use super::file_pred::{file_bin_op_of, FileBinOp, FileBinProbe};
 use super::predicate::{cmp_utf16_bytes, is_char_device, parse_test_int, test_predicate, TestOp};
 use super::syntax::CondBinOp;
 use super::*;
@@ -21,8 +21,6 @@ enum NodeKind {
 }
 
 enum ParseErr { TooMany, MissingParen }
-
-enum Probe { Stat(TestOp, VfsAccess), Bin(FileBinProbe) }
 
 #[derive(Clone, Copy)]
 enum PTask { Unary, Bin(bool), Cont(bool, Option<usize>), ContGroup(bool) }
@@ -211,12 +209,20 @@ struct TestFrame {
     nodes: KVec<NodeKind>,
     tasks: KVec<TestTask>,
     vals: KVec<bool>,
-    probe: Option<Probe>,
+    stat: Option<VfsAccess>,
+    stat_op: TestOp,
+    binary: FileBinProbe,
+    binary_pending: bool,
     parsed: bool,
     done: i32,
 }
 
 impl TestFrame {
+    // The idle probe holds no path allocations. Only poll it when a binary node activates it.
+    fn idle_binary(budget: &Budget) -> FileBinProbe {
+        FileBinProbe::new(FileBinOp::Nt, KBytes::new_in(budget), KBytes::new_in(budget))
+    }
+
     fn abort(&mut self, code: i32) {
         self.done = code;
         self.tasks.clear();
@@ -247,6 +253,7 @@ impl TestFrame {
         Ok(())
     }
 
+    #[inline(never)]
     fn eval_node(&mut self, ctx: &mut CmdCtx<'_>, id: usize) -> Result<(), Fail> {
         match self.nodes[id] {
             NodeKind::False => self.pv(false)?,
@@ -267,14 +274,18 @@ impl TestFrame {
                 UnKind::File(TestOp::NotStored) => self.pv(false)?,
                 UnKind::File(op) => {
                     if self.args[ai].contains(&0) { self.pv(false)?; }
-                    else { let access = VfsAccess::stat(ctx, &self.args[ai], op.follow())?; self.probe = Some(Probe::Stat(op, access)); }
+                    else {
+                        self.stat = Some(VfsAccess::stat(ctx, &self.args[ai], op.follow())?);
+                        self.stat_op = op;
+                    }
                 }
             },
             NodeKind::Binary(op, l, r, entry) => {
                 if let Some(fop) = file_bin_op_of(op) {
                     let lhs = bytes_in(&self.args[l], ctx.live_budget())?;
                     let rhs = bytes_in(&self.args[r], ctx.live_budget())?;
-                    self.probe = Some(Probe::Bin(FileBinProbe::new(fop, lhs, rhs)));
+                    self.binary = FileBinProbe::new(fop, lhs, rhs);
+                    self.binary_pending = true;
                     return Ok(());
                 }
                 let v = match op {
@@ -306,19 +317,24 @@ impl TestFrame {
     fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             if self.done != 0 { return Ok(CmdPoll::Done(self.done)); }
-            if let Some(probe) = self.probe.take() {
-                match probe {
-                    Probe::Stat(op, mut access) => match access.poll(ctx, outcome.take())? {
-                        VfsPoll::Pending(poll) => { self.probe = Some(Probe::Stat(op, access)); return Ok(poll); }
-                        VfsPoll::Ready(res) => {
-                            let info = match res { Ok(VfsReply::Info(s)) => Some(s), _ => None };
-                            self.pv(test_predicate(op, info))?;
-                        }
-                    },
-                    Probe::Bin(mut probe) => match probe.poll_step(ctx, outcome.take())? {
-                        VfsPoll::Pending(poll) => { self.probe = Some(Probe::Bin(probe)); return Ok(poll); }
-                        VfsPoll::Ready(res) => { let v = match res { Ok(b) => b, Err(_) => false }; self.pv(v)?; }
-                    },
+            if let Some(access) = &mut self.stat {
+                match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(poll),
+                    VfsPoll::Ready(res) => {
+                        let info = match res { Ok(VfsReply::Info(s)) => Some(s), _ => None };
+                        self.pv(test_predicate(self.stat_op, info))?;
+                        self.stat = None;
+                    }
+                }
+            }
+            if self.binary_pending {
+                match self.binary.poll_step(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(poll),
+                    VfsPoll::Ready(res) => {
+                        self.pv(res.unwrap_or(false))?;
+                        self.binary = Self::idle_binary(self.args.budget());
+                        self.binary_pending = false;
+                    }
                 }
             }
             if !self.parsed {
@@ -372,7 +388,18 @@ impl Fiber {
             args.try_push(bytes_in(a, &self.live)?)?;
         }
         let tasks = KVec::new_in(&self.live);
-        let mut frame = TestFrame { args, nodes: KVec::new_in(&self.live), tasks, vals: KVec::new_in(&self.live), probe: None, parsed: false, done: 0 };
+        let mut frame = TestFrame {
+            args,
+            nodes: KVec::new_in(&self.live),
+            tasks,
+            vals: KVec::new_in(&self.live),
+            stat: None,
+            stat_op: TestOp::NotStored,
+            binary: TestFrame::idle_binary(&self.live),
+            binary_pending: false,
+            parsed: false,
+            done: 0,
+        };
         let poll = frame.step(&mut CmdCtx { fiber: self, xpg_echo: false }, None)?;
         Ok(match poll {
             CmdPoll::Done(code) => { self.last_exit = code; Flow::Next }
