@@ -101,6 +101,7 @@ mod trap_extra_tests;
 #[cfg(test)]
 #[path = "alias_tests.rs"]
 mod alias_tests;
+#[cfg(test)]
 #[path = "simple_tests.rs"]
 mod simple_tests;
 
