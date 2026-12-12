@@ -1,0 +1,34 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/05-mkdir-parents",
+  "steps": [
+    {
+      "script": "mkdir -p x/y/z"
+    },
+    {
+      "script": "mkdir -p d"
+    },
+    {
+      "script": "mkdir -p a.txt/sub"
+    },
+    {
+      "script": "mkdir --parents p2/q2"
+    },
+    {
+      "script": "mkdir -pv pv1/pv2"
+    },
+    {
+      "script": "mkdir -pv pv1/pv2"
+    }
+  ],
+  "tags": [
+    "s5",
+    "mkdir"
+  ],
+  "title": "mkdir -p forms and verbose on existing"
+}

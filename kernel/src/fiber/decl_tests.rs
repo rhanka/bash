@@ -237,4 +237,3 @@ fn nameref_cycle_and_dangling() -> Result<(), String> {
     check("declare -n c1=c2 c2=c1; declare c1=x; echo cyc:$?", 0, "cyc:1\n", "bash: c1: circular name reference\n")?;
     check("declare -n r=missing; declare r=hi; echo \"$missing|$r\"", 0, "hi|hi\n", "")
 }
-

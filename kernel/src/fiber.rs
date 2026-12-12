@@ -184,6 +184,7 @@ pub enum Fail {
     Output,
     Input,
     StringLength,
+    StreamCap { map: bool, elements: bool },
     /// A redirection target over the 1,024-byte pilot word cap.
     TargetLength,
     /// Open descriptors exceeded `maxFileDescriptors` (L5-3a, §4.4).
@@ -235,6 +236,7 @@ impl Fail {
             Self::Output
             | Self::Input
             | Self::StringLength
+            | Self::StreamCap { .. }
             | Self::TargetLength
             | Self::FdLimit(_)
             | Self::SourceDepth(_)
@@ -292,6 +294,7 @@ pub(crate) enum Pending {
     RedirRead,
     SourceRead,
     ScriptRead,
+    FdRead,
     #[allow(dead_code)]
     Test(u8, u64),
 }
@@ -437,6 +440,8 @@ pub struct Fiber {
     pub(crate) dyn_vars: core::cell::RefCell<[Option<(KRc<KBytes>, u64)>; 2]>,
     pub(crate) next_virtual_pid: u32,
     pub(crate) cwd: KBytes,
+    /// Directory stack, top first; empty means `[cwd]` (lazily materialised by `dirs`).
+    pub(crate) dirs: KVec<KBytes>,
     pub(crate) last_exit: i32,
     last_arg: Option<KRc<KBytes>>,
     params: KVec<KBytes>,
@@ -564,6 +569,7 @@ impl Fiber {
             fs_write_data: None,
             kept: KVec::new_in(&live),
             vm: Vm::new(&live),
+            dirs: KVec::new_in(&live),
             params: KVec::new_in(&live),
             last_arg: None,
             coverage: KVec::new_in(&live),
@@ -1572,6 +1578,11 @@ impl Fiber {
             Pending::ResolveStat => return self.complete_resolve(o),
             Pending::Glob => return self.complete_glob(o).map_err(CompleteError::Fail),
             Pending::RedirRead | Pending::SourceRead | Pending::ScriptRead => self.complete_read(o).map_err(CompleteError::Fail)?,
+            Pending::FdRead => {
+                let result = self.complete_fd_input(o);
+                self.vm.stream_limit = result.as_ref().is_err_and(|fail| fail.is_limit());
+                return result.map_err(CompleteError::Fail);
+            }
             Pending::Kernel | Pending::Redirect => return Err(CompleteError::BadOutcome),
             Pending::Test(code, aux) => return self.complete_test(code, aux, o),
         }
@@ -1622,6 +1633,16 @@ impl Fiber {
             Fail::StringLength => {
                 text.push_lim(b"word expansion: string length", lim[I_STRING_LENGTH], b" bytes)");
                 "maxStringLength"
+            }
+            Fail::StreamCap { map, elements } => {
+                if elements {
+                    text.push_lim(b"mapfile: array element", lim[I_ARRAY_ELEMENTS], b")");
+                    "maxArrayElements"
+                } else {
+                    let prefix = if map { &b"mapfile: string length"[..] } else { b"read: string length" };
+                    text.push_lim(prefix, lim[I_STRING_LENGTH], b" bytes)");
+                    "maxStringLength"
+                }
             }
             Fail::TargetLength => {
                 text.push_lim(b"redirection target: length", 1024, b" bytes)");
@@ -1815,7 +1836,7 @@ impl Fiber {
             text.push(label.as_bytes());
             text.push(b" exceeded\n");
         }
-        self.finish_msg(126, Status::LimitExceeded, Some(label), !runtime_depth, &[text.bytes()]);
+        self.finish_msg(126, Status::LimitExceeded, Some(label), !runtime_depth && !self.vm.stream_limit, &[text.bytes()]);
         self.done_step()
     }
 

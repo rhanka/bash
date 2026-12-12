@@ -1,0 +1,15 @@
+{
+  "id": "l6a/51-div-cap-read-mapfile-rollback",
+  "title": "div cap read mapfile rollback",
+  "tags": ["l6a-4"],
+  "divergence": "V56",
+  "files": {"/lines":"ok\n0123456789abcdef\nafter\n","/four":"1\n2\n3\n4\n","/big":"line\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\n"},
+  "steps": [
+    {"script":"exec 3</lines; exec 4<&3; read -u 3 v; read -u 4 v"},
+    {"script":"read -a a <<< '1 2 3 4'"},
+    {"script":"mapfile a </lines"},
+    {"script":"mapfile a </four"},
+    {"script":"a=([0]=p [1]=q); mapfile -t -O 2 a <<< $'r\\ns\\n'"},
+    {"script":"a=([0]=keep0 [5]=keep5); exec 3</big; exec 4<&3; mapfile -t -O 10 -u 3 a"}
+  ]
+}

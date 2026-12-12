@@ -1,0 +1,14 @@
+{
+  "id": "l6b2/dirs-dash-flags",
+  "title": "dirs dash tokens and leading flag parsing",
+  "tags": ["l6b2"],
+  "cwd": "/home/user",
+  "steps": [
+    {"script": "dirs - -v; echo s:$?"},
+    {"script": "dirs -- -v; echo s:$?"},
+    {"script": "dirs foo -z; echo s:$?"},
+    {"script": "dirs -z foo; echo s:$?"},
+    {"script": "dirs --v; echo s:$?"},
+    {"script": "dirs -- -; echo s:$?"}
+  ]
+}

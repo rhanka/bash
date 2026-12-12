@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/shift-basic",
+  "title": "shift drops positional parameters and syncs the environment",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "set -- a b c; shift; echo \"$#:$1:$2:$*\"; shift 2; echo \"$#:${1-none}\"; shift 0; echo \"zero:$?\""
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "id": "l6a/56-div-read-scalar-array-target",
+  "title": "div read scalar array target",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": "V59",
+  "steps": [
+    {"script":"declare -A m=([k]=keep); read m <<< x; echo \"[$m|${m[0]-u}|${m[k]}|${#m[@]}]\"; read v m <<< 'p q'; echo \"[$v|${m[0]}|${#m[@]}]\"; a=(1 2 3); read a <<< y; echo \"[$a|${a[0]}|${a[1]}|${#a[@]}]\""}
+  ]
+}

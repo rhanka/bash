@@ -1,0 +1,16 @@
+{
+  "case": "l6a/34-read-errors",
+  "caseHash": "1ec494f1fd43c3555389cd3d7473630ae5067a87b2f9dbdc8247ab168be8d6a2",
+  "engine": {"name":"just-bash","version":"3.6.0"},
+  "fs": {"/out":{"content":{"base64":""},"kind":"file","mode":420}},
+  "status": "recorded",
+  "steps": [
+    {"env":{"?":"0","BASHOPTS":"globskipdots","HOME":"/home/user","HOSTNAME":"localhost","HOSTTYPE":"x86_64","IFS":" \t\n","MACHTYPE":"x86_64-pc-linux-gnu","OLDPWD":"/home/user","OPTIND":"1","OSTYPE":"linux-gnu","PATH":"/usr/bin:/bin","PWD":"/home/user","SHELLOPTS":"braceexpand:hashall:interactive-comments"},"exitCode":0,"stderr":"bash: read: `1bad': not a valid identifier\nbash: read: `a[0]': not a valid identifier\nbash: read: `1bad': not a valid identifier\n","stdout":"1\n1\n1\n"},
+    {"env":{"?":"0","BASHOPTS":"globskipdots","HOME":"/home/user","HOSTNAME":"localhost","HOSTTYPE":"x86_64","IFS":" \t\n","MACHTYPE":"x86_64-pc-linux-gnu","OLDPWD":"/home/user","OPTIND":"1","OSTYPE":"linux-gnu","PATH":"/usr/bin:/bin","PWD":"/home/user","R":"old","SHELLOPTS":"braceexpand:hashall:interactive-comments"},"exitCode":0,"stderr":"bash: R: readonly variable\n","stdout":"pipe:1:old\n"},
+    {"env":{"?":"0","BASHOPTS":"globskipdots","HOME":"/home/user","HOSTNAME":"localhost","HOSTTYPE":"x86_64","IFS":" \t\n","MACHTYPE":"x86_64-pc-linux-gnu","OLDPWD":"/home/user","OPTIND":"1","OSTYPE":"linux-gnu","PATH":"/usr/bin:/bin","PWD":"/home/user","SHELLOPTS":"braceexpand:hashall:interactive-comments"},"exitCode":0,"stderr":"","stdout":"1\n1\n1\n1\n1\n"},
+    {"env":{"?":"0","BASHOPTS":"globskipdots","HOME":"/home/user","HOSTNAME":"localhost","HOSTTYPE":"x86_64","IFS":" \t\n","MACHTYPE":"x86_64-pc-linux-gnu","OLDPWD":"/home/user","OPTIND":"1","OSTYPE":"linux-gnu","PATH":"/usr/bin:/bin","PWD":"/home/user","SHELLOPTS":"braceexpand:hashall:interactive-comments"},"exitCode":0,"stderr":"bash: read: read error: 1: Bad file descriptor\nbash: read: read error: 2: Bad file descriptor\nbash: read: read error: 3: Bad file descriptor\n","stdout":"1\n1\n1\n"},
+    {"env":{"?":"0","BASHOPTS":"globskipdots","HOME":"/home/user","HOSTNAME":"localhost","HOSTTYPE":"x86_64","IFS":" \t\n","MACHTYPE":"x86_64-pc-linux-gnu","OLDPWD":"/home/user","OPTIND":"1","OSTYPE":"linux-gnu","PATH":"/usr/bin:/bin","PWD":"/home/user","SHELLOPTS":"braceexpand:hashall:interactive-comments"},"exitCode":0,"stderr":"bash: read: 9: invalid file descriptor: Bad file descriptor\nbash: read: 4294967295: invalid file descriptor: Bad file descriptor\n","stdout":"1\n1\n"},
+    {"env":{"?":"0","BASHOPTS":"globskipdots","HOME":"/home/user","HOSTNAME":"localhost","HOSTTYPE":"x86_64","IFS":" \t\n","MACHTYPE":"x86_64-pc-linux-gnu","OLDPWD":"/home/user","OPTIND":"1","OSTYPE":"linux-gnu","PATH":"/usr/bin:/bin","PWD":"/home/user","SHELLOPTS":"braceexpand:hashall:interactive-comments"},"exitCode":0,"stderr":"","stdout":"1\n1\n1\n"},
+    {"env":{"BASHOPTS":"globskipdots","HOME":"/home/user","HOSTNAME":"localhost","HOSTTYPE":"x86_64","IFS":" \t\n","MACHTYPE":"x86_64-pc-linux-gnu","OLDPWD":"/home/user","OPTIND":"1","OSTYPE":"linux-gnu","PATH":"/usr/bin:/bin","PWD":"/home/user","SHELLOPTS":"braceexpand:hashall:interactive-comments"},"exitCode":1,"stderr":"bash: R: readonly variable\n","stdout":""}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "l6a/33-read-timeout-prompt-and-flags",
+  "title": "read timeout prompt and flags",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"printf 'keep\\n' | { v=old; read -t 0 v; echo \"t0:$?:[$v]\"; read -t -0 v; echo \"tm0:$?:[$v]\"; read -t 0.5 -p 'P: ' -s -e -P -i init -z -- okvar; echo \"t5:$?:[$okvar]\"; }"},
+    {"script":"arr=(1 2); read -t 0 -a arr <<< 'x'; echo \"a0:$?:${#arr[@]}\"; read -t abc v <<< 'x'; echo \"nan:$?:[$v]\"; read -t Infinity v <<< 'inf'; echo \"inf:$?:[$v]\"; read -t -1 v <<< 'neg1'; echo \"n1:$?:[$v]\"; v1=keep; read -a arr v1 <<< 'p q'; echo \"av:${arr[*]}|$v1\"; read -t <<< 'mt'; echo \"mt:$?:[$REPLY]\"; declare -A assoc=([k]=keep); read -a assoc <<< 'x y'; declare -p assoc"}
+  ]
+}

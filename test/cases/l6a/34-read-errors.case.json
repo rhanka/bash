@@ -1,0 +1,15 @@
+{
+  "id": "l6a/34-read-errors",
+  "title": "read errors",
+  "tags": ["l6a-4"],
+  "divergence": null,
+  "steps": [
+    {"script":"read 1bad; echo $?; read 'a[0]'; echo $?; read -a 1bad; echo $?"},
+    {"script":"readonly R=old; printf x | read -a scratch -N 1 R; echo \"pipe:$?:$R\""},
+    {"script":"read -n -1; echo $?; read -n abc; echo $?; read -N -1; echo $?; read -u -1; echo $?; read -u abc; echo $?"},
+    {"script":"read -u 1; echo $?; read -u 2; echo $?; exec 3>/out; read -u 3; echo $?"},
+    {"script":"read -u 9; echo $?; read -u 4294967295; echo $?"},
+    {"script":"read -t -2; echo $?; read -t -0.5; echo $?; read -t -Infinity; echo $?"},
+    {"script":"readonly R=old; read R <<< x; echo unreachable"}
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "l6a/29-read-basic-reply-and-ifs",
+  "title": "read basic reply and ifs",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"printf '  lead  trail\\a  \\n' | { read; echo \"[$REPLY]\"; }"},
+    {"script":"printf 'a\\\\nb\\n' | { read -r v; echo \"[$v]\"; }"},
+    {"script":"printf 'one   two\\tthree  four  \\n' | { read a b c; echo \"<$a><$b><$c>\"; }"},
+    {"script":"printf 'only\\n' | { read a b c; echo \"<$a><$b><$c>\"; }"},
+    {"script":"printf '' | { IFS= read -a a; echo \"${#a[@]}\"; }"},
+    {"script":"printf '  x y  \\n' | { IFS= read -a a; echo \"${#a[@]}:<${a[0]}>\"; }"},
+    {"script":"printf '' | { v=old; a=(1); read v; r1=$?; read -a a; echo \"eof:$r1:$?:[$v]:${#a[@]}\"; }"}
+  ]
+}

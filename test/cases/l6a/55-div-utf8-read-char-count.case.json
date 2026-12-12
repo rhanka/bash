@@ -1,0 +1,10 @@
+{
+  "id": "l6a/55-div-utf8-read-char-count",
+  "title": "div utf8 read char count",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": "V58",
+  "steps": [
+    {"script":"printf 'éx\\n' | { read -N 1 a; read -r b; echo \"pipe:[$a][$b]\"; }; read -rn 1 c <<< 'éx'; echo \"hs:[$c]\"; printf '😀z\\n' >/u; exec 3</u; read -N 1 -u 3 d; read -r -u 3 e; echo \"astral:[$d][$e]\"; exec 3<&-"}
+  ]
+}

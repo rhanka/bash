@@ -1,33 +1,24 @@
-# Feature: L6a-3 command dispatch and runtime programs
+# Feature: L6a-4 stream input builtins
 
 ## Objective
-Implement the L6a-3 dispatch, exec replacement, child-script isolation, and bounded runtime program reads specified in L6a.
+Implement read, mapfile, and readarray and verify the final L6a slice against the recorded oracle.
 
 ## Scope / Guardrails
-- Use the clean committed stack and merge origin/main.
-- Record Room 1 snapshots with the black-box oracle. Build in release mode with shared Cargo targets.
-- Commit in the lane clone and deliver a verified local bundle.
+- Apply spec/lots/L6a.md and the conductor's lane brief.
+- Commit in the lane clone using the repository hooks and measure the release Wasm.
+- Zero Python. All new text is in English.
 
-## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**
-  - `BRANCH.md`
-  - `kernel/src/fiber.rs`, `kernel/src/fiber/{vm,array,program,scope,vars,dispatch_builtins,dispatch_tests}.rs`
-  - `test/{parity/l6a,l6a-caps,l6a-security,l6a-coverage}.test.mjs`
-  - `test/l5-eval-source.test.mjs` for superseded runtime limit diagnostics.
-- **Forbidden Paths**
-  - `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**`, `LICENSE`
-  - `host/**`, `wit/**`, `tools/**`, `size-budget.json`, `kernel/src/limits.rs`
-- **Conditional Paths**
-  - `test/cases/l6a/**`, `DIVERGENCES.md`, `test/parity/exclusions.json` for Room 1 registration.
-  - `kernel/src/fiber/{builtins,errexit,expand,fd_sched,host_read,opts,redir,shopt,source_io,unset}.rs` for L6a-3 wiring only.
-  - `kernel/src/fiber/{opts_tests,redir_tests}.rs` for updated exec and shopt behavior.
+## Branch Scope Boundaries
+- **Allowed Paths**: BRANCH.md, kernel/src/fiber.rs, kernel/src/fiber/{vm,read_builtin,read_tests,fdtab,subst,array}.rs, test/cases/l6a/**, test/parity/{l6a.test.mjs,exclusions.json}, test/l6a-{caps,coverage,security,perf,fuzz}.test.mjs, DIVERGENCES.md.
+- **Forbidden Paths**: host/**, wit/**, tools/**, Makefile, package.json, kernel/src/limits.rs, .github/workflows/**, .githooks/**, LICENSE, size-budget.json.
+- **Conditional Paths**: none.
 
 ## Feedback Loop
-- BR06a-EX1. The lane brief delegates Room 1 case recording and divergence registration. These artifacts add no shipped bytes and roll back with the slice.
-- BR06a-EX2. Existing VM helper modules hold the builtin table, exec redirection policy, source resolver, read loop, expansion, trap handling and shopt behavior. Limit changes there to L6a-3 wiring. Measure the byte change with the slice and revert the changes with it.
+- The brief delegates Room 1 snapshot recording and divergence registration.
+- The main merge retains main's V42 and renumbers the stacked unset row as V54.
 
-## Plan / Todo (lot-based)
-- [x] Lot 0. Clone the committed stack and merge origin/main.
-- [x] Lot 1. Record and register the 17 slice cases.
-- [x] Lot 2. Implement dispatch, exec replacement and bounded child and source programs.
-- [ ] Lot 3. Run scoped native and parity tests, run the size gate, and verify the bundle.
+## Plan / Todo
+- [x] Merge origin/main and declare the slice scope.
+- [x] Record the slice's oracle cases and register decided divergences.
+- [x] Implement descriptor reads and transactional stream assignments.
+- [ ] Verify scoped Rust and parity suites, release build and size gate, then bundle the branch.

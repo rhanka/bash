@@ -1,0 +1,13 @@
+{
+  "id": "l6a/31-read-n-and-n",
+  "title": "read n and N",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"printf 'abcdef\\n' | { read -rn3 a; read -r b; echo \"$a|$b\"; }"},
+    {"script":"read -n 0 z <<< 'abc'; echo \"n0:$?:[$z]\"; read -n 1.5 f <<< 'abc'; echo \"f:$?:[$f]\"; read -n 999999999999999999999 big <<< $'hi\\n'; echo \"big:$?:[$big]\""},
+    {"script":"printf 'a\\\\bcde' | { read -n 3 v; echo \"$?:[$v]\"; }; printf 'a\\\\\\nbc' | { read -n 3 v; echo \"$?:[$v]\"; }; printf 'ab\\ncd' | { read -N 4 v extra; echo \"$?:[$v]:[$extra]\"; }; printf 'xy' | { read -N 5 v; echo \"$?:[$v]\"; }"},
+    {"script":"printf 'a:bc' | { a=(keep); read -N 3 -n 1 -d : -a a v; echo \"$?:[$v]:${a[0]}\"; }; printf 'hi\\n' | { read -d; echo \"md:$?:[$REPLY]\"; }; printf 'hi\\n' | { read -n; echo \"mn:$?:[$REPLY]\"; }"}
+  ]
+}

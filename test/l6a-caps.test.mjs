@@ -67,3 +67,25 @@ test("10,000 executable child scripts return through VM frames", async () => {
   assert.equal(child.stdout, "reached:10000\n");
   assert.equal(child.env.d, "0");
 });
+
+test("L6a-4 stream limits keep prior bindings and permit another exec", async () => {
+  const cases = [
+    ["exec 3</lines; exec 4<&3; read -u 3 v; read -u 4 v", "maxStringLength", "read", "ok"],
+    ["read -a a <<< '1 2 3 4'", "maxArrayElements", "array element"],
+    ["mapfile a </lines", "maxStringLength", "mapfile"],
+    ["mapfile a </four", "maxArrayElements", "mapfile"],
+    ["a=([0]=p [1]=q); mapfile -O 2 a <<< $'r\\ns'", "maxArrayElements", "mapfile"],
+  ];
+  for (const [script, limit, prefix, prior] of cases) {
+    const bash = kernelBash({
+      files: { "/lines": "ok\n0123456789abcdef\nafter\n", "/four": "1\n2\n3\n4\n" },
+      executionLimitProfile: "normal",
+      executionLimits: { maxStringLength: 12, maxArrayElements: 3 },
+    });
+    const r = await bash.exec(script);
+    assert.equal(r.exitCode, 126, script);
+    assert.match(r.stderr, new RegExp(`^bash: ${prefix}`), limit);
+    assert.equal(r.env.v, prior, script);
+    assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
+  }
+});

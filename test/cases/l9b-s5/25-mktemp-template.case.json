@@ -1,0 +1,52 @@
+{
+  "capture": {
+    "fs": false
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n",
+    "/home/user/subd/.keep": "",
+    "/home/user/td/.keep": "",
+    "/tmp/seed": "x"
+  },
+  "id": "l9b-s5/25-mktemp-template",
+  "steps": [
+    {
+      "script": "(x=$(mktemp foo.XXXXXX); echo \"${x%??????} ${#x} $(test -f \"$x\"; echo $?)\")"
+    },
+    {
+      "script": "(x=$(mktemp -u bar.XXXXXX); echo \"${x%??????} ${#x}\")"
+    },
+    {
+      "script": "(x=$(mktemp -d baz.XXXXXX); echo \"${x%??????} ${#x} $(test -d \"$x\"; echo $?)\")"
+    },
+    {
+      "script": "(x=$(mktemp -q qux.XXXXXX); echo \"${x%??????} ${#x}\")"
+    },
+    {
+      "script": "(x=$(mktemp subd/zz.XXXXXX); echo \"${x%??????} ${#x}\")"
+    },
+    {
+      "script": "(x=$(mktemp /tmp/abs.XXXXXX); echo \"${x%??????} ${#x}\")"
+    },
+    {
+      "script": "(x=$(mktemp XXX); echo \"${#x} $(test -f \"$x\"; echo $?)\")"
+    },
+    {
+      "script": "mktemp nox"
+    },
+    {
+      "script": "mktemp ab.XX"
+    },
+    {
+      "script": "mktemp one.XXXXXX two"
+    }
+  ],
+  "tags": [
+    "s5",
+    "mktemp"
+  ],
+  "title": "mktemp templates and too-few-X rows"
+}

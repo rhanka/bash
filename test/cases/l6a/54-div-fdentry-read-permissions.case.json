@@ -1,0 +1,10 @@
+{
+  "id": "l6a/54-div-fdentry-read-permissions",
+  "title": "div fdentry read permissions",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": "V57",
+  "steps": [
+    {"script":"printf 'from1\\n' >/f; { read -u 1 x; echo \"r1:$?:[$x]\" >&2; } 1</f; (exec 0<&-; read x; echo \"c0:$?\"; read -u 0 y; echo \"u0:$?\"; mapfile m; echo \"m0:$?\"); printf 'a\\nb\\n' >/two; exec 3</two; exec 4</two; read -u 3 p; read -u 4 q; echo \"indep:$p|$q\""}
+  ]
+}

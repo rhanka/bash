@@ -49,10 +49,15 @@ mod cond_ops;
 #[path = "builtins.rs"] mod builtins;
 #[path = "dispatch_builtins.rs"] mod dispatch_builtins;
 use dispatch_builtins::DispatchMode;
+#[path = "read_builtin.rs"] mod read_builtin;
+#[cfg(test)] #[path = "read_tests.rs"] mod read_tests;
 #[path = "program.rs"] mod program;
 #[path = "source_io.rs"] mod source_io;
 #[path = "trap_cmd.rs"] mod trap_cmd;
 #[path = "trap_exec.rs"] mod trap_exec;
+#[path = "simple.rs"] mod simple;
+#[path = "dirstack.rs"] mod dirstack;
+#[path = "type_builtin.rs"] mod type_builtin;
 use super::fdio::FdIo;
 use super::fdtab::{FdTable, FdUndo};
 use fd_sched::is_redir_exec;
@@ -102,6 +107,9 @@ mod trap_tests;
 #[cfg(test)]
 #[path = "trap_extra_tests.rs"]
 mod trap_extra_tests;
+#[cfg(test)]
+#[path = "simple_tests.rs"]
+mod simple_tests;
 
 /// A defined function: its body and definition redirections, read against `prog` (§4.3).
 #[derive(Clone)]
@@ -117,6 +125,7 @@ pub(super) struct Vm {
     pub(super) cur: Option<KRc<Program>>,
     /// Set when a frame switched `cur`: `run_vm` re-enters with the new program.
     switched: bool,
+    pub(super) stream_limit: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
     pub(super) call_depth: u64,
@@ -159,6 +168,7 @@ impl Vm {
             frames: KVec::new_in(live),
             cur: None,
             switched: false,
+            stream_limit: false,
             simple: None,
             functions: KMap::new_in(live),
             call_depth: 0,
@@ -241,6 +251,7 @@ enum Frame {
     ProcCleanup { fd: u8, path: KBytes, body: Option<Span> },
     /// `$(<file)` on a host mount, waiting on `vm.host_read`.
     ShorthandRead,
+    FdStream(KBox<read_builtin::FdStream>),
     Define {
         def: CmdId,
         remaining: usize,
@@ -364,6 +375,7 @@ struct ShellState {
     bash_pid: u32,
     params: KVec<KBytes>,
     cwd: KBytes,
+    dirs: KVec<KBytes>,
     pub(super) functions: KMap<KBytes, FuncBody>,
     fds: FdTable,
     traps: Traps,
@@ -1501,18 +1513,24 @@ impl Fiber {
         Ok(())
     }
 
+    fn clone_bytes(&self, src: &[KBytes]) -> Result<KVec<KBytes>, Fail> {
+        let mut out = KVec::with_capacity_in(src.len(), &self.live)?;
+        for b in src.iter() {
+            out.try_push(bytes_in(b, &self.live)?)?;
+        }
+        Ok(out)
+    }
+
     /// Copies the state a subshell or pipeline stage may change, and gives the child its own
     /// `BASHPID`.
     fn save_state(&mut self) -> Result<ShellState, Fail> {
         self.charge_work(self.state_cost())?;
-        let mut params = KVec::with_capacity_in(self.params.len(), &self.live)?;
-        for p in self.params.iter() {
-            params.try_push(bytes_in(p, &self.live)?)?;
-        }
+        let params = self.clone_bytes(&self.params)?;
         let mut functions = KMap::new_in(&self.live);
         for (k, v) in self.vm.functions.iter() {
             functions.try_insert(bytes_in(k, &self.live)?, v.clone())?;
         }
+        let dirs = self.clone_bytes(&self.dirs)?;
         let state = ShellState {
             arrays: self.arrays.try_clone_in(&self.live)?,
             opts: self.opts,
@@ -1520,6 +1538,7 @@ impl Fiber {
             bash_pid: self.bash_pid,
             params,
             cwd: bytes_in(&self.cwd, &self.live)?,
+            dirs,
             functions,
             fds: self.fds.try_clone_in(&self.live)?,
             traps: self.traps.enter_subshell(&self.live)?,
@@ -1536,8 +1555,8 @@ impl Fiber {
     fn state_cost(&self) -> u64 {
         let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
         let mut cost = 1 + bytes(&self.cwd);
-        for p in self.params.iter() {
-            cost = cost.wrapping_add(bytes(p));
+        for b in self.dirs.iter().chain(self.params.iter()) {
+            cost = cost.wrapping_add(bytes(b));
         }
         cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64);
         cost = cost.wrapping_add(self.traps.state_cost());
@@ -1569,6 +1588,7 @@ impl Fiber {
         self.bash_pid = s.bash_pid;
         self.params = s.params;
         self.cwd = s.cwd;
+        self.dirs = s.dirs;
         self.vm.functions = s.functions;
         self.fds = s.fds;
         self.traps = s.traps;
@@ -2012,7 +2032,12 @@ impl Fiber {
         &mut self, replace: bool, id: u8, name: &[u8], args: &mut KVec<KBytes>, last_arg: &mut KBytes,
     ) -> Result<Option<Flow>, Fail> {
         if replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
-        let flow = self.dispatch_builtin(id, name, args, last_arg)?;
+        let flow = if matches!(name, b"read" | b"mapfile" | b"readarray") {
+            let args = self.finish_dispatch(args, last_arg)?;
+            self.run_builtin_io(name, &args)?
+        } else {
+            self.dispatch_builtin(id, name, args, last_arg)?
+        };
         if replace && flow.is_none() { self.vm.frames.pop(); }
         Ok(flow)
     }
@@ -2272,6 +2297,10 @@ impl Fiber {
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
+            b"shift" => return self.exec_shift(args).map(|()| Some(Flow::Next)),
+            b"wait" => 0,
+            b"dirs" | b"pushd" | b"popd" => return self.exec_dir_stack(name, args).map(|()| Some(Flow::Next)),
+            b"type" => return self.exec_type(args).map(|()| Some(Flow::Next)),
             b"export" | b"readonly" => {
                 let mut flags = DeclareFlags::new(name, self.vm.call_depth > 0);
                 let start = args.iter().take_while(|a| flags.parse(a)).count();
@@ -2291,6 +2320,11 @@ impl Fiber {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
             b"unset" => return self.exec_unset(args).map(|()| Some(Flow::Next)),
+            b"read" | b"mapfile" | b"readarray" => {
+                let result = self.exec_stream_input(name, args);
+                self.vm.stream_limit = result.as_ref().is_err_and(|fail| fail.is_limit());
+                return result.map(Some);
+            }
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
             b"return" => return self.exec_return(args).map(Some),
@@ -2579,27 +2613,67 @@ impl Fiber {
     }
 
     fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        let arg = args.first().map(KBytes::as_slice);
-        let target = match arg {
-            None => self.env.get(b"HOME").map_or(b"/home/user".as_slice(), |e| &e.value),
-            Some(b"-") => self.env.get(b"OLDPWD").map_or(self.cwd.as_slice(), |e| &e.value),
+        let (idx, _, last) = opts::scan_flags(args, b"PL");
+        let physical = last == Some(b'P');
+        let arg = args.get(idx).map(KBytes::as_slice);
+        if arg == Some(b"") {
+            self.last_exit = 0;
+            return Ok(());
+        }
+        let mut print = false;
+        let target: &[u8] = match arg {
+            None => match self.env.get(b"HOME") {
+                Some(e) if !e.value.is_empty() => e.value.as_slice(),
+                _ => b"/",
+            },
+            Some(b"-") => {
+                print = true;
+                match self.env.get(b"OLDPWD") {
+                    Some(e) => e.value.as_slice(),
+                    None => self.cwd.as_slice(),
+                }
+            }
             Some(p) => p,
         };
-        let target = bytes_in(target, &self.scratch)?;
-        let resolved = self.resolve_path(&self.cwd, &target)?;
-        if !self.shell.root.stat_normalized(&resolved).is_ok_and(|st| st.kind == Kind::Dir) {
-            return self.command_error(b"cd", b"No such file or directory", 1);
+        let explicit = matches!(arg, Some(p) if p != b"-");
+        let skip_cdpath = target.starts_with(b"/")
+            || target == b".".as_slice()
+            || target == b"..".as_slice()
+            || target.starts_with(b"./")
+            || target.starts_with(b"../");
+        let mut resolved: Option<KBytes> = None;
+        if explicit && !skip_cdpath {
+            if let Some(cp) = self.env.get(b"CDPATH").map(|e| e.value.as_slice()) {
+                for entry in cp.split(|&b| b == b':') {
+                    let cand = if entry.is_empty() {
+                        self.resolve_path(&self.cwd, target)?
+                    } else {
+                        let base = self.resolve_path(&self.cwd, entry)?;
+                        self.resolve_path(&base, target)?
+                    };
+                    if self.dir_exists(&cand) {
+                        print = print || !entry.is_empty();
+                        resolved = Some(cand);
+                        break;
+                    }
+                }
+            }
         }
-        let old = core::mem::replace(&mut self.cwd, bytes_in(&resolved, &self.live)?);
-        self.env.set(b"OLDPWD", &old, true)?;
-        self.env.set(b"PWD", &self.cwd, true)?;
-        if arg == Some(b"-") {
-            let out = bytes_in(&self.cwd, &self.scratch)?;
-            self.write_out(Chan::Stdout, &out)?;
-            self.write_out(Chan::Stdout, b"\n")?;
-        }
-        self.last_exit = 0;
-        Ok(())
+        let resolved = match resolved {
+            Some(r) => r,
+            None => {
+                let cand = self.resolve_path(&self.cwd, target)?;
+                if !self.dir_exists(&cand) {
+                    let mut msg = bytes_in(target, &self.scratch)?;
+                    msg.try_extend_from_slice(b": No such file or directory")?;
+                    self.last_exit = 1;
+                    return self.write_error(b"cd", &msg);
+                }
+                cand
+            }
+        };
+        let resolved = if physical { self.real_path(&resolved)? } else { resolved };
+        self.apply_cwd(&resolved, print)
     }
 
     /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n` (§5.4).

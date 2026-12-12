@@ -1,0 +1,11 @@
+{
+  "id": "l6a/38-mapfile-errors",
+  "title": "mapfile errors",
+  "tags": ["l6a-4"],
+  "divergence": null,
+  "steps": [
+    {"script":"mapfile 1bad; echo $?; readarray 'a[0]'; echo $?"},
+    {"script":"mapfile -O -1 a; echo $?; mapfile -O 99999999999999999 a; echo $?; mapfile -O 9007199254740991 a <<< $'1\\n2\\n'; echo $?"},
+    {"script":"readonly -a RO=(keep); mapfile RO <<< 'x'; echo unreachable"}
+  ]
+}

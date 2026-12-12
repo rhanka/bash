@@ -1,0 +1,12 @@
+{
+  "id": "l6a/35-mapfile-basic-and-readarray",
+  "title": "mapfile basic and readarray",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"printf 'l1\\nl2\\n' | { mapfile; printf '<%s>' \"${MAPFILE[@]}\"; echo; }"},
+    {"script":"printf 'a\\nb\\nc' | { mapfile -t arr; echo \"${#arr[@]}:${arr[*]}\"; }"},
+    {"script":"printf 'x\\0hidden\\ny\\n' | { readarray -t r; echo \"${#r[@]}:<${r[0]}><${r[1]}>\"; }"}
+  ]
+}

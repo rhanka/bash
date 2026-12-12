@@ -1,5 +1,5 @@
 use super::{
-    dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, HostReq, KBox,
+    finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, HostReq,
     KBytes, KVec, Outcome,
 };
 use crate::num::parse_f64_strict;
@@ -63,13 +63,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     // The total is never negative, so truncation is the floor; the cast saturates.
     let ms = (total * 1000.0) as u64;
     if ctx.grants() & G_REAL_SLEEP != 0 {
-        let mut frame = Sleep { ms, waited: false };
-        let poll = frame.resume(ctx, None)?;
-        if !matches!(poll, CmdPoll::Done(_)) {
-            let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-            ctx.suspend(dyn_frame(boxed));
-        }
-        return Ok(poll);
+        let frame = Sleep { ms, waited: false };
+        return finish_frame(ctx, frame);
     }
     ctx.advance_virt_ms(ms);
     Ok(CmdPoll::Done(0))

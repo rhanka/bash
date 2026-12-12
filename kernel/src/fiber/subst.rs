@@ -1,6 +1,7 @@
 //! Command substitution (L4-3): a word evaluation suspends on `$(...)` or `` `...` ``, the
 //! body runs on the VM frame stack in a subshell whose stdout is captured, and the word resumes
 //! with the output. Nesting lives on the frame stack, never on the Rust stack.
+use super::super::fdtab::{FdEntry, OpenFile};
 use super::*;
 use super::array::I_FILE_DESC;
 use crate::fs::{Ok_, Op};
@@ -151,7 +152,7 @@ impl Fiber {
     /// below the continuation, so it runs (and drains a `>(...)` consumer) once the command ends.
     fn open_proc(&mut self, body: Span, output: bool, cont: usize) -> Result<KBytes, Fail> {
         let cap = 54u64.min(self.shell.lim.vals[I_FILE_DESC].saturating_sub(10));
-        let free = (10..=63u32).rev().find(|fd| self.vm.proc_fds & (1u64 << fd) == 0);
+        let free = (10..=63u32).rev().find(|fd| self.vm.proc_fds & (1u64 << fd) == 0 && !self.fds.has_user(*fd));
         let Some(fd) = free.filter(|_| u64::from(self.vm.proc_fds.count_ones()) < cap) else {
             return Err(Fail::ProcSubstCap(cap));
         };
@@ -166,11 +167,17 @@ impl Fiber {
         let at = self.vm.frames.len().saturating_sub(cont);
         let cleanup = Frame::ProcCleanup { fd: fd as u8, path: bytes_in(&path, &self.live)?, body: output.then_some(body) };
         self.vm.frames.try_insert(at, cleanup)?;
+        if output {
+            let file = OpenFile::new_in(bytes_in(&path, &self.live)?, KChunks::new_in(&self.live),
+                false, false, false, false, &self.live)?;
+            self.fds.register_proc(fd, FdEntry::Output(file))?;
+        }
         Ok(path)
     }
 
     /// After the command: runs a `>(...)` consumer on what was written, then unlinks the file.
     pub(super) fn proc_cleanup(&mut self, fd: u8, path: KBytes, body: Option<Span>) -> Result<(), Fail> {
+        self.fds.unregister_proc(fd.into());
         let Some(body) = body else {
             let _ = self.shell.root.op(Op::Remove { path: &path, recursive: false, force: true });
             if self.vm.proc_fds == 1u64 << fd {
@@ -214,6 +221,11 @@ impl Fiber {
                 let op = Op::WriteFile { path: &path, data: chunk, offset: Some(written), truncate: false, mode: None, mtime_ms: None };
                 let _ = self.shell.root.op(op);
                 written += chunk.len() as u64;
+            }
+            if let Some(fd) = path.strip_prefix(b"/dev/fd/").and_then(crate::util::parse_u64) {
+                let mut input = KChunks::new_in(&self.live);
+                for chunk in pipe.chunks() { input.try_append(chunk)?; }
+                self.fds.register_proc(fd as u32, FdEntry::Input(OpenFile::input_in(input, false, &self.live)?))?;
             }
             self.last_exit = status;
             self.vm.subst_out = Some(path);

@@ -1,0 +1,13 @@
+{
+  "id": "l6a/30-read-delimiters-and-escapes",
+  "title": "read delimiters and escapes",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"printf 'a\\\\:b:\\\\\\nc:rest' | { read -d : x; read -r -d : y; echo \"<$x><$y>\"; }"},
+    {"script":"printf 'a\\0b\\0' | { read -d '' x; read -d '' y; echo \"$x|$y\"; }"},
+    {"script":"for s in '1 ax  ' '1 ax' '1 axx' '1 ax  x' '1 a\\ '; do IFS='x ' read k rest <<< \"$s\"; printf '<%s>' \"$rest\"; done; echo"},
+    {"script":"printf 'no_nl' | { read v; echo \"$?:[$v]\"; }; printf 'abc' | { read -d :: v; echo \"$?:[$v]\"; }"}
+  ]
+}
