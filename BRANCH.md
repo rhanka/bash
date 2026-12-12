@@ -131,6 +131,12 @@ alias expansion, with just-bash 3.6.0 parity except rows V43-V45 (§9).
   §9.1 now record the trailing-blank and first-word `unalias -a` semantics.
 - Alias divergence rows renumbered V43-V45 at the origin/main merge (main
   took V42 for the empty-operand rejection).
+- Exit measurement (`make size`, base judges at main `6ba5a3ab4f`): PR core
+  1287979 raw / 516591 gz (gate) vs base CI build 505989 gz; r3 fixes alone
+  +1062 raw / +628 gz (system gzip) over the post-merge tree. Every cap and
+  rules r1-r10 pass (R4 3520/3599, R6 21/21 after outlining the replay, R10
+  265/266); only the three no-growth base rows fail, covered by the owner
+  cap amendment (B1 waived), not edited here.
 
 ## Feedback Loop entries
 - `BR06b1-EX4` (conductor/owner: `acknowledge` requested via REPORT-fix-r3.md; approval
