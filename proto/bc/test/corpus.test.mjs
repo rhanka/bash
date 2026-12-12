@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadDir, STAGES } from "../tools/case.mjs";
-import { CUMULATIVE, replay } from "../tools/run.mjs";
+import { CUMULATIVE, expectation, replay } from "../tools/run.mjs";
 
 const CASES = loadDir(fileURLToPath(new URL("../corpus/hand/", import.meta.url)));
 
@@ -17,6 +17,24 @@ test("each stage holds at least 40 cases, of which at least 20% are class err", 
     assert.ok(errs.length * 5 >= set.length, `${stage}: ${errs.length} of ${set.length} err`);
   }
   assert.equal(CASES.filter((c) => c.class === "unsupported").length, 40);
+});
+
+test("an unsupported case names the stage that implements it, and its contract is stage-relative (3.6)", () => {
+  const unsupported = CASES.filter((c) => c.class === "unsupported");
+  for (const c of unsupported) assert.ok(STAGES.includes(c.from), `${c.id}: from ${c.from}`);
+  const by = new Map(CASES.map((c) => [c.id, c]));
+  // The construct sits in stage A and is implemented by B: only a build of A rejects it.
+  assert.equal(expectation(by.get("a/unsupported-cmdsub"), CUMULATIVE.A), "reject");
+  assert.equal(expectation(by.get("a/unsupported-cmdsub"), CUMULATIVE.B), "equal");
+  assert.equal(expectation(by.get("a/unsupported-case"), CUMULATIVE.B), "reject");
+  assert.equal(expectation(by.get("a/unsupported-case"), CUMULATIVE.C), "equal");
+  // P is not D: the cumulative set of C and P does not implement the parameter expansion of D either.
+  assert.equal(expectation(by.get("c/unsupported-param-slice"), CUMULATIVE.P), "reject");
+  assert.equal(expectation(by.get("c/unsupported-param-slice"), CUMULATIVE.D), "equal");
+  // A case of a stage the build does not hold is outside its perimeter, not a rejection.
+  const late = CASES.find((c) => c.class === "ok" && c.stage === "D");
+  assert.equal(expectation(late, CUMULATIVE.B), "none");
+  assert.equal(expectation(late, CUMULATIVE.D), "equal");
 });
 
 test("ids are unique, every case records streams and side effects, and none records the selector", () => {

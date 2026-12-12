@@ -34,6 +34,21 @@ export const CUMULATIVE = { A: ["A"], B: ["A", "B"], C: ["A", "B", "C"], D: ["A"
 /** The rejection contract of 3.6: status 2 and one line `sh2: unsupported` on standard error. */
 export const rejects = (r) => r.exit === 2 && /^sh2: unsupported\n?$/.test(r.err);
 
+/**
+ * The expectation of one case on a build of `stages` (3.6, 3.7): `reject` while the build does not
+ * implement the stage that holds the construct, `equal` once it does, `none` when the case is out of the
+ * build's stages altogether. Stage-relative, so a stage B build runs the command substitution that a
+ * stage A build rejects.
+ */
+export function expectation(c, stages) {
+  if (c.class !== "unsupported") return stages.includes(c.stage) ? "equal" : "none";
+  return stages.includes(c.from) ? "equal" : "reject";
+}
+
+/** A rejection of 3.6 ends the exec before any command runs, so it leaves no effect at all. */
+const clean = (r) =>
+  r.out === "" && r.hreq === undefined && r.hread === undefined && Object.keys(r.host ?? {}).length === 0 && (r.vfs.mount !== undefined || Object.keys(r.vfs).length === 0);
+
 /** File bytes as text when they round-trip UTF-8, as base64 otherwise: lossless either way. */
 function content(v) {
   const bytes = typeof v === "string" ? Buffer.from(v, "utf8") : Buffer.from(v);
@@ -179,7 +194,7 @@ export async function record({ engine = "cur", kernel, dir = HAND } = {}) {
 
 /**
  * Replays the cumulative stage corpus of a build: `times` runs must agree with each other and, for
- * `cur`, with the recorded expectation. On a feature build a case of class `unsupported` answers to
+ * `cur`, with the recorded expectation. On a feature build a case the build does not hold answers to
  * the rejection contract of 3.6 instead, and every other class to the expectation of today's core.
  */
 export async function replay({ engine = "cur", kernel, dir = HAND, stage, times = 2 } = {}) {
@@ -192,8 +207,8 @@ export async function replay({ engine = "cur", kernel, dir = HAND, stage, times 
     for (let i = 0; i < times; i++) runs.push(await runCase(inputOf(c), { engine, kernel }));
     const actual = JSON.stringify(runs[0]);
     if (new Set(runs.map((r) => JSON.stringify(r))).size !== 1) failures.push({ id: c.id, why: "the runs differ" });
-    else if (contract && c.class === "unsupported") {
-      if (!rejects(runs[0])) failures.push({ id: c.id, why: `no rejection of 3.6: ${actual}` });
+    else if (contract && expectation(c, stages) === "reject") {
+      if (!rejects(runs[0]) || !clean(runs[0])) failures.push({ id: c.id, why: `no rejection of 3.6: ${actual}` });
     } else if (c.expect === undefined) failures.push({ id: c.id, why: "no recorded expectation" });
     else if (JSON.stringify(c.expect) !== actual) failures.push({ id: c.id, why: `expected ${JSON.stringify(c.expect)} got ${actual}` });
   }
