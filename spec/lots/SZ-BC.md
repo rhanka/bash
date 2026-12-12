@@ -518,6 +518,11 @@ behaviour is today's core on the corpus.
   a one-byte delimiter), `RANGES` (a list such as `1,3-5,7-`), `SEL` (selected spans joined by a
   delimiter), character boundaries, `ITOA` with padding, `WR`, `ERRSTR`.
 - **Dedicated primitive.** `KCOUNT`, for `wc` only: lines, words, bytes and characters over one chunk.
+- **Two classes of opcodes.** A *shared* opcode is compiled by `sh2-p`: the routine machinery and the
+  generic primitives. A *dedicated* opcode is compiled by one command feature: its handler and its
+  dispatch arm exist only in the builds that hold that command's routine. Stage P has one dedicated
+  opcode, `KCOUNT`, compiled by `sh2-p-wc`: it is absent from `NAT` and `P0`, and present in `P1a` to
+  `P2`. In a build without it, its opcode byte is a malformed instruction (4.9).
 - **Admission rule.** The lot report lists, for each primitive, the commands of the 84 names that would use
   it (E). A primitive with one user is dedicated: it is compiled by that command's feature, so its bytes
   fall into that command's cost (5.3), and it is listed as evidence for risk K3. `cut` may use generic
@@ -529,10 +534,15 @@ behaviour is today's core on the corpus.
   Rust code of a replaced command leaves a module through the reducer, as the area `A_x` of its exclusive
   functions (5.2).
 - **Probe routine.** One routine under the reserved name `sh2-probe`, present in the image of the five
-  builds `P0` to `P2`. It executes every opcode of stage P and every generic primitive and prints a
-  checked result. Its cases run on those five builds, and a unit test counts the opcodes that the probe
-  executes: each stage P opcode at least once. The machinery is thus reachable and working in `P0`, where
-  no command uses it, so neither the compiler nor the optimizer can drop a part of it.
+  builds `P0` to `P2`, with the same bytes in each. It executes every shared opcode and every generic
+  primitive, and prints a checked result. It contains no dedicated opcode. Its cases run on those five
+  builds, and a unit test counts the opcodes that the probe executes: each shared opcode at least once.
+  The shared machinery is thus reachable and working in `P0`, where no command uses it, so neither the
+  compiler nor the optimizer can drop a part of it.
+- **Coverage of a dedicated primitive.** It is tested only in the builds of its command. The `wc` cases
+  of corpus P execute `KCOUNT` in `P1a` to `P2`, and a unit test under `sh2-p-wc` counts it at least
+  once. A unit test without `sh2-p-wc` checks that the opcode byte of `KCOUNT` ends in a kernel error.
+  Its bytes are thus in `m_wc` and in no other quantity (5.3): `P0` cannot hold them.
 - **Builds.** All six have the stage C interpreter, the same ABI and, `sh2-probe` apart, the same command
   names. Each passes corpus P, streams and side effects, with `sh2` selected.
 
@@ -1096,8 +1106,8 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
 | BC-5 | corrections N1 to N13; rejection contract | BC-4b, BC-1 | BC-2c, BC-3 | 800 | corpora A and B and the replay set pass on `sh2`; every test of 4.5; EVOL D4 tests; checkpoint KB |
 | BC-6 | stage C-lang | BC-5 | BC-3 | 1,000 | corpus C passes; `n_C`; fit file and fit tag; checkpoint KC |
 | BC-7 | stage D, under `sh2-d` only | BC-6 | — | 800 | corpus D passes; the nine fit modules are byte-identical to the fit tag; `e_D` computed by the judges; checkpoint KD |
-| BC-8a | routine machinery, image, assembler, generic primitives, probe routine (build `P0`), under `sh2-p` only | BC-5 | BC-6 | 800 | assembler tests; the probe executes every stage P opcode under `cargo test` and its cases pass on `P0`; then `F_P` against `NAT` |
-| BC-8b | `wc`, then `cut` (builds `P1a` to `P2`); the chain map | BC-8a | BC-6 | 600 | corpus P passes on `NAT` and on `P2`; the chain of 5.3 under one map, with `A_prog` equal in `P0` to `P2`; checkpoint KP |
+| BC-8a | routine machinery, image, assembler, generic primitives, probe routine (build `P0`), under `sh2-p` only | BC-5 | BC-6 | 800 | assembler tests; the probe executes every shared opcode under `cargo test` and its cases pass on `P0`, which holds no dedicated opcode; then `F_P` against `NAT` |
+| BC-8b | `wc`, then `cut` (builds `P1a` to `P2`); the chain map | BC-8a | BC-6 | 600 | corpus P passes on `NAT` and on `P2`; `KCOUNT` is executed by the `wc` cases in `P1a` to `P2` and is a kernel error without `sh2-p-wc`; the chain of 5.3 under one map, with `A_prog` equal in `P0` to `P2`; checkpoint KP |
 | BC-8c | pack probe of 5.5; if KP stops the program track, the lot is its recorded skip | BC-8b | — | 200 | pack size, duplicated bytes and first-use time from CI, or the skip record |
 | BC-9 | combined build with `spike/sz-b1` | BC-5 | BC-3 | 200 | the rows of 5.5, or `unmeasured` with the reason |
 | BC-10 | run of the adversarial set, fresh-seed run, rule report, verdict table | BC-7, BC-8c, BC-9, freeze tag | — | 400 | verdict of section 6 from three CI jobs at the freeze tag |
