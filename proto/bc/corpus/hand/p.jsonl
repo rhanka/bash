@@ -1,40 +1,40 @@
-{"id":"p/wc-l","stage":"P","class":"ok","script":"printf 'a\\nb\\n' | wc -l","expect":{"out":"2\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-w","stage":"P","class":"ok","script":"printf 'a b c\\n' | wc -w","expect":{"out":"3\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-c","stage":"P","class":"ok","script":"printf 'abc' | wc -c","expect":{"out":"3\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-m","stage":"P","class":"ok","script":"printf 'a\\nb\\n' | wc -m","expect":{"out":"4\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-combined","stage":"P","class":"ok","script":"printf 'a b\\n' | wc -lwc","expect":{"out":"1 2 4\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-default","stage":"P","class":"ok","script":"printf 'a b\\n' | wc","expect":{"out":"1 2 4\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-long-lines","stage":"P","class":"ok","script":"printf 'a\\n' | wc --lines","expect":{"out":"1\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-empty","stage":"P","class":"ok","script":"printf '' | wc","expect":{"out":"0 0 0\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-binary","stage":"P","class":"ok","script":"printf 'a\\0b' | wc -c","expect":{"out":"3\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-chars-long","stage":"P","class":"ok","script":"printf 'h\\303\\251llo' | wc --chars","expect":{"out":"6\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-file","stage":"P","class":"ok","script":"wc -l in.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"a\nb\n"},"expect":{"out":"2 in.txt\n","err":"","exit":0,"host":{},"hread":["/w/in.txt"],"vfs":{}}}
-{"id":"p/wc-two-files","stage":"P","class":"ok","script":"wc -l a.txt b.txt","host":true,"cwd":"/w","files":{"/w/a.txt":"a\n","/w/b.txt":"b\nc\n"},"expect":{"out":"  1 a.txt\n  2 b.txt\n  3 total\n","err":"","exit":0,"host":{},"hread":["/w/a.txt","/w/b.txt"],"vfs":{}}}
-{"id":"p/wc-file-and-stdin","stage":"P","class":"ok","script":"printf 'x\\n' | wc -l -","expect":{"out":"1 -\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/wc-mixed-forms","stage":"P","class":"ok","script":"wc -l --words in.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"a b\n"},"expect":{"out":"1 2 in.txt\n","err":"","exit":0,"host":{},"hread":["/w/in.txt"],"vfs":{}}}
-{"id":"p/cut-d-f","stage":"P","class":"ok","script":"printf 'a:b:c\\n' | cut -d: -f2","expect":{"out":"b\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-attached","stage":"P","class":"ok","script":"printf 'a:b\\n' | cut -d: -f1","expect":{"out":"a\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-separate","stage":"P","class":"ok","script":"printf 'a:b\\n' | cut -d : -f1","expect":{"out":"a\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-f-list","stage":"P","class":"ok","script":"printf 'a:b:c:d\\n' | cut -d: -f1,3","expect":{"out":"a:c\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-f-range","stage":"P","class":"ok","script":"printf 'a:b:c:d\\n' | cut -d: -f2-3","expect":{"out":"b:c\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-f-open","stage":"P","class":"ok","script":"printf 'a:b:c\\n' | cut -d: -f2-","expect":{"out":"b:c\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-c","stage":"P","class":"ok","script":"printf 'abcdef\\n' | cut -c2-4","expect":{"out":"bcd\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-c-list","stage":"P","class":"ok","script":"printf 'abcdef\\n' | cut -c1,3","expect":{"out":"ac\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-s","stage":"P","class":"ok","script":"printf 'abc\\n' | cut -d: -f1 -s","expect":{"out":"","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-only-delimited","stage":"P","class":"ok","script":"printf 'a:b\\nabc\\n' | cut -d: -f1 --only-delimited","expect":{"out":"a\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-default-tab","stage":"P","class":"ok","script":"printf 'a\\tb\\n' | cut -f2","expect":{"out":"b\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-file","stage":"P","class":"ok","script":"cut -d: -f2 in.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"a:b\n"},"expect":{"out":"b\n","err":"","exit":0,"host":{},"hread":["/w/in.txt"],"vfs":{}}}
-{"id":"p/cut-dash-stdin","stage":"P","class":"ok","script":"printf 'a:b\\n' | cut -d: -f1 -","expect":{"out":"a\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-help","stage":"P","class":"ok","script":"cut --help","expect":{"out":"cut - remove sections from each line of files\n\nUsage: cut [OPTION]... [FILE]...\n\nOptions:\n  -c LIST              select only these characters\n  -d DELIM             use DELIM instead of TAB for field delimiter\n  -f LIST              select only these fields\n  -s, --only-delimited  do not print lines without delimiters\n      --help           display this help and exit\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/cut-multi-file","stage":"P","class":"ok","script":"cut -c1 a.txt b.txt","host":true,"cwd":"/w","files":{"/w/a.txt":"ab\n","/w/b.txt":"cd\n"},"expect":{"out":"a\nc\n","err":"","exit":0,"host":{},"hread":["/w/a.txt","/w/b.txt"],"vfs":{}}}
-{"id":"p/cut-empty-line","stage":"P","class":"ok","script":"printf '\\n' | cut -d: -f1","expect":{"out":"\n","err":"","exit":0,"vfs":{}}}
-{"id":"p/err-wc-invalid-option","stage":"P","class":"err","script":"wc -Z","expect":{"out":"","err":"wc: invalid option -- 'Z'\n","exit":1,"vfs":{}}}
-{"id":"p/err-wc-missing-file","stage":"P","class":"err","script":"wc -l nope.txt","expect":{"out":"","err":"wc: nope.txt: No such file or directory\n","exit":1,"vfs":{}}}
-{"id":"p/err-cut-missing-list","stage":"P","class":"err","script":"cut -d:","expect":{"out":"","err":"cut: you must specify a list of bytes, characters, or fields\n","exit":1,"vfs":{}}}
-{"id":"p/err-cut-invalid-list","stage":"P","class":"err","script":"cut -f0","expect":{"out":"","err":"cut: invalid range\n","exit":1,"vfs":{}}}
-{"id":"p/err-cut-invalid-range","stage":"P","class":"err","script":"printf 'a:b\\n' | cut -f1-x","expect":{"out":"","err":"cut: invalid range\n","exit":1,"vfs":{}}}
-{"id":"p/err-cut-unknown-option","stage":"P","class":"err","script":"cut -Z","expect":{"out":"","err":"cut: invalid option -- 'Z'\n","exit":1,"vfs":{}}}
-{"id":"p/err-cut-missing-file","stage":"P","class":"err","script":"cut -f1 nope.txt","expect":{"out":"","err":"cut: nope.txt: No such file or directory\n","exit":1,"vfs":{}}}
-{"id":"p/err-cut-delim-missing","stage":"P","class":"err","script":"printf 'a:b\\n' | cut -d","expect":{"out":"","err":"cut: you must specify a list of bytes, characters, or fields\n","exit":1,"vfs":{}}}
-{"id":"p/err-cut-dir","stage":"P","class":"err","script":"cut -f1 /","expect":{"out":"","err":"cut: /: No such file or directory\n","exit":1,"vfs":{}}}
-{"id":"p/err-limit-output","stage":"P","class":"err","script":"printf 'a:b\\n' | cut -d: -f1","limits":{"maxOutputSize":1},"expect":{"out":"","err":"bash: pipeline: total output size exceeded (>1 bytes), increase executionLimits.maxOutputSize\n","exit":126,"limit":"maxOutputSize","vfs":{}}}
+{"id":"p/wc-l","stage":"P","class":"ok","script":"printf 'a\\nb\\n' | wc -l","expect":{"out":"2\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-w","stage":"P","class":"ok","script":"printf 'a b c\\n' | wc -w","expect":{"out":"3\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-c","stage":"P","class":"ok","script":"printf 'abc' | wc -c","expect":{"out":"3\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-m","stage":"P","class":"ok","script":"printf 'a\\nb\\n' | wc -m","expect":{"out":"4\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-combined","stage":"P","class":"ok","script":"printf 'a b\\n' | wc -lwc","expect":{"out":"1 2 4\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-default","stage":"P","class":"ok","script":"printf 'a b\\n' | wc","expect":{"out":"1 2 4\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-long-lines","stage":"P","class":"ok","script":"printf 'a\\n' | wc --lines","expect":{"out":"1\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-empty","stage":"P","class":"ok","script":"printf '' | wc","expect":{"out":"0 0 0\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-binary","stage":"P","class":"ok","script":"printf 'a\\0b' | wc -c","expect":{"out":"3\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-chars-long","stage":"P","class":"ok","script":"printf 'h\\303\\251llo' | wc --chars","expect":{"out":"6\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-file","stage":"P","class":"ok","script":"wc -l in.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"a\nb\n"},"expect":{"out":"2 in.txt\n","err":"","exit":0,"hread":["/w/in.txt"],"host":{"/w/in.txt":{"k":"file","b":"a\nb\n"}},"vfs":{"mount":"host"}}}
+{"id":"p/wc-two-files","stage":"P","class":"ok","script":"wc -l a.txt b.txt","host":true,"cwd":"/w","files":{"/w/a.txt":"a\n","/w/b.txt":"b\nc\n"},"expect":{"out":"  1 a.txt\n  2 b.txt\n  3 total\n","err":"","exit":0,"hread":["/w/a.txt","/w/b.txt"],"host":{"/w/a.txt":{"k":"file","b":"a\n"},"/w/b.txt":{"k":"file","b":"b\nc\n"}},"vfs":{"mount":"host"}}}
+{"id":"p/wc-file-and-stdin","stage":"P","class":"ok","script":"printf 'x\\n' | wc -l -","expect":{"out":"1 -\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/wc-mixed-forms","stage":"P","class":"ok","script":"wc -l --words in.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"a b\n"},"expect":{"out":"1 2 in.txt\n","err":"","exit":0,"hread":["/w/in.txt"],"host":{"/w/in.txt":{"k":"file","b":"a b\n"}},"vfs":{"mount":"host"}}}
+{"id":"p/cut-d-f","stage":"P","class":"ok","script":"printf 'a:b:c\\n' | cut -d: -f2","expect":{"out":"b\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-attached","stage":"P","class":"ok","script":"printf 'a:b\\n' | cut -d: -f1","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-separate","stage":"P","class":"ok","script":"printf 'a:b\\n' | cut -d : -f1","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-f-list","stage":"P","class":"ok","script":"printf 'a:b:c:d\\n' | cut -d: -f1,3","expect":{"out":"a:c\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-f-range","stage":"P","class":"ok","script":"printf 'a:b:c:d\\n' | cut -d: -f2-3","expect":{"out":"b:c\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-f-open","stage":"P","class":"ok","script":"printf 'a:b:c\\n' | cut -d: -f2-","expect":{"out":"b:c\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-c","stage":"P","class":"ok","script":"printf 'abcdef\\n' | cut -c2-4","expect":{"out":"bcd\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-c-list","stage":"P","class":"ok","script":"printf 'abcdef\\n' | cut -c1,3","expect":{"out":"ac\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-s","stage":"P","class":"ok","script":"printf 'abc\\n' | cut -d: -f1 -s","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-only-delimited","stage":"P","class":"ok","script":"printf 'a:b\\nabc\\n' | cut -d: -f1 --only-delimited","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-default-tab","stage":"P","class":"ok","script":"printf 'a\\tb\\n' | cut -f2","expect":{"out":"b\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-file","stage":"P","class":"ok","script":"cut -d: -f2 in.txt","host":true,"cwd":"/w","files":{"/w/in.txt":"a:b\n"},"expect":{"out":"b\n","err":"","exit":0,"hread":["/w/in.txt"],"host":{"/w/in.txt":{"k":"file","b":"a:b\n"}},"vfs":{"mount":"host"}}}
+{"id":"p/cut-dash-stdin","stage":"P","class":"ok","script":"printf 'a:b\\n' | cut -d: -f1 -","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-help","stage":"P","class":"ok","script":"cut --help","expect":{"out":"cut - remove sections from each line of files\n\nUsage: cut [OPTION]... [FILE]...\n\nOptions:\n  -c LIST              select only these characters\n  -d DELIM             use DELIM instead of TAB for field delimiter\n  -f LIST              select only these fields\n  -s, --only-delimited  do not print lines without delimiters\n      --help           display this help and exit\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/cut-multi-file","stage":"P","class":"ok","script":"cut -c1 a.txt b.txt","host":true,"cwd":"/w","files":{"/w/a.txt":"ab\n","/w/b.txt":"cd\n"},"expect":{"out":"a\nc\n","err":"","exit":0,"hread":["/w/a.txt","/w/b.txt"],"host":{"/w/a.txt":{"k":"file","b":"ab\n"},"/w/b.txt":{"k":"file","b":"cd\n"}},"vfs":{"mount":"host"}}}
+{"id":"p/cut-empty-line","stage":"P","class":"ok","script":"printf '\\n' | cut -d: -f1","expect":{"out":"\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"p/err-wc-invalid-option","stage":"P","class":"err","script":"wc -Z","expect":{"out":"","err":"wc: invalid option -- 'Z'\n","exit":1,"host":null,"vfs":{}}}
+{"id":"p/err-wc-missing-file","stage":"P","class":"err","script":"wc -l nope.txt","host":true,"cwd":"/w","expect":{"out":"","err":"wc: nope.txt: No such file or directory\n","exit":1,"hread":["/w/nope.txt"],"host":{},"vfs":{"mount":"host"}}}
+{"id":"p/err-cut-missing-list","stage":"P","class":"err","script":"cut -d:","expect":{"out":"","err":"cut: you must specify a list of bytes, characters, or fields\n","exit":1,"host":null,"vfs":{}}}
+{"id":"p/err-cut-invalid-list","stage":"P","class":"err","script":"cut -f0","expect":{"out":"","err":"cut: invalid range\n","exit":1,"host":null,"vfs":{}}}
+{"id":"p/err-cut-invalid-range","stage":"P","class":"err","script":"printf 'a:b\\n' | cut -f1-x","expect":{"out":"","err":"cut: invalid range\n","exit":1,"host":null,"vfs":{}}}
+{"id":"p/err-cut-unknown-option","stage":"P","class":"err","script":"cut -Z","expect":{"out":"","err":"cut: invalid option -- 'Z'\n","exit":1,"host":null,"vfs":{}}}
+{"id":"p/err-cut-missing-file","stage":"P","class":"err","script":"cut -f1 nope.txt","host":true,"cwd":"/w","expect":{"out":"","err":"cut: nope.txt: No such file or directory\n","exit":1,"hread":["/w/nope.txt"],"host":{},"vfs":{"mount":"host"}}}
+{"id":"p/err-cut-delim-missing","stage":"P","class":"err","script":"printf 'a:b\\n' | cut -d","expect":{"out":"","err":"cut: you must specify a list of bytes, characters, or fields\n","exit":1,"host":null,"vfs":{}}}
+{"id":"p/err-cut-dir","stage":"P","class":"err","script":"cut -f1 /","expect":{"out":"","err":"cut: /: No such file or directory\n","exit":1,"host":null,"vfs":{}}}
+{"id":"p/err-limit-output","stage":"P","class":"err","script":"printf 'a:b\\n' | cut -d: -f1","limits":{"maxOutputSize":1},"expect":{"out":"","err":"bash: pipeline: total output size exceeded (>1 bytes), increase executionLimits.maxOutputSize\n","exit":126,"limit":"maxOutputSize","host":null,"vfs":{}}}
