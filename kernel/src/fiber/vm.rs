@@ -75,6 +75,9 @@ mod cond_tests;
 #[path = "pred_tests.rs"]
 mod pred_tests;
 #[cfg(test)]
+#[path = "test_tests.rs"]
+mod test_tests;
+#[cfg(test)]
 #[path = "redir_tests.rs"]
 mod redir_tests;
 #[cfg(test)]
@@ -2235,13 +2238,14 @@ impl Fiber {
             b"false" => 1,
             b"[" => {
                 if args.last().map(KBytes::as_slice) != Some(b"]") {
-                    self.write_out(Chan::Stderr, b"bash: [: missing `]'\n")?;
+                    self.write_out(Chan::Stderr, b"[: missing `]'\n")?;
                     2
                 } else {
-                    return self.exec_test_builtin(&args[..args.len() - 1]).map(Some);
+                    return self.exec_test_builtin(&args[..args.len() - 1], true).map(Some);
                 }
             }
-            b"test" => return self.exec_test_builtin(args).map(Some),
+            b"test" => return self.exec_test_builtin(args, false).map(Some),
+            b"history" => return self.exec_history_builtin(args).map(|()| Some(Flow::Next)),
             b"complete" | b"compopt" => return self.exec_complete_builtin(args, name == b"compopt").map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),

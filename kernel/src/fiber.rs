@@ -1961,6 +1961,9 @@ mod testcmd;
 mod complete;
 mod completion;
 mod file_pred;
+mod history;
+#[cfg(test)]
+mod history_tests;
 mod predicate;
 mod test_builtin;
 
