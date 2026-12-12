@@ -218,6 +218,32 @@ impl Frame {
         Ok(())
     }
 
+    #[inline(never)]
+    fn collect_entries(&mut self, ctx: &mut CmdCtx<'_>, mut list: KVec<(KBytes, Stat)>) -> Result<(), Fail> {
+        let passes = u64::from(list.len().max(1).ilog2()) + 1;
+        for i in 0..list.len() {
+            let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
+            let st = slot.1;
+            let mut name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
+            // Host mounts return full guest paths; the local VFS returns bare names.
+            let drop = if self.cur_path.as_slice() == b"/" {
+                usize::from(name.starts_with(b"/"))
+            } else if name.starts_with(&self.cur_path) && name.get(self.cur_path.len()) == Some(&b'/') {
+                self.cur_path.len().saturating_add(1)
+            } else {
+                0
+            };
+            if drop > 0 {
+                name = bytes_in(name.get(drop..).unwrap_or(b""), ctx.live_budget())?;
+            }
+            let w = 1 + (1 + name.len() as u64).saturating_mul(passes);
+            self.trav_work = self.trav_work.saturating_add(w);
+            ctx.charge_work(w)?;
+            self.entries.try_push(Entry { name, node: st, followed: None, pseudo: false })?;
+        }
+        Ok(())
+    }
+
     fn run(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             if self.opts.long && !self.clock_done {
@@ -308,28 +334,8 @@ impl Frame {
                                         VfsPoll::Ready(reply) => {
                                             self.in_flight = None;
                                             match reply {
-                                                Ok(VfsReply::EntriesPlus(mut list)) => {
-                                                    let passes = u64::from(list.len().max(1).ilog2()) + 1;
-                                                    for i in 0..list.len() {
-                                                        let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
-                                                        let st = slot.1;
-                                                        let mut name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
-                                                        // Host mounts return full guest paths; the local VFS returns bare names.
-                                                        let drop = if self.cur_path.as_slice() == b"/" {
-                                                            usize::from(name.starts_with(b"/"))
-                                                        } else if name.starts_with(&self.cur_path) && name.get(self.cur_path.len()) == Some(&b'/') {
-                                                            self.cur_path.len().saturating_add(1)
-                                                        } else {
-                                                            0
-                                                        };
-                                                        if drop > 0 {
-                                                            name = bytes_in(name.get(drop..).unwrap_or(b""), ctx.live_budget())?;
-                                                        }
-                                                        let w = 1 + (1 + name.len() as u64).saturating_mul(passes);
-                                                        self.trav_work = self.trav_work.saturating_add(w);
-                                                        ctx.charge_work(w)?;
-                                                        self.entries.try_push(Entry { name, node: st, followed: None, pseudo: false })?;
-                                                    }
+                                                Ok(VfsReply::EntriesPlus(list)) => {
+                                                    self.collect_entries(ctx, list)?;
                                                 }
                                                 Ok(_) => self.dir_err = Some(Code::Io),
                                                 Err(code) => self.dir_err = Some(code),
