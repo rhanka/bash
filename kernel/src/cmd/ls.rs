@@ -94,7 +94,7 @@ struct Frame {
     in_flight: Option<VfsAccess>, diags: KVec<KBytes>, out: KVec<u8>,
     pos: usize, checked: bool, diag_len: usize, emitted: bool,
     cur_path: KBytes,
-    listing: KVec<(KBytes, Stat)>,
+    listing: VfsReply,
     sub: u8, entries: KVec<Entry>, order: KVec<usize>, follow_idx: usize, now_ms: i64,
     heap_start: usize, heap_end: usize, sift: Option<usize>,
     render_idx: usize, block_started: bool,
@@ -218,10 +218,17 @@ impl Frame {
     #[inline(never)]
     fn collect_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
         let prefix = ctx.vfs().resolve_host_mount(&self.cur_path).map_or(&*self.cur_path, |(_, path)| path);
-        while let Some(slot) = self.listing.as_mut_slice().get_mut(self.follow_idx) {
+        while let Some((name, stat)) = match &mut self.listing {
+            VfsReply::EntriesPlus(entries) => entries.as_mut_slice().get_mut(self.follow_idx).map(|(name, stat)| (name, *stat)),
+            VfsReply::Entries(entries) => entries.as_mut_slice().get_mut(self.follow_idx).map(|(name, kind)| {
+                let mut stat = fall_stat();
+                stat.kind = *kind;
+                (name, stat)
+            }),
+            _ => None,
+        } {
             if ctx.should_yield() { return Ok(false); }
-            let st = slot.1;
-            let name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
+            let name = core::mem::replace(name, KBytes::new_in(ctx.live_budget()));
             // Host mounts return full guest paths; the local VFS returns bare names.
             let bare = if prefix == b"/" { name.strip_prefix(b"/") }
                 else { name.strip_prefix(prefix).and_then(|tail| tail.strip_prefix(b"/")) };
@@ -234,11 +241,11 @@ impl Frame {
             over_limit(ctx, "maxTraversalWork", self.trav_work)?;
             ctx.charge_work(units)?;
             if self.opts.all != 0 || !name.starts_with(b".") {
-                self.entries.try_push(Entry { name, node: st, followed: None, pseudo: false, operand: 0 })?;
+                self.entries.try_push(Entry { name, node: stat, followed: None, pseudo: false, operand: 0 })?;
             }
             self.follow_idx += 1;
         }
-        self.listing.clear();
+        self.listing = VfsReply::None;
         if self.opts.all == 2 {
             let dir_stat = self.cur.dir_stat;
             self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true, operand: 0 })?;
@@ -253,7 +260,9 @@ impl Frame {
             if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
             ctx.charge_work(1)?;
             io::charge_path(ctx, self.cur_path.len())?;
-            self.in_flight = Some(VfsAccess::read_dir(ctx, &self.cur_path, true)?);
+            // The names-only host request preserves the mounted scan's work accounting.
+            let plus = self.opts.long || self.opts.classify || self.opts.recursive || self.opts.sort != 0;
+            self.in_flight = Some(VfsAccess::read_dir(ctx, &self.cur_path, plus)?);
             return Ok(None);
         };
         let reply = match vfs.poll(ctx, outcome)? {
@@ -261,9 +270,14 @@ impl Frame {
             VfsPoll::Ready(reply) => reply,
         };
         self.in_flight = None;
+        let len = match &reply {
+            Ok(VfsReply::EntriesPlus(list)) => list.len(),
+            Ok(VfsReply::Entries(list)) => list.len(),
+            _ => 0,
+        };
         let code = match reply {
-            Ok(VfsReply::EntriesPlus(list)) => {
-                self.trav_entries = self.trav_entries.saturating_add(list.len() as u64);
+            Ok(list @ (VfsReply::EntriesPlus(_) | VfsReply::Entries(_))) => {
+                self.trav_entries = self.trav_entries.saturating_add(len as u64);
                 over_limit(ctx, "maxTraversalEntries", self.trav_entries)?;
                 self.listing = list;
                 self.follow_idx = 0;
@@ -655,7 +669,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         diags: KVec::new_in(budget), out: KVec::new_in(budget),
         pos: 0, checked: false, diag_len: 0, emitted: false,
         cur_path: KBytes::new_in(budget),
-        listing: KVec::new_in(budget),
+        listing: VfsReply::None,
         sub: 0, entries: KVec::new_in(budget), order: KVec::new_in(budget), follow_idx: 0,
         heap_start: 0, heap_end: 0, sift: None,
         render_idx: 0, block_started: false,
