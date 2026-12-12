@@ -379,9 +379,10 @@ mod tests {
     use crate::mem::LimitId;
 
     /// A failed allocation is `Mem`, never the unterminated-pattern diagnostic of §5.2.
+    /// The ceiling stays at the suite-wide 1 GiB: it is global, so a small one aborts a parallel run.
     #[test]
     fn allocation_failure_is_memory() {
-        crate::mem::testing::reset(1 << 20);
+        crate::mem::testing::reset(1 << 30);
         let mut work = |_: u64| -> Result<(), Fail> { Ok(()) };
         let roomy = Budget::root(LimitId::HEADROOM, 1 << 16).ok().unwrap();
         assert!(matches!(run(b"s/a/b/", &roomy, 64, &mut work), Ok(_)));
