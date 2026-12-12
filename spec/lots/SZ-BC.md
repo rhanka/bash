@@ -298,6 +298,8 @@ interface or a program that implements the complete surface of 3.4.
 - **Fresh-seed set G'.** 2,000 scripts over the stage D grammar and the stage P surface, from a seed that no
   builder lane selects or can know: the numeric id of the CI run that executes the set, started by the
   conductor after the tag `sz-bc-freeze` (7.1). The rule of 6.1 (EV5) applies to its result (risk K15).
+  The set covers the complete tracks only (7.4): 2,000 scripts over the stage D grammar alone, or 2,000
+  over the stage P surface in the stage C grammar alone, when one track is complete.
 - **Expected results.** The committed expectation where one exists; otherwise today's core at the base
   commit, through the public facade, for streams and side effects alike. just-bash stays the parity
   authority for the product.
@@ -933,9 +935,10 @@ and are not edited. They are set knowing the lane numbers of 2.2 and 2.3. None o
 
 ### 6.1 Validity gates, per track
 
-A track has a verdict only if every gate of that track holds at the freeze tag (7.1). A failed gate gives
-that track the outcome `invalid evidence`, which is neither `go` nor `no-go`: the lot repairs the cause and
-measures again. After three void CI runs the conductor returns to the owner.
+A track has a verdict only if it is complete at the freeze tag (7.4) and every gate of that track holds
+there. A failed gate gives that track the outcome `invalid evidence`, which is neither `go` nor `no-go`:
+the lot repairs the cause and measures again. After three void CI runs the conductor returns to the owner.
+The gates of a track that is `stopped` or `not run` are not evaluated, and block nothing.
 
 | Id | Gate | Interpreter track | Program track |
 |---|---|---|---|
@@ -948,9 +951,12 @@ measures again. After three void CI runs the conductor returns to the owner.
 | EV7 | the rule counts of 5.8 hold | on `K` | on `K[P]` |
 | EV8 | the thresholds file, the harness, the reducer and the corpus are those of the judges tag | yes | yes |
 
-- **Dependence.** Programs run on the stage C loop. A gate that fails for the interpreter track on stages
-  A to C also fails for the program track. A failure of the program track leaves the interpreter track
-  untouched.
+- **Dependence.** Programs run on the stage C loop, so the program track carries the stage A to C part
+  of three gates as its own: EV2 on corpora A to C and on the replay ids inside stage C (PT13), EV4 on
+  corpora A to C, and EV5 on the build `K[C]`. A failure there fails the program track. These parts are
+  evaluated at the freeze tag whatever the state of the interpreter track. Nothing of stage D enters
+  them: a gate that fails on stage D alone fails the interpreter track only. A failure of the program
+  track leaves the interpreter track untouched.
 - **Fresh-seed rule (EV5).** A mismatch is explained in two cases only: the script lies outside the stage
   and the rejection contract holds; or today's core gives two different results for the script in two
   runs, and the script is listed and left out. Any other mismatch, in streams or in side effects, is a
@@ -1034,9 +1040,9 @@ CI jobs. No row is evaluated on a single job.
 
 ### 6.4 Decision rule
 
-Applied per track, at the freeze tag, in this order. It applies to a complete track only: stages A to D
-for the interpreter track, stage P on stage C for the program track. A track stopped before that has no
-verdict of this section (7.3).
+Applied per track, at the freeze tag, in this order. It applies to a complete track only (7.4): stages A
+to D for the interpreter track, stage P on stage C for the program track. A track that is `stopped`
+(7.3) or `not run` (7.4) has no verdict of this section, and does not prevent the verdict of the other.
 
 1. **`invalid evidence`**: a validity gate of the track fails (6.1).
 2. **`no-go`**: a row of the track is `fail`. Interpreter rows: Z1, Z2, V1 to V6 and its V9 rows. Program
@@ -1051,11 +1057,19 @@ verdict of this section (7.3).
 | `inconclusive` | any | owner decision on the table: extend the spike, or decide OD5 with the open rows named |
 | `no-go` | any | the bytecode core fails, and programs have no loop to run on: OD5 options (I) or (c) |
 | `invalid evidence` | any | no verdict: repair and measure again |
+| `stopped` | `go` | `cut` and `wc` are feasible as programs on the stage C loop. That loop has no verdict: the bytecode core is neither shown nor rejected, and the owner decides with the stop record |
+| `stopped` | `no-go`, `inconclusive` or `invalid evidence` | the program outcome alone, as the rule above states it; no statement on the interpreter |
+| `stopped` | `stopped` or `not run` | no freeze tag and no verdict: preliminary rows and records only (7.4) |
+
+In the first four rows, "any" and "any other" include a program track that is `stopped` or `not run`: the
+interpreter outcome then stands alone, and the table of lot BC-10 names the state of the program track
+with its record.
 
 The outcomes separate an architectural failure (`no-go`: a measured value in a fail band), evidence that is
-valid but not strong enough (`inconclusive`), a defect of the experiment (`invalid evidence`) and a stop
-before the end (`stopped`, 7.3). The verdict table lists, for every row: the value, its tag, the CI runs
-and the commit.
+valid but not strong enough (`inconclusive`), a defect of the experiment (`invalid evidence`), a stop
+before the end (`stopped`, 7.3) and a track that the plan leaves out (`not run`, 7.4). The last two are
+states, not verdicts. The verdict table lists, for every row: the value, its tag, the CI runs and the
+commit.
 
 **What a `go` states.**
 
@@ -1066,7 +1080,9 @@ and the commit.
   No outcome of this lot shows them. The report gives the distance (5.5).
 - **Programs.** A `go` on the program track is established for `cut` and `wc`. It does not give the
   density of the seven plain-command families. No family allocation is recomputed from `rho_cut` and `F_P`
-  before the hold-out of 6.5.
+  before the hold-out of 6.5. With the interpreter track `stopped`, it holds on a loop whose size and
+  speed have no verdict: no amendment of 11.2 follows from it before the owner decides on the
+  interpreter.
 
 ### 6.5 Program hold-out, required before program packs are generalized
 
