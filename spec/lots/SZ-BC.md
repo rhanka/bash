@@ -1,8 +1,8 @@
 # Lot SZ-BC — Feasibility test of the bytecode core, built on spike C0 (`sh2`)
 
-Lot spec for a measured experiment, not for a shipped feature. Revision 3: it answers the blocking findings
-of the second review of PR #142 and keeps the experiment of revision 2, built on the two spikes that already
-exist, C0 (PR #95, `sh2`) and B1 (PR #93, Rust families). Authorities: `rules/MASTER.md`;
+Lot spec for a measured experiment, not for a shipped feature. Revision 4: it answers the blocking findings
+of the third review of PR #142 and keeps the experiment of revisions 2 and 3, built on the two spikes that
+already exist, C0 (PR #95, `sh2`) and B1 (PR #93, Rust families). Authorities: `rules/MASTER.md`;
 `spec/lots/SZ.md` ("SZ": budget tree of section 2, interpreter paths of section 6, gates of section 8,
 spikes of 6.4 and 9.2);
 `spec/SPEC_EVOL_BASH_SANDBOX.md` ("EVOL": D4, D7, D20, D21, D22, Annex H); the size map of lane
@@ -15,11 +15,22 @@ differ, section 11.2 lists the amendment. Nothing in SZ is amended before the ow
   core as a small Rust substrate that executes compact bytecode and tables for shell semantics and builtins.
 - **What revision 2 changed.** No new prototype crate: the experiment extends `kernel/src/fiber/sh2.rs` and
   measures what PR #95 left open. The verdict is given per track (interpreter, programs).
-- **What revision 3 changes.** Every size in a threshold is the gzip size of a whole module that passes its
+- **What revision 3 changed.** Every size in a threshold is the gzip size of a whole module that passes its
   corpus, or a difference of two such sizes: no stubbed module and no floor enters a threshold (5.2 to 5.4).
   Program builds are compared with retained-native builds on the same interpreter (4.8). Compilation is
   resumable and every counted effect is tested before it happens (4.4, 4.5). A checkpoint gives a
   preliminary stop, not a verdict, and a `go` states component-level feasibility only (6.4).
+- **What revision 4 changes.**
+  - The stage D saving `SAVE_D` leaves the verdict: Z1 fails only on a projection that the hold-out
+    confirms (5.4, 6.2).
+  - The program chain keeps the whole shared machinery in every build and reduces its six modules with
+    one map (4.8, 5.2).
+  - The work bound covers command polls, and the work limit is tested before a quantum runs (4.5).
+  - Heap readings come from one sampler that reads the allocator and the budget together, from one
+    baseline (5.7).
+  - A track stopped at a checkpoint has no verdict (7.3). The fit modules are byte-identical at the
+    freeze tag, or the hold-out is void (5.4). The adversarial set sits under the judges tag (7.1).
+  - The program hold-out has denominator rules and charges every primitive it adds (6.5).
 - **Outcome.** One verdict table (section 6), backed by CI measurements. No byte of the shipped package
   changes.
 - **Branch.** Integration branch `spike/sz-bc`, started from `spike/sz-c0`; one branch per builder lot
@@ -515,7 +526,7 @@ keep everything else equal along the chain: the functions of `A_prog` are retain
   check is a kernel error and the fiber refuses further calls. No `unsafe` is added.
 - **Default deny.** No import is added. The host sees the request kinds it sees today.
 - **No panic machinery.** No `core::fmt`, no `unwrap` or `expect` outside tests (SZ R3, R4).
-- **Adversarial set (lot BC-10).** Nesting at and beyond the depth limit, a 1 MiB word, a statement of
+- **Adversarial set (committed by lot BC-1).** Nesting at and beyond the depth limit, a 1 MiB word, a statement of
   100,000 tokens, 16 MiB of standard input, unterminated quotes and here-documents, NUL and invalid UTF-8
   bytes, every class `unsupported` construct, a stale epoch, a reply of the wrong kind, and 10,000 random
   byte strings from a seeded generator. Required: no trap, no kernel error on any script input, memory
@@ -1181,7 +1192,8 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 
 - **SZ 6.4.** The exit criteria of G-C0 become the interpreter-track rows of section 6. The function-list
   basis (`W_A`, `W_B`, `F`) is replaced by the whole-module quantities of 5.3 and the hold-out of 5.4.
-- **SZ 6.3.** The front end keeps no state on the native stack (4.4).
+- **SZ 6.3.** The front end keeps no state on the native stack (4.4). The work limit is reserved before
+  each quantum, and the slice bound of a `run` is `16 x fuel` ticks plus one command step (4.5).
 - **SZ 3.2, P2.** "Measured by" becomes this lot. The trigger is a `fail` or an `open` state of Z1.
 - **SZ 4.6.** After a `go` on the program track, the row "Commands in a bytecode DSL" moves from rejected to
   measured for `cut` and `wc`, with the measured speed.

@@ -58,6 +58,11 @@ protocol, the go/no-go thresholds, the builder lots and the open questions.
   - [x] Address the blocking findings B1 to B9: whole-module sizes, native and program builds, quanta and
         tested effects, bounded closure, paired engines, per-track verdict, lot dependencies, side effects.
   - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
+- [x] **Lot 4 — Revision 4 after the third review of PR #142**
+  - [x] Address the blocking findings B1 to B7: Z1 without the stage D saving, retained program machinery
+        and one chain map, composite work bound, paired heap sampler, stopped tracks without verdict, fit
+        tag and judged adversarial set, program hold-out denominators and added primitives.
+  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
 - [ ] **Lot N — Final validation**
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
