@@ -1,0 +1,40 @@
+# Spike: SZ-BC lot BC-1, the measurement corpus
+
+## Objective
+Commit the corpus of `spec/lots/SZ-BC.md` 3.7 for stages A, B, C, D and P, its side-effect capture, its
+seeded generator, the host-mount fixture, the replay runner with the interpreter selector, the adversarial
+set of 4.9 and the calibration cases of 4.5, so that every later lot measures one frozen input set.
+
+## Scope / Guardrails
+- Scope limited to `proto/bc/**`; no kernel, no facade, no shipped package change. `K0` stays byte-identical.
+- Node built-ins only, zero third-party dependency; no Python, no Docker, no `/tmp` (scratch under `tmp/`).
+- Corpus and tools are read-only once the judges tag `sz-bc-judges` is set (7.1); two append-only additions.
+- Commits via the lane clone, English, at most 150 changed lines, no AI attribution.
+- Lot cap: 900 changed lines under the counting rule of 7.1, so the hand-written sets hold the 40 cases
+  per stage that 3.7 requires and the 40 `unsupported`; a wider corpus did not fit the cap.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**: `BRANCH.md`, `proto/bc/corpus/**` (case sets, adversarial
+  inputs), `proto/bc/tools/**` (runner, recorder, generator, fixtures), `proto/bc/test/**`.
+- **Forbidden Paths (must not change in this branch)**: `Makefile`, `package.json`, `Cargo.toml`,
+  `Cargo.lock`, `size-budget.json`, `.github/workflows/**`, `.githooks/**`, `LICENSE`, `kernel/**`,
+  `host/**`, `wit/**`, `tools/**`, `bench/**`, `test/**`, `types/**`.
+- **Conditional Paths**: none.
+- **Exception process**: none requested by this lot; `BRANCH.md` and `proto/bc/**` are inside scope 8.
+
+## Feedback Loop
+- subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
+- conductor/owner: `clarification` / `acknowledge` / `refuse`
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline and constraints**: worktree on `spike/sz-bc1-corpus`, shared cargo target, baseline
+  build, `kernel.core.wasm` at `511,518 B` gzip-9; scope boundaries above, no exception needed.
+- [x] **Lot 1 — Case model and runner**: case schema and JSONL loader, host-mount fixture, side-effect
+  capture, `SENTROPIC_INTERP` selector; replay gives the same streams and side effects twice on `cur`.
+- [x] **Lot 2 — Hand-written corpus A, B, C, D, P and the unsupported set**: 40 cases per stage, 10 of them
+  class `err` (25 %), and 40 class `unsupported`; expectations recorded by running `cur`.
+- [x] **Lot 3 — Generator, adversarial set, calibration cases**: seeded generator with 2,000 scripts per
+  stage and none out of stage; the fixed inputs, 10,000 random byte strings and the engine checks of 4.9;
+  the 64 KiB calibration shapes of 4.5.
+- [x] **Lot 4 — Final validation**: `node --test proto/bc/test/` 13 of 13, replay 240 of 240 on `cur`,
+  `make check` left to CI; lot report in `tmp/REPORT.md` (reports are not committed, 7.1), PR body = this.
