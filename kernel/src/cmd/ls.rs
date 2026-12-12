@@ -94,7 +94,7 @@ struct Frame {
     in_flight: Option<VfsAccess>, diags: KVec<KBytes>, out: KVec<u8>,
     pos: usize, checked: bool, diag_len: usize, emitted: bool,
     cur_path: KBytes,
-    dir_scanned: bool, dir_err: Option<Code>,
+    listing: KVec<(KBytes, Stat)>,
     sub: u8, entries: KVec<Entry>, order: KVec<usize>, follow_idx: usize, now_ms: i64,
     heap_start: usize, heap_end: usize, sift: Option<usize>,
     clock_asked: bool, clock_done: bool,
@@ -228,54 +228,68 @@ impl Frame {
     }
 
     #[inline(never)]
-    fn collect_entries(&mut self, ctx: &mut CmdCtx<'_>, mut list: KVec<(KBytes, Stat)>) -> Result<(), Fail> {
+    fn collect_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
         let prefix = ctx.vfs().resolve_host_mount(&self.cur_path).map_or(&*self.cur_path, |(_, path)| path);
-        for i in 0..list.len() {
-            let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
+        while let Some(slot) = self.listing.as_mut_slice().get_mut(self.follow_idx) {
+            if ctx.should_yield() { return Ok(false); }
             let st = slot.1;
-            let mut name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
+            let name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
             // Host mounts return full guest paths; the local VFS returns bare names.
-            let drop = if prefix == b"/" {
-                usize::from(name.starts_with(b"/"))
-            } else if name.starts_with(prefix) && name.get(prefix.len()) == Some(&b'/') {
-                prefix.len().saturating_add(1)
-            } else {
-                0
+            let bare = if prefix == b"/" { name.strip_prefix(b"/") }
+                else { name.strip_prefix(prefix).and_then(|tail| tail.strip_prefix(b"/")) };
+            let name = match bare {
+                Some(bare) => bytes_in(bare, ctx.live_budget())?,
+                None => name,
             };
-            if drop > 0 {
-                name = bytes_in(name.get(drop..).unwrap_or(b""), ctx.live_budget())?;
+            let units = 1 + name.len() as u64;
+            self.trav_work = self.trav_work.saturating_add(units);
+            over_limit(ctx, "maxTraversalWork", self.trav_work)?;
+            ctx.charge_work(units)?;
+            if self.opts.all != 0 || !name.starts_with(b".") {
+                self.entries.try_push(Entry { name, node: st, followed: None, pseudo: false, operand: 0 })?;
             }
-            self.charge_order_work(ctx, 1 + name.len() as u64)?;
-            self.entries.try_push(Entry { name, node: st, followed: None, pseudo: false, operand: 0 })?;
+            self.follow_idx += 1;
         }
-        Ok(())
-    }
-
-    #[inline(never)]
-    fn prepare_directory(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        self.trav_entries = self.trav_entries.saturating_add(self.entries.len() as u64);
-        over_limit(ctx, "maxTraversalEntries", self.trav_entries)?;
-        if self.opts.all == 0 {
-            let mut w = 0usize;
-            let mut r = 0usize;
-            while r < self.entries.len() {
-                let hide = match self.entries.as_slice().get(r) {
-                    Some(e) => e.name.starts_with(b"."),
-                    None => false,
-                };
-                if hide { r = r.saturating_add(1); continue; }
-                if w != r { self.entries.as_mut_slice().swap(w, r); }
-                w = w.saturating_add(1);
-                r = r.saturating_add(1);
-            }
-            self.entries.truncate(w);
-        }
+        self.listing.clear();
         if self.opts.all == 2 {
             let dir_stat = self.cur.dir_stat;
             self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true, operand: 0 })?;
             self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true, operand: 0 })?;
         }
-        Ok(())
+        Ok(true)
+    }
+
+    #[inline(never)]
+    fn read_listing(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        let Some(vfs) = self.in_flight.as_mut() else {
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            io::charge_path(ctx, self.cur_path.len())?;
+            self.in_flight = Some(VfsAccess::read_dir(ctx, &self.cur_path, true)?);
+            return Ok(None);
+        };
+        let reply = match vfs.poll(ctx, outcome)? {
+            VfsPoll::Pending(poll) => return Ok(Some(poll)),
+            VfsPoll::Ready(reply) => reply,
+        };
+        self.in_flight = None;
+        let code = match reply {
+            Ok(VfsReply::EntriesPlus(list)) => {
+                self.trav_entries = self.trav_entries.saturating_add(list.len() as u64);
+                over_limit(ctx, "maxTraversalEntries", self.trav_entries)?;
+                self.listing = list;
+                self.follow_idx = 0;
+                self.sub = 6;
+                return Ok(None);
+            }
+            Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
+            Err(code) => code,
+            Ok(_) => Code::Io,
+        };
+        let path = core::mem::replace(&mut self.cur.path, KBytes::new_in(ctx.live_budget()));
+        self.diag(self.cur.operand, &path, code)?;
+        self.sub = 0;
+        Ok(None)
     }
 
     fn charge_order_work(&mut self, ctx: &mut CmdCtx<'_>, units: u64) -> Result<(), Fail> {
@@ -416,8 +430,6 @@ impl Frame {
                                         }
                                     }
                                     self.cur = job;
-                                    self.dir_scanned = false;
-                                    self.dir_err = None;
                                     self.entries.clear();
                                     self.in_flight = Some(VfsAccess::real_path(ctx, &self.cur_path)?);
                                     self.sub = 4;
@@ -446,39 +458,13 @@ impl Frame {
                             }
                         }
                         1 => {
-                            if !self.dir_scanned {
-                                if let Some(vfs) = self.in_flight.as_mut() {
-                                    match vfs.poll(ctx, outcome.take())? {
-                                        VfsPoll::Pending(poll) => return Ok(poll),
-                                        VfsPoll::Ready(reply) => {
-                                            self.in_flight = None;
-                                            match reply {
-                                                Ok(VfsReply::EntriesPlus(list)) => {
-                                                    self.collect_entries(ctx, list)?;
-                                                }
-                                                Ok(_) => self.dir_err = Some(Code::Io),
-                                                Err(code) => self.dir_err = Some(code),
-                                            }
-                                            self.dir_scanned = true;
-                                        }
-                                    }
-                                } else {
-                                    if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                                    ctx.charge_work(1)?;
-                                    io::charge_path(ctx, self.cur_path.len())?;
-                                    match VfsAccess::read_dir(ctx, &self.cur_path, true) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
-                                    continue;
-                                }
+                            if let Some(poll) = self.read_listing(ctx, outcome.take())? {
+                                return Ok(poll);
                             }
-                            if let Some(code) = self.dir_err {
-                                if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
-                                let path = core::mem::replace(&mut self.cur.path, KBytes::new_in(ctx.live_budget()));
-                                self.diag(self.cur.operand, &path, code)?;
-                                self.sub = 0;
-                            } else {
-                                self.prepare_directory(ctx)?;
-                                self.sub = 5;
-                            }
+                        }
+                        6 => {
+                            if !self.collect_step(ctx)? { return Ok(CmdPoll::Yield); }
+                            self.sub = 5;
                         }
                         5 => {
                             if self.sort_step(ctx)? {
@@ -665,7 +651,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         diags: KVec::new_in(budget), out: KVec::new_in(budget),
         pos: 0, checked: false, diag_len: 0, emitted: false,
         cur_path: KBytes::new_in(budget),
-        dir_scanned: false, dir_err: None,
+        listing: KVec::new_in(budget),
         sub: 0, entries: KVec::new_in(budget), order: KVec::new_in(budget), follow_idx: 0,
         heap_start: 0, heap_end: 0, sift: None,
         now_ms: ctx.fiber.shell.virt_ms.get() as i64, clock_asked: false, clock_done: false,
