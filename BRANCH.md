@@ -75,3 +75,31 @@ resumable through `CmdPoll::Host`, with its unit tests and the recorded S1 oracl
 - [ ] **Lot 4 — Final validation**
   - [ ] Merge `origin/main` and pass `make size` under the existing caps.
   - [ ] `tmp/REPORT.md` with cases passing, size delta and open divergences.
+
+## Fix round r1 (review of PR #159)
+
+Addresses the blocking findings of `review-159-r1-gpt` on the S1 slice. Paths: the same allowed set,
+plus four new oracle cases `test/cases/l13/s1-f{1,3,4,6}-*.case.json` and their recorded snapshots
+(parent lot `l13`, replay picked up by `test/parity/l13-s1.test.mjs`). No other path changes.
+
+- `B1` (§5.4) — a `Yield` mid-cycle resumed a fresh input cycle and lost the pattern space. The frame
+  now keeps `active` and the cycle's `$` state, and `start_cycle` runs only after `NeedLine`.
+- `B2` (§4.3.1) — parser work was not charged. The parser now charges the script scan (one unit per
+  `BYTE_CHUNK`), one unit per token and one per pattern-table comparison, and propagates `Fail::Work`.
+- `B3` (§2.1, §5.1) — `--regexp-extended` was rejected as an unknown long option.
+- `B4` (§5.1 step 4) — a leading empty `-e` fragment lost its separator, so `-e '' -e '#n'` turned
+  `-n` on. Separators now follow the fragment index, not the accumulated length.
+- `B5` (§5.2, §5.7) — a failed allocation in `until`/`replacement` surfaced as
+  `unterminated substitution pattern`. It is now `ParseFail::Mem`, hence `Fail::Mem`.
+- `B6` (§2.3) — a later `maxInputBytes` failure masked the first unreadable operand. `Inputs` gains an
+  opt-in `set_stop_on_failure` that `sed` uses, so acquisition ends at the first failure.
+
+## Plan / Todo — fix round r1
+- [x] `B1` forced-yield regression test at fuel 1, 2 and 7 over six programs.
+- [x] `B2` work-budget tests (comment-only scan, distinct-pattern comparisons, control run).
+- [x] `B3` `--regexp-extended` direct test and oracle case.
+- [x] `B4` leading empty fragment direct test and oracle case.
+- [x] `B5` parser unit test with a zero-byte budget (control run with a roomy one).
+- [x] `B6` missing-first-operand test under a tight `maxInputBytes`.
+- [x] Oracle: `l13/s1-f1-resume`, `s1-f3-regexp-extended`, `s1-f4-empty-fragment`, `s1-f6-first-failure`.
+- [ ] Merge `origin/main`, `make size` under the existing caps, `tmp/REPORT-fix-r1.md`.
