@@ -236,8 +236,8 @@ and `cut` are today's commands, called through the interface of 4.6.
 `sh2` enforces `maxLoopIterations`, `maxCommandCount`, `maxOutputSize`, `maxStringLength` and
 `maxLiveBytes` with the observable result of today's core: exit status 126, a limit status and the limit
 name. No counted effect happens beyond its limit: the test precedes the effect (4.5). `sh2` bounds one `run`
-slice by fuel and the whole exec by `maxWorkUnits`. The exact point at which the work cap fires is not
-compared with today's core: the unit differs by design (risk K9).
+slice by fuel and the whole exec by `maxWorkUnits`, which its count never exceeds (4.5). The exact point at
+which the work cap fires is not compared with today's core: the unit differs by design (risk K9).
 
 ### 3.6 Rejection contract
 
@@ -346,7 +346,7 @@ compile the statement, execute it, release its chunk unless a function or a loop
 - **Storage.** The chunk, the pool and the compile stack are charged to `maxLiveBytes` before each growth.
 - A syntax error prints today's message for the corpus cases of class `err` and ends with today's status.
 
-### 4.5 Quanta, suspension and accounting
+### 4.5 Quanta, command steps, suspension and accounting
 
 - **Quantum.** The loop runs quanta. A quantum is one execution of an instruction handler or one compile
   step. Its native work is bounded: it charges at most `T_q` = 16 ticks, where a tick stands for one
@@ -356,32 +356,49 @@ compile the statement, execute it, release its chunk unless a function or a loop
   `host` (a request is pending) or `fail(code)`.
 - **Tick meter.** One 64-bit counter for the exec, never reset. Every addition to it, and to every other
   meter, is a checked addition: an overflow is the limit result of that meter (`maxWorkUnits` for ticks).
-  The end of a slice is the current count plus 16 ticks per fuel unit, saturating.
-- **Loop order.** Before every quantum: (1) if the count has reached the slice end, return `out-of-fuel`;
-  (2) if it has reached `maxWorkUnits`, end with that limit result; (3) run the quantum. Fuel is therefore
-  tested after every quantum, whatever its outcome: after `next`, after `more` and after a compile step.
-- **Work bound.** One `run(fuel)` adds fewer than `16 x fuel + 16` ticks. An exec passes `maxWorkUnits` by
-  fewer than 16 ticks.
+  The end of a slice is the count at the entry of `run` plus 16 ticks per fuel unit, saturating.
+- **Loop order: reserve, then run.** Before every quantum the loop reserves `T_q` ticks. (1) If the count
+  plus 16 exceeds `maxWorkUnits`, the exec ends with that limit result. (2) If the count plus 16 exceeds
+  the slice end, `run` returns `out-of-fuel`. (3) Otherwise the quantum runs and charges what it used.
+  Both tests precede the work, whatever the previous outcome: after `next`, after `more` and after a
+  compile step. A `run` with at least one fuel unit executes at least one quantum.
+- **Command step.** A command does not run in quanta: today's commands are not modified (4.6). One `poll`
+  is a sequence of command steps. A step is the work of the command between two of its calls of
+  `should_yield`, or between such a call and the entry or the return of the `poll`. The reservation above
+  precedes each `poll`. Inside it, `charge_work(n)` tests `count + n <= maxWorkUnits` before it adds, as
+  today's `Fiber::charge_work` does (M, read), and `should_yield` is true once the count has reached the
+  slice end. The charge of a step has no constant bound: `cut` charges its whole output buffer in one call,
+  before it flushes that buffer in chunks (M, read: `cmd/cut.rs`), a size that `maxOutputSize` bounds. The
+  step is the same code with either interpreter.
+- **Work bound, composite.** For every `run(fuel)`, command polls included: ticks added
+  `<= 16 x fuel + s_last`. `s_last` is the charge of the command step in progress when the count reaches
+  the slice end, and 0 when there is none; at most one step per `run` crosses the slice end. A `run` that
+  polls no Rust command adds at most `16 x fuel` ticks: this holds for every routine of stage P, whose
+  primitives are quanta.
+- **Hard limit.** The count never exceeds `maxWorkUnits`: a quantum is reserved before it runs, and a
+  command charge is tested before it is added. The limit fires when fewer than 16 ticks remain, at the
+  same count under every slicing. One overshoot remains, in native work and not in the count: a command
+  may work before it charges, by at most one step. It is today's behaviour with either interpreter, and
+  the experiment keeps it only with the owner's approval (question Q12).
 - **Test before effect.** A counted effect is an output append, a command start, a loop iteration, a live
   allocation or a string growth. Its amount is known before it happens. The quantum tests
   `meter + amount <= limit` and only then applies the effect and adds the amount. If the test fails, no
   part of the effect is applied and the exec ends with that limit result. Today's `write_out` already
   behaves this way for output (M, read). No effect is deferred to a later quantum.
-- **Exactly once.** Fuel is tested only between two quanta, so slicing never changes the sequence of
-  quanta. Each quantum charges its ticks and its effects once, when it runs. A bulk cursor only moves
-  forward.
+- **Exactly once.** Fuel is tested only between two quanta and between two command steps, so slicing never
+  changes the sequence of quanta and steps. Each one charges its ticks and its effects once, when it runs.
+  A bulk cursor only moves forward.
 - **Restart rule.** A quantum that needs the host stores the request, applies no counted effect, charges one
   tick and returns `host`; the program counter does not move. After `resume` the same instruction runs as a
   new quantum and consumes the reply once. A second `run` before the reply runs no quantum and returns the
   same request. A stale epoch is rejected. A `resume` with no pending request is a kernel error.
-- **Commands.** One `poll` of a command is one quantum of the calling instruction. The command charges its
-  work through `charge_work` on the same counter, and `should_yield` reports the slice end. Its output goes
-  through the writers of the interface, which apply the test-before-effect rule. The work of one `poll` is
-  bounded by today's command contract, not by `T_q`: the tests below report command polls apart.
+- **Command output.** The output of a command goes through the writers of the interface, which apply the
+  test-before-effect rule. No command poll is exempt from a bound or from a test below.
 - **Readings.** In a feature build with `sh2` selected, the result environment carries one reserved entry,
-  `SENTROPIC_TICKS`: the final count and the largest value of "ticks added by one `run` minus 16 x its
-  fuel" (point PT15). The second reading does not come from `sh2`: the instrumenter of 5.2, in counting
-  mode, gives the number of leaders executed inside each `run` call.
+  `SENTROPIC_TICKS` (point PT15): the final count; the largest value, over the `run` calls, of "ticks added
+  minus 16 x fuel minus `s_last`"; and the largest step charge of each command. The independent reading
+  does not come from `sh2`: the instrumenter of 5.2, in counting mode, gives the native work `W` of each
+  `run` call.
 - **Tests required**, on unit scripts in lots BC-4a and BC-4b and on every corpus case from lot BC-5 on.
   - *Slicing invariance.* For every case of class `ok` or `err`, the result (streams and side effects)
     and the final tick count are equal with fuel 1, 7, 4,096 and unbounded.
@@ -389,12 +406,19 @@ compile the statement, execute it, release its chunk unless a function or a loop
     four slicings.
   - *Effect bound, seen from the host.* For every limit case, the harness counts output bytes, commands
     started and host requests on its own side: none exceeds its limit.
-  - *Tick bound.* For every case and each fuel of 1, 7 and 4,096, the reported excess is below 16 ticks on
-    every `run` without a command poll.
-  - *Work bound, independent reading.* `L(f)` is the largest leader count of one `run(f)` without a
-    command poll. Over the corpus and the adversarial set, `L(1)` with a 1 MiB word, a statement of
-    100,000 tokens and 16 MiB of standard input is at most 1.05 times `L(1)` over the small cases, and
-    `L(f) <= f x L(1)` for f = 7 and 4,096. `L(1)` is reported.
+  - *Tick bound.* For every case and each fuel of 1, 7 and 4,096, on every `run`, command polls
+    included: ticks added `<= 16 x fuel + s_last`. In every limit case the final count is at most
+    `maxWorkUnits`.
+  - *Work bound, independent reading.* `t` is the number of ticks that one `run` adds and `W` its native
+    work. `lambda` is the largest `W / max(t, 1)` over the calibration cases: each bulk handler on a
+    64 KiB operand, and each command of the corpus on 64 KiB of standard input, as one line and as
+    one-byte lines. On the same shapes at 16 MiB, on the 1 MiB word and on the statement of 100,000
+    tokens, every `run` has `W <= 1.05 x lambda x max(t, 1)`, under fuel 1, 7 and 4,096, command polls
+    included. With the tick bound: `W <= 1.05 x lambda x (16 x fuel + s_last)`. `lambda` and the largest
+    `s_last` of each command are reported.
+  - *Command steps.* A command that misses one of the two tests above misses it with the current VM too:
+    the step is its own code. It is listed with the measurement and goes to the owner (question Q12); it
+    is not repaired inside the experiment, where `kernel/src/cmd/` is read-only.
   - *Resumable compile.* The statement of 100,000 tokens and the 1 MiB word compile under fuel 1 with the
     two bounds above, and give the same result as with unbounded fuel.
   - *Overflow.* With the tick counter preset within 8 of its maximum and unbounded fuel, the exec ends with
@@ -538,7 +562,8 @@ two interpreters. `nat` and `prog` run the same interpreter and differ only by t
    into a coverage map at each *leader*: the start of a body, the start of every `block`, `loop`, `if` and
    `else`, and the position after every `end` inside a body. It adds no import and changes no function index
    and no byte of memory 0 (point PT2). An unknown opcode aborts the tool. In counting mode the tool adds
-   one 64-bit counter of executed leaders, which the harness reads between two export calls (4.5).
+   one 64-bit counter, the native work `W`: one per executed leader, plus the length divided by 256 of
+   every `memory.copy` and `memory.fill`. The harness reads it between two export calls (4.5).
 2. **Run.** The instrumented module loads through the internal kernel option (point PT1) and runs a corpus
    with one interpreter selected, three times under each condition in which the reduced module runs later:
    fuel 1, 7, 4,096 and unbounded. The map is the union of these runs.
