@@ -438,28 +438,8 @@ impl Fiber {
                 return self.compgen_suspend_w(collect);
             }
         }
-        if !st.f_done {
-            st.f_done = true;
-            if let Some(fname) = st.func.as_ref().map(|f| bytes_in(f, &self.live)).transpose()? {
-                if self.vm.functions.get(&fname).is_some() {
-                    let word2 = match st.word.as_ref() {
-                        Some(w) => bytes_in(w, &self.live)?,
-                        None => bytes_in(b"", &self.live)?,
-                    };
-                    let mut collect = core::mem::replace(st, CompgenCollect::new(&self.live)?);
-                    collect.mode = MODE_F;
-                    self.compgen_fill_saved(&mut collect)?;
-                    self.compgen_setup_comp()?;
-                    self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)?))?;
-                    let mut fargs = KVec::new_in(&self.live);
-                    fargs.try_push(bytes_in(b"compgen", &self.live)?)?;
-                    fargs.try_push(word2)?;
-                    fargs.try_push(bytes_in(b"", &self.live)?)?;
-                    let mut last = KBytes::new_in(&self.live);
-                    self.try_call_function(&fname, &mut fargs, &mut last)?;
-                    return Ok(Advance::Pushed);
-                }
-            }
+        if self.compgen_start_f(st)? {
+            return Ok(Advance::Pushed);
         }
         if !st.c_done {
             st.c_done = true;
@@ -499,6 +479,37 @@ impl Fiber {
             }
         }
         Ok(Advance::Finished(self.compgen_finish(st, false)?))
+    }
+
+    /// Starts the `-F` invocation once; `true` when the function call was pushed.
+    #[inline(never)]
+    fn compgen_start_f(&mut self, st: &mut CompgenCollect) -> Result<bool, Fail> {
+        if st.f_done {
+            return Ok(false);
+        }
+        st.f_done = true;
+        let Some(fname) = st.func.as_ref().map(|f| bytes_in(f, &self.live)).transpose()? else {
+            return Ok(false);
+        };
+        if self.vm.functions.get(&fname).is_none() {
+            return Ok(false);
+        }
+        let word2 = match st.word.as_ref() {
+            Some(w) => bytes_in(w, &self.live)?,
+            None => bytes_in(b"", &self.live)?,
+        };
+        let mut collect = core::mem::replace(st, CompgenCollect::new(&self.live)?);
+        collect.mode = MODE_F;
+        self.compgen_fill_saved(&mut collect)?;
+        self.compgen_setup_comp()?;
+        self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)?))?;
+        let mut fargs = KVec::new_in(&self.live);
+        fargs.try_push(bytes_in(b"compgen", &self.live)?)?;
+        fargs.try_push(word2)?;
+        fargs.try_push(bytes_in(b"", &self.live)?)?;
+        let mut last = KBytes::new_in(&self.live);
+        self.try_call_function(&fname, &mut fargs, &mut last)?;
+        Ok(true)
     }
 
     /// One sorted action set: sort bytewise, dedup, prefix-filter, append.
