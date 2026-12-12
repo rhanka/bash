@@ -96,6 +96,7 @@ struct Frame {
     cur_path: KBytes,
     dir_scanned: bool, dir_err: Option<Code>,
     sub: u8, entries: KVec<Entry>, order: KVec<usize>, follow_idx: usize, now_ms: i64,
+    heap_start: usize, heap_end: usize, sift: Option<usize>,
     clock_asked: bool, clock_done: bool,
     stack: KVec<DirJob>, cur: DirJob,
     trav_entries: u64, trav_work: u64,
@@ -161,8 +162,6 @@ impl Frame {
 
     #[inline(never)]
     fn render_operands(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        for i in 0..self.entries.len() { self.order.try_push(i)?; }
-        insertion_sort(ctx, self.order.as_mut_slice(), &self.entries, self.opts.sort)?;
         let mut block = KVec::new_in(ctx.live_budget());
         for p in 0..self.order.len() {
             if let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) {
@@ -230,7 +229,6 @@ impl Frame {
 
     #[inline(never)]
     fn collect_entries(&mut self, ctx: &mut CmdCtx<'_>, mut list: KVec<(KBytes, Stat)>) -> Result<(), Fail> {
-        let passes = u64::from(list.len().max(1).ilog2()) + 1;
         let prefix = ctx.vfs().resolve_host_mount(&self.cur_path).map_or(&*self.cur_path, |(_, path)| path);
         for i in 0..list.len() {
             let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
@@ -247,9 +245,7 @@ impl Frame {
             if drop > 0 {
                 name = bytes_in(name.get(drop..).unwrap_or(b""), ctx.live_budget())?;
             }
-            let w = 1 + (1 + name.len() as u64).saturating_mul(passes);
-            self.trav_work = self.trav_work.saturating_add(w);
-            ctx.charge_work(w)?;
+            self.charge_order_work(ctx, 1 + name.len() as u64)?;
             self.entries.try_push(Entry { name, node: st, followed: None, pseudo: false, operand: 0 })?;
         }
         Ok(())
@@ -259,7 +255,6 @@ impl Frame {
     fn prepare_directory(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         self.trav_entries = self.trav_entries.saturating_add(self.entries.len() as u64);
         over_limit(ctx, "maxTraversalEntries", self.trav_entries)?;
-        over_limit(ctx, "maxTraversalWork", self.trav_work)?;
         if self.opts.all == 0 {
             let mut w = 0usize;
             let mut r = 0usize;
@@ -280,10 +275,71 @@ impl Frame {
             self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true, operand: 0 })?;
             self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true, operand: 0 })?;
         }
-        self.order.clear();
-        for i in 0..self.entries.len() { self.order.try_push(i)?; }
-        insertion_sort(ctx, self.order.as_mut_slice(), &self.entries, self.opts.sort)?;
         Ok(())
+    }
+
+    fn charge_order_work(&mut self, ctx: &mut CmdCtx<'_>, units: u64) -> Result<(), Fail> {
+        if self.phase == 2 {
+            self.trav_work = self.trav_work.saturating_add(units);
+            over_limit(ctx, "maxTraversalWork", self.trav_work)?;
+        }
+        ctx.charge_work(units)
+    }
+
+    fn order_less(&mut self, ctx: &mut CmdCtx<'_>, a: usize, b: usize) -> Result<bool, Fail> {
+        let Some((a, b)) = self.order.get(a).zip(self.order.get(b)) else { return Ok(false); };
+        let Some((left, right)) = self.entries.get(*a).zip(self.entries.get(*b)) else { return Ok(false); };
+        let primary = match self.opts.sort {
+            1 => right.node.size.cmp(&left.node.size),
+            2 => right.node.mtime_ms.cmp(&left.node.mtime_ms),
+            _ => Ordering::Equal,
+        };
+        let (order, units) = if primary == Ordering::Equal {
+            (name_cmp(&left.name, &right.name).then(a.cmp(b)), 1 + left.name.len().min(right.name.len()) as u64 / BYTE_CHUNK as u64)
+        } else {
+            (primary, 1)
+        };
+        self.charge_order_work(ctx, units)?;
+        Ok(order == Ordering::Less)
+    }
+
+    /// Build and drain a max heap, saving the current sift location at each checkpoint.
+    /// Original indices break equal-key ties and retain the stable listing order.
+    #[inline(never)]
+    fn sort_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
+        if self.order.is_empty() {
+            self.heap_end = self.entries.len();
+            self.heap_start = self.heap_end / 2;
+        }
+        while self.order.len() < self.entries.len() {
+            if ctx.should_yield() { return Ok(false); }
+            self.charge_order_work(ctx, 1)?;
+            self.order.try_push(self.order.len())?;
+        }
+        while self.heap_end > 1 {
+            if ctx.should_yield() { return Ok(false); }
+            self.charge_order_work(ctx, 1)?;
+            let root = if let Some(root) = self.sift {
+                root
+            } else if self.heap_start > 0 {
+                self.heap_start -= 1;
+                self.heap_start
+            } else {
+                self.heap_end -= 1;
+                self.order.as_mut_slice().swap(0, self.heap_end);
+                0
+            };
+            let mut child = root * 2 + 1;
+            self.sift = None;
+            if child < self.heap_end {
+                if child + 1 < self.heap_end && self.order_less(ctx, child, child + 1)? { child += 1; }
+                if self.order_less(ctx, root, child)? {
+                    self.order.as_mut_slice().swap(root, child);
+                    self.sift = Some(child);
+                }
+            }
+        }
+        Ok(true)
     }
 
     fn run(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
@@ -335,8 +391,10 @@ impl Frame {
                     self.phase = 1;
                 }
                 1 => {
+                    if !self.sort_step(ctx)? { return Ok(CmdPoll::Yield); }
                     self.render_operands(ctx)?;
                     self.entries.clear();
+                    self.order.clear();
                     self.phase = 2;
                 }
                 2 => {
@@ -419,8 +477,15 @@ impl Frame {
                                 self.sub = 0;
                             } else {
                                 self.prepare_directory(ctx)?;
+                                self.sub = 5;
+                            }
+                        }
+                        5 => {
+                            if self.sort_step(ctx)? {
                                 self.follow_idx = 0;
                                 self.sub = 2;
+                            } else {
+                                return Ok(CmdPoll::Yield);
                             }
                         }
                         _ => {
@@ -446,6 +511,7 @@ impl Frame {
                             }
                             self.render_directory(ctx)?;
                             self.entries.clear();
+                            self.order.clear();
                             self.sub = 0;
                         }
                     }
@@ -579,40 +645,9 @@ fn render_entry(ctx: &CmdCtx<'_>, opts: &Opts, e: &Entry, now_ms: i64, block: &m
     Ok(())
 }
 
-#[inline(never)]
-fn insertion_sort(ctx: &mut CmdCtx<'_>, idx: &mut [usize], ents: &[Entry], sort: u8) -> Result<(), Fail> {
-    for i in 1..idx.len() {
-        let mut j = i;
-        while j > 0 {
-            ctx.charge_work(1)?;
-            let (a, b) = (idx.get(j - 1).copied().unwrap_or(0), idx.get(j).copied().unwrap_or(0));
-            let less = match (ents.get(b), ents.get(a)) {
-                (Some(x), Some(y)) => entry_cmp(sort, x, y) == Ordering::Less,
-                _ => false,
-            };
-            if less {
-                idx.swap(j.saturating_sub(1), j);
-                j -= 1;
-            } else {
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
 fn ord_at(order: &[usize], reverse: bool, p: usize) -> Option<usize> {
     let q = if reverse { order.len().saturating_sub(1).saturating_sub(p) } else { p };
     order.get(q).copied()
-}
-
-fn entry_cmp(sort: u8, a: &Entry, b: &Entry) -> Ordering {
-    let name = name_cmp(&a.name, &b.name);
-    match sort {
-        1 => b.node.size.cmp(&a.node.size).then(name),
-        2 => b.node.mtime_ms.cmp(&a.node.mtime_ms).then(name),
-        _ => name,
-    }
 }
 
 fn name_cmp(a: &[u8], b: &[u8]) -> Ordering {
@@ -632,6 +667,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         cur_path: KBytes::new_in(budget),
         dir_scanned: false, dir_err: None,
         sub: 0, entries: KVec::new_in(budget), order: KVec::new_in(budget), follow_idx: 0,
+        heap_start: 0, heap_end: 0, sift: None,
         now_ms: ctx.fiber.shell.virt_ms.get() as i64, clock_asked: false, clock_done: false,
         stack: KVec::new_in(budget),
         cur: DirJob { path: KBytes::new_in(budget), operand: 0, depth: 0, headed: false, dir_stat: pseudo_stat() },
