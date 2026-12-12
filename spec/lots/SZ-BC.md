@@ -618,8 +618,10 @@ A distance above 15 % goes to the owner with the table, before any size of `sh2`
 - **Projection of the whole core.** Central: `CORE_proj = n_A + rho x (c_full - c_A)`. Pessimistic:
   `CORE_pess = max(n_D, n_D_pred) + rho_max x (c_full - c_D)`, never below the central value. Savings:
   `SAVE_proj = c_full - CORE_proj` and `SAVE_pess = c_full - CORE_pess`.
-- **Measured bound.** `SAVE_D = c_full - n_D` is the saving if the rest of the language cost nothing. It
-  is a difference of two measured files and involves no fit.
+- **Stage D reading.** `SAVE_D = c_full - n_D` is a difference of two measured files and involves no fit.
+  It is not a bound on the saving of a complete interpreter, in either direction: gzip size is not
+  monotonic when code is added or removed, and the stages after D can merge handlers that exist at stage
+  D. It is a diagnostic and the condition of checkpoint KD (7.3). It enters no row of section 6.
 - **Validity of the projection.** The projection exists only if neither condition below holds.
   - `unproven`: `e_D > +0.15`, the fit underestimates the hold-out.
   - `unstable`: a stage slope is zero or negative; or the central formula evaluated with `rho_min` and
@@ -793,14 +795,15 @@ does not exist (5.3, 5.4) is false: such a row can only be `open`.
 
 | Id | Track | Quantity | `fail` if | `pass` if |
 |---|---|---|---|---|
-| Z1 | interpreter | saving on the whole core | `SAVE_D` < 171,000 B; or the projection exists and `SAVE_proj` < 171,000 B | the projection exists and `SAVE_pess` >= 171,000 B |
+| Z1 | interpreter | saving on the whole core | the projection exists and `SAVE_proj` < 171,000 B | the projection exists and `SAVE_pess` >= 171,000 B |
 | Z2 | interpreter | stage density `r`, fixed part `G_A` | `r` > 0.40, or `G_A` < 0 | `r` <= 0.25 and `G_A` >= 0 |
 | Z3 | programs | `rho_cut` | > 0.50 | <= 0.35 |
 | Z4 | programs | fixed part `F_P` | > 10,000 B | <= 5,000 B |
 
-A `fail` of Z1 therefore rests on measured files (`SAVE_D`) or on a projection that is neither `unproven`
-nor `unstable`. With an `unproven` or `unstable` projection and `SAVE_D` at or above the threshold, Z1 is
-`open` and the track is `inconclusive`.
+A `fail` of Z1 therefore rests on one thing only: a projection that is neither `unproven` nor `unstable`,
+so a fit that the hold-out confirms, and that still misses the saving. With an `unproven` or `unstable`
+projection Z1 is `open` and the track is `inconclusive`, whatever the value of `SAVE_D`. `SAVE_D` is not a
+condition of any row: it is reported, and it can stop the track early (checkpoint KD, 7.3).
 
 Derivation (E).
 
@@ -951,6 +954,7 @@ program track, 700 for the combined build and the verdict.
 | KA | end of BC-2c | the calibration gate of 5.3 fails | 2,500 |
 | KB | end of BC-5 | `n_B > c_B`, or a `fail` on V1 or on V2 form F | 5,500 |
 | KC | end of BC-6 | `SAVE_proj` from the A to C fit below 150,000 B: an interpreter 1.5 times its budget | 6,500 |
+| KD | end of BC-7 | `SAVE_D` below 171,000 B: the files of stage D do not show the saving. The stop asks for an owner decision; it is not a `fail` of Z1 | 7,300 |
 | KP | end of BC-8b | `rho_cut` exists and is above 0.50, or a `fail` on V7; stops the program track only | — |
 
 - **Same protocol as the verdict.** A timed condition of a checkpoint uses verdict values: the median of
