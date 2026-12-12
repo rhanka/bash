@@ -11,7 +11,7 @@ use core::cmp::Ordering;
 
 impl Fiber {
     /// `-o opt`: true only for active `errexit`/`e`, `nounset`/`u`, `pipefail`, `xtrace`/`x` (§5.7.3).
-    pub(super) fn eval_cond_option(&self, opt: &[u8]) -> bool {
+    pub(crate) fn eval_cond_option(&self, opt: &[u8]) -> bool {
         match opt {
             b"errexit" | b"e" => self.opts.errexit, b"nounset" | b"u" => self.opts.nounset,
             b"pipefail" => self.opts.pipefail, b"xtrace" | b"x" => self.opts.xtrace,
@@ -22,7 +22,7 @@ impl Fiber {
     /// `-v name` / `-v name[idx]` with array subscript and out-of-range negative subscript
     /// diagnostic (§5.7.3).
     #[inline(never)]
-    pub(super) fn eval_cond_var_set(&mut self, name: &[u8]) -> Result<bool, Fail> {
+    pub(crate) fn eval_cond_var_set(&mut self, name: &[u8]) -> Result<bool, Fail> {
         let resolved = self.deref_name(name)?;
         if resolved.is_empty() { return Ok(false); }
         if resolved.starts_with(b"PIPESTATUS") && self.arrays.pipestatus.is_some() {
@@ -52,7 +52,7 @@ impl Fiber {
             return Ok(match arr { Some(arr) => arr.get_indexed(u).is_some(), None if u == 0 => self.env.get(base).is_some(), None => false });
         }
         if let Some(list) = self.call_stack(&resolved)? { return Ok(!list.is_empty()); }
-        if matches!(resolved.as_slice(), b"?" | b"#" | b"$" | b"-" | b"BASHPID" | b"RANDOM" | b"SECONDS" | b"PPID" | b"UID" | b"EUID" | b"BASH_VERSION") { return Ok(true); }
+        if matches!(resolved.as_slice(), b"?" | b"#" | b"@" | b"$" | b"-" | b"BASHPID" | b"RANDOM" | b"SECONDS" | b"PPID" | b"UID" | b"EUID" | b"BASH_VERSION") { return Ok(true); }
         if resolved.as_slice() == b"_" { return Ok(self.last_arg.is_some()); }
         if let Some(n) = crate::util::parse_u64(&resolved) { return Ok(n == 0 || n <= self.params.len() as u64); }
         Ok(self.has_var_or_nonempty_array(&resolved))

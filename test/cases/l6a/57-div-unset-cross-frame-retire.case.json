@@ -5,7 +5,7 @@
     "l6a-2",
     "divergence"
   ],
-  "divergence": "V45",
+  "divergence": "V51",
   "steps": [
     {
       "script": "x=G; w(){ unset x; x=W; }; f(){ local x=L; w; echo \"in:$x\"; }; f; echo \"out:$x\"; y=G; u(){ unset y; unset y; }; h(){ local y=L; u; echo \"in:[${y-u}]\"; }; h; echo \"out:[${y-u}]\"; a=(g1 g2); wa(){ unset a; a=(w1); }; fa(){ local -a a=(l1); wa; echo \"in:${a[*]}\"; }; fa; echo \"out:${a[*]}\""

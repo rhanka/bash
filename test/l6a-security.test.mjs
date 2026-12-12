@@ -113,3 +113,21 @@ test("stream variable names stay ordinary keys on a null prototype", async () =>
   assert.equal(Object.getPrototypeOf(r.env), null);
   assert.deepEqual(["__proto__", "constructor", "prototype", "toString", "valueOf"].map(key => r.env[key]), ["a", "b", "c", "d", "e"]);
 });
+
+test("an executable child script never sees nor leaks the completion registry (V57)", async () => {
+  const files = {
+    "/k": "complete -p parent; echo in:$?\ncomplete -W kidkid kid; complete -p kid; echo in:$?\n",
+  };
+  const bash = new Bash({ executionLimitProfile: "normal", files });
+  const r = await bash.exec(
+    "complete -W 'one two' parent; chmod +x /k; /k; echo rc:$?; complete -p parent; echo out:$?; complete -p kid; echo out:$?",
+  );
+  assert.deepEqual(
+    [r.stdout, r.stderr, r.exitCode],
+    [
+      "in:1\ncomplete -W kidkid kid\nin:0\nrc:0\ncomplete -W 'one two' parent\nout:0\nout:1\n",
+      "complete: parent: no completion specification\ncomplete: kid: no completion specification\n",
+      0,
+    ],
+  );
+});

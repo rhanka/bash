@@ -10,6 +10,7 @@ use core::cmp::Ordering;
 pub(crate) enum TestOp {
     Exists,
     NotStored,
+    CharDevice,
     Dir,
     File,
     Perm(u32),
@@ -39,29 +40,11 @@ pub(crate) fn test_op_of_unary(op: CondUnaryOp) -> Option<TestOp> {
     })
 }
 
-pub(crate) fn test_op_of_arg(arg: &[u8]) -> Option<TestOp> {
-    Some(match arg {
-        b"-a" | b"-e" => TestOp::Exists,
-        b"-b" | b"-c" | b"-p" | b"-S" | b"-O" | b"-G" | b"-N" => TestOp::NotStored,
-        b"-d" => TestOp::Dir,
-        b"-f" => TestOp::File,
-        b"-r" => TestOp::Perm(0o400),
-        b"-w" => TestOp::Perm(0o200),
-        b"-x" => TestOp::Perm(0o100),
-        b"-u" => TestOp::Perm(0o4000),
-        b"-g" => TestOp::Perm(0o2000),
-        b"-k" => TestOp::Perm(0o1000),
-        b"-s" => TestOp::Size,
-        b"-h" | b"-L" => TestOp::Symlink,
-        _ => return None,
-    })
-}
-
 pub(crate) fn test_predicate(op: TestOp, info: Option<Stat>) -> bool {
     let Some(info) = info else { return false };
     match op {
         TestOp::Exists => true,
-        TestOp::NotStored => false,
+        TestOp::NotStored | TestOp::CharDevice => false,
         TestOp::Dir => info.kind == Kind::Dir,
         TestOp::File => info.kind == Kind::File,
         TestOp::Symlink => info.kind == Kind::Symlink,
@@ -110,6 +93,16 @@ impl Iterator for Utf16Units<'_> {
         self.bytes = &self.bytes[1..];
         Some(u16::from(first))
     }
+}
+
+/// The `test` integer grammar (spec L6b-1 5.1.2): trimmed `[+-]?[0-9]+` or empty as 0,
+/// compared as `f64`; anything else is invalid (`None`).
+pub(crate) fn parse_test_int(bytes: &[u8]) -> Option<f64> {
+    let b = bytes.trim_ascii();
+    if b.is_empty() { return Some(0.0); }
+    let digits = match b { [b'-', r @ ..] | [b'+', r @ ..] => r, _ => b };
+    if digits.is_empty() || !digits.iter().all(|c| c.is_ascii_digit()) { return None; }
+    crate::num::parse_f64_strict(b)
 }
 
 pub(crate) fn parse_int(bytes: &[u8]) -> i64 {
@@ -165,41 +158,6 @@ fn parse_leading_radix(rest: &[u8]) -> i64 {
         acc = acc.wrapping_mul(base as i64).wrapping_add(d as i64);
     }
     acc
-}
-
-pub(crate) fn eval_binary_simple(op: CondBinOp, l: &[u8], r: &[u8]) -> bool {
-    match op {
-        CondBinOp::StrEq => l == r,
-        CondBinOp::StrNe => l != r,
-        CondBinOp::StrLt => cmp_utf16_bytes(l, r) == Ordering::Less,
-        CondBinOp::StrGt => cmp_utf16_bytes(l, r) == Ordering::Greater,
-        CondBinOp::Eq => parse_int(l) == parse_int(r),
-        CondBinOp::Ne => parse_int(l) != parse_int(r),
-        CondBinOp::Lt => parse_int(l) < parse_int(r),
-        CondBinOp::Le => parse_int(l) <= parse_int(r),
-        CondBinOp::Gt => parse_int(l) > parse_int(r),
-        CondBinOp::Ge => parse_int(l) >= parse_int(r),
-        CondBinOp::Nt | CondBinOp::Ot | CondBinOp::Ef | CondBinOp::RegexMatch => false,
-    }
-}
-
-pub(crate) fn binary_op_of_arg(op: &[u8]) -> Option<CondBinOp> {
-    Some(match op {
-        b"=" | b"==" => CondBinOp::StrEq,
-        b"!=" => CondBinOp::StrNe,
-        b"<" => CondBinOp::StrLt,
-        b">" => CondBinOp::StrGt,
-        b"-eq" => CondBinOp::Eq,
-        b"-ne" => CondBinOp::Ne,
-        b"-lt" => CondBinOp::Lt,
-        b"-le" => CondBinOp::Le,
-        b"-gt" => CondBinOp::Gt,
-        b"-ge" => CondBinOp::Ge,
-        b"-nt" => CondBinOp::Nt,
-        b"-ot" => CondBinOp::Ot,
-        b"-ef" => CondBinOp::Ef,
-        _ => return None,
-    })
 }
 
 /// Resumes one pending `VfsAccess::stat` for `Frame::Conditional`, storing its `Stat` on `Vm`.

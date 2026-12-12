@@ -32,7 +32,7 @@ static BUILTIN_FLAGS: [u8; BUILTIN_COUNT] = [
     POST, POST, EXT, EXT,                                              // 40..43: type hash ulimit umask
     POST | SP | PS, EXT, POST, EXT,                                    // 44..47: trap times wait kill
     EXT, EXT, EXT, EXT,                                                // 48..51: jobs fg bg disown
-    EXT, EXT, EXT, POST,                                               // 52..55: suspend fc history help
+    EXT, EXT, POST, POST,                                               // 52..55: suspend fc history help
     EXT, POST, EXT,                                                    // 56..58: enable builtin caller
 ];
 
