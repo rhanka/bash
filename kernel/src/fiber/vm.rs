@@ -49,6 +49,8 @@ mod cond_ops;
 #[path = "builtins.rs"] mod builtins;
 #[path = "dispatch_builtins.rs"] mod dispatch_builtins;
 use dispatch_builtins::DispatchMode;
+#[path = "read_builtin.rs"] mod read_builtin;
+#[cfg(test)] #[path = "read_tests.rs"] mod read_tests;
 #[path = "program.rs"] mod program;
 #[path = "source_io.rs"] mod source_io;
 #[path = "trap_cmd.rs"] mod trap_cmd;
@@ -123,6 +125,7 @@ pub(super) struct Vm {
     pub(super) cur: Option<KRc<Program>>,
     /// Set when a frame switched `cur`: `run_vm` re-enters with the new program.
     switched: bool,
+    pub(super) stream_limit: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
     pub(super) call_depth: u64,
@@ -165,6 +168,7 @@ impl Vm {
             frames: KVec::new_in(live),
             cur: None,
             switched: false,
+            stream_limit: false,
             simple: None,
             functions: KMap::new_in(live),
             call_depth: 0,
@@ -247,6 +251,7 @@ enum Frame {
     ProcCleanup { fd: u8, path: KBytes, body: Option<Span> },
     /// `$(<file)` on a host mount, waiting on `vm.host_read`.
     ShorthandRead,
+    FdStream(KBox<read_builtin::FdStream>),
     Define {
         def: CmdId,
         remaining: usize,
@@ -2027,7 +2032,12 @@ impl Fiber {
         &mut self, replace: bool, id: u8, name: &[u8], args: &mut KVec<KBytes>, last_arg: &mut KBytes,
     ) -> Result<Option<Flow>, Fail> {
         if replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
-        let flow = self.dispatch_builtin(id, name, args, last_arg)?;
+        let flow = if matches!(name, b"read" | b"mapfile" | b"readarray") {
+            let args = self.finish_dispatch(args, last_arg)?;
+            self.run_builtin_io(name, &args)?
+        } else {
+            self.dispatch_builtin(id, name, args, last_arg)?
+        };
         if replace && flow.is_none() { self.vm.frames.pop(); }
         Ok(flow)
     }
@@ -2310,6 +2320,11 @@ impl Fiber {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
             b"unset" => return self.exec_unset(args).map(|()| Some(Flow::Next)),
+            b"read" | b"mapfile" | b"readarray" => {
+                let result = self.exec_stream_input(name, args);
+                self.vm.stream_limit = result.as_ref().is_err_and(|fail| fail.is_limit());
+                return result.map(Some);
+            }
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
             b"return" => return self.exec_return(args).map(Some),
