@@ -26,6 +26,18 @@
       "script": "base64 -w 4 short.txt"
     },
     {
+      "script": "date -d @0 +%s"
+    },
+    {
+      "script": "date -u -d @0 +%s"
+    },
+    {
+      "script": "date -I -d @0"
+    },
+    {
+      "script": "date -R -d @0"
+    },
+    {
       "script": "printf -v v x; printf '%s' \"$v\""
     }
   ],

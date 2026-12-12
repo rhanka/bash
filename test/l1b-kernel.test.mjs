@@ -282,10 +282,21 @@ test("cancel preserves large stderr and its diagnostic near the Wasm ceiling", (
   const shell = engine.Shell.create(vfs, c);
   const fiber = engine.Fiber.spawn(shell, undefined, opts("__err 50000\n__out 200000\nfoo"));
   assert.equal(fiber.run(5n).tag, "host-call");
-  // The ordinary arena can no longer grow stderr, which is also too large for amortized
-  // growth into the reserve page.
+  // Leave room for the initial fill across kernel builds, then exhaust ordinary allocations
+  // below stderr's 64 KiB size class. The reserve page stays available for the diagnostic.
   const fill = (path, offset) => vfs.op({ tag: "write-file", val: { path: enc(path), data: new Uint8Array(0), offset, truncate: true } });
-  assert.equal(fill("/fill", ceiling - 380_000n).tag, "ok");
+  const slack = 512n << 10n;
+  const block = 16n << 10n;
+  assert.equal(fill("/fill", ceiling - slack).tag, "ok");
+  let refused;
+  for (let i = 0; i < Number(slack / block); i++) {
+    const result = fill(`/fill-${i}`, block);
+    if (result.tag === "err") {
+      refused = result.val.code;
+      break;
+    }
+  }
+  assert.equal(refused, "no-space");
   assert.equal(fiber.cancel("aborted").status, "aborted");
   const chunks = [];
   for (;;) {

@@ -1,0 +1,32 @@
+{
+  "case": "l9b-s6/21-stat-modes",
+  "caseHash": "f6ba72ab3c72d337f103d0587e9ba570a909f4c1ae533f976e57db6eac5b8d04",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "4755 -rwxr-xr-x m4755\n2755 -rwxr-xr-x m2755\n1755 -rwxr-xr-x m1755\n0 ---------- m0000\n7777 -rwxrwxrwx m7777\n12345 --wxr--r-x m12345\n4644 -rw-r--r-- m4644\n1644 -rw-r--r-- m1644\n600 -rw------- modefile\n"
+    }
+  ]
+}

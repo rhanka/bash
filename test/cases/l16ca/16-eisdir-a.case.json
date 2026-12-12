@@ -1,0 +1,16 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/16-eisdir-a",
+  "title": "directory operand errors for fold, column, join, expand, unexpand (part 1)",
+  "files": {
+    "/d/b.txt": "1 p\n",
+    "/home/user/b.txt": "1 p\n"
+  },
+  "steps": [
+    { "script": "fold /d" },
+    { "script": "column /d" },
+    { "script": "join /d b.txt" },
+    { "script": "expand /d" },
+    { "script": "unexpand /d" }
+  ]
+}

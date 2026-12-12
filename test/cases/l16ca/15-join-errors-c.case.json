@@ -1,0 +1,26 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/15-join-errors-c",
+  "title": "join help, option and file errors (part 3)",
+  "files": {
+    "/home/user/a.txt": "1 apple red\n",
+    "/home/user/b.txt": "1 fruit\n"
+  },
+  "steps": [
+    {
+      "script": "join -a 12 a.txt b.txt"
+    },
+    {
+      "script": "join -o 0 a.txt b.txt"
+    },
+    {
+      "script": "join -o 3.1 a.txt b.txt"
+    },
+    {
+      "script": "join -o 1. a.txt b.txt"
+    },
+    {
+      "script": "join -o abc a.txt b.txt"
+    }
+  ]
+}

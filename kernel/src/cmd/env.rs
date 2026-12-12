@@ -1,5 +1,5 @@
 use super::{
-    dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes,
+    finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes,
     KVec, Outcome,
 };
 use crate::fiber::BYTE_CHUNK;
@@ -97,13 +97,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
 
-    let mut frame = EnvList { set, idx: 0, pos: 0 };
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    let frame = EnvList { set, idx: 0, pos: 0 };
+    finish_frame(ctx, frame)
 }
 
 struct EnvList { set: Env, idx: usize, pos: usize }

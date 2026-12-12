@@ -1,0 +1,10 @@
+{
+  "id": "l6a/07-local-errors",
+  "title": "local outside function, invalid identifiers, nameref target, readonly shadow fatal",
+  "tags": ["l6a-1"],
+  "steps": [
+    {
+      "script": "local outside=1; echo s0:$?; (local sub=1); echo s1:$?; f(){ local 1bad=3 good=4 +x; echo \"s:$?|$good\"; }; f; g(){ local -n r=@; echo s3:$?; }; g; (readonly R=1; h(){ local R; echo \"bare:$?:$R\"; local R=2; echo no; }; h; echo unreachable); echo fatal:$?"
+    }
+  ]
+}

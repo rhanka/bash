@@ -20,10 +20,13 @@
       "script": "sleep --help"
     },
     {
-      "script": "printf --help"
+      "script": "date --help"
     },
     {
       "script": "yes --help"
+    },
+    {
+      "script": "printf --help"
     }
   ]
 }

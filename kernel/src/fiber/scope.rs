@@ -5,6 +5,9 @@ use super::*;
 pub(super) struct FuncFrame {
     /// Positionals restored on return.
     prior_params: KVec<KBytes>,
+    /// Which positional env mirrors (`1`..`9`, `#`, `@`, `*`) existed at entry; absent ones are
+    /// removed again on return so the caller's env is restored exactly.
+    pos_env: u16,
     /// `FUNCNAME[0]` while the body runs.
     name: KBytes,
     /// `BASH_LINENO[0]`.
@@ -14,6 +17,9 @@ pub(super) struct FuncFrame {
     /// Locals declared in this frame, in declaration order, indexed by name for O(log N) lookup.
     cells: OrderedNames<SavedCell>,
 }
+
+/// Positional env mirrors in bit order (`1`..`9`, `#`, `@`, `*`), shared by frame entry and exit.
+const POS_KEYS: [&[u8]; 12] = [b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9", b"#", b"@", b"*"];
 
 /// Worst-case `KMap` node layout mirror (`kernel/src/mem/map.rs` is read-only) for `restore_credit`.
 const MAP_CAP: usize = 16;
@@ -90,12 +96,15 @@ impl Drop for Credit {
     }
 }
 
-/// The visible binding of one name before a `local` of this frame shadowed it. Attributes are
-/// global (§5.2 item 6), so only the values are saved.
+/// The visible binding of one name before a `local` of this frame shadowed it (L6a §4.1).
 pub(super) struct SavedCell {
     pub(super) scalar: Option<EnvValue>,
     pub(super) array: Option<ShellArray>,
     pub(super) restore_credit: Credit,
+    /// Prior `VarAttrs::EXPORTED` bit before this local scope.
+    pub(super) was_exported: bool,
+    /// Prior `VarAttrs::DECLARED` bit before this local scope.
+    pub(super) was_global_declared: bool,
 }
 
 impl Fiber {
@@ -142,8 +151,15 @@ impl Fiber {
         }
         let in_cond = self.cur_in_cond();
         let prog = func.prog.clone();
+        let mut pos_env: u16 = 0;
+        for (bit, key) in POS_KEYS.iter().enumerate() {
+            if self.env.get(key).is_some() {
+                pos_env |= 1u16 << bit;
+            }
+        }
         let frame = FuncFrame {
             prior_params: core::mem::replace(&mut self.params, args),
+            pos_env,
             name: bytes_in(name, &self.live)?,
             call_line: self.vm.call_line,
             prior_prog: self.switch_program(func.prog),
@@ -182,7 +198,7 @@ impl Fiber {
 
     #[inline(never)]
     fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Result<(), Fail> {
-        let FuncFrame { prior_params, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
+        let FuncFrame { prior_params, pos_env, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
         let old_params = core::mem::replace(&mut self.params, prior_params).len();
         self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
@@ -207,6 +223,13 @@ impl Fiber {
                             else if let Err(e) = bytes_in(name.bytes(), &self.live).and_then(|k| self.arrays.arrays.try_insert(k, a)) { err.get_or_insert(e); },
                         None => drop(self.arrays.arrays.remove(name.bytes())),
                     }
+                    for (was, bit) in [(cell.was_global_declared, VarAttrs::DECLARED), (cell.was_exported, VarAttrs::EXPORTED)] {
+                        if was {
+                            if let Err(e) = self.arrays.set_attr(name.bytes(), bit, &self.live) { err.get_or_insert(e); }
+                        } else {
+                            self.arrays.clear_attr(name.bytes(), bit);
+                        }
+                    }
                 }
             }
         });
@@ -218,6 +241,13 @@ impl Fiber {
             let res = self.sync_positional_env(old_params, false);
             if check_budget {
                 res?;
+            }
+        }
+        for (bit, key) in POS_KEYS.iter().enumerate() {
+            if pos_env & (1u16 << bit) == 0 {
+                if let Some(pos) = self.env.position(key) {
+                    drop(self.env.remove_at(pos));
+                }
             }
         }
         Ok(())
@@ -315,9 +345,11 @@ impl Fiber {
         let mut restore_credit = Credit::new(&self.live);
         let extra_key = if has_array { name.len() as u64 } else { 0 };
         restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array) + extra_key)?;
+        let was_exported = self.arrays.has_attr(name, VarAttrs::EXPORTED);
+        let was_global_declared = self.arrays.has_attr(name, VarAttrs::DECLARED);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
         let slot = frame.cells.len();
-        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live) };
+        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false };
         match &existing_name {
             Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
             None => { frame.cells.insert(name, placeholder)?; }
@@ -329,8 +361,13 @@ impl Fiber {
         };
         let array = self.arrays.arrays.remove(name);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
-        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit }));
+        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared }));
         Ok(())
+    }
+
+    /// True when the innermost function frame already holds a cell for `name`.
+    pub(super) fn innermost_has_cell(&self, name: &[u8]) -> bool {
+        matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.position(name).is_some())
     }
 
     /// `local` with no operand: the innermost frame's set scalar locals as sorted `name=value`.
@@ -457,7 +494,7 @@ impl Fiber {
     pub(in super::super) fn ref_chain(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
         let mut cur = bytes_in(name, &self.live)?;
         for _ in 0..=NAMEREF_MAX_CHAIN {
-            if !identifier(&cur) || !self.arrays.has_attr(&cur, VarAttrs::NAMEREF) {
+            if !identifier(&cur) || !self.arrays.has_attr(&cur, VarAttrs::NAMEREF) || self.arrays.has_attr(&cur, VarAttrs::INERT_NAMEREF) {
                 return Ok(Some(cur));
             }
             match self.env.get(&cur) {

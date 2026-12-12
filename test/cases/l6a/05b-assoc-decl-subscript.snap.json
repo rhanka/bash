@@ -1,0 +1,32 @@
+{
+  "case": "l6a/05b-assoc-decl-subscript",
+  "caseHash": "7524afb4a13675e417d85f099f51d6169904b1645f27f78b14b6fc698814f808",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "bash: typeset: `m[kk]+': not a valid identifier\nbash: typeset: `n[kk]+': not a valid identifier\nbash: typeset: `a[1]+': not a valid identifier\nbash: ${!a[*]}: bad substitution\n",
+      "stdout": "keys:0|vv|none\nk2:0 3\napp:1\nn:0:nv\nnapp:nv\na:0:iv\n"
+    }
+  ]
+}
