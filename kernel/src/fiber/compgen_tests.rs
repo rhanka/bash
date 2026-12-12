@@ -225,12 +225,12 @@ fn f_invocation_sets_comp_vars_and_restores() {
 #[test]
 fn wordlist_astral_ifs_splits_utf16_units() -> Result<(), &'static str> {
     // Reference (just-bash) tokenising is by UTF-16 code unit: a lone surrogate half is a
-    // piece, carried in kernel bytes as its WTF-8 form (DE01 = ED B8 81, D83D = ED A0 BD).
+    // piece, carried in kernel bytes with the sentinel lead (DE01 = F5 98 81, D83D = F5 80 BD).
     let cases: [(&str, &[u8]); 5] = [
-        ("IFS=\u{1F600} compgen -W '\u{1F601}\u{1F600}x'", b"\xED\xB8\x81\nx\n"),
-        ("IFS=\u{1F600} compgen -W 'x\u{1F601}y'", b"x\n\xED\xB8\x81y\n"),
-        ("IFS=\u{1F601} compgen -W '\u{1F601}\u{1F600}x'", b"\xED\xB8\x80x\n"),
-        ("IFS=\u{1F600} compgen -W 'a\\\u{1F600}b'", b"a\xED\xA0\xBD\nb\n"),
+        ("IFS=\u{1F600} compgen -W '\u{1F601}\u{1F600}x'", b"\xF5\x98\x81\nx\n"),
+        ("IFS=\u{1F600} compgen -W 'x\u{1F601}y'", b"x\n\xF5\x98\x81y\n"),
+        ("IFS=\u{1F601} compgen -W '\u{1F601}\u{1F600}x'", b"\xF5\x98\x80x\n"),
+        ("IFS=\u{1F600} compgen -W 'a\\\u{1F600}b'", b"a\xF5\x80\xBD\nb\n"),
         ("IFS=\u{1F600} compgen -W 'a\u{1F600}b'", b"a\nb\n"),
     ];
     for (script, want) in cases {

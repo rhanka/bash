@@ -104,11 +104,14 @@ fn nul_next<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     }
 }
 
-/// Encodes one UTF-16 code unit as WTF-8 (a lone surrogate half keeps its observable bytes).
-fn push_wtf8(out: &mut KBytes, u: u16) -> Result<(), Fail> {
-    out.try_push(0xE0 | (u >> 12) as u8)?;
-    out.try_push(0x80 | ((u >> 6) & 0x3F) as u8)?;
-    out.try_push(0x80 | (u & 0x3F) as u8)?;
+/// Encodes one lone UTF-16 surrogate half with the sentinel lead byte 0xF5, which
+/// never starts a valid UTF-8 sequence. Raw ED B8 81-style bytes stay raw, so the
+/// host can tell a generated half from ordinary invalid UTF-8.
+fn push_lone_surrogate(out: &mut KBytes, u: u16) -> Result<(), Fail> {
+    let v = u - 0xD800;
+    out.try_push(0xF5)?;
+    out.try_push(0x80 | ((v >> 6) & 0x1F) as u8)?;
+    out.try_push(0x80 | (v & 0x3F) as u8)?;
     Ok(())
 }
 
@@ -725,7 +728,7 @@ impl Fiber {
     fn compgen_wordlist_pieces(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
         let Some(list) = st.wordlist.take() else { return Ok(()) };
         // The reference splits on UTF-16 code units: an astral IFS character delimits by each
-        // surrogate half, so a piece may carry one lone half (encoded WTF-8 by `push_wtf8`).
+        // surrogate half, so a piece may carry one lone half (encoded with the sentinel lead by `push_lone_surrogate`).
         let ifs_len = match self.env.get(b"IFS") {
             Some(v) => v.value.len(),
             None => 3,
@@ -798,7 +801,7 @@ impl Fiber {
                 let lo_splits = astral && stack.is_empty() && is_delim((0xDC00 + ((cp - 0x1_0000) & 0x3FF)) as u16);
                 cur.try_push(b)?;
                 if lo_splits {
-                    push_wtf8(&mut cur, (0xD800 + ((cp - 0x1_0000) >> 10)) as u16)?;
+                    push_lone_surrogate(&mut cur, (0xD800 + ((cp - 0x1_0000) >> 10)) as u16)?;
                     toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
                 } else {
                     cur.try_extend_from_slice(&list[i + 1..i + 1 + w])?;
@@ -857,10 +860,10 @@ impl Fiber {
                         if !cur.is_empty() {
                             toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
                         }
-                        push_wtf8(&mut cur, lo)?;
+                        push_lone_surrogate(&mut cur, lo)?;
                     }
                     (false, true) => {
-                        push_wtf8(&mut cur, hi)?;
+                        push_lone_surrogate(&mut cur, hi)?;
                         toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
                     }
                 }
