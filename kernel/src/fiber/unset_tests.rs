@@ -173,11 +173,26 @@ fn unset_same_frame_prefixed_call_reveals_the_temp_env_value() -> Result<(), Str
 }
 
 #[test]
-fn unset_same_frame_prefix_reveal_does_not_depend_on_a_read() -> Result<(), String> {
-    // §5.5.1 item 3 keys the reveal on the cell's prefix binding, not on a read in the body.
-    // just-bash 3.6.0 answers `u` here because it materialises the temp binding on first read, so
-    // this spec-side case stays out of the strict oracle cases (see tmp/REPORT-fix-r1.md).
-    check("x=G; f(){ local x=L; unset x; echo \"in:[${x-u}]\"; }; x=T f", 0, "in:[T]\n", "")
+fn unset_same_frame_prefix_reveal_needs_a_materialised_binding() -> Result<(), String> {
+    // §5.5.1 item 3 with §4.1 `temp_env_revealed`: just-bash 3.6.0 materialises a prefix temp-env
+    // binding on the first expansion read, so an unread prefix leaves the value unset (Case 63).
+    check(
+        "x=G; f(){ local x=L; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\"",
+        0,
+        "in:[u]\nout:G\n",
+        "",
+    )
+}
+
+#[test]
+fn unset_same_frame_prefix_reveal_follows_the_materialisation() -> Result<(), String> {
+    // The marker is per name: reading `y` does not materialise `x` (Case 63 step 2).
+    check(
+        "x=G; y=G2; f(){ echo \"y:$y\"; local x=L; unset x; echo \"in:[${x-u}]\"; }; x=T y=T2 f; echo \"out:$x\"",
+        0,
+        "y:T2\nin:[u]\nout:G\n",
+        "",
+    )
 }
 
 #[test]
@@ -195,6 +210,26 @@ fn parked_in_frame(script: &[u8]) -> Fiber {
     f
 }
 
+/// Runs `script` until the innermost function frame holds no cell of `name` while the next one
+/// out does: the holder is then a caller's cell, i.e. a cross-frame `unset`.
+fn parked_below_cell(script: &[u8], name: &[u8]) -> Option<Fiber> {
+    let mut f = spawn(&[], script)?;
+    for _ in 0..100_000 {
+        let mut frames = f.vm.frames.iter().rev().filter_map(|fr| match fr {
+            super::Frame::Func(ff) => Some(ff.cells.get(name).is_some_and(|c| !c.fully_unset)),
+            _ => None,
+        });
+        if frames.next() == Some(false) && frames.next() == Some(true) {
+            return Some(f);
+        }
+        match f.run(1) {
+            Step::OutOfFuel => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn tombstone(f: &Fiber) -> bool {
     f.vm.frames.iter().any(|fr| matches!(fr, super::Frame::Func(ff) if ff.cells.get(b"x").is_some_and(|c| c.fully_unset)))
 }
@@ -203,7 +238,7 @@ fn tombstone(f: &Fiber) -> bool {
 fn unset_work_charge_precedes_the_retire_and_the_peel() {
     // §4.2, S3/S4: the retire+peel charge is taken whole before the cell is replaced, so an
     // exhausted budget leaves `x` at `local`'s value and the caller cell active.
-    let mut f = parked_in_frame(b"x=G; f(){ local x=L; while :; do :; done; }; x=T f");
+    let mut f = parked_in_frame(b"x=G; f(){ : \"$x\"; local x=L; while :; do :; done; }; x=T f");
     assert_eq!(f.env.get(b"x").map(|c| c.value.as_slice()), Some(b"L".as_slice()));
     let arg = bytes_in(b"x", &f.live).ok().unwrap();
     f.work.set(u64::MAX);
@@ -217,8 +252,35 @@ fn unset_work_charge_precedes_the_retire_and_the_peel() {
 }
 
 #[test]
+fn unset_cross_frame_retire_then_peel_charges_the_pair_before_mutating() -> Result<(), String> {
+    // §4.2 (S3/S4) with §5.5.1 item 3: retiring a caller's cell and peeling the prefix temp-env
+    // entry it then exposes is one pre-charge, so a budget that affords the retire alone leaves
+    // both holders intact. The charge is two units, hence `cap - 1` fails and `0` succeeds.
+    let script = b"x=G; g(){ while :; do :; done; unset x; }; f(){ local x=F; g; }; x=T f";
+    let arg = |f: &Fiber| bytes_in(b"x", &f.live).map_err(|e| format!("{e:?}"));
+    let mut f = parked_below_cell(script, b"x").ok_or("the script must park inside g, below the cell of x")?;
+    let a = arg(&f)?;
+    let cap = f.shell.lim.vals[crate::limits::I_WORK_UNITS];
+    f.work.set(cap - 1);
+    if !matches!(f.exec_unset(std::slice::from_ref(&a)), Err(Fail::Work)) {
+        return Err(String::from("one unit is affordable, so the retire+peel pair must fail"));
+    }
+    let still = f.env.get(b"x").map(|c| c.value.as_slice());
+    if still != Some(b"F".as_slice()) || tombstone(&f) {
+        return Err(String::from("the retire mutated the binding before the charge"));
+    }
+    f.work.set(0);
+    f.exec_unset(std::slice::from_ref(&a)).map_err(|e| format!("{e:?}"))?;
+    let peeled = f.env.get(b"x").map(|c| c.value.as_slice());
+    if peeled != Some(b"G".as_slice()) || !tombstone(&f) {
+        return Err(String::from("the retire and the peel must reveal the pre-call binding"));
+    }
+    Ok(())
+}
+
+#[test]
 fn unset_n_clears_nameref_only_after_the_charge() {
-    let mut f = parked_in_frame(b"t=G; f(){ local -n x=t; while :; do :; done; }; x=T f");
+    let mut f = parked_in_frame(b"t=G; f(){ : \"$x\"; local -n x=t; while :; do :; done; }; x=T f");
     let args = |f: &Fiber| [bytes_in(b"-n", &f.live).ok().unwrap(), bytes_in(b"x", &f.live).ok().unwrap()];
     f.work.set(u64::MAX);
     assert!(matches!(f.exec_unset(&args(&f)), Err(Fail::Work)));
