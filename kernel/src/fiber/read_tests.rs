@@ -18,6 +18,7 @@ stream_case!(colon_empty_field, "IFS=: read a b c <<< 'a::b'; echo \"<$a><$b><$c
 stream_case!(escaped_field, "IFS=: read a b <<< 'a\\:b:c'; echo \"<$a><$b>\"", 0, "<a:b><c>\n", "");
 stream_case!(raw_field, "read -r <<< 'a\\b'; echo \"$REPLY\"", 0, "a\\b\n", "");
 stream_case!(line_continuation, "printf 'a\\\\\\nb\\n' | { read; echo \"$REPLY\"; }", 0, "ab\n", "");
+stream_case!(unicode_ifs, "IFS=é read a b <<< 'aéb'; echo \"$a|$b\"", 0, "a|b\n", "");
 stream_case!(unicode_count, "read -n1 <<< éz; echo \"$REPLY\"", 0, "é\n", "");
 stream_case!(exact_ignores_delimiter, "read -N3 -d: v <<< 'a:b'; echo \"$v\"", 0, "a:b\n", "");
 stream_case!(zero_count, "{ read -n0; echo \"[$REPLY]\"; read; echo \"$REPLY\"; } <<< hi", 0, "[]\nhi\n", "");

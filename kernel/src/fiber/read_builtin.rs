@@ -76,7 +76,6 @@ struct Cursor<'a> {
     index: usize,
     len: usize,
 }
-
 impl<'a> Cursor<'a> {
     fn new(data: &'a KChunks, at: u64) -> Self {
         Self { data, at, buf: [0; BYTE_CHUNK + 4], index: 0, len: 0 }
@@ -133,7 +132,6 @@ impl Fiber {
         }
         Ok(Err(Flow::Next))
     }
-
 }
 
 fn char_width(bytes: &[u8]) -> usize {
@@ -147,8 +145,13 @@ fn char_width(bytes: &[u8]) -> usize {
     if bytes.get(..width).is_some_and(|s| core::str::from_utf8(s).is_ok()) { width } else { 1 }
 }
 
-fn ifs_space(c: u8, ifs: &[u8]) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n') && ifs.contains(&c)
+fn ifs_space(c: u8, ifs: &Delimiters) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n') && ifs.contains(char::from(c))
+}
+
+fn ifs_delimiter(bytes: &[u8], ifs: &Delimiters) -> bool {
+    core::str::from_utf8(bytes).ok().and_then(|s| s.chars().next())
+        .is_some_and(|c| c.len_utf8() == bytes.len() && ifs.contains(c))
 }
 
 fn token_end(line: &[u8], at: usize, raw: bool) -> usize {
@@ -158,7 +161,7 @@ fn token_end(line: &[u8], at: usize, raw: bool) -> usize {
 }
 
 fn fields(
-    line: &[u8], ifs: &[u8], raw: bool, last: usize, cap: u64, budget: &Budget,
+    line: &[u8], ifs: &Delimiters, raw: bool, last: usize, cap: u64, budget: &Budget,
 ) -> Result<KVec<(usize, usize)>, Fail> {
     let mut out = KVec::new_in(budget);
     let mut at = 0;
@@ -170,7 +173,7 @@ fn fields(
         let mut separators = 0;
         while at < line.len() {
             let next = token_end(line, at, raw);
-            if next == at + 1 && ifs.contains(&line[at]) {
+            if ifs_delimiter(&line[at..next], ifs) {
                 if out.len() != last { break; }
                 if !ifs_space(line[at], ifs) {
                     separators += 1;
@@ -185,9 +188,12 @@ fn fields(
         out.try_push((start, end))?;
         if at == line.len() { break; }
         while at < line.len() && ifs_space(line[at], ifs) { at += 1; }
-        if at < line.len() && ifs.contains(&line[at]) {
-            at += 1;
-            while at < line.len() && ifs_space(line[at], ifs) { at += 1; }
+        if at < line.len() {
+            let next = token_end(line, at, raw);
+            if ifs_delimiter(&line[at..next], ifs) {
+                at = next;
+                while at < line.len() && ifs_space(line[at], ifs) { at += 1; }
+            }
         }
     }
     Ok(out)
@@ -212,7 +218,6 @@ struct Scan {
     nul: bool,
     partial: bool,
 }
-
 impl Scan {
     fn new(opt: &ReadOptions<'_>) -> Self {
         Self { remaining: opt.exact.unwrap_or(opt.count), skip: opt.skip, nul: false, partial: false }
@@ -489,8 +494,10 @@ impl Fiber {
                 self.write_read_fields(targets, &line, &[(0, line.len())], raw)?;
                 return Ok(true);
             }
-            let ifs = self.env.get(b"IFS").map_or(&b" \t\n"[..], |v| v.value.as_slice());
-            let pieces = fields(&line, ifs, raw, if array.is_some() { usize::MAX } else { targets.len().saturating_sub(1) },
+            let program = self.vm.cur.as_ref().ok_or(Fail::Unsupported("read: missing shell program"))?;
+            let mut ifs = Delimiters::new();
+            ifs.fill(&Expander { fiber: self, ast: &program.ast })?;
+            let pieces = fields(&line, &ifs, raw, if array.is_some() { usize::MAX } else { targets.len().saturating_sub(1) },
                 self.shell.lim.vals[I_ARRAY_ELEMENTS], &self.live)?;
             if let Some(name) = array {
                 let mut rows = KVec::with_capacity_in(pieces.len(), &self.live)?;
