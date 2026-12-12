@@ -244,6 +244,37 @@ impl Frame {
         Ok(())
     }
 
+    #[inline(never)]
+    fn prepare_directory(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        self.trav_entries = self.trav_entries.saturating_add(self.entries.len() as u64);
+        over_limit(ctx, "maxTraversalEntries", self.trav_entries)?;
+        over_limit(ctx, "maxTraversalWork", self.trav_work)?;
+        if self.opts.all == 0 {
+            let mut w = 0usize;
+            let mut r = 0usize;
+            while r < self.entries.len() {
+                let hide = match self.entries.as_slice().get(r) {
+                    Some(e) => e.name.starts_with(b"."),
+                    None => false,
+                };
+                if hide { r = r.saturating_add(1); continue; }
+                if w != r { self.entries.as_mut_slice().swap(w, r); }
+                w = w.saturating_add(1);
+                r = r.saturating_add(1);
+            }
+            self.entries.truncate(w);
+        }
+        if self.opts.all == 2 {
+            let dir_stat = self.cur.dir_stat;
+            self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true })?;
+            self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true })?;
+        }
+        self.order.clear();
+        for i in 0..self.entries.len() { self.order.try_push(i)?; }
+        insertion_sort(ctx, self.order.as_mut_slice(), &self.entries, self.opts.sort)?;
+        Ok(())
+    }
+
     fn run(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             if self.opts.long && !self.clock_done {
@@ -357,32 +388,7 @@ impl Frame {
                                 push_diag(&mut self.diags, false, &self.cur.path, code)?;
                                 self.sub = 0;
                             } else {
-                                self.trav_entries = self.trav_entries.saturating_add(self.entries.len() as u64);
-                                over_limit(ctx, "maxTraversalEntries", self.trav_entries)?;
-                                over_limit(ctx, "maxTraversalWork", self.trav_work)?;
-                                if self.opts.all == 0 {
-                                    let mut w = 0usize;
-                                    let mut r = 0usize;
-                                    while r < self.entries.len() {
-                                        let hide = match self.entries.as_slice().get(r) {
-                                            Some(e) => e.name.starts_with(b"."),
-                                            None => false,
-                                        };
-                                        if hide { r = r.saturating_add(1); continue; }
-                                        if w != r { self.entries.as_mut_slice().swap(w, r); }
-                                        w = w.saturating_add(1);
-                                        r = r.saturating_add(1);
-                                    }
-                                    self.entries.truncate(w);
-                                }
-                                if self.opts.all == 2 {
-                                    let dir_stat = self.cur.dir_stat;
-                                    self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true })?;
-                                    self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true })?;
-                                }
-                                self.order.clear();
-                                for i in 0..self.entries.len() { self.order.try_push(i)?; }
-                                insertion_sort(ctx, self.order.as_mut_slice(), &self.entries, self.opts.sort)?;
+                                self.prepare_directory(ctx)?;
                                 self.follow_idx = 0;
                                 self.sub = 2;
                             }
