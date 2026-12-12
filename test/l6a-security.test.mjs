@@ -81,3 +81,35 @@ test("builtin never dispatches to a colliding custom command", async () => {
   const r = await bash.exec("builtin caller");
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["", "bash: caller: command not found\n", 127]);
 });
+
+test("stream reads do not request clocks or sleep for timeouts", async () => {
+  const calls = [];
+  const bash = kernelBash({}, { onHostCall: req => calls.push(req.tag) });
+  const r = await bash.exec("{ read -t 0 a; read -t Infinity b; echo \"[$a][$b]\"; } <<< ok");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["[][ok]\n", "", 0]);
+  assert.deepEqual(calls, []);
+});
+
+test("read and mapfile refresh host data at the committed offset", async () => {
+  const stat = async () => ({ isFile: true, isDirectory: false, isSymbolicLink: false, mode: 420, size: 14, mtime: new Date(0) });
+  let reads = 0;
+  const filesystem = {
+    stat, lstat: stat, exists: async () => true,
+    readFileBuffer: async () => Buffer.from(++reads === 1 ? "old\nold\nold\n" : "one\ntwo\nthree\n"),
+  };
+  const offsets = [];
+  const fs = new MountableFs({ mounts: [{ mountPoint: "/mnt", filesystem }] });
+  const bash = kernelBash({ fs }, { onHostCall: req => {
+    for (const op of req.val.ops ?? []) if (op.tag === "read-file") offsets.push([Number(op.val.offset), op.val.len]);
+  } });
+  const r = await bash.exec("exec 3<>/mnt/f; read -u3 a; mapfile -t -n 1 -u 3 b; read -u3 c; echo \"$a|${b[0]}|$c\"");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["one|two|three\n", "", 0]);
+  assert.deepEqual(offsets.slice(-3).map(([offset]) => offset), [0, 4, 8]);
+  assert.ok(offsets.slice(-3).every(([, len]) => len <= 65_536));
+});
+
+test("stream variable names stay ordinary keys on a null prototype", async () => {
+  const r = await new Bash().exec("read __proto__ constructor prototype toString valueOf <<< 'a b c d e'");
+  assert.equal(Object.getPrototypeOf(r.env), null);
+  assert.deepEqual(["__proto__", "constructor", "prototype", "toString", "valueOf"].map(key => r.env[key]), ["a", "b", "c", "d", "e"]);
+});

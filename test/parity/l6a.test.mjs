@@ -175,3 +175,42 @@ trap 'echo CHILD_EXIT' EXIT
   assert.equal(r.stdout, [1, 2].map(i => `L=2|EX=1|UN=u|10=p10|-=hBs\nfn:127\nloc:1\nret:1\nCHILD_EXIT\niter:${i}:0\n`).join("") + "PARENT_EXIT\n");
   assert.equal(r.stderr, "bash: local: can only be used in a function\nbash: return: can only `return' from a function or sourced script\n".repeat(2));
 });
+
+test("L6a-4 mapfile reads and advances the selected descriptor", async () => {
+  const script = "printf 'one\\ntwo\\nthree\\n' >/f; exec 3</f; mapfile -t -n 2 -u 3 part; read -u 3 rest; echo \"${part[*]}|$rest\"";
+  assert.deepEqual(await run(script), ["one two|three\n", "", 0]);
+  assert.deepEqual(await run("printf 'a\\nb\\n' >/f; exec 4</f; readarray -t -u 4 all; echo \"${#all[@]}\""), ["2\n", "", 0]);
+  assert.deepEqual(await run("mapfile -u; echo m0:$?; mapfile -u -1 a; echo e1:$?; mapfile -u abc a; echo e2:$?; mapfile -u 1 a; echo e3:$?; mapfile -u 9 a; echo e4:$?"), [
+    "m0:2\ne1:1\ne2:1\ne3:1\ne4:1\n",
+    "bash: mapfile: -u: option requires an argument\nbash: mapfile: -1: invalid file descriptor specification\nbash: mapfile: abc: invalid file descriptor specification\nbash: mapfile: read error: 1: Bad file descriptor\nbash: mapfile: 9: invalid file descriptor: Bad file descriptor\n",
+    0,
+  ]);
+});
+
+test("L6a-4 resolves stream destinations before reading", async () => {
+  const script = "(readonly R=keep; declare -n nr=R; read nr <<< hack; echo no); echo rd:$?; (readonly -a RA=(keep); declare -n nr=RA; read -a nr <<< hack; echo no); echo ra:$?; (readonly -a RA=(keep); declare -n nr=RA; mapfile nr <<< hack; echo no); echo mf:$?; dest=old; declare -n nr=dest; read nr <<< new; echo \"dest=$dest\"";
+  assert.deepEqual(await run(script), ["rd:1\nra:1\nmf:1\ndest=new\n",
+    "bash: R: readonly variable\nbash: RA: readonly variable\nmapfile: RA: readonly variable\n", 0]);
+  assert.deepEqual(await run("declare -n c1=c2 c2=c1; read c1 <<< x; echo r:$?; mapfile c1 <<< x; echo m:$?"), [
+    "r:1\nm:1\n", "bash: c1: circular name reference\nbash: c1: circular name reference\n", 0,
+  ]);
+  assert.deepEqual(await run("declare -n e=''; read e <<< x; echo r:$?; mapfile e <<< x; echo m:$?"), [
+    "r:1\nm:1\n", "bash: read: `': not a valid identifier\nmapfile: : not a valid identifier\n", 0,
+  ]);
+});
+
+test("L6a-4 stream permissions follow the actual descriptor", async () => {
+  const script = "printf 'from1\\n' >/f; { read -u 1 x; echo \"r1:$?:[$x]\" >&2; } 1</f; (exec 0<&-; read x; echo \"c0:$?\"; read -u 0 y; echo \"u0:$?\"; mapfile m; echo \"m0:$?\"); printf 'a\\nb\\n' >/two; exec 3</two; exec 4</two; read -u 3 p; read -u 4 q; echo \"indep:$p|$q\"";
+  assert.deepEqual(await run(script), ["c0:1\nu0:1\nm0:1\nindep:a|a\n",
+    "r1:0:[from1]\nbash: read: read error: 0: Bad file descriptor\nbash: read: 0: invalid file descriptor: Bad file descriptor\nbash: mapfile: read error: 0: Bad file descriptor\n", 0]);
+});
+
+test("L6a-4 character counts agree across input kinds", async () => {
+  const script = "printf 'éx\\n' | { read -N 1 a; read -r b; echo \"pipe:[$a][$b]\"; }; read -rn 1 c <<< 'éx'; echo \"hs:[$c]\"; printf '😀z\\n' >/u; exec 3</u; read -N 1 -u 3 d; read -r -u 3 e; echo \"astral:[$d][$e]\"";
+  assert.deepEqual(await run(script), ["pipe:[é][x]\nhs:[é]\nastral:[😀][z]\n", "", 0]);
+});
+
+test("L6a-4 scalar read updates an existing array's first element", async () => {
+  const script = "declare -A m=([k]=keep); read m <<< x; echo \"[$m|${m[0]-u}|${m[k]}|${#m[@]}]\"; read v m <<< 'p q'; echo \"[$v|${m[0]}|${#m[@]}]\"; a=(1 2 3); read a <<< y; echo \"[$a|${a[0]}|${a[1]}|${#a[@]}]\"";
+  assert.deepEqual(await run(script), ["[x|x|keep|2]\n[p|q|2]\n[y|y|2|3]\n", "", 0]);
+});
