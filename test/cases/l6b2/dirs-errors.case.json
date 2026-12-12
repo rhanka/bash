@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/dirs-errors",
+  "title": "directory stack argument and option errors",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "popd; echo \"a:$?\"; pushd; echo \"b:$?\"; dirs -x; echo \"c:$?\"; dirs foo; echo \"d:$?\"; pushd / /home; echo \"e:$?\"; popd foo; echo \"f:$?\"; pushd -0; echo \"g:$?\"; pushd /nonexistent-xyz; echo \"h:$?\""
+    }
+  ]
+}

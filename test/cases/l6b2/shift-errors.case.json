@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/shift-errors",
+  "title": "shift reports numeric and range errors without changing parameters",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "set -- a; shift 5; echo \"s:$?:$#:$1\"; shift x; echo \"t:$?:$1\"; set -- a b; shift -1; echo \"u:$?:$#\"; shift --; echo \"v:$?:$1\"; shift ''; echo \"w:$?\""
+    }
+  ]
+}

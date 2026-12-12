@@ -1,0 +1,23 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/12-comm-errors-c",
+  "title": "comm help, operand and file errors (part 3)",
+  "files": {
+    "/home/user/a.txt": "apple\nbanana\ndate\n",
+    "/home/user/b.txt": "banana\ncherry\ndate\nfig\n"
+  },
+  "steps": [
+    {
+      "script": "comm /nope b.txt"
+    },
+    {
+      "script": "comm a.txt /nope"
+    },
+    {
+      "script": "comm /nope /alsono"
+    },
+    {
+      "script": "comm --help -x"
+    }
+  ]
+}

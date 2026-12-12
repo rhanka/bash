@@ -1,0 +1,43 @@
+{
+  "id": "l9b-s6/05-cp-dirs",
+  "title": "directory without -r, recursive trees, mixed sources",
+  "tags": [
+    "s6",
+    "cp"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    },
+    "/home/user/parent/d/only.txt": "keep\n"
+  },
+  "steps": [
+    {
+      "script": "cp d copy1"
+    },
+    {
+      "script": "cp -r d copy2; cat copy2/f.txt; cat copy2/sub/g.txt"
+    },
+    {
+      "script": "cp -R a.txt rfile.txt; cat rfile.txt"
+    },
+    {
+      "script": "cp -r d/sub copy3; cat copy3/g.txt"
+    },
+    {
+      "script": "cp -r a.txt d copy4"
+    },
+    {
+      "script": "cp -r d parent; cat parent/d/only.txt; cat parent/d/f.txt"
+    },
+    {
+      "script": "cp -r d a.txt"
+    }
+  ]
+}

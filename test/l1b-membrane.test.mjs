@@ -346,7 +346,7 @@ test("gate 16: a trap poisons the instance, and only that instance", async () =>
   const entered = Promise.withResolvers();
   const gate = Promise.withResolvers();
   let scope;
-  const wait = defineCommand("wait", async (_args, ctx) => {
+  const wait = defineCommand("__wait_for_trap", async (_args, ctx) => {
     scope = ctx.fs;
     entered.resolve();
     await gate.promise;
@@ -354,8 +354,9 @@ test("gate 16: a trap poisons the instance, and only that instance", async () =>
   });
   const b = bash({ customCommands: [wait] });
   const other = new Bash();
-  const pending = b.exec("__out 1\nwait");
-  await entered.promise;
+  const pending = b.exec("__out 1\n__wait_for_trap");
+  assert.equal(await Promise.race([entered.promise.then(() => true), pending.then(() => false)]), true,
+    "the custom command must enter before the other execution traps");
   const trapped = await b.exec("__trap");
   assert.equal(trapped.exitCode, 1);
   assert.equal(trapped.stderr, "bash: internal error: sandbox instance failed\n");

@@ -1,0 +1,26 @@
+{
+  "id": "l16ca/09-column-table-b",
+  "title": "column table mode layout and separators (part 2)",
+  "steps": [
+    {
+      "script": "column -t -s ',,'",
+      "stdin": "a,,b,c\ndd,,ee,f\n"
+    },
+    {
+      "script": "column -t -s ','",
+      "stdin": "a,,b,c\ndd,ee,f\n"
+    },
+    {
+      "script": "column -t -n",
+      "stdin": "a  b   c\ndd ee f\n"
+    },
+    {
+      "script": "column -t -n",
+      "stdin": " a b\nc d\n"
+    },
+    {
+      "script": "column -t -n",
+      "stdin": "a b \nc d\n"
+    }
+  ]
+}

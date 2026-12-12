@@ -1,0 +1,34 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/04-mkdir-errors",
+  "steps": [
+    {
+      "script": "mkdir d"
+    },
+    {
+      "script": "mkdir no/such/dir"
+    },
+    {
+      "script": "mkdir ok1 d ok2"
+    },
+    {
+      "script": "mkdir"
+    },
+    {
+      "script": "mkdir ''"
+    },
+    {
+      "script": "mkdir ."
+    }
+  ],
+  "tags": [
+    "s5",
+    "mkdir"
+  ],
+  "title": "mkdir existing, missing parent, mixed, none, empty, dot"
+}
