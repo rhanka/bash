@@ -2067,7 +2067,7 @@ impl Fiber {
         }
         let idx = self.array_index(name, sub_raw)?;
         self.append_fits(name, Ok(idx), val, append)?;
-        if let Some(pos) = self.env.position(name) {
+        if let Some(pos) = self.env.position(name).filter(|_| !self.arrays.arrays.contains_key(name)) {
             let (_, prev) = self.env.remove_at(pos);
             let arr = self.arrays.ensure_indexed(name, &self.live)?;
             arr.set_indexed(0, &prev.value, false, cap, &self.live)?;

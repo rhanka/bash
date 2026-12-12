@@ -24,6 +24,9 @@
     },
     {
       "script": "yes --help"
+    },
+    {
+      "script": "printf --help"
     }
   ]
 }

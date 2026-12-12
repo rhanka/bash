@@ -110,11 +110,11 @@ impl Fiber {
                 let items = self.positional()?;
                 return Ok(Some(self.join_items(&items, name == b"*")?));
             }
-            _ if identifier(name) => match self.arrays.arrays.get(name) {
+            _ if identifier(name) => self.env.get(name).map(|e| e.value.as_slice()).or_else(|| match self.arrays.arrays.get(name) {
                 Some(arr @ ShellArray::Indexed(_)) => arr.get_indexed(0),
                 Some(arr) => arr.get_assoc(b"0"),
-                None => self.env.get(name).map(|e| e.value.as_slice()),
-            },
+                None => None,
+            }),
             _ if !name[0].is_ascii_alphanumeric() && !b"_?$!#@*-".contains(&name[0]) => {
                 return Err(Fail::BadSubstitution(bytes_in(name, &self.live)?));
             }
