@@ -51,8 +51,8 @@ test("stdin: `-` is always an operand, and a script without files reads stdin", 
   await run("echo hi | sed p", { out: "hi\nhi\n" });
   await run("echo hi | sed p - a.txt", { out: "hi\nhi\none\none\ntwo\ntwo\nthree\nthree\n" });
   await run("sed -n '$p' - < a.txt", { out: "three\n" });
-  // Our second `-` replays the (cached) stdin, the reference reads it once: see tmp/REPORT.md.
-  await run("sed p - - < a.txt", { out: "one\none\ntwo\ntwo\nthree\nthree\n".repeat(2) });
+  // Standard input is drained by the first `-`, like the reference.
+  await run("sed p - - < a.txt", { out: "one\none\ntwo\ntwo\nthree\nthree\n" });
   // `-` is not a script: `a.txt` is one, and the `a` command is S2.
   await run("sed - a.txt", { err: "sed: invalid command: a\n", code: 1 });
 });

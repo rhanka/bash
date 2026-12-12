@@ -4,7 +4,7 @@ use crate::cmd::support;
 use crate::cmd::CmdCtx;
 use crate::fiber::{Fail, BYTE_CHUNK};
 use crate::limits::I_STRING_LENGTH;
-use crate::mem::{KBytes, KChunks, KVec};
+use crate::mem::{Budget, KBytes, KChunks, KVec};
 use crate::regex::{CompiledRegex, EmptyAdvance, MatchError, ReplaceFail, ReplaceMode};
 
 /// What the frame must do when `run` returns.
@@ -33,6 +33,15 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
+    /// A machine before the program exists, replaced in `prepare`.
+    pub(crate) fn idle(b: &Budget) -> Self {
+        Self {
+            pc: 0, line_no: 0, pattern: KBytes::new_in(b), newline: false, hold: KBytes::new_in(b),
+            out: KChunks::new_in(b), ranges: KVec::new_in(b), last_re: None, empty_re: u32::MAX,
+            quiet: false, pending_nl: false,
+        }
+    }
+
     pub(crate) fn new(ctx: &CmdCtx<'_>, p: &Program, empty_re: u32) -> Result<Self, Fail> {
         let budget = ctx.live_budget().clone();
         let mut ranges = KVec::new_in(&budget);

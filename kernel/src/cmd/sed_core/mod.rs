@@ -1,5 +1,5 @@
 //! `sed` program types (spec L13 §4.2): one flat command vector over the pattern space.
-use crate::mem::{KBytes, KVec};
+use crate::mem::{Budget, KBytes, KVec};
 
 /// One address point. `Plus` is only a range end and `None` only an absent address.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +57,13 @@ pub(crate) struct Program {
     /// Some address or `s` uses the empty regex.
     pub(crate) needs_empty: bool,
     pub(crate) quiet: bool,
+}
+
+impl Program {
+    /// An empty program, replaced by the parser before the first cycle.
+    pub(crate) fn empty(b: &Budget) -> Self {
+        Self { cmds: KVec::new_in(b), pats: KVec::new_in(b), icase: KVec::new_in(b), slots: 0, needs_empty: false, quiet: false }
+    }
 }
 
 /// Endpoint state of a stateful range (§5.3).

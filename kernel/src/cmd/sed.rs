@@ -43,11 +43,11 @@ struct Frame {
     aggregate: u64,
     positionals: KVec<KBytes>,
     operands: KVec<KBytes>,
-    prog: Option<Program>,
-    machine: Option<Machine>,
+    prog: Program,
+    machine: Machine,
     regexes: KVec<CompiledRegex>,
     inputs: Option<Inputs>,
-    scan: Option<LineScan>,
+    scan: LineScan,
     cur: Option<LineOut>,
     look: Option<LineOut>,
     look_filled: bool,
@@ -72,11 +72,11 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         aggregate: 0,
         positionals: KVec::new_in(&budget),
         operands: KVec::new_in(&budget),
-        prog: None,
-        machine: None,
+        prog: Program::empty(&budget),
+        machine: Machine::idle(&budget),
         regexes: KVec::new_in(&budget),
         inputs: None,
-        scan: None,
+        scan: LineScan::new(&budget),
         cur: None,
         look: None,
         look_filled: false,
@@ -90,6 +90,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 
 impl Frame {
     /// Reads the command line (§5.1) and picks the script operand.
+    #[inline(never)]
     fn options(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Option<CmdPoll>, Fail> {
         let mut i = 0;
         while i < args.len() {
@@ -129,6 +130,7 @@ impl Frame {
     }
 
     /// Without `-e` and `-f`, the first operand that is not `-` is the script (§5.1).
+    #[inline(never)]
     fn pick(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         if self.parts.is_empty() {
             let mut taken = false;
@@ -152,6 +154,7 @@ impl Frame {
     }
 
     /// Reads the `-f` files and assembles the script (§5.1).
+    #[inline(never)]
     fn step_scripts(
         &mut self,
         ctx: &mut CmdCtx<'_>,
@@ -211,6 +214,7 @@ impl Frame {
     }
 
     /// `#n` on the first line turns `-n` on (`P-L13-17`), then parses and compiles the program.
+    #[inline(never)]
     fn prepare(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         if self.script.starts_with(b"#n") && self.script.get(2).map_or(true, |&b| b == b'\n') {
             self.quiet = true;
@@ -229,51 +233,57 @@ impl Frame {
         };
         prog.quiet |= self.quiet;
         let mode = if self.extended { RegexMode::Extended } else { RegexMode::Basic(BreDialect::Sed) };
-        for (i, pattern) in prog.pats.iter().enumerate() {
-            let icase = prog.icase.get(i).copied().unwrap_or(false);
-            let flags = RegexFlags {
-                ignore_case: icase,
-                allow_backrefs: true,
-                comma_first_interval: true,
-                ..RegexFlags::default()
-            };
-            match CompiledRegex::compile(pattern.as_slice(), mode, flags, CompileLimits::default(), ctx.live_budget()) {
-                Ok(re) => self.regexes.try_push(re)?,
-                Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
-                Err(_) => {
-                    support::write_stderr_parts(
-                        ctx,
-                        &[b"sed: invalid regular expression: ", pattern.as_slice(), b"\n"],
-                    )?;
-                    return Ok(Some(CmdPoll::Done(1)));
-                }
-            }
-        }
-        let empty_re = if prog.needs_empty {
-            match CompiledRegex::compile(b"", mode, RegexFlags::default(), CompileLimits::default(), ctx.live_budget()) {
-                Ok(re) => {
-                    let index = self.regexes.len() as u32;
-                    self.regexes.try_push(re)?;
-                    index
-                }
-                Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
-                Err(_) => u32::MAX,
-            }
-        } else {
-            u32::MAX
+        let Some(empty_re) = self.compile(ctx, &prog, mode)? else {
+            return Ok(Some(CmdPoll::Done(1)));
         };
-        self.machine = Some(Machine::new(ctx, &prog, empty_re)?);
-        self.prog = Some(prog);
-        self.scan = Some(LineScan::new(ctx.live_budget()));
+        self.machine = Machine::new(ctx, &prog, empty_re)?;
+        self.prog = prog;
+        self.scan = LineScan::new(ctx.live_budget());
         let operands = core::mem::replace(&mut self.operands, KVec::new_in(ctx.live_budget()));
         let mut inputs = Inputs::new(ctx, "sed", operands, Dash::Stdin)?;
-        inputs.set_repeat_stdin();
         inputs.set_aggregate(self.aggregate);
         self.inputs = Some(inputs);
         self.phase = Phase::Inputs;
         Ok(None)
     }
 
+    /// Compiles the pattern table; `Ok(None)` means an invalid regex was reported (§5.2).
+    #[inline(never)]
+    fn compile(&mut self, ctx: &mut CmdCtx<'_>, prog: &Program, mode: RegexMode) -> Result<Option<u32>, Fail> {
+        for (i, pattern) in prog.pats.iter().enumerate() {
+            let flags = RegexFlags {
+                ignore_case: prog.icase.get(i).copied().unwrap_or(false),
+                allow_backrefs: true,
+                comma_first_interval: true,
+                ..RegexFlags::default()
+            };
+            let limits = CompileLimits::default();
+            match CompiledRegex::compile(pattern.as_slice(), mode, flags, limits, ctx.live_budget()) {
+                Ok(re) => self.regexes.try_push(re)?,
+                Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
+                Err(_) => {
+                    let text = b"sed: invalid regular expression: ";
+                    support::write_stderr_parts(ctx, &[text, pattern.as_slice(), b"\n"])?;
+                    return Ok(None);
+                }
+            }
+        }
+        if !prog.needs_empty {
+            return Ok(Some(u32::MAX));
+        }
+        let limits = CompileLimits::default();
+        match CompiledRegex::compile(b"", mode, RegexFlags::default(), limits, ctx.live_budget()) {
+            Ok(re) => {
+                let index = self.regexes.len() as u32;
+                self.regexes.try_push(re)?;
+                Ok(Some(index))
+            }
+            Err(RegexError::Mem(e)) => Err(Fail::Mem(e)),
+            Err(_) => Ok(Some(u32::MAX)),
+        }
+    }
+
+    #[inline(never)]
     fn step_inputs(
         &mut self,
         ctx: &mut CmdCtx<'_>,
@@ -294,10 +304,10 @@ impl Frame {
     }
 
     /// Fills the one-line lookahead: `Ok(false)` means the caller must yield first.
+    #[inline(never)]
     fn fill_look(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
-        let (Some(scan), Some(inputs)) = (self.scan.as_mut(), self.inputs.as_ref()) else {
-            return Ok(true);
-        };
+        let Some(inputs) = self.inputs.as_ref() else { return Ok(true) };
+        let scan = &mut self.scan;
         match scan.poll_line(ctx, inputs)? {
             LineStep::Line(line) => {
                 self.look = Some(line);
@@ -313,6 +323,7 @@ impl Frame {
         }
     }
 
+    #[inline(never)]
     fn step_run(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         loop {
             if self.cur.is_none() {
@@ -340,8 +351,8 @@ impl Frame {
                 let fail = support::limit(ctx, "sed", "string length", cap, true, "maxStringLength");
                 return limit_poll(ctx, fail);
             }
-            let Some(prog) = self.prog.as_ref() else { return Ok(CmdPoll::Done(0)) };
-            let Some(machine) = self.machine.as_mut() else { return Ok(CmdPoll::Done(0)) };
+            let machine = &mut self.machine;
+            let prog = &self.prog;
             let next = machine.line_no.saturating_add(1);
             machine.start_cycle(next, line.text, line.newline);
             let step = match exec::run(ctx, machine, prog, &mut self.regexes, at_last) {
@@ -360,9 +371,9 @@ impl Frame {
         }
     }
 
+    #[inline(never)]
     fn step_flush(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
-        let Some(machine) = self.machine.as_ref() else { return Ok(CmdPoll::Done(0)) };
-        support::flush_chunks(ctx, &machine.out, &mut self.written)
+        support::flush_chunks(ctx, &self.machine.out, &mut self.written)
     }
 }
 
