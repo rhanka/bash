@@ -1,6 +1,21 @@
 //! Native tests of L6a-2: `unset` (§5.5) and the scope-unwind invariants (§4.1 item 5).
+use super::super::*;
 use super::decl_tests::check;
+use crate::fs::Vfs;
+use crate::shell::Config;
 use std::string::String;
+
+const CEIL: u64 = 1 << 30;
+
+/// A fiber running `script` under `overrides`, or `None` when `spawn` itself runs out of budget.
+fn spawn(overrides: &[(&str, u64)], script: &[u8]) -> Option<Fiber> {
+    crate::mem::testing::reset(CEIL);
+    let meta = Budget::root(LimitId::HEADROOM, u64::MAX).ok()?;
+    let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).ok()?, &meta).ok()?;
+    let cfg = Config { profile: 1, overrides, ..Config::default() };
+    let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).ok()?, &meta).ok()?;
+    Fiber::spawn(sh, None, &Opts { script, ..Opts::default() }).ok()
+}
 
 #[test]
 fn unset_no_operands_and_missing_names() -> Result<(), String> {
@@ -130,4 +145,85 @@ fn unset_n_readonly_nameref_fails() -> Result<(), String> {
 #[test]
 fn unset_v_and_f_in_one_word_stop() -> Result<(), String> {
     check("unset -vf x; echo vf:$?; unset -nf x; echo nf:$?", 0, "vf:1\nnf:1\n", "bash: unset: cannot simultaneously unset a function and a variable\nbash: unset: cannot simultaneously unset a function and a variable\n")
+}
+
+#[test]
+fn unset_cyclic_nameref_targets_the_operand_itself() -> Result<(), String> {
+    check("declare -n a=b b=a; unset a; echo \"s:$?:a=[${a-u}] b=[${b-u}]\"", 0, "s:0:a=[u] b=[u]\n", "")
+}
+
+#[test]
+fn unset_nameref_to_an_element_is_a_noop() -> Result<(), String> {
+    check("arr=(x y z); declare -n r='arr[2]'; unset r; echo \"s:$? r=[${r-u}] arr=${arr[*]}\"", 0, "s:0 r=[z] arr=x y z\n", "")
+}
+
+#[test]
+fn unset_twice_removes_the_function_after_the_value() -> Result<(), String> {
+    check(
+        "x(){ echo fn; }; f(){ local x=L; unset x; unset x; x; }; f; echo \"after:$?\"",
+        0,
+        "after:127\n",
+        "bash: x: command not found\n",
+    )
+}
+
+#[test]
+fn unset_same_frame_prefixed_call_reveals_the_temp_env_value() -> Result<(), String> {
+    check("x=G; f(){ echo \"$x\"; local x=L; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\"", 0, "T\nin:[T]\nout:G\n", "")
+}
+
+#[test]
+fn unset_same_frame_prefix_reveal_does_not_depend_on_a_read() -> Result<(), String> {
+    // §5.5.1 item 3 keys the reveal on the cell's prefix binding, not on a read in the body.
+    // just-bash 3.6.0 answers `u` here because it materialises the temp binding on first read, so
+    // this spec-side case stays out of the strict oracle cases (see tmp/REPORT-fix-r1.md).
+    check("x=G; f(){ local x=L; unset x; echo \"in:[${x-u}]\"; }; x=T f", 0, "in:[T]\n", "")
+}
+
+#[test]
+fn unset_prefix_peel_when_an_outer_cell_survives() -> Result<(), String> {
+    // 3.6.0 and GNU bash 5.3 both reveal `F`: retiring `m`'s cell also peels the `x=T m` prefix.
+    check("x=G; h(){ unset x; echo \"h:$x\"; }; m(){ local x=M; h; echo \"m:$x\"; }; f(){ local x=F; x=T m; echo \"f:$x\"; }; f; echo \"top:$x\"", 0, "h:F\nm:F\nf:F\ntop:G\n", "")
+}
+
+/// Runs `script` until it is parked inside the function frame that `local` populated.
+fn parked_in_frame(script: &[u8]) -> Fiber {
+    let mut f = spawn(&[], script).unwrap();
+    while f.frame_cells() == 0 {
+        assert!(matches!(f.run(1), Step::OutOfFuel), "script must park inside a frame");
+    }
+    f
+}
+
+fn tombstone(f: &Fiber) -> bool {
+    f.vm.frames.iter().any(|fr| matches!(fr, super::Frame::Func(ff) if ff.cells.get(b"x").is_some_and(|c| c.fully_unset)))
+}
+
+#[test]
+fn unset_work_charge_precedes_the_retire_and_the_peel() {
+    // §4.2, S3/S4: the retire+peel charge is taken whole before the cell is replaced, so an
+    // exhausted budget leaves `x` at `local`'s value and the caller cell active.
+    let mut f = parked_in_frame(b"x=G; f(){ local x=L; while :; do :; done; }; x=T f");
+    assert_eq!(f.env.get(b"x").map(|c| c.value.as_slice()), Some(b"L".as_slice()));
+    let arg = bytes_in(b"x", &f.live).ok().unwrap();
+    f.work.set(u64::MAX);
+    assert!(matches!(f.exec_unset(std::slice::from_ref(&arg)), Err(Fail::Work)));
+    assert_eq!(f.env.get(b"x").map(|c| c.value.as_slice()), Some(b"L".as_slice()), "retire committed before the charge");
+    assert!(!tombstone(&f), "caller cell retired before the charge");
+    // With the charge affordable the same call retires the cell, revealing the temp-env value.
+    f.work.set(0);
+    f.exec_unset(std::slice::from_ref(&arg)).ok().unwrap();
+    assert_eq!(f.env.get(b"x").map(|c| c.value.as_slice()), Some(b"T".as_slice()));
+}
+
+#[test]
+fn unset_n_clears_nameref_only_after_the_charge() {
+    let mut f = parked_in_frame(b"t=G; f(){ local -n x=t; while :; do :; done; }; x=T f");
+    let args = |f: &Fiber| [bytes_in(b"-n", &f.live).ok().unwrap(), bytes_in(b"x", &f.live).ok().unwrap()];
+    f.work.set(u64::MAX);
+    assert!(matches!(f.exec_unset(&args(&f)), Err(Fail::Work)));
+    assert!(f.arrays.has_attr(b"x", VarAttrs::NAMEREF), "NAMEREF cleared before the charge");
+    f.work.set(0);
+    f.exec_unset(&args(&f)).ok().unwrap();
+    assert!(!f.arrays.has_attr(b"x", VarAttrs::NAMEREF));
 }
