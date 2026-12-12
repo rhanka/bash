@@ -8,6 +8,7 @@ pub const E_DEPTH: u16 = 2;
 pub const E_WORK: u16 = 3;
 pub const E_SYNTAX: u16 = 4;
 pub const E_UNSUPPORTED: u16 = 5;
+#[cfg(feature = "sh2-b")]
 pub const E_SUBST: u16 = 6;
 impl From<MemError> for ShErr {
     fn from(_: MemError) -> Self { ShErr(E_BUDGET) }
@@ -23,10 +24,15 @@ pub const OP_CALL: u8 = 4;
 pub const OP_JMP: u8 = 5;
 pub const OP_JZ: u8 = 6;
 pub const OP_JNZ: u8 = 7;
+#[cfg(feature = "sh2-b")]
 pub const OP_SUBST: u8 = 8;
+#[cfg(feature = "sh2-b")]
 pub const OP_REDIR: u8 = 9;
+#[cfg(feature = "sh2-b")]
 pub const OP_PARAM_DEF: u8 = 10;
+#[cfg(feature = "sh2-b")]
 pub const OP_ARITH: u8 = 11;
+#[cfg(feature = "sh2-b")]
 pub const OP_COND_EQ: u8 = 12;
 pub const OP_PIPE0: u8 = 13;
 pub const OP_HALT: u8 = 15;
@@ -242,6 +248,7 @@ impl Vm {
         let id = self.add_str(s)?; let vid = idx32(self.vals.len())?;
         self.vals.try_push(V { is_int: false, ival: 0, sref: id })?; Ok(vid)
     }
+    #[cfg(feature = "sh2-b")]
     fn pv_int(&mut self, v: i64) -> ShRes<u32> {
         let vid = idx32(self.vals.len())?; self.vals.try_push(V { is_int: true, ival: v, sref: 0 })?; Ok(vid)
     }
@@ -256,7 +263,9 @@ impl Vm {
             self.pc = nx(self.pc)?;
             match op {
                 OP_HALT => self.halted = true,
-                OP_JMP | OP_JZ | OP_JNZ | OP_STR | OP_VAR | OP_SET | OP_PARAM_DEF | OP_ARITH | OP_COND_EQ | OP_SUBST | OP_REDIR | OP_PIPE0 | OP_CALL | OP_NOT => self.step(op, svc, cap)?,
+                OP_JMP | OP_JZ | OP_JNZ | OP_STR | OP_VAR | OP_SET | OP_PIPE0 | OP_CALL | OP_NOT => self.step(op, svc, cap)?,
+                #[cfg(feature = "sh2-b")]
+                OP_PARAM_DEF | OP_ARITH | OP_COND_EQ | OP_SUBST | OP_REDIR => self.step(op, svc, cap)?,
                 _ => return Err(err(E_SYNTAX)),
             }
         }
@@ -271,6 +280,7 @@ impl Vm {
             OP_STR => { let id = self.imm32()?; let s = kb(&self.budget, self.get_str(id)?)?; let v = self.pv_str(&s)?; self.stack.try_push(v)?; Ok(()) }
             OP_VAR => { let id = self.imm32()?; let n = kb(&self.budget, self.get_str(id)?)?; let v = self.lookup(&n)?; let p = self.pv_str(&v)?; self.stack.try_push(p)?; Ok(()) }
             OP_SET => { let id = self.imm32()?; let n = kb(&self.budget, self.get_str(id)?)?; let v = self.pop()?; let s = self.txt(v)?; self.env_set(&n, &s)?; Ok(()) }
+            #[cfg(feature = "sh2-b")]
             OP_PARAM_DEF => {
                 let a = self.imm32()?; let b = self.imm32()?;
                 let n = kb(&self.budget, self.get_str(a)?)?; let d = kb(&self.budget, self.get_str(b)?)?;
@@ -278,14 +288,18 @@ impl Vm {
                 let out = if cur.is_empty() { d } else { cur };
                 let p = self.pv_str(&out)?; self.stack.try_push(p)?; Ok(())
             }
+            #[cfg(feature = "sh2-b")]
             OP_ARITH => {
                 let s = self.imm32()?; let b = self.pop()?; let a = self.pop()?;
                 let x = self.num(a)?; let y = self.num(b)?;
                 let r = if s == 0 { x.checked_add(y).ok_or(err(E_WORK))? } else { x.checked_sub(y).ok_or(err(E_WORK))? };
                 let p = self.pv_int(r)?; self.stack.try_push(p)?; Ok(())
             }
+            #[cfg(feature = "sh2-b")]
             OP_COND_EQ => { let b = self.pop()?; let a = self.pop()?; let x = self.txt(a)?; let y = self.txt(b)?; self.last = if x == y { 0 } else { 1 }; Ok(()) }
+            #[cfg(feature = "sh2-b")]
             OP_SUBST => { let v = self.pop()?; let s = self.txt(v)?; let o = self.capture(&s, svc)?; let p = self.pv_str(&o)?; self.stack.try_push(p)?; Ok(()) }
+            #[cfg(feature = "sh2-b")]
             OP_REDIR => {
                 let k = self.imm32()?; let nid = self.imm32()?;
                 let name = kb(&self.budget, self.get_str(nid)?)?;
@@ -333,6 +347,7 @@ impl Vm {
         let e = match self.vals.get(vid as usize) { Some(x) => x, None => return Err(err(E_SYNTAX)) };
         if e.is_int { int_str(&self.budget, e.ival) } else { kb(&self.budget, self.get_str(e.sref)?) }
     }
+    #[cfg(feature = "sh2-b")]
     fn num(&self, vid: u32) -> ShRes<i64> {
         let e = match self.vals.get(vid as usize) { Some(x) => x, None => return Err(err(E_SYNTAX)) };
         if e.is_int { Ok(e.ival) } else { parse_i(self.get_str(e.sref)?) }
@@ -365,11 +380,20 @@ impl Vm {
         svc.exec(&argv)
     }
     fn echo(&mut self, argv: KVec<KBytes>, svc: &mut dyn CmdSvc, cap: &mut Option<KBytes>) -> ShRes<i32> {
-        let mut neg = false; let mut esc = false; let mut i = 1;
+        #[cfg(feature = "sh2-b")]
+        let (mut neg, mut esc) = (false, false);
+        #[cfg(not(feature = "sh2-b"))]
+        let (neg, esc) = (false, false);
+        let mut i = 1;
+        #[cfg(feature = "sh2-b")]
         while i < argv.len() {
             let a: &[u8] = match argv.get(i) { Some(v) => v.as_slice(), None => return Err(err(E_SYNTAX)) };
             if a == b"-n" { neg = true; } else if a == b"-e" { esc = true; } else if a == b"-E" { esc = false; } else { break; }
             i = nx(i)?;
+        }
+        #[cfg(not(feature = "sh2-b"))]
+        if let Some(a) = argv.get(1) {
+            if a.as_slice() == b"-n" || a.as_slice() == b"-e" || a.as_slice() == b"-E" { return Err(err(E_UNSUPPORTED)); }
         }
         let mut first = true;
         while i < argv.len() {
@@ -399,6 +423,7 @@ impl Vm {
         if !neg { emit(svc, cap, 1, b"\n")?; }
         Ok(0)
     }
+    #[cfg(feature = "sh2-b")]
     fn capture(&mut self, script: &[u8], svc: &mut dyn CmdSvc) -> ShRes<KBytes> {
         if script.len() > MAX_SRC { return Err(err(E_SUBST)); }
         let mut cap: Option<KBytes> = Some(KVec::new_in(&self.budget));
@@ -413,6 +438,7 @@ impl Vm {
         Ok(v)
     }
 }
+#[cfg(feature = "sh2-b")]
 fn parse_i(s: &[u8]) -> ShRes<i64> {
     if s.is_empty() { return Ok(0); }
     let mut i = 0; let neg = atn(s, 0) == b'-' || atn(s, 0) == b'+';
@@ -435,6 +461,7 @@ fn int_str(b: &Budget, mut v: i64) -> ShRes<KBytes> {
     while n > 0 { n -= 1; o.try_push(rev[n])?; }
     Ok(o)
 }
+#[cfg(feature = "sh2-b")]
 fn trim(b: &[u8]) -> &[u8] {
     let mut s = 0usize; let mut e = b.len();
     while s < e { let c = atn(b, s); if c == b' ' || c == b'\t' { s += 1; } else { break; } }
@@ -451,6 +478,7 @@ fn is_ident(w: &[u8]) -> bool {
 fn dsz(s: &[u8], chunk: &mut Vm) -> ShRes<usize> {
     if s.len() < 2 { let id = chunk.add_str(b"$")?; chunk.u8(OP_STR)?; chunk.u32(id)?; return Ok(1); }
     let c1 = at(s, 1)?;
+    #[cfg(feature = "sh2-b")]
     if c1 == b'(' {
         if s.len() > 2 && atn(s, 2) == b'(' {
             let mut j: usize = 3; let mut ok = false;
@@ -483,6 +511,8 @@ fn dsz(s: &[u8], chunk: &mut Vm) -> ShRes<usize> {
         emit_str(chunk, sl(s, 2, j)?)?; chunk.u8(OP_SUBST)?;
         return Ok(j.checked_add(1).ok_or(err(E_WORK))?);
     }
+    #[cfg(not(feature = "sh2-b"))]
+    if c1 == b'(' { return Err(err(E_UNSUPPORTED)); }
     if c1 == b'{' {
         let mut j: usize = 2;
         while j < s.len() && at(s, j)? != b'}' { j = nx(j)?; }
@@ -492,11 +522,17 @@ fn dsz(s: &[u8], chunk: &mut Vm) -> ShRes<usize> {
             if at(body, k)? == b':' && sx(body, k, 1) == b'-' { is_def = true; break; }
             k = nx(k)?;
         }
+        #[cfg(feature = "sh2-b")]
         if is_def {
             let n1 = chunk.add_str(sl(body, 0, k)?)?;
             let n2 = chunk.add_str(sl(body, k.checked_add(2).ok_or(err(E_WORK))?, body.len())?)?;
             chunk.u8(OP_PARAM_DEF)?; chunk.u32(n1)?; chunk.u32(n2)?;
         } else { let id = chunk.add_str(body)?; chunk.u8(OP_VAR)?; chunk.u32(id)?; }
+        #[cfg(not(feature = "sh2-b"))]
+        {
+            if is_def { return Err(err(E_UNSUPPORTED)); }
+            let id = chunk.add_str(body)?; chunk.u8(OP_VAR)?; chunk.u32(id)?;
+        }
         return Ok(j.checked_add(1).ok_or(err(E_WORK))?);
     }
     let mut j = 1;
@@ -658,6 +694,7 @@ fn emit_pipe(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
     Ok(())
 }
 fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
+    #[cfg(feature = "sh2-b")]
     if hpk(p, p.src, b"[[") {
         p.pos = nx(p.pos)?;
         let mut lhs: KBytes = KVec::new_in(c.code.budget()); let mut rhs: KBytes = KVec::new_in(c.code.budget()); let mut seen = false;
@@ -674,12 +711,15 @@ fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
         eword(&lhs, c)?; eword(&rhs, c)?; c.u8(OP_COND_EQ)?;
         return Ok(());
     }
+    #[cfg(not(feature = "sh2-b"))]
+    if hpk(p, p.src, b"[[") { return Err(err(E_UNSUPPORTED)); }
     let mut argc: u32 = 0;
     loop {
         work_ok(work, 1)?;
         if p.pk() != T_WORD { break; }
         let t = p.pt()?; let w: &[u8] = sl(p.src, t.1 as usize, t.2 as usize)?; p.pos = nx(p.pos)?;
         let f = atn(&w, 0);
+        #[cfg(feature = "sh2-b")]
         if f == b'>' || f == b'<' {
             let mut i = 0;
             while i < w.len() && atn(&w, i).is_ascii_digit() { i = nx(i)?; }
@@ -694,6 +734,8 @@ fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
             };
             let nid = c.add_str(name)?; c.u8(OP_REDIR)?; c.u32(kind)?; c.u32(nid)?; continue;
         }
+        #[cfg(not(feature = "sh2-b"))]
+        if f == b'>' || f == b'<' { return Err(err(E_UNSUPPORTED)); }
         if let Some(eq) = w.iter().position(|&x| x == b'=') {
             if eq > 0 && is_ident(&w[..eq]) {
                 let nm = &w[..eq]; let vl = &w[eq.checked_add(1).ok_or(err(E_WORK))?..];
@@ -832,6 +874,7 @@ mod tests {
         want_out("true && echo yes\n", b"yes\n")?;
         Ok(())
     }
+    #[cfg(feature = "sh2-b")]
     #[test]
     fn stage_b() -> ShRes<()> {
         want_out("echo $(echo inner)\n", b"inner\n")?;
@@ -841,6 +884,15 @@ mod tests {
         want_out("echo -n hi; echo there\n", b"hithere\n")?;
         want_out("echo hello > g.txt\ngrep hello g.txt\n", b"hello\n")?;
         Ok(())
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    #[test]
+    fn stage_b_is_gated() -> ShRes<()> {
+        let b = bud()?; let mut m = Mock::new(&b);
+        match sh2_exec(b"echo $(echo x)\n", &b, &mut m) {
+            Err(e) => if e.0 == E_UNSUPPORTED { Ok(()) } else { Err(e) },
+            Ok(_) => Err(err(E_SYNTAX)),
+        }
     }
     #[test]
     fn caps_are_results() -> ShRes<()> {
