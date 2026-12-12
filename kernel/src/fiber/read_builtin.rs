@@ -449,4 +449,124 @@ impl Fiber {
         }
     }
 
+    fn fd_read_error(&mut self, map: bool, fd: u64) -> Result<Flow, Fail> {
+        let name = if map { &b"mapfile"[..] } else { b"read" };
+        self.input_diag(&[b"bash: ", name, b": read error: ", crate::fiber::expand::number(fd as i64).bytes(),
+            b": Bad file descriptor"], 1)
+    }
+
+    fn finish_stream(
+        &mut self, cursor: &mut Cursor<'_>, opt: &ReadOptions<'_>, array: Option<&[u8]>,
+        targets: &[KBytes], map: bool, implicit: bool,
+    ) -> Result<u64, Fail> {
+        self.last_exit = 0;
+        let start = cursor.at;
+        let mut scan = Scan::new(opt);
+        let mut line = KBytes::new_in(&self.live);
+        let mut rows = KVec::new_in(&self.live);
+        let success = self.scan_stream(&mut scan, &mut line, &mut rows, cursor, opt, map, true)?.unwrap_or(false);
+        let commit = self.commit_stream(line, rows, opt, array, targets, map, implicit, success)?;
+        Ok(if commit { cursor.at } else { start })
+    }
+
+    #[inline(never)]
+    fn commit_stream(&mut self, line: KBytes, rows: KVec<KBytes>, opt: &ReadOptions<'_>, array: Option<&[u8]>,
+        targets: &[KBytes], map: bool, implicit: bool, success: bool) -> Result<bool, Fail> {
+        self.last_exit = 0;
+        if map {
+            if let Some(name) = array {
+                if opt.origin + (rows.len().saturating_sub(1) as u64) > MAX_SAFE_INT {
+                    self.input_diag(&[b"mapfile: invalid array origin"], 1)?;
+                    return Ok(false);
+                }
+                self.replace_stream_array(name, rows, opt.origin, true)?;
+            }
+        } else {
+            self.last_exit = i32::from(!success);
+            let raw = opt.raw || opt.exact.is_some();
+            let array = array.filter(|_| opt.exact.is_none());
+            if opt.exact.is_some() || implicit {
+                self.write_read_fields(targets, &line, &[(0, line.len())], raw)?;
+                return Ok(true);
+            }
+            let ifs = self.env.get(b"IFS").map_or(&b" \t\n"[..], |v| v.value.as_slice());
+            let pieces = fields(&line, ifs, raw, if array.is_some() { usize::MAX } else { targets.len().saturating_sub(1) },
+                self.shell.lim.vals[I_ARRAY_ELEMENTS], &self.live)?;
+            if let Some(name) = array {
+                let mut rows = KVec::with_capacity_in(pieces.len(), &self.live)?;
+                for &(a, b) in &pieces { rows.try_push(unescape(&line[a..b], raw, &self.live)?)?; }
+                self.replace_stream_array(name, rows, 0, false)?;
+            } else {
+                self.write_read_fields(targets, &line, &pieces, raw)?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn write_read_value(&mut self, name: &[u8], value: KBytes) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let (base, sub) = split_sub(name).map_or((name, None), |(base, sub)| (base, Some(sub)));
+        let assoc = self.arrays.is_assoc(base);
+        let index = match sub {
+            Some(sub) if !assoc => {
+                let idx = self.array_index(base, sub)?;
+                if idx > MAX_SAFE_INT { return Err(Fail::Elements); }
+                idx
+            }
+            _ => 0,
+        };
+        if let Some(array) = self.arrays.arrays.get_mut(base) {
+            return if assoc {
+                array.set_assoc(sub.map_or(&b"0"[..], strip_key_quotes), &value, false, cap, &self.live)
+            } else {
+                array.set_indexed(index, &value, false, cap, &self.live)
+            };
+        }
+        if sub.is_some() {
+            let mut array = ShellArray::Indexed(KVec::new_in(&self.live));
+            if let Some(value) = self.env.get(base) { array.set_indexed(0, &value.value, false, cap, &self.live)?; }
+            array.set_indexed(index, &value, false, cap, &self.live)?;
+            self.arrays.arrays.try_insert(bytes_in(base, &self.live)?, array)?;
+            return Ok(());
+        }
+        let exported = self.opts.allexport || self.arrays.has_attr(base, VarAttrs::EXPORTED)
+            || self.env.get(base).is_some_and(|e| e.exported);
+        let value = self.env.own_value(value, exported)?;
+        Ok(self.env.replace_shared(base, value)?)
+    }
+
+    fn write_read_fields(&mut self, targets: &[KBytes], line: &[u8], fields: &[(usize, usize)], raw: bool) -> Result<(), Fail> {
+        let mut undo = OrderedNames::new_in(&self.live);
+        let mut prior_arrays = KMap::new_in(&self.live);
+        if targets.len() > 1 {
+            for key in targets {
+                let key = split_sub(key).map_or(key.as_slice(), |(base, _)| base);
+                if let Some(array) = self.arrays.arrays.get(key) {
+                    if !prior_arrays.contains_key(key) {
+                        prior_arrays.try_insert(bytes_in(key, &self.live)?, array.try_clone_in(&self.live)?)?;
+                    }
+                } else if undo.get(key).is_none() {
+                    undo.insert(key, self.env.get(key).cloned())?;
+                }
+            }
+        }
+        let result = (|| {
+            for (i, name) in targets.iter().enumerate() {
+                let (a, b) = fields.get(i).copied().unwrap_or((0, 0));
+                let value = unescape(&line[a..b], raw, &self.live)?;
+                self.charge_work(Self::name_work(name.len(), self.env.len(), 1) as u64)?;
+                self.write_read_value(name, value)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            for (name, _) in undo.iter() { self.arrays.arrays.remove(name.bytes()); }
+            reserve_scope(|| self.restore_undo(undo));
+            for (name, old) in prior_arrays.iter_mut() {
+                if let Some(slot) = self.arrays.arrays.get_mut(name.as_slice()) { core::mem::swap(slot, old); }
+            }
+        }
+        result
+    }
 }
+
