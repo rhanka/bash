@@ -1,5 +1,6 @@
 //! `sed` script parser (spec L13 §5.2): commands, addresses, ranges and substitutions.
 use super::{Addr, Cmd, Op, Point, Program, Sub};
+use crate::fiber::{Fail, BYTE_CHUNK};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 
 const COMMAND_EXPECTED: &str = "command expected";
@@ -21,14 +22,22 @@ pub(crate) enum ParseFail {
     /// More script tokens than `maxArrayElements` allows; the caller makes it fatal.
     Tokens,
     Mem(MemError),
+    /// The script scan, its tokens or a pattern comparison ran out of work (§4.3.1).
+    Work,
 }
 
 /// Parses one script. `max_tokens` bounds commands, addresses, `{`, `}` and separators.
-pub(crate) fn run(s: &[u8], b: &Budget, max_tokens: u64) -> Result<Program, ParseFail> {
+pub(crate) fn run(
+    s: &[u8],
+    b: &Budget,
+    max_tokens: u64,
+    work: &mut impl FnMut(u64) -> Result<(), Fail>,
+) -> Result<Program, ParseFail> {
     let parser = Parser {
         s,
         pos: 0,
         b,
+        work,
         tokens: 0,
         max: max_tokens,
         open: KVec::new_in(b),
@@ -44,10 +53,11 @@ pub(crate) fn run(s: &[u8], b: &Budget, max_tokens: u64) -> Result<Program, Pars
     parser.run()
 }
 
-struct Parser<'a> {
+struct Parser<'a, W: FnMut(u64) -> Result<(), Fail>> {
     s: &'a [u8],
     pos: usize,
     b: &'a Budget,
+    work: &'a mut W,
     tokens: u64,
     max: u64,
     /// Indices of the open `{` commands.
@@ -55,8 +65,10 @@ struct Parser<'a> {
     prog: Program,
 }
 
-impl Parser<'_> {
+impl<W: FnMut(u64) -> Result<(), Fail>> Parser<'_, W> {
     fn run(mut self) -> Result<Program, ParseFail> {
+        // One work unit per scanned byte chunk, charged once for the whole script (§4.3.1).
+        self.charge((self.s.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
         loop {
             self.blanks();
             let Some(&c) = self.s.get(self.pos) else { break };
@@ -108,7 +120,13 @@ impl Parser<'_> {
         if self.tokens > self.max {
             return Err(ParseFail::Tokens);
         }
-        Ok(())
+        self.charge(1)
+    }
+
+    /// One unit of parser work reached the work budget (§4.3.1).
+    fn charge(&mut self, units: u64) -> Result<(), ParseFail> {
+        let work = &mut *self.work;
+        work(units).map_err(|_| ParseFail::Work)
     }
 
     fn diag(&self, text: &'static str, arg: &[u8]) -> ParseFail {
@@ -208,7 +226,7 @@ impl Parser<'_> {
             }
             b'/' => {
                 self.pos += 1;
-                let Some(pat) = self.until(b'/', true) else {
+                let Some(pat) = self.until(b'/', true)? else {
                     return Ok(Some(Point::Re(u32::MAX)));
                 };
                 Ok(Some(Point::Re(self.pattern(pat, false)?)))
@@ -238,26 +256,27 @@ impl Parser<'_> {
 
     /// Bytes up to the first unescaped `delim`, `None` when the script ends first. `\<delim>` is a
     /// literal `delim`, and with `brackets` a `delim` inside a bracket expression is not a delimiter.
-    fn until(&mut self, delim: u8, brackets: bool) -> Option<KBytes> {
+    /// A failed allocation is `Mem`, never a missing delimiter.
+    fn until(&mut self, delim: u8, brackets: bool) -> Result<Option<KBytes>, ParseFail> {
         let mut out = KBytes::new_in(self.b);
         let mut class = false;
         let mut leading = false;
         loop {
-            let c = *self.s.get(self.pos)?;
+            let Some(&c) = self.s.get(self.pos) else { return Ok(None) };
             self.pos += 1;
             if c == b'\\' {
-                let next = *self.s.get(self.pos)?;
+                let Some(&next) = self.s.get(self.pos) else { return Ok(None) };
                 self.pos += 1;
                 if next == delim && !class {
-                    out.try_push(delim).ok()?;
+                    out.try_push(delim).map_err(ParseFail::Mem)?;
                 } else {
-                    out.try_push(b'\\').ok()?;
-                    out.try_push(next).ok()?;
+                    out.try_push(b'\\').map_err(ParseFail::Mem)?;
+                    out.try_push(next).map_err(ParseFail::Mem)?;
                 }
                 continue;
             }
             if c == delim && !class {
-                return Some(out);
+                return Ok(Some(out));
             }
             if brackets {
                 if class {
@@ -270,30 +289,33 @@ impl Parser<'_> {
                     leading = true;
                 }
             }
-            out.try_push(c).ok()?;
+            out.try_push(c).map_err(ParseFail::Mem)?;
         }
     }
 
     /// A replacement: `\\` collapses to `\` before the escapes of §5.2 are expanded, so `\\n` is a
     /// backslash then `n` while `\n` is a newline.
-    fn replacement(&mut self, delim: u8) -> Option<KBytes> {
-        let rep = self.until(delim, false)?;
+    fn replacement(&mut self, delim: u8) -> Result<Option<KBytes>, ParseFail> {
+        let Some(rep) = self.until(delim, false)? else { return Ok(None) };
         let mut out = KBytes::new_in(self.b);
         let mut i = 0;
         while let Some(&c) = rep.get(i) {
-            out.try_push(c).ok()?;
+            out.try_push(c).map_err(ParseFail::Mem)?;
             i += if c == b'\\' && rep.get(i + 1) == Some(&b'\\') { 2 } else { 1 };
         }
-        Some(out)
+        Ok(Some(out))
     }
 
-    /// Index of `pat` in the pattern table, deduplicated, `u32::MAX` for the empty regex.
+    /// Index of `pat` in the pattern table, deduplicated, `u32::MAX` for the empty regex. Each
+    /// comparison is parser work (§4.3.1).
     fn pattern(&mut self, pat: KBytes, icase: bool) -> Result<u32, ParseFail> {
         if pat.is_empty() {
             self.prog.needs_empty = true;
             return Ok(u32::MAX);
         }
+        let work = &mut *self.work;
         for (i, known) in self.prog.pats.iter().enumerate() {
+            work(1).map_err(|_| ParseFail::Work)?;
             let known_icase = self.prog.icase.get(i).copied().unwrap_or(false);
             if known.as_slice() == pat.as_slice() && known_icase == icase {
                 return Ok(i as u32);
@@ -314,10 +336,10 @@ impl Parser<'_> {
             return Err(self.diag(INVALID_COMMAND, b"s"));
         }
         self.pos += 1;
-        let Some(pat) = self.until(delim, true) else {
+        let Some(pat) = self.until(delim, true)? else {
             return Err(self.diag(UNTERMINATED, b""));
         };
-        let Some(rep) = self.replacement(delim) else {
+        let Some(rep) = self.replacement(delim)? else {
             return Err(self.diag(UNTERMINATED, b""));
         };
         let (mut global, mut print, mut nth, mut icase) = (false, false, None, false);

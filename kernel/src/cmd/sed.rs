@@ -220,7 +220,13 @@ impl Frame {
             self.quiet = true;
         }
         let tokens = ctx.limits().vals[I_ARRAY_ELEMENTS];
-        let mut prog = match parse::run(self.script.as_slice(), ctx.live_budget(), tokens) {
+        // The parser charges its own work (§4.3.1): script scan, tokens and pattern comparisons.
+        let parsed = {
+            let budget = ctx.live_budget().clone();
+            let mut work = |units| ctx.charge_work(units);
+            parse::run(self.script.as_slice(), &budget, tokens, &mut work)
+        };
+        let mut prog = match parsed {
             Ok(prog) => prog,
             Err(parse::ParseFail::Diag(diag)) => {
                 support::write_stderr_parts(ctx, &[b"sed: ", diag.text.as_bytes(), diag.arg.as_slice(), b"\n"])?;
@@ -230,6 +236,7 @@ impl Frame {
                 return Err(support::limit(ctx, "sed", "token", tokens, false, "maxArrayElements"));
             }
             Err(parse::ParseFail::Mem(e)) => return Err(Fail::Mem(e)),
+            Err(parse::ParseFail::Work) => return Err(Fail::Work),
         };
         prog.quiet |= self.quiet;
         let mode = if self.extended { RegexMode::Extended } else { RegexMode::Basic(BreDialect::Sed) };
