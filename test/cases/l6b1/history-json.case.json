@@ -1,0 +1,13 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "divergence": "V43",
+  "id": "l6b1/history-json",
+  "steps": [
+    {
+      "script": "echo ESC; BASH_HISTORY='[\"a\\nb\",\"q\\\"x\",\"back\\\\slash\",\"tab\\there\",\"slash\\/y\",\"bell\\b\",\"ff\\f\",\"cr\\r\",\"\\u0041\\u00e9\",\"pair\\ud83d\\ude00\",\"lone\\ud83dX\",\"low\\ude00\",\"[br] {x}\"]'; history; echo rc:$?; echo RAWCTL; BASH_HISTORY='[\"a\tb\"]'; history; echo rc:$?; echo NUM; BASH_HISTORY='[1,-1,1.5,0,-0,1e21,1e-7,123456789012345678,1e999,-1e999,0.1,100]'; history; echo rc:$?; echo LIT; BASH_HISTORY='[true,false,null]'; history; echo rc:$?; echo COMP; BASH_HISTORY='[[1,2],{\"a\":1},[],{},[1,[2,null],true],\"x\"]'; history; echo rc:$?; echo NONARR; BASH_HISTORY='{}'; history; echo rc:$?; BASH_HISTORY='{\"a\":1}'; history; echo rc:$?; BASH_HISTORY='\"text\"'; history; echo rc:$?; history 2; echo rc:$?; BASH_HISTORY='42'; history; echo rc:$?; BASH_HISTORY='null'; history; echo rc:$?; history 1; echo rc:$?; BASH_HISTORY='true'; history; echo rc:$?; echo BAD; BASH_HISTORY='notjson'; history; echo rc:$?; BASH_HISTORY=''; history; echo rc:$?; BASH_HISTORY='   '; history; echo rc:$?; BASH_HISTORY='[\"a\"] trailing'; history; echo rc:$?; BASH_HISTORY='[\"a\",]'; history; echo rc:$?; BASH_HISTORY='[1,2'; history; echo rc:$?; BASH_HISTORY='[\"a\"]x'; history; echo rc:$?; echo WS; BASH_HISTORY='[ \"a\" , \"b\" ]'; history; echo rc:$?"
+    }
+  ],
+  "title": "history JSON parsing of BASH_HISTORY values"
+}
