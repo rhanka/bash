@@ -1,7 +1,7 @@
 //! Native unit tests for `compgen` (L6b-1 slice S5, spec 7 item 6): wordlist pipeline per
 //! step, generation order, exit matrix, `-F`/`-C` frames, and the candidate cap.
 use super::super::case_tests::{run, run_with};
-use super::{bytes_in, CompgenCollect, Fail, Fiber, HostReq, KVec, Opts, Outcome, Step};
+use super::{bytes_in, CompgenCollect, Fail, Fiber, HostReq, KVec, Opts, Outcome, ShellArray, Step};
 use crate::fiber::Status;
 use crate::fs::{Op, Vfs};
 use crate::mem::{Budget, KRc, LimitId};
@@ -323,6 +323,89 @@ fn path_split_charges_the_whole_path_before_materializing_dirs() -> Result<(), &
     let mut state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
     if !matches!(fiber.compgen_path_dirs(&mut state), Err(Fail::Work)) || !state.path_dirs.is_empty() {
         return Err("the PATH split must charge the full scan before materializing the first directory");
+    }
+    Ok(())
+}
+
+#[test]
+fn alias_generator_charges_long_names_before_copying() -> Result<(), &'static str> {
+    let mut key = b"BASH_ALIAS_".to_vec();
+    key.extend_from_slice(&[b'x'; 600]);
+    let mut probe = completion_fiber(b"", &[], &[])?;
+    probe.env.set(&key, b"echo hi", false).map_err(|_| "alias seed")?;
+    let mut before: u64 = 0;
+    for (name, _) in probe.env.iter() {
+        if name.bytes() == key.as_slice() {
+            break;
+        }
+        before += 1 + (name.bytes().len() / 256) as u64;
+    }
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", before + 1)], &[])?;
+    fiber.env.set(&key, b"echo hi", false).map_err(|_| "alias seed")?;
+    let state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+    let mut out = KVec::new_in(&fiber.live);
+    if !matches!(fiber.compgen_action_set(&state, b"alias", &mut out), Err(Fail::Work)) || !out.is_empty() {
+        return Err("a long alias name must exhaust work before its candidate is copied");
+    }
+    Ok(())
+}
+
+#[test]
+fn listing_set_charges_long_names_before_copying() -> Result<(), &'static str> {
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 2)], &[])?;
+    let mut state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+    let entry = bytes_in(&[b'y'; 768], &fiber.live).map_err(|_| "entry")?;
+    state.main_entries.try_push((entry, crate::fs::Kind::File)).map_err(|_| "entry")?;
+    let mut out = KVec::new_in(&fiber.live);
+    if !matches!(fiber.compgen_listing_set(&state, false, &mut out), Err(Fail::Work)) || !out.is_empty() {
+        return Err("a long directory candidate must exhaust work before it is copied");
+    }
+    Ok(())
+}
+
+#[test]
+fn path_names_charge_long_names_before_copying() -> Result<(), &'static str> {
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", 2)], &[])?;
+    let mut state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+    let mut list = KVec::new_in(&fiber.live);
+    let name = bytes_in(&[b'z'; 768], &fiber.live).map_err(|_| "name")?;
+    let stat = crate::fs::Stat { kind: crate::fs::Kind::File, size: 0, mode: 0o755, mtime_ms: 0, dev: 0, ino: 0 };
+    list.try_push((name, stat)).map_err(|_| "entry")?;
+    let res = Ok(crate::cmd::VfsReply::EntriesPlus(list));
+    if !matches!(state.store(&mut fiber, 1, res), Err(Fail::Work)) || !state.path_names.is_empty() {
+        return Err("a long PATH candidate must exhaust work before it is copied");
+    }
+    Ok(())
+}
+
+#[test]
+fn variable_generator_spends_no_second_scan_for_pipestatus() -> Result<(), &'static str> {
+    let seed = |fiber: &mut Fiber| -> Result<(), &'static str> {
+        for name in [b"PIPESTATUS".as_slice(), b"zarr".as_slice()] {
+            let key = bytes_in(name, &fiber.live).map_err(|_| "array name")?;
+            let arr = ShellArray::Indexed(KVec::new_in(&fiber.live));
+            fiber.arrays.arrays.try_insert(key, arr).map_err(|_| "array seed")?;
+        }
+        Ok(())
+    };
+    let mut probe = completion_fiber(b"", &[], &[])?;
+    seed(&mut probe)?;
+    let mut total: u64 = 0;
+    for (name, _) in probe.env.iter() {
+        total += 1 + (name.bytes().len() / 256) as u64;
+    }
+    for name in probe.arrays.arrays.keys() {
+        total += 1 + (name.len() / 256) as u64;
+    }
+    let mut fiber = completion_fiber(b"", &[("maxWorkUnits", total)], &[])?;
+    seed(&mut fiber)?;
+    let state = CompgenCollect::new(&fiber.live).map_err(|_| "completion state")?;
+    let mut out = KVec::new_in(&fiber.live);
+    if !matches!(fiber.compgen_action_set(&state, b"variable", &mut out), Ok(())) {
+        return Err("the variable generator must fit the exact prospective charges of its loops");
+    }
+    if !out.iter().any(|c| c.as_slice() == b"PIPESTATUS") {
+        return Err("a materialized PIPESTATUS array must be listed as a variable");
     }
     Ok(())
 }
