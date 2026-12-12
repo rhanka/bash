@@ -1,6 +1,6 @@
 {
   "case": "l6b1/history-json",
-  "caseHash": "f661a746d8bfb68f03c23dcf21add60a6e7b96e15736415517d3c14904fb44ed",
+  "caseHash": "820340dcf969ba1e1e250d5ec220131a566bfbeb6ca10193e01a99d498a77669",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",

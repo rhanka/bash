@@ -1,6 +1,6 @@
 {
   "case": "l6b1/history-empty",
-  "caseHash": "21152ab13e2241214de87f4d283eb037813d69396f8367b6fe45584ddd00a65a",
+  "caseHash": "6e3ef02c91311e7f14b49920f72282704c165f96673454c9fcd635fa4120f992",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:builtin:history",
