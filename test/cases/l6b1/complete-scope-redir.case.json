@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "",
+    "/w/b.txt": "",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/complete-scope-redir",
+  "steps": [
+    {
+      "script": "complete -W outer outcmd; (complete -W x y; complete -p y; echo in:$?) >redir.txt; echo rc:$?; complete -p y; echo a:$?; cat redir.txt; complete -p outcmd"
+    }
+  ],
+  "tags": [
+    "l6b1-s6",
+    "complete"
+  ],
+  "title": "complete registry isolation in a redirected subshell"
+}
