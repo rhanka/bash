@@ -733,12 +733,18 @@ A distance above 15 % goes to the owner with the table, before any size of `sh2`
   It is not a bound on the saving of a complete interpreter, in either direction: gzip size is not
   monotonic when code is added or removed, and the stages after D can merge handlers that exist at stage
   D. It is a diagnostic and the condition of checkpoint KD (7.3). It enters no row of section 6.
-- **Validity of the projection.** The projection exists only if neither condition below holds.
-  - `unproven`: `e_D > +0.15`, the fit underestimates the hold-out; or the hold-out is void.
+- **State of the projection.** Exactly one of four states, tested in this order.
   - `unstable`: a stage slope is zero or negative; or the central formula evaluated with `rho_min` and
     with `rho_max` gives savings that differ by more than `0.20 x SAVE_proj`.
+  - `unproven`: the hold-out is void; or `e_D > +0.15`, the fit underestimates the hold-out.
+  - `conservative`: `e_D < -0.15`, the fit overestimates the hold-out. `CORE_proj` and `CORE_pess` are
+    then upper readings of the core, and the two savings are lower readings.
+  - `confirmed`: `-0.15 <= e_D <= +0.15`. The hold-out agrees with the fit on both sides.
 
-  With `e_D < -0.15` the projection is kept and flagged as an upper reading of the core.
+  The projection exists in the states `confirmed` and `conservative`. What each state can support differs
+  (6.2). Only a `confirmed` projection can show that the saving is missed: a `conservative` one reads the
+  saving too low, so a low value proves nothing. A `conservative` projection can show that the saving is
+  reached, since its pessimistic reading is lower still.
 - **Programs.** `rho_cut = m_cut / w_cut`, which exists only if `w_cut >= 1,500 B` and `m_cut > 0`.
   `rho_wc = m_wc / w_wc` is reported only, since `wc` relies on a dedicated primitive. The report also
   gives `G_P` and the break-even count `F_P / (w_cut - m_cut)`: the number of commands like `cut` that pay
@@ -922,15 +928,25 @@ does not exist (5.3, 5.4) is false: such a row can only be `open`.
 
 | Id | Track | Quantity | `fail` if | `pass` if |
 |---|---|---|---|---|
-| Z1 | interpreter | saving on the whole core | the projection exists and `SAVE_proj` < 171,000 B | the projection exists and `SAVE_pess` >= 171,000 B |
+| Z1 | interpreter | saving on the whole core | the projection is `confirmed` and `SAVE_proj` < 171,000 B | the projection is `confirmed` or `conservative`, and `SAVE_pess` >= 171,000 B |
 | Z2 | interpreter | stage density `r`, fixed part `G_A` | `r` > 0.40, or `G_A` < 0 | `r` <= 0.25 and `G_A` >= 0 |
 | Z3 | programs | `rho_cut` | > 0.50 | <= 0.35 |
 | Z4 | programs | fixed part `F_P` | > 10,000 B | <= 5,000 B |
 
-A `fail` of Z1 therefore rests on one thing only: a projection that is neither `unproven` nor `unstable`,
-so a fit that the hold-out confirms, and that still misses the saving. With an `unproven` or `unstable`
-projection Z1 is `open` and the track is `inconclusive`, whatever the value of `SAVE_D`. `SAVE_D` is not a
-condition of any row: it is reported, and it can stop the track early (checkpoint KD, 7.3).
+States of Z1 by state of the projection (5.4):
+
+| Projection | Z1 can be `fail` | Z1 can be `pass` | Otherwise |
+|---|---|---|---|
+| `confirmed` | yes, on `SAVE_proj` | yes, on `SAVE_pess` | `open` |
+| `conservative` | no | yes, on `SAVE_pess` | `open` |
+| `unproven`, `unstable` | no | no | `open` |
+
+- A `fail` of Z1 rests on one thing only: a stable fit that the hold-out confirms within 15 % on both
+  sides, and that still misses the saving. A hold-out error on one side alone never rejects.
+- An `open` Z1 does not decide the track. The rule of 6.4 applies to all its rows: the track is `no-go`
+  if another row is `fail`, and `inconclusive` otherwise.
+- `SAVE_D` is not a condition of any row, whatever its value: it is reported, and it can stop the track
+  early (checkpoint KD, 7.3).
 
 Derivation (E).
 
@@ -1180,7 +1196,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 
 | Id | Risk | Tag | Control |
 |---|---|---|---|
-| K1 | Extrapolation from four stages to the whole language | U | hold-out stage D on fit modules that stay byte-identical; `unproven` rule of 5.4; pessimistic projection in Z1; `SAVE_D` kept out of the rows |
+| K1 | Extrapolation from four stages to the whole language | U | hold-out stage D on fit modules that stay byte-identical; four projection states of 5.4; a `fail` of Z1 only on a `confirmed` projection, a `pass` only on the pessimistic reading; `SAVE_D` kept out of the rows |
 | K2 | A defect in the reducer gives a wrong baseline | U | bounded closure rule with a named cause per pinned leader, else `invalid` (5.2); hand-built module tests of BC-2a and BC-2b; retention check PT7; inclusion check PT8 |
 | K3 | Kernel proliferation: programs need a dedicated primitive per command | U | admission rule of 4.8; `cut` restricted to generic primitives; primitive inventory in the report; `dF` charged in the hold-out of 6.5 |
 | K4 | `awk`, `sed`, `jq` are interpreters; as programs they would be interpreted twice | U | out of the program track; kept as Rust engines at their allocations (6.2) |
