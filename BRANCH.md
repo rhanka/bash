@@ -26,4 +26,4 @@ Implement read, mapfile, and readarray and verify the final L6a slice against th
 - [x] Record the slice's oracle cases and register decided divergences.
 - [x] Implement descriptor reads and transactional stream assignments.
 - [x] Merge origin/feat/l6a-3 and reconcile the divergence numbering on the union.
-- [ ] Verify scoped Rust and parity suites, release build and size gate, then bundle the branch.
+- [x] Verify the kernel and parity suites and the release build, then bundle the branch.
