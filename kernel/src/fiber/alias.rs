@@ -498,49 +498,7 @@ impl Fiber {
             }
             self.coverage.truncate(write);
         }
-        let mut multi_cov: Option<(usize, usize)> = None;
-        if !single {
-            // Eval-shaped value: emit the eval dispatch hits, replay the prefix
-            // hits (assignments before the command word) minus the outer
-            // SimpleCommand hit, then place every outer argument-expansion hit
-            // in a block that `AliasPop` rotates to the last entered statement's
-            // argument-expansion point, just before its dispatch hit (B2). The
-            // entered program suppresses its own word_glob hits for the rendered
-            // arguments (`alias_wg_defer`/`alias_wg_from` below).
-            let sc_id = crate::cmd::coverage_id("bash:cmd:SimpleCommand");
-            let cov_len = self.coverage.len();
-            let mut prefix: KVec<usize> = KVec::new_in(&self.scratch);
-            let mut arg_hits: KVec<usize> = KVec::new_in(&self.scratch);
-            for seg in 0..=cov_bounds.len() {
-                let from = (if seg == 0 { cov_mark } else { cov_bounds[seg - 1] }).clamp(cov_mark.min(cov_len), cov_len);
-                let to = (if seg < cov_bounds.len() { cov_bounds[seg] } else { cov_len }).clamp(from, cov_len);
-                for pos in from..to {
-                    let id = self.coverage[pos];
-                    if seg == 0 && pos == from && sc_id == Some(id) {
-                        continue;
-                    }
-                    if seg == 0 {
-                        prefix.try_push(id as usize)?;
-                    } else {
-                        arg_hits.try_push(id as usize)?;
-                    }
-                }
-            }
-            self.coverage.truncate(cov_mark.min(self.coverage.len()));
-            self.hit_coverage("bash:cmd:SimpleCommand")?;
-            self.hit_coverage("bash:expansion:word_glob")?;
-            self.hit_coverage("bash:builtin:eval")?;
-            for id in prefix.as_slice() {
-                self.hit_coverage_id(u16::try_from(*id).unwrap_or(0))?;
-            }
-            let arg_block_at = self.coverage.len();
-            for id in arg_hits.as_slice() {
-                self.hit_coverage_id(u16::try_from(*id).unwrap_or(0))?;
-            }
-            if shape.tail_ok && shape.tail_named {
-                multi_cov = Some((arg_block_at, self.coverage.len()));
-            }
-        }
+        let multi_cov = if !single { self.alias_multi_cov(cov_mark, cov_bounds, shape.tail_ok && shape.tail_named)? } else { None };
         let live_text = bytes_in(&text, &self.live)?;
         let (args_at, entered_at) = match multi_cov {
             Some(rec) => rec,
@@ -567,6 +525,47 @@ impl Fiber {
             self.vm.alias_wg_from = shape.tail_argc;
         }
         Ok(true)
+    }
+
+    /// Eval-shaped (non-single) coverage replay (B2): emit the eval dispatch
+    /// hits, replay the prefix hits (assignments before the command word)
+    /// minus the outer SimpleCommand hit, then place every outer
+    /// argument-expansion hit in a block that `AliasPop` rotates to the last
+    /// entered statement's argument-expansion point, just before its dispatch
+    /// hit. Returns the reorder record when the tail shape allows rotation.
+    #[inline(never)]
+    fn alias_multi_cov(&mut self, cov_mark: usize, cov_bounds: &[usize], tail_ok: bool) -> Result<Option<(usize, usize)>, Fail> {
+        let sc_id = crate::cmd::coverage_id("bash:cmd:SimpleCommand");
+        let cov_len = self.coverage.len();
+        let mut prefix: KVec<usize> = KVec::new_in(&self.scratch);
+        let mut arg_hits: KVec<usize> = KVec::new_in(&self.scratch);
+        for seg in 0..=cov_bounds.len() {
+            let from = (if seg == 0 { cov_mark } else { cov_bounds[seg - 1] }).clamp(cov_mark.min(cov_len), cov_len);
+            let to = (if seg < cov_bounds.len() { cov_bounds[seg] } else { cov_len }).clamp(from, cov_len);
+            for pos in from..to {
+                let id = self.coverage[pos];
+                if seg == 0 && pos == from && sc_id == Some(id) {
+                    continue;
+                }
+                if seg == 0 {
+                    prefix.try_push(id as usize)?;
+                } else {
+                    arg_hits.try_push(id as usize)?;
+                }
+            }
+        }
+        self.coverage.truncate(cov_mark.min(self.coverage.len()));
+        self.hit_coverage("bash:cmd:SimpleCommand")?;
+        self.hit_coverage("bash:expansion:word_glob")?;
+        self.hit_coverage("bash:builtin:eval")?;
+        for id in prefix.as_slice() {
+            self.hit_coverage_id(u16::try_from(*id).unwrap_or(0))?;
+        }
+        let arg_block_at = self.coverage.len();
+        for id in arg_hits.as_slice() {
+            self.hit_coverage_id(u16::try_from(*id).unwrap_or(0))?;
+        }
+        Ok(if tail_ok { Some((arg_block_at, self.coverage.len())) } else { None })
     }
 
     /// Pops one coverage reorder record at `AliasPop`. When `reorder`, moves the
