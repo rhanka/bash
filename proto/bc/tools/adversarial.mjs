@@ -1,10 +1,11 @@
 // The adversarial set of spec 4.9 with its generator, its seed and its assertions (4.9, 7.1): no trap,
-// no kernel error on any script input, memory under the limit. Frozen at the judges tag; only appended.
+// no kernel error on any script or byte input, memory under the limit. Frozen at the judges tag; only appended.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { instantiate } from "../../../dist/js/kernel/kernel.js";
 import { KernelPoisonedError } from "../../../host/core/errors.js";
 import { loadDir } from "./case.mjs";
+import { rng } from "./generate.mjs";
 
 export const SEED = 20260913;
 export const MIB = 1 << 20;
@@ -41,16 +42,19 @@ export function fixed() {
 /** The class `unsupported` cases of the corpus: every unsupported construct of 4.9. */
 export const unsupported = () => loadDir(fileURLToPath(new URL("../corpus/hand/", import.meta.url))).filter((c) => c.class === "unsupported");
 
-/** 10,000 random byte strings from the committed seed, each byte one character of a script (4.9). */
+/**
+ * 10,000 random byte strings from the committed seed (4.9), the bytes of a script: `bytes` is the raw
+ * form, handed to the byte-oriented entry of the kernel, and `script` the same bytes one per character,
+ * the form `Bash.exec` takes. The generator is the committed one of 3.7, and every byte value may occur.
+ */
 export function randomInputs(n = 10_000, seed = SEED) {
-  let s = seed >>> 0;
-  const next = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0);
+  const next = rng(seed);
   const out = [];
   for (let i = 0; i < n; i++) {
-    const len = 1 + (next() % 64);
-    let script = "";
-    for (let k = 0; k < len; k++) script += String.fromCharCode(next() % 256);
-    out.push({ id: `random-${i}`, script });
+    const len = 1 + Math.floor(next() * 64);
+    const bytes = new Uint8Array(len);
+    for (let k = 0; k < len; k++) bytes[k] = Math.floor(next() * 256);
+    out.push({ id: `random-${i}`, script: String.fromCharCode(...bytes), bytes });
   }
   return out;
 }
@@ -59,9 +63,41 @@ const bytes = (v) => enc.encode(v);
 /** The ceiling of the memory reading: the default profile, spelled out so the assertion can name it. */
 export const CEILING = 288 << 20;
 
+/** The embedded core, compiled once per check: the engine-level checks drive the kernel directly. */
+export const core = () => new WebAssembly.Module(readFileSync(new URL("../../../dist/js/kernel/kernel.core.wasm", import.meta.url)));
+
+/**
+ * The random byte strings through the byte-oriented entry of the kernel (`rawScript`): the parser reads
+ * the bytes as they are, invalid UTF-8 and NUL included, which `Bash.exec` cannot carry because it takes
+ * a string (4.9). Every input must end without a trap and without a kernel error, under the ceiling.
+ */
+export function rawChecks(inputs, ceiling = 64n << 20n) {
+  const { engine } = instantiate(() => core(), {}, undefined, {});
+  engine.configure(ceiling);
+  const vfs = engine.Vfs.create(1n << 20n);
+  const config = { limits: { profile: "micro", overrides: [] }, grants: { customCommands: false }, customCommands: [], env: [], defaultLayout: false, trace: false, coverage: false };
+  const shell = engine.Shell.create(vfs, config);
+  const failed = [];
+  for (const input of inputs) {
+    try {
+      const fiber = engine.Fiber.spawn(shell, undefined, { script: input.bytes, args: [], env: [], replaceEnv: false, rawScript: true });
+      let step = fiber.run(4096n);
+      // A host request is the clock: a zero reading answers it, as the facade would.
+      for (let i = 0; i < 16 && step.tag === "host-call"; i++) step = fiber.resume(step.val.epoch, { tag: "clock", val: { wallMs: 0n, monotonicNs: 0n } });
+      for (let i = 0; i < 16 && step.tag === "out-of-fuel"; i++) step = fiber.run(4096n);
+      if (step.tag !== "done" && step.tag !== "limit") failed.push({ id: input.id, detail: step.tag });
+    } catch (error) {
+      const what = error instanceof WebAssembly.RuntimeError ? "trap" : "kernel error";
+      failed.push({ id: input.id, detail: `${what}: ${error?.code ?? error?.name ?? error}` });
+    }
+  }
+  const usage = engine.usage();
+  return { failed, highWater: Number(usage.highWater), ceiling: Number(usage.ceiling) };
+}
+
 /** The engine-level checks: a stale epoch, a reply of the wrong kind, a resume without a request. */
 export async function abiChecks() {
-  const module = new WebAssembly.Module(readFileSync(new URL("../../../dist/js/kernel/kernel.core.wasm", import.meta.url)));
+  const module = core();
   const { engine } = instantiate(() => module, {}, undefined, {});
   engine.configure(64n << 20n);
   const vfs = engine.Vfs.create(1n << 20n);
@@ -103,6 +139,7 @@ export async function abiChecks() {
 /** The assertions of 4.9, as names the lot report cites. */
 export const ASSERTIONS = [
   "no trap and no kernel error on any script input",
+  "no trap and no kernel error on any byte string, invalid UTF-8 included",
   "every run returns streams and an integer status",
   "a limit result is exit 126 with the limit named in stderr",
   "memory stays under the configured ceiling",
