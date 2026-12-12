@@ -427,9 +427,10 @@ compile the statement, execute it, release its chunk unless a function or a loop
     tokens, every `run` has `W <= 1.05 x lambda x max(t, 1)`, under fuel 1, 7 and 4,096, command polls
     included. With the tick bound: `W <= 1.05 x lambda x (16 x fuel + s_last)`. `lambda` and the largest
     `s_last` of each command are reported.
-  - *Command steps.* A command that misses one of the two tests above misses it with the current VM too:
-    the step is its own code. It is listed with the measurement and goes to the owner (question Q12); it
-    is not repaired inside the experiment, where `kernel/src/cmd/` is read-only.
+  - *Command steps.* A Rust command that misses the work bound does native work that it does not charge.
+    It misses it with the current VM too: the step is its own code. It is listed with the measurement and
+    goes to the owner (question Q12); it is not repaired inside the experiment, where `kernel/src/cmd/`
+    is read-only.
   - *Resumable compile.* The statement of 100,000 tokens and the 1 MiB word compile under fuel 1 with the
     two bounds above, and give the same result as with unbounded fuel.
   - *Overflow.* With the tick counter preset within 8 of its maximum and unbounded fuel, the exec ends with
