@@ -24,6 +24,7 @@ classification, name/size/time ordering, plain and long layouts, recursion,
   - `kernel/src/cmd/mod.rs` (only the `COVERAGE_FEATURES.len()` literal)
   - `kernel/src/cmd/support/mod.rs` (only the two module declarations)
   - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only registry counts/lists)
+  - `test/l9b-s1-direct.test.mjs`, `test/l9b-s2-direct.test.mjs` (registry counts only)
   - `test/parity/exclusions.json` (only the slice's own entries; none needed
     on this base, Group D exclusions live in the parity test file)
   - `test/cases/l9b-s7/**`, `test/parity/l9b-s7.test.mjs`,
