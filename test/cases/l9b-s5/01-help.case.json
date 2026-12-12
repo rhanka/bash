@@ -1,0 +1,39 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/01-help",
+  "steps": [
+    {
+      "script": "rmdir --help"
+    },
+    {
+      "script": "mkdir --help"
+    },
+    {
+      "script": "rm --help"
+    },
+    {
+      "script": "touch --help"
+    },
+    {
+      "script": "chmod --help"
+    },
+    {
+      "script": "mktemp --help"
+    }
+  ],
+  "tags": [
+    "s5",
+    "mkdir",
+    "rmdir",
+    "rm",
+    "touch",
+    "chmod",
+    "mktemp"
+  ],
+  "title": "help texts and --help rejections"
+}

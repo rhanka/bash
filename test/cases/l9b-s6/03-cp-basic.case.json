@@ -1,0 +1,36 @@
+{
+  "id": "l9b-s6/03-cp-basic",
+  "title": "file to new, existing, directory and trailing slash",
+  "tags": [
+    "s6",
+    "cp"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "cp a.txt new.txt; cat new.txt"
+    },
+    {
+      "script": "cp modefile a.txt; cat a.txt"
+    },
+    {
+      "script": "cp a.txt d; cat d/a.txt"
+    },
+    {
+      "script": "cp b.txt d/; cat d/b.txt"
+    },
+    {
+      "script": "cp -p modefile p.txt; cat p.txt"
+    }
+  ]
+}

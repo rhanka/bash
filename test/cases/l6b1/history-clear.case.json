@@ -1,0 +1,13 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "divergence": "V45",
+  "id": "l6b1/history-clear",
+  "steps": [
+    {
+      "script": "BASH_HISTORY='[\"x\",\"y\"]'; history -c; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history -c extra; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history -awrnpdsc; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history -s -c; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history 1 -c; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history -x c; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history clean; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history -C; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history -- -c; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history -clean; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history -ac; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history -cc; echo rc:$?; echo v:$BASH_HISTORY; BASH_HISTORY='[\"x\",\"y\"]'; history -c2; echo rc:$?; echo v:$BASH_HISTORY"
+    }
+  ],
+  "title": "history clear forms versus listing forms"
+}

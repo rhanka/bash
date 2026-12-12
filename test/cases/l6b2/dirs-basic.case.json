@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/dirs-basic",
+  "title": "pushd, dirs and popd maintain the directory stack",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "dirs; pushd /; dirs; pwd; pushd /home; dirs; popd; dirs; popd; dirs; pwd"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "id": "l9b-s6/25-cp-dir-onto-file",
+  "title": "directory onto existing file and recursive file overwrite",
+  "tags": [
+    "s6",
+    "cp"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "cp -r d a.txt"
+    },
+    {
+      "script": "cp -r d/f.txt a.txt; cat a.txt"
+    },
+    {
+      "script": "cp -r d modefile"
+    },
+    {
+      "script": "cat modefile"
+    }
+  ]
+}

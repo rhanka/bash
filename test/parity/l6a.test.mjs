@@ -80,14 +80,14 @@ test("l6a/13-unset-scoping-cells-tempenv (V37): declare -p half deferred, scopin
   assert.deepEqual(await run('x=global; f(){ unset x; echo "in:$x"; }; x=temp f; echo "out:$x"'), ["in:global\nout:global\n", "", 0]);
 });
 
-test("l6a/40-div-unset-var-first (V42): variable first, function kept", async () => {
+test("l6a/40-div-unset-var-first (V48): variable first, function kept", async () => {
   assert.deepEqual(
     await run('both(){ echo fn_ok; }; both=val; unset both; echo "v=[${both-u}]"; both; unset -v both; both; unset both; both 2>/dev/null; echo "gone:$?"; declare decl_only; decl_only(){ echo fn2_ok; }; unset decl_only; decl_only'),
     ["v=[u]\nfn_ok\nfn_ok\ngone:127\nfn2_ok\n", "", 0],
   );
 });
 
-test("l6a/42-div-unset-nameref-flag (V43): unset -n removes the reference only", async () => {
+test("l6a/42-div-unset-nameref-flag (V49): unset -n removes the reference only", async () => {
   assert.deepEqual(
     await run('target=intact; declare -n ref=target; unset -n ref; echo "$target|[${ref-u}]"; declare -n r2=target; unset -nv r2; declare -n r3=target; unset -vn r3; echo "$target|[${r2-u}]|[${r3-u}]"'),
     ["intact|[u]\nintact|[u]|[u]\n", "", 0],
@@ -103,7 +103,7 @@ test("l6a/42-div-unset-nameref-flag (V43): unset -n removes the reference only",
   ]);
 });
 
-test("l6a/47-div-unset-subscript-bounds (V44): sparse negative subscript and MAX_SAFE_INT bound", async () => {
+test("l6a/47-div-unset-subscript-bounds (V50): sparse negative subscript and MAX_SAFE_INT bound", async () => {
   assert.deepEqual(
     await run('a=([0]=first [10]=last); unset \'a[-2]\'; echo "keep:${!a[*]}:${a[*]}"; unset \'a[-1]\'; echo "after:${!a[*]}:${a[*]}"; unset \'a[-12]\'; echo "oob:$?"'),
     ["keep:0 10:first last\nafter:0:first\noob:1\n", "bash: line 1: unset: [-12]: bad array subscript\n", 0],
@@ -115,7 +115,7 @@ test("l6a/47-div-unset-subscript-bounds (V44): sparse negative subscript and MAX
   ]);
 });
 
-test("l6a/57-div-unset-cross-frame-retire (V45): writes and second unset survive the return", async () => {
+test("l6a/57-div-unset-cross-frame-retire (V51): writes and second unset survive the return", async () => {
   assert.deepEqual(
     await run('x=G; w(){ unset x; x=W; }; f(){ local x=L; w; echo "in:$x"; }; f; echo "out:$x"; y=G; u(){ unset y; unset y; }; h(){ local y=L; u; echo "in:[${y-u}]"; }; h; echo "out:[${y-u}]"; a=(g1 g2); wa(){ unset a; a=(w1); }; fa(){ local -a a=(l1); wa; echo "in:${a[*]}"; }; fa; echo "out:${a[*]}"'),
     ["in:W\nout:W\nin:[u]\nout:[u]\nin:w1\nout:w1\n", "", 0],

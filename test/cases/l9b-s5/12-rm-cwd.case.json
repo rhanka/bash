@@ -1,0 +1,31 @@
+{
+  "cwd": "/home/user/d",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/12-rm-cwd",
+  "steps": [
+    {
+      "script": "rm f.txt"
+    },
+    {
+      "script": "rm -r sub"
+    },
+    {
+      "script": "rm ../a.txt"
+    },
+    {
+      "script": "rm ."
+    },
+    {
+      "script": "rm .."
+    }
+  ],
+  "tags": [
+    "s5",
+    "rm"
+  ],
+  "title": "rm from a fixture cwd"
+}

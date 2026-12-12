@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/pushd-noarg",
+  "title": "pushd with no operand rotates the stack or fails",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "pushd /; pushd; echo \"a:$?\"; pushd /home; pushd; dirs; pwd"
+    }
+  ]
+}

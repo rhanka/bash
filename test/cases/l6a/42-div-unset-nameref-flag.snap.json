@@ -1,6 +1,6 @@
 {
   "case": "l6a/42-div-unset-nameref-flag",
-  "caseHash": "1c57582b7b3e80f8c8b2a5d46ab98b5c52eaaa46458b3b9bb6463a5ab8a99267",
+  "caseHash": "5c4c9c143b017445b68ccab7d46e5707f49df6e63bda544b46163cdb5b33a414",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"

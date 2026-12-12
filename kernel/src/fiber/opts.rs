@@ -34,12 +34,34 @@ pub(self) fn nul_next<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
         None => Some(core::mem::take(rest)),
     }
 }
-pub(self) fn nul_lookup(mut table: &[u8], name: &[u8]) -> Option<usize> {
+pub(super) fn nul_lookup(mut table: &[u8], name: &[u8]) -> Option<usize> {
     let mut i = 0usize;
     while let Some(entry) = nul_next(&mut table) { if entry == name { return Some(i); } i = i.saturating_add(1); }
     None
 }
 pub(self) fn lookup_set_opt(name: &[u8]) -> Option<u8> { nul_lookup(SET_OPT_NAMES, name).and_then(|i| SET_OPT_KIND.get(i).copied()) }
+
+/// Leading `-x` clusters over `valid` letters: first operand index, bitmask by position in
+/// `valid`, and the last valid letter seen. Unknown letters are ignored.
+pub(super) fn scan_flags(args: &[KBytes], valid: &[u8]) -> (usize, u32, Option<u8>) {
+    let (mut idx, mut mask, mut last) = (0usize, 0u32, None);
+    while let Some(a) = args.get(idx) {
+        let s = a.as_slice();
+        if s == b"--" { idx += 1; break; }
+        if s.len() > 1 && s[0] == b'-' {
+            for &c in &s[1..] {
+                if let Some(bit) = valid.iter().position(|&v| v == c) {
+                    mask |= 1 << bit;
+                    last = Some(c);
+                }
+            }
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+    (idx, mask, last)
+}
 pub(self) fn set_opt_is_on(opts: &ShellOpts, kind: u8) -> bool { kind < 12 && opts.get_eff(kind) }
 
 fn push_dquoted(val: &[u8], out: &mut KBytes) -> Result<(), Fail> {
@@ -90,7 +112,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    pub(self) fn write_parts(&mut self, ch: Chan, parts: &[&[u8]]) -> Result<(), Fail> { for p in parts { self.write_out(ch, p)?; } Ok(()) }
+    pub(super) fn write_parts(&mut self, ch: Chan, parts: &[&[u8]]) -> Result<(), Fail> { for p in parts { self.write_out(ch, p)?; } Ok(()) }
     #[inline(never)]
     fn set_invalid(&mut self, arg: &[u8], is_name: bool) -> Result<(), Fail> {
         let suf: &[u8] = if is_name { b": invalid option name\n" } else { b": invalid option\n" };

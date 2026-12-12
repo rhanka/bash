@@ -5,7 +5,7 @@
     "l6a-2",
     "divergence"
   ],
-  "divergence": "V43",
+  "divergence": "V49",
   "steps": [
     {
       "script": "target=intact; declare -n ref=target; unset -n ref; echo \"$target|[${ref-u}]|${ref@a}\"; declare -n r2=target; unset -nv r2; declare -n r3=target; unset -vn r3; echo \"$target|[${r2-u}]|[${r3-u}]\""

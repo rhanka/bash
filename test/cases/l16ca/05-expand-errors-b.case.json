@@ -1,0 +1,26 @@
+{
+  "id": "l16ca/05-expand-errors-b",
+  "title": "expand help, option and file errors (part 2)",
+  "steps": [
+    {
+      "script": "expand -t 4,4",
+      "stdin": "\ta\n"
+    },
+    {
+      "script": "expand -t 3,1",
+      "stdin": "\ta\tb\n"
+    },
+    {
+      "script": "expand -t 4,",
+      "stdin": "\ta\n"
+    },
+    {
+      "script": "expand -t ,4",
+      "stdin": "\ta\n"
+    },
+    {
+      "script": "expand -t 4x",
+      "stdin": "\ta\n"
+    }
+  ]
+}
