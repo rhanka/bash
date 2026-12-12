@@ -1,7 +1,7 @@
 # Lot SZ-BC — Feasibility test of the bytecode core, built on spike C0 (`sh2`)
 
-Lot spec for a measured experiment, not for a shipped feature. Revision 5: it answers the blocking findings
-of the fourth review of PR #142 and keeps the experiment of revisions 2 to 4, built on the two spikes that
+Lot spec for a measured experiment, not for a shipped feature. Revision 6: it answers the blocking finding
+of the fifth review of PR #142 and keeps the experiment of revisions 2 to 5, built on the two spikes that
 already exist, C0 (PR #95, `sh2`) and B1 (PR #93, Rust families). Authorities: `rules/MASTER.md`;
 `spec/lots/SZ.md` ("SZ": budget tree of section 2, interpreter paths of section 6, gates of section 8,
 spikes of 6.4 and 9.2);
@@ -31,7 +31,7 @@ differ, section 11.2 lists the amendment. Nothing in SZ is amended before the ow
   - A track stopped at a checkpoint has no verdict (7.3). The fit modules are byte-identical at the
     freeze tag, or the hold-out is void (5.4). The adversarial set sits under the judges tag (7.1).
   - The program hold-out has denominator rules and charges every primitive it adds (6.5).
-- **What revision 5 changes.**
+- **What revision 5 changed.**
   - The work limit is tested per quantum and per command charge, never per poll. A command stops at
     its first positive yield check (4.5).
   - Byte identity of the nine fit modules has no fallback (5.4, PT19).
@@ -41,6 +41,12 @@ differ, section 11.2 lists the amendment. Nothing in SZ is amended before the ow
   - The heap sampler runs after every update of the allocator counter or of the budget counter, and
     separates the bytes that the exec owns from the net growth of the heap (5.7).
   - `dF` of the program hold-out is a difference of two modules reduced with one map (6.5).
+- **What revision 6 changes.**
+  - The freeze tag and lot BC-10 depend on the tracks that are complete, not on a fixed list of lots. A
+    track is `complete`, `stopped` or `not run`; every lot that does not run has a record (7.4).
+  - A checkpoint stops the tracks of its row only. The program track can reach a verdict on the stage C
+    loop with the interpreter track `stopped`, and the interpreter track can reach one with the program
+    track `stopped` or `not run` (6.1, 6.4, 7.3).
 - **Outcome.** One verdict table (section 6), backed by CI measurements. No byte of the shipped package
   changes.
 - **Branch.** Integration branch `spike/sz-bc`, started from `spike/sz-c0`; one branch per builder lot
@@ -1299,7 +1305,7 @@ kernel/src/mem/ceiling.rs            the sampler of 5.7, under cfg(feature = "sh
 kernel/src/mem/budget.rs             the sampler call after a budget update, under cfg(feature = "sh2-mem")
 proto/bc/corpus/**                   cases, generator, fixtures, replay list
 proto/bc/tools/**   proto/bc/test/** Node tools (reducer, harness, assembler) and node:test suites
-proto/bc/reports/**                  lot reports, thresholds file, fit file, verdict
+proto/bc/reports/**                  lot reports, thresholds file, track file, fit file, verdict
 .github/workflows/sz-bc.yml          lot BC-2c onward, only under exception EX2 (question Q2)
 ```
 
@@ -1379,6 +1385,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | K24 | A Rust command works for a whole step before the slice end or the work limit is tested, its step has no constant bound, or it works on after a positive yield check | M (read, `cut`) | composite bound, yield discipline and step table of 4.5; work limit tested per charge, never per poll; identical with the current VM; owner ruling Q12; routines of stage P have no such step |
 | K26 | A heap gap escapes the sampler: it opens at a budget update, or a release of earlier memory hides it in the net growth | U | a sample after every update of either counter; block set with `x` and `p`; identity `da = x - p` as a control (5.7) |
 | K25 | The probe routine and the retained machinery raise `F_P` above what two commands need | E | by design: `F_P` prices the whole shared machinery; the probe's image bytes are reported |
+| K27 | A lot is left out to avoid its gate, or the verdict of one track is read as a verdict on the other | — | two causes only for a skip, and records written by the conductor alone (7.4); a `stopped` track never receives a verdict (7.3); outcome rows of 6.4 for a `stopped` interpreter track |
 
 ## 11. Open questions and amendments
 
@@ -1390,9 +1397,9 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | Q2 | Evidence for the verdict | (a) one new workflow on the spike branch under exception EX2; (b) lane-machine runs accepted for this spike only | (a): SZ 8.1 stays intact |
 | Q3 | Content of the stages, if KA fails | (a) widen stage D or merge two stages; (b) accept a lower coverage: Z1 can then be `open` at best; (c) stop | (a) |
 | Q4 | Pipeline model of a rewrite | (a) sequential buffered stages as today; (b) concurrent stages with back-pressure | (a): today's model, and no scheduler in the loop |
-| Q5 | Budget of the experiment | (a) sixteen lots, at most 9,600 lines, five checkpoints; (b) interpreter track only: 8,000 lines; (c) stop at KB: 5,600 lines, and decide OD5 on stages A and B | (a) |
+| Q5 | Budget of the experiment | (a) sixteen lots, at most 9,600 lines, five checkpoints; (b) interpreter track only: 8,000 lines; the program track is `not run`, and its three lots have skip records (7.4); (c) stop at KB: 5,600 lines; no track is complete and no verdict of section 6 exists (7.4), so OD5 is decided on the preliminary rows of stages A and B | (a) |
 | Q6 | Relation to G-C0 and G-B1 | (a) this lot replaces the open criteria of G-C0, and G-B1 continues in PR #93; (b) G-C0 is judged first on the SZ 6.4 formula | (a): the SZ 6.4 basis is a function list |
-| Q7 | Program track | (a) run it; (b) drop it: commands are Rust families, as SZ plans | (a): it is the subject of the owner decision of 10/12 |
+| Q7 | Program track | (a) run it; (b) drop it: the track is `not run` (7.4), and commands are Rust families, as SZ plans | (a): it is the subject of the owner decision of 10/12 |
 | Q8 | After a `go` | (a) `spike/sz-bc` seeds the SZ slices C1 to C6 under a new plan; (b) rewrite from the findings, spike discarded | decide at DP-BC |
 | Q9 | Approved parity PRs (about 25 commands, +65,000 B) during the test | (a) continue on the current core; (b) pause until DP-BC | (b) for commands not yet started |
 | Q10 | PR #95 | (a) keep it as the record of stage B and correct the units of its body; (b) close it in favour of `spike/sz-bc` | (a) |
@@ -1408,7 +1415,8 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
   is `16 x fuel` ticks plus one command step (4.5).
 - **SZ 3.2, P2.** "Measured by" becomes this lot. The trigger is a `fail` or an `open` state of Z1.
 - **SZ 4.6.** After a `go` on the program track, the row "Commands in a bytecode DSL" moves from rejected to
-  measured for `cut` and `wc`, with the measured speed.
+  measured for `cut` and `wc`, with the measured speed. Not while the interpreter track is `stopped`
+  (6.4).
 - **SZ 4.2, 2.3.** Only after the hold-out of 6.5 meets its condition: a plain-command family becomes a
   program pack, and the allocations are recomputed from the measured ratios and `F_P`.
 - **SZ 8.3.** The M3b, M4 and M5 workloads and the slope rows L1 to L4 move to `bench/`.

@@ -69,6 +69,10 @@ protocol, the go/no-go thresholds, the builder lots and the open questions.
         sampler on both counters with exec-owned bytes, byte identity without fallback, `dF` against a
         control under the same map; editorial correction of 6.2.
   - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
+- [x] **Lot 6 — Revision 6 after the fifth review of PR #142**
+  - [x] Address the blocking finding B8: freeze tag and lot BC-10 conditional on the complete tracks,
+        stop and skip records for the lots that do not run, section 6 evaluated for complete tracks only.
+  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
 - [ ] **Lot N — Final validation**
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
