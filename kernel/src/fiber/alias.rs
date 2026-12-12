@@ -546,12 +546,17 @@ impl Fiber {
         let cov_len = self.coverage.len();
         let mut prefix: KVec<usize> = KVec::new_in(&self.scratch);
         let mut arg_hits: KVec<usize> = KVec::new_in(&self.scratch);
+        // The replay re-emits the outer SimpleCommand hit dropped below. An
+        // enclosing single-shape expansion may already have suppressed it
+        // (mixed chains): then the replay must not invent one (B8).
+        let mut dropped_sc = false;
         for seg in 0..=cov_bounds.len() {
             let from = (if seg == 0 { cov_mark } else { cov_bounds[seg - 1] }).clamp(cov_mark.min(cov_len), cov_len);
             let to = (if seg < cov_bounds.len() { cov_bounds[seg] } else { cov_len }).clamp(from, cov_len);
             for pos in from..to {
                 let id = self.coverage[pos];
                 if seg == 0 && pos == from && sc_id == Some(id) {
+                    dropped_sc = true;
                     continue;
                 }
                 if seg == 0 {
@@ -562,7 +567,9 @@ impl Fiber {
             }
         }
         self.coverage.truncate(cov_mark.min(self.coverage.len()));
-        self.hit_coverage("bash:cmd:SimpleCommand")?;
+        if dropped_sc {
+            self.hit_coverage("bash:cmd:SimpleCommand")?;
+        }
         self.hit_coverage("bash:expansion:word_glob")?;
         self.hit_coverage("bash:builtin:eval")?;
         for id in prefix.as_slice() {
