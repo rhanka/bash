@@ -104,6 +104,13 @@ and this list is the spec-issue report:
 - **Rollback**: revert the `fd_sched.rs` hunk; the `vm.rs` site alone then
   covers redir-free subshells and Case 48 fails only on its redir-carrying
   subshell steps.
+- **Approval status (review r2, finding B2)**: still outstanding. The
+  declaration above is not approval; the `fd_sched.rs` site is retained
+  because the recorded behaviour requires it, and review r2 asks for
+  explicit conductor approval under section 3.1. Behaviour is pinned by
+  Case 48, the r2 redirected-subshell oracle case
+  (`complete-scope-redir`), and a unit test, so the decision can be taken
+  on evidence either way. Rollback remains the one-hunk revert above.
 
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
@@ -158,3 +165,25 @@ and this list is the spec-issue report:
     is a lane edit (caps are never raised in this branch).
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
+- [x] **Lot 6 — Review r2 fix round (findings B2–B5; B1 waived by owner)**
+  - [x] B4: revert the shared `quote_ansi` refactoring of `quote_value` /
+    `quote_kv` in `xform.rs`; the file again differs from base only by the
+    section 4.7 `quote_shell_word` helper. No scope exception is claimed.
+  - [x] B3: prospective work charges in `complete.rs` for (a) the rendered
+    spec bytes copied per registration target, (b) the bytes moved by
+    `compopt` insert/remove `copy_within` edits, and (c) named-deletion
+    name examination (charged before comparison) plus the registry bytes
+    shifted by the removals (charged before mutation).
+  - [x] B5: rewrite the false-positive caps test so registration provably
+    completes (`registered` probe, limit calibrated between the measured
+    registration cost and the printing cost); add targeted caps tests for
+    multi-target registration copies, repeated large-suffix `compopt`
+    toggles, and named deletion before a large entry.
+  - [x] B2 behaviour: redirected-subshell registry isolation oracle case
+    (`test/cases/l6b1/complete-scope-redir`) recorded from the reference
+    plus a unit test through the `fd_sched.rs` site
+    (`(complete -W x y) >file; complete -p y`). Formal approval of
+    BR06b1-EX1 remains a conductor decision (see exception section).
+  - [x] Merged `origin/main` (merge trains 1 and 2) at `b972982687` plus a
+    one-line `cfg(test)` merge-resolution fix; size gate re-run on the
+    merged tree with R6 kept at or below the ceiling of 21.
