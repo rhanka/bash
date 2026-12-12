@@ -856,22 +856,42 @@ Each script runs on a fresh instance of `K[M]`, once per interpreter. `K[M]` is 
   compile stack, the chunks, the pool, the frames and the buffers (point PT17). `b` is the `used` counter
   of the budget that `maxLiveBytes` caps for the top-level exec; a nested evaluation charges a child of
   it, so its bytes are in `b` too (M, read: `mem/budget.rs`). Neither counter belongs to an interpreter.
+  `a` changes only in the four entry points of the wrapper, and a budget counter only in
+  `Budget::charge` and `Budget::release` (M, read).
 - **One baseline.** The harness calls the existing `usage()` immediately before the exec. In `K[M]` that
   call also arms the sampler. It returns `a0`; the budget of the exec does not exist yet, so `b0 = 0`.
   Every later value is a difference from that one instant: `da = a - a0` and `db = b`. Bytes allocated
   for the exec before its budget exists, such as its lifted arguments, are thus inside `da`.
-- **Synchronized samples.** The sampler runs after every update of the allocator counter: allocation,
-  reallocation and release. It reads `a` and `b` in the same call and forms `u = da - db`, the live bytes
-  of the exec that the limit does not count at that instant. A charge precedes its allocation and a
-  release follows its deallocation (M, read: `alloc_charged`, `free_charged`), so the order of the two
-  updates can lower a sample of `u` and never raise it.
-- **Readings.** Over all samples of the exec: `A = max da` (gated), `B = max db` and `U = max u`, with
-  the sample index of each maximum. `U` is a maximum of synchronized differences, not a difference of two
-  maxima. Since `da = db + u` at every sample, `A <= maxLiveBytes + U`: the limit bounds the live bytes of
-  the exec up to `U`. The readings leave through a reserved entry of the result environment (point PT18).
-- **Controls.** Whenever the exec raises the allocator's own `high-water`, that value minus `a0` equals
-  `A`. The smallest `maxLiveBytes` at which the exec succeeds, found by bisection, equals `B` (point
-  PT12). A script that misses either control has no heap row until the sampler is repaired.
+- **Blocks of the exec.** `da` is the net growth of the heap, not the live bytes of the exec: an exec
+  that releases a block allocated before the baseline lowers it. The sampler therefore keeps the set of
+  the blocks allocated since arming, in memory that `a` does not count (point PT21). A release of a
+  block outside that set is a release of earlier memory. A reallocation of such a block releases it and
+  makes a block of the exec at the new size. Two sums follow:
+  - `x`, the live bytes of the blocks allocated since arming: what the exec owns;
+  - `p`, the bytes of earlier blocks released since arming.
+- **Synchronized samples.** The sampler runs after every update of either counter: an allocation, a
+  reallocation or a release in the wrapper, and every `Budget::charge` and `Budget::release` that changes
+  `b`. One call reads `a`, `b`, `x` and `p` together and forms two gaps:
+  - `u = x - db`, the live bytes owned by the exec that the limit does not count at that instant;
+  - `u_net = da - db`, the same on the net growth.
+
+  Every change of either counter is followed by a sample, so every value that the pair takes during the
+  exec is sampled. The maxima below are exact, and they rest on no assumption about the order of a
+  charge and its allocation. Where a charge precedes its allocation and a release follows its
+  deallocation (M, read: `alloc_charged`, `free_charged`), the state in between reads lower. Where code
+  does the reverse, or releases a charge while the block stays live, the gap exists at that instant and
+  the sample taken after the budget update holds it.
+- **Readings.** Over all samples of the exec: `A = max da` (gated), `X = max x`, `B = max db`,
+  `U = max u` (gated) and `U_net = max u_net`, with the sample index of each maximum, and the final `p`.
+  `U` is a maximum of synchronized differences, not a difference of two maxima. Since `x = db + u` at
+  every sample, `X <= maxLiveBytes + U`: the limit bounds the live bytes that the exec owns up to `U`.
+  Since `p >= 0`, `A <= X` and `U_net <= U`. When `p` stays 0 the two pairs are equal; otherwise both
+  are reported, and the row uses `U`. The readings leave through a reserved entry of the result
+  environment (point PT18).
+- **Controls.** At every sample `da = x - p`. Whenever the exec raises the allocator's own `high-water`,
+  that value minus `a0` equals `A`. The smallest `maxLiveBytes` at which the exec succeeds, found by
+  bisection, equals `B` (point PT12). A script that misses a control has no heap row until the sampler
+  is repaired.
 
 The size of memory 0 after the exec is reported with them.
 
@@ -987,7 +1007,7 @@ CI jobs. No row is evaluated on a single job.
 | V3 | interpreter | slopes L1 to L4, `k`, `sh2 / cur` | > 1.50 on any | <= 1.10 on each |
 | V4 | interpreter | M4g, `k`, `sh2 / cur` (call path) | > 1.30 | <= 1.05 |
 | V5 | interpreter | M1, M2, M5: `new-only / cur-only` and `new-only* / cur-only` | > 1.10 on any | <= 1.00 on each, and parts (a) and (b) of the SZ 8.3 rule hold for `new-only` |
-| V6 | interpreter | MEM1, MEM2 and the growth per iteration of MEM3, reading `A`: `sh2 / cur`; synchronized gap `U` of `sh2` on MEM1 and MEM2 | a ratio > 1.50, or `U` above both the `U` of `cur` and 0.25 x `A` | each ratio <= 1.00, and `U` at most the larger of the `U` of `cur` and 0.10 x `A` |
+| V6 | interpreter | MEM1, MEM2 and the growth per iteration of MEM3, reading `A`: `sh2 / cur`; synchronized gap `U` of `sh2` on MEM1 and MEM2, on the bytes that the exec owns (5.7) | a ratio > 1.50, or `U` above both the `U` of `cur` and 0.25 x `A` | each ratio <= 1.00, and `U` at most the larger of the `U` of `cur` and 0.10 x `A` |
 | V7 | programs | M4p `cut`, slope per line, `k`, `prog / nat` | > 1.50 | <= 1.10 |
 | V8 | programs | M4p `wc`, slope per line, `k`, `prog / nat` | > 1.50 | <= 1.10 |
 | V9 | both | `e` against `ref`: M3a, M3b, L1 to L4 and M4g with `sh2` and `cur`; M4p with `prog` and `nat` | `sh2 / ref` or `prog / ref` > 1.00 | at most 1.10 x `cur / ref`, or 1.10 x `nat / ref` |
@@ -1100,7 +1120,7 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
 | BC-2a | instrumenter, coverage and counting modes; map reader | BC-0 | — | 600 | `node --test` on hand-built modules: valid, same results, exact counts |
 | BC-2b | reducer, areas, retention set, closure rule with the pin list, stub | BC-2a | BC-1 | 600 | `node --test` on hand-built modules; then `C[A]` is a valid module on corpus A |
 | BC-2c | baseline report; workflow file | BC-2b, BC-1 | — | 200 | calibration gate KA, from CI |
-| BC-3 | speed and heap harness of 5.6 and 5.7: timings `k` and `e`, equal-conditions counters, rounds, slope and control rules, paired sampler (feature `sh2-mem`) with its two controls, thresholds check | BC-1, BC-2c | — | 700 | a CI table for `cur`, `base` and `ref` with every validity rule evaluated; judges tag |
+| BC-3 | speed and heap harness of 5.6 and 5.7: timings `k` and `e`, equal-conditions counters, rounds, slope and control rules, paired sampler (feature `sh2-mem`) on both counters, with its block set and its three controls, thresholds check | BC-1, BC-2c | — | 700 | a CI table for `cur`, `base` and `ref` with every validity rule evaluated; judges tag |
 | BC-4a | machine of 4.3; selector; resumable compilation; quanta, meters and limits | BC-0 | BC-2a | 900 | `cargo test` with the feature: slicing and limit invariance, tick bound with the reserved limit, overflow, resumable compile, stale epoch; work bound with the counting mode |
 | BC-4b | interface of 4.6 and its adapter; variable store; removal of the hard-coded commands | BC-4a | — | 600 | `echo`, `cat` on a host mount and `grep` pass through the facade with `sh2`; suspension matrix; poll-boundary invariance; tick and work bounds on command polls, with the step table and the yield-discipline record of the fourteen commands for Q12 |
 | BC-5 | corrections N1 to N13; rejection contract | BC-4b, BC-1 | BC-2c, BC-3 | 800 | corpora A and B and the replay set pass on `sh2`; every test of 4.5; EVOL D4 tests; checkpoint KB |
@@ -1151,6 +1171,7 @@ kernel/src/fiber.rs                  selector and driver hook, under cfg(feature
                                      registration of 5.7, under cfg(feature = "sh2-mem")
 kernel/src/fiber/syntax.rs           the visibility change already recorded as BR78-EX1
 kernel/src/mem/ceiling.rs            the sampler of 5.7, under cfg(feature = "sh2-mem")
+kernel/src/mem/budget.rs             the sampler call after a budget update, under cfg(feature = "sh2-mem")
 proto/bc/corpus/**                   cases, generator, fixtures, replay list
 proto/bc/tools/**   proto/bc/test/** Node tools (reducer, harness, assembler) and node:test suites
 proto/bc/reports/**                  lot reports, thresholds file, fit file, verdict
@@ -1199,6 +1220,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | PT17 | On a fresh instance, `usage()` gives `high-water` and `used` that cover every allocation of the exec | wrap the allocator entry points with the instrumenter of 5.2 and count live bytes in the instrumented module |
 | PT18 | In `K[M]`, `usage()` arms the sampler and a reserved entry of the result environment carries its readings, with no ABI change; the top-level budget of the exec can be registered from `fiber.rs` | arm the sampler at the first allocation after `usage()` returns; carry the readings in a trace event of the feature build |
 | PT19 | A stage build is byte-identical at the fit tag and at the freeze tag when only code under `sh2-d` or `sh2-p` was added in between | none: the hold-out is void (5.4). The lot reports the first section that differs, as a diagnostic for the owner decision on a new hold-out |
+| PT21 | In `K[M]` the sampler keeps the set of the blocks allocated since arming in memory that the counter `a` does not see, and `Budget::charge` and `Budget::release` call the sampler | keep the set and the two calls in the instrumented module of 5.2, as in the fallback of PT17; a script whose identity `da = x - p` fails has no heap row |
 | PT20 | With `sh2` selected, `should_yield` is a test of the tick count against the slice end that charges nothing, obtained from `fiber.rs` alone: today `CmdCtx::should_yield` calls `Fiber::tick`, which consumes one fuel credit | report the call path that needs a change under `kernel/src/cmd/`; lot BC-4b stops, and the change goes to the owner with Q12 |
 | PT13 | Each of the 120 replay ids lies inside stage B | an id outside stage B is listed and required at the first stage that contains it; an id outside stage D is replaced in the branch file before BC-5, with the reason |
 
@@ -1230,6 +1252,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | K22 | The retention construct or the pruned current interpreter distorts a whole-file difference | U | control of 5.3; same construct in every module; second reading with `N*[n]` |
 | K23 | A repair of stage A to C code after the fit tag voids the hold-out, and Z1 stays `open` | U | generated set G and the adversarial set run in every lot from BC-5; stages D and P additive under their features; a new hold-out stage by owner decision (5.4) |
 | K24 | A Rust command works for a whole step before the slice end or the work limit is tested, its step has no constant bound, or it works on after a positive yield check | M (read, `cut`) | composite bound, yield discipline and step table of 4.5; work limit tested per charge, never per poll; identical with the current VM; owner ruling Q12; routines of stage P have no such step |
+| K26 | A heap gap escapes the sampler: it opens at a budget update, or a release of earlier memory hides it in the net growth | U | a sample after every update of either counter; block set with `x` and `p`; identity `da = x - p` as a control (5.7) |
 | K25 | The probe routine and the retained machinery raise `F_P` above what two commands need | E | by design: `F_P` prices the whole shared machinery; the probe's image bytes are reported |
 
 ## 11. Open questions and amendments
