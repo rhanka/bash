@@ -692,31 +692,53 @@ impl Fiber {
             None => bytes_in(b" \t\n", &self.live)?,
         };
         self.charge_work(1 + (ifs.len() / BYTE_CHUNK) as u64)?;
-        let mut units = KVec::new_in(&self.live);
-        let mut at = 0usize;
-        while at < ifs.len() {
-            let (cp, w) = decode_scalar(&ifs, at);
-            at += w;
-            if (0x1_0000..0x11_0000).contains(&cp) {
-                let v = cp - 0x1_0000;
-                units.try_push((0xD800 + (v >> 10)) as u16)?;
-                units.try_push((0xDC00 + (v & 0x3FF)) as u16)?;
+        // Delimiter units: a stack array for the common tiny IFS, a bitmap past eight units
+        // (the `Delimiters::load` shape, so no new owned-type drop instantiation appears).
+        let mut small = [0u16; 8];
+        let mut small_len = 0usize;
+        let mut bits = KBytes::new_in(&self.live);
+        {
+            let mut add = |u: u16| -> Result<(), Fail> {
+                if !bits.is_empty() {
+                    bits[(u >> 3) as usize] |= 1 << (u & 7);
+                    return Ok(());
+                }
+                if small[..small_len].contains(&u) {
+                    return Ok(());
+                }
+                if let Some(slot) = small.get_mut(small_len) {
+                    *slot = u;
+                    small_len += 1;
+                    return Ok(());
+                }
+                bits = KBytes::with_capacity_in(0x10000 / 8, &self.live)?;
+                bits.try_resize(0x10000 / 8, 0)?;
+                for &s in &small {
+                    bits[(s >> 3) as usize] |= 1 << (s & 7);
+                }
+                bits[(u >> 3) as usize] |= 1 << (u & 7);
+                Ok(())
+            };
+            let mut at = 0usize;
+            while at < ifs.len() {
+                let (cp, w) = decode_scalar(&ifs, at);
+                at += w;
+                if (0x1_0000..0x11_0000).contains(&cp) {
+                    let v = cp - 0x1_0000;
+                    add((0xD800 + (v >> 10)) as u16)?;
+                    add((0xDC00 + (v & 0x3FF)) as u16)?;
+                } else {
+                    add((cp & 0xFFFF) as u16)?;
+                }
+            }
+        }
+        let is_delim = |u: u16| {
+            if bits.is_empty() {
+                small[..small_len].contains(&u)
             } else {
-                units.try_push((cp & 0xFFFF) as u16)?;
+                bits[(u >> 3) as usize] & (1 << (u & 7)) != 0
             }
-        }
-        units.as_mut_slice().sort_unstable();
-        let mut write = 0usize;
-        for read in 0..units.len() {
-            let u = units[read];
-            if write == 0 || units[write - 1] != u {
-                units[write] = u;
-                write += 1;
-            }
-        }
-        units.truncate(write);
-        self.compgen_charge_sort(units.len())?;
-        let is_delim = |u: u16| units.as_slice().binary_search(&u).is_ok();
+        };
         self.charge_work(1 + (list.len() / BYTE_CHUNK) as u64)?;
         let mut toks = KVec::new_in(&self.live);
         let mut cur = KBytes::new_in(&self.live);
