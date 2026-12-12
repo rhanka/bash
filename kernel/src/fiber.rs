@@ -31,6 +31,7 @@ mod param_tests;
 mod subst_tests;
 mod prompt;
 #[cfg(feature = "sh2")]
+#[allow(dead_code)] // no caller until the selector and driver hook of lot BC-4a
 mod sh2;
 mod split;
 mod syntax;
