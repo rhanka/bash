@@ -455,16 +455,23 @@ behaviour is today's core on the corpus.
   it (E). A primitive with one user is dedicated: it is compiled by that command's feature, so its bytes
   fall into that command's cost (5.3), and it is listed as evidence for risk K3. `cut` may use generic
   primitives only.
-- **Command table.** Feature `sh2-p` adds the routine machinery and the generic primitives, with an empty
-  image. `sh2-p-wc` and `sh2-p-cut` each add one routine (and `KCOUNT` for `wc`) and map the name to it in
-  the sorted table of 4.6. No file under `kernel/src/cmd/` changes: the Rust code of a replaced command
-  leaves a module through the reducer, as the area `A_x` of its exclusive functions (5.2).
-- **Builds.** All six have the stage C interpreter, the same ABI and the same command names. Each passes
-  corpus P, streams and side effects, with `sh2` selected.
+- **Shared machinery.** Feature `sh2-p` compiles the routine machinery and every generic primitive, in the
+  area `A_prog` (5.2), with the probe routine below. `sh2-p-wc` and `sh2-p-cut` add no function and no
+  opcode to `A_prog`: each adds one routine to the image and maps the command name to it in the sorted
+  table of 4.6, and `sh2-p-wc` adds `KCOUNT` in its own area. No file under `kernel/src/cmd/` changes: the
+  Rust code of a replaced command leaves a module through the reducer, as the area `A_x` of its exclusive
+  functions (5.2).
+- **Probe routine.** One routine under the reserved name `sh2-probe`, present in the image of the five
+  builds `P0` to `P2`. It executes every opcode of stage P and every generic primitive and prints a
+  checked result. Its cases run on those five builds, and a unit test counts the opcodes that the probe
+  executes: each stage P opcode at least once. The machinery is thus reachable and working in `P0`, where
+  no command uses it, so neither the compiler nor the optimizer can drop a part of it.
+- **Builds.** All six have the stage C interpreter, the same ABI and, `sh2-probe` apart, the same command
+  names. Each passes corpus P, streams and side effects, with `sh2` selected.
 
-| Build | Routines in the image | `wc` served by | `cut` served by | Rust code in the file |
+| Build | Command routines in the image | `wc` served by | `cut` served by | Rust code in the file |
 |---|---|---|---|---|
-| `NAT` | no machinery | Rust | Rust | `wc`, `cut` |
+| `NAT` | no machinery, no probe | Rust | Rust | `wc`, `cut` |
 | `P0` | none | Rust | Rust | `wc`, `cut` |
 | `P1a` | `wc` | routine | Rust | `wc`, `cut` |
 | `P1` | `wc` | routine | Rust | `cut` |
@@ -472,7 +479,9 @@ behaviour is today's core on the corpus.
 | `P2` | `wc`, `cut` | routine | routine | neither |
 
 `NAT` is the retained-native build and `P2` the program-replacement build. Each step of the chain changes
-one thing, so each cost and each saving of 5.3 is a difference of two working modules.
+one thing, so each cost and each saving of 5.3 is a difference of two working modules. Two rules of 5.2
+keep everything else equal along the chain: the functions of `A_prog` are retained in the five builds
+`P0` to `P2`, and the six modules are reduced with one map of `A_old`.
 
 ### 4.9 Security position
 
@@ -504,7 +513,7 @@ Every artefact is built from one commit with the compiler pin, the release profi
 | `C[n]` | current module of stage n: `K0` with area `A_old` reduced to what corpus n executes | sizes; engine `cur-only` |
 | `N[n]` | replacement module of stage n: `K[n]` with `A_old` reduced to what corpus n executes when `sh2` is selected, and `A_new` whole | sizes; engine `new-only` |
 | `N*[n]` | `N[n]` with `A_new` reduced by the same rule | second reading; engine `new-only*` |
-| chain of 4.8 | the six stage P builds, reduced like `N[C]` on corpora C and P | program sizes |
+| chain of 4.8 | the six stage P builds: `A_old` reduced by the one chain map of 5.2, `A_new` whole | program sizes |
 | `stub(X)` | a module whose functions of area X are replaced by `unreachable` | diagnostic only |
 
 A **measured module** passes its corpus after optimization (streams and side effects), carries the
@@ -542,7 +551,8 @@ two interpreters. `nat` and `prog` run the same interpreter and differ only by t
    in every module (point PT16); `K0` with that construct is written `K0r`. The commands, the engines and
    the ABI code are thus the same functions in all modules of a comparison, whatever each interpreter
    reaches. In a chain build, `R` loses the area `A_x` of each replaced command, and those functions are
-   stubbed: the module passes corpus P, which shows that nothing reaches them.
+   stubbed: the module passes corpus P, which shows that nothing reaches them. In the five builds `P0` to
+   `P2`, `R` gains every function of `A_prog`: the shared program machinery is a root in each of them.
 5. **Closure rule.** The reduced module must validate and give the expected results on its corpus under
    the four slicings. When a case fails:
    - a diagnostic twin, in which each inserted `unreachable` first stores its identifier, names the leader
@@ -561,9 +571,23 @@ two interpreters. `nat` and `prog` run the same interpreter and differ only by t
 7. **Stub.** `stub(X)` is the reduction of area X with an empty map, with the retention set. It must
    validate and instantiate. It is a diagnostic.
 
-Areas: `A_old` = `fiber/**` and `fiber.rs` without `fiber/sh2*`; `A_new` = `fiber/sh2*`; `A_cmd` =
+Areas: `A_old` = `fiber/**` and `fiber.rs` without `fiber/sh2*`; `A_new` = `fiber/sh2*`; `A_prog` = the
+part of `A_new` that holds the routine machinery and the generic primitives (`fiber/sh2/prog*`); `A_cmd` =
 `cmd/**`; `A_x` = the functions of one command x that no other command uses; `A_eng` = `regex/**`,
 `glob/**`, `fs.rs`, `format/**`, `num/**`; `A_abi` = `glue/**`, `bindings/**` and the `wit-bindgen` origin.
+
+**One map for the chain.** The six builds of 4.8 share one reduction of `A_old`.
+
+- **Union.** The instrumented twin of each build runs corpora C and P with `sh2` selected, under the four
+  slicings; the five builds `P0` to `P2` also run the probe cases. The chain map is the union of the six
+  coverage maps over `A_old`, keyed by function name and leader ordinal. It is committed in the lot report.
+- **One reduction.** Every module of the chain is reduced with that map and with no other. The six modules
+  keep the same leaders of `A_old`; a module keeps some that its own runs never reached.
+- **Precondition, checked by the tool.** The six named twins hold the same functions of `A_old`, each with
+  the same sequence of leaders. A function that differs between two twins is kept whole in the six modules
+  and listed.
+- **Closure.** The closure rule applies to each module under the common map. A pinned leader joins the map,
+  so the six modules.
 
 The reducer applies no proportional rule and attributes no data. Nothing is subtracted as a floor: read-only
 data, the bytecode image and the retained Rust code stay inside every measured file.
@@ -580,12 +604,18 @@ is the size of the module of the same name.
 | `n_n` | size of `N[n]` | `sh2` at stage n, in a whole core |
 | `G_n` | `c_n - n_n` | saving of the replacement at stage n |
 | `s_AB`, `s_BC`, `s_CD` | `(n_B - n_A) / (c_B - c_A)`, and so on | bytes of `sh2` per byte of today's interpreter, per stage step |
-| `F_P` | `p0 - nat` | routine machinery and generic primitives, empty image |
+| `F_P` | `p0 - nat` | the whole shared machinery: routine machinery, every generic primitive, probe routine; no command routine |
 | `m_wc`, `m_cut` | `p1a - p0`, `p2a - p1` | cost of adding one program: routine, image bytes, table entry, dedicated primitive |
 | `w_wc`, `w_cut` | `p1a - p1`, `p2a - p2` | bytes that leave the file with the Rust command |
 | `G_P` | `nat - p2` | saving of the program replacement, as built |
 
 - **Identity.** `G_P = w_wc + w_cut - m_wc - m_cut - F_P`, exactly: the six builds form one chain.
+- **Attribution along the chain.** The five builds `P0` to `P2` hold the same functions of `A_prog`, checked
+  on the twins optimized with names kept (point PT7), and the six modules hold the same leaders of `A_old`.
+  A step of the chain therefore differs from the previous one by what it adds or removes, and by no
+  difference of pruning. No shared primitive can fall into `m_wc` or `m_cut`: every generic primitive is
+  already in `P0`, and `cut` uses no other. `F_P` contains the probe routine; its image bytes are reported
+  and are not subtracted.
 - **Denominators.** A ratio exists only if its denominator is large enough: at least 6,000 B for each of
   `c_B - c_A`, `c_C - c_B` and `c_D - c_C`; at least 1,500 B for `w_cut`; `c_full - c_D` above zero. A ratio
   that does not exist passes no row and fails no row (6.2).
