@@ -1,40 +1,40 @@
-{"id":"d/arith-mul","stage":"D","class":"ok","script":"echo $((3*4))","expect":{"out":"12\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-div","stage":"D","class":"ok","script":"echo $((7/2))","expect":{"out":"3\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-mod","stage":"D","class":"ok","script":"echo $((7%3))","expect":{"out":"1\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-prec","stage":"D","class":"ok","script":"echo $((1+2*3))","expect":{"out":"7\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-paren","stage":"D","class":"ok","script":"echo $(((1+2)*3))","expect":{"out":"9\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-hex","stage":"D","class":"ok","script":"echo $((0x1f))","expect":{"out":"31\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-cmp","stage":"D","class":"ok","script":"echo $((3>2)) $((3<2))","expect":{"out":"1 0\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-eq","stage":"D","class":"ok","script":"echo $((3==3)) $((3!=3))","expect":{"out":"1 0\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-bit","stage":"D","class":"ok","script":"echo $((6&3)) $((6|3)) $((6^3)) $((~0))","expect":{"out":"2 7 5 -1\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-shift","stage":"D","class":"ok","script":"echo $((1<<3)) $((16>>2))","expect":{"out":"8 4\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-ternary","stage":"D","class":"ok","script":"echo $((1?2:3))","expect":{"out":"2\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-assign","stage":"D","class":"ok","script":"v=1; echo $((v+=2)); echo $v","expect":{"out":"3\n3\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/arith-preincr","stage":"D","class":"ok","script":"v=1; echo $((++v)); echo $v","expect":{"out":"2\n2\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/double-paren","stage":"D","class":"ok","script":"((v=5)); echo $v","expect":{"out":"5\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/cond-lt","stage":"D","class":"ok","script":"[[ a < b ]] && echo yes","expect":{"out":"yes\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/cond-z","stage":"D","class":"ok","script":"v=; [[ -z $v ]] && echo empty","expect":{"out":"empty\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/cond-n","stage":"D","class":"ok","script":"v=x; [[ -n $v ]] && echo set","expect":{"out":"set\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/cond-int","stage":"D","class":"ok","script":"[[ 3 -gt 2 ]] && echo gt","expect":{"out":"gt\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/cond-file","stage":"D","class":"ok","script":"touch f; [[ -f f ]] && echo file","expect":{"out":"file\n","err":"","exit":0,"vfs":{"/home/user/f":{"k":"file","b":""}}}}
-{"id":"d/cond-dir","stage":"D","class":"ok","script":"mkdir d; [[ -d d ]] && echo dir","expect":{"out":"dir\n","err":"","exit":0,"vfs":{"/home/user/d":{"k":"directory"}}}}
-{"id":"d/cond-exists","stage":"D","class":"ok","script":"[[ -e nope ]] || echo missing","expect":{"out":"missing\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/cond-and","stage":"D","class":"ok","script":"[[ a == a && b == b ]] && echo both","expect":{"out":"both\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/cond-or","stage":"D","class":"ok","script":"[[ a == b || c == c ]] && echo either","expect":{"out":"either\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/cond-not","stage":"D","class":"ok","script":"[[ ! a == b ]] && echo ne","expect":{"out":"ne\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/param-assign","stage":"D","class":"ok","script":"echo ${u:=def}; echo $u","expect":{"out":"def\ndef\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/param-plus","stage":"D","class":"ok","script":"v=1; echo ${v:+set} ${u:+unset}","expect":{"out":"set\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/param-question","stage":"D","class":"ok","script":"v=1; echo ${v:?missing}","expect":{"out":"1\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/param-len","stage":"D","class":"ok","script":"v=abcd; echo ${#v}","expect":{"out":"4\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/param-prefix","stage":"D","class":"ok","script":"v=abcd; echo ${v#ab} ${v##a}","expect":{"out":"cd bcd\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/param-slice","stage":"D","class":"ok","script":"v=abcde; echo ${v:1:3}","expect":{"out":"bcd\n","err":"","exit":0,"vfs":{}}}
-{"id":"d/err-arith-div-zero","stage":"D","class":"err","script":"echo $((1/0))","expect":{"out":"","err":"bash: division by 0\n","exit":1,"vfs":{}}}
-{"id":"d/err-arith-syntax","stage":"D","class":"err","script":"echo $((1+))","expect":{"out":"","err":"bash: syntax error: operand expected (error token is \"+\")\n","exit":1,"vfs":{}}}
-{"id":"d/err-param-question-unset","stage":"D","class":"err","script":"echo ${u:?missing}","expect":{"out":"","err":"bash: missing\n","exit":1,"vfs":{}}}
-{"id":"d/err-cond-int-invalid","stage":"D","class":"err","script":"[[ a -gt 2 ]]","expect":{"out":"","err":"","exit":1,"vfs":{}}}
-{"id":"d/err-cond-syntax","stage":"D","class":"err","script":"[[ a == a","expect":{"out":"","err":"bash: syntax error: Parse error at 1:10: Expected DBRACK_END, got EOF\n","exit":2,"vfs":{}}}
-{"id":"d/err-param-question-command","stage":"D","class":"err","script":"[[ -z $u ]] && echo ${u:?missing}","expect":{"out":"","err":"bash: missing\n","exit":1,"vfs":{}}}
-{"id":"d/err-limit-string","stage":"D","class":"err","script":"v=$(printf 'aaaaaaaaaaaaaaaaaaaa'); echo ok","limits":{"maxStringLength":8},"expect":{"out":"","err":"bash: word expansion: string length limit exceeded (8 bytes)\n","exit":126,"vfs":{}}}
-{"id":"d/err-cond-empty-op","stage":"D","class":"err","script":"[[ a -gt ]]","expect":{"out":"","err":"bash: syntax error: Parse error at 1:12: Expected DBRACK_END, got EOF\n","exit":2,"vfs":{}}}
-{"id":"d/err-arith-mod-zero","stage":"D","class":"err","script":"echo $((5%0))","expect":{"out":"","err":"bash: division by 0\n","exit":1,"vfs":{}}}
-{"id":"d/err-limit-live","stage":"D","class":"err","script":"x=$(printf 'aaaaaaaaaaaaaaa'); echo ok","limits":{"maxLiveBytes":100},"expect":{"out":"","err":"bash: execution: live byte limit exceeded (100 bytes)\n","exit":126,"vfs":{}}}
+{"id":"d/arith-mul","stage":"D","class":"ok","script":"echo $((3*4))","expect":{"out":"12\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-div","stage":"D","class":"ok","script":"echo $((7/2))","expect":{"out":"3\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-mod","stage":"D","class":"ok","script":"echo $((7%3))","expect":{"out":"1\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-prec","stage":"D","class":"ok","script":"echo $((1+2*3))","expect":{"out":"7\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-paren","stage":"D","class":"ok","script":"echo $(((1+2)*3))","expect":{"out":"9\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-hex","stage":"D","class":"ok","script":"echo $((0x1f))","expect":{"out":"31\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-cmp","stage":"D","class":"ok","script":"echo $((3>2)) $((3<2))","expect":{"out":"1 0\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-eq","stage":"D","class":"ok","script":"echo $((3==3)) $((3!=3))","expect":{"out":"1 0\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-bit","stage":"D","class":"ok","script":"echo $((6&3)) $((6|3)) $((6^3)) $((~0))","expect":{"out":"2 7 5 -1\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-shift","stage":"D","class":"ok","script":"echo $((1<<3)) $((16>>2))","expect":{"out":"8 4\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-ternary","stage":"D","class":"ok","script":"echo $((1?2:3))","expect":{"out":"2\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-assign","stage":"D","class":"ok","script":"v=1; echo $((v+=2)); echo $v","expect":{"out":"3\n3\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/arith-preincr","stage":"D","class":"ok","script":"v=1; echo $((++v)); echo $v","expect":{"out":"2\n2\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/double-paren","stage":"D","class":"ok","script":"((v=5)); echo $v","expect":{"out":"5\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/cond-lt","stage":"D","class":"ok","script":"[[ a < b ]] && echo yes","expect":{"out":"yes\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/cond-z","stage":"D","class":"ok","script":"v=; [[ -z $v ]] && echo empty","expect":{"out":"empty\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/cond-n","stage":"D","class":"ok","script":"v=x; [[ -n $v ]] && echo set","expect":{"out":"set\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/cond-int","stage":"D","class":"ok","script":"[[ 3 -gt 2 ]] && echo gt","expect":{"out":"gt\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/cond-file","stage":"D","class":"ok","script":"touch f; [[ -f f ]] && echo file","host":true,"cwd":"/w","expect":{"out":"file\n","err":"","exit":0,"hreq":[{"k":"write-file","path":"/w/f","b":"","offset":0,"truncate":true,"mtimeMs":0}],"host":{"/w/f":{"k":"file","b":""}},"vfs":{"mount":"host"}}}
+{"id":"d/cond-dir","stage":"D","class":"ok","script":"mkdir d; [[ -d d ]] && echo dir","expect":{"out":"dir\n","err":"","exit":0,"host":null,"vfs":{"/home/user/d":{"k":"directory"}}}}
+{"id":"d/cond-exists","stage":"D","class":"ok","script":"[[ -e nope ]] || echo missing","expect":{"out":"missing\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/cond-and","stage":"D","class":"ok","script":"[[ a == a && b == b ]] && echo both","expect":{"out":"both\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/cond-or","stage":"D","class":"ok","script":"[[ a == b || c == c ]] && echo either","expect":{"out":"either\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/cond-not","stage":"D","class":"ok","script":"[[ ! a == b ]] && echo ne","expect":{"out":"ne\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/param-assign","stage":"D","class":"ok","script":"echo ${u:=def}; echo $u","expect":{"out":"def\ndef\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/param-plus","stage":"D","class":"ok","script":"v=1; echo ${v:+set} ${u:+unset}","expect":{"out":"set\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/param-question","stage":"D","class":"ok","script":"v=1; echo ${v:?missing}","expect":{"out":"1\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/param-len","stage":"D","class":"ok","script":"v=abcd; echo ${#v}","expect":{"out":"4\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/param-prefix","stage":"D","class":"ok","script":"v=abcd; echo ${v#ab} ${v##a}","expect":{"out":"cd bcd\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/param-slice","stage":"D","class":"ok","script":"v=abcde; echo ${v:1:3}","expect":{"out":"bcd\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"d/err-arith-div-zero","stage":"D","class":"err","script":"echo $((1/0))","expect":{"out":"","err":"bash: division by 0\n","exit":1,"host":null,"vfs":{}}}
+{"id":"d/err-arith-syntax","stage":"D","class":"err","script":"echo $((1+))","expect":{"out":"","err":"bash: syntax error: operand expected (error token is \"+\")\n","exit":1,"host":null,"vfs":{}}}
+{"id":"d/err-param-question-unset","stage":"D","class":"err","script":"echo ${u:?missing}","expect":{"out":"","err":"bash: missing\n","exit":1,"host":null,"vfs":{}}}
+{"id":"d/err-cond-int-invalid","stage":"D","class":"err","script":"[[ a -gt 2 ]]","expect":{"out":"","err":"","exit":1,"host":null,"vfs":{}}}
+{"id":"d/err-cond-syntax","stage":"D","class":"err","script":"[[ a == a","expect":{"out":"","err":"bash: syntax error: Parse error at 1:10: Expected DBRACK_END, got EOF\n","exit":2,"host":null,"vfs":{}}}
+{"id":"d/err-param-question-command","stage":"D","class":"err","script":"[[ -z $u ]] && echo ${u:?missing}","expect":{"out":"","err":"bash: missing\n","exit":1,"host":null,"vfs":{}}}
+{"id":"d/err-limit-string","stage":"D","class":"err","script":"v=$(printf 'aaaaaaaaaaaaaaaaaaaa'); echo ok","limits":{"maxStringLength":8},"expect":{"out":"","err":"bash: word expansion: string length limit exceeded (8 bytes)\n","exit":126,"limit":"maxStringLength","host":null,"vfs":{}}}
+{"id":"d/err-cond-empty-op","stage":"D","class":"err","script":"[[ a -gt ]]","expect":{"out":"","err":"bash: syntax error: Parse error at 1:12: Expected DBRACK_END, got EOF\n","exit":2,"host":null,"vfs":{}}}
+{"id":"d/err-arith-mod-zero","stage":"D","class":"err","script":"echo $((5%0))","expect":{"out":"","err":"bash: division by 0\n","exit":1,"host":null,"vfs":{}}}
+{"id":"d/err-limit-live","stage":"D","class":"err","script":"x=$(printf 'aaaaaaaaaaaaaaa'); echo ok","limits":{"maxLiveBytes":100},"expect":{"out":"","err":"bash: execution: live byte limit exceeded (100 bytes)\n","exit":126,"limit":"maxLiveBytes","host":null,"vfs":{}}}
