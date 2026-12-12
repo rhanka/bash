@@ -91,8 +91,8 @@ fn set_flag(o: &mut Opts, c: u8) -> bool {
 #[allow(dead_code)]
 struct Frame {
     opts: Opts, args: KVec<KBytes>, op_idx: KVec<usize>, given: usize, phase: u8, idx: usize,
-    in_flight: Option<VfsAccess>, diags: KVec<u8>, out: KVec<u8>,
-    pos: usize, checked: bool, fail2: bool, emitted: bool,
+    in_flight: Option<VfsAccess>, diags: KVec<KBytes>, out: KVec<u8>,
+    pos: usize, checked: bool, diag_len: usize, emitted: bool,
     cur_path: KBytes,
     dir_scanned: bool, dir_err: Option<Code>,
     sub: u8, entries: KVec<Entry>, order: KVec<usize>, follow_idx: usize, now_ms: i64,
@@ -103,6 +103,7 @@ struct Frame {
 
 struct DirJob {
     path: KBytes,
+    operand: usize,
     depth: u32,
     headed: bool,
     dir_stat: Stat,
@@ -110,6 +111,15 @@ struct DirJob {
 
 #[allow(dead_code)]
 impl Frame {
+    fn diag(&mut self, operand: usize, path: &[u8], code: Code) -> Result<(), Fail> {
+        if let Some(buf) = self.diags.as_mut_slice().get_mut(operand) {
+            let start = buf.len();
+            push_diag(buf, self.opts.dir, path, code)?;
+            self.diag_len = self.diag_len.saturating_add(buf.len() - start);
+        }
+        Ok(())
+    }
+
     fn append_block(&mut self, block: &[u8]) -> Result<(), Fail> {
         if block.is_empty() { return Ok(()); }
         if self.emitted { self.out.try_push(b'\n')?; }
@@ -171,7 +181,7 @@ impl Frame {
                         if eff.kind != Kind::Dir { continue; }
                         let path = bytes_in(&e.name, ctx.live_budget())?;
                         let headed = self.opts.recursive || self.given > 1;
-                        self.stack.try_push(DirJob { path, depth: 0, headed, dir_stat: eff })?;
+                        self.stack.try_push(DirJob { path, operand: e.operand, depth: 0, headed, dir_stat: eff })?;
                     }
                 }
             }
@@ -212,7 +222,7 @@ impl Frame {
                 path.try_extend_from_slice(&self.cur.path)?;
                 path.try_push(b'/')?;
                 path.try_extend_from_slice(&e.name)?;
-                self.stack.try_push(DirJob { path, depth: self.cur.depth.saturating_add(1), headed: true, dir_stat: e.followed.unwrap_or(e.node) })?;
+                self.stack.try_push(DirJob { path, operand: self.cur.operand, depth: self.cur.depth.saturating_add(1), headed: true, dir_stat: e.followed.unwrap_or(e.node) })?;
             }
         }
         Ok(())
@@ -240,7 +250,7 @@ impl Frame {
             let w = 1 + (1 + name.len() as u64).saturating_mul(passes);
             self.trav_work = self.trav_work.saturating_add(w);
             ctx.charge_work(w)?;
-            self.entries.try_push(Entry { name, node: st, followed: None, pseudo: false })?;
+            self.entries.try_push(Entry { name, node: st, followed: None, pseudo: false, operand: 0 })?;
         }
         Ok(())
     }
@@ -267,8 +277,8 @@ impl Frame {
         }
         if self.opts.all == 2 {
             let dir_stat = self.cur.dir_stat;
-            self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true })?;
-            self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true })?;
+            self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true, operand: 0 })?;
+            self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true, operand: 0 })?;
         }
         self.order.clear();
         for i in 0..self.entries.len() { self.order.try_push(i)?; }
@@ -292,6 +302,9 @@ impl Frame {
             match self.phase {
                 0 => {
                     if self.idx < self.op_idx.len() {
+                        if self.diags.len() == self.idx {
+                            self.diags.try_push(KBytes::new_in(ctx.live_budget()))?;
+                        }
                         let p = bytes_in(self.typed_at(self.idx), ctx.live_budget())?;
                         let lstat = self.sub == 1;
                         match self.stat_step(ctx, outcome.take(), &p, !lstat)? {
@@ -301,19 +314,18 @@ impl Frame {
                                     self.sub = 0;
                                     if let Some(e) = self.entries.as_mut_slice().last_mut() { e.followed = Some(e.node); e.node = stat; }
                                 } else if self.opts.classify {
-                                    self.entries.try_push(Entry { name: p, node: stat, followed: None, pseudo: false })?;
+                                    self.entries.try_push(Entry { name: p, node: stat, followed: None, pseudo: false, operand: self.idx })?;
                                     self.sub = 1;
                                     continue;
                                 } else {
-                                    self.entries.try_push(Entry { name: p, node: stat, followed: None, pseudo: false })?;
+                                    self.entries.try_push(Entry { name: p, node: stat, followed: None, pseudo: false, operand: self.idx })?;
                                 }
                             }
                             StatStep::Done(Err(code)) => {
                                 if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
                                 self.sub = 0;
                                 if !lstat {
-                                    self.fail2 = true;
-                                    push_diag(&mut self.diags, self.opts.dir, &p, code)?;
+                                    self.diag(self.idx, &p, code)?;
                                 }
                             }
                         }
@@ -341,8 +353,7 @@ impl Frame {
                                         Ok(p) => self.cur_path = p,
                                         Err(code) => {
                                             if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
-                                            self.fail2 = true;
-                                            push_diag(&mut self.diags, false, &job.path, code)?;
+                                            self.diag(job.operand, &job.path, code)?;
                                             continue;
                                         }
                                     }
@@ -403,8 +414,8 @@ impl Frame {
                             }
                             if let Some(code) = self.dir_err {
                                 if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
-                                self.fail2 = true;
-                                push_diag(&mut self.diags, false, &self.cur.path, code)?;
+                                let path = core::mem::replace(&mut self.cur.path, KBytes::new_in(ctx.live_budget()));
+                                self.diag(self.cur.operand, &path, code)?;
                                 self.sub = 0;
                             } else {
                                 self.prepare_directory(ctx)?;
@@ -440,27 +451,34 @@ impl Frame {
                     }
                 }
                 _ => {
-                    let buf: &[u8] = if self.phase == 3 { &self.out } else { &self.diags };
+                    let stdout = self.phase == 3;
                     if !self.checked {
                         self.checked = true;
-                        if !ctx.fiber.out_len_ok(buf.len() as u64) { return Err(Fail::Output); }
+                        let len = if stdout { self.out.len() } else { self.diag_len };
+                        if !ctx.fiber.out_len_ok(len as u64) { return Err(Fail::Output); }
                     }
+                    let buf = if stdout { &self.out } else if let Some(buf) = self.diags.get(self.idx) {
+                        buf
+                    } else {
+                        return Ok(CmdPoll::Done(if self.diag_len > 0 { 2 } else { 0 }));
+                    };
+                    if ctx.should_yield() { return Ok(CmdPoll::Yield); }
                     if self.pos < buf.len() {
-                        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
                         let end = self.pos.saturating_add(BYTE_CHUNK).min(buf.len());
                         if let Some(s) = buf.get(self.pos..end) {
-                            if self.phase == 3 { ctx.stdout(s)?; } else { ctx.stderr(s)?; }
+                            if stdout { ctx.stdout(s)?; } else { ctx.stderr(s)?; }
                         }
                         self.pos = end;
                         continue;
                     }
-                    if self.phase == 3 {
+                    self.pos = 0;
+                    if stdout {
                         self.phase = 4;
-                        self.pos = 0;
+                        self.idx = 0;
                         self.checked = false;
-                        continue;
+                    } else {
+                        self.idx += 1;
                     }
-                    return Ok(CmdPoll::Done(if self.fail2 { 2 } else { 0 }));
                 }
             }
         }
@@ -610,13 +628,13 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let mut frame = Frame {
         opts, args, op_idx, given, phase: 0, idx: 0, in_flight: None,
         diags: KVec::new_in(budget), out: KVec::new_in(budget),
-        pos: 0, checked: false, fail2: false, emitted: false,
+        pos: 0, checked: false, diag_len: 0, emitted: false,
         cur_path: KBytes::new_in(budget),
         dir_scanned: false, dir_err: None,
         sub: 0, entries: KVec::new_in(budget), order: KVec::new_in(budget), follow_idx: 0,
         now_ms: ctx.fiber.shell.virt_ms.get() as i64, clock_asked: false, clock_done: false,
         stack: KVec::new_in(budget),
-        cur: DirJob { path: KBytes::new_in(budget), depth: 0, headed: false, dir_stat: pseudo_stat() },
+        cur: DirJob { path: KBytes::new_in(budget), operand: 0, depth: 0, headed: false, dir_stat: pseudo_stat() },
         trav_entries: 0, trav_work: 0,
     };
     let poll = frame.run(ctx, None)?;
@@ -651,6 +669,7 @@ struct Entry {
     node: Stat,
     followed: Option<Stat>,
     pseudo: bool,
+    operand: usize,
 }
 
 fn pseudo_stat() -> Stat {

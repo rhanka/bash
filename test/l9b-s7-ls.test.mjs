@@ -111,3 +111,23 @@ test("l9b-s7 mounted realpath ENOSPC terminates the command", async () => {
   assert.match(r.stderr, /memory/i);
   assert.equal(reads, 0);
 });
+
+test("l9b-s7 mounted listing errors follow operand order after stdout", async () => {
+  const ram = new InMemoryFs({ "/a/inside": "", "/z/inside": "", "/ok": "" });
+  const reads = [];
+  const fs = {
+    stat: ram.stat.bind(ram),
+    lstat: ram.lstat.bind(ram),
+    realpath: ram.realpath.bind(ram),
+    async readdirWithFileTypes(path) {
+      reads.push(path);
+      throw new Error("EACCES: injected listing failure");
+    },
+  };
+  const r = await new Bash({ cwd: "/", fs }).exec("ls z missing a ok");
+  assert.deepEqual(reads, ["/a", "/z"]);
+  assert.equal(r.exitCode, 2);
+  assert.equal(r.stdout, "ok\n");
+  assert.equal(r.stderr,
+    "ls: z: Permission denied\nls: missing: No such file or directory\nls: a: Permission denied\n");
+});
