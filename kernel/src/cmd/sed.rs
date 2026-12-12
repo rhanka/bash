@@ -257,6 +257,8 @@ impl Frame {
         let operands = core::mem::replace(&mut self.operands, KVec::new_in(ctx.live_budget()));
         let mut inputs = Inputs::new(ctx, "sed", operands, Dash::Stdin)?;
         inputs.set_aggregate(self.aggregate);
+        // §2.3: the first unreadable operand ends the command, so a later limit cannot mask it.
+        inputs.set_stop_on_failure();
         self.inputs = Some(inputs);
         self.phase = Phase::Inputs;
         Ok(None)
