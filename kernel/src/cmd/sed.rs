@@ -1,6 +1,6 @@
 // `sed` (spec L13 §5): options, script assembly, the resumable frame and all I/O.
 use super::sed_core::exec::{Machine, Step};
-use super::sed_core::{exec, parse, Program};
+use super::sed_core::{exec, parse, Program, ReadNext};
 use super::support::lines::{LineOut, LineScan, LineStep};
 use super::support::{self, Dash, Inputs};
 use super::{
@@ -51,6 +51,10 @@ struct Frame {
     cur: Option<LineOut>,
     look: Option<LineOut>,
     look_filled: bool,
+    /// The read the program is waiting for (§5.4).
+    pending: ReadNext,
+    /// True while a cycle is in progress: the PC and the pattern carry it across a yield.
+    running: bool,
     written: u64,
 }
 
@@ -80,6 +84,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         cur: None,
         look: None,
         look_filled: false,
+        pending: ReadNext::Cycle,
+        running: false,
         written: 0,
     };
     if let Some(poll) = frame.options(ctx, &args)? {
@@ -223,7 +229,10 @@ impl Frame {
         let mut prog = match parse::run(self.script.as_slice(), ctx.live_budget(), tokens) {
             Ok(prog) => prog,
             Err(parse::ParseFail::Diag(diag)) => {
-                support::write_stderr_parts(ctx, &[b"sed: ", diag.text.as_bytes(), diag.arg.as_slice(), b"\n"])?;
+                support::write_stderr_parts(
+                    ctx,
+                    &[b"sed: ", diag.text.as_bytes(), diag.arg.as_slice(), diag.suffix.as_bytes(), b"\n"],
+                )?;
                 return Ok(Some(CmdPoll::Done(1)));
             }
             Err(parse::ParseFail::Tokens) => {
@@ -326,42 +335,72 @@ impl Frame {
     #[inline(never)]
     fn step_run(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         loop {
-            if self.cur.is_none() {
+            let at_last;
+            if self.running {
+                // Resume the program where the last yield left it.
                 if !self.look_filled && !self.fill_look(ctx)? {
                     return Ok(CmdPoll::Yield);
                 }
-                match self.look.take() {
-                    Some(line) => {
-                        self.cur = Some(line);
-                        self.look_filled = false;
+                at_last = self.look.is_none();
+            } else {
+                if self.cur.is_none() {
+                    if !self.look_filled && !self.fill_look(ctx)? {
+                        return Ok(CmdPoll::Yield);
                     }
-                    None => {
-                        self.phase = Phase::Flush;
-                        return self.step_flush(ctx);
+                    match self.look.take() {
+                        Some(line) => {
+                            self.cur = Some(line);
+                            self.look_filled = false;
+                        }
+                        None => {
+                            self.phase = Phase::Flush;
+                            // `N` at the end of input prints the pattern once (§5.4).
+                            if self.pending == ReadNext::Append {
+                                exec::finish_append(ctx, &mut self.machine)?;
+                            }
+                            return self.step_flush(ctx);
+                        }
                     }
                 }
-            }
-            if !self.look_filled && !self.fill_look(ctx)? {
-                return Ok(CmdPoll::Yield);
-            }
-            let at_last = self.look.is_none();
-            let Some(line) = self.cur.take() else { continue };
-            let cap = ctx.limits().vals[I_STRING_LENGTH];
-            if line.text.len() as u64 > cap {
-                let fail = support::limit(ctx, "sed", "string length", cap, true, "maxStringLength");
-                return limit_poll(ctx, fail);
+                if !self.look_filled && !self.fill_look(ctx)? {
+                    return Ok(CmdPoll::Yield);
+                }
+                at_last = self.look.is_none();
+                let Some(line) = self.cur.take() else { continue };
+                let cap = ctx.limits().vals[I_STRING_LENGTH];
+                if line.text.len() as u64 > cap {
+                    let fail = support::limit(ctx, "sed", "string length", cap, true, "maxStringLength");
+                    return limit_poll(ctx, fail);
+                }
+                let kind = core::mem::replace(&mut self.pending, ReadNext::Cycle);
+                let next = self.machine.line_no.saturating_add(1);
+                match kind {
+                    ReadNext::Cycle => self.machine.start_cycle(next, line.text, line.newline),
+                    ReadNext::Replace => self.machine.replace_line(next, line.text, line.newline),
+                    ReadNext::Append => {
+                        let fail = exec::append_line(ctx, &mut self.machine, next, line.text, line.newline);
+                        if let Err(fail) = fail {
+                            return match fail {
+                                Fail::CmdLimit { .. } => limit_poll(ctx, fail),
+                                other => Err(other),
+                            };
+                        }
+                    }
+                }
+                self.running = true;
             }
             let machine = &mut self.machine;
             let prog = &self.prog;
-            let next = machine.line_no.saturating_add(1);
-            machine.start_cycle(next, line.text, line.newline);
             let step = match exec::run(ctx, machine, prog, &mut self.regexes, at_last) {
                 Ok(step) => step,
                 Err(fail @ Fail::CmdLimit { .. }) => return limit_poll(ctx, fail),
                 Err(e) => return Err(e),
             };
             match step {
-                Step::NeedLine => {}
+                Step::NeedLine(kind) => {
+                    self.pending = kind;
+                    self.running = false;
+                }
                 Step::Yield => return Ok(CmdPoll::Yield),
                 Step::Quit => {
                     self.phase = Phase::Flush;
@@ -561,10 +600,56 @@ mod tests {
     }
 
     #[test]
+    fn cycles_holds_and_branches() {
+        check(&shell(FILES, &[]), &[
+("printf 'a\\nb\\nc\\n' | sed 'n;d'", 0, "a\nc\n", ""), ("printf 'a\\nb\\nc\\n' | sed -n 'n;p'", 0, "b\n", ""),
+("printf a | sed -n 'n;p'", 0, "", ""), ("printf a | sed n", 0, "a\n", ""),
+("printf 'a\\nb\\nc\\n' | sed 'n;s/^/X/'", 0, "a\nXb\nc\n", ""), ("printf 'a\\nb\\n' | sed -n 's/a/x/;n;t;p'", 0, "b\n", ""),
+("printf 'a\\nb\\nc\\n' | sed 'N;s/\\n/+/'", 0, "a+b\nc\n", ""), ("printf 'a\\nb\\nc\\n' | sed -n 'N;p'", 0, "a\nb\n", ""),
+("printf 'a\\nb\\n' | sed -n 'N;N;p'", 0, "", ""), ("printf 'a\\nb' | sed 'N;N'", 0, "a\nb", ""),
+("sed 'N;s/\\n/+/;P;D' a.txt", 0, "one+two\nthree\n", ""), ("printf 'a\\nb\\nc\\n' | sed '$!N;P;D'", 0, "a\nb\nc\n", ""),
+("printf 'a\\nb\\nc\\n' | sed -n 'N;=;D'", 0, "2\n3\n", ""), ("printf 'a\\n\\n\\nb\\n' | sed '/^$/N;/\\n$/D'", 0, "a\n\nb\n", ""),
+("printf 'a\\nb\\nc\\n' | sed -n 'H;${x;p}'", 0, "a\nb\nc\n", ""), ("printf 'a\\nb\\nc\\n' | sed '1!G;h;$!d'", 0, "c\nb\na\n", ""),
+("printf 'a\\nb\\nc\\n' | sed x", 0, "\na\nb\n", ""), ("printf 'a\\nb\\nc\\n' | sed G", 0, "a\n\nb\n\nc\n\n", ""),
+("printf 'a\\nb\\nc\\n' | sed '1h;2g'", 0, "a\na\nc\n", ""), ("printf 'a\\nb\\nc\\n' | sed 'h;d;x'", 0, "", ""),
+("sed ':a;N;$!ba;s/\\n/,/g' a.txt", 0, "one,two,three\n", ""), ("sed 's/o/0/;Tx;s/$/!/;:x' a.txt", 0, "0ne!\ntw0!\nthree\n", ""),
+("sed 'b;s/o/0/' a.txt", 0, "one\ntwo\nthree\n", ""), ("sed ':;p' a.txt", 0, "one\none\ntwo\ntwo\nthree\nthree\n", ""),
+("sed 'b nowhere' a.txt", 1, "", "sed: undefined label 'nowhere'\n"), ("sed -n 'b a b;p' a.txt", 1, "", "sed: undefined label 'a'\n"),
+("sed -n ': a ;p' a.txt", 0, "one\ntwo\nthree\n", ""), ("printf '1\\n2\\n3\\n' | sed 's/1/x/;t a;s/$/-/;b;:a;s/$/+/'", 0, "x+\n2-\n3-\n", ""),
+("printf 'a\\nb\\n' | sed 's/a/x/;N;t;s/$/!/'", 0, "x\nb\n", ""), ("printf 'a\\nb\\n' | sed -n '1{N;s/a/x/;D};t;p'", 0, "", ""),
+        ]);
+    }
+
+    #[test]
+    fn text_transliteration_and_listing() {
+        check(&shell(FILES, &[]), &[
+("sed 'a hello' a.txt", 0, "one\nhello\ntwo\nhello\nthree\nhello\n", ""), ("sed '1i\\  hi' a.txt", 0, "  hi\none\ntwo\nthree\n", ""),
+("sed '1a\\\ntwo\\\nlines' a.txt", 0, "one\ntwo\nlines\ntwo\nthree\n", ""), ("sed 'a  lead trail  ' b.txt", 0, "x\nlead trail  \ny\nlead trail  \n", ""),
+("sed a a.txt", 0, "one\n\ntwo\n\nthree\n\n", ""), ("sed 'a\\' a.txt", 0, "one\n\\\ntwo\n\\\nthree\n\\\n", ""),
+("sed -e 'a\\' -e xx a.txt", 0, "one\nxx\ntwo\nxx\nthree\nxx\n", ""), ("sed '$a end;p' a.txt", 0, "one\ntwo\nthree\nend;p\n", ""),
+("sed '1{a x;}' a.txt", 1, "", "sed: unmatched brace in grouped commands\n"), ("sed 'a\\tx' b.txt", 0, "x\n\tx\ny\n\tx\n", ""),
+("sed '2c\\\nCC' a.txt", 0, "one\nCC\nthree\n", ""), ("sed '1,2!c CC' a.txt", 0, "one\ntwo\nCC\n", ""),
+("printf 'a\\nb\\nc\\n' | sed '2c X\ns/^/y/'", 0, "ya\nX\nyc\n", ""), ("echo abc | sed y/abc/xyz/", 0, "xyz\n", ""),
+("echo 'a/b\\c' | sed 'y/\\/\\\\/|_/'", 0, "a|b_c\n", ""), ("echo abc | sed 'y/aa/xy/'", 0, "xbc\n", ""),
+("echo abc | sed y/abc/xy/", 1, "", "sed: transliteration sets must have same length\n"),
+("echo abc | sed 'y|abc|xyz|g'", 1, "", "sed: invalid command: extra text at the end of a transform command\n"),
+("sed = a.txt b.txt", 0, "1\none\n2\ntwo\n3\nthree\n4\nx\n5\ny\n", ""), ("sed -n '$=' a.txt", 0, "3\n", ""),
+("printf 'a\\tb\\001\\177\\\\\\n' | sed -n l", 0, "a\\tb\\001\\177\\\\$\n", ""), ("sed -n 'l 4' a.txt", 1, "", "sed: command expected\n"),
+("sed z a.txt", 0, "\n\n\n", ""), ("sed -n '2z;p' a.txt", 0, "one\n\nthree\n", ""),
+        ]);
+    }
+
+    #[test]
     fn execution_limits() {
         let out = shell(FILES, &[("maxStringLength", 24)]);
         check(&out, &[("sed p a.txt; echo after $?", 0, "after 126\n", "sed: sed: output size limit exceeded (24 bytes)\n")]);
         let tok = shell(FILES, &[("maxArrayElements", 3)]);
         check(&tok, &[("sed 'p;p;p;p;p;p;p;p' a.txt; echo after", 126, "", "bash: sed: token limit exceeded (3)\n")]);
+        let iter = shell(FILES, &[("maxSedIterations", 4)]);
+        check(&iter, &[
+("sed ':a;ba' a.txt; echo after $?", 0, "after 126\n", "sed: sed: command execution exceeded maximum iterations (4)\n"),
+("printf 'a\nb\nc\nd\n' | sed -n 'N;$!{P;D};p'", 0, "a\nb\nc\nd\n", ""),
+("printf 'a\n' | sed -n '1h;G;D'", 126, "", "sed: sed: command execution exceeded maximum iterations (4)\n"),
+        ]);
     }
 }
