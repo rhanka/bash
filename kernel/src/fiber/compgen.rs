@@ -441,42 +441,8 @@ impl Fiber {
         if self.compgen_start_f(st)? {
             return Ok(Advance::Pushed);
         }
-        if !st.c_done {
-            st.c_done = true;
-            if let Some(cmd) = st.cmd.as_ref().map(|c| bytes_in(c, &self.live)).transpose()? {
-                match self.compgen_ast_parse(&cmd) {
-                    Ok(_) => {
-                        let idx = self.vm.pipes.len();
-                        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-                        let saved_fd1 = core::mem::replace(&mut self.fds.std[1], FdEntry::Pipe(idx));
-                        let mut collect = core::mem::replace(st, CompgenCollect::new(&self.live)?);
-                        collect.mode = MODE_C;
-                        collect.pipe = idx;
-                        collect.saved_fd1 = saved_fd1;
-                        collect.has_fd1 = true;
-                        self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)?))?;
-                        self.parse_and_enter(cmd, b"compgen", None, None)?;
-                        return Ok(Advance::Pushed);
-                    }
-                    Err(super::super::syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
-                    Err(super::super::syntax::Error::Work) => return Err(Fail::Work),
-                    Err(e) => {
-                        let (line, col, msg): (i64, i64, &[u8]) = match &e {
-                            super::super::syntax::Error::Lexer { line, message } => (i64::from(*line), 1, message),
-                            super::super::syntax::Error::Parser { line, col, message } => (i64::from(*line), i64::from(*col), message),
-                            _ => (1, 1, b"syntax error"),
-                        };
-                        self.write_out(Chan::Stderr, b"compgen: -C: Parse error at ")?;
-                        self.write_out(Chan::Stderr, super::super::expand::number(line).bytes())?;
-                        self.write_out(Chan::Stderr, b":")?;
-                        self.write_out(Chan::Stderr, super::super::expand::number(col).bytes())?;
-                        self.write_out(Chan::Stderr, b": ")?;
-                        self.write_out(Chan::Stderr, msg)?;
-                        self.write_out(Chan::Stderr, b"\n")?;
-                        st.force_exit = Some(2);
-                    }
-                }
-            }
+        if self.compgen_start_c(st)? {
+            return Ok(Advance::Pushed);
         }
         Ok(Advance::Finished(self.compgen_finish(st, false)?))
     }
@@ -510,6 +476,51 @@ impl Fiber {
         let mut last = KBytes::new_in(&self.live);
         self.try_call_function(&fname, &mut fargs, &mut last)?;
         Ok(true)
+    }
+
+    /// Starts the `-C` invocation once; `true` when the captured command was pushed.
+    #[inline(never)]
+    fn compgen_start_c(&mut self, st: &mut CompgenCollect) -> Result<bool, Fail> {
+        if st.c_done {
+            return Ok(false);
+        }
+        st.c_done = true;
+        let Some(cmd) = st.cmd.as_ref().map(|c| bytes_in(c, &self.live)).transpose()? else {
+            return Ok(false);
+        };
+        match self.compgen_ast_parse(&cmd) {
+            Ok(_) => {
+                let idx = self.vm.pipes.len();
+                self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+                let saved_fd1 = core::mem::replace(&mut self.fds.std[1], FdEntry::Pipe(idx));
+                let mut collect = core::mem::replace(st, CompgenCollect::new(&self.live)?);
+                collect.mode = MODE_C;
+                collect.pipe = idx;
+                collect.saved_fd1 = saved_fd1;
+                collect.has_fd1 = true;
+                self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)?))?;
+                self.parse_and_enter(cmd, b"compgen", None, None)?;
+                Ok(true)
+            }
+            Err(super::super::syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
+            Err(super::super::syntax::Error::Work) => Err(Fail::Work),
+            Err(e) => {
+                let (line, col, msg): (i64, i64, &[u8]) = match &e {
+                    super::super::syntax::Error::Lexer { line, message } => (i64::from(*line), 1, message),
+                    super::super::syntax::Error::Parser { line, col, message } => (i64::from(*line), i64::from(*col), message),
+                    _ => (1, 1, b"syntax error"),
+                };
+                self.write_out(Chan::Stderr, b"compgen: -C: Parse error at ")?;
+                self.write_out(Chan::Stderr, super::super::expand::number(line).bytes())?;
+                self.write_out(Chan::Stderr, b":")?;
+                self.write_out(Chan::Stderr, super::super::expand::number(col).bytes())?;
+                self.write_out(Chan::Stderr, b": ")?;
+                self.write_out(Chan::Stderr, msg)?;
+                self.write_out(Chan::Stderr, b"\n")?;
+                st.force_exit = Some(2);
+                Ok(false)
+            }
+        }
     }
 
     /// One sorted action set: sort bytewise, dedup, prefix-filter, append.
