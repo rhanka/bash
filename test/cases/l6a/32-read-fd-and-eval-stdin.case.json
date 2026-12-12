@@ -1,0 +1,12 @@
+{
+  "id": "l6a/32-read-fd-and-eval-stdin",
+  "title": "read fd and eval stdin",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"printf 'l1\\nl2\\nl3\\nl4\\n' >/f; exec 3</f; exec 4<&3; read -u 3 a; read -u 4 b; read c <&3; read -u 0 d </f; echo \"$a|$b|$c|$d\"; printf 'rw1\\nrw2\\n' >/rw; exec 5<>/rw; read -u 5 r1; read -u 5 r2; exec 6</dev/null; read -u 6 n; echo \"rw:$r1|$r2|null:$?:[$n]\"; read ps < <(echo from_ps); echo \"ps:$ps\""},
+    {"script":"{ eval 'read x'; read y; echo \"$x|$y\"; } <<< $'first\\nsecond\\n'"},
+    {"script":"{ eval 'read x' <<< 'inner'; read y; echo \"$x|$y\"; } <<< 'outer'"}
+  ]
+}
