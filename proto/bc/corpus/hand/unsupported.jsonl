@@ -1,40 +1,40 @@
-{"id":"a/unsupported-cmdsub","stage":"A","class":"unsupported","script":"echo $(echo hi)","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-redirect-out","stage":"A","class":"unsupported","script":"echo hi > f","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{"/home/user/f":{"k":"file","b":"hi\n"}}}}
-{"id":"a/unsupported-append","stage":"A","class":"unsupported","script":"echo hi >> f","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{"/home/user/f":{"k":"file","b":"hi\n"}}}}
-{"id":"a/unsupported-redirect-in","stage":"A","class":"unsupported","script":"cat < f","expect":{"out":"","err":"bash: f: No such file or directory\n","exit":1,"host":null,"vfs":{}}}
-{"id":"a/unsupported-param-default","stage":"A","class":"unsupported","script":"echo ${u:-x}","expect":{"out":"x\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-arith","stage":"A","class":"unsupported","script":"echo $((1+2))","expect":{"out":"3\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-dbracket","stage":"A","class":"unsupported","script":"[[ a == a ]]","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-echo-n","stage":"A","class":"unsupported","script":"echo -n hi","expect":{"out":"hi","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-case","stage":"A","class":"unsupported","script":"case a in a) echo A;; esac","expect":{"out":"A\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-function","stage":"A","class":"unsupported","script":"f() { echo hi; }; f","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-heredoc","stage":"A","class":"unsupported","script":"cat <<EOF\nhi\nEOF","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-until","stage":"A","class":"unsupported","script":"until true; do echo x; done","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-group","stage":"A","class":"unsupported","script":"{ echo a; }","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-subshell","stage":"A","class":"unsupported","script":"(echo a)","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-fd","stage":"A","class":"unsupported","script":"echo a 1>&2","expect":{"out":"","err":"a\n","exit":0,"host":null,"vfs":{}}}
-{"id":"a/unsupported-local","stage":"A","class":"unsupported","script":"f() { local x=1; }; f","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-case","stage":"B","class":"unsupported","script":"case a in a) echo A;; esac","expect":{"out":"A\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-function","stage":"B","class":"unsupported","script":"f() { echo hi; }; f","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-heredoc","stage":"B","class":"unsupported","script":"cat <<EOF\nhi\nEOF","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-group","stage":"B","class":"unsupported","script":"{ echo a; }","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-subshell","stage":"B","class":"unsupported","script":"(echo a)","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-until","stage":"B","class":"unsupported","script":"until true; do echo x; done","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-break","stage":"B","class":"unsupported","script":"for w in a; do break; done","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-continue","stage":"B","class":"unsupported","script":"for w in a; do continue; done","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-param-len","stage":"B","class":"unsupported","script":"v=ab; echo ${#v}","expect":{"out":"2\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-param-prefix","stage":"B","class":"unsupported","script":"v=ab; echo ${v#a}","expect":{"out":"b\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-arith-mul","stage":"B","class":"unsupported","script":"echo $((2*3))","expect":{"out":"6\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-nested-cmdsub","stage":"B","class":"unsupported","script":"echo $(echo $(echo x))","expect":{"out":"x\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-cond-z","stage":"B","class":"unsupported","script":"v=; [[ -z $v ]] && echo e","expect":{"out":"e\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"b/unsupported-redirect-compound","stage":"B","class":"unsupported","script":"{ echo a; } > f","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{"/home/user/f":{"k":"file","b":"a\n"}}}}
-{"id":"c/unsupported-param-len","stage":"C","class":"unsupported","script":"v=ab; echo ${#v}","expect":{"out":"2\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"c/unsupported-param-prefix","stage":"C","class":"unsupported","script":"v=abcd; echo ${v#ab}","expect":{"out":"cd\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"c/unsupported-param-suffix","stage":"C","class":"unsupported","script":"v=abcd; echo ${v%cd}","expect":{"out":"ab\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"c/unsupported-param-slice","stage":"C","class":"unsupported","script":"v=abcd; echo ${v:1:2}","expect":{"out":"bc\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"c/unsupported-arith-mul","stage":"C","class":"unsupported","script":"echo $((2*3))","expect":{"out":"6\n","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"c/unsupported-double-paren","stage":"C","class":"unsupported","script":"((v=1))","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"c/unsupported-cond-int","stage":"C","class":"unsupported","script":"[[ 1 -gt 2 ]]","expect":{"out":"","err":"","exit":1,"host":null,"vfs":{}}}
-{"id":"c/unsupported-cond-file","stage":"C","class":"unsupported","script":"[[ -f /etc ]]","expect":{"out":"","err":"","exit":1,"host":null,"vfs":{}}}
-{"id":"c/unsupported-cond-not","stage":"C","class":"unsupported","script":"[[ ! a == b ]]","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
-{"id":"c/unsupported-param-assign","stage":"C","class":"unsupported","script":"echo ${u:=v}","expect":{"out":"v\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-cmdsub","stage":"A","class":"unsupported","from":"B","script":"echo $(echo hi)","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-redirect-out","stage":"A","class":"unsupported","from":"B","script":"echo hi > f","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{"/home/user/f":{"k":"file","b":"hi\n"}}}}
+{"id":"a/unsupported-append","stage":"A","class":"unsupported","from":"B","script":"echo hi >> f","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{"/home/user/f":{"k":"file","b":"hi\n"}}}}
+{"id":"a/unsupported-redirect-in","stage":"A","class":"unsupported","from":"B","script":"cat < f","expect":{"out":"","err":"bash: f: No such file or directory\n","exit":1,"host":null,"vfs":{}}}
+{"id":"a/unsupported-param-default","stage":"A","class":"unsupported","from":"B","script":"echo ${u:-x}","expect":{"out":"x\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-arith","stage":"A","class":"unsupported","from":"B","script":"echo $((1+2))","expect":{"out":"3\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-dbracket","stage":"A","class":"unsupported","from":"B","script":"[[ a == a ]]","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-echo-n","stage":"A","class":"unsupported","from":"B","script":"echo -n hi","expect":{"out":"hi","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-case","stage":"A","class":"unsupported","from":"C","script":"case a in a) echo A;; esac","expect":{"out":"A\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-function","stage":"A","class":"unsupported","from":"C","script":"f() { echo hi; }; f","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-heredoc","stage":"A","class":"unsupported","from":"C","script":"cat <<EOF\nhi\nEOF","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-until","stage":"A","class":"unsupported","from":"C","script":"until true; do echo x; done","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-group","stage":"A","class":"unsupported","from":"C","script":"{ echo a; }","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-subshell","stage":"A","class":"unsupported","from":"C","script":"(echo a)","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-fd","stage":"A","class":"unsupported","from":"C","script":"echo a 1>&2","expect":{"out":"","err":"a\n","exit":0,"host":null,"vfs":{}}}
+{"id":"a/unsupported-local","stage":"A","class":"unsupported","from":"C","script":"f() { local x=1; }; f","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-case","stage":"B","class":"unsupported","from":"C","script":"case a in a) echo A;; esac","expect":{"out":"A\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-function","stage":"B","class":"unsupported","from":"C","script":"f() { echo hi; }; f","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-heredoc","stage":"B","class":"unsupported","from":"C","script":"cat <<EOF\nhi\nEOF","expect":{"out":"hi\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-group","stage":"B","class":"unsupported","from":"C","script":"{ echo a; }","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-subshell","stage":"B","class":"unsupported","from":"C","script":"(echo a)","expect":{"out":"a\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-until","stage":"B","class":"unsupported","from":"C","script":"until true; do echo x; done","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-break","stage":"B","class":"unsupported","from":"C","script":"for w in a; do break; done","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-continue","stage":"B","class":"unsupported","from":"C","script":"for w in a; do continue; done","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-param-len","stage":"B","class":"unsupported","from":"D","script":"v=ab; echo ${#v}","expect":{"out":"2\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-param-prefix","stage":"B","class":"unsupported","from":"D","script":"v=ab; echo ${v#a}","expect":{"out":"b\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-arith-mul","stage":"B","class":"unsupported","from":"D","script":"echo $((2*3))","expect":{"out":"6\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-nested-cmdsub","stage":"B","class":"unsupported","from":"C","script":"echo $(echo $(echo x))","expect":{"out":"x\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-cond-z","stage":"B","class":"unsupported","from":"D","script":"v=; [[ -z $v ]] && echo e","expect":{"out":"e\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"b/unsupported-redirect-compound","stage":"B","class":"unsupported","from":"C","script":"{ echo a; } > f","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{"/home/user/f":{"k":"file","b":"a\n"}}}}
+{"id":"c/unsupported-param-len","stage":"C","class":"unsupported","from":"D","script":"v=ab; echo ${#v}","expect":{"out":"2\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/unsupported-param-prefix","stage":"C","class":"unsupported","from":"D","script":"v=abcd; echo ${v#ab}","expect":{"out":"cd\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/unsupported-param-suffix","stage":"C","class":"unsupported","from":"D","script":"v=abcd; echo ${v%cd}","expect":{"out":"ab\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/unsupported-param-slice","stage":"C","class":"unsupported","from":"D","script":"v=abcd; echo ${v:1:2}","expect":{"out":"bc\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/unsupported-arith-mul","stage":"C","class":"unsupported","from":"D","script":"echo $((2*3))","expect":{"out":"6\n","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/unsupported-double-paren","stage":"C","class":"unsupported","from":"D","script":"((v=1))","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/unsupported-cond-int","stage":"C","class":"unsupported","from":"D","script":"[[ 1 -gt 2 ]]","expect":{"out":"","err":"","exit":1,"host":null,"vfs":{}}}
+{"id":"c/unsupported-cond-file","stage":"C","class":"unsupported","from":"D","script":"[[ -f /etc ]]","expect":{"out":"","err":"","exit":1,"host":null,"vfs":{}}}
+{"id":"c/unsupported-cond-not","stage":"C","class":"unsupported","from":"D","script":"[[ ! a == b ]]","expect":{"out":"","err":"","exit":0,"host":null,"vfs":{}}}
+{"id":"c/unsupported-param-assign","stage":"C","class":"unsupported","from":"D","script":"echo ${u:=v}","expect":{"out":"v\n","err":"","exit":0,"host":null,"vfs":{}}}

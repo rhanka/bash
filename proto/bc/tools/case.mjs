@@ -1,11 +1,14 @@
 // The corpus case model: one JSON object per line of `proto/bc/corpus/hand/<stage>.jsonl`; a case is a
 // script, optional standard input, fixture, environment and limits (3.7), `expect` the recorded result.
+// A class `unsupported` case also names `from`, the stage that holds its construct: the rejection
+// contract of 3.6 is stage-relative (3.1), so a build below `from` must reject and one that holds it
+// must reproduce `expect`.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const STAGES = ["A", "B", "C", "D", "P"];
 export const CLASSES = ["ok", "err", "unsupported"];
-const KEYS = ["id", "stage", "class", "title", "script", "stdin", "stdinKind", "args", "files", "host", "cwd", "env", "limits", "expect"];
+const KEYS = ["id", "stage", "class", "from", "title", "script", "stdin", "stdinKind", "args", "files", "host", "cwd", "env", "limits", "expect"];
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isMap = (v) => isObj(v) && Object.values(v).every((x) => typeof x === "string");
 
@@ -20,6 +23,9 @@ export function validateCase(c, file, at) {
   if (!STAGES.includes(c.stage)) bad(`stage must be one of ${STAGES.join(",")}`);
   if (c.id.split("/")[0] !== c.stage.toLowerCase()) bad("the id prefix must be the stage");
   if (!CLASSES.includes(c.class)) bad(`class must be one of ${CLASSES.join(",")}`);
+  if (c.class === "unsupported" ? !STAGES.includes(c.from) : c.from !== undefined) {
+    bad('only a class "unsupported" case names `from`, the stage that holds its construct');
+  }
   if (typeof c.script !== "string" || c.script === "") bad("script must be a non-empty string");
   for (const k of ["title", "stdin", "cwd", "expect"]) if (c[k] !== undefined && typeof c[k] !== "string" && k !== "expect") bad(`${k} must be a string`);
   if (c.stdinKind !== undefined && !["text", "bytes"].includes(c.stdinKind)) bad('stdinKind must be "text" or "bytes"');
