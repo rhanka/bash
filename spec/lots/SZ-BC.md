@@ -1067,9 +1067,9 @@ to D for the interpreter track, stage P on stage C for the program track. A trac
 | `stopped` | `no-go`, `inconclusive` or `invalid evidence` | the program outcome alone, as the rule above states it; no statement on the interpreter |
 | `stopped` | `stopped` or `not run` | no freeze tag and no verdict: preliminary rows and records only (7.4) |
 
-In the first four rows, "any" and "any other" include a program track that is `stopped` or `not run`: the
-interpreter outcome then stands alone, and the table of lot BC-10 names the state of the program track
-with its record.
+In the five rows that start with a verdict of the interpreter track, "any" and "any other" include a
+program track that is `stopped` or `not run`: the interpreter outcome then stands alone, and the table
+of lot BC-10 names the state of the program track with its record.
 
 The outcomes separate an architectural failure (`no-go`: a measured value in a fail band), evidence that is
 valid but not strong enough (`inconclusive`), a defect of the experiment (`invalid evidence`), a stop
@@ -1268,7 +1268,7 @@ BC-5. Lot BC-9 belongs to no track: it is required whenever a tag is set, and it
 | `complete` | `complete` | — | none | BC-7, BC-8c, BC-9 |
 | `complete` | `not run` | Q5 (b) or Q7 (b) | BC-8a, BC-8b, BC-8c | BC-7, BC-9 |
 | `complete` | `stopped` | KP | BC-8c | BC-7, BC-8b, BC-9 |
-| `stopped` | `complete` | KC | BC-7 | BC-6, BC-8c, BC-9 |
+| `stopped` | `complete` | KC; or KB, with the program track alone restarted by the owner | BC-7 | BC-6, BC-8c, BC-9 |
 | `stopped` | `complete` | KD | none: BC-7 is merged, and its code stays under `sh2-d` | BC-7, BC-8c, BC-9 |
 | `stopped` | `stopped` or `not run` | KA or KB; KC or KD with KP, Q5 (b) or Q7 (b); Q5 (c) | every lot that is not merged | no freeze tag |
 
