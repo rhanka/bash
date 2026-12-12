@@ -270,6 +270,8 @@ fn coverage_drain_shifts_suspended_alias_indices() {
             cov_mark: mark,
             alias_cov_bounds: cov_bounds,
             cov_wg_from: usize::MAX,
+            cov_prog: 0,
+            cov_key: u32::MAX,
         }
     };
     if let Ok(frame) = KBox::try_new_in(mk(6, &[6, 9], &f.live), &f.live) {

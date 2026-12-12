@@ -113,6 +113,28 @@ pub(super) struct FuncBody {
     redirs: Span,
 }
 
+/// One alias expansion's coverage reorder record (B2/B7/B8): outer argument hits
+/// at `args_at..entered_at` rotate to just before `dispatch_at` (the target
+/// simple's dispatch) at `AliasPop` or at drain finalization. `prog`/`target_key`
+/// bind suppression and dispatch marking to the spliced program's target simple;
+/// `finalized` marks records whose rotation is already applied (dummy records
+/// with `target_key == u32::MAX` start finalized).
+#[derive(Clone, Copy)]
+pub(super) struct AliasCovRec {
+    pub(super) args_at: usize,
+    pub(super) entered_at: usize,
+    pub(super) dispatch_at: usize,
+    pub(super) prog: usize,
+    pub(super) target_key: u32,
+    pub(super) wg_from: usize,
+    pub(super) single: bool,
+    pub(super) consumed: bool,
+    /// The target simple alias-expanded into a nested spliced program, so the
+    /// nested dispatch is this record's rotation endpoint too (alias chains).
+    pub(super) chained: bool,
+    pub(super) finalized: bool,
+}
+
 pub(super) struct Vm {
     pub(super) frames: KVec<Frame>,
     /// The program whose AST ids the running frames hold.
@@ -437,6 +459,10 @@ pub(super) struct Simple {
     alias_cov_bounds: KVec<usize>,
     /// Suppress duplicate `word_glob` hits for arg words from this index (spliced simple).
     cov_wg_from: usize,
+    /// Spliced program and target-simple word key this simple matched at entry
+    /// (`0`/`u32::MAX` when it owns no alias coverage record).
+    cov_prog: usize,
+    cov_key: u32,
 }
 
 #[derive(Default)]
@@ -885,6 +911,8 @@ impl Fiber {
                         cov_mark: 0,
                         alias_cov_bounds: KVec::new_in(&self.live),
                         cov_wg_from: usize::MAX,
+                        cov_prog: 0,
+                        cov_key: u32::MAX,
                     });
                     let flow = match self.simple(program, scmd, &mut simple) {
                         Ok(Some(flow)) => flow,

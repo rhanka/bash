@@ -1,7 +1,7 @@
 //! `alias`/`unalias` builtins and exec-time alias expansion (L6b-1 S3, §5.4, §4.4).
 use super::array::I_SOURCE_DEPTH;
 use super::syntax::{Ast, Command, WordId, WordPart};
-use super::vm::{literal_assign_builtin, split_builtin_array_arg};
+use super::vm::{AliasCovRec, literal_assign_builtin, split_builtin_array_arg};
 use super::xform::{quote_shell_word, quote_single};
 use super::*;
 use crate::limits::{I_SOURCE_BYTES, I_STRING_LENGTH};
@@ -151,6 +151,11 @@ struct ValueShape {
     tail_named: bool,
     pre_simples: usize,
     tail_ok: bool,
+    /// Last statement's final simple (pipeline last stage or sole command):
+    /// the rendered arguments belong to it whatever precedes it (B2).
+    target_key: u32,
+    target_argc: usize,
+    target_named: bool,
 }
 
 impl Fiber {
@@ -190,7 +195,7 @@ impl Fiber {
     /// assignments, arguments or redirections of its own.
     #[inline(never)]
     fn value_shape(&mut self, value: &[u8]) -> ValueShape {
-        let mut shape = ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, tail_argc: 0, tail_named: false, pre_simples: 0, tail_ok: false };
+        let mut shape = ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, tail_argc: 0, tail_named: false, pre_simples: 0, tail_ok: false, target_key: u32::MAX, target_argc: 0, target_named: false };
         let max_hd = crate::limits::index_of("maxHeredocSize")
             .and_then(|i| self.shell.lim.vals.get(i).copied())
             .unwrap_or(u64::MAX);
@@ -204,6 +209,30 @@ impl Fiber {
             Ok(())
         };
         let Ok(ast) = Ast::parse(value, max_hd, &self.live, &mut charge) else { return shape };
+        // Target shape for multi-statement values: the last statement receives
+        // the appended arguments (its pipeline's last stage when it is a simple
+        // command), whatever shapes precede it (pipelines, compounds, calls).
+        if ast.root.end > ast.root.start {
+            let found = (|| -> Option<(u32, usize, bool)> {
+                let &stmt_id = ast.stmt_lists.get((ast.root.end - 1) as usize)?;
+                let stmt = ast.stmts.get(stmt_id.0 as usize)?;
+                if stmt.background || stmt.pipelines.is_empty() {
+                    return None;
+                }
+                let pipe = ast.pipelines.get((stmt.pipelines.end - 1) as usize)?;
+                if pipe.commands.is_empty() {
+                    return None;
+                }
+                let &cmd_id = ast.cmd_lists.get((pipe.commands.end - 1) as usize)?;
+                let Some(Command::Simple(scmd)) = ast.commands.get(cmd_id.0 as usize) else { return None };
+                Some((scmd.name.map(|w| w.0).unwrap_or(u32::MAX), scmd.args.len(), scmd.name.is_some()))
+            })();
+            if let Some((key, argc, named)) = found {
+                shape.target_key = key;
+                shape.target_argc = argc;
+                shape.target_named = named;
+            }
+        }
         // Tail shape for multi-statement values: the last statement receives the
         // appended arguments, so coverage interleaving needs its argument count
         // and how many plain simple statements precede it.
@@ -269,7 +298,7 @@ impl Fiber {
             }
             _ => false,
         };
-        ValueShape { single: true, name_only, argc: scmd.args.len(), named: scmd.name.is_some(), lit_assign, tail_argc: shape.tail_argc, tail_named: shape.tail_named, pre_simples: shape.pre_simples, tail_ok: shape.tail_ok }
+        ValueShape { single: true, name_only, argc: scmd.args.len(), named: scmd.name.is_some(), lit_assign, tail_argc: shape.tail_argc, tail_named: shape.tail_named, pre_simples: shape.pre_simples, tail_ok: shape.tail_ok, target_key: shape.target_key, target_argc: shape.target_argc, target_named: shape.target_named }
     }
 
     #[inline(never)]
