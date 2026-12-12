@@ -63,6 +63,12 @@ protocol, the go/no-go thresholds, the builder lots and the open questions.
         and one chain map, composite work bound, paired heap sampler, stopped tracks without verdict, fit
         tag and judged adversarial set, program hold-out denominators and added primitives.
   - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
+- [x] **Lot 5 — Revision 5 after the fourth review of PR #142**
+  - [x] Address the six partial findings B1, B2, B3, B4, B6 and B7: two-sided hold-out for a fail of Z1,
+        shared probe without dedicated opcodes, work limit per command charge and yield discipline,
+        sampler on both counters with exec-owned bytes, byte identity without fallback, `dF` against a
+        control under the same map; editorial correction of 6.2.
+  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
 - [ ] **Lot N — Final validation**
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.

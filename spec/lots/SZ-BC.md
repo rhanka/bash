@@ -1,7 +1,7 @@
 # Lot SZ-BC — Feasibility test of the bytecode core, built on spike C0 (`sh2`)
 
-Lot spec for a measured experiment, not for a shipped feature. Revision 4: it answers the blocking findings
-of the third review of PR #142 and keeps the experiment of revisions 2 and 3, built on the two spikes that
+Lot spec for a measured experiment, not for a shipped feature. Revision 5: it answers the blocking findings
+of the fourth review of PR #142 and keeps the experiment of revisions 2 to 4, built on the two spikes that
 already exist, C0 (PR #95, `sh2`) and B1 (PR #93, Rust families). Authorities: `rules/MASTER.md`;
 `spec/lots/SZ.md` ("SZ": budget tree of section 2, interpreter paths of section 6, gates of section 8,
 spikes of 6.4 and 9.2);
@@ -20,7 +20,7 @@ differ, section 11.2 lists the amendment. Nothing in SZ is amended before the ow
   Program builds are compared with retained-native builds on the same interpreter (4.8). Compilation is
   resumable and every counted effect is tested before it happens (4.4, 4.5). A checkpoint gives a
   preliminary stop, not a verdict, and a `go` states component-level feasibility only (6.4).
-- **What revision 4 changes.**
+- **What revision 4 changed.**
   - The stage D saving `SAVE_D` leaves the verdict: Z1 fails only on a projection that the hold-out
     confirms (5.4, 6.2).
   - The program chain keeps the whole shared machinery in every build and reduces its six modules with
@@ -31,6 +31,16 @@ differ, section 11.2 lists the amendment. Nothing in SZ is amended before the ow
   - A track stopped at a checkpoint has no verdict (7.3). The fit modules are byte-identical at the
     freeze tag, or the hold-out is void (5.4). The adversarial set sits under the judges tag (7.1).
   - The program hold-out has denominator rules and charges every primitive it adds (6.5).
+- **What revision 5 changes.**
+  - The work limit is tested per quantum and per command charge, never per poll. A command stops at
+    its first positive yield check (4.5).
+  - Byte identity of the nine fit modules has no fallback (5.4, PT19).
+  - The projection has four states. Z1 fails only on a hold-out confirmed on both sides; a projection
+    that reads the core too high can pass Z1 and cannot fail it (5.4, 6.2).
+  - The shared probe executes the shared opcodes only. `KCOUNT` is tested in the `wc` builds (4.8).
+  - The heap sampler runs after every update of the allocator counter or of the budget counter, and
+    separates the bytes that the exec owns from the net growth of the heap (5.7).
+  - `dF` of the program hold-out is a difference of two modules reduced with one map (6.5).
 - **Outcome.** One verdict table (section 6), backed by CI measurements. No byte of the shipped package
   changes.
 - **Branch.** Integration branch `spike/sz-bc`, started from `spike/sz-c0`; one branch per builder lot
@@ -430,7 +440,8 @@ compile the statement, execute it, release its chunk unless a function or a loop
   test-before-effect rule. No command poll is exempt from a bound or from a test below.
 - **Readings.** In a feature build with `sh2` selected, the result environment carries one reserved entry,
   `SENTROPIC_TICKS` (point PT15): the final count; the largest value, over the `run` calls, of "ticks added
-  minus 16 x fuel minus `s_last`"; and the largest step charge of each command. The independent reading
+  minus 16 x fuel minus `s_last`"; the largest step charge of each command; and the breaches of the
+  yield discipline recorded for each command. The independent reading
   does not come from `sh2`: the instrumenter of 5.2, in counting mode, gives the native work `W` of each
   `run` call.
 - **Tests required**, on unit scripts in lots BC-4a and BC-4b and on every corpus case from lot BC-5 on.
