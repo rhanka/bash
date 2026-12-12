@@ -2889,19 +2889,27 @@ impl Fiber {
     /// Malformed alias expansion (B3): scans past substitution/stage frames for a
     /// containing site (compound body, subshell, function, eval/source program).
     /// Contained sites write the diagnostic (bare, `bash: eval:`, or the source
-    /// name prefix) and unwind like `handle_containable` kind 1/2/0 with status 1;
-    /// otherwise returns the fatal `SyntaxFatal` for the caller to raise.
+    /// name prefix) and unwind to that same site with status 1; otherwise
+    /// returns the fatal `SyntaxFatal` for the caller to raise.
     #[inline(never)]
     pub(super) fn alias_syntax_abort(&mut self, bare: &[u8]) -> Result<Option<Fail>, Fail> {
         let mut mode = 0u8; // 0 fatal, 1 bare, 2 eval, 3 source
+        let mut target = 0u8; // 1 body, 2 program, 3 subshell, 4 function
         for frame in self.vm.frames.iter().rev() {
             match frame {
                 f if Self::alias_is_body(f) => {
                     mode = 1;
+                    target = 1;
                     break;
                 }
-                Frame::SubshellEnd(_) | Frame::Func(_) => {
+                Frame::SubshellEnd(_) => {
                     mode = 1;
+                    target = 3;
+                    break;
+                }
+                Frame::Func(_) => {
+                    mode = 1;
+                    target = 4;
                     break;
                 }
                 Frame::ProgEnd(pe) => {
@@ -2910,6 +2918,7 @@ impl Fiber {
                         program::ProgKind::Source { .. } => 3,
                         program::ProgKind::Trap { .. } => 1,
                     };
+                    target = 2;
                     break;
                 }
                 _ => {}
@@ -2934,55 +2943,95 @@ impl Fiber {
         msg.try_push(b'\n')?;
         self.write_out(Chan::Stderr, &msg)?;
         self.last_exit = 1;
-        let mut kind = 0u8;
-        for f in self.vm.frames.iter().rev() {
-            if Self::alias_is_body(f) {
-                kind = 1;
-                break;
-            }
-            if matches!(f, Frame::ProgEnd(_)) {
-                kind = 2;
-                break;
-            }
-            if matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)) {
-                break;
-            }
-        }
-        if kind == 1 {
-            let mut undo = KVec::new_in(&self.live);
-            while let Some(frame) = self.vm.frames.pop() {
-                if Self::alias_is_body(&frame) {
-                    break;
-                }
-                Self::keep_undo(frame, &mut undo)?;
-            }
-            while let Some(frame) = undo.pop() {
-                self.vm.frames.try_push(frame)?;
-            }
-            self.vm.switched = true;
-            return Ok(None);
-        }
-        if kind == 2 {
-            let mut undo = KVec::new_in(&self.live);
-            while let Some(frame) = self.vm.frames.pop() {
-                if matches!(frame, Frame::ProgEnd(_)) {
+        // Unwind to the one containment target selected above, crossing any
+        // substitution or subshell frames in between: their saved shell state
+        // is restored inline (as `unwind_scopes` does) so the outer shell
+        // resumes at the target with its own variables and status 1.
+        let mut undo = KVec::new_in(&self.live);
+        while let Some(frame) = self.vm.frames.pop() {
+            match frame {
+                f if target == 1 && Self::alias_is_body(&f) => break,
+                Frame::ProgEnd(_) if target == 2 => {
                     self.vm.frames.try_push(frame)?;
                     break;
                 }
-                Self::keep_undo(frame, &mut undo)?;
+                Frame::SubshellEnd(_) if target == 3 => {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                Frame::Func(_) if target == 4 => {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                Frame::SubstEnd(end) => {
+                    let SubstEnd { env, state, kind } = KBox::into_inner(end);
+                    self.env = env;
+                    self.restore_state(state);
+                    if !matches!(kind, subst::SubstKind::Consumer(_)) {
+                        drop(self.vm.pipes.pop());
+                        self.vm.subst_depth = self.vm.subst_depth.saturating_sub(1);
+                    }
+                }
+                Frame::SubshellEnd(saved) => {
+                    let SubshellEnd { env, state, .. } = KBox::into_inner(saved);
+                    self.env = env;
+                    self.restore_state(state);
+                }
+                frame => Self::keep_undo(frame, &mut undo)?,
             }
-            while let Some(frame) = undo.pop() {
-                self.vm.frames.try_push(frame)?;
-            }
-            self.vm.switched = true;
-            return Ok(None);
         }
-        if matches!(self.unwind_scope_exit()?, Flow::Exit) {
-            self.vm.exit_script = true;
-        } else {
-            self.vm.switched = true;
+        while let Some(frame) = undo.pop() {
+            self.vm.frames.try_push(frame)?;
         }
+        self.vm.switched = true;
         Ok(None)
+    }
+
+    /// Keeps every coverage index consistent after the host drains the first
+    /// `n` hits (B7): a pending alias reorder whose entered segment is
+    /// complete is rotated into its final order before the drained prefix is
+    /// published, and suspended simples (`vm.simple`, `SimpleResume` frames)
+    /// shift their marks and bounds by `n`.
+    pub(crate) fn shift_coverage_indices(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let len = self.coverage.len();
+        let disp = self.vm.alias_dispatch_at;
+        let stack = self.vm.alias_cov_stack.as_mut_slice();
+        if stack.len() >= 2 {
+            let top = stack.len() - 1;
+            let (args_at, entered) = (stack[top - 1], stack[top]);
+            if entered > args_at && (entered..=len).contains(&disp) && disp > entered {
+                if let Some(seg) = self.coverage.as_mut_slice().get_mut(args_at..disp) {
+                    let mid = entered - args_at;
+                    seg[..mid].reverse();
+                    seg[mid..].reverse();
+                    seg.reverse();
+                }
+                stack[top] = 0;
+                stack[top - 1] = 0;
+                self.vm.alias_dispatch_at = 0;
+            }
+        }
+        for v in self.vm.alias_cov_stack.as_mut_slice() {
+            *v = v.saturating_sub(n);
+        }
+        self.vm.alias_dispatch_at = self.vm.alias_dispatch_at.saturating_sub(n);
+        if let Some(s) = self.vm.simple.as_mut() {
+            s.cov_mark = s.cov_mark.saturating_sub(n);
+            for b in s.alias_cov_bounds.as_mut_slice() {
+                *b = b.saturating_sub(n);
+            }
+        }
+        for frame in self.vm.frames.as_mut_slice() {
+            if let Frame::SimpleResume(_, s) = frame {
+                s.cov_mark = s.cov_mark.saturating_sub(n);
+                for b in s.alias_cov_bounds.as_mut_slice() {
+                    *b = b.saturating_sub(n);
+                }
+            }
+        }
     }
 
     pub(super) fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
