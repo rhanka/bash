@@ -493,7 +493,7 @@ impl ParseCtx<'_, '_> {
             }
         }
 
-        if f.mode() == WF_DQ && !closed_quote {
+        if f.mode() == WF_DQ && !closed_quote && self.word_eof_strict {
             return Err(self.fail_word_eof(err_pos, "unexpected EOF while looking for matching quote"));
         }
 
@@ -1254,14 +1254,19 @@ impl ParseCtx<'_, '_> {
         let start = i + 1;
         let bytes = self.slice(raw);
         let len = bytes.len();
-        let Some(end) = bytes
+        let end = match bytes
             .get(start..)
             .unwrap_or(b"")
             .iter()
             .position(|&c| c == b'\'')
-            .map(|p| start + p) else {
+            .map(|p| start + p)
+        {
+            Some(end) => end,
+            None if self.word_eof_strict => {
                 return Err(self.fail_word_eof(pos, "unexpected EOF while looking for matching quote"));
-            };
+            }
+            None => len,
+        };
         let s = self.push_slice_bytes(raw.sub(start, end))?;
         self.push_part(WordPart::SingleQuoted(s))?;
         Ok((end + 1).min(len))

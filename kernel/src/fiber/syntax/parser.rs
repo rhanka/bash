@@ -199,6 +199,7 @@ pub struct ParseCtx<'a, 'w> {
     pub depth: u32,
     depth_cap: u32,
     pub iterations: usize,
+    pub(super) word_eof_strict: bool,
     root_script: ScriptState,
     sub_scripts: KVec<ScriptState>,
     pub(super) bufs: KVec<KBytes>,
@@ -251,6 +252,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             depth: 0,
             depth_cap,
             iterations: 0,
+            word_eof_strict: false,
             root_script: ScriptState {
                 lex: LexOutput::empty(budget),
                 at: 0,
@@ -1147,6 +1149,7 @@ pub(super) fn parse_word(
     word: &mut WordId,
 ) -> Result<Ast, Error> {
     let mut ctx = root_ctx(budget, work);
+    ctx.word_eof_strict = true;
     let raw = ctx.push_temp_raw(crate::util::bytes_in(source, budget)?).map_err(|()| ctx.take_err())?;
     let pos = Pos { line: 1, col: 1 };
     ctx.start_word(raw, pos, OriginInfo::NONE, false, true, false, true).map_err(|()| ctx.take_err())?;
