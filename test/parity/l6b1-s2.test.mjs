@@ -1,5 +1,5 @@
 // L6b-1 slice S2 parity replay (let, getopts) + direct Group D assertions
-// (V31-V33), V34/V35 partial-case assertions, the pending-l6b2 shift step,
+// (V48-V50), V51/V52 partial-case assertions, the pending-l6b2 shift step,
 // and the getopts string-length cap.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -54,13 +54,13 @@ if (existsSync(casesDir)) {
   });
 }
 
-test("l6b1/div-let-readonly (V31): let readonly assignment is the fatal readonly path", async () => {
+test("l6b1/div-let-readonly (V48): let readonly assignment is the fatal readonly path", async () => {
   const { results } = await runCaseSteps("div-let-readonly");
   assert.deepEqual([results[0].stdout, results[0].stderr, results[0].exitCode], ["out:1:5\n", "bash: R: readonly variable\n", 0]);
   assert.equal(results[0].env.R, "5");
 });
 
-test("l6b1/div-let-divzero (V32): compound /= and %= by zero are diagnosed, target unchanged", async () => {
+test("l6b1/div-let-divzero (V49): compound /= and %= by zero are diagnosed, target unchanged", async () => {
   const { results } = await runCaseSteps("div-let-divzero");
   assert.deepEqual(
     [results[0].stdout, results[0].stderr, results[0].exitCode],
@@ -68,12 +68,12 @@ test("l6b1/div-let-divzero (V32): compound /= and %= by zero are diagnosed, targ
   );
 });
 
-test("l6b1/div-getopts-opterr (V33): OPTERR=0 suppresses verbose diagnostics", async () => {
+test("l6b1/div-getopts-opterr (V50): OPTERR=0 suppresses verbose diagnostics", async () => {
   const { results } = await runCaseSteps("div-getopts-opterr");
   assert.deepEqual([results[0].stdout, results[0].stderr, results[0].exitCode], ["1:0:?:\n2:0:?:\n", "", 0]);
 });
 
-test("l6b1/let-state (V34): nameref assignment removes the binding; all other steps match the snapshot", async () => {
+test("l6b1/let-state (V51): nameref assignment removes the binding; all other steps match the snapshot", async () => {
   const { snapObj, results } = await runCaseSteps("let-state");
   const want = snapObj.steps[0].stdout.replace("n1:1:9:0\nn2:5:9\n", "n1:1:unset:0\nn2:5:unset\n");
   assert.deepEqual([results[0].stdout, results[0].stderr, results[0].exitCode], [want, snapObj.steps[0].stderr, snapObj.steps[0].exitCode]);
@@ -81,14 +81,14 @@ test("l6b1/let-state (V34): nameref assignment removes the binding; all other st
   assert.equal(results[0].env.ref, snapObj.steps[0].env.ref);
 });
 
-test("l6b1/getopts-badname (V35): $arr prefers the array element; every other line matches the snapshot", async () => {
+test("l6b1/getopts-badname (V52): $arr prefers the array element; every other line matches the snapshot", async () => {
   const { snapObj, results } = await runCaseSteps("getopts-badname");
   const want = snapObj.steps[0].stdout.replace("ar:0:a:x:y:2\n", "ar:0:x:x:y:2\n");
   assert.deepEqual([results[0].stdout, results[0].stderr, results[0].exitCode], [want, snapObj.steps[0].stderr, snapObj.steps[0].exitCode]);
   assert.equal(results[0].env.arr, snapObj.steps[0].env.arr);
 });
 
-test("l6b1/let-quote-adjacency (V36): a closed quote after an operand is a syntax error here", async () => {
+test("l6b1/let-quote-adjacency (V53): a closed quote after an operand is a syntax error here", async () => {
   const { results } = await runCaseSteps("let-quote-adjacency");
   assert.deepEqual(
     [results[0].stdout, results[0].stderr, results[0].exitCode],

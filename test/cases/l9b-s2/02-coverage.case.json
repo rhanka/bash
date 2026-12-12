@@ -1,0 +1,45 @@
+{
+  "id": "l9b-s2/02-coverage",
+  "title": "flag coverage hits",
+  "tags": [
+    "s2",
+    "coverage"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "script": "seq -w 1"
+    },
+    {
+      "script": "seq -s , 1"
+    },
+    {
+      "script": "base64 -d enc.txt"
+    },
+    {
+      "script": "base64 -w 4 short.txt"
+    },
+    {
+      "script": "date -d @0 +%s"
+    },
+    {
+      "script": "date -u -d @0 +%s"
+    },
+    {
+      "script": "date -I -d @0"
+    },
+    {
+      "script": "date -R -d @0"
+    }
+  ],
+  "files": {
+    "/home/user/short.txt": "hello\n",
+    "/home/user/enc.txt": "AAEC\n"
+  }
+}

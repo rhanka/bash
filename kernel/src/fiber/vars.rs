@@ -17,7 +17,7 @@ use crate::util::{bytes_in, parse_u64};
 impl Fiber {
     /// Follows `declare -n` references; a circular chain reads as the empty name (§5.5 item 3).
     pub(super) fn deref_name(&self, name: &[u8]) -> Result<KBytes, Fail> {
-        if !self.arrays.has_attr(name, VarAttrs::NAMEREF) {
+        if !self.arrays.has_attr(name, VarAttrs::NAMEREF) || self.arrays.has_attr(name, VarAttrs::INERT_NAMEREF) {
             return Ok(bytes_in(name, &self.live)?);
         }
         Ok(self.ref_chain(name)?.unwrap_or_else(|| KBytes::new_in(&self.live)))

@@ -1,0 +1,19 @@
+{
+  "id": "l9b-s1/14-which-scan",
+  "steps": [
+    {
+      "script": "which --bogus cat"
+    },
+    {
+      "script": "which -x cat"
+    },
+    {
+      "script": "which -- cat"
+    }
+  ],
+  "tags": [
+    "s1",
+    "which"
+  ],
+  "title": "which option scan errors"
+}

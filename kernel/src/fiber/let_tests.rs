@@ -1,5 +1,5 @@
 //! Native tests of the `let` builtin (§5.2): exit matrix, forms, error
-//! termination, nounset, and the V31/V32 divergence behaviours.
+//! termination, nounset, and the V48/V49 divergence behaviours.
 use super::super::*;
 use crate::fs::Vfs;
 use crate::shell::{Config, Shell};

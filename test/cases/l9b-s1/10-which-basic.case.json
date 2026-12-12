@@ -1,0 +1,25 @@
+{
+  "id": "l9b-s1/10-which-basic",
+  "steps": [
+    {
+      "script": "which cat"
+    },
+    {
+      "script": "which cat ls"
+    },
+    {
+      "script": "which nosuchcmd"
+    },
+    {
+      "script": "which cat nosuchcmd ls"
+    },
+    {
+      "script": "which"
+    }
+  ],
+  "tags": [
+    "s1",
+    "which"
+  ],
+  "title": "which basic lookup and statuses"
+}

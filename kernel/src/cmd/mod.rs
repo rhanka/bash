@@ -34,6 +34,21 @@ pub(crate) fn dyn_frame<T: CmdFrame + 'static>(frame: KBox<T>) -> KBox<dyn CmdFr
     crate::kbox_unsize!(frame, dyn CmdFrame)
 }
 
+/// Resumes `frame` once and suspends it boxed unless it is done: the tail
+/// every resumable command start would otherwise repeat.
+#[inline(never)]
+pub(crate) fn finish_frame<T: CmdFrame + 'static>(
+    ctx: &mut CmdCtx<'_>,
+    mut frame: T,
+) -> Result<CmdPoll, Fail> {
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) {
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
+        ctx.suspend(dyn_frame(boxed));
+    }
+    Ok(poll)
+}
+
 pub struct CommandSpec {
     pub name: &'static str,
     pub kind: CommandKind,
@@ -98,6 +113,16 @@ impl CmdCtx<'_> {
     pub fn emit_trace(&mut self, event: TraceEvent) -> Result<(), Fail> {
         self.fiber.push_trace(event)
     }
+    /// The shell's virtual clock in milliseconds (EVOL D9, S11): 0 at shell creation, advanced by
+    /// `sleep` and by nothing else a script can observe. The `real-clock` granted path of §5.8 does
+    /// not use this value when the host answers.
+    pub fn virt_ms(&self) -> u64 { self.fiber.shell.virt_ms.get() }
+    pub fn advance_virt_ms(&mut self, ms: u64) {
+        self.fiber.shell.virt_ms.set(self.fiber.shell.virt_ms.get().saturating_add(ms));
+    }
+    /// The shell's deterministic generator (`Shell::next_random`, the `$RANDOM` xorshift64 on a fixed
+    /// seed at shell creation). Draws advance the same sequence `$RANDOM` reads (§5.25).
+    pub fn next_random(&self) -> u64 { self.fiber.shell.next_random() }
     pub fn emit_find_trace(
         &mut self,
         raw_search_path: &[u8],
@@ -486,7 +511,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 225);
+        assert_eq!(COVERAGE_FEATURES.len(), 328);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }

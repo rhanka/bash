@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/shift-function",
+  "title": "shift inside a function affects only the function parameters",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "f(){ shift; echo \"in:$#:$1:$2\"; }; f a b c; echo \"out:$#\""
+    }
+  ]
+}

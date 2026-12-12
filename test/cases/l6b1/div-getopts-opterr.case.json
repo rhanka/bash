@@ -3,7 +3,7 @@
     "coverage": true
   },
   "cwd": "/w",
-  "divergence": "V33",
+  "divergence": "V50",
   "id": "l6b1/div-getopts-opterr",
   "steps": [
     {

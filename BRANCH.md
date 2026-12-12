@@ -4,7 +4,7 @@
 Implement slice S2 of lot L6b-1 (`spec/lots/L6b-1.md` sections 5.2 and 5.3):
 wire `let` to the existing arithmetic evaluator and add a stateless-over-env
 `getopts`, with Room-1 oracle cases 11-23 and Group D cases 49-51
-(`P-L6b1-1`, `P-L6b1-2`, `P-L6b1-3` registered as V31, V32, V33).
+(`P-L6b1-1`, `P-L6b1-2`, `P-L6b1-3` registered as V48, V49, V50).
 
 ## Scope / Guardrails
 - Scope limited to slice S2 paths below; worktree `tmp/l6b1-s2-let`, branch
@@ -26,9 +26,9 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
   - `kernel/src/fiber/scope.rs` (`Fiber::diag` visibility widening only, Lot 5; exception `BR06b1-EX1`)
   - `test/cases/l6b1/**` (this slice's Room-1 cases and oracle snapshots only)
   - `test/parity/l6b1-s2.test.mjs`
-  - `test/parity/exclusions.json` (V31-V33 registration, this slice's
+  - `test/parity/exclusions.json` (V48-V50 registration, this slice's
     `pending-l6b1-s2` entries and their removal at exit only)
-  - `DIVERGENCES.md` (V31-V33 rows for P-L6b1-1..3 only, per lane brief)
+  - `DIVERGENCES.md` (V48-V50 rows for P-L6b1-1..3 only, per lane brief)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `size-budget.json`, `tools/**`
   - `.github/workflows/**`, `.githooks/**`, `LICENSE`
@@ -57,7 +57,7 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
   - [x] Confirm worktree and branch; declare scope boundaries above. No exception declared.
 - [x] **Lot 1 — Room 1 oracle prerequisite**
   - [x] Record cases 11-23 and 49-51 with the black-box oracle adapter.
-  - [x] Register V31-V35 and `pending-l6b1-s2` entries (removed again at exit).
+  - [x] Register V48-V52 and `pending-l6b1-s2` entries (removed again at exit).
 - [x] **Lot 2 — `let` builtin**
   - [x] `let_builtin.rs` over `Fiber::eval_arith_str`; `vm.rs` arm.
 - [x] **Lot 3 — `getopts` builtin**
@@ -75,7 +75,7 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
         copies of `?`, the option scalar or the rest).
   - [x] Recorded corners: `getopts-optind-unicode-ws`,
         `getopts-colon-option`, `let-quote-token` (strict) and
-        `let-quote-adjacency` (registered V36, direct assertion).
+        `let-quote-adjacency` (registered V53, direct assertion).
   - [x] JS-whitespace prefix parse for `OPTIND`/`__GETOPTS_CHARINDEX`;
         unterminated-quote diagnostic in `let` over the evaluator payload.
   - [x] Native tests 12 `let` + 10 `getopts`; parity replay 22 pass / 7

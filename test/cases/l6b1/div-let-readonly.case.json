@@ -3,7 +3,7 @@
     "coverage": true
   },
   "cwd": "/w",
-  "divergence": "V31",
+  "divergence": "V48",
   "id": "l6b1/div-let-readonly",
   "steps": [
     {

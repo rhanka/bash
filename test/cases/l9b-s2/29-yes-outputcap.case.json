@@ -1,0 +1,26 @@
+{
+  "id": "l9b-s2/29-yes-outputcap",
+  "title": "yes output size cap",
+  "tags": [
+    "s2",
+    "yes",
+    "limits"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 25
+    }
+  },
+  "steps": [
+    {
+      "script": "yes abcdefghij"
+    },
+    {
+      "script": "yes x"
+    }
+  ]
+}

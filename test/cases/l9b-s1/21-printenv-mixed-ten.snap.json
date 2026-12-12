@@ -1,0 +1,35 @@
+{
+  "case": "l9b-s1/21-printenv-mixed-ten",
+  "caseHash": "807bd238fdcfad94998eb992a3426082673f49bd7efbcfbd54d7bc26cf905d2a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "MYA": "1",
+        "MYB": "two",
+        "MYC": "3",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "1\ntwo\n3\n/home/user\n/usr/bin:/bin\n/home/user\n"
+    }
+  ]
+}

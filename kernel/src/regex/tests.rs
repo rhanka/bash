@@ -122,6 +122,32 @@ fn bre_expr_dialect_anchored_and_captures() {
 }
 
 #[test]
+fn bre_expr_nested_quantifier_rejected_lazy_allowed() {
+    let b = test_budget();
+    for pat in [&b"a**"[..], b"a*+", b"a+*", b"a?*", b"a?+", b"a++", b"a{2}{3}", b"a{2}*", b"a*{2}", b"a{2}+", b"[a]**", b"a*??", b"a**b"] {
+        assert_eq!(
+            CompiledRegex::compile(pat, RegexMode::Basic(BreDialect::Expr), RegexFlags::default(), CompileLimits::default(), &b).err(),
+            Some(RegexError::Syntax(SyntaxKind::DanglingQuantifier)),
+            "pattern {pat:?}"
+        );
+    }
+    // A quantifier on a group, after its closing parenthesis, is not nested.
+    let mut grouped = compile_bre(b"(a*)*", BreDialect::Expr, RegexFlags::default(), &b);
+    assert_eq!(grouped.find_at(b"aaa", 0, &b, &mut no_limit).unwrap(), Some(Span { start: 0, end: 3 }));
+    // A single `?` after a quantifier is the lazy marker in this dialect.
+    let mut lazy_star = compile_bre(b"a*?", BreDialect::Expr, RegexFlags::default(), &b);
+    assert_eq!(lazy_star.find_at(b"aaa", 0, &b, &mut no_limit).unwrap(), Some(Span { start: 0, end: 0 }));
+    let mut lazy_plus = compile_bre(b"a+?", BreDialect::Expr, RegexFlags::default(), &b);
+    assert_eq!(lazy_plus.find_at(b"aaa", 0, &b, &mut no_limit).unwrap(), Some(Span { start: 0, end: 1 }));
+    let mut lazy_opt = compile_bre(b"a??", BreDialect::Expr, RegexFlags::default(), &b);
+    assert_eq!(lazy_opt.find_at(b"aaa", 0, &b, &mut no_limit).unwrap(), Some(Span { start: 0, end: 0 }));
+    // A `{` that is not a valid interval stays a literal after a quantifier.
+    let mut lit = compile_bre(b"a*{x}", BreDialect::Expr, RegexFlags::default(), &b);
+    assert_eq!(lit.find_at(b"aa{x}", 0, &b, &mut no_limit).unwrap(), Some(Span { start: 0, end: 5 }));
+    assert_eq!(lit.find_at(b"aaa", 0, &b, &mut no_limit).unwrap(), None);
+}
+
+#[test]
 fn sed_replace_style_and_posix_empty_skip() {
     let b = test_budget();
     let mut r = compile_bre(br"\([a-z]\+\)-\([0-9]\+\)", BreDialect::Sed, RegexFlags::default(), &b);
