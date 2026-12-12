@@ -1,12 +1,8 @@
 // Relative timing gate: a measured subject is judged against a calibration workload timed in the same
-// run (owner decision 12/12). A loaded runner slows both sides, so the ratio survives where an absolute
-// millisecond ceiling did not; `test/l4-perf.test.mjs` and `test/l5-perf.test.mjs` use it.
+// run (owner decision 12/12). The calibration runs in JavaScript and shares no kernel code with
+// the subjects, so a slowdown in shared kernel infrastructure raises the ratio.
 //
-// Protocol (review r1):
-// - The calibration workload is 4 000 dispatch-only commands *separated by `;`*: one `:` per command.
-//   `": ".repeat(4000)` would be a single command with 3 999 arguments and would time argument
-//   handling instead of dispatch. Every block asserts exit status 0, empty stderr and the expected
-//   stdout, so a truncated, refused or limit-exhausted run can never pass as a measurement.
+// Every subject block checks exit status, stderr and stdout after timing.
 // - Samples come in pairs of eight blocks: the two ABBA layouts back to back, so each side is measured
 //   four times, twice in the inner slot and twice in the outer one, and both sides are centred on the
 //   same interval. A load ramp cancels, and no slot is systematically slower than another: a single
@@ -19,17 +15,17 @@
 //   only conceal it.
 import assert from "node:assert/strict";
 
-/** The calibration workload: `DISPATCHES` dispatch-only commands, with no expansion, variable store,
- * loop, arithmetic, glob or substitution, so it measures command dispatch (which every subject pays)
- * without sharing the mechanism any measured subject optimises. */
-export const DISPATCHES = 4000;
-export const CALIBRATION = ":; ".repeat(DISPATCHES);
-
-// This is only a 4 000-dispatch workload if every `;` separates two commands and every command is `:`;
-// one huge command or a syntax error would silently change what is measured.
-const commands = CALIBRATION.split(";").map((c) => c.trim()).filter(Boolean);
-assert.equal(commands.length, DISPATCHES);
-assert.ok(commands.every((c) => c === ":"));
+/** Fixed CPU workload with a loop-carried 32-bit checksum checked outside the timed interval. */
+function calibrationBlock() {
+  let checksum = 1;
+  const t = performance.now();
+  for (let i = 0; i < 4_000_000; i++) {
+    checksum = Math.imul(checksum ^ i, 0x01000193);
+  }
+  const ms = performance.now() - t;
+  assert.equal(checksum, -135893759, "calibration checksum");
+  return ms;
+}
 
 const WARM_UPS = 3;
 const PAIRS = 13;
@@ -45,13 +41,13 @@ const median = (xs) => xs.slice().sort((a, b) => a - b)[xs.length >> 1];
 const stable = (xs) => Math.max(...xs) <= SPREAD * Math.min(...xs);
 
 /** One timed block; the result is checked after the clock has stopped, so a failed run never counts. */
-async function block(bash, script, expect, label) {
+async function subjectBlock(bash, script, expect) {
   const t = performance.now();
   const r = await bash.exec(script);
   const ms = performance.now() - t;
-  assert.equal(r.exitCode, 0, `${label}: exit ${r.exitCode}: ${r.stderr}`);
-  assert.equal(r.stderr, "", `${label}: unexpected stderr: ${r.stderr}`);
-  assert.equal(r.stdout, expect, `${label}: unexpected stdout`);
+  assert.equal(r.exitCode, 0, `subject: exit ${r.exitCode}: ${r.stderr}`);
+  assert.equal(r.stderr, "", `subject: unexpected stderr: ${r.stderr}`);
+  assert.equal(r.stdout, expect, "subject: unexpected stdout");
   return ms;
 }
 
@@ -59,11 +55,7 @@ async function block(bash, script, expect, label) {
 async function pair(bash, script, expect) {
   const times = { c: [], s: [] };
   for (const side of ORDER) {
-    times[side].push(
-      side === "c"
-        ? await block(bash, CALIBRATION, "", `calibration (${DISPATCHES} dispatches)`)
-        : await block(bash, script, expect, "subject"),
-    );
+    times[side].push(side === "c" ? calibrationBlock() : await subjectBlock(bash, script, expect));
   }
   return { calibration: average(times.c), subject: average(times.s), clean: stable(times.c) && stable(times.s) };
 }
@@ -72,12 +64,12 @@ async function pair(bash, script, expect) {
  * Measures `script` against the calibration workload: `WARM_UPS` of each side, then up to `ATTEMPTS`
  * pairs of which the first `PAIRS` clean ones are kept. Returns the median pair ratio
  * `subject / calibration` with the median times behind it, the worst clean pair, and how many pairs
- * were replaced.
+ * were replaced. Throws if the attempt budget runs out before all clean pairs are collected.
  */
 export async function measure(bash, script, expect) {
   for (let i = 0; i < WARM_UPS; i++) {
-    await block(bash, CALIBRATION, "", `calibration (${DISPATCHES} dispatches)`);
-    await block(bash, script, expect, "subject");
+    calibrationBlock();
+    await subjectBlock(bash, script, expect);
   }
   const ratios = [];
   const subjects = [];
@@ -91,11 +83,12 @@ export async function measure(bash, script, expect) {
     subjects.push(got.subject);
     calibrations.push(got.calibration);
   }
+  assert.equal(ratios.length, PAIRS, `only ${ratios.length}/${PAIRS} pairs were clean after ${attempts} attempts`);
   return {
-    ratio: ratios.length ? median(ratios) : Infinity,
-    subject: subjects.length ? median(subjects) : 0,
-    calibration: calibrations.length ? median(calibrations) : 0,
-    worst: ratios.length ? Math.max(...ratios) : Infinity,
+    ratio: median(ratios),
+    subject: median(subjects),
+    calibration: median(calibrations),
+    worst: Math.max(...ratios),
     pairs: ratios.length,
     replaced: attempts - ratios.length,
   };
@@ -113,7 +106,6 @@ export async function assertWithinRatio(bash, { name, script, expect, ceiling, a
       `(worst clean pair ${f(got.worst)}, ${got.pairs} pairs, ${got.replaced} replaced, ` +
       `${absolute} ms absolute ceiling on a quiet machine)`,
   );
-  assert.equal(got.pairs, PAIRS, `${name}: only ${got.pairs}/${PAIRS} pairs were clean; the machine was too disturbed`);
   assert.ok(
     got.ratio <= ceiling,
     `${name}: ratio ${f(got.ratio)} > ${ceiling} (${f(got.subject)} ms for ${f(got.calibration)} ms of calibration)`,
