@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "",
+    "/w/b.txt": "",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/complete-register-print",
+  "steps": [
+    {
+      "script": "complete -o bashdefault -o nospace -A file -W 'aa ab' -C 'echo hi' -F myfn mycmd; echo rc:$?; complete -p mycmd; echo rc:$?; complete -W dd other; echo rc:$?; complete -p; echo rc:$?; complete emptyspec; echo rc:$?; complete -p emptyspec; echo rc:$?; complete -W first mycmd; echo rc:$?; complete -p mycmd; echo rc:$?; complete -F fn1 -F fn2 -W w1 multi1 multi2; echo rc:$?; complete -p multi1 multi2; echo rc:$?; complete -W x delta; complete -W y alpha; complete -p; echo rc:$?; complete -p delta nosuch alpha; echo rc:$?; complete -Wglued gluedcmd; echo rc:$?; complete -p gluedcmd; echo rc:$?; complete -W $'a\\tb' tabcmd; echo rc:\\0; complete -p tabcmd; echo rc:\\0; complete -W '' ev2; complete -p ev2; echo rc:\\0; complete -W w 'my cmd'; complete -p 'my cmd'; echo rc:\\0"
+    }
+  ],
+  "tags": [
+    "l6b1-s6",
+    "complete"
+  ],
+  "title": "complete registration, replacement and -p print format and order"
+}
