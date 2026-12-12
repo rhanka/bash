@@ -422,3 +422,138 @@ mod tests {
         f.drain_output(stderr, usize::MAX, |s| out.extend_from_slice(s));
         out
     }
+
+    fn run(sh: &KRc<Shell>, script: &str) -> (i32, std::string::String, std::string::String) {
+        let opts = Opts { script: script.as_bytes(), ..Opts::default() };
+        let mut f = Fiber::spawn(sh.clone(), None, &opts).ok().unwrap();
+        let (mut out, mut err) = (std::vec::Vec::new(), std::vec::Vec::new());
+        let r = loop {
+            match f.run(200_000) {
+                Step::Done(r) => {
+                    out.extend_from_slice(&drain(&mut f, false));
+                    err.extend_from_slice(&drain(&mut f, true));
+                    break r;
+                }
+                Step::OutOfFuel => {
+                    out.extend_from_slice(&drain(&mut f, false));
+                    err.extend_from_slice(&drain(&mut f, true));
+                }
+                Step::Host { .. } => panic!("unexpected host"),
+            }
+        };
+        let text = |v: std::vec::Vec<u8>| std::string::String::from_utf8_lossy(&v).into_owned();
+        (r.exit, text(out), text(err))
+    }
+
+    fn check(sh: &KRc<Shell>, rows: &[(&str, i32, &str, &str)]) {
+        for &(cmd, code, out, err) in rows {
+            assert_eq!(run(sh, cmd), (code, std::string::String::from(out), std::string::String::from(err)), "{cmd}");
+        }
+    }
+
+    const FILES: &[(&[u8], &[u8])] = &[
+        (b"/w/a.txt", b"one\ntwo\nthree\n"),
+        (b"/w/b.txt", b"x\ny\n"),
+        (b"/w/e", b""),
+    ];
+
+    #[test]
+    fn options_scripts_and_files() {
+        let sh = shell(FILES, &[]);
+        assert!(run(&sh, "sed --help").1.starts_with("sed - stream editor for filtering and transforming text\n\nUsage: sed [OPTION]... {script} [input-file]...\n"));
+        assert!(run(&sh, "sed --bad -n p --help").1.starts_with("sed - stream editor"));
+        check(&sh, &[
+("sed", 1, "", "sed: no script specified\n"), ("sed -n", 1, "", "sed: no script specified\n"),
+("sed -e", 1, "", "sed: no script specified\n"), ("sed -f", 1, "", "sed: no script specified\n"),
+("sed p -f", 0, "", ""), ("sed -z p a.txt", 1, "", "sed: invalid option -- 'z'\n"),
+("sed -s p a.txt", 1, "", "sed: invalid option -- 's'\n"), ("sed -e p -x", 1, "", "sed: invalid option -- 'x'\n"),
+("sed --posix p a.txt", 1, "", "sed: unrecognized option '--posix'\n"), ("sed -- p a.txt", 1, "", "sed: unrecognized option '--'\n"),
+("sed -e1p a.txt", 1, "", "sed: invalid option -- '1'\n"), ("sed -n p a.txt", 0, "one\ntwo\nthree\n", ""),
+("sed --quiet p a.txt", 0, "one\ntwo\nthree\n", ""), ("sed --silent p a.txt", 0, "one\ntwo\nthree\n", ""),
+("sed p a.txt -n", 0, "one\ntwo\nthree\n", ""), ("sed -e p -e p a.txt", 0, "one\none\none\ntwo\ntwo\ntwo\nthree\nthree\nthree\n", ""),
+("sed -en p a.txt", 0, "one\ntwo\nthree\n", ""), ("printf '2p\\n' > f; sed -n -e 1p -f f a.txt", 0, "one\ntwo\n", ""),
+("sed -f nof a.txt", 1, "", "sed: couldn't open file nof: No such file or directory\n"), ("sed -f - a.txt", 1, "", "sed: couldn't open file -: No such file or directory\n"),
+("sed '#n' a.txt", 0, "", ""), ("sed '#n\np' a.txt", 0, "one\ntwo\nthree\n", ""),
+("sed '# c' a.txt", 0, "one\ntwo\nthree\n", ""), ("sed -n 'p # c' a.txt", 0, "one\ntwo\nthree\n", ""),
+("sed -n '$p' a.txt b.txt", 0, "y\n", ""), ("sed -n '$p' a.txt e", 0, "three\n", ""),
+("sed p a.txt nofile b.txt; echo $?", 0, "1\n", "sed: nofile: No such file or directory\n"), ("sed p nofile nofile2", 1, "", "sed: nofile: No such file or directory\n"),
+("sed p .", 1, "", "sed: .: No such file or directory\n"), ("sed p ''", 1, "", "sed: : No such file or directory\n"),
+        ]);
+    }
+
+    #[test]
+    fn parse_diagnostics() {
+        check(&shell(FILES, &[]), &[
+("sed '1!!p' a.txt", 1, "", "sed: command expected\n"), ("sed 1 a.txt", 1, "", "sed: command expected\n"),
+("sed '1,p' a.txt", 1, "", "sed: expected context address\n"), ("sed k nofile", 1, "", "sed: invalid command: k\n"),
+("sed '}' a.txt", 1, "", "sed: unknown command: '}'\n"), ("sed '1{p' a.txt", 1, "", "sed: unmatched brace in grouped commands\n"),
+("sed '/x' a.txt", 1, "", "sed: command expected\n"), ("sed -n '1,~2p' a.txt", 1, "", "sed: expected context address\n"),
+("sed -n '/O/Ip' a.txt", 1, "", "sed: invalid command: I\n"), ("sed -n '\\,two,p' a.txt", 1, "", "sed: invalid command: \\\n"),
+("sed 2q5 a.txt", 1, "", "sed: command expected\n"), ("sed 's/a/b/m' a.txt", 1, "", "sed: invalid command: m\n"),
+("sed s a.txt", 1, "", "sed: invalid command: s\n"), ("sed s/a a.txt", 1, "", "sed: invalid command: unterminated substitution pattern\n"),
+("sed -E -n '/(/p' a.txt", 1, "", "sed: invalid regular expression: (\n"), ("sed -n '/[z-a]/p' a.txt", 1, "", "sed: invalid regular expression: [z-a]\n"),
+        ]);
+    }
+
+    #[test]
+    fn addresses_and_ranges() {
+        check(&shell(FILES, &[]), &[
+("sed -n 2p a.txt", 0, "two\n", ""), ("sed -n '$p' a.txt", 0, "three\n", ""),
+("sed -n 0p a.txt", 0, "one\ntwo\nthree\n", ""), ("sed -n '2,1p' a.txt", 0, "two\n", ""),
+("sed -n '3,0p' a.txt", 0, "three\n", ""), ("sed -n /w/p a.txt", 0, "two\n", ""),
+("sed -n '/one/,/two/p' a.txt", 0, "one\ntwo\n", ""), ("sed -n '0,/one/p' a.txt", 0, "one\n", ""),
+("sed -n '0,/zzz/p' a.txt", 0, "one\ntwo\nthree\n", ""), ("sed -n '2,$p' a.txt", 0, "two\nthree\n", ""),
+("sed -n '1~2p' a.txt", 0, "one\nthree\n", ""), ("sed -n '0~2p' a.txt", 0, "two\n", ""),
+("sed -n '2~0p' a.txt", 0, "two\n", ""), ("sed -n '1,+1p' a.txt", 0, "one\ntwo\n", ""),
+("sed -n '/e$/,+0p' a.txt", 0, "one\nthree\n", ""), ("printf 'a\\nb\\nc\\nd\\na\\nf\\ng\\nh\\n' | sed -n '/a/,+2p'", 0, "a\nb\nc\na\nf\ng\n", ""),
+("printf 'a\\nb\\na\\nb\\na\\n' | sed -n '/a/,/b/p'", 0, "a\nb\na\nb\na\n", ""), ("printf 'a\\nb\\na\\nc\\n' | sed -n '0,/a/p'", 0, "a\n", ""),
+("printf 'a\\nb\\nc\\nd\\ne\\n' | sed -n '3!{/a/,+2p}'", 0, "a\nb\nd\n", ""), ("sed -n '2!{1,2p}' a.txt", 0, "one\n", ""),
+("sed -n '2!{/one/,2p}' a.txt", 0, "one\nthree\n", ""), ("sed -n '/two/,1p' a.txt", 0, "two\nthree\n", ""),
+("sed -n '2~2,3p' a.txt", 0, "one\ntwo\nthree\n", ""), ("sed -n '1!p' a.txt", 0, "two\nthree\n", ""),
+("sed -n '1 , 2 { p ; p } ; p' a.txt", 0, "one\none\none\ntwo\ntwo\ntwo\nthree\n", ""), ("sed -n '1,3{1,2p}' a.txt", 0, "one\ntwo\n", ""),
+("sed -n '{}' a.txt", 0, "", ""), ("sed -n '1{p}p' a.txt", 0, "one\none\ntwo\nthree\n", ""),
+        ]);
+    }
+
+    #[test]
+    fn substitutions() {
+        check(&shell(FILES, &[]), &[
+("sed s/o/0/ a.txt", 0, "0ne\ntw0\nthree\n", ""), ("sed s/o/0/g a.txt", 0, "0ne\ntw0\nthree\n", ""),
+("echo ooooo | sed s/o/0/3", 0, "oo0oo\n", ""), ("echo OoOo | sed s/o/0/gi", 0, "0000\n", ""),
+("echo OoOo | sed s/o/0/I", 0, "0oOo\n", ""), ("echo ooooo | sed 's/o/0/2g'", 0, "o0000\n", ""),
+("sed -n s/o/0/gp a.txt", 0, "0ne\ntw0\n", ""), ("sed -n 's/o/0/ p' a.txt", 0, "0ne\ntw0\nthree\n", ""),
+("sed -n 's/o/0/;p' a.txt", 0, "0ne\ntw0\nthree\n", ""), ("sed 's/o/0/q' a.txt", 0, "0ne\n", ""),
+("echo abc | sed 's|b|\\||'", 0, "a|c\n", ""), ("echo abc | sed 's,b,\\,,'", 0, "a,c\n", ""),
+("echo a/c | sed 's/[/]/x/'", 0, "axc\n", ""), ("echo abc | sed 's/b/\\//'", 0, "a/c\n", ""),
+("echo abc | sed 's/b/[&\\&]/'", 0, "a[b&]c\n", ""), ("echo abc | sed 's/\\(a\\)\\(b\\)/\\2\\1/'", 0, "bac\n", ""),
+("echo abc | sed 's/b/x\\ny\\tz\\\\w/'", 0, "ax\ny\tzwc\n", ""), ("echo abc | sed 's/b/x\\\ny/'", 0, "ax\nyc\n", ""),
+("echo abc | sed 's/b/\\u&/'", 0, "aubc\n", ""), ("echo abc | sed 's/.*/\\0/'", 0, "abc\n", ""),
+("echo abc | sed 's/b*/-/g'", 0, "-a-c-\n", ""), ("sed 's/x*/&-/2' a.txt", 0, "o-ne\nt-wo\nt-hree\n", ""),
+("echo abc | sed -E 's/^|$/_/g'", 0, "_abc_\n", ""), ("echo a+b | sed s/a+/x/", 0, "xb\n", ""),
+("echo aab | sed 's/a\\+/x/'", 0, "xb\n", ""), ("sed -n '/o\\|w/p' a.txt", 0, "one\ntwo\n", ""),
+("echo aaa | sed -E 's/a{2}/x/'", 0, "xa\n", ""), ("sed -E 's/a{,2}/x/' a.txt", 0, "xone\nxtwo\nxthree\n", ""),
+("echo 'a1 b2' | sed 's/\\w/W/g;s/\\s/_/'", 0, "WW_WW\n", ""), ("echo aab | sed 's/\\(a\\)\\1/x/'", 0, "xb\n", ""),
+        ]);
+    }
+
+    #[test]
+    fn printing_deleting_and_quitting() {
+        check(&shell(FILES, &[]), &[
+("printf 'a\\nb' | sed p", 0, "a\na\nb\nb", ""), ("printf '' | sed p", 0, "", ""),
+("printf a > f; printf b > g; sed p f g", 0, "a\na\nb\nb", ""), ("sed -n //p a.txt", 0, "one\ntwo\nthree\n", ""),
+("sed -n '/two/{//p}' a.txt", 0, "two\n", ""), ("echo abc | sed 's//x/'", 0, "xabc\n", ""),
+("echo ab | sed '/zz/s/b/B/;s//X/'", 0, "ab\n", ""), ("echo aaa | sed '/a/s//b/g'", 0, "bbb\n", ""),
+("sed 1d a.txt", 0, "two\nthree\n", ""), ("sed 2q a.txt b.txt", 0, "one\ntwo\n", ""),
+("sed 2Q a.txt", 0, "one\n", ""), ("sed qx a.txt", 0, "one\n", ""),
+("sed -n -e '1{p}' -e 's/o/0/' -e 2d -e 3q a.txt", 0, "one\n", ""), ("sed -E -r --quiet 2Q a.txt", 0, "", ""),
+        ]);
+    }
+
+    #[test]
+    fn execution_limits() {
+        let out = shell(FILES, &[("maxStringLength", 24)]);
+        check(&out, &[("sed p a.txt; echo after $?", 0, "after 126\n", "sed: sed: output size limit exceeded (24 bytes)\n")]);
+        let tok = shell(FILES, &[("maxArrayElements", 3)]);
+        check(&tok, &[("sed 'p;p;p;p;p;p;p;p' a.txt; echo after", 126, "", "bash: sed: token limit exceeded (3)\n")]);
+    }
+}
