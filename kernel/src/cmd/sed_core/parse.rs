@@ -118,3 +118,120 @@ impl Parser<'_> {
         }
         ParseFail::Diag(Diag { text, arg: bytes })
     }
+
+    fn command(&mut self, addr: Addr, negate: bool, letter: u8) -> Result<(), ParseFail> {
+        match letter {
+            b's' => self.subst(addr, negate),
+            b'p' => self.simple(addr, negate, Op::Print),
+            b'd' => self.simple(addr, negate, Op::Delete),
+            b'q' | b'Q' => self.simple(addr, negate, Op::Quit { silent: letter == b'Q' }),
+            b'x' => self.simple(addr, negate, Op::Exchange),
+            b'{' => {
+                self.pos += 1;
+                self.token()?;
+                let index = self.prog.cmds.len() as u32;
+                self.push(addr, negate, Op::Group { end: 0 })?;
+                self.open.try_push(index).map_err(ParseFail::Mem)
+            }
+            b'}' => {
+                self.pos += 1;
+                self.token()?;
+                let Some(index) = self.open.pop() else {
+                    return Err(self.diag(UNKNOWN_BRACE, b""));
+                };
+                let end = self.prog.cmds.len();
+                if let Some(cmd) = self.prog.cmds.get_mut(index as usize) {
+                    if let Op::Group { end: slot } = &mut cmd.op {
+                        *slot = end;
+                    }
+                }
+                Ok(())
+            }
+            _ => {
+                let rest = self.s.get(self.pos..).unwrap_or(b"");
+                let len = crate::cmd::support::utf8::next_char_len(rest);
+                let arg = rest.get(..len).unwrap_or(rest);
+                Err(self.diag(INVALID_COMMAND, arg))
+            }
+        }
+    }
+
+    fn simple(&mut self, addr: Addr, negate: bool, op: Op) -> Result<(), ParseFail> {
+        self.pos += 1;
+        self.token()?;
+        self.push(addr, negate, op)
+    }
+
+    fn push(&mut self, addr: Addr, negate: bool, op: Op) -> Result<(), ParseFail> {
+        let slot = if stateful(addr) {
+            let slot = self.prog.slots as u32;
+            self.prog.slots = self.prog.slots.saturating_add(1);
+            slot
+        } else {
+            u32::MAX
+        };
+        self.prog.cmds.try_push(Cmd { addr, negate, slot, op }).map_err(ParseFail::Mem)
+    }
+
+    fn addr(&mut self) -> Result<Addr, ParseFail> {
+        let empty = Addr { first: Point::None, second: Point::None };
+        let Some(first) = self.point(false)? else { return Ok(empty) };
+        self.token()?;
+        self.blanks();
+        if self.s.get(self.pos) != Some(&b',') {
+            // A lone address `0` is no address: every line.
+            let first = if first == Point::Line(0) { Point::None } else { first };
+            return Ok(Addr { first, second: Point::None });
+        }
+        self.pos += 1;
+        self.blanks();
+        let Some(second) = self.point(true)? else {
+            return Err(self.diag(CONTEXT_ADDRESS, b""));
+        };
+        Ok(Addr { first, second })
+    }
+
+    fn point(&mut self, is_end: bool) -> Result<Option<Point>, ParseFail> {
+        let Some(&c) = self.s.get(self.pos) else { return Ok(None) };
+        match c {
+            b'0'..=b'9' => {
+                let n = self.number()?;
+                if self.s.get(self.pos) != Some(&b'~') {
+                    return Ok(Some(Point::Line(n)));
+                }
+                self.pos += 1;
+                Ok(Some(Point::Step(n, self.number()?)))
+            }
+            b'$' => {
+                self.pos += 1;
+                Ok(Some(Point::Last))
+            }
+            b'/' => {
+                self.pos += 1;
+                let Some(pat) = self.until(b'/', true) else {
+                    return Ok(Some(Point::Re(u32::MAX)));
+                };
+                Ok(Some(Point::Re(self.pattern(pat, false)?)))
+            }
+            b'+' if is_end => {
+                self.pos += 1;
+                Ok(Some(Point::Plus(self.number()?)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn number(&mut self) -> Result<u64, ParseFail> {
+        let mut value: u64 = 0;
+        while let Some(&c) = self.s.get(self.pos) {
+            if !c.is_ascii_digit() {
+                break;
+            }
+            value = value
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(u64::from(c - b'0')))
+                .ok_or_else(|| self.diag(NUMERIC_RANGE, b""))?;
+            self.pos += 1;
+        }
+        Ok(value)
+    }
