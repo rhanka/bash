@@ -1,19 +1,23 @@
-# Spec: SZ-BC feasibility test of a bytecode substrate
+# Fix: relative timing gates for the L4 and L5 perf tests
 
 ## Objective
-Write `spec/lots/SZ-BC.md`, the specification of the feasibility experiment requested by the owner decision of
-10/12 (20:20): a vertical slice, the substrate and bytecode architecture to prototype, the measurement
-protocol, the go/no-go thresholds, the builder lots and the open questions.
+Replace the absolute millisecond ceilings of `test/l4-perf.test.mjs` and `test/l5-perf.test.mjs` with a
+ratio against a calibration workload measured in the same run, so a loaded GitHub runner no longer fails
+them without a code regression (owner decision 12/12, option "Mesure relative").
 
 ## Scope / Guardrails
-- Scope limited to the new lot spec; no code change, no change to any existing spec.
-- Make-only workflow; branch work in worktree `tmp/spec-bytecode`.
-- Commits via `make commit`, at most 150 changed lines each; no AI/agent attribution (hook + CI).
+- Scope limited to the two perf test files and one test-only helper; no kernel, host, WIT, tool or
+  workflow change.
+- Each gate keeps printing its measured median and its absolute ceiling for information.
+- Make-only workflow; branch work in worktree `tmp/perf-relative`.
+- Commits at most 150 changed lines each; no AI/agent attribution (hook + CI).
 - Zero Python. All new text in English. Not pushed by this lane; delivered as `tmp/lane.bundle`.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `spec/lots/SZ-BC.md`
+  - `test/l4-perf.test.mjs`
+  - `test/l5-perf.test.mjs`
+  - `test/perf-relative.mjs` (new: calibration workload and the ratio gate)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -26,53 +30,36 @@ protocol, the go/no-go thresholds, the builder lots and the open questions.
   - `wit/**`
   - `tools/**`
   - `bench/**`
-  - `test/**`
-  - `DIVERGENCES.md`
   - `size-budget.json`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `spec/lots/SZ.md` (amended only after the owner decides on the SZ-BC verdict; unchanged here)
-  - `plan/PLAN_BASH_SANDBOX_V1.md` (lot index; unchanged here)
+  - `spec/lots/L4.md`, `spec/lots/L5.md` (one sentence each, recording the owner decision that moved the
+    per-construct gate from an absolute ceiling to a calibration ratio)
 - **Exception process**:
-  - Declare exception ID `BR00-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Declare exception ID `BR01-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- No exception used.
+- `BR01-EX1` (spec amendment, if used): reason — the spec is the accepted design record and still
+  states an absolute ceiling; impact — documentation only, no code path; rollback — drop the sentence.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm worktree `tmp/spec-bytecode` on `spec/sz-bytecode-feasibility`.
-  - [x] Read the inputs: SZ-MAP, the strategy prompt and its two answers, `kernel/src`, `spec/lots/SZ.md`.
-- [x] **Lot 1 — Write the lot spec**
-  - [x] Sections 1–4: lane rules, position, vertical slice, architecture to prototype.
-  - [x] Sections 5–7: measurement protocol, thresholds, builder lots.
-  - [x] Sections 8–11: isolation, points to confirm, risks, owner questions.
-  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
-- [x] **Lot 2 — Revision 2 after the first review of PR #142**
-  - [x] Rebuild the experiment on spike C0 (`sh2`, PR #95) and spike B1 (PR #93); no new prototype crate.
-  - [x] Address the blocking findings B1 to B10 of the review.
-  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
-- [x] **Lot 3 — Revision 3 after the second review of PR #142**
-  - [x] Address the blocking findings B1 to B9: whole-module sizes, native and program builds, quanta and
-        tested effects, bounded closure, paired engines, per-track verdict, lot dependencies, side effects.
-  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
-- [x] **Lot 4 — Revision 4 after the third review of PR #142**
-  - [x] Address the blocking findings B1 to B7: Z1 without the stage D saving, retained program machinery
-        and one chain map, composite work bound, paired heap sampler, stopped tracks without verdict, fit
-        tag and judged adversarial set, program hold-out denominators and added primitives.
-  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
-- [x] **Lot 5 — Revision 5 after the fourth review of PR #142**
-  - [x] Address the six partial findings B1, B2, B3, B4, B6 and B7: two-sided hold-out for a fail of Z1,
-        shared probe without dedicated opcodes, work limit per command charge and yield discipline,
-        sampler on both counters with exec-owned bytes, byte identity without fallback, `dF` against a
-        control under the same map; editorial correction of 6.2.
-  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
-- [x] **Lot 6 — Revision 6 after the fifth review of PR #142**
-  - [x] Address the blocking finding B8: freeze tag and lot BC-10 conditional on the complete tracks,
-        stop and skip records for the lots that do not run, section 6 evaluated for complete tracks only.
-  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
+- [ ] **Lot 0 — Baseline, inventory and measurements**
+  - [ ] Inventory every absolute millisecond assertion under `test/` and classify it (median gate, safety
+        cap, single-shot latency).
+  - [ ] Measure the quiet-machine medians of every L4/L5 benchmark and of the candidate calibration
+        workloads; derive the ratios.
+- [ ] **Lot 1 — Calibration protocol and the L4 gate**
+  - [ ] `test/perf-relative.mjs`: one calibration workload, one measurement protocol, one ratio gate.
+  - [ ] Convert the six `test/l4-perf.test.mjs` ceilings to ratios; keep the absolute numbers in the log.
+  - [ ] Lot gate: run the file several times on a quiet machine.
+- [ ] **Lot 2 — The L5 gate**
+  - [ ] Convert the two `test/l5-perf.test.mjs` ceilings to ratios.
+  - [ ] Lot gate: run the file several times on a quiet machine.
+- [ ] **Lot 3 — Load and regression proofs**
+  - [ ] Same files under a saturated CPU: absolute numbers above the old ceilings, ratios inside.
+  - [ ] Temporary 2x slowdown of a measured path: the relative gate fails, then revert.
 - [ ] **Lot N — Final validation**
-  - [ ] PR body = this `BRANCH.md`; CI green on the PR.
-  - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
+  - [ ] `node tools/build.mjs`; gzip size and R4 panic-site delta reported.
+  - [ ] PR body = this `BRANCH.md`; owner sign-off; remove `BRANCH.md` in the last commit before merge.
