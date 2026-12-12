@@ -138,6 +138,24 @@ alias expansion, with just-bash 3.6.0 parity except rows V43-V45 (§9).
   265/266); only the three no-growth base rows fail, covered by the owner
   cap amendment (B1 waived), not edited here.
 
+## Fix lot r4 (review-131-r4, fix-forward on HEAD)
+- B2: the alias coverage target is the last statement's final simple (pipeline
+  last stage included), whatever precedes it (pipelines, brace groups, calls);
+  new coverage-enabled oracle cases `alias-expand-coverage-pipeline`,
+  `-pipemid`, `-pipeone`, `-compound`, `-compound-tail`, `-compound-mix`.
+- B8: per-expansion `AliasCovRec` records in vm.rs bind suppression and
+  dispatch marking to the spliced program and target simple word, so nested
+  function, substitution and alias execution cannot consume another
+  expansion's state; alias chains propagate the nested dispatch endpoint to
+  chained ancestors. New cases `-funcnest`, `-funcmid`, `-nestalias`,
+  `-nestsubst`, `-functarget`.
+- B7: `coverage_hits` publishes only up to `coverage_barrier` (pending reorder
+  segments and suspended alias-candidate simples), and every drain finalizes
+  all completed reorders innermost-first before shifting indices; native
+  actual-execution drain test across the 4096-hit cap in `alias_tests.rs`.
+- No new paths: fiber.rs stays under BR06b1-EX3, vm.rs/scope.rs under EX4.
+- Exit measurement recorded in tmp/REPORT-fix-r4.md after the size gate.
+
 ## Feedback Loop entries
 - `BR06b1-EX4` (conductor/owner: `acknowledge` requested via REPORT-fix-r3.md; approval
   pending, review-131-r3 B5): the unit `Frame::AliasPop` variant in
