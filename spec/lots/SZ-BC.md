@@ -526,10 +526,11 @@ keep everything else equal along the chain: the functions of `A_prog` are retain
   check is a kernel error and the fiber refuses further calls. No `unsafe` is added.
 - **Default deny.** No import is added. The host sees the request kinds it sees today.
 - **No panic machinery.** No `core::fmt`, no `unwrap` or `expect` outside tests (SZ R3, R4).
-- **Adversarial set (committed by lot BC-1).** Nesting at and beyond the depth limit, a 1 MiB word, a statement of
-  100,000 tokens, 16 MiB of standard input, unterminated quotes and here-documents, NUL and invalid UTF-8
-  bytes, every class `unsupported` construct, a stale epoch, a reply of the wrong kind, and 10,000 random
-  byte strings from a seeded generator. Required: no trap, no kernel error on any script input, memory
+- **Adversarial set (committed by lot BC-1).** Nesting at and beyond the depth limit, a 1 MiB word, a
+  statement of 100,000 tokens, 16 MiB of standard input through each command of the corpus (as one line
+  and as one-byte lines), unterminated quotes and here-documents, NUL and invalid UTF-8 bytes, every
+  class `unsupported` construct, a stale epoch, a reply of the wrong kind, and 10,000 random byte
+  strings from a seeded generator. Required: no trap, no kernel error on any script input, memory
   under the configured limit. The fixed inputs, the generator, its seed and the assertions are committed
   by lot BC-1, before any stage C code, and sit under the judges tag (7.1). The set runs in every lot from
   BC-5 on; lot BC-10 runs it at the freeze tag and adds nothing to it.
