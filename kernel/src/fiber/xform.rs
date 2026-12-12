@@ -324,7 +324,7 @@ fn unescape(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
 impl Fiber {
     /// `@Q`, `@E`, `@P`, `@A`, `@K`, `@k`, `@a`, `@u`, `@U` and `@L`.
     pub(super) fn transform(&mut self, name: &[u8], op: u8) -> Result<PVal, Fail> {
-        let name = self.deref_name(name)?;
+        let name = if op == b'a' && identifier(name) && self.arrays.has_attr(name, VarAttrs::NAMEREF) { bytes_in(name, &self.live)? } else { self.deref_name(name)? };
         let list = target(&name);
         let base = match list {
             Target::Arr(b, _) => b,

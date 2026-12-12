@@ -1,0 +1,20 @@
+{
+  "id": "l6a/42-div-unset-nameref-flag",
+  "title": "Expected divergence (P-L6a-2): unset -n removes the reference itself",
+  "tags": [
+    "l6a-2",
+    "divergence"
+  ],
+  "divergence": "V49",
+  "steps": [
+    {
+      "script": "target=intact; declare -n ref=target; unset -n ref; echo \"$target|[${ref-u}]|${ref@a}\"; declare -n r2=target; unset -nv r2; declare -n r3=target; unset -vn r3; echo \"$target|[${r2-u}]|[${r3-u}]\""
+    },
+    {
+      "script": "readonly R=keep; declare -n ref=R; unset -n ref; echo \"ok:$?:$R:[${ref-u}]\"; t2=keep; readonly -n ro_ref=t2; unset -n ro_ref; echo \"ro:$?:$t2:$ro_ref\""
+    },
+    {
+      "script": "unset -vf x; echo \"vf:$?\"; unset -nf x; echo \"nf:$?\""
+    }
+  ]
+}

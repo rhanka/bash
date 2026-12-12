@@ -1,0 +1,18 @@
+{
+  "id": "l6a/47-div-unset-subscript-bounds",
+  "title": "Expected divergence (P-L6a-11, S-L6a-5): sparse negative unset subscript and bound above MAX_SAFE_INT",
+  "tags": [
+    "l6a-2",
+    "divergence",
+    "sandbox"
+  ],
+  "divergence": "V50",
+  "steps": [
+    {
+      "script": "a=([0]=first [10]=last); unset 'a[-2]'; echo \"keep:${!a[*]}:${a[*]}\"; unset 'a[-1]'; echo \"after:${!a[*]}:${a[*]}\"; unset 'a[-12]'; echo \"oob:$?\""
+    },
+    {
+      "script": "a=(x); unset 'a[9007199254740992]'; echo \"big:$?:${#a[@]}\""
+    }
+  ]
+}

@@ -37,7 +37,7 @@ fn run(script: &str) -> Result<(ExecResult, String, String), String> {
     run_env_lim(&[], &[], script)
 }
 
-fn check(script: &str, exit: i32, out: &str, err: &str) -> Result<(), String> {
+pub(super) fn check(script: &str, exit: i32, out: &str, err: &str) -> Result<(), String> {
     let (res, o, e) = run(script)?;
     if (res.exit, o.as_str(), e.as_str()) != (exit, out, err) {
         return Err(format!("{script} => exit {} out {o:?} err {e:?}", res.exit));

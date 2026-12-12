@@ -35,6 +35,8 @@ mod fd_sched;
 mod scope;
 #[path = "decl.rs"]
 mod decl;
+#[path = "unset.rs"]
+mod unset;
 #[path = "pattern.rs"]
 mod pattern;
 #[path = "case.rs"]
@@ -65,6 +67,9 @@ mod scope_tests;
 #[cfg(test)]
 #[path = "decl_tests.rs"]
 mod decl_tests;
+#[cfg(test)]
+#[path = "unset_tests.rs"]
+mod unset_tests;
 #[cfg(test)]
 #[path = "case_tests.rs"]
 mod case_tests;
@@ -2272,6 +2277,7 @@ impl Fiber {
             b"declare" | b"typeset" | b"local" => {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
+            b"unset" => return self.exec_unset(args).map(|()| Some(Flow::Next)),
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
             b"return" => return self.exec_return(args).map(Some),
