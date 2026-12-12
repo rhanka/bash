@@ -543,7 +543,9 @@ impl Fiber {
             }
             if failed.is_none() {
                 if let Some(initial) = KRc::get_mut(&mut result.env) {
-                    initial.merge_shared(&env)?;
+                    if let Err(e) = initial.merge_shared(&env) {
+                        failed = Some(Fail::Mem(e));
+                    }
                 }
             }
         }
