@@ -31,13 +31,14 @@ test("every template of a stage is drawn at least once", () => {
   }
 });
 
-test("a sample of generated scripts runs twice with the same result", async () => {
+test("every generated script of every stage runs twice with the same result and side effects", async () => {
   for (const stage of STAGES) {
     const { scripts: list } = scripts(stage);
-    for (const i of [0, 100, 500, 1000, 1500, 1999]) {
-      const c = { id: "a/sample", stage, class: "ok", script: list[i].script };
-      const first = await runCase(c, { capture: false });
-      assert.deepEqual(await runCase(c, { capture: false }), first, `${stage} ${list[i].t}`);
+    assert.equal(list.length, 2000, stage);
+    for (const s of list) {
+      const c = { id: `${stage.toLowerCase()}/${s.t}`, stage, class: "ok", script: s.script };
+      const first = await runCase(c);
+      assert.deepEqual(await runCase(c), first, `${stage} ${s.t}: ${s.script}`);
     }
   }
 });

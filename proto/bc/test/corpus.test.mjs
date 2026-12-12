@@ -1,9 +1,11 @@
-// The BC-1 gate of 7.2: every case gives the same result, streams and side effects, twice on `cur`.
+// The BC-1 gate of 7.2: every case gives the same result, streams and side effects, twice on `cur`,
+// over the cumulative stage sets of 3.1. The trees of 3.7 are captured independently (point PT3 for
+// the host mount, point PT14 for the in-kernel VFS).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadDir, STAGES } from "../tools/case.mjs";
-import { replay } from "../tools/run.mjs";
+import { CUMULATIVE, replay } from "../tools/run.mjs";
 
 const CASES = loadDir(fileURLToPath(new URL("../corpus/hand/", import.meta.url)));
 
@@ -26,13 +28,32 @@ test("ids are unique, every case records streams and side effects, and none reco
   }
 });
 
-test("a host-mount case records its requests, a kernel case its tree (point PT3)", () => {
-  const mounted = CASES.filter((c) => c.host && c.expect.hreq?.some((r) => r.k === "write-file"));
-  assert.ok(mounted.length >= 2, `${mounted.length} host cases write a file`);
-  for (const c of mounted) assert.ok(c.expect.host, c.id);
-  const kernel = CASES.filter((c) => !c.host && Object.keys(c.expect.vfs).length > 0);
-  assert.ok(kernel.length >= 5, `${kernel.length} kernel cases change the tree`);
+test("a host-mount case records its requests and the mount, a kernel case its own tree (PT3, PT14)", () => {
+  const host = CASES.filter((c) => c.host);
+  const kernel = CASES.filter((c) => !c.host);
+  assert.ok(host.length >= 20, `${host.length} host cases`);
+  // The kernel tree of a host-mounted root is the mount itself: `all-paths` answers `unsupported`.
+  for (const c of host) assert.deepEqual(c.expect.vfs, { mount: "host" }, `${c.id}: not captured as a mount`);
+  // A case without the fixture has no host tree at all, and its VFS is the kernel one.
+  for (const c of kernel) assert.equal(c.expect.host, null, `${c.id}: a host tree without a fixture`);
+  assert.ok(host.filter((c) => c.expect.hreq?.some((r) => r.k === "write-file")).length >= 2, "no host case writes a file");
+  assert.ok(kernel.filter((c) => Object.keys(c.expect.vfs).length > 0).length >= 3, "no kernel case changes its tree");
   for (const c of kernel) assert.equal(c.expect.hreq, undefined, c.id);
+});
+
+test("every limit of 3.5 is named, and none is left unknown", () => {
+  const named = new Set(CASES.map((c) => c.expect.limit).filter(Boolean));
+  assert.deepEqual([...named].sort(), ["maxCommandCount", "maxLiveBytes", "maxLoopIterations", "maxOutputSize", "maxStringLength"]);
+  for (const c of CASES) if (c.expect.exit === 126) assert.ok(c.expect.limit, `${c.id}: a limit result without its name`);
+});
+
+test("every stage set replays cumulatively, twice, with the same streams and side effects", async () => {
+  for (const stage of STAGES) {
+    const { cases, failures } = await replay({ stage });
+    assert.deepEqual(failures, [], stage);
+    const expected = CASES.filter((c) => c.class === "unsupported" || CUMULATIVE[stage].includes(c.stage));
+    assert.equal(cases.length, expected.length, stage);
+  }
 });
 
 test("every case gives the same result, streams and side effects, twice on cur", async () => {
