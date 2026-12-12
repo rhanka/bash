@@ -140,3 +140,45 @@ fn getopts_wide_cursor_is_not_truncated() -> Result<(), String> {
         (0, "0:c:3\n", ""),
     )
 }
+
+fn run_args(script: &str, args: &[&[u8]], work: u64) -> Result<(i32, Option<String>, String, String), String> {
+    crate::mem::testing::reset(CEIL);
+    let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| format!("{e:?}"))?;
+    let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| format!("{e:?}"))?, &meta)
+        .map_err(|(_, e)| format!("{e:?}"))?;
+    let cfg = Config { profile: 1, overrides: &[("maxWorkUnits", work)], ..Config::default() };
+    let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| format!("{e:?}"))?, &meta)
+        .map_err(|(_, e)| format!("{e:?}"))?;
+    let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), args, ..Opts::default() })
+        .map_err(|e| format!("{e:?}"))?;
+    let res = loop {
+        match f.run(100_000) {
+            Step::Done(r) => break r,
+            Step::OutOfFuel => {}
+            Step::Host { .. } => return Err("unexpected host call".into()),
+        }
+    };
+    let mut out: Vec<u8> = Vec::new();
+    f.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
+    let mut err: Vec<u8> = Vec::new();
+    f.drain_output(true, 1 << 20, |c| err.extend_from_slice(c));
+    let lim = res.limit_name.as_ref().map(|s| String::from(s.as_str()));
+    Ok((res.exit, lim, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned()))
+}
+
+#[test]
+fn getopts_separate_argument_is_charged_before_writing_state() -> Result<(), String> {
+    // The 16384-byte separate argument alone costs 65 units, above the budget
+    // of 40, so the charge must fail the call before any state is written.
+    let large = "x".repeat(16384);
+    let script = "OPTIND=1; __GETOPTS_CHARINDEX=; getopts 'b:' o";
+    let got = run_args(script, &[b"-b", large.as_bytes()], 40)?;
+    if got != (126, Some("maxWorkUnits".to_string()), String::new(), "bash: execution: aggregate work limit exceeded (40)\n".to_string()) {
+        return Err(format!("large separate argument: got {got:?}"));
+    }
+    let got = run_args(script, &[b"-b", b"v"], 40)?;
+    if got != (0, None, String::new(), String::new()) {
+        return Err(format!("small separate argument: got {got:?}"));
+    }
+    Ok(())
+}

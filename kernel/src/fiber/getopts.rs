@@ -56,11 +56,11 @@ impl Fiber {
         let silent = full.first() == Some(&b':');
         let def = if silent { &full[1..] } else { full };
         let name = args[1].as_slice();
-        let bad_name = !identifier(name);
         let opterr0 = self.env.get(b"OPTERR").is_some_and(|e| e.value.as_slice() == b"0");
         let (oi, ci0) = (self.env.get(b"OPTIND"), self.env.get(b"__GETOPTS_CHARINDEX"));
         let held = oi.map_or(0, |e| e.value.len()) + ci0.map_or(0, |e| e.value.len());
         self.charge_work(1 + ((full.len() + name.len() + held) / BYTE_CHUNK) as u64)?;
+        let bad_name = !identifier(name);
         // The scanned list, borrowed in place: explicit args, else the
         // positional parameters. Only the taken values are copied out.
         let words: &[KBytes] = if args.len() > 2 { &args[2..] } else { self.params.as_slice() };
@@ -112,6 +112,9 @@ impl Fiber {
                 let kind = find_opt(def, ch);
                 let take = kind == Some(true);
                 let nextw = words.get(ind as usize).filter(|_| take && rest.is_empty());
+                if let Some(arg) = nextw {
+                    self.charge_work(1 + (arg.as_slice().len() / BYTE_CHUNK) as u64)?;
+                }
                 let next = nextw.is_some();
                 let miss = take && rest.is_empty() && !next;
                 let bad = kind.is_none() || miss;

@@ -119,6 +119,20 @@ test("l6b1/getopts-basic-loop (pending-l6b2): loop step matches; shift finisher 
   );
 });
 
+test("l6b1-s2 caps: getopts separate argument is charged to maxWorkUnits before any state write", async () => {
+  const bash = new Bash({ executionLimitProfile: "normal", executionLimits: { maxWorkUnits: 50 } });
+  const r = await bash.exec('getopts "b:" o; echo "rc:$?:$o:${#OPTARG}:$OPTIND"', { args: ["-b", "x".repeat(16384)] });
+  assert.equal(r.exitCode, 126);
+  assert.equal(r.stdout, "");
+  assert.equal(r.stderr, "bash: execution: aggregate work limit exceeded (50)\n");
+  assert.equal(r.env.o, undefined);
+  assert.equal(r.env.OPTARG, undefined);
+  assert.equal(r.env.__GETOPTS_CHARINDEX, undefined);
+  assert.equal(r.env.OPTIND, "1");
+  const after = await bash.exec("echo ok");
+  assert.deepEqual([after.stdout, after.stderr, after.exitCode], ["ok\n", "", 0]);
+});
+
 test("l6b1-s2 caps: getopts candidate over maxStringLength writes no state and the instance stays usable", async () => {
   const bash = new Bash({ executionLimitProfile: "normal", executionLimits: { maxStringLength: 4 } });
   const r = await bash.exec('getopts "b:" o; echo "rc:$?:$o:$OPTARG:$OPTIND"', { args: ["-b", "longvalue"] });
