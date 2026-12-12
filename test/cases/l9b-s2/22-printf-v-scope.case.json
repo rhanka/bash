@@ -27,6 +27,12 @@
     },
     {
       "script": "a=(one two); printf -v a newval; a[1]=later; echo \"[$a][${a[0]}][${a[1]}]\""
+    },
+    {
+      "script": "declare -n r=target; target=old; printf -v r newval; echo \"[$r][$target]\"; target=again; echo \"[$r]\""
+    },
+    {
+      "script": "declare -n r=target; target=old; printf -v r newval; echo \"[$r][$target]\"; declare -p r"
     }
   ]
 }

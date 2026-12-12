@@ -1,6 +1,6 @@
 {
   "case": "l9b-s2/22-printf-v-scope",
-  "caseHash": "929d62eef0fc0693db53f05dced56ed5447511d93991136ca75b0718d1e33ea8",
+  "caseHash": "edc821852a86c6aed94281f1cde2d0129a7475aaff0d8969798c4c1b9316c361",
   "coverage": [
     "bash:cmd:FunctionDef",
     "bash:cmd:SimpleCommand",
@@ -83,7 +83,41 @@
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
-    "bash:builtin:echo"
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:declare",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:builtin:printf",
+    "cmd:flag:printf:-v",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:declare",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:builtin:printf",
+    "cmd:flag:printf:-v",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:builtin:declare"
   ],
   "engine": {
     "name": "just-bash",
@@ -216,6 +250,50 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "[newval][one][later]\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "r": "target",
+        "target": "again"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[newval][newval]\n[again]\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "r": "target",
+        "target": "newval"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[newval][newval]\ndeclare -n r=\"target\"\n"
     }
   ]
 }

@@ -36,7 +36,7 @@ Stacked on that tip; `date` + `support/date_parse` stay in the S2c follow-up.
 - **Conditional Paths (allowed only with explicit exception when not already listed)**:
   - `kernel/src/fiber/vars.rs`: bare expansion of a scalar that coexists with an array.
   - `kernel/src/fiber/vm.rs`: preserve that scalar during later indexed element writes.
-  - `kernel/src/fiber.rs`: assignment to the resolved `printf -v` destination.
+  - `kernel/src/fiber/scope.rs`: assignment to the resolved `printf -v` destination.
 - **Exception process**:
   - Declare the exception in `## Feedback Loop` before touching any conditional path.
 

@@ -532,6 +532,27 @@ impl Fiber {
         }
         Ok(())
     }
+
+    /// Stores formatted bytes for `printf -v`, returning false for a circular nameref.
+    pub(crate) fn assign_from_command(&mut self, name: &[u8], value: &[u8]) -> Result<bool, Fail> {
+        let Some(target) = self.ref_chain(name)? else { return Ok(false); };
+        let subscript = param::split_sub(&target);
+        let base = subscript.map_or(target.as_slice(), |(base, _)| base);
+        if self.is_readonly(base) {
+            return Err(Fail::Readonly(bytes_in(base, &self.live)?));
+        }
+        if let Some((_, subscript)) = subscript {
+            self.assign_subscript(base, subscript, value, false)?;
+        } else if self.arrays.has_attr(base, VarAttrs::NAMEREF)
+            && !self.arrays.has_attr(base, VarAttrs::INERT_NAMEREF)
+        {
+            self.assign_ref(base, bytes_in(value, &self.live)?, false)?;
+        } else {
+            let exported = self.env.get(base).is_some_and(|entry| entry.exported);
+            self.env.set(base, value, exported)?;
+        }
+        Ok(true)
+    }
 }
 
 /// Parses a leading signed base-10 integer matching JS `parseInt(arg, 10)` when `>= 1`.

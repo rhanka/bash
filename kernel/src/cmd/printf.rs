@@ -175,16 +175,24 @@ fn flush(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
         frame.written += end - offset;
         offset = end;
     }
-    // `-v NAME`: the plain env set, with the entry's current export flag and no attribute work
-    // (§5.11). A read-only name assigns nothing and reports after the formatting diagnostics.
+    // Assign after the formatting diagnostics.
     if let Some(name) = frame.args.get(1).filter(|_| frame.to_var) {
-        let name = name.as_slice();
-        if ctx.fiber.is_readonly(name) {
-            support::write_stderr_parts(ctx, &[b"printf: ", name, b": readonly variable\n"])?;
+        if !assign(ctx, name, stdout)? {
             return Ok(CmdPoll::Done(1));
         }
-        let exported = ctx.fiber.env.get(name).is_some_and(|entry| entry.exported);
-        ctx.env().set(name, stdout, exported)?;
     }
     Ok(CmdPoll::Done(i32::from(frame.had_error)))
+}
+
+#[inline(never)]
+fn assign(ctx: &mut CmdCtx<'_>, name: &[u8], value: &[u8]) -> Result<bool, Fail> {
+    match ctx.fiber.assign_from_command(name, value) {
+        Ok(true) => return Ok(true),
+        Ok(false) => support::write_stderr_parts(ctx, &[b"printf: ", name, b": circular name reference\n"])?,
+        Err(Fail::Readonly(base)) => {
+            support::write_stderr_parts(ctx, &[b"printf: ", &base, b": readonly variable\n"])?;
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(false)
 }
