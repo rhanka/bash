@@ -187,3 +187,13 @@ and this list is the spec-issue report:
   - [x] Merged `origin/main` (merge trains 1 and 2) at `b972982687` plus a
     one-line `cfg(test)` merge-resolution fix; size gate re-run on the
     merged tree with R6 kept at or below the ceiling of 21.
+  - [x] Validation (r2): `cargo test` complete module 18/18 and
+    `param_tests` 35/35; parity `l6b1-s6` 7/7 (including the new
+    `complete-scope-redir`), `l4` 59 pass / 4 skipped, `l6a` 14 pass /
+    4 skipped; caps tests 9/9. Core wasm `gzip -9c` CLI: 510484 B before
+    the r2 fixes (post-merge tree) -> 510863 B after (+379 B; raw
+    1271894 B -> 1273404 B). `make size` on the merged tree: every cap
+    and rule passes except no-growth against the base CI build (core
+    510285 B vs base 505989 B by the gate measure; the whole-slice delta
+    the conductor raise covers), with R4 panic sites 3474 (delta 0),
+    R6 21/21, and R10 265/266.
