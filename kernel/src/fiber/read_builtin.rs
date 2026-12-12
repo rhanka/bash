@@ -634,3 +634,85 @@ impl Fiber {
     }
 }
 
+const FD_READ_BYTES: u32 = 65_536;
+
+pub(super) struct FdStream {
+    file: KRc<OpenFile>,
+    fd: u32,
+    array: Option<KBytes>,
+    targets: KVec<KBytes>,
+    delim: KBytes,
+    opt: ReadOptions<'static>,
+    scan: Scan,
+    line: KBytes,
+    rows: KVec<KBytes>,
+    data: KChunks,
+    start: u64,
+    fetched: u64,
+    consumed: u64,
+    map: bool,
+    implicit: bool,
+}
+
+impl Fiber {
+    fn request_fd_input(&mut self, job: KBox<FdStream>) -> Result<Flow, Fail> {
+        let Some((mount, path)) = self.shell.root.resolve_host_mount(&job.file.path) else {
+            return self.fd_read_error(job.map, u64::from(job.fd));
+        };
+        let mut ops = KVec::new_in(&self.live);
+        ops.try_push(BatchOp::ReadFile { path: bytes_in(path, &self.live)?,
+            offset: job.start + job.fetched, len: FD_READ_BYTES })?;
+        let Ok(req) = self.host_fs_batch(mount, ops) else {
+            return self.fd_read_error(job.map, u64::from(job.fd));
+        };
+        self.vm.frames.try_push(Frame::FdStream(job))?;
+        Ok(Flow::Host(Pending::FdRead, req))
+    }
+
+    fn feed_fd_input(&mut self, job: &mut FdStream, data: &[u8]) -> Result<bool, Fail> {
+        if data.len() > FD_READ_BYTES as usize {
+            self.fd_read_error(job.map, u64::from(job.fd))?;
+            return Ok(true);
+        }
+        self.charge_work(1 + (data.len() / BYTE_CHUNK) as u64)?;
+        job.data.try_append(data)?;
+        job.fetched += data.len() as u64;
+        let mut cursor = Cursor::new(&job.data, 0);
+        let opt = ReadOptions { delim: &job.delim, ..job.opt };
+        let done = self.scan_stream(&mut job.scan, &mut job.line, &mut job.rows, &mut cursor, &opt, job.map, data.len() < FD_READ_BYTES as usize)?;
+        let consumed = cursor.at;
+        job.consumed += consumed;
+        if let Some(success) = done {
+            let line = core::mem::replace(&mut job.line, KBytes::new_in(&self.live));
+            let rows = core::mem::replace(&mut job.rows, KVec::new_in(&self.live));
+            if self.commit_stream(line, rows, &opt, job.array.as_deref(), &job.targets, job.map, job.implicit, success)? {
+                job.file.pos.set(job.start + job.consumed);
+            }
+            Ok(true)
+        } else {
+            job.data.drain_front(consumed as usize, |_| {});
+            Ok(false)
+        }
+    }
+
+    pub(crate) fn complete_fd_input(&mut self, outcome: Outcome<'_>) -> Result<Option<(Pending, HostReq)>, Fail> {
+        let Some(index) = self.vm.frames.iter().rposition(|frame| matches!(frame, Frame::FdStream(_))) else { return Ok(None); };
+        let Frame::FdStream(mut job) = self.vm.frames.remove(index) else { return Ok(None); };
+        let data = match outcome {
+            Outcome::Fs(list) if list.len() == 1 => match list.at(0) {
+                Some(Ok(crate::fs::BatchOk::Data(data))) => Some(data),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(data) = data else {
+            self.fd_read_error(job.map, u64::from(job.fd))?;
+            return Ok(None);
+        };
+        if self.feed_fd_input(&mut job, data)? { return Ok(None); }
+        Ok(match self.request_fd_input(job)? {
+            Flow::Host(pending, req) => Some((pending, req)),
+            _ => None,
+        })
+    }
+}
