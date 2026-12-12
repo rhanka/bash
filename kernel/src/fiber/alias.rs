@@ -147,10 +147,6 @@ struct ValueShape {
     argc: usize,
     named: bool,
     lit_assign: bool,
-    tail_argc: usize,
-    tail_named: bool,
-    pre_simples: usize,
-    tail_ok: bool,
     /// Last statement's final simple (pipeline last stage or sole command):
     /// the rendered arguments belong to it whatever precedes it (B2).
     target_key: u32,
@@ -195,7 +191,7 @@ impl Fiber {
     /// assignments, arguments or redirections of its own.
     #[inline(never)]
     fn value_shape(&mut self, value: &[u8]) -> ValueShape {
-        let mut shape = ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, tail_argc: 0, tail_named: false, pre_simples: 0, tail_ok: false, target_key: u32::MAX, target_argc: 0, target_named: false };
+        let mut shape = ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, target_key: u32::MAX, target_argc: 0, target_named: false };
         let max_hd = crate::limits::index_of("maxHeredocSize")
             .and_then(|i| self.shell.lim.vals.get(i).copied())
             .unwrap_or(u64::MAX);
@@ -233,46 +229,6 @@ impl Fiber {
                 shape.target_named = named;
             }
         }
-        // Tail shape for multi-statement values: the last statement receives the
-        // appended arguments, so coverage interleaving needs its argument count
-        // and how many plain simple statements precede it.
-        {
-            let mut tail_ok = true;
-            let mut seen_any = false;
-            let mut idx = ast.root.start;
-            while idx < ast.root.end {
-                let this = (|| -> Option<(bool, usize)> {
-                    let &stmt_id = ast.stmt_lists.get(idx as usize)?;
-                    let stmt = ast.stmts.get(stmt_id.0 as usize)?;
-                    if stmt.background || stmt.pipelines.len() != 1 {
-                        return None;
-                    }
-                    let pipe = ast.pipelines.get(stmt.pipelines.start as usize)?;
-                    if pipe.commands.len() != 1 {
-                        return None;
-                    }
-                    let &cmd_id = ast.cmd_lists.get(pipe.commands.start as usize)?;
-                    let Some(Command::Simple(scmd)) = ast.commands.get(cmd_id.0 as usize) else { return None };
-                    Some((scmd.name.is_some(), scmd.args.len()))
-                })();
-                match this {
-                    Some((named, argc)) => {
-                        if seen_any {
-                            shape.pre_simples += 1;
-                        }
-                        seen_any = true;
-                        shape.tail_named = named;
-                        shape.tail_argc = argc;
-                    }
-                    None => {
-                        tail_ok = false;
-                        break;
-                    }
-                }
-                idx += 1;
-            }
-            shape.tail_ok = tail_ok && seen_any;
-        }
         if ast.root.len() != 1 {
             return shape;
         }
@@ -298,7 +254,7 @@ impl Fiber {
             }
             _ => false,
         };
-        ValueShape { single: true, name_only, argc: scmd.args.len(), named: scmd.name.is_some(), lit_assign, tail_argc: shape.tail_argc, tail_named: shape.tail_named, pre_simples: shape.pre_simples, tail_ok: shape.tail_ok, target_key: shape.target_key, target_argc: shape.target_argc, target_named: shape.target_named }
+        ValueShape { single: true, name_only, argc: scmd.args.len(), named: scmd.name.is_some(), lit_assign, target_key: shape.target_key, target_argc: shape.target_argc, target_named: shape.target_named }
     }
 
     #[inline(never)]
@@ -527,13 +483,15 @@ impl Fiber {
             }
             self.coverage.truncate(write);
         }
-        let multi_cov = if !single { self.alias_multi_cov(cov_mark, cov_bounds, shape.tail_ok && shape.tail_named)? } else { None };
+        let multi_cov = if !single { self.alias_multi_cov(cov_mark, cov_bounds, shape.target_named && shape.target_key != u32::MAX)? } else { None };
         let live_text = bytes_in(&text, &self.live)?;
         let (args_at, entered_at) = match multi_cov {
             Some(rec) => rec,
             None if single && shape.named => (cov_bounds.first().copied().unwrap_or(self.coverage.len()), self.coverage.len()),
             None => (self.coverage.len(), self.coverage.len()),
         };
+        // One record per expansion, bound after entry to the spliced program and
+        // its target simple; nested execution matches only its own record (B8).
         let target_key = if single && shape.named {
             shape.target_key
         } else if multi_cov.is_some() {
@@ -541,7 +499,18 @@ impl Fiber {
         } else {
             u32::MAX
         };
-        let rec = AliasCovRec { args_at, entered_at, dispatch_at: 0, prog: 0, target_key, wg_from: if single { shape.argc } else { shape.target_argc }, single: single && target_key != u32::MAX, consumed: false, chained: false, finalized: target_key == u32::MAX };
+        let rec = AliasCovRec {
+            args_at,
+            entered_at,
+            dispatch_at: 0,
+            prog: 0,
+            target_key,
+            wg_from: if single { shape.argc } else { shape.target_argc },
+            single: single && target_key != u32::MAX,
+            consumed: false,
+            chained: false,
+            finalized: target_key == u32::MAX,
+        };
         // A nested expansion entered from a matched target simple chains that
         // record to this expansion's eventual dispatch point (alias chains).
         let cur_prog = self.vm.cur.as_ref().map_or(0, |rc| &**rc as *const super::Program as usize);
@@ -572,7 +541,7 @@ impl Fiber {
     /// entered statement's argument-expansion point, just before its dispatch
     /// hit. Returns the reorder record when the tail shape allows rotation.
     #[inline(never)]
-    fn alias_multi_cov(&mut self, cov_mark: usize, cov_bounds: &[usize], tail_ok: bool) -> Result<Option<(usize, usize)>, Fail> {
+    fn alias_multi_cov(&mut self, cov_mark: usize, cov_bounds: &[usize], record: bool) -> Result<Option<(usize, usize)>, Fail> {
         let sc_id = crate::cmd::coverage_id("bash:cmd:SimpleCommand");
         let cov_len = self.coverage.len();
         let mut prefix: KVec<usize> = KVec::new_in(&self.scratch);
@@ -603,7 +572,7 @@ impl Fiber {
         for id in arg_hits.as_slice() {
             self.hit_coverage_id(u16::try_from(*id).unwrap_or(0))?;
         }
-        Ok(if tail_ok { Some((arg_block_at, self.coverage.len())) } else { None })
+        Ok(if record { Some((arg_block_at, self.coverage.len())) } else { None })
     }
 
     /// Pops one coverage reorder record at `AliasPop`. When `reorder` and the
