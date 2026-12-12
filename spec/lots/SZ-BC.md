@@ -306,7 +306,7 @@ interface or a program that implements the complete surface of 3.4.
   byte-identical to the base build (sha256 printed by `tools/build.mjs`).
 - **Stage features.** `sh2` alone is stage A; `sh2-b`, `sh2-c`, `sh2-d` add the stages, each implying the
   previous one; `sh2-p` implies `sh2-c`, and `sh2-p-wc` and `sh2-p-cut` imply `sh2-p` (4.8). All stage
-  builds come from one commit.
+  builds come from one commit. `sh2-mem` adds the paired sampler of 5.7 and serves the heap rows only.
 - **Selector.** In a feature build both interpreters are linked. A reserved environment entry of the exec,
   `SENTROPIC_INTERP=sh2`, selects `sh2`; the fiber reads it at spawn and removes it from the variable store.
   No ABI, WIT or host file changes (point PT11). The default is the current VM.
@@ -533,6 +533,7 @@ Every artefact is built from one commit with the compiler pin, the release profi
 | `K0` | default build, no feature: the complete current module | must equal the base build byte for byte |
 | `K`, `K[n]` | feature build with every stage; build of stage n; both interpreters | timed rows `sh2` against `cur` |
 | `K[P]` | feature build of stage P with both routines mapped | timed program rows |
+| `K[M]` | `K` with the paired sampler of 5.7 (feature `sh2-mem`) | heap rows only |
 | `Kn` | named, pre-optimizer twin of a build (`buildNamedCore`) | input of the reducer |
 | `C[n]` | current module of stage n: `K0` with area `A_old` reduced to what corpus n executes | sizes; engine `cur-only` |
 | `N[n]` | replacement module of stage n: `K[n]` with `A_old` reduced to what corpus n executes when `sh2` is selected, and `A_new` whole | sizes; engine `new-only` |
@@ -776,17 +777,30 @@ program rows.
 
 ### 5.7 Heap
 
-Each script runs on a fresh instance of `K`, once per interpreter. Three readings are taken.
+Each script runs on a fresh instance of `K[M]`, once per interpreter. `K[M]` is `K` plus the feature
+`sh2-mem`, which adds one paired sampler and nothing else. It gives no size and no timed row.
 
-- **Allocator reading `A` (gated).** `high-water` of the existing `usage()` call after the exec, minus
-  `used` before it. These counters belong to the wrapper around the global allocator (`mem/ceiling.rs`, M,
-  read): they see every allocation of the instance, including the source text, the compile stack, the
-  chunks, the pool, the frames and the buffers, and they do not depend on the budget accounting of either
-  interpreter (point PT17).
-- **Budget reading `B`.** A bisection on `maxLiveBytes` finds the smallest value at which the exec
-  succeeds (point PT12).
-- **Accounting gap `U = A - B`.** Live bytes that the limit does not see. A large gap for `sh2` means that
-  `maxLiveBytes` does not bound its memory.
+- **Two counters.** `a` is the `used` counter of the wrapper around the global allocator
+  (`mem/ceiling.rs`, M, read). It sees every allocation of the instance, including the source text, the
+  compile stack, the chunks, the pool, the frames and the buffers (point PT17). `b` is the `used` counter
+  of the budget that `maxLiveBytes` caps for the top-level exec; a nested evaluation charges a child of
+  it, so its bytes are in `b` too (M, read: `mem/budget.rs`). Neither counter belongs to an interpreter.
+- **One baseline.** The harness calls the existing `usage()` immediately before the exec. In `K[M]` that
+  call also arms the sampler. It returns `a0`; the budget of the exec does not exist yet, so `b0 = 0`.
+  Every later value is a difference from that one instant: `da = a - a0` and `db = b`. Bytes allocated
+  for the exec before its budget exists, such as its lifted arguments, are thus inside `da`.
+- **Synchronized samples.** The sampler runs after every update of the allocator counter: allocation,
+  reallocation and release. It reads `a` and `b` in the same call and forms `u = da - db`, the live bytes
+  of the exec that the limit does not count at that instant. A charge precedes its allocation and a
+  release follows its deallocation (M, read: `alloc_charged`, `free_charged`), so the order of the two
+  updates can lower a sample of `u` and never raise it.
+- **Readings.** Over all samples of the exec: `A = max da` (gated), `B = max db` and `U = max u`, with
+  the sample index of each maximum. `U` is a maximum of synchronized differences, not a difference of two
+  maxima. Since `da = db + u` at every sample, `A <= maxLiveBytes + U`: the limit bounds the live bytes of
+  the exec up to `U`. The readings leave through a reserved entry of the result environment (point PT18).
+- **Controls.** Whenever the exec raises the allocator's own `high-water`, that value minus `a0` equals
+  `A`. The smallest `maxLiveBytes` at which the exec succeeds, found by bisection, equals `B` (point
+  PT12). A script that misses either control has no heap row until the sampler is repaired.
 
 The size of memory 0 after the exec is reported with them.
 
@@ -889,7 +903,7 @@ CI jobs. No row is evaluated on a single job.
 | V3 | interpreter | slopes L1 to L4, `k`, `sh2 / cur` | > 1.50 on any | <= 1.10 on each |
 | V4 | interpreter | M4g, `k`, `sh2 / cur` (call path) | > 1.30 | <= 1.05 |
 | V5 | interpreter | M1, M2, M5: `new-only / cur-only` and `new-only* / cur-only` | > 1.10 on any | <= 1.00 on each, and parts (a) and (b) of the SZ 8.3 rule hold for `new-only` |
-| V6 | interpreter | MEM1, MEM2 and the growth per iteration of MEM3, reading `A`: `sh2 / cur`; gap `U` of `sh2` on MEM1 and MEM2 | a ratio > 1.50, or `U` above both the gap of `cur` and 0.25 x `A` | each ratio <= 1.00, and `U` at most the larger of the gap of `cur` and 0.10 x `A` |
+| V6 | interpreter | MEM1, MEM2 and the growth per iteration of MEM3, reading `A`: `sh2 / cur`; synchronized gap `U` of `sh2` on MEM1 and MEM2 | a ratio > 1.50, or `U` above both the `U` of `cur` and 0.25 x `A` | each ratio <= 1.00, and `U` at most the larger of the `U` of `cur` and 0.10 x `A` |
 | V7 | programs | M4p `cut`, slope per line, `k`, `prog / nat` | > 1.50 | <= 1.10 |
 | V8 | programs | M4p `wc`, slope per line, `k`, `prog / nat` | > 1.50 | <= 1.10 |
 | V9 | both | `e` against `ref`: M3a, M3b, L1 to L4 and M4g with `sh2` and `cur`; M4p with `prog` and `nat` | `sh2 / ref` or `prog / ref` > 1.00 | at most 1.10 x `cur / ref`, or 1.10 x `nat / ref` |
@@ -985,7 +999,7 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
 | BC-2a | instrumenter, coverage and counting modes; map reader | BC-0 | — | 600 | `node --test` on hand-built modules: valid, same results, exact counts |
 | BC-2b | reducer, areas, retention set, closure rule with the pin list, stub | BC-2a | BC-1 | 600 | `node --test` on hand-built modules; then `C[A]` is a valid module on corpus A |
 | BC-2c | baseline report; workflow file | BC-2b, BC-1 | — | 200 | calibration gate KA, from CI |
-| BC-3 | speed and heap harness of 5.6 and 5.7: timings `k` and `e`, equal-conditions counters, rounds, slope and control rules, allocator reading, thresholds check | BC-1, BC-2c | — | 700 | a CI table for `cur`, `base` and `ref` with every validity rule evaluated; judges tag |
+| BC-3 | speed and heap harness of 5.6 and 5.7: timings `k` and `e`, equal-conditions counters, rounds, slope and control rules, paired sampler (feature `sh2-mem`) with its two controls, thresholds check | BC-1, BC-2c | — | 700 | a CI table for `cur`, `base` and `ref` with every validity rule evaluated; judges tag |
 | BC-4a | machine of 4.3; selector; resumable compilation; quanta, meters and limits | BC-0 | BC-2a | 900 | `cargo test` with the feature: slicing and limit invariance, tick bound, overflow, resumable compile, stale epoch; work bound with the counting mode |
 | BC-4b | interface of 4.6 and its adapter; variable store; removal of the hard-coded commands | BC-4a | — | 600 | `echo`, `cat` on a host mount and `grep` pass through the facade with `sh2`; suspension matrix |
 | BC-5 | corrections N1 to N13; rejection contract | BC-4b, BC-1 | BC-2c, BC-3 | 800 | corpora A and B and the replay set pass on `sh2`; every test of 4.5; EVOL D4 tests; checkpoint KB |
@@ -1027,8 +1041,10 @@ BRANCH.md
 kernel/Cargo.toml                    the [features] table only (exception EX1)
 kernel/src/fiber/sh2.rs              interpreter, compiled only under the feature
 kernel/src/fiber/sh2/**              its modules, the image block and the *.bcs sources
-kernel/src/fiber.rs                  selector and driver hook, under cfg(feature = "sh2")
+kernel/src/fiber.rs                  selector and driver hook, under cfg(feature = "sh2"); the budget
+                                     registration of 5.7, under cfg(feature = "sh2-mem")
 kernel/src/fiber/syntax.rs           the visibility change already recorded as BR78-EX1
+kernel/src/mem/ceiling.rs            the sampler of 5.7, under cfg(feature = "sh2-mem")
 proto/bc/corpus/**                   cases, generator, fixtures, replay list
 proto/bc/tools/**   proto/bc/test/** Node tools (reducer, harness, assembler) and node:test suites
 proto/bc/reports/**                  lot reports, thresholds file, fit file, verdict
@@ -1036,7 +1052,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 ```
 
 - **The default build is the proof of isolation.** Every kernel change is under `cfg(feature = "sh2")` or
-  is the `[features]` table. `K0` is compared with the base build in every lot.
+  `cfg(feature = "sh2-mem")`, or is the `[features]` table. `K0` is compared with the base build in every lot.
 - **Read-only use of repository code.** The tools may import `tools/wasm-sections.mjs`,
   `tools/size-gate.mjs`, `tools/lib.mjs`, `bench/fetch-engines.mjs`, `bench/speed-gate.mjs` and the facade
   under `host/`. They do not modify them. The reference is installed only by `installReference`, which
@@ -1070,11 +1086,12 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | PT9 | `spike/sz-c0` rebases on `main` with conflicts confined to `fiber.rs` and `fiber/syntax.rs` | report the conflicts; the rebase stays uncounted only if `sh2.rs` is unchanged by it |
 | PT10 | Today's commands can be driven through `CommandSpec::start` and `CmdFrame::resume` with no interpreter type in the interface | list the types that leak; the list is a finding against the C0 freeze, and BC-4b stops |
 | PT11 | The reserved environment entry selects the interpreter with no ABI change | a first-line directive `#!sh2`, consumed by the fiber in feature builds |
-| PT12 | The bisection of 5.7 is monotonic: an exec that succeeds at a limit succeeds at every larger one | report the cases that are not, and read live bytes through a test-only export of the feature build |
+| PT12 | The bisection of 5.7 is monotonic, an exec that succeeds at a limit succeeds at every larger one, and its result equals the sampled `B` | report the scripts for which it does not hold; they have no heap row (5.7) |
 | PT14 | The final tree of the in-kernel VFS can be read after an exec through `vfs.op` (`all-paths`, `read-file`) from the harness | each file case names the paths to observe, read back by a second exec of `cat` with the current VM selected |
 | PT15 | A reserved entry of the result environment carries the tick readings with no ABI change | a trace event of the feature build; the tick tests then run with tracing on |
 | PT16 | binaryen 132 keeps every function referenced by an element segment of an exported table | one export per function of `R`, under generated names; the cost is reported by the control of 5.3 |
 | PT17 | On a fresh instance, `usage()` gives `high-water` and `used` that cover every allocation of the exec | wrap the allocator entry points with the instrumenter of 5.2 and count live bytes in the instrumented module |
+| PT18 | In `K[M]`, `usage()` arms the sampler and a reserved entry of the result environment carries its readings, with no ABI change; the top-level budget of the exec can be registered from `fiber.rs` | arm the sampler at the first allocation after `usage()` returns; carry the readings in a trace event of the feature build |
 | PT13 | Each of the 120 replay ids lies inside stage B | an id outside stage B is listed and required at the first stage that contains it; an id outside stage D is replaced in the branch file before BC-5, with the reason |
 
 ## 10. Risks
