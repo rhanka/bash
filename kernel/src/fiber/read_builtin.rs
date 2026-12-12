@@ -136,3 +136,86 @@ impl Fiber {
 
 }
 
+fn char_width(bytes: &[u8]) -> usize {
+    let Some(&first) = bytes.first() else { return 0; };
+    let width = match first {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => 1,
+    };
+    if bytes.get(..width).is_some_and(|s| core::str::from_utf8(s).is_ok()) { width } else { 1 }
+}
+
+fn ifs_space(c: u8, ifs: &[u8]) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n') && ifs.contains(&c)
+}
+
+fn token_end(line: &[u8], at: usize, raw: bool) -> usize {
+    let escaped = !raw && line[at] == b'\\' && at + 1 < line.len();
+    let start = at + usize::from(escaped);
+    start + char_width(&line[start..])
+}
+
+fn fields(
+    line: &[u8], ifs: &[u8], raw: bool, last: usize, cap: u64, budget: &Budget,
+) -> Result<KVec<(usize, usize)>, Fail> {
+    let mut out = KVec::new_in(budget);
+    let mut at = 0;
+    while at < line.len() && ifs_space(line[at], ifs) { at += 1; }
+    while at < line.len() {
+        if out.len() as u64 >= cap { return Err(Fail::Elements); }
+        let start = at;
+        let mut end = at;
+        let mut separators = 0;
+        while at < line.len() {
+            let next = token_end(line, at, raw);
+            if next == at + 1 && ifs.contains(&line[at]) {
+                if out.len() != last { break; }
+                if !ifs_space(line[at], ifs) {
+                    separators += 1;
+                    if separators > 1 { end = next; }
+                }
+            } else {
+                if separators != 0 { separators = 2; }
+                end = next;
+            }
+            at = next;
+        }
+        out.try_push((start, end))?;
+        if at == line.len() { break; }
+        while at < line.len() && ifs_space(line[at], ifs) { at += 1; }
+        if at < line.len() && ifs.contains(&line[at]) {
+            at += 1;
+            while at < line.len() && ifs_space(line[at], ifs) { at += 1; }
+        }
+    }
+    Ok(out)
+}
+
+fn unescape(line: &[u8], raw: bool, live: &Budget) -> Result<KBytes, Fail> {
+    if raw { return Ok(bytes_in(line, live)?); }
+    let mut out = KBytes::new_in(live);
+    let mut at = 0;
+    while at < line.len() {
+        let next = token_end(line, at, false);
+        let escape = usize::from(line[at] == b'\\');
+        out.try_extend_from_slice(&line[(at + escape)..next])?;
+        at = next;
+    }
+    Ok(out)
+}
+
+struct Scan {
+    remaining: u64,
+    skip: u64,
+    nul: bool,
+    partial: bool,
+}
+
+impl Scan {
+    fn new(opt: &ReadOptions<'_>) -> Self {
+        Self { remaining: opt.exact.unwrap_or(opt.count), skip: opt.skip, nul: false, partial: false }
+    }
+}
+
