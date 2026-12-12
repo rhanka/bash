@@ -335,6 +335,62 @@ fn run_cov_drained(script: &str) -> (Vec<u16>, String) {
     (seen, out)
 }
 
+/// Runs coverage-enabled execution in tiny slices under one drain schedule:
+/// mode 0 never consumes, mode 1 consumes the publishable prefix (possibly
+/// zero) at every slice boundary like the host glue, mode 2 only ever calls
+/// `consume_coverage(0)`. Returns the coverage sequence, stdout, exit code,
+/// limit name, the number of drains that published hits before completion,
+/// and whether a consume after a target dispatch finalized a reorder.
+fn run_cov_scheduled(script: &str, overrides: &[(&str, u64)], mode: u8) -> (Vec<u16>, String, i32, Option<KString>, usize, bool) {
+    let mut f = spawn_fiber_cov(script, overrides, true);
+    let mut seen: Vec<u16> = Vec::new();
+    let mut drains = 0usize;
+    let mut finalized_by_consume = false;
+    let res = loop {
+        let step = f.run(37);
+        let done = matches!(step, Step::Done(_));
+        if mode == 1 {
+            let take = f.coverage_barrier().min(4096);
+            if take > 0 {
+                if !done {
+                    drains += 1;
+                }
+                seen.extend_from_slice(&f.coverage[..take]);
+            }
+            f.consume_coverage(take);
+            if !done && f.vm.alias_cov_stack.as_slice().iter().any(|r| r.finalized && r.dispatch_at > 0) {
+                finalized_by_consume = true;
+            }
+        } else if mode == 2 {
+            f.consume_coverage(0);
+            if !done && f.vm.alias_cov_stack.as_slice().iter().any(|r| r.finalized && r.dispatch_at > 0) {
+                finalized_by_consume = true;
+            }
+        }
+        if matches!(step, Step::Host { .. }) {
+            panic!("host");
+        }
+        if let Step::Done(r) = step {
+            break r;
+        }
+    };
+    if mode == 1 {
+        loop {
+            let take = f.coverage_barrier().min(4096);
+            if take == 0 {
+                break;
+            }
+            seen.extend_from_slice(&f.coverage[..take]);
+            f.consume_coverage(take);
+        }
+    } else {
+        seen = f.coverage.as_slice().to_vec();
+    }
+    let mut out = String::new();
+    f.drain_output(false, 65536, |c| out.push_str(&String::from_utf8_lossy(c)));
+    (seen, out, res.exit, res.limit_name, drains, finalized_by_consume)
+}
+
 #[test]
 fn coverage_drains_during_alias_execution_match_undrained() {
     // The 4096-hit cap trips inside the unfinished multi-statement expansion
@@ -351,4 +407,29 @@ fn coverage_drains_during_alias_execution_match_undrained() {
     let (plain_n, _) = run_cov_plain(nested);
     let (drained_n, _) = run_cov_drained(nested);
     assert_eq!(drained_n, plain_n);
+    // The drain schedule must actually publish hits and finalize a reorder
+    // before execution completes, not merely agree after the fact.
+    let (sched, _, _, _, drains, finalized) = run_cov_scheduled(script, &[], 1);
+    assert!(drains > 0 && finalized);
+    assert_eq!(sched, plain);
+    let (zeroed, ..) = run_cov_scheduled(script, &[], 2);
+    assert_eq!(zeroed, plain);
+}
+
+#[test]
+fn coverage_fatal_unwind_matches_drained_schedules() {
+    // The output limit fails inside the alias target function after its
+    // dispatch: drained, zero-drained and undrained schedules must publish
+    // the identical coverage sequence (fatal unwind finalizes the completed
+    // rotation instead of discarding it) with status 126 (B7).
+    let script = "shopt -s expand_aliases; f() { i=0; while [ $i -lt 900 ]; do i=$((i+1)); done; echo toolongtoolongtoolong; }; alias a='f inner'; a $(echo outer); echo rc:$?";
+    let (plain, plain_out, plain_exit, plain_limit, _, _) = run_cov_scheduled(script, &[("maxOutputSize", 20)], 0);
+    let (drained, drained_out, drained_exit, drained_limit, drains, finalized) = run_cov_scheduled(script, &[("maxOutputSize", 20)], 1);
+    let (zeroed, _, zeroed_exit, zeroed_limit, _, zero_finalized) = run_cov_scheduled(script, &[("maxOutputSize", 20)], 2);
+    assert_eq!((plain_exit, plain_limit.as_deref(), plain_out.as_str()), (126, Some("maxOutputSize"), ""));
+    assert_eq!((drained_exit, drained_limit.as_deref(), drained_out.as_str()), (plain_exit, plain_limit.as_deref(), plain_out.as_str()));
+    assert_eq!((zeroed_exit, zeroed_limit.as_deref()), (plain_exit, plain_limit.as_deref()));
+    assert_eq!(drained, plain);
+    assert_eq!(zeroed, plain);
+    assert_eq!((drains > 0, finalized, zero_finalized), (true, true, true));
 }
