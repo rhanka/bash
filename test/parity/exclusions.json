@@ -16,7 +16,8 @@
     "l5/79-redir-subshell-and-unlink-identity": "V22",
     "l5/81-div-rematch-array-cap": "V26",
     "l16ca/22-empty-operand-a": "V42",
-    "l6b1/compgen-f-compopt": "pending-l6b1-s6: compopt lands in L6b-1 slice S6"
+    "l6b1/compgen-f-compopt": "pending-l6b1-s6: compopt lands in L6b-1 slice S6",
+    "l6b1-r3/scalar-after-unset": "deferred-l6a-2: unset builtin pending; exact scalar path pinned natively in compgen_tests"
   },
   "divergences": {
     "V11": "sandbox",
