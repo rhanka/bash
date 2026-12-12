@@ -1,0 +1,44 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/alias-expand-coverage-fatal",
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; f() { i=0; while [ $i -lt 3 ]; do i=$((i+1)); done; echo toolong; }; alias a='f $(echo inner)'; a $(echo outer); echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "alias expansion coverage: fatal output limit inside the target keeps the reference coverage order",
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 4
+    }
+  }
+}
