@@ -197,3 +197,22 @@ and this list is the spec-issue report:
     510285 B vs base 505989 B by the gate measure; the whole-slice delta
     the conductor raise covers), with R4 panic sites 3474 (delta 0),
     R6 21/21, and R10 265/266.
+- [x] **Lot 7 — Review r3 fix round (finding B5 only; B1 waived, B2–B4 fixed in r2)**
+  - [x] B5: multi-target caps test limit 700 -> 900. Measured smallest
+    completing `maxWorkUnits`: 1015 with the per-target spec-copy charge,
+    819 with `self.ch(&blob)?` hoisted out of the target loop (196 units
+    saved, one charge instead of two). 900 sits between the two costs.
+    Mutation verified before reverting it: under the hoisted charge the
+    recalibrated test fails (exit 0, `unreachable` printed) and the other
+    eight caps tests still pass.
+  - [x] Merged `origin/main`: GitHub `main` at `6ba5a3ab4f` is already an
+    ancestor of HEAD (merged in the r2 round), so the merge is up to date
+    with no new merge commit.
+  - [x] Validation (r3): caps tests 9/9 and parity `l6b1-s6` 7/7;
+    `cargo test` complete module 18/18. Core wasm `gzip -9c` CLI:
+    510863 B before and after (delta 0; test-only change). `make size`
+    (base worktree at `6ba5a3ab4f`): every absolute cap and rule passes
+    except no-growth against the base CI build (core 510285 B vs base
+    505989 B by the gate measure; the whole-slice delta the conductor
+    raise covers, size not a blocker in this round), with R4 panic sites
+    3474 (delta 0), R6 21/21, and R10 265/266.
