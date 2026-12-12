@@ -3063,8 +3063,9 @@ impl Fiber {
     }
 
     /// Finalizes every pending record whose target already dispatched, innermost
-    /// first, so a drain never publishes a segment before its final order (B7).
-    fn finish_coverage_reorders(&mut self) {
+    /// first, so a drain never publishes a segment before its final order (B7)
+    /// and an early finish discarding the VM keeps that same order.
+    pub(super) fn finish_coverage_reorders(&mut self) {
         let len = self.coverage.len();
         let mut idx = self.vm.alias_cov_stack.len();
         while idx > 0 {

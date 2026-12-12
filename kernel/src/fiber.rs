@@ -1856,6 +1856,10 @@ impl Fiber {
         if !early {
             self.unwind_scopes(exit);
         }
+        // An early finish discards the VM (and its alias records) without
+        // running `AliasPop`: finalize completed coverage rotations here so
+        // the published order does not depend on earlier drains (B7).
+        self.finish_coverage_reorders();
         self.vm = Vm::new(&self.live);
         self.fds = FdTable::new_in(&self.live);
         self.traps = Traps::new_in(&self.live);
