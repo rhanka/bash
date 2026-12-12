@@ -29,15 +29,43 @@ pub(crate) struct Sub {
     pub(crate) print: bool,
 }
 
+/// The two sets of a `y` command, as written (§5.2).
+pub(crate) struct Translit {
+    pub(crate) from: KBytes,
+    pub(crate) to: KBytes,
+}
+
 /// What a command does once its address matched.
 pub(crate) enum Op {
     Sub(Sub),
     Print,
+    /// `P`: the pattern space up to its first newline.
+    PrintFirst,
     Delete,
+    /// `D`: as `d` without a newline, else drop the first line and restart without reading.
+    DeleteFirst,
     Quit { silent: bool },
     /// Index of the command after the matching `}`.
     Group { end: usize },
     Exchange,
+    HoldSet,
+    HoldAppend,
+    GetSet,
+    GetAppend,
+    Next,
+    NextAppend,
+    /// Branch targets are command indices; `b` with no label targets the end of the script.
+    Branch { target: usize },
+    BranchSubst { target: usize },
+    BranchNoSubst { target: usize },
+    Label,
+    Zap,
+    Append(KBytes),
+    Insert(KBytes),
+    Change(KBytes),
+    Translit(Translit),
+    Number,
+    List,
 }
 
 pub(crate) struct Cmd {
@@ -64,6 +92,17 @@ impl Program {
     pub(crate) fn empty(b: &Budget) -> Self {
         Self { cmds: KVec::new_in(b), pats: KVec::new_in(b), icase: KVec::new_in(b), slots: 0, needs_empty: false, quiet: false }
     }
+}
+
+/// The line a pending read must provide, and how the pattern space continues (§5.4).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadNext {
+    /// A fresh cycle: replace the pattern, PC 0, `substituted` and the counters cleared.
+    Cycle,
+    /// `n`: replace the pattern, resume at the successor PC, `substituted` cleared.
+    Replace,
+    /// `N`: append a newline and the line, resume at the successor PC.
+    Append,
 }
 
 /// Endpoint state of a stateful range (§5.3).
