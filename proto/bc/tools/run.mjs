@@ -2,7 +2,8 @@
 // selected, capturing both parts of the result of spec 3.7. Streams: standard output, its kind,
 // standard error, exit status, limit name. Side effects: the final tree of the host-mount fixture
 // (path, kind, bytes), the ordered mutating host requests with their complete operands and payloads,
-// and the paths read through the host.
+// the paths read through the host, and the final tree of the in-kernel VFS read back through
+// `vfs.op` `all-paths` and `read-file` (point PT14).
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import { inputOf, loadDir, loadSet, writeSet } from "./case.mjs";
 export const INTERNAL = Symbol.for("@sentropic/bash.internal");
 const HAND = fileURLToPath(new URL("../corpus/hand/", import.meta.url));
 const dec = new TextDecoder();
+const enc = new TextEncoder();
 /** The layout every shell seeds: the stub directories and the starting directories of a case. */
 const SYSTEM = /^\/(bin|usr|sbin|dev|proc)(\/|$)/;
 const LAYOUT = new Set(["/", "/home", "/home/user", "/tmp", "/w"]);
@@ -73,6 +75,27 @@ async function hostTree(fs) {
   return out;
 }
 
+/**
+ * The final tree of the in-kernel VFS through the two ops of PT14. A root that is the host mount
+ * has no in-kernel tree: the kernel answers `unsupported` to `all-paths` and the mount is recorded.
+ */
+function kernelTree(vfs) {
+  if (!vfs) throw new Error("the case ran no shell on a kernel VFS");
+  const all = vfs.op({ tag: "all-paths" });
+  if (all.tag === "err") {
+    if (all.val.code === "unsupported") return { mount: "host" };
+    throw new Error(`all-paths: ${all.val.code}`);
+  }
+  const out = {};
+  for (const path of all.val.val.map((p) => dec.decode(p)).filter(observed).sort()) {
+    const r = vfs.op({ tag: "read-file", val: { path: enc.encode(path), offset: 0n, len: 1 << 20 } });
+    if (r.tag === "ok") out[path] = { k: "file", b: content(r.val.val) };
+    else if (r.val.code === "is-directory") out[path] = { k: "directory" };
+    else throw new Error(`read-file ${path}: ${r.val.code}`);
+  }
+  return out;
+}
+
 /** The limit of 3.5 that ended an exec, from the message of the refused effect. */
 function limitOf(r) {
   if (r.exitCode !== 126) return undefined;
@@ -85,8 +108,10 @@ function limitOf(r) {
  */
 export async function runCase(c, { engine = "cur", capture = true } = {}) {
   const reqs = [];
+  let vfs = null;
   const fixture = c.host ? new InMemoryFs(c.files ?? {}) : null;
   // `snapshotCapture` is the documented way for a capture tool to take the ordinary setup path: the
+  // restored default shell keeps its VFS out of the harness, and PT14 reads that VFS.
   const hooks = {
     snapshotCapture: true,
     onHostCall: (r) => reqs.push(r),
@@ -107,6 +132,7 @@ export async function runCase(c, { engine = "cur", capture = true } = {}) {
   if (mutating.length) result.hreq = mutating;
   if (read.length) result.hread = read;
   if (capture) result.host = fixture ? await hostTree(fixture) : null;
+  if (capture) result.vfs = kernelTree(vfs);
   return JSON.parse(JSON.stringify(result));
 }
 
