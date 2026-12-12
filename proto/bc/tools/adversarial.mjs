@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { instantiate } from "../../../dist/js/kernel/kernel.js";
+import { KernelPoisonedError } from "../../../host/core/errors.js";
 import { loadDir } from "./case.mjs";
 
 export const SEED = 20260913;
@@ -40,21 +41,23 @@ export function fixed() {
 /** The class `unsupported` cases of the corpus: every unsupported construct of 4.9. */
 export const unsupported = () => loadDir(fileURLToPath(new URL("../corpus/hand/", import.meta.url))).filter((c) => c.class === "unsupported");
 
-/** 10,000 random byte strings from the committed seed, as the standard input of `cat`. */
+/** 10,000 random byte strings from the committed seed, each byte one character of a script (4.9). */
 export function randomInputs(n = 10_000, seed = SEED) {
   let s = seed >>> 0;
   const next = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0);
   const out = [];
   for (let i = 0; i < n; i++) {
-    const len = next() % 65;
-    let text = "";
-    for (let k = 0; k < len; k++) text += String.fromCharCode(next() % 256);
-    out.push({ id: `random-${i}`, script: "cat", stdin: text, stdinKind: "bytes" });
+    const len = 1 + (next() % 64);
+    let script = "";
+    for (let k = 0; k < len; k++) script += String.fromCharCode(next() % 256);
+    out.push({ id: `random-${i}`, script });
   }
   return out;
 }
 
 const bytes = (v) => enc.encode(v);
+/** The ceiling of the memory reading: the default profile, spelled out so the assertion can name it. */
+export const CEILING = 288 << 20;
 
 /** The engine-level checks: a stale epoch, a reply of the wrong kind, a resume without a request. */
 export async function abiChecks() {
@@ -69,22 +72,32 @@ export async function abiChecks() {
     const r = fiber.run(1000n);
     return r.tag === "host-call" ? { fiber, epoch: r.val.epoch } : null;
   };
+  // A trap is not a rejection: 4.9 requires that no script input traps the kernel, so a trap fails.
   const caught = (fn) => {
-    try { fn(); return { pass: false, detail: "no rejection" }; }
-    catch (error) { return { pass: true, detail: String(error?.code ?? error?.name ?? error) }; }
+    try {
+      fn();
+      return { pass: false, detail: "no rejection" };
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError || error instanceof KernelPoisonedError) {
+        return { pass: false, detail: `trap: ${error.name}` };
+      }
+      return { pass: true, detail: String(error?.code ?? error?.name ?? error) };
+    }
   };
   const stale = hostCall("host a");
   const staleR = caught(() => stale.fiber.resume(stale.epoch + 1n, { tag: "command-exit", val: 0 }));
+  // A well-formed reply of the wrong kind: the call awaits a `command-exit` and is given a clock reading.
   const kind = hostCall("host b");
-  const kindR = caught(() => kind.fiber.resume(kind.epoch, { tag: "no-such-reply" }));
+  const kindR = caught(() => kind.fiber.resume(kind.epoch, { tag: "clock", val: { wallMs: 0n, monotonicNs: 0n } }));
   const none = hostCall("host c");
   none.fiber.resume(none.epoch, { tag: "command-exit", val: 0 });
   const noneR = caught(() => none.fiber.resume(none.epoch, { tag: "command-exit", val: 0 }));
-  return [
-    { id: "stale-epoch", pass: staleR.detail === "stale-epoch", detail: staleR.detail },
-    { id: "wrong-reply-kind", pass: kindR.pass, detail: kindR.detail },
-    { id: "resume-without-request", pass: noneR.pass, detail: noneR.detail },
+  const checks = [
+    { id: "stale-epoch", expected: "stale-epoch", ...staleR },
+    { id: "wrong-reply-kind", expected: "bad-state", ...kindR },
+    { id: "resume-without-request", expected: "bad-state", ...noneR },
   ];
+  return checks.map((c) => ({ ...c, pass: c.pass && c.detail === c.expected }));
 }
 
 /** The assertions of 4.9, as names the lot report cites. */
@@ -92,7 +105,8 @@ export const ASSERTIONS = [
   "no trap and no kernel error on any script input",
   "every run returns streams and an integer status",
   "a limit result is exit 126 with the limit named in stderr",
+  "memory stays under the configured ceiling",
   "a stale epoch is rejected with code stale-epoch",
-  "a reply of the wrong kind is rejected before the kernel",
+  "a reply of the wrong kind is rejected before the kernel with code bad-state",
   "a resume without a pending request is a kernel error",
 ];
