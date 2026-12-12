@@ -86,3 +86,11 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
   - [x] getopts cursor compared as `i64` before narrowing; scan of `OPTIND`/charindex values charged to work.
   - [x] Recorded `getopts-cursor-init` (oracle leaves `__GETOPTS_CHARINDEX` unset on invalid `OPTIND`).
   - [x] getopts reshaped (single decision path, shared `syntax::space`, byte search); see `tmp/REPORT-fix-r2.md`.
+- [x] **Lot 7 — Review R3 fix round** (`conductor/web/review-128-r3-gpt.out.md`)
+  - [x] Merged `origin/main` (`6711a0a0`); divergence rows renumbered V48-V53 after the
+        V31-V36 collision with main. See `tmp/REPORT-fix-r3.md` in the worktree.
+  - [x] Separate `getopts` argument charged to work before it is scanned or copied;
+        destination-name validation moved after the initial work charge.
+  - [x] Native (`getopts_separate_argument_is_charged_before_writing_state`) and JS
+        work-budget regressions; `make size` ceilings and rules pass, no-growth
+        rows await the conductor raise (amendment #139).
