@@ -42,6 +42,20 @@ the existing `no_std` kernel, based on `origin/main`.
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
+- `BR06a2-EX1` — `kernel/src/util.rs` (conditional, review round 2).
+  - Reason: `EnvValue` carries the transient "this binding was read" marker that distinguishes a
+    materialised from an unmaterialised prefix temp-env binding (§4.1 `temp_env_revealed`), and
+    `OrderedNames` gains the one accessor that reads it.
+  - Impact: one `Cell<bool>` per environment value (the struct keeps its 16-byte size), no
+    allocation, no new owned type, no serialised field.
+  - Rollback: drop the field and the accessor; the reveal then falls back to
+    `unset`'s unconditional prefix branch, i.e. the round-1 behaviour of Cases `61`/`62`.
+- `BR06a2-EX2` — `kernel/src/fiber/vars.rs` (conditional, review round 2).
+  - Reason: the expansion read funnels (`scalar`, `pval`, `unset_empty`, `param_length`) are where
+    a temp-env binding is materialised, and they are the only place that can set the marker.
+  - Impact: one store on an existing lookup, no extra lookup, no new branch.
+  - Rollback: remove the marker stores; `declare_local` then always reads the unset marker and
+    the prefixed reveal reverts to the round-1 behaviour.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -57,6 +71,12 @@ the existing `no_std` kernel, based on `origin/main`.
   - [x] `B3` a prefixed call reveals the cell's saved temp-env binding (§5.5.1 item 3, Case `61`).
   - [x] `B4` peel rule kept as the oracle requires (`h:F`), Case `62` records it against §5.5.1 prose.
   - [x] `B5` retire+peel and `-n` attribute clearing charge before mutating (§4.2, S3/S4).
+- [ ] **Lot 4 — Review fix round 2 (`review-143-r2`)**
+  - [ ] `B3` a same-frame `unset` reveals the temp-env binding only when it was materialised
+    before the `local`; an unread prefix reveals nothing (Case `63`, §4.1, §5.5.1 item 3).
+  - [ ] `B5` note: charge the cross-frame retire+peel pair as one pre-charge and cover it natively
+    with a budget sufficient for the retire alone.
+  - [ ] Comment fix: the temp-env reveal condition references Case `61`, not Case `58`.
 - [ ] **Lot N — Final validation**
   - [ ] Merge `origin/main`; size gate as CI does; release build green.
   - [ ] Gzip and R4 delta recorded in `tmp/REPORT.md`; bundle written to `tmp/lane.bundle`.
