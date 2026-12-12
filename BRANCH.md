@@ -19,6 +19,6 @@ Implement read, mapfile, and readarray and verify the final L6a slice against th
 
 ## Plan / Todo
 - [x] Merge origin/main and declare the slice scope.
-- [ ] Record the slice's oracle cases and register decided divergences.
-- [ ] Implement descriptor reads and transactional stream assignments.
+- [x] Record the slice's oracle cases and register decided divergences.
+- [x] Implement descriptor reads and transactional stream assignments.
 - [ ] Verify scoped Rust and parity suites, release build and size gate, then bundle the branch.
