@@ -35,7 +35,7 @@ and the iteration accounting of §5.7, their unit tests and the recorded S2 orac
   - `harness/**`, `host/**`, `kernel/src/fiber/**`
   - `kernel/src/cmd/mod.rs`, `kernel/src/cmd/support/**`, `kernel/src/regex/**`
   - `test/parity/exclusions.json`
-  - the S1 case files, `test/parity/l13-s1.test.mjs` and `test/l13-s1.test.mjs`
+  - the S1 case files, `test/parity/l13-s1.test.mjs` and `test/l13-s1.test.mjs` (except `BR13-EX4`)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `DIVERGENCES.md`, only for the five rows of `## Feedback Loop` below.
 - **Exception process**:
@@ -45,25 +45,31 @@ and the iteration accounting of §5.7, their unit tests and the recorded S2 orac
 ## Feedback Loop
 - `BR13-EX3` — `DIVERGENCES.md`, one table row per S2 divergence (reason: the spec registers accepted rows
   there, and the S2 parity snapshots record the reference for them; §8.1 rows `P-L13-5`, `P-L13-6`,
-  `P-L13-7`, `P-L13-8`, `P-L13-18`). Impact: five added table rows, no other change. Rollback: revert with
-  the S2 consumer; the parity test declares the same five rows locally, as S1 does.
+  `P-L13-7`, `P-L13-8`, `P-L13-18`, `S-L13-3` and the §5.4 insert order the reference buffers). Impact: seven
+  added table rows, no other change. Rollback: revert with the S2 consumer; the parity test declares the same
+  rows locally, as S1 does.
+- `BR13-EX4` — `test/l13-s1.test.mjs` and `test/parity/l13-s1.test.mjs`, one line each (reason: the `a` command
+  lands in this slice, so S1's `sed - a.txt` expectation and its `s1-08-stdin` exclusion describe a state that
+  no longer exists; the recorded snapshot of that case is now replayed). Impact: one assertion replaced by the
+  snapshot's empty output and one exclusion line removed. Rollback: revert with the S2 consumer, which
+  reinstates the S1 diag only while `a` is unparsed.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Confirm worktree `tmp/l13-s2`, branch `feat/l13-s2`, scope boundaries and `BR13-EX3`.
-  - [ ] Record the S2 oracle cases with the black-box reference adapter.
-- [ ] **Lot 1 — Parser**
-  - [ ] `n N D P h H g G x z =` and `q Q` siblings; `b t T :` labels and targets.
-  - [ ] `a i c` text forms and escapes; `y` transliteration sets.
-- [ ] **Lot 2 — Executor**
-  - [ ] Append queue, `i c = l` immediate writes, `P` first line, `D` restart.
-  - [ ] `n N` pending reads, `b t T` branch and `substituted`, iteration accounting.
-- [ ] **Lot 3 — Frame**
-  - [ ] Pending continuation across host polls, EOF rules of §5.4, `l` folding.
-- [ ] **Lot 4 — Tests**
-  - [ ] Strict parity `test/parity/l13-s2.test.mjs` over the recorded S2 cases.
-  - [ ] Direct divergence assertions for the five `S2` rows of §8.1.
-  - [ ] Native unit tests for the parser, the queue and the iteration reset.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Confirm worktree `tmp/l13-s2`, branch `feat/l13-s2`, scope boundaries and `BR13-EX3`.
+  - [x] Record the S2 oracle cases with the black-box reference adapter.
+- [x] **Lot 1 — Parser**
+  - [x] `n N D P h H g G x z =` and `q Q` siblings; `b t T :` labels and targets.
+  - [x] `a i c` text forms and escapes; `y` transliteration sets.
+- [x] **Lot 2 — Executor**
+  - [x] Append queue, `i c = l` immediate writes, `P` first line, `D` restart.
+  - [x] `n N` pending reads, `b t T` branch and `substituted`, iteration accounting.
+- [x] **Lot 3 — Frame**
+  - [x] Pending continuation across host polls, EOF rules of §5.4, `l` folding.
+- [x] **Lot 4 — Tests**
+  - [x] Strict parity `test/parity/l13-s2.test.mjs` over the recorded S2 cases.
+  - [x] Direct divergence assertions for the `S2` rows of §8.1.
+  - [x] Native unit tests for the parser, the queue and the iteration reset.
 - [ ] **Lot 5 — Final validation**
   - [ ] Merge `origin/main` and pass `make size` under the existing caps.
   - [ ] `tmp/REPORT.md` with cases passing, size delta and open divergences.
