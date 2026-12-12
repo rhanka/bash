@@ -620,7 +620,7 @@ fn vfs_file_predicates_agree_across_test_bracket_and_conditional() {
         let expected: std::string::String = want.iter().map(|w| std::format!("{w} {w} {w}\n")).collect();
         assert_eq!(out, expected, "{op}");
     }
-    // Empty path stats the cwd for `[`/`test` (L6b-1 S1); `[[ ]]` keeps its own rule.
+    // Empty unary paths are false across the predicate forms.
     let (exit, out, err) = run_vfs(&sh,
         "[ -d \"\" ]; echo $?; [[ -d \"\" ]]; echo $?; \
          [ ! -d /missing -a -f /f ]; echo $?; [ \\( -d /missing -o -f /f \\) -a -x /x ]; echo $?; \
@@ -628,7 +628,7 @@ fn vfs_file_predicates_agree_across_test_bracket_and_conditional() {
          test -Q /; echo $?; [ -z a -a ]; echo $?; [[ 2 -lt 10 ]]; echo $?"
     );
     assert_eq!((exit, err.as_str()), (0, ""));
-    assert_eq!(out, "0\n1\n0\n0\n0\n1\n1\n0\n");
+    assert_eq!(out, "1\n1\n0\n0\n0\n1\n1\n0\n");
 }
 
 #[test]
@@ -728,7 +728,7 @@ fn conditional_globs_regex_escapes_arith_and_test_operands() {
          [[ x*2 -ne 9 && x-1 -lt 5 && x -le 5 && x+1 -gt 5 && x -ge 5 ]]; echo $?; \
          [[ 1+1 -gt 5 ]]; echo $?; [ 1+1 -eq 2 ]; echo $?; [ x -eq 5 ]; echo $?"
     );
-    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n0\n1\n2\n2\n"));
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n0\n1\n1\n1\n"));
 
     // [ / test: POSIX 1..4 arg rules, precedence (! > -a > -o), and -a/-o as operands.
     let (exit, out, err) = run_vfs(&sh,

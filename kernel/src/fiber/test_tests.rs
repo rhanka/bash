@@ -171,8 +171,8 @@ fn compound_t_is_false_primary() -> Result<(), String> {
 }
 
 #[test]
-fn file_unary_empty_path_stats_cwd() -> Result<(), String> {
-    chk_w("cd /w; test -e ''; echo rc:$?; test -d ''; echo rc:$?; test -r ''; echo rc:$?; test -f ''; echo rc:$?; test -s ''; echo rc:$?; test -a ''; echo rc:$?", "rc:0\nrc:0\nrc:0\nrc:1\nrc:1\nrc:0\n")
+fn file_unary_empty_path_is_false() -> Result<(), String> {
+    chk_w("cd /w; test -e ''; echo rc:$?; test -d ''; echo rc:$?; test -r ''; echo rc:$?; test -f ''; echo rc:$?; test -s ''; echo rc:$?; test -a ''; echo rc:$?", "rc:1\nrc:1\nrc:1\nrc:1\nrc:1\nrc:1\n")
 }
 
 #[test]

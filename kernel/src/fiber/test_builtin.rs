@@ -214,6 +214,7 @@ struct TestFrame {
     binary: FileBinProbe,
     binary_pending: bool,
     parsed: bool,
+    bracket: bool,
     done: i32,
 }
 
@@ -270,14 +271,12 @@ impl TestFrame {
                     Err(e) if e.is_limit() => return Err(e),
                     Err(other) => self.cond_abort(ctx, other)?,
                 },
+                UnKind::File(_) if self.args[ai].is_empty() || self.args[ai].contains(&0) => self.pv(false)?,
                 UnKind::File(TestOp::CharDevice) => { let v = is_char_device(ctx.vfs(), ctx.cwd(), &self.args[ai]); self.pv(v)?; }
                 UnKind::File(TestOp::NotStored) => self.pv(false)?,
                 UnKind::File(op) => {
-                    if self.args[ai].contains(&0) { self.pv(false)?; }
-                    else {
-                        self.stat = Some(VfsAccess::stat(ctx, &self.args[ai], op.follow())?);
-                        self.stat_op = op;
-                    }
+                    self.stat = Some(VfsAccess::stat(ctx, &self.args[ai], op.follow())?);
+                    self.stat_op = op;
                 }
             },
             NodeKind::Binary(op, l, r, entry) => {
@@ -299,7 +298,8 @@ impl TestFrame {
                             _ => None,
                         };
                         let Some(o) = ord else {
-                            if entry { self.abort(2); } else { self.pv(false)?; }
+                            if entry { self.abort(if self.bracket { 1 } else { 2 }); }
+                            else { self.pv(false)?; }
                             return Ok(());
                         };
                         let mask: u8 = match op { CondBinOp::Eq => 2, CondBinOp::Ne => 5, CondBinOp::Lt => 1, CondBinOp::Le => 3, CondBinOp::Gt => 4, _ => 6 };
@@ -380,7 +380,7 @@ impl Fiber {
         Ok(resolved.as_slice() != name && self.arrays.has_attr(name, VarAttrs::NAMEREF))
     }
 
-    pub(super) fn exec_test_builtin(&mut self, raw: &[KBytes]) -> Result<Flow, Fail> {
+    pub(super) fn exec_test_builtin(&mut self, raw: &[KBytes], bracket: bool) -> Result<Flow, Fail> {
         let mut args = KVec::with_capacity_in(raw.len(), &self.live)?;
         // Account for every operand before copying its bytes or parsing its role.
         for a in raw {
@@ -398,6 +398,7 @@ impl Fiber {
             binary: TestFrame::idle_binary(&self.live),
             binary_pending: false,
             parsed: false,
+            bracket,
             done: 0,
         };
         let poll = frame.step(&mut CmdCtx { fiber: self, xpg_echo: false }, None)?;

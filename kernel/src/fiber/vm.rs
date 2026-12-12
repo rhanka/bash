@@ -2215,10 +2215,10 @@ impl Fiber {
                     self.write_out(Chan::Stderr, b"[: missing `]'\n")?;
                     2
                 } else {
-                    return self.exec_test_builtin(&args[..args.len() - 1]).map(Some);
+                    return self.exec_test_builtin(&args[..args.len() - 1], true).map(Some);
                 }
             }
-            b"test" => return self.exec_test_builtin(args).map(Some),
+            b"test" => return self.exec_test_builtin(args, false).map(Some),
             b"history" => return self.exec_history_builtin(args).map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
