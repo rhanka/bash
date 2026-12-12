@@ -23,7 +23,6 @@ const EXCLUSIONS = {
     ...base.divergences,
   },
   cases: {
-    "l13/s1-08-stdin": "step 5 makes `a.txt` the script, the a command lands in S2",
     ...base.cases,
   },
 };
