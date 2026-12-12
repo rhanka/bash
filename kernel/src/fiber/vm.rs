@@ -75,6 +75,9 @@ mod cond_tests;
 #[path = "pred_tests.rs"]
 mod pred_tests;
 #[cfg(test)]
+#[path = "test_tests.rs"]
+mod test_tests;
+#[cfg(test)]
 #[path = "redir_tests.rs"]
 mod redir_tests;
 #[cfg(test)]
@@ -2209,7 +2212,7 @@ impl Fiber {
             b"false" => 1,
             b"[" => {
                 if args.last().map(KBytes::as_slice) != Some(b"]") {
-                    self.write_out(Chan::Stderr, b"bash: [: missing `]'\n")?;
+                    self.write_out(Chan::Stderr, b"[: missing `]'\n")?;
                     2
                 } else {
                     return self.exec_test_builtin(&args[..args.len() - 1]).map(Some);
