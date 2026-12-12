@@ -273,3 +273,152 @@ impl Frame {
         self.phase = Phase::Inputs;
         Ok(None)
     }
+
+    fn step_inputs(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        mut outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        let Some(inputs) = self.inputs.as_mut() else { return Ok(None) };
+        while let Some(poll) = inputs.poll(ctx, outcome.take())? {
+            return Ok(Some(poll));
+        }
+        let failed = inputs.first_failed();
+        if let Some((index, _)) = failed {
+            let name = inputs.operands().get(index).map_or(b"".as_slice(), KBytes::as_slice);
+            support::write_stderr_parts(ctx, &[b"sed: ", name, b": No such file or directory\n"])?;
+            return Ok(Some(CmdPoll::Done(1)));
+        }
+        self.phase = Phase::Run;
+        Ok(None)
+    }
+
+    /// Fills the one-line lookahead: `Ok(false)` means the caller must yield first.
+    fn fill_look(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
+        let (Some(scan), Some(inputs)) = (self.scan.as_mut(), self.inputs.as_ref()) else {
+            return Ok(true);
+        };
+        match scan.poll_line(ctx, inputs)? {
+            LineStep::Line(line) => {
+                self.look = Some(line);
+                self.look_filled = true;
+                Ok(true)
+            }
+            LineStep::Yield => Ok(false),
+            LineStep::Done => {
+                self.look = None;
+                self.look_filled = true;
+                Ok(true)
+            }
+        }
+    }
+
+    fn step_run(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        loop {
+            if self.cur.is_none() {
+                if !self.look_filled && !self.fill_look(ctx)? {
+                    return Ok(CmdPoll::Yield);
+                }
+                match self.look.take() {
+                    Some(line) => {
+                        self.cur = Some(line);
+                        self.look_filled = false;
+                    }
+                    None => {
+                        self.phase = Phase::Flush;
+                        return self.step_flush(ctx);
+                    }
+                }
+            }
+            if !self.look_filled && !self.fill_look(ctx)? {
+                return Ok(CmdPoll::Yield);
+            }
+            let at_last = self.look.is_none();
+            let Some(line) = self.cur.take() else { continue };
+            let cap = ctx.limits().vals[I_STRING_LENGTH];
+            if line.text.len() as u64 > cap {
+                let fail = support::limit(ctx, "sed", "string length", cap, true, "maxStringLength");
+                return limit_poll(ctx, fail);
+            }
+            let Some(prog) = self.prog.as_ref() else { return Ok(CmdPoll::Done(0)) };
+            let Some(machine) = self.machine.as_mut() else { return Ok(CmdPoll::Done(0)) };
+            let next = machine.line_no.saturating_add(1);
+            machine.start_cycle(next, line.text, line.newline);
+            let step = match exec::run(ctx, machine, prog, &mut self.regexes, at_last) {
+                Ok(step) => step,
+                Err(fail @ Fail::CmdLimit { .. }) => return limit_poll(ctx, fail),
+                Err(e) => return Err(e),
+            };
+            match step {
+                Step::NeedLine => {}
+                Step::Yield => return Ok(CmdPoll::Yield),
+                Step::Quit => {
+                    self.phase = Phase::Flush;
+                    return self.step_flush(ctx);
+                }
+            }
+        }
+    }
+
+    fn step_flush(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        let Some(machine) = self.machine.as_ref() else { return Ok(CmdPoll::Done(0)) };
+        support::flush_chunks(ctx, &machine.out, &mut self.written)
+    }
+}
+
+/// A command limit of §5.7: its line on stderr, no stdout, status 126.
+fn limit_poll(ctx: &mut CmdCtx<'_>, fail: Fail) -> Result<CmdPoll, Fail> {
+    let Fail::CmdLimit { text, .. } = fail else { return Err(fail) };
+    support::write_stderr_parts(ctx, &[b"sed: ", text.as_slice(), b"\n"])?;
+    Ok(CmdPoll::Done(126))
+}
+
+impl CmdFrame for Frame {
+    fn resume(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        mut outcome: Option<Outcome<'_>>,
+    ) -> Result<CmdPoll, Fail> {
+        loop {
+            let step = match self.phase {
+                Phase::Scripts => self.step_scripts(ctx, outcome.take())?,
+                Phase::Inputs => self.step_inputs(ctx, outcome.take())?,
+                Phase::Run => return self.step_run(ctx),
+                Phase::Flush => return self.step_flush(ctx),
+            };
+            if let Some(poll) = step {
+                return Ok(poll);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fiber::{ExecResult, Fiber, Opts, Step};
+    use crate::fs::{Op, Vfs};
+    use crate::mem::{Budget, KRc, LimitId};
+    use crate::shell::{Config, Shell};
+
+    const CEIL: u64 = 1 << 30;
+
+    fn shell(files: &[(&[u8], &[u8])], overrides: &[(&str, u64)]) -> KRc<Shell> {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).ok().unwrap();
+        let vfs = Vfs::create(8 << 20, LimitId(30)).ok().unwrap();
+        vfs.op(Op::Mkdir { path: b"/w", recursive: true, mode: None }).ok().unwrap();
+        for &(p, data) in files {
+            let op = Op::WriteFile { path: p, data, offset: Some(0), truncate: true, mode: None, mtime_ms: None };
+            vfs.op(op).ok().unwrap();
+        }
+        let vfs = KRc::try_new_in(vfs, &meta).ok().unwrap();
+        let cfg = Config { profile: 1, overrides, grants: 0, cwd: Some(b"/w"), ..Config::default() };
+        KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).ok().unwrap(), &meta).ok().unwrap()
+    }
+
+    fn drain(f: &mut Fiber, stderr: bool) -> std::vec::Vec<u8> {
+        let mut out = std::vec::Vec::new();
+        f.drain_output(stderr, usize::MAX, |s| out.extend_from_slice(s));
+        out
+    }
