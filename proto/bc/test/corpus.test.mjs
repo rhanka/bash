@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadDir, STAGES } from "../tools/case.mjs";
-import { CUMULATIVE, expectation, replay } from "../tools/run.mjs";
+import { CUMULATIVE, expectation, replay, runCase } from "../tools/run.mjs";
 
 const CASES = loadDir(fileURLToPath(new URL("../corpus/hand/", import.meta.url)));
 
@@ -57,6 +57,24 @@ test("a host-mount case records its requests and the mount, a kernel case its ow
   assert.ok(host.filter((c) => c.expect.hreq?.some((r) => r.k === "write-file")).length >= 2, "no host case writes a file");
   assert.ok(kernel.filter((c) => Object.keys(c.expect.vfs).length > 0).length >= 3, "no kernel case changes its tree");
   for (const c of kernel) assert.equal(c.expect.hreq, undefined, c.id);
+});
+
+test("a creation, a modification and a removal are effects on both trees (3.7)", async () => {
+  const file = (b) => ({ k: "file", b });
+  const removed = { k: "deleted" };
+  // The kernel VFS seeds `files` above the default working directory; the fixture seeds the host mount.
+  const kernel = (script, files) => ({ id: "b/effect", stage: "B", class: "ok", script, cwd: "/home/user", files });
+  const host = (script, files) => ({ id: "b/effect", stage: "B", class: "ok", script, host: true, cwd: "/w", files });
+  assert.deepEqual((await runCase(kernel("echo new > f"))).vfs, { "/home/user/f": file("new\n") });
+  assert.deepEqual((await runCase(kernel("echo new > f", { "/home/user/f": "old" }))).vfs, { "/home/user/f": file("new\n") });
+  assert.deepEqual((await runCase(kernel("rm /home/user/f", { "/home/user/f": "old" }))).vfs, { "/home/user/f": removed });
+  assert.deepEqual((await runCase(host("echo new > f"))).host, { "/w/f": file("new\n") });
+  assert.deepEqual((await runCase(host("echo new > f", { "/w/f": "old" }))).host, { "/w/f": file("new\n") });
+  const gone = await runCase(host("rm f", { "/w/f": "old" }));
+  assert.deepEqual(gone.host, { "/w/f": removed });
+  assert.deepEqual(gone.hreq.map((r) => [r.k, r.path]), [["remove", "/w/f"]]);
+  // A setup entry the case leaves alone is still no effect of the case.
+  assert.deepEqual((await runCase(kernel("echo x > f", { "/home/user/keep": "k" }))).vfs, { "/home/user/f": file("x\n") });
 });
 
 test("every limit of 3.5 is named, and none is left unknown", () => {

@@ -126,8 +126,10 @@ function kernelTree(vfs) {
 }
 
 /**
- * The final tree of one side of 3.7: the entries the case added or changed, the setup every build shares
- * being excluded only when its kind and bytes are the ones captured before the exec.
+ * The final tree of one side of 3.7: the entries the case added or changed and the paths it removed, the
+ * setup every build shares being excluded only when its kind and bytes are the ones captured before the
+ * exec. A path the case deleted is recorded as `deleted`, so a removal is an effect of its own and never
+ * reads as an untouched tree.
  */
 function effectOf(before, after) {
   if (after.mount) return after;
@@ -136,6 +138,7 @@ function effectOf(before, after) {
     if (before?.[path] !== undefined && JSON.stringify(before[path]) === JSON.stringify(entry)) continue;
     out[path] = entry;
   }
+  for (const path of Object.keys(before ?? {})) if (after[path] === undefined) out[path] = { k: "deleted" };
   return out;
 }
 
