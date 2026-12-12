@@ -85,10 +85,12 @@ test("l6b1-s6 caps: printing under a generous limit still works", async () => {
 });
 
 test("l6b1-s6 caps: multi-target registration charges the spec copy per target", async () => {
-  // Single-target registration with the probe echo measures 406 units;
-  // copying the 50 KB spec to two more targets needs about 600 more, so
-  // 700 fails inside the multi-target invocation copies.
-  const { bash, last } = probed({ maxWorkUnits: 700 });
+  // The whole script completes at 1015 units with a spec-copy charge per
+  // target and at 819 if that charge runs once for both targets (196
+  // units saved). 900 sits between the two costs, so hoisting the charge
+  // out of the target loop completes the script, prints unreachable and
+  // fails this test instead of hitting the limit.
+  const { bash, last } = probed({ maxWorkUnits: 900 });
   const r = await bash.exec(`complete -W ${bigWord} firstcmd; echo registered; complete -W ${bigWord} cmd_a cmd_b; echo unreachable`);
   assert.equal(r.exitCode, 126, r.stderr);
   assert.equal(last.limit, "maxWorkUnits");
