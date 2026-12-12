@@ -26,6 +26,8 @@ pub(crate) struct Inputs {
     failed: KVec<(usize, Code)>,
     stdin_done: bool,
     repeat_stdin: bool,
+    /// `BR13-EX2`: count and bound drained standard input too.
+    counting: bool,
     stdin_cache: Option<KChunks>,
 }
 
@@ -36,13 +38,20 @@ impl Inputs {
         Ok(Self {
             cmd, operands, dash, cursor: 0, in_flight: None, aggregate: 0,
             inputs: KVec::new_in(budget), failed: KVec::new_in(budget), stdin_done: false,
-            repeat_stdin: false, stdin_cache: None,
+            repeat_stdin: false, stdin_cache: None, counting: false,
         })
     }
 
     /// Opt-in: every `-` operand receives the full standard input (the reference behaviour
     /// of `comm` and `join`), instead of draining it at the first `-`.
     pub(crate) fn set_repeat_stdin(&mut self) { self.repeat_stdin = true; }
+
+    /// Opt-in (`BR13-EX2`): starts the aggregate byte count at `seeded`, and drains of standard
+    /// input are counted and bounded like any other input.
+    pub(crate) fn set_aggregate(&mut self, seeded: u64) {
+        self.aggregate = seeded;
+        self.counting = true;
+    }
 
     fn take_stdin(&mut self, ctx: &mut CmdCtx<'_>, operand: Option<usize>) -> Result<(), Fail> {
         let budget = ctx.live_budget().clone();
@@ -58,6 +67,13 @@ impl Inputs {
         } else {
             core::mem::replace(ctx.stdin(), KChunks::new_in(&budget))
         };
+        if self.counting {
+            let max = ctx.limits().vals[I_INPUT_BYTES];
+            if self.aggregate.saturating_add(data.len()) > max {
+                return Err(limit(ctx, self.cmd, "aggregate input size", max, true, "maxInputBytes"));
+            }
+            self.aggregate = self.aggregate.saturating_add(data.len());
+        }
         let units = data.len().div_ceil(BYTE_CHUNK as u64);
         ctx.charge_work(if operand.is_none() { units.max(1) } else { units })?;
         self.inputs.try_push(Input { operand, data })?;
