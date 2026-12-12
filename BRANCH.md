@@ -51,5 +51,6 @@ Stage builds are cumulative; stage B implies `sh2`; a reserved environment entry
 - [x] **Lot 1 — Features, retention flag**: `[features]` table, `cfg(feature = "sh2")` module, flag removed.
 - [x] **Lot 2 — Stage B behind `sh2-b`**: opcodes and handlers, emitter, `echo` options, stage-A rejection.
 - [x] **Lot 3 — Frozen artefacts**: the 120 replay ids, the thresholds file, the track file with the plan.
-- [ ] Lot gate: `K0` byte-identical to the base; the four unit tests pass under `sh2` and under `sh2-b`;
-  the PR #95 file delta is measured again at the new base.
+- [x] **Lot gate**: `K0` byte-identical to the base (`f99d8764…`, 1,290,318 B raw, 517,039 B gzip); the four
+  unit tests pass under `sh2` and under `sh2-b`; the PR #95 file delta re-measured at the new base is 0 B in a
+  feature build, and +19,219 raw / +8,133 gzip for the retention build (the spike code as C0 shipped it).
