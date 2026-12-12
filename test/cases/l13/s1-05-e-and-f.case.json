@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-05-e-and-f",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -e p -e p a.txt"
+    },
+    {
+      "script": "printf '2p\\n' > f; sed -n -e 1p -f f a.txt"
+    },
+    {
+      "script": "sed -nf f a.txt"
+    },
+    {
+      "script": "sed -en p a.txt"
+    },
+    {
+      "script": "sed -e p zz a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "script assembly from -e and -f"
+}
