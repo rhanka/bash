@@ -1,0 +1,11 @@
+{
+  "case": "l6a/54-div-fdentry-read-permissions",
+  "caseHash": "c2496241c76560104323d7a7f42fd1165f9ee07b22eff6cc8fc2dbb90287a99c",
+  "coverage": ["bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:builtin:printf","bash:cmd:Group","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:expansion:word_glob","bash:expansion:word_glob","bash:builtin:read","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:builtin:echo","bash:cmd:Subshell","bash:cmd:SimpleCommand","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:builtin:read","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:builtin:echo","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:expansion:word_glob","bash:expansion:word_glob","bash:builtin:read","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:builtin:echo","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:builtin:mapfile","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:builtin:echo","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:builtin:printf","bash:cmd:SimpleCommand","bash:cmd:SimpleCommand","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:expansion:word_glob","bash:expansion:word_glob","bash:builtin:read","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:expansion:word_glob","bash:expansion:word_glob","bash:builtin:read","bash:cmd:SimpleCommand","bash:expansion:word_glob","bash:builtin:echo"],
+  "engine": {"name":"just-bash","version":"3.6.0"},
+  "fs": {"/f":{"content":{"base64":"ZnJvbTEK"},"kind":"file","mode":420},"/two":{"content":{"base64":"YQpiCg=="},"kind":"file","mode":420}},
+  "status": "recorded",
+  "steps": [
+    {"env":{"?":"0","BASHOPTS":"globskipdots","HOME":"/home/user","HOSTNAME":"localhost","HOSTTYPE":"x86_64","IFS":" \t\n","MACHTYPE":"x86_64-pc-linux-gnu","OLDPWD":"/home/user","OPTIND":"1","OSTYPE":"linux-gnu","PATH":"/usr/bin:/bin","PWD":"/home/user","SHELLOPTS":"braceexpand:hashall:interactive-comments","p":"a","q":"a"},"exitCode":0,"stderr":"bash: read: read error: 1: Bad file descriptor\nr1:1:[]\n","stdout":"c0:1\nu0:1\nm0:0\nindep:a|a\n"}
+  ]
+}
