@@ -1065,16 +1065,34 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
   the owner after the freeze tag. The builder lanes of this experiment do not choose them.
 - **Fixed means.** The loop and the routine machinery are those of the freeze tag. A new primitive is
   admitted only by the rule of 4.8. One with a single user among the 84 names is dedicated: its bytes fall
-  into the `m_x` of that command. Any other is generic and enlarges the shared machinery.
-- **Measure.** The whole chain of 4.8 is built again with the enlarged machinery, under the rules of 4.8
-  and 5.2: every build from `P0` on holds every generic primitive, the added ones included; the probe
-  executes them; one chain map reduces all the modules. Two more builds per command x give `m_x` and
-  `w_x`. `F_P'` is the fixed part of that chain, and `dF = F_P' - F_P` is the cost of the generic
-  primitives that the hold-out added. The prediction is `m_x = rho_cut x w_x`.
+  into the `m_x` of that command. Any other is generic and enlarges the shared machinery. The added
+  generic primitives are compiled by one more feature, `sh2-ph`, which implies `sh2-p`: without it, a
+  build of the hold-out commit holds the shared machinery of the freeze tag.
+- **Builds, from one commit.** All follow the rules of 4.8 and 5.2.
+  - *Expanded chain.* `NAT`, then `P0'` to `P2'` with `sh2-ph`, then two more builds per command x.
+    Every build from `P0'` on holds every generic primitive, the added ones included, and the probe
+    executes them.
+  - *Control.* `P0c`, the build `P0` without `sh2-ph`: the original shared machinery and the original
+    probe. In its named twin, before reduction, the functions of `A_prog` have the names and the bodies
+    that they have in `P0` at the freeze tag. If they differ, the control does not exist, and neither
+    does `dF`.
+- **One map.** The chain map of the hold-out is the union, over `A_old`, of the coverage maps of every
+  build above, the control included. Each module is reduced with that map and with no other. The
+  precondition and the closure rule of 5.2 apply to all of them, so `P0c` and `P0'` keep the same
+  leaders of `A_old`.
+- **Measure.** `F_P' = p0' - nat` and `F_Pc = p0c - nat` are the expanded and the original fixed parts in
+  that one chain. `dF = F_P' - F_Pc = p0' - p0c` is the cost of the generic primitives that the
+  hold-out added: a difference of two working modules that differ by those primitives and their probe
+  code, and by no pruning. The `F_P` of the freeze tag was reduced with another map: it enters no
+  formula of the hold-out. It is reported beside `F_Pc`, and their distance reads what the change of
+  map moves. `m_x` and `w_x` come from the expanded chain, with `m_cut'` and `w_cut'`. The prediction
+  is `m_x = rho_cut' x w_x`, with `rho_cut' = m_cut' / w_cut'` from the same chain; its error is
+  reported.
 - **Denominators.** The rules of 5.3 apply: the ratio of a command exists only if `w_x >= 1,500 B` and
   `m_x > 0`. A command without a ratio is not counted as a success: the owner names another one, or the
   condition below is not met.
-- **Condition for generalizing.** All of the following hold. Each `m_x / w_x` exists and is at most 0.50.
+- **Condition for generalizing.** All of the following hold. `dF` exists. Each `m_x / w_x` exists and is
+  at most 0.50.
   `(m_x + m_y + max(dF, 0)) / (w_x + w_y)` is at most 0.35: every byte that the hold-out adds to the file
   is charged, to its command or to the pair. `F_P'` is at most 5,000 B, the pass band of Z4. The speed row
   of each command passes like V7. Otherwise program packs are adopted for no command beyond those
@@ -1230,7 +1248,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 |---|---|---|---|
 | K1 | Extrapolation from four stages to the whole language | U | hold-out stage D on fit modules that stay byte-identical; four projection states of 5.4; a `fail` of Z1 only on a `confirmed` projection, a `pass` only on the pessimistic reading; `SAVE_D` kept out of the rows |
 | K2 | A defect in the reducer gives a wrong baseline | U | bounded closure rule with a named cause per pinned leader, else `invalid` (5.2); hand-built module tests of BC-2a and BC-2b; retention check PT7; inclusion check PT8 |
-| K3 | Kernel proliferation: programs need a dedicated primitive per command | U | admission rule of 4.8; `cut` restricted to generic primitives; primitive inventory in the report; `dF` charged in the hold-out of 6.5 |
+| K3 | Kernel proliferation: programs need a dedicated primitive per command | U | admission rule of 4.8; `cut` restricted to generic primitives; primitive inventory in the report; `dF` charged in the hold-out of 6.5, against a control reduced with the same map |
 | K4 | `awk`, `sed`, `jq` are interpreters; as programs they would be interpreted twice | U | out of the program track; kept as Rust engines at their allocations (6.2) |
 | K5 | The target depends on reductions outside the interpreter that this lot does not measure | E | measured reading of 5.5; no credit for them in any row |
 | K6 | A full rewrite must pass every parity corpus again; its cost is not measured here | unknown | replay classification of 3.7 per stage; a `go` opens a plan lot (2.7) |
