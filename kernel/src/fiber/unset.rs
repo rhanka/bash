@@ -9,11 +9,16 @@ type Holder = Option<(usize, bool, bool)>;
 
 impl Fiber {
     fn unset_holder(&self, name: &[u8]) -> Holder {
+        self.next_holder(name, None)
+    }
+
+    /// First scope entry binding `name`, reading the cell of frame `skip` as absent.
+    fn next_holder(&self, name: &[u8], skip: Option<usize>) -> Holder {
         let mut seen = false;
         for (i, f) in self.vm.frames.iter().enumerate().rev() {
             match f {
                 Frame::Func(fr) => {
-                    if fr.cells.get(name).is_some_and(|c| !c.fully_unset) {
+                    if Some(i) != skip && fr.cells.get(name).is_some_and(|c| !c.fully_unset) {
                         return Some((i, true, !seen));
                     }
                     seen = true;
@@ -26,6 +31,19 @@ impl Fiber {
         None
     }
 
+    /// True when the call of the frame owning a cell carried a prefix binding for `name`: its
+    /// temp-env value is what a same-frame `unset` reveals instead of wiping (§5.5.1 item 3).
+    fn temp_env_below(&self, name: &[u8], frame: usize) -> bool {
+        for f in self.vm.frames[..frame].iter().rev() {
+            match f {
+                Frame::Func(_) | Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => return false,
+                Frame::Restore { undo, .. } if undo.position(name).is_some() => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn wipe(&mut self, t: &[u8], declared: bool) {
         if let Some(p) = self.env.position(t) {
             drop(self.env.remove_at(p));
@@ -34,37 +52,29 @@ impl Fiber {
         self.arrays.clear_attr(t, VarAttrs::EXPORTED | if declared { VarAttrs::DECLARED } else { 0 });
     }
 
-    /// Retires a caller's cell (tombstone) and/or peels the prefix temp-env entry of `t`.
-    #[inline(never)]
-    fn unset_var(&mut self, t: &[u8]) -> Result<(), Fail> {
-        match self.unset_holder(t) {
-            None => self.wipe(t, true),
-            Some((_, true, true)) => self.wipe(t, false),
-            Some((i, true, false)) => {
-                self.charge_work(1 + Self::name_work(t.len(), self.env.len(), 3) as u64)?;
-                let Frame::Func(fr) = &mut self.vm.frames[i] else { return Ok(()) };
-                let Some(pos) = fr.cells.position(t) else { return Ok(()) };
-                let name = fr.cells.entry(pos).map(|(n, _)| n.clone());
-                let tomb = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false, fully_unset: true };
-                let old = fr.cells.replace_at(pos, tomb);
-                let mut err = None;
-                if let Some(n) = name {
-                    reserve_scope(|| self.restore_cell(&n, old, true, &mut err));
-                }
-                if let Some(e) = err {
-                    return Err(Fail::Mem(e));
-                }
-                if matches!(self.unset_holder(t), Some((_, false, _))) {
-                    self.peel(t)?;
-                }
-            }
-            Some(_) => self.peel(t)?,
-        }
-        Ok(())
+    /// Work units of the frame-pop retire or temp-env peel `unset` anticipates (§4.2, S3/S4).
+    fn holder_work(&self, t: &[u8]) -> u64 {
+        1 + Self::name_work(t.len(), self.env.len(), 3) as u64
     }
 
+    /// Turns the cell of frame `i` into a non-restoring tombstone (§4.1 item 5), revealing the
+    /// binding it saved. The caller charges `holder_work` first, so no budget failure follows.
+    fn retire(&mut self, i: usize, t: &[u8]) -> Result<(), Fail> {
+        let Frame::Func(fr) = &mut self.vm.frames[i] else { return Ok(()) };
+        let Some(pos) = fr.cells.position(t) else { return Ok(()) };
+        let name = fr.cells.entry(pos).map(|(n, _)| n.clone());
+        let tomb = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false, fully_unset: true };
+        let old = fr.cells.replace_at(pos, tomb);
+        let mut err = None;
+        if let Some(n) = name {
+            reserve_scope(|| self.restore_cell(&n, old, true, &mut err));
+        }
+        err.map_or(Ok(()), |e| Err(Fail::Mem(e)))
+    }
+
+    /// Peels the innermost prefix temp-env entry of `t`, revealing the binding it saved (§5.5.1
+    /// item 3). The caller charges `holder_work` first.
     fn peel(&mut self, t: &[u8]) -> Result<(), Fail> {
-        self.charge_work(1 + Self::name_work(t.len(), self.env.len(), 3) as u64)?;
         let mut hit = None;
         for f in self.vm.frames.iter_mut().rev() {
             match f {
@@ -78,6 +88,49 @@ impl Fiber {
             self.restore_env_slot(&n, prev, &mut err);
         }
         err.map_or(Ok(()), |e| Err(Fail::Mem(e)))
+    }
+
+    /// Variable-first `unset` recognises an existing variable by its live binding and attributes
+    /// (§5.5.1 item 1): a cell whose value a same-frame `unset` already removed is not one.
+    fn unset_known(&self, name: &[u8]) -> bool {
+        self.env.get(name).is_some()
+            || self.arrays.arrays.contains_key(name)
+            || self.arrays.has_attr(name, VarAttrs::DECLARED | VarAttrs::NAMEREF)
+    }
+
+    /// One whole-variable `unset <target>` (§5.5.1 item 3). Every work charge happens before the
+    /// first mutation, so an exhausted budget leaves the fiber bindings untouched (`exit 126`).
+    #[inline(never)]
+    fn unset_var(&mut self, t: &[u8]) -> Result<(), Fail> {
+        let unit = self.holder_work(t);
+        match self.unset_holder(t) {
+            None => {
+                self.wipe(t, true);
+                Ok(())
+            }
+            Some((_, false, _)) => {
+                self.charge_work(unit)?;
+                self.peel(t)
+            }
+            // §5.5.1 item 3: a same-frame `unset` wipes the value and keeps the shadow, unless the
+            // call carried a prefix binding for `target`: then the cell is retired and the saved
+            // temp-env value becomes visible again, with no `Frame::Restore` entry peeled (Case 58).
+            Some((i, true, inner)) if inner && !self.temp_env_below(t, i) => {
+                self.wipe(t, false);
+                Ok(())
+            }
+            Some((i, true, true)) => {
+                self.charge_work(unit)?;
+                self.retire(i, t)
+            }
+            Some((i, _, _)) => {
+                let peel = matches!(self.next_holder(t, Some(i)), Some((_, false, _)));
+                self.charge_work(if peel { unit * 2 } else { unit })?;
+                self.retire(i, t)?;
+                if peel { self.peel(t)?; }
+                Ok(())
+            }
+        }
     }
 
     /// `unset name[sub]`.
@@ -141,28 +194,32 @@ impl Fiber {
         if !identifier(base) {
             return self.diag(&[b"unset: `", a, b"': not a valid identifier"], 1);
         }
-        let known = self.env.get(base).is_some()
-            || self.arrays.arrays.contains_key(base)
-            || self.arrays.has_attr(base, VarAttrs::DECLARED | VarAttrs::NAMEREF)
-            || self.unset_holder(base).is_some();
-        if !explicit && sub.is_none() && !known {
+        if !explicit && sub.is_none() && !self.unset_known(base) {
             drop(self.vm.functions.remove(base));
             return Ok(());
         }
-        let mut t = if nself { bytes_in(base, &self.live)? } else { match self.ref_end(base)? { Some(e) => e, None => return Ok(()) } };
-        if !identifier(&t) {
-            t = bytes_in(base, &self.live)?;
-        }
+        // §5.5.1: a circular chain unsets `a` itself; a chain end that is not a name (an element
+        // target such as `arr[2]`) leaves the reference and its target untouched.
+        let t = if nself {
+            bytes_in(base, &self.live)?
+        } else {
+            match self.ref_chain(base)? {
+                Some(e) if identifier(&e) => e,
+                Some(_) => return Ok(()),
+                None => bytes_in(base, &self.live)?,
+            }
+        };
         if self.is_readonly(&t) {
             return self.diag(&[b"unset: ", &t, b": cannot unset: readonly variable"], 1);
         }
         if let Some(s) = sub {
             return self.unset_elem(&t, s, explicit);
         }
+        self.unset_var(&t)?;
         if nself {
             self.arrays.clear_attr(&t, VarAttrs::NAMEREF | VarAttrs::INERT_NAMEREF);
         }
-        self.unset_var(&t)
+        Ok(())
     }
 
     /// The `unset` builtin: `-v`/`-f`/`-n` words switch mode for the operands that follow.
