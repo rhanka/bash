@@ -1,0 +1,30 @@
+{
+  "$schema": "sz-bc-thresholds",
+  "version": 1,
+  "source": "spec/lots/SZ-BC.md revision 7, sections 6.2, 6.3 and 5.8, ratified by the owner with the spec before lot BC-0; not edited from lot BC-3 on (judges tag, 7.1)",
+  "totals": { "pTotalGzip": 176000, "pColdGzip": 87500, "justBashGzip": 353000 },
+  "rows": {
+    "Z1": { "track": "interpreter", "quantity": "SAVE_pess", "fail": "projection=confirmed and SAVE_proj < 171000", "pass": "projection in {confirmed,conservative} and SAVE_pess >= 171000" },
+    "Z2": { "track": "interpreter", "quantity": "r and G_A", "fail": "r > 0.40 or G_A < 0", "pass": "r <= 0.25 and G_A >= 0" },
+    "Z3": { "track": "programs", "quantity": "rho_cut", "fail": "> 0.50", "pass": "<= 0.35" },
+    "Z4": { "track": "programs", "quantity": "F_P", "fail": "> 10000", "pass": "<= 5000" },
+    "V1": { "track": "interpreter", "quantity": "M3a k sh2/cur", "fail": "> 1.30", "pass": "<= 1.00" },
+    "V2": { "track": "interpreter", "quantity": "M3b forms F and W k sh2/cur", "fail": "> 1.30 on either", "pass": "<= 1.00 on both" },
+    "V3": { "track": "interpreter", "quantity": "slopes L1 to L4 k sh2/cur", "fail": "> 1.50 on any", "pass": "<= 1.10 on each" },
+    "V4": { "track": "interpreter", "quantity": "M4g k sh2/cur", "fail": "> 1.30", "pass": "<= 1.05" },
+    "V5": { "track": "interpreter", "quantity": "M1, M2, M5 new-only/cur-only", "fail": "> 1.10 on any", "pass": "<= 1.00 on each, and parts (a) and (b) of the SZ 8.3 rule hold" },
+    "V6": { "track": "interpreter", "quantity": "MEM1, MEM2, MEM3 growth, gap U", "fail": "a ratio > 1.50, or U above both U(cur) and 0.25 x A", "pass": "each ratio <= 1.00, and U at most the larger of U(cur) and 0.10 x A" },
+    "V7": { "track": "programs", "quantity": "M4p cut slope prog/nat", "fail": "> 1.50", "pass": "<= 1.10" },
+    "V8": { "track": "programs", "quantity": "M4p wc slope prog/nat", "fail": "> 1.50", "pass": "<= 1.10" },
+    "V9": { "track": "both", "quantity": "e against ref", "fail": "sh2/ref or prog/ref > 1.00", "pass": "at most 1.10 x cur/ref, or 1.10 x nat/ref" }
+  },
+  "checkpoints": {
+    "KA": { "when": "end of BC-2c", "stop": "the calibration gate of 5.3 fails" },
+    "KB": { "when": "end of BC-5", "stop": "n_B > c_B, or a fail on V1 or on V2 form F" },
+    "KC": { "when": "end of BC-6", "stop": "SAVE_proj from the A to C fit below 150000" },
+    "KD": { "when": "end of BC-7", "stop": "SAVE_D below 171000" },
+    "KP": { "when": "end of BC-8b", "stop": "rho_cut exists and is above 0.50, or a fail on V7" }
+  },
+  "ruleCeilings": { "r1": 49, "r3": 61, "r4": 3599, "r5": 6, "r6": 21, "r10": 266 },
+  "denominators": { "stageStepMinBytes": 6000, "wCutMinBytes": 1500, "cDCoverFraction": 0.20, "stubDistanceMax": 0.15 }
+}
