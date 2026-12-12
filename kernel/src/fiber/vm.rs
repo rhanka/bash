@@ -3017,20 +3017,93 @@ impl Fiber {
         Ok(None)
     }
 
+    /// Records the target simple's dispatch point on its own expansion record (B8).
+    /// Consumed ancestors whose target simple alias-expanded into this dispatch
+    /// share the endpoint: their spliced chain dispatches here (alias chains).
     fn alias_mark_dispatch(&mut self, s: &Simple) {
         if s.cov_key == u32::MAX {
             return;
         }
         let at = self.coverage.len();
-        for rec in self.vm.alias_cov_stack.as_mut_slice().iter_mut().rev() {
-            if rec.prog == s.cov_prog && rec.target_key == s.cov_key {
-                rec.dispatch_at = at;
+        let stack = self.vm.alias_cov_stack.as_mut_slice();
+        let mut idx = stack.len();
+        while idx > 0 {
+            idx -= 1;
+            if stack[idx].prog == s.cov_prog && stack[idx].target_key == s.cov_key {
+                stack[idx].dispatch_at = at;
+                while idx > 0 {
+                    idx -= 1;
+                    if stack[idx].chained && stack[idx].dispatch_at == 0 {
+                        stack[idx].dispatch_at = at;
+                    }
+                }
                 return;
             }
         }
     }
 
+    /// Rotates `[args_at, disp)` left by the outer argument block so the spliced
+    /// hits precede it (shared by `AliasPop` finish and drain finalization).
+    pub(super) fn rotate_coverage(&mut self, args_at: usize, entered_at: usize, disp: usize) {
+        if entered_at <= args_at || disp <= entered_at {
+            return;
+        }
+        if let Some(seg) = self.coverage.as_mut_slice().get_mut(args_at..disp) {
+            let mid = entered_at - args_at;
+            seg[..mid].reverse();
+            seg[mid..].reverse();
+            seg.reverse();
+        }
+    }
+
+    /// Finalizes every pending record whose target already dispatched, innermost
+    /// first, so a drain never publishes a segment before its final order (B7).
+    fn finish_coverage_reorders(&mut self) {
+        let len = self.coverage.len();
+        let mut idx = self.vm.alias_cov_stack.len();
+        while idx > 0 {
+            idx -= 1;
+            let rec = self.vm.alias_cov_stack.as_slice()[idx];
+            if !rec.finalized && rec.dispatch_at > rec.entered_at && rec.dispatch_at <= len {
+                self.rotate_coverage(rec.args_at, rec.entered_at, rec.dispatch_at);
+                self.vm.alias_cov_stack.as_mut_slice()[idx].finalized = true;
+            }
+        }
+    }
+
+    /// First coverage index that may be published now: pending (unfinalized)
+    /// reorder segments and suspended alias-candidate simples hold back every
+    /// hit from their segment start until their ordering is final (B7).
+    /// Bounded by the memory budget like the coverage buffer itself.
+    pub(crate) fn coverage_barrier(&self) -> usize {
+        let mut barrier = self.coverage.len();
+        for rec in self.vm.alias_cov_stack.as_slice() {
+            if !rec.finalized {
+                barrier = barrier.min(rec.args_at);
+            }
+        }
+        if let Some(s) = self.vm.simple.as_ref() {
+            if s.alias_pending || !s.name_done {
+                barrier = barrier.min(s.cov_mark);
+            }
+        }
+        for frame in self.vm.frames.as_slice() {
+            if let Frame::SimpleResume(_, s) = frame {
+                if s.alias_pending || !s.name_done {
+                    barrier = barrier.min(s.cov_mark);
+                }
+            }
+        }
+        barrier
+    }
+
+    /// Keeps every coverage index consistent after the host drains the first
+    /// `n` hits (B7): completed alias reorders rotate into final order before
+    /// any prefix is published, then pending indices and suspended simples
+    /// (`vm.simple`, `SimpleResume` frames) shift by `n`. The host only drains
+    /// up to `coverage_barrier`, so pending segment indices shift exactly.
     pub(crate) fn shift_coverage_indices(&mut self, n: usize) {
+        self.finish_coverage_reorders();
         if n == 0 {
             return;
         }

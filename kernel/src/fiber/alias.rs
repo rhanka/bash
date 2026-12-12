@@ -542,6 +542,15 @@ impl Fiber {
             u32::MAX
         };
         let rec = AliasCovRec { args_at, entered_at, dispatch_at: 0, prog: 0, target_key, wg_from: if single { shape.argc } else { shape.target_argc }, single: single && target_key != u32::MAX, consumed: false, chained: false, finalized: target_key == u32::MAX };
+        // A nested expansion entered from a matched target simple chains that
+        // record to this expansion's eventual dispatch point (alias chains).
+        let cur_prog = self.vm.cur.as_ref().map_or(0, |rc| &**rc as *const super::Program as usize);
+        for parent in self.vm.alias_cov_stack.as_mut_slice().iter_mut().rev() {
+            if parent.prog == cur_prog && parent.target_key == cmd_word.0 {
+                parent.chained = true;
+                break;
+            }
+        }
         self.vm.alias_cov_stack.try_push(rec)?;
         let active = bytes_in(&eff_name, &self.live)?;
         self.vm.alias_active.try_push(active)?;
@@ -597,7 +606,10 @@ impl Fiber {
         Ok(if tail_ok { Some((arg_block_at, self.coverage.len())) } else { None })
     }
 
-    /// Pops one coverage reorder record at `AliasPop` and rotates its segment.
+    /// Pops one coverage reorder record at `AliasPop`. When `reorder` and the
+    /// record was not already finalized by a drain, moves the spliced value's
+    /// pre-dispatch hits before the outer argument hits so the sequence matches
+    /// the reference's interleaved expansion order (B2/B7).
     #[inline(never)]
     pub(super) fn alias_cov_finish(&mut self, reorder: bool) {
         let Some(rec) = self.vm.alias_cov_stack.pop() else { return };
@@ -605,15 +617,7 @@ impl Fiber {
             return;
         }
         let disp = rec.dispatch_at.min(self.coverage.len());
-        if disp <= rec.entered_at {
-            return;
-        }
-        let mid = rec.entered_at - rec.args_at;
-        if let Some(seg) = self.coverage.as_mut_slice().get_mut(rec.args_at..disp) {
-            seg[..mid].reverse();
-            seg[mid..].reverse();
-            seg.reverse();
-        }
+        self.rotate_coverage(rec.args_at, rec.entered_at, disp);
     }
 
     /// Renders one `name=(...)` argument word per §4.4 item 2 into `text` (with its leading

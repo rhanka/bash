@@ -830,16 +830,19 @@ impl Fiber {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn coverage_hits(&self, max: usize) -> &[u16] {
-        &self.coverage[..self.coverage.len().min(max)]
+        // Never publish hits whose alias reorder is unresolved (B7): the host
+        // consumes exactly the returned prefix, so held hits stay unpublished.
+        let limit = max.min(self.coverage.len()).min(self.coverage_barrier());
+        &self.coverage[..limit]
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn consume_coverage(&mut self, n: usize) {
         let n = n.min(self.coverage.len());
+        self.shift_coverage_indices(n);
         if n == 0 {
             return;
         }
-        self.shift_coverage_indices(n);
         let remain = self.coverage.len().saturating_sub(n);
         let sl = self.coverage.as_mut_slice();
         for i in 0..remain {
