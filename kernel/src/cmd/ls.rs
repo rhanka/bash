@@ -97,6 +97,7 @@ struct Frame {
     listing: KVec<(KBytes, Stat)>,
     sub: u8, entries: KVec<Entry>, order: KVec<usize>, follow_idx: usize, now_ms: i64,
     heap_start: usize, heap_end: usize, sift: Option<usize>,
+    render_idx: usize, block_started: bool,
     clock_asked: bool, clock_done: bool,
     stack: KVec<DirJob>, cur: DirJob,
     trav_entries: u64, trav_work: u64,
@@ -161,31 +162,48 @@ impl Frame {
     }
 
     #[inline(never)]
-    fn render_operands(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        let mut block = KVec::new_in(ctx.live_budget());
-        for p in 0..self.order.len() {
-            if let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) {
-                if let Some(e) = self.entries.get(i) {
-                    if !self.opts.dir && e.followed.unwrap_or(e.node).kind == Kind::Dir { continue; }
-                    render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?;
+    fn render_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
+        let directory = self.phase == 2;
+        let len = self.order.len();
+        while self.render_idx < len {
+            if ctx.should_yield() { return Ok(false); }
+            self.charge_order_work(ctx, 1)?;
+            let pos = self.render_idx;
+            self.render_idx += 1;
+            let index = ord_at(&self.order, self.opts.reverse, pos);
+            if let Some(e) = index.and_then(|i| self.entries.get(i)) {
+                if directory || self.opts.dir || e.followed.unwrap_or(e.node).kind != Kind::Dir {
+                    ctx.charge_work(e.name.len() as u64 / BYTE_CHUNK as u64)?;
+                    begin_block(&mut self.out, &mut self.emitted, &mut self.block_started)?;
+                    render_entry(ctx, &self.opts, e, self.now_ms, &mut self.out)?;
                 }
             }
-        }
-        self.append_block(&block)?;
-        if !self.opts.dir {
-            for p in (0..self.order.len()).rev() {
-                if let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) {
-                    if let Some(e) = self.entries.get(i) {
-                        let eff = e.followed.unwrap_or(e.node);
-                        if eff.kind != Kind::Dir { continue; }
-                        let path = bytes_in(&e.name, ctx.live_budget())?;
-                        let headed = self.opts.recursive || self.given > 1;
-                        self.stack.try_push(DirJob { path, operand: e.operand, depth: 0, headed, dir_stat: eff })?;
-                    }
-                }
+            if self.opts.dir || (directory && !self.opts.recursive) { continue; }
+            let index = ord_at(&self.order, !self.opts.reverse, pos);
+            if let Some(e) = index.and_then(|i| self.entries.get(i)) {
+                let dir_stat = e.followed.unwrap_or(e.node);
+                if e.pseudo || dir_stat.kind != Kind::Dir { continue; }
+                let mut path = KBytes::new_in(ctx.live_budget());
+                let (operand, depth, headed) = if directory {
+                    path.try_extend_from_slice(&self.cur.path)?;
+                    path.try_push(b'/')?;
+                    (self.cur.operand, self.cur.depth.saturating_add(1), true)
+                } else {
+                    (e.operand, 0, self.opts.recursive || self.given > 1)
+                };
+                path.try_extend_from_slice(&e.name)?;
+                ctx.charge_work(path.len() as u64 / BYTE_CHUNK as u64 + 1)?;
+                self.stack.try_push(DirJob { path, operand, depth, headed, dir_stat })?;
             }
         }
-        Ok(())
+        while !self.entries.is_empty() {
+            if ctx.should_yield() { return Ok(false); }
+            self.entries.pop();
+        }
+        self.order.clear();
+        self.render_idx = 0;
+        self.block_started = false;
+        Ok(true)
     }
 
     #[inline(never)]
@@ -406,9 +424,10 @@ impl Frame {
                 }
                 1 => {
                     if !self.sort_step(ctx)? { return Ok(CmdPoll::Yield); }
-                    self.render_operands(ctx)?;
-                    self.entries.clear();
-                    self.order.clear();
+                    self.phase = 5;
+                }
+                5 => {
+                    if !self.render_step(ctx)? { return Ok(CmdPoll::Yield); }
                     self.phase = 2;
                 }
                 2 => {
@@ -636,6 +655,15 @@ fn ord_at(order: &[usize], reverse: bool, p: usize) -> Option<usize> {
     order.get(q).copied()
 }
 
+fn begin_block(out: &mut KBytes, emitted: &mut bool, started: &mut bool) -> Result<(), Fail> {
+    if !*started {
+        if *emitted { out.try_push(b'\n')?; }
+        *started = true;
+        *emitted = true;
+    }
+    Ok(())
+}
+
 fn name_cmp(a: &[u8], b: &[u8]) -> Ordering {
     utf16(a).cmp(utf16(b)).then_with(|| a.cmp(b))
 }
@@ -654,6 +682,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         listing: KVec::new_in(budget),
         sub: 0, entries: KVec::new_in(budget), order: KVec::new_in(budget), follow_idx: 0,
         heap_start: 0, heap_end: 0, sift: None,
+        render_idx: 0, block_started: false,
         now_ms: ctx.fiber.shell.virt_ms.get() as i64, clock_asked: false, clock_done: false,
         stack: KVec::new_in(budget),
         cur: DirJob { path: KBytes::new_in(budget), operand: 0, depth: 0, headed: false, dir_stat: pseudo_stat() },
