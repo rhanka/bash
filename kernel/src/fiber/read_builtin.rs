@@ -323,3 +323,130 @@ impl Fiber {
     }
 }
 
+impl Fiber {
+    #[inline(never)]
+    pub(super) fn exec_stream_input(&mut self, name: &[u8], args: &[KBytes]) -> Result<Flow, Fail> {
+        let map = name != b"read";
+        let mut opt = ReadOptions::new();
+        let vars;
+        if map {
+            opt.array = Some(b"MAPFILE");
+            let mut words = args.iter();
+            while let Some(word) = words.next() {
+                match word.as_slice() {
+                    b"-t" => opt.raw = true,
+                    b"-u" => {
+                        let Some(value) = words.next() else {
+                            return self.input_diag(&[b"bash: mapfile: -u: option requires an argument"], 2);
+                        };
+                        let Some(fd) = crate::util::parse_u64(value).filter(|&fd| fd < u32::MAX as u64) else {
+                            return self.input_diag(&[b"bash: mapfile: ", value, b": invalid file descriptor specification"], 1);
+                        };
+                        opt.fd = Some((fd, value));
+                    }
+                    b"-C" | b"-c" => { words.next(); }
+                    b"-s" | b"-n" | b"-O" | b"-d" => {
+                        let Some(arg) = words.next() else { break; };
+                        let (negative, n) = decimal(arg).unwrap_or((false, 0));
+                        match word.as_slice() {
+                            b"-s" => opt.skip = if negative { 0 } else { n },
+                            b"-n" => opt.count = if negative || n == 0 { u64::MAX } else { n },
+                            b"-O" if negative || n > MAX_SAFE_INT => {
+                                return self.input_diag(&[b"mapfile: invalid array origin"], 1);
+                            }
+                            b"-O" => opt.origin = n,
+                            _ => opt.delim = if arg.is_empty() { b"\0" } else { arg },
+                        }
+                    }
+                    word if !word.starts_with(b"-") => opt.array = Some(word),
+                    _ => {}
+                }
+            }
+            vars = &[][..];
+        } else if let Some(rest) = opt.read_args(args) {
+            vars = rest;
+        } else {
+            self.last_exit = 1;
+            return Ok(Flow::Next);
+        }
+
+        self.last_exit = 1;
+        let array = match opt.array {
+            Some(name) => match self.input_target(name, map, true)? {
+                Ok(target) => Some(target),
+                Err(flow) => return Ok(flow),
+            },
+            None => None,
+        };
+        let mut targets = KVec::new_in(&self.live);
+        for var in vars {
+            match self.input_target(var, false, false)? {
+                Ok(target) => targets.try_push(target)?,
+                Err(flow) => return Ok(flow),
+            }
+        }
+        if vars.is_empty() && (array.is_none() || opt.exact.is_some()) {
+            match self.input_target(b"REPLY", false, false)? {
+                Ok(target) => targets.try_push(target)?,
+                Err(flow) => return Ok(flow),
+            }
+        }
+        let (fd, arg) = opt.fd.unwrap_or((0, b"0"));
+        let entry = u32::try_from(fd).ok().filter(|&n| n != u32::MAX).and_then(|n| self.fds.get(n)).cloned();
+        let implicit = vars.is_empty() && array.is_none();
+        match entry {
+            Some(FdEntry::Stdin) => {
+                let mut data = core::mem::replace(&mut self.stdin, KChunks::new_in(&self.live));
+                let result = self.finish_stream(&mut Cursor::new(&data, 0), &opt, array.as_deref(), &targets, map, implicit);
+                if let Ok(at) = result { data.drain_front(at as usize, |_| {}); }
+                self.stdin = data;
+                result.map(|_| Flow::Next)
+            }
+            Some(FdEntry::ReadWrite(file)) if !file.device && opt.timeout != 0.0 && opt.exact.unwrap_or(opt.count) != 0 => {
+                let mut job = FdStream {
+                    start: file.pos.get(), file, fd: fd as u32, map, implicit, array, targets,
+                    delim: bytes_in(opt.delim, &self.live)?,
+                    opt: ReadOptions { delim: b"", array: None, fd: None, ..opt },
+                    scan: Scan::new(&opt), line: KBytes::new_in(&self.live), rows: KVec::new_in(&self.live),
+                    data: KChunks::new_in(&self.live),
+                    fetched: 0, consumed: 0,
+                };
+                if job.file.host_mount {
+                    self.request_fd_input(KBox::try_new_in(job, &self.live).map_err(|(_, e)| e)?)
+                } else {
+                    loop {
+                        let op = Op::ReadFile { path: &job.file.path, offset: job.start + job.fetched, len: FD_READ_BYTES };
+                        let Ok(Ok_::Data(data)) = self.shell.root.op(op) else {
+                            return self.fd_read_error(map, fd);
+                        };
+                        if self.feed_fd_input(&mut job, &data)? { break; }
+                    }
+                    Ok(Flow::Next)
+                }
+            }
+            Some(FdEntry::Input(file) | FdEntry::ReadWrite(file)) => {
+                let empty = KChunks::new_in(&self.live);
+                let buf = file.buf.borrow();
+                let pos = file.pos.get();
+                let at = self.finish_stream(&mut Cursor::new(if file.device { &empty } else { &buf }, pos),
+                    &opt, array.as_deref(), &targets, map, implicit)?;
+                file.pos.set(at);
+                Ok(Flow::Next)
+            }
+            Some(FdEntry::Null) => {
+                let data = KChunks::new_in(&self.live);
+                self.finish_stream(&mut Cursor::new(&data, 0), &opt, array.as_deref(), &targets, map, implicit)?;
+                Ok(Flow::Next)
+            }
+            _ => {
+                let builtin = if map { &b"mapfile"[..] } else { b"read" };
+                if opt.fd.is_some() && matches!(entry, None | Some(FdEntry::Closed)) {
+                    self.input_diag(&[b"bash: ", builtin, b": ", arg, b": invalid file descriptor: Bad file descriptor"], 1)
+                } else {
+                    self.fd_read_error(map, fd)
+                }
+            }
+        }
+    }
+
+}
