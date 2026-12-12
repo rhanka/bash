@@ -262,3 +262,120 @@ fn address(
     }
     range_step(ctx, m, cmd.slot, first, second, rx, at_last)
 }
+
+fn range_step(
+    ctx: &mut CmdCtx<'_>,
+    m: &mut Machine,
+    slot: u32,
+    first: Point,
+    second: Point,
+    rx: &mut KVec<CompiledRegex>,
+    at_last: bool,
+) -> Result<bool, Fail> {
+    let index = if slot == u32::MAX { None } else { Some(slot as usize) };
+    let mut state = match index.and_then(|i| m.ranges.get(i)) {
+        Some(state) => *state,
+        None => RangeState::Inactive,
+    };
+    let select = match state {
+        RangeState::Inactive => {
+            if !point_match(ctx, m, first, rx, at_last)? {
+                false
+            } else {
+                state = match second {
+                    Point::Line(end) => {
+                        if m.line_no == end {
+                            RangeState::Inactive
+                        } else {
+                            RangeState::Line(end)
+                        }
+                    }
+                    Point::Plus(n) => {
+                        let close = m.line_no.saturating_add(n);
+                        if m.line_no >= close {
+                            RangeState::Inactive
+                        } else {
+                            RangeState::Plus(close)
+                        }
+                    }
+                    Point::Last => {
+                        if at_last {
+                            RangeState::Inactive
+                        } else {
+                            RangeState::Last
+                        }
+                    }
+                    _ => RangeState::Re { started_at: m.line_no, once: false },
+                };
+                true
+            }
+        }
+        RangeState::Exhausted => false,
+        RangeState::Line(end) => {
+            if m.line_no == end {
+                state = RangeState::Inactive;
+            }
+            true
+        }
+        RangeState::Plus(close) => {
+            if m.line_no >= close {
+                state = RangeState::Inactive;
+            }
+            true
+        }
+        RangeState::Last => {
+            if at_last {
+                state = RangeState::Inactive;
+            }
+            true
+        }
+        RangeState::Re { started_at, once } => {
+            if m.line_no > started_at && point_match(ctx, m, second, rx, at_last)? {
+                state = if once { RangeState::Exhausted } else { RangeState::Inactive };
+            }
+            true
+        }
+    };
+    if let Some(cell) = index.and_then(|i| m.ranges.get_mut(i)) {
+        *cell = state;
+    }
+    Ok(select)
+}
+
+fn point_match(
+    ctx: &mut CmdCtx<'_>,
+    m: &mut Machine,
+    point: Point,
+    rx: &mut KVec<CompiledRegex>,
+    at_last: bool,
+) -> Result<bool, Fail> {
+    match point {
+        Point::Line(n) => Ok(m.line_no == n),
+        Point::Last => Ok(at_last),
+        Point::Step(first, step) => Ok(if step == 0 {
+            m.line_no == first
+        } else {
+            m.line_no >= first && (m.line_no - first) % step == 0
+        }),
+        Point::Re(index) => regex_match(ctx, m, index, rx),
+        Point::None | Point::Plus(_) => Ok(false),
+    }
+}
+
+fn regex_match(
+    ctx: &mut CmdCtx<'_>,
+    m: &mut Machine,
+    index: u32,
+    rx: &mut KVec<CompiledRegex>,
+) -> Result<bool, Fail> {
+    let index = effective(m, index);
+    m.last_re = Some(index);
+    let Some(re) = rx.get_mut(index as usize) else { return Ok(false) };
+    let budget = ctx.live_budget().clone();
+    let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
+    match re.is_match(m.pattern.as_slice(), &budget, &mut charge) {
+        Ok(matched) => Ok(matched),
+        Err(MatchError::Mem(e)) => Err(Fail::Mem(e)),
+        Err(_) => Err(Fail::Work),
+    }
+}
