@@ -1001,7 +1001,11 @@ impl Fiber {
                     self.env.replace_at(p, v);
                 }
                 (Some(p), None) => {
-                    self.env.remove_at(p);
+                    // A scalar COMPREPLY created by the completion function after unsetting
+                    // the reply array is user state, not setup state: the reference leaves it.
+                    if *name != b"COMPREPLY" {
+                        self.env.remove_at(p);
+                    }
                 }
                 (None, Some(v)) => {
                     self.env.insert(name, v)?;
