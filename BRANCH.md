@@ -48,6 +48,9 @@ classification, name/size/time ordering, plain and long layouts, recursion,
 - No exception declared.
 
 ## Plan / Todo (lot-based)
+- [ ] **Review round 2 — Fix filesystem polling, operand diagnostics, and traversal**
+  - [ ] Restore the merged S6 mode helper byte-for-byte and treat it as read-only.
+  - [ ] Run the direct regressions, S7 parity replay and main size gate.
 - [ ] **Merge lot — Integrate L9b slices S1–S6 from `origin/main`**
   - [ ] Reconcile `ls` with the shared filesystem helpers and coverage registry.
   - [ ] Replay the L9b suites and check the S7 exclusions against the merged shell.
