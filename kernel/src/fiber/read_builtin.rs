@@ -570,3 +570,67 @@ impl Fiber {
     }
 }
 
+impl Fiber {
+    #[inline(never)]
+    fn replace_stream_array(&mut self, name: &[u8], mut rows: KVec<KBytes>, at: u64, map: bool) -> Result<(), Fail> {
+        let prior = self.arrays.arrays.get(name);
+        let end = at + rows.len() as u64;
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let array = if let Some(ShellArray::Assoc(old)) = prior {
+            let mut entries = KVec::with_capacity_in(rows.len(), &self.live)?;
+            while let Some(row) = rows.pop() {
+                let key = crate::fiber::expand::number((at + rows.len() as u64) as i64);
+                entries.try_push((bytes_in(key.bytes(), &self.live)?, row))?;
+            }
+            self.charge_work(1 + (entries.len() * (1 + entries.len().max(1).ilog2() as usize) / 16) as u64)?;
+            entries.as_mut_slice().sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            if at > 0 {
+                self.charge_work(1 + ((old.len() + entries.len()) / 64) as u64)?;
+                let mut pending = entries.iter().peekable();
+                let count = old.iter().filter(|(key, _)| {
+                    while pending.peek().is_some_and(|(k, _)| k < key) { pending.next(); }
+                    pending.peek().is_none_or(|(k, _)| k != key)
+                }).count();
+                if (count + entries.len()) as u64 > cap { return Err(if map { Fail::StreamCap { map, elements: true } } else { Fail::Elements }); }
+                let mut merged = KVec::with_capacity_in(count + entries.len(), &self.live)?;
+                let mut pos = 0;
+                entries.as_mut_slice().reverse();
+                while let Some(next) = entries.pop() {
+                    while let Some((k, v)) = old.get(pos).filter(|(k, _)| k <= &next.0) {
+                        if k != &next.0 { merged.try_push((bytes_in(k, &self.live)?, bytes_in(v, &self.live)?))?; }
+                        pos += 1;
+                    }
+                    merged.try_push(next)?;
+                }
+                for (k, v) in &old[pos..] { merged.try_push((bytes_in(k, &self.live)?, bytes_in(v, &self.live)?))?; }
+                entries = merged;
+            }
+            ShellArray::Assoc(entries)
+        } else {
+            let old = match prior {
+                Some(ShellArray::Indexed(old)) if at > 0 => old.as_slice(),
+                _ => &[],
+            };
+            let left = old.partition_point(|(i, _)| *i < at);
+            let right = old.partition_point(|(i, _)| *i < end);
+            let total = left + (old.len() - right) + rows.len();
+            if total as u64 > cap { return Err(if map { Fail::StreamCap { map, elements: true } } else { Fail::Elements }); }
+            self.charge_work(1 + ((old.len() + rows.len()) / 64) as u64)?;
+            let mut entries = KVec::with_capacity_in(total, &self.live)?;
+            for (i, v) in &old[..left] { entries.try_push((*i, self.copy_charged(v)?))?; }
+            rows.as_mut_slice().reverse();
+            let mut i = at;
+            while let Some(row) = rows.pop() {
+                entries.try_push((i, row))?;
+                i += 1;
+            }
+            for (i, v) in &old[right..] { entries.try_push((*i, self.copy_charged(v)?))?; }
+            ShellArray::Indexed(entries)
+        };
+        self.charge_work(Self::name_work(name.len(), self.arrays.arrays.len(), 1) as u64)?;
+        if let Some(slot) = self.arrays.arrays.get_mut(name) { *slot = array; }
+        else { self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, array)?; }
+        Ok(())
+    }
+}
+
