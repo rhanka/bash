@@ -1,9 +1,10 @@
 // The replay set of spec 3.7 and its classification: the 120 ids frozen by spike C0 (committed by
-// lot BC-0) replayed on `cur` and on a feature build of 4.2, compared part by part. A build is
-// compared with today's core, not with the bash snapshots: the suites of `test/parity` own the
-// snapshot protocol and the bash oracle, and a build that reproduces `cur` on the frozen set
-// reproduces `cur`'s divergences from bash with it. Two gaps of the parity suites are mirrored here
-// so that the reading is not polluted by them (see `engineOf` and `create`).
+// lot BC-0) replayed on `cur` and on a feature build of 4.2, each case read against the expectation
+// committed with it (3.7, Expected results) — the snapshot the parity oracle recorded, never a fresh
+// run of today's core. A build that reproduces `cur` reproduces `cur`'s divergences from bash, and
+// those show up as `fail`: the divergence rows of `test/parity` are what makes them expected.
+// Two gaps of the parity suites are mirrored here so that the reading is not polluted by them (see
+// `engineOf` and `create`).
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ import { defineCommand } from "../../../host/index.js";
 import sentropic from "../../../harness/parity/sentropic-adapter.mjs";
 import { compare, formatDiffs } from "../../../harness/parity/compare.mjs";
 import { runCase } from "../../../harness/parity/run.mjs";
-import { loadCases } from "../../../harness/parity/validate.mjs";
+import { loadCases, validateSnapshot } from "../../../harness/parity/validate.mjs";
 import { INTERNAL, rejects } from "./run.mjs";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -40,10 +41,13 @@ function engineOf(engine, kernel) {
 
 /** An adapter on the case protocol of `harness/parity`: `cur`, or a feature build with `sh2`. */
 export function adapter({ engine = "cur", kernel } = {}) {
-  return {
+  const build = {
     name: sentropic.name,
     version: sentropic.version,
+    /** Set by the exec of a build that ended with the contract of 3.6: the case is `unsupported`. */
+    rejected: false,
     async create(init) {
+      build.rejected = false;
       const lim = init.engine?.executionLimits ?? {};
       const session = await sentropic.create({ ...init, engine: engineOf(init.engine, kernel) });
       // `test/parity/l4.test.mjs`: the host fs API caps a path at `maxStringLength` (EFBIG), so listing
@@ -64,8 +68,10 @@ export function adapter({ engine = "cur", kernel } = {}) {
         async exec(step) {
           if (engine === "cur") return session.exec(step);
           const r = await session.exec({ ...step, env: { ...step.env, SENTROPIC_INTERP: engine } });
-          // A build that does not implement the construct ends the exec with the contract of 3.6.
+          // A build that does not implement the construct ends the exec with the contract of 3.6: the
+          // step is recorded before it throws, so the run stays a classification and never a defect.
           if (rejects({ exit: r.exitCode, err: r.stderr })) {
+            build.rejected = true;
             throw Object.assign(new Error("unsupported"), { code: "UNSUPPORTED" });
           }
           return r;
@@ -73,45 +79,56 @@ export function adapter({ engine = "cur", kernel } = {}) {
       };
     },
   };
+  return build;
 }
 
-/** What 3.7 compares of one case on one build: its streams and its side effects, or why it stopped. */
+/** The committed expectation of one case of `test/cases`: the snapshot recorded with it (3.7). */
+function expectationOf(entry) {
+  const file = join(CASES, `${entry.snapRel}.snap.json`);
+  const snap = validateSnapshot(JSON.parse(readFileSync(file, "utf8")), file);
+  if (snap.case !== entry.id || snap.caseHash !== entry.hash) throw new Error(`${file}: not the snapshot of ${entry.id}`);
+  return snap;
+}
+
+/** What one case did on one build: its result, the rejection of 3.6, or the reason the harness stopped. */
 async function outcomeOf(ad, obj) {
   const r = await runCase(ad, obj);
+  if (ad.rejected) return { kind: "unsupported" };
   if (r.outcome === "ok") return { kind: "ok", result: r.result };
-  if (r.outcome === "unsupported") return { kind: "unsupported" };
   return { kind: "defect", reason: `step ${r.defect.step}: ${r.defect.message}` };
 }
 
+/** The parts of a result that 3.7 compares, as both the snapshot and the run spell them. */
+const PARTS = ["steps", "fs", "trace", "coverage"];
+
 /**
- * One case on one build against today's core: `same`, `divergent` (the build differs), `unsupported`
- * (the build rejects the construct with the contract of 3.6) or `defect` (both runs stop the same way,
- * which no build can change).
+ * The reading of 3.7 for one case on one build: `pass` and `fail` against the committed expectation,
+ * `unsupported` when the build rejects the construct (3.6), and `defect` when the harness cannot create
+ * the case at all — a limitation of the corpus, not a reading of the build.
  */
-function statusOf(ref, act) {
-  if (ref.kind === "ok" && act.kind === "unsupported") return { status: "unsupported" };
-  if (ref.kind !== act.kind) return { status: "divergent", reason: `${ref.kind} -> ${act.kind}${act.reason ? ` (${act.reason})` : ""}` };
-  if (ref.kind === "defect") {
-    if (ref.reason === act.reason) return { status: "defect", reason: ref.reason };
-    return { status: "divergent", reason: `${ref.reason} -> ${act.reason}` };
+function statusOf(snap, act) {
+  if (act.kind === "unsupported") return { status: "unsupported" };
+  if (act.kind === "defect") {
+    return act.reason.startsWith("step -1: ") ? { status: "defect", reason: act.reason } : { status: "fail", reason: act.reason };
   }
-  const diffs = compare(ref.result, act.result);
-  return diffs.length ? { status: "divergent", reason: formatDiffs(diffs) } : { status: "same" };
+  if (snap.status === "engine-defect") return { status: "defect", reason: `engine-defect at step ${snap.defect.step}` };
+  const parts = PARTS.filter((k) => Object.hasOwn(snap, k) && Object.hasOwn(act.result, k));
+  const diffs = compare(Object.fromEntries(parts.map((k) => [k, snap[k]])), Object.fromEntries(parts.map((k) => [k, act.result[k]])));
+  return diffs.length ? { status: "fail", reason: formatDiffs(diffs) } : { status: "pass" };
 }
 
 /**
- * Classifies the committed cases of `l2` to `l5`, or the given ids, on one build. The reference is
- * today's core on the default build, so a classification of `cur` reads as its own stability.
+ * Classifies the committed cases of `l2` to `l5`, or the given ids, on one build, against the
+ * expectations committed with them (3.7).
  * @returns {Promise<{id: string, status: string, reason?: string}[]>}
  */
 export async function classify({ engine = "cur", kernel, ids, lots = LOTS } = {}) {
   const picked = ids ? new Set(ids) : null;
-  const reference = adapter({});
   const build = adapter({ engine, kernel });
   const out = [];
   for (const entry of loadCases(CASES).cases) {
     if (picked ? !picked.has(entry.id) : !lots.includes(entry.lot)) continue;
-    out.push({ id: entry.id, ...statusOf(await outcomeOf(reference, entry.obj), await outcomeOf(build, entry.obj)) });
+    out.push({ id: entry.id, ...statusOf(expectationOf(entry), await outcomeOf(build, entry.obj)) });
   }
   return out;
 }
