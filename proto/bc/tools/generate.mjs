@@ -90,6 +90,8 @@ const P = C.concat([
 ]);
 
 export const TEMPLATES = { A, B, C, D, P };
+/** The templates that touch a file: their generated cases run on the host-mount fixture of 3.7. */
+export const FILE_TEMPLATES = new Set(["redirect-out", "redirect-append", "redirect-in", "redirect-group", "redirect-stderr", "cond-file"]);
 /** Grammar rank: P is the stage C grammar plus the `wc`/`cut` surface, so it holds no stage D construct. */
 const RANK = { A: 0, B: 1, C: 2, D: 3, P: 2 };
 const NEEDS = [
