@@ -372,3 +372,20 @@ fn stateful(addr: Addr) -> bool {
         (Point::None, _) | (_, Point::None) | (Point::Line(_) | Point::Step(_, _), Point::Line(_))
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::LimitId;
+
+    /// A failed allocation is `Mem`, never the unterminated-pattern diagnostic of §5.2.
+    #[test]
+    fn allocation_failure_is_memory() {
+        crate::mem::testing::reset(1 << 20);
+        let mut work = |_: u64| -> Result<(), Fail> { Ok(()) };
+        let roomy = Budget::root(LimitId::HEADROOM, 1 << 16).ok().unwrap();
+        assert!(matches!(run(b"s/a/b/", &roomy, 64, &mut work), Ok(_)));
+        let cramped = Budget::root(LimitId::HEADROOM, 0).ok().unwrap();
+        assert!(matches!(run(b"s/a/b/", &cramped, 64, &mut work), Err(ParseFail::Mem(_))));
+    }
+}

@@ -455,11 +455,16 @@ mod tests {
     }
 
     fn run(sh: &KRc<Shell>, script: &str) -> (i32, std::string::String, std::string::String) {
+        run_fuel(sh, script, 200_000)
+    }
+
+    /// Runs `script` in slices of `fuel` ticks, so a yield can land anywhere, including mid-cycle.
+    fn run_fuel(sh: &KRc<Shell>, script: &str, fuel: u64) -> (i32, std::string::String, std::string::String) {
         let opts = Opts { script: script.as_bytes(), ..Opts::default() };
         let mut f = Fiber::spawn(sh.clone(), None, &opts).ok().unwrap();
         let (mut out, mut err) = (std::vec::Vec::new(), std::vec::Vec::new());
         let r = loop {
-            match f.run(200_000) {
+            match f.run(fuel) {
                 Step::Done(r) => {
                     out.extend_from_slice(&drain(&mut f, false));
                     err.extend_from_slice(&drain(&mut f, true));
@@ -479,6 +484,13 @@ mod tests {
     fn check(sh: &KRc<Shell>, rows: &[(&str, i32, &str, &str)]) {
         for &(cmd, code, out, err) in rows {
             assert_eq!(run(sh, cmd), (code, std::string::String::from(out), std::string::String::from(err)), "{cmd}");
+        }
+    }
+
+    fn check_fuel(sh: &KRc<Shell>, fuel: u64, rows: &[(&str, i32, &str, &str)]) {
+        for &(cmd, code, out, err) in rows {
+            let want = (code, std::string::String::from(out), std::string::String::from(err));
+            assert_eq!(run_fuel(sh, cmd, fuel), want, "{cmd} at fuel {fuel}");
         }
     }
 
@@ -586,5 +598,66 @@ mod tests {
         check(&out, &[("sed p a.txt; echo after $?", 0, "after 126\n", "sed: sed: output size limit exceeded (24 bytes)\n")]);
         let tok = shell(FILES, &[("maxArrayElements", 3)]);
         check(&tok, &[("sed 'p;p;p;p;p;p;p;p' a.txt; echo after", 126, "", "bash: sed: token limit exceeded (3)\n")]);
+    }
+
+    /// The cycle, its `$` state and its program counter survive a yield (§5.4).
+    #[test]
+    fn yields_preserve_the_cycle() {
+        let sh = shell(FILES, &[]);
+        let rows: &[(&str, i32, &str, &str)] = &[
+            ("printf 'a\\nb\\n' | sed -n 's/a/A/;p'", 0, "A\nb\n", ""),
+            ("printf 'a\\nb\\n' | sed -n 's/a/A/gp'", 0, "A\n", ""),
+            ("sed -n '1{p}' a.txt", 0, "one\n", ""),
+            ("sed 's/o/0/g' a.txt", 0, "0ne\ntw0\nthree\n", ""),
+            ("sed 2q a.txt", 0, "one\ntwo\n", ""),
+            ("sed 1d a.txt", 0, "two\nthree\n", ""),
+            ("printf 'a\\nb' | sed p", 0, "a\na\nb\nb", ""),
+        ];
+        for fuel in [1, 2, 7] {
+            check_fuel(&sh, fuel, rows);
+        }
+    }
+
+    /// `--regexp-extended` and the separators of §5.1 step 4.
+    #[test]
+    fn options_and_script_fragments() {
+        check(&shell(FILES, &[]), &[
+            ("echo aaa | sed --regexp-extended 's/a{2}/x/'", 0, "xa\n", ""),
+            ("sed --regexp-extended --quiet -e 's/o+/0/gp' a.txt", 0, "0ne\ntw0\n", ""),
+            ("sed --regexp-extended -n 's/o+/0/p' a.txt", 0, "0ne\ntw0\n", ""),
+            ("echo a | sed -e '' -e '#n'", 0, "a\n", ""),
+            ("sed -e '' -e p a.txt", 0, "one\none\ntwo\ntwo\nthree\nthree\n", ""),
+            ("sed -n -e '' -e '$p' a.txt", 0, "three\n", ""),
+        ]);
+    }
+
+    /// §4.3.1: the script scan, its tokens and the pattern comparisons charge work.
+    #[test]
+    fn parser_work_is_charged() {
+        let comment = std::format!("sed '#{}' a.txt", "x".repeat(8192));
+        let scan = shell(FILES, &[("maxWorkUnits", 16)]);
+        let (code, out, err) = run_fuel(&scan, &comment, 200_000);
+        assert_eq!((code, out.as_str()), (126, ""), "scan charge");
+        assert!(err.contains("aggregate work"), "{err}");
+        let mut script = std::string::String::from("sed -n '");
+        for k in 0..200 {
+            script.push_str(&std::format!("99s/{k}/{k}/;"));
+        }
+        script.push_str("' a.txt");
+        let compare = shell(FILES, &[("maxWorkUnits", 5000)]);
+        let (code, out, err) = run_fuel(&compare, &script, 200_000);
+        assert_eq!((code, out.as_str()), (126, ""), "comparison charge");
+        assert!(err.contains("aggregate work"), "{err}");
+        assert_eq!(run_fuel(&shell(FILES, &[]), &script, 200_000), (0, std::string::String::new(), std::string::String::new()));
+    }
+
+    /// §2.3: an unreadable operand ends the command before a later read can hit a limit.
+    #[test]
+    fn first_input_failure_ends_the_command() {
+        let sh = shell(FILES, &[("maxInputBytes", 10)]);
+        check(&sh, &[
+            ("sed p nofile a.txt", 1, "", "sed: nofile: No such file or directory\n"),
+            ("sed p nofile nofile2", 1, "", "sed: nofile: No such file or directory\n"),
+        ]);
     }
 }
