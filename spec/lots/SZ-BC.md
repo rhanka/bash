@@ -720,10 +720,11 @@ A distance above 15 % goes to the owner with the table, before any size of `sh2`
 - **Hold-out.** `n_D_pred = n_A + rho x (c_D - c_A)` and `e_D = (n_D - n_D_pred) / (n_D_pred - n_A)`.
 - **Hold-out integrity.** Stages D and P are additive: every line of lots BC-7, BC-8a and BC-8b is compiled
   only under `sh2-d` or `sh2-p`, and no code of stages A to C changes after the fit tag. The proof is on
-  the files. At the freeze tag the
-  nine modules are built again, and each must be byte-identical to its file of the fit tag (point PT19).
-  The values `n_A`, `n_B`, `n_C` and `rho` at the freeze tag are then the frozen ones. If one module
-  differs, whatever the cause, the hold-out is void: `e_D` does not exist. A new hold-out needs an owner
+  the files. At the freeze tag the nine modules are built again, and the sha256 of each whole file must
+  equal the one committed at the fit tag (point PT19). The values `n_A`, `n_B`, `n_C` and `rho` at the
+  freeze tag are then the frozen ones. If one module differs by one byte, in any section and whatever the
+  cause, the hold-out is void: `e_D` does not exist. No weaker comparison stands in: neither equal gzip
+  sizes nor equal function bodies show that two modules are the same. A new hold-out needs an owner
   decision: a further stage, fixed before its code, and a new fit tag.
 - **Projection of the whole core.** Central: `CORE_proj = n_A + rho x (c_full - c_A)`. Pessimistic:
   `CORE_pess = max(n_D, n_D_pred) + rho_max x (c_full - c_D)`, never below the central value. Savings:
@@ -908,8 +909,10 @@ measures again. After three void CI runs the conductor returns to the owner.
   runs, and the script is listed and left out. Any other mismatch, in streams or in side effects, is a
   defect of `sh2` and fails the gate. `sh2` is then repaired, a new freeze tag is set, every size and
   speed quantity is measured again at that tag, and a new CI run draws a new seed. After two such cycles
-  the conductor returns to the owner. A repair confined to code under `sh2-d` or `sh2-p` leaves the fit
-  modules byte-identical. A repair of stage A to C code changes them and voids the hold-out (5.4).
+  the conductor returns to the owner. After any repair the nine fit modules are compared again with
+  their fit-tag hashes. A repair confined to code under `sh2-d` or `sh2-p` is expected to leave them
+  byte-identical; a repair of stage A to C code changes them. A module that differs voids the hold-out,
+  with no fallback (5.4).
 
 ### 6.2 Size rows
 
@@ -1157,7 +1160,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | PT3 | With the fixture mounted, file operations reach the host as requests with either interpreter | report the operations served in-kernel and keep them out of the timed rows |
 | PT4 | The shipped `wasm-opt` arguments and the `wasm-tools validate` feature list accept reduced and stubbed modules | report the flag that differs; no other flag set is used for a gated number |
 | PT5 | With the feature off, the core is byte-identical to the base: `cfg` leaves no trace | stop and report; the experiment has no isolation without it |
-| PT6 | Two CI builds of `K0`, `K` and the reduced modules are byte-identical | report the differing section; sizes are then the larger of the two |
+| PT6 | Two CI builds of `K0`, `K` and the reduced modules are byte-identical | report the differing section; gate EV1 fails until the cause is removed, and no size stands in for the two |
 | PT7 | The twin optimized with names kept shows the same functions of `R` in every module of a comparison | list the functions that differ; the comparison is invalid (EV3) until the construct is repaired |
 | PT8 | Before optimization, the body bytes kept by the block-level reduction are a subset of those kept when every function whose entry ran is kept whole. This is an inclusion of bytes, counted raw; the gzip sizes of the two are reported and no order between them is assumed | a block-level byte outside the function-level set is a tool defect: fix before KA |
 | PT9 | `spike/sz-c0` rebases on `main` with conflicts confined to `fiber.rs` and `fiber/syntax.rs` | report the conflicts; the rebase stays uncounted only if `sh2.rs` is unchanged by it |
@@ -1169,7 +1172,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | PT16 | binaryen 132 keeps every function referenced by an element segment of an exported table | one export per function of `R`, under generated names; the cost is reported by the control of 5.3 |
 | PT17 | On a fresh instance, `usage()` gives `high-water` and `used` that cover every allocation of the exec | wrap the allocator entry points with the instrumenter of 5.2 and count live bytes in the instrumented module |
 | PT18 | In `K[M]`, `usage()` arms the sampler and a reserved entry of the result environment carries its readings, with no ABI change; the top-level budget of the exec can be registered from `fiber.rs` | arm the sampler at the first allocation after `usage()` returns; carry the readings in a trace event of the feature build |
-| PT19 | A stage build is byte-identical at the fit tag and at the freeze tag when only code under `sh2-d` or `sh2-p` was added in between | compare, per module, the gzip size and the names and bodies of the `A_new` functions in the named twin; a difference in either still voids the hold-out |
+| PT19 | A stage build is byte-identical at the fit tag and at the freeze tag when only code under `sh2-d` or `sh2-p` was added in between | none: the hold-out is void (5.4). The lot reports the first section that differs, as a diagnostic for the owner decision on a new hold-out |
 | PT20 | With `sh2` selected, `should_yield` is a test of the tick count against the slice end that charges nothing, obtained from `fiber.rs` alone: today `CmdCtx::should_yield` calls `Fiber::tick`, which consumes one fuel credit | report the call path that needs a change under `kernel/src/cmd/`; lot BC-4b stops, and the change goes to the owner with Q12 |
 | PT13 | Each of the 120 replay ids lies inside stage B | an id outside stage B is listed and required at the first stage that contains it; an id outside stage D is replaced in the branch file before BC-5, with the reason |
 
