@@ -151,6 +151,16 @@ fn compopt_remove_drops_every_duplicate() -> Result<(), String> {
 }
 
 #[test]
+fn scope_redirected_subshell_isolates_registry() -> Result<(), String> {
+    check(
+        "complete -W outer outcmd; (complete -W x y; complete -p y; echo in:$?) >redir.txt; echo rc:$?; complete -p y; echo a:$?; cat redir.txt; complete -p outcmd",
+        0,
+        "rc:0\na:1\ncomplete -W x y\nin:0\ncomplete -W outer outcmd\n",
+        "complete: y: no completion specification\n",
+    )
+}
+
+#[test]
 fn scope_subshell_isolates_pipeline_and_substitution_leak() -> Result<(), String> {
     check(
         "complete -W outer outcmd; (complete -W inner incmd; complete -p incmd); complete -p incmd; echo a:$?; complete -p outcmd; complete -W pipe pipe1 | cat; complete -p pipe1; x=$(complete -W sub subcmd); complete -p subcmd; f(){ complete -W fnw fncmd; }; f; complete -p fncmd",
