@@ -127,17 +127,24 @@ impl Fiber {
     }
 
     /// Drops `name` from the registry, if present, charging prospectively
-    /// for each entry examined.
+    /// for each entry examined (before the name comparison) and for the
+    /// registry bytes the two removals shift (before mutating).
     #[inline(never)]
     fn unregister_spec(&mut self, name: &[u8]) -> Result<(), Fail> {
         let mut i = 0;
         while i + 1 < self.vm.comps.len() {
-            let (nl, bl, hit) = match (self.vm.comps.get(i), self.vm.comps.get(i + 1)) {
-                (Some(n), Some(b)) => (n.len(), b.len(), n.as_slice() == name),
+            let (nl, bl) = match (self.vm.comps.get(i), self.vm.comps.get(i + 1)) {
+                (Some(n), Some(b)) => (n.len(), b.len()),
                 _ => break,
             };
             self.charge_work(1 + (nl + bl) as u64 / BYTE_CHUNK as u64)?;
+            let hit = self.vm.comps.get(i).is_some_and(|n| n.as_slice() == name);
             if hit {
+                let mut shift = 0u64;
+                for e in self.vm.comps.iter().skip(i + 2) {
+                    shift += 1 + (e.len() / BYTE_CHUNK) as u64;
+                }
+                self.charge_work(2 * shift)?;
                 drop(self.vm.comps.remove(i + 1));
                 drop(self.vm.comps.remove(i));
             } else {
@@ -252,7 +259,7 @@ impl Fiber {
                 let Some(v) = args.get(v_idx).map(KBytes::as_slice) else { continue };
                 self.ch(v)?;
                 loop {
-                    let (prefix_end, hit) = {
+                    let (prefix_end, hit, blen) = {
                         let Some(blob) = self.vm.comps.get(2 * at + 1) else { break };
                         let mut pos = 0;
                         let mut hit = None;
@@ -268,12 +275,13 @@ impl Fiber {
                             }
                             pos = end;
                         }
-                        (pos, hit)
+                        (pos, hit, blob.len())
                     };
-                    let Some(blob) = self.vm.comps.get_mut(2 * at + 1) else { break };
                     match (add, hit) {
                         (true, Some(_)) => break,
                         (true, None) => {
+                            self.charge_work(1 + (blen - prefix_end) as u64 / BYTE_CHUNK as u64)?;
+                            let Some(blob) = self.vm.comps.get_mut(2 * at + 1) else { break };
                             let sl = 4 + v.len();
                             let old = blob.len();
                             blob.try_resize(old + sl, 0)?;
@@ -284,6 +292,8 @@ impl Fiber {
                         }
                         (false, None) => break,
                         (false, Some((s, e))) => {
+                            self.charge_work(1 + (blen - e) as u64 / BYTE_CHUNK as u64)?;
+                            let Some(blob) = self.vm.comps.get_mut(2 * at + 1) else { break };
                             let len = blob.len();
                             blob.copy_within(e..len, s);
                             blob.truncate(len - (e - s));
@@ -389,6 +399,7 @@ impl Fiber {
         for &idx in &names {
             let Some(name) = args.get(idx) else { continue };
             self.ch(name)?;
+            self.ch(&blob)?;
             self.register_blob(name, &blob)?;
         }
         self.last_exit = 0;
