@@ -104,6 +104,7 @@ impl Frame {
             if word.len() > 1 && word.starts_with(b"--") {
                 match word {
                     b"--quiet" | b"--silent" => self.quiet = true,
+                    b"--regexp-extended" => self.extended = true,
                     _ => return Ok(Some(support::unknown_option(ctx, "sed", word)?)),
                 }
             } else if word.len() > 1 && word.starts_with(b"-") {
