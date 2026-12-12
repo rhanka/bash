@@ -372,32 +372,55 @@ compile the statement, execute it, release its chunk unless a function or a loop
   plus 16 exceeds `maxWorkUnits`, the exec ends with that limit result. (2) If the count plus 16 exceeds
   the slice end, `run` returns `out-of-fuel`. (3) Otherwise the quantum runs and charges what it used.
   Both tests precede the work, whatever the previous outcome: after `next`, after `more` and after a
-  compile step. A `run` with at least one fuel unit executes at least one quantum.
-- **Command step.** A command does not run in quanta: today's commands are not modified (4.6). One `poll`
-  is a sequence of command steps. A step is the work of the command between two of its calls of
-  `should_yield`, or between such a call and the entry or the return of the `poll`. The reservation above
-  precedes each `poll`. Inside it, `charge_work(n)` tests `count + n <= maxWorkUnits` before it adds, as
-  today's `Fiber::charge_work` does (M, read), and `should_yield` is true once the count has reached the
-  slice end. The charge of a step has no constant bound: `cut` charges its whole output buffer in one call,
-  before it flushes that buffer in chunks (M, read: `cmd/cut.rs`), a size that `maxOutputSize` bounds. The
-  step is the same code with either interpreter.
+  compile step. A `run` with at least one fuel unit executes at least one quantum or enters one poll.
+- **Command step.** A command does not run in quanta: today's commands are not modified (4.6). A step is
+  the work of a command between two consecutive calls of `should_yield`, or between such a call and the
+  start or the end of the command. The command's code and its input define the steps. A `poll` boundary
+  is not a step boundary. The charge of a step has no constant bound: `cut` charges its whole output
+  buffer in one call, before it flushes that buffer in chunks (M, read: `cmd/cut.rs`), a size that
+  `maxOutputSize` bounds. The step is the same code with either interpreter.
+- **Admission of command work.** No reservation precedes a poll, and a poll charges nothing by itself.
+  Three tests apply, and none reads a poll boundary.
+  - *Entry.* The loop starts or continues a poll only if the count is below the slice end. Otherwise
+    `run` returns `out-of-fuel`. This test does not read `maxWorkUnits`.
+  - *Charge.* `charge_work(n)` tests `count + n <= maxWorkUnits` before it adds, as today's
+    `Fiber::charge_work` does (M, read). A refused charge adds nothing and ends the exec with the limit
+    result. This test does not read the slice end.
+  - *Yield check.* With `sh2` selected, `should_yield` is true exactly when the count has reached the
+    slice end, or when an observability buffer is full, as today. It charges nothing and changes no
+    state. Today it consumes one fuel credit per call (M, read: `CmdCtx::should_yield`, `Fiber::tick`);
+    the driver hook of `fiber.rs` replaces that (point PT20).
+- **Yield discipline.** At the first `should_yield` that returns true, the command stores its state and
+  its poll returns `yield`. Between that call and the return it makes no charge, no counted effect and no
+  host request. A poll returns `yield` in no other case. The next poll continues at the same point. A
+  positive check therefore only cuts the sequence of charges and effects of a command between two polls:
+  the sequence itself is the same under every slicing. Every `should_yield` site of `cmd/cut.rs` has this
+  form (M, read). The driver hook checks all fourteen commands in feature builds: it records a charge, a
+  counted effect or a host request that follows a positive check inside the same poll, and a `yield`
+  without a positive check. A command that breaks the discipline is listed like a command-step miss
+  (question Q12).
 - **Work bound, composite.** For every `run(fuel)`, command polls included: ticks added
   `<= 16 x fuel + s_last`. `s_last` is the charge of the command step in progress when the count reaches
-  the slice end, and 0 when there is none; at most one step per `run` crosses the slice end. A `run` that
+  the slice end, and 0 when there is none. At most one step per `run` crosses the slice end: the entry
+  test refuses a poll at or beyond it, and the command stops at the first positive check. A `run` that
   polls no Rust command adds at most `16 x fuel` ticks: this holds for every routine of stage P, whose
   primitives are quanta.
 - **Hard limit.** The count never exceeds `maxWorkUnits`: a quantum is reserved before it runs, and a
-  command charge is tested before it is added. The limit fires when fewer than 16 ticks remain, at the
-  same count under every slicing. One overshoot remains, in native work and not in the count: a command
-  may work before it charges, by at most one step. It is today's behaviour with either interpreter, and
-  the experiment keeps it only with the owner's approval (question Q12).
+  command charge is tested before it is added. The reservation reads the count before the quantum; the
+  charge test reads the count and the amount. Neither reads the slice end or a poll boundary, and the
+  sequence of quanta and charges is the same under every slicing. The limit therefore fires at the same
+  point of that sequence and at the same count. A quantum fires it when fewer than 16 ticks remain; a
+  command charge fires it when the charge does not fit, so a command can use the last 15 ticks. One
+  overshoot remains, in native work and not in the count: a command may work before it charges, by at
+  most one step. It is today's behaviour with either interpreter, and the experiment keeps it only with
+  the owner's approval (question Q12).
 - **Test before effect.** A counted effect is an output append, a command start, a loop iteration, a live
   allocation or a string growth. Its amount is known before it happens. The quantum tests
   `meter + amount <= limit` and only then applies the effect and adds the amount. If the test fails, no
   part of the effect is applied and the exec ends with that limit result. Today's `write_out` already
   behaves this way for output (M, read). No effect is deferred to a later quantum.
-- **Exactly once.** Fuel is tested only between two quanta and between two command steps, so slicing never
-  changes the sequence of quanta and steps. Each one charges its ticks and its effects once, when it runs.
+- **Exactly once.** Fuel is tested only between two quanta, at the entry of a poll and between two command
+  steps, so slicing never changes the sequence of quanta and steps. Each one charges its ticks and its effects once, when it runs.
   A bulk cursor only moves forward.
 - **Restart rule.** A quantum that needs the host stores the request, applies no counted effect, charges one
   tick and returns `host`; the program counter does not move. After `resume` the same instruction runs as a
@@ -415,6 +438,14 @@ compile the statement, execute it, release its chunk unless a function or a loop
     and the final tick count are equal with fuel 1, 7, 4,096 and unbounded.
   - *Limit invariance.* Each limit fires at the same tick count and with the same partial output under those
     four slicings.
+  - *Poll-boundary invariance.* A test command behind the interface of 4.6, in the test module of `sh2`,
+    runs three steps of 10 ticks each; `c` is the count when it starts. With `maxWorkUnits` = `c + 30`
+    the three charges are accepted and the command returns `done` at the count `c + 30`. With
+    `maxWorkUnits` = `c + 29` the third charge is refused at the count `c + 20`, with the limit result.
+    Both hold under the four slicings, whatever the poll in which each step falls: under fuel 1 the
+    command yields between two steps, and the charge that follows is tested like the others.
+  - *Yield discipline.* On every corpus case under fuel 1 and 7, the driver hook records no violation
+    for any command.
   - *Effect bound, seen from the host.* For every limit case, the harness counts output bytes, commands
     started and host requests on its own side: none exceeds its limit.
   - *Tick bound.* For every case and each fuel of 1, 7 and 4,096, on every `run`, command polls
@@ -428,9 +459,9 @@ compile the statement, execute it, release its chunk unless a function or a loop
     included. With the tick bound: `W <= 1.05 x lambda x (16 x fuel + s_last)`. `lambda` and the largest
     `s_last` of each command are reported.
   - *Command steps.* A Rust command that misses the work bound does native work that it does not charge.
-    It misses it with the current VM too: the step is its own code. It is listed with the measurement and
-    goes to the owner (question Q12); it is not repaired inside the experiment, where `kernel/src/cmd/`
-    is read-only.
+    It misses it with the current VM too: the step is its own code. A command that breaks the yield
+    discipline is in the same position. Each one is listed with the measurement and goes to the owner
+    (question Q12); it is not repaired inside the experiment, where `kernel/src/cmd/` is read-only.
   - *Resumable compile.* The statement of 100,000 tokens and the 1 MiB word compile under fuel 1 with the
     two bounds above, and give the same result as with unbounded fuel.
   - *Overflow.* With the tick counter preset within 8 of its maximum and unbounded fuel, the exec ends with
@@ -863,7 +894,7 @@ measures again. After three void CI runs the conductor returns to the owner.
 | EV1 | `K0` is byte-identical to the base build; builds are reproducible (5.8) | yes | yes |
 | EV2 | `sh2` gives the expected result, streams and side effects, on every `ok` and `err` case, and satisfies the rejection contract on every `unsupported` case | corpora A to D, replay set | corpus P, on `NAT` and on `P2`; the probe cases on `P0` to `P2` |
 | EV3 | every measured module is valid: closure rule, retention check and control (5.2, 5.3) | `C[n]`, `N[n]`, `N*[n]` | the chain of 4.8, under its one map, with `A_prog` retained |
-| EV4 | every test of 4.5 passes, command polls included; a command-step miss is listed, and passes only under an owner ruling on Q12 | corpora A to D | corpus P |
+| EV4 | every test of 4.5 passes, command polls included; a command-step miss or a breach of the yield discipline is listed, and passes only under an owner ruling on Q12 | corpora A to D | corpus P |
 | EV5 | the adversarial set of the judges tag passes (4.9); the fresh-seed set shows no unexplained mismatch | stage D grammar | stage P surface |
 | EV6 | every timed row is valid: equal conditions, valid slopes, controls (5.6) | its rows | its rows |
 | EV7 | the rule counts of 5.8 hold | on `K` | on `K[P]` |
@@ -1042,7 +1073,7 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
 | BC-2c | baseline report; workflow file | BC-2b, BC-1 | — | 200 | calibration gate KA, from CI |
 | BC-3 | speed and heap harness of 5.6 and 5.7: timings `k` and `e`, equal-conditions counters, rounds, slope and control rules, paired sampler (feature `sh2-mem`) with its two controls, thresholds check | BC-1, BC-2c | — | 700 | a CI table for `cur`, `base` and `ref` with every validity rule evaluated; judges tag |
 | BC-4a | machine of 4.3; selector; resumable compilation; quanta, meters and limits | BC-0 | BC-2a | 900 | `cargo test` with the feature: slicing and limit invariance, tick bound with the reserved limit, overflow, resumable compile, stale epoch; work bound with the counting mode |
-| BC-4b | interface of 4.6 and its adapter; variable store; removal of the hard-coded commands | BC-4a | — | 600 | `echo`, `cat` on a host mount and `grep` pass through the facade with `sh2`; suspension matrix; tick and work bounds on command polls, with the step table of the fourteen commands for Q12 |
+| BC-4b | interface of 4.6 and its adapter; variable store; removal of the hard-coded commands | BC-4a | — | 600 | `echo`, `cat` on a host mount and `grep` pass through the facade with `sh2`; suspension matrix; poll-boundary invariance; tick and work bounds on command polls, with the step table and the yield-discipline record of the fourteen commands for Q12 |
 | BC-5 | corrections N1 to N13; rejection contract | BC-4b, BC-1 | BC-2c, BC-3 | 800 | corpora A and B and the replay set pass on `sh2`; every test of 4.5; EVOL D4 tests; checkpoint KB |
 | BC-6 | stage C-lang | BC-5 | BC-3 | 1,000 | corpus C passes; `n_C`; fit file and fit tag; checkpoint KC |
 | BC-7 | stage D, under `sh2-d` only | BC-6 | — | 800 | corpus D passes; the nine fit modules are byte-identical to the fit tag; `e_D` computed by the judges; checkpoint KD |
@@ -1139,6 +1170,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | PT17 | On a fresh instance, `usage()` gives `high-water` and `used` that cover every allocation of the exec | wrap the allocator entry points with the instrumenter of 5.2 and count live bytes in the instrumented module |
 | PT18 | In `K[M]`, `usage()` arms the sampler and a reserved entry of the result environment carries its readings, with no ABI change; the top-level budget of the exec can be registered from `fiber.rs` | arm the sampler at the first allocation after `usage()` returns; carry the readings in a trace event of the feature build |
 | PT19 | A stage build is byte-identical at the fit tag and at the freeze tag when only code under `sh2-d` or `sh2-p` was added in between | compare, per module, the gzip size and the names and bodies of the `A_new` functions in the named twin; a difference in either still voids the hold-out |
+| PT20 | With `sh2` selected, `should_yield` is a test of the tick count against the slice end that charges nothing, obtained from `fiber.rs` alone: today `CmdCtx::should_yield` calls `Fiber::tick`, which consumes one fuel credit | report the call path that needs a change under `kernel/src/cmd/`; lot BC-4b stops, and the change goes to the owner with Q12 |
 | PT13 | Each of the 120 replay ids lies inside stage B | an id outside stage B is listed and required at the first stage that contains it; an id outside stage D is replaced in the branch file before BC-5, with the reason |
 
 ## 10. Risks
@@ -1168,7 +1200,7 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | K21 | `cut` and `wc` do not represent the plain-command families | U | `go` of the program track limited to the two commands (6.4); hold-out of 6.5 before any allocation changes |
 | K22 | The retention construct or the pruned current interpreter distorts a whole-file difference | U | control of 5.3; same construct in every module; second reading with `N*[n]` |
 | K23 | A repair of stage A to C code after the fit tag voids the hold-out, and Z1 stays `open` | U | generated set G and the adversarial set run in every lot from BC-5; stages D and P additive under their features; a new hold-out stage by owner decision (5.4) |
-| K24 | A Rust command works for a whole step before the slice end or the work limit is tested, and its step has no constant bound | M (read, `cut`) | composite bound and step table of 4.5; identical with the current VM; owner ruling Q12; routines of stage P have no such step |
+| K24 | A Rust command works for a whole step before the slice end or the work limit is tested, its step has no constant bound, or it works on after a positive yield check | M (read, `cut`) | composite bound, yield discipline and step table of 4.5; work limit tested per charge, never per poll; identical with the current VM; owner ruling Q12; routines of stage P have no such step |
 | K25 | The probe routine and the retained machinery raise `F_P` above what two commands need | E | by design: `F_P` prices the whole shared machinery; the probe's image bytes are reported |
 
 ## 11. Open questions and amendments
@@ -1188,14 +1220,15 @@ proto/bc/reports/**                  lot reports, thresholds file, fit file, ver
 | Q9 | Approved parity PRs (about 25 commands, +65,000 B) during the test | (a) continue on the current core; (b) pause until DP-BC | (b) for commands not yet started |
 | Q10 | PR #95 | (a) keep it as the record of stage B and correct the units of its body; (b) close it in favour of `spike/sz-bc` | (a) |
 | Q11 | Program hold-out of 6.5, after a `go` of the program track | (a) open `SZ-BC-PH` with two commands chosen by the owner; (b) keep the families in Rust and adopt programs for no further command | decide at DP-BC |
-| Q12 | Step of today's Rust commands (4.5): a `run` can pass its fuel by one command step, and a command can work for one step before its charge is tested; the count itself never passes `maxWorkUnits` | (a) approve this bounded overshoot for the experiment, with the step table of lot BC-4b in the verdict; (b) require a constant step bound first: the commands are changed on `main` before lot BC-5 | (a): the step is today's behaviour with either interpreter, and `kernel/src/cmd/` is outside the experiment |
+| Q12 | Step of today's Rust commands (4.5): a `run` can pass its fuel by one command step, and a command can work for one step before its charge is tested; the count itself never passes `maxWorkUnits`. A command that breaks the yield discipline is listed too | (a) approve this bounded overshoot for the experiment, with the step table of lot BC-4b in the verdict; (b) require a constant step bound first: the commands are changed on `main` before lot BC-5 | (a): the step is today's behaviour with either interpreter, and `kernel/src/cmd/` is outside the experiment |
 
 ### 11.2 Amendments to SZ, applied only by an owner decision at DP-BC
 
 - **SZ 6.4.** The exit criteria of G-C0 become the interpreter-track rows of section 6. The function-list
   basis (`W_A`, `W_B`, `F`) is replaced by the whole-module quantities of 5.3 and the hold-out of 5.4.
 - **SZ 6.3.** The front end keeps no state on the native stack (4.4). The work limit is reserved before
-  each quantum, and the slice bound of a `run` is `16 x fuel` ticks plus one command step (4.5).
+  each quantum and tested at each command charge, never at a poll boundary. The slice bound of a `run`
+  is `16 x fuel` ticks plus one command step (4.5).
 - **SZ 3.2, P2.** "Measured by" becomes this lot. The trigger is a `fail` or an `open` state of Z1.
 - **SZ 4.6.** After a `go` on the program track, the row "Commands in a bytecode DSL" moves from rejected to
   measured for `cut` and `wc`, with the measured speed.
