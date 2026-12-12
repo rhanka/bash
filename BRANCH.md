@@ -9,8 +9,8 @@ classification, name/size/time ordering, plain and long layouts, recursion,
 ## Scope / Guardrails
 - Scope limited to slice S7 of `spec/lots/L9b.md` section 3 (table row S7)
   plus the global list there. No other command, no interpreter/VFS/host change.
-- Make-only workflow; branch work in worktree `tmp/l9b-s7`.
-- Commits via `make commit`; no AI/agent attribution (hook + CI).
+- Merge verification runs in the lane's local clone using the shared Cargo targets.
+- Commit in the local clone with the repository hook enabled.
 - Zero Python. All new text in English.
 - Behaviour evidence: the lot spec rows plus black-box oracle recordings
   (`tools/parity-record.mjs` against the just-bash adapter); no reference
@@ -47,6 +47,11 @@ classification, name/size/time ordering, plain and long layouts, recursion,
 - No exception declared.
 
 ## Plan / Todo (lot-based)
+- [ ] **Merge lot — Integrate L9b slices S1–S6 from `origin/main`**
+  - [ ] Reconcile `ls` with the shared filesystem helpers and coverage registry.
+  - [ ] Replay the L9b suites and check the S7 exclusions against the merged shell.
+  - [ ] Run release kernel tests and build. Report gzip, R4 and R6.
+  - [ ] Verify the fast-forward bundle and write `tmp/REPORT-merge.md`.
 - [ ] **Lot 0 — Baseline & constraints**
   - [ ] Confirm worktree `tmp/l9b-s7`, branch `feat/l9b-s7-ls`, scope above.
   - [ ] Baseline gzip size and R4 panic-site count recorded for the report.
