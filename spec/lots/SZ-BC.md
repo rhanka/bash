@@ -970,13 +970,25 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
 
 - **Selection.** Two commands of today's core, from two families other than the family of `cut`, chosen by
   the owner after the freeze tag. The builder lanes of this experiment do not choose them.
-- **Fixed means.** The loop, the routine machinery and the generic primitives are those of the freeze tag.
-  A new primitive is admitted only by the rule of 4.8.
-- **Measure.** For each command x, the chain of 4.8 extended by two builds gives `m_x` and `w_x`. The
-  prediction is `m_x = rho_cut x w_x`.
-- **Condition for generalizing.** Each `m_x / w_x` is at most 0.50, the ratio of the two sums
-  `(m_x + m_y) / (w_x + w_y)` is at most 0.35, and the speed row of each command passes like V7. Otherwise
-  program packs are adopted for no command beyond those measured, and the families stay Rust.
+- **Fixed means.** The loop and the routine machinery are those of the freeze tag. A new primitive is
+  admitted only by the rule of 4.8. One with a single user among the 84 names is dedicated: its bytes fall
+  into the `m_x` of that command. Any other is generic and enlarges the shared machinery.
+- **Measure.** The whole chain of 4.8 is built again with the enlarged machinery, under the rules of 4.8
+  and 5.2: every build from `P0` on holds every generic primitive, the added ones included; the probe
+  executes them; one chain map reduces all the modules. Two more builds per command x give `m_x` and
+  `w_x`. `F_P'` is the fixed part of that chain, and `dF = F_P' - F_P` is the cost of the generic
+  primitives that the hold-out added. The prediction is `m_x = rho_cut x w_x`.
+- **Denominators.** The rules of 5.3 apply: the ratio of a command exists only if `w_x >= 1,500 B` and
+  `m_x > 0`. A command without a ratio is not counted as a success: the owner names another one, or the
+  condition below is not met.
+- **Condition for generalizing.** All of the following hold. Each `m_x / w_x` exists and is at most 0.50.
+  `(m_x + m_y + max(dF, 0)) / (w_x + w_y)` is at most 0.35: every byte that the hold-out adds to the file
+  is charged, to its command or to the pair. `F_P'` is at most 5,000 B, the pass band of Z4. The speed row
+  of each command passes like V7. Otherwise program packs are adopted for no command beyond those
+  measured, and the families stay Rust.
+- **Allocations.** A family allocation is recomputed from `F_P'` and from the ratio of the pair with `dF`,
+  never from `rho_cut` and `F_P` alone. The number of generic primitives added per command is reported
+  (risk K3): a count that grows with each command means that the fixed part is not fixed.
 
 ## 7. Builder lots
 
