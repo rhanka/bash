@@ -55,3 +55,8 @@ This list is the complete set of intended differences between `@sentropic/bash` 
 | V52 | Child scripts share the maximum runtime source depth and fail before reading at the limit (`sandbox`, L6a S-L6a-3, Case 50). | Conductor, 05/12 (§9.3) |
 | V53 | `eval` checks string and source byte limits before joining operands. `source` and executable scripts enforce the byte limits while reading (`sandbox`, L6a S-L6a-4, Cases 49 and 50). | Conductor, 05/12 (§9.3) |
 | V54 | `unset X` without `-v` or `-f` unsets variable, array or declared-unset `X` first and removes function `X` only when no variable `X` exists, instead of deleting both at once (`upstream-defect`, EVOL D23; L6a D-L6a-2, case `l6a/40-div-unset-var-first`) | Owner, 05/12 (L6a spec §9.1) |
+| V55 | Mapfile and readarray honor explicit descriptors and advance the selected offset only through the records consumed. (upstream-defect, L6a D-L6a-3, Case 41) | Owner, L6a §9 |
+| V56 | Stream reads enforce string and array caps and preserve bindings and descriptor positions on a limit failure. (sandbox, L6a S-L6a-2, Case 51) | Conductor, L6a §9 |
+| V57 | Stream reads derive permissions from the file descriptor entry and distinguish an explicitly requested closed fd. (upstream-defect, L6a P-L6a-9, Case 54) | Conductor, L6a §9 |
+| V58 | Read counts Unicode scalars and treats each invalid UTF-8 byte as one character. (upstream-defect, L6a P-L6a-10, Case 55) | Conductor, L6a §9 |
+| V59 | Scalar read destinations that name arrays update element zero and preserve the other elements. (upstream-defect, L6a P-L6a-12, Case 56) | Conductor, L6a §9 |

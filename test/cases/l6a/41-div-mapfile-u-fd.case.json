@@ -1,0 +1,12 @@
+{
+  "id": "l6a/41-div-mapfile-u-fd",
+  "title": "div mapfile u fd",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": "V55",
+  "steps": [
+    {"script":"printf 'one\\ntwo\\nthree\\n' >/f; exec 3</f; mapfile -t -n 2 -u 3 part; read -u 3 rest; echo \"${part[*]}|$rest\""},
+    {"script":"printf 'a\\nb\\n' >/f; exec 4</f; readarray -t -u 4 all; echo \"${#all[@]}\""},
+    {"script":"mapfile -u; echo m0:$?; mapfile -u -1 a; echo e1:$?; mapfile -u abc a; echo e2:$?; mapfile -u 1 a; echo e3:$?; mapfile -u 9 a; echo e4:$?"}
+  ]
+}

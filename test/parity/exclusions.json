@@ -19,7 +19,9 @@
     "l5/81-div-rematch-array-cap": "V26",
     "l5/84-dispatch-posix-special-fndef": "V46",
     "l6a/13-unset-scoping-cells-tempenv": "V37",
-    "l16ca/22-empty-operand-a": "V42"
+    "l16ca/22-empty-operand-a": "V42",
+    "l5/37-redir-loop-stdin-ownership": null,
+    "l5/77-dispatch-command-builtin": null
   },
   "divergences": {
     "V11": "sandbox",
@@ -58,6 +60,11 @@
     "V51": "upstream-defect",
     "V52": "sandbox",
     "V53": "sandbox",
-    "V54": "upstream-defect"
+    "V54": "upstream-defect",
+    "V55": "upstream-defect",
+    "V56": "sandbox",
+    "V57": "upstream-defect",
+    "V58": "upstream-defect",
+    "V59": "upstream-defect"
   }
 }
