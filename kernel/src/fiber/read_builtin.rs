@@ -219,3 +219,107 @@ impl Scan {
     }
 }
 
+impl Fiber {
+    // None requests another chunk. No complete character or delimiter is read twice.
+    fn scan_read(&self, scan: &mut Scan, line: &mut KBytes, cursor: &mut Cursor<'_>, opt: &ReadOptions<'_>, eof: bool) -> Result<Option<bool>, Fail> {
+        if opt.timeout == 0.0 { return Ok(Some(true)); }
+        while scan.remaining != 0 {
+            if !eof && cursor.data.len() - cursor.at < 5 { return Ok(None); }
+            let next = cursor.peek(self)?;
+            let width = char_width(next);
+            if width == 0 { return Ok(Some(false)); }
+            let ch = &next[..width];
+            if opt.exact.is_none() && ch == opt.delim {
+                cursor.advance(width);
+                break;
+            }
+            if opt.exact.is_none() && !opt.raw && ch == b"\\" {
+                cursor.advance(1);
+                let next = cursor.peek(self)?;
+                let width = char_width(next);
+                if width == 0 { return Ok(Some(false)); }
+                let ch = &next[..width];
+                if ch != b"\n" || (opt.count != u64::MAX && opt.delim != b"\n") {
+                    self.append_record(line, b"\\", false)?;
+                    self.append_record(line, ch, false)?;
+                    scan.remaining -= 1;
+                }
+                cursor.advance(width);
+            } else {
+                self.append_record(line, ch, false)?;
+                cursor.advance(width);
+                scan.remaining -= 1;
+            }
+        }
+        Ok(Some(true))
+    }
+
+    fn append_record(&self, line: &mut KBytes, bytes: &[u8], map: bool) -> Result<(), Fail> {
+        if line.len().saturating_add(bytes.len()) as u64 > self.shell.lim.vals[I_STRING_LENGTH] {
+            return Err(Fail::StreamCap { map, elements: false });
+        }
+        line.try_extend_from_slice(bytes)?;
+        Ok(())
+    }
+
+    fn retain_row(&self, scan: &mut Scan, line: &mut KBytes, rows: &mut KVec<KBytes>) -> Result<(), Fail> {
+        if scan.skip != 0 {
+            scan.skip -= 1;
+        } else {
+            if rows.len() as u64 >= self.shell.lim.vals[I_ARRAY_ELEMENTS] {
+                return Err(Fail::StreamCap { map: true, elements: true });
+            }
+            rows.try_push(core::mem::replace(line, KBytes::new_in(&self.live)))?;
+        }
+        scan.nul = false;
+        scan.partial = false;
+        Ok(())
+    }
+
+    fn scan_map(&self, scan: &mut Scan, line: &mut KBytes, rows: &mut KVec<KBytes>, cursor: &mut Cursor<'_>, opt: &ReadOptions<'_>, eof: bool) -> Result<Option<bool>, Fail> {
+        while (rows.len() as u64) < opt.count {
+            let at = cursor.at;
+            let Some(&byte) = cursor.peek(self)?.first() else {
+                if eof && scan.partial { self.retain_row(scan, line, rows)?; }
+                return Ok(eof.then_some(true));
+            };
+            if !scan.partial { self.charge_work(1)?; }
+            let mut matched = byte == opt.delim[0];
+            if matched && opt.delim.len() > 1 {
+                for (i, &wanted) in opt.delim.iter().enumerate().skip(1) {
+                    if i % BYTE_CHUNK == 0 { self.charge_work(1)?; }
+                    let mut got = [0];
+                    if cursor.data.read_at(at + i as u64, &mut got) == 0 {
+                        if !eof { return Ok(None); }
+                        matched = false;
+                        break;
+                    }
+                    if wanted != got[0] { matched = false; break; }
+                }
+            }
+            scan.partial = true;
+            if matched {
+                cursor.advance(opt.delim.len());
+                if !opt.raw && !scan.nul && opt.delim != b"\0" && scan.skip == 0 {
+                    self.append_record(line, opt.delim, true)?;
+                }
+                self.retain_row(scan, line, rows)?;
+            } else {
+                cursor.advance(1);
+                scan.nul |= byte == 0;
+                if !scan.nul && scan.skip == 0 {
+                    self.append_record(line, &[byte], true)?;
+                }
+            }
+        }
+        Ok(Some(true))
+    }
+
+    #[inline(never)]
+    fn scan_stream(&self, scan: &mut Scan, line: &mut KBytes, rows: &mut KVec<KBytes>,
+        cursor: &mut Cursor<'_>, opt: &ReadOptions<'_>, map: bool, eof: bool,
+    ) -> Result<Option<bool>, Fail> {
+        if map { self.scan_map(scan, line, rows, cursor, opt, eof) } else { self.scan_read(scan, line, cursor, opt, eof) }
+    }
+}
+
