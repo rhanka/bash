@@ -102,6 +102,20 @@ the existing `no_std` kernel, based on `origin/main`.
     and `0` (Case `64` step 1).
   - [x] `R10`: the kept-entry reveal shares the peel loop, so the drop glue of the saved binding
     stays inlined and `drop_in_place` stays at the ceiling of 266.
+- [x] **Lot 6 — Review fix round 4 (`review-143-r4`)**
+  - [x] `B8` refuted by the oracle: a value-less `local x` that a plain assignment writes later
+    stays value-less, so `unset x` under `x=T f` wipes it (`in:[u]`, `out:G`); the same holds for
+    `local -a x=(L)` and `x[0]=L`. Case `65`, native test, and the `local_valued` comment that the
+    finding quoted are now explicit about the declaration being the source of the value.
+  - [x] `B9` refuted by the oracle for both filed inputs (`I` / `outer:[O]` / `out:G` and
+    `outer:[u]`), which HEAD already reproduces; Case `66` also records the one-holder probes
+    (cross-frame retire reveals `G`, prefix peel reveals the caller's local, `x=T f` repeat stops
+    at the retired cell). The walk-past-tombstone variant the finding prescribes was prototyped and
+    rejected: it fixes the mid-call reveal in `probe5`-class scripts but turns oracle-matching
+    post-return lines into `V51` divergences and leaves a stale `out:O`; the residual family is
+    reported in `tmp/REPORT-fix-r4.md` for a spec decision.
+  - [x] `B10` the retire+reveal pre-charge is tested at the 1-unit boundary (`cap - 1` affords the
+    retire alone) instead of `u64::MAX`, which also fails a single-charge regression.
 - [ ] **Lot N — Final validation**
   - [ ] Merge `origin/main`; size gate as CI does; release build green.
   - [ ] Gzip and R4 delta recorded in `tmp/REPORT.md`; bundle written to `tmp/lane.bundle`.
