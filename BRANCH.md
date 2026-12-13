@@ -42,4 +42,4 @@ Slice S2 of lot L14a (AWK core): scalar expressions, tuples, lvalues, numeric/st
 - [x] **Lot 0 — Baseline & constraints**: confirm `feat/l14a-s2` and scope boundaries.
 - [x] **Lot 1 — Oracle cases**: record groups 02b, 03, 07a, 08–10, 11a, 12a, 42a.
 - [x] **Lot 2 — Lexer, Pratt parser, iterative evaluator, OFMT**: initial implementation.
-- [ ] **Lot 3 — R1 fixes & validation**: record new oracle steps, fix `CONVFMT`, `NaN` in `apply_arith`, and `exp_f64` overflow, then verify build, tests, and size gates.
+- [x] **Lot 3 — R1 fixes & validation**: record new oracle steps, fix `CONVFMT`, `NaN` via `OFMT`, and `exp_f64` overflow, then verify build, tests, and size gates.

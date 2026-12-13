@@ -131,7 +131,13 @@ fn exp_f64(x: f64) -> f64 {
     let r = (x - (k as f64) * LN2_HI) - (k as f64) * LN2_LO;
     let (mut term, mut sum) = (1.0, 1.0);
     for d in 1..=12 { term *= r / (d as f64); sum += term; }
-    let (sk, tail) = if k < -1022 { (k + 54, 5.551115123125783e-17) } else { (k, 1.0) };
+    let (sk, tail) = if k < -1022 {
+        (k + 54, 5.551115123125783e-17)
+    } else if k > 1023 {
+        (k - 54, 18014398509481984.0)
+    } else {
+        (k, 1.0)
+    };
     sum * f64::from_bits(((sk + 1023) as u64) << 52) * tail
 }
 
@@ -255,7 +261,6 @@ fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, budget: &Budget) -> Res<()>
         Val::Uninit => Ok(()),
         Val::Str(s) => out.try_extend_from_slice(s.as_slice()).map_err(Fail::Mem),
         Val::Num(n) => {
-            if n.is_nan() { return out.try_push(b'0').map_err(Fail::Mem); }
             if n.is_infinite() {
                 return out.try_extend_from_slice(if *n > 0.0 { b"Infinity" } else { b"-Infinity" }).map_err(Fail::Mem);
             }
@@ -275,7 +280,7 @@ fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, budget: &Budget) -> Res<()>
 
 pub(crate) fn execute(budget: &Budget, prog: &Program) -> Res<KBytes> {
     let mut vars: KVec<Val> = KVec::with_capacity_in(prog.vars.len(), budget).map_err(Fail::Mem)?;
-    let init: [&[u8]; 4] = [b" ", b"\n", b"%.6g", b"%.6g"];
+    let init: [&[u8]; 3] = [b" ", b"\n", b"%.6g"];
     for i in 0..prog.vars.len() {
         let v = match init.get(i) {
             Some(b) => Val::Str(bytes_in(b, budget).map_err(Fail::Mem)?),
@@ -305,4 +310,25 @@ pub(crate) fn execute(budget: &Budget, prog: &Program) -> Res<KBytes> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exp_f64_high_exponent_k1024() -> Result<(), &'static str> {
+        let mid = exp_f64(709.5);
+        if !mid.is_finite() || mid <= 1.3e308 || mid >= 1.4e308 {
+            return Err("exp_f64(709.5) out of expected finite range");
+        }
+        let near = exp_f64(709.7827);
+        if !near.is_finite() || near <= 1.7e308 {
+            return Err("exp_f64(709.7827) should be finite near f64::MAX");
+        }
+        if !exp_f64(709.7828).is_infinite() {
+            return Err("exp_f64(709.7828) should overflow to infinity");
+        }
+        Ok(())
+    }
 }
