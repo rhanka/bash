@@ -72,12 +72,12 @@ implementing type's path. A trailing `*` includes suffixed names and descendants
 - [x] **Lot 1 — Features, retention flag**: `[features]` table, `cfg(feature = "sh2")` module, flag removed.
 - [x] **Lot 2 — Stage B behind `sh2-b`**: opcodes and handlers, emitter, `echo` options, stage-A rejection.
 - [x] **Lot 3 — Frozen artefacts**: the 120 replay ids, the thresholds file, the track file with the plan.
-- [ ] **Lot gate**: round 1 rechecks `K0` and both sets of four unit tests after the merge of `origin/main`.
-  The named feature-build gate with the interpreter retained is pending the BC-4a driver.
+- [x] **Round 1 default gate**: `K0` matches `origin/main` at `d3935fab0` byte for byte. `make size` and
+  the four targeted tests for each feature pass.
+- [ ] **Retained feature-build gate**: the §5.8 counts are pending the BC-4a driver.
 
 ## BC-0 size summary
 
-The prior lane's optimized whole-file deltas were +32 B raw / −39 B gzip for `sh2` and
-+32 B raw / +26 B gzip for `sh2-b`. Both builds dropped the feature code at link time. The historical
-C0 retention experiment measured +19,219 B raw / +8,133 B gzip. BC-4a supplies the driver needed
-for rule counts and file deltas with the revised interpreter retained.
+The optimized whole-file deltas on the merged base are 0 B raw / +18 B gzip-9 for `sh2` and
+0 B raw / +82 B gzip-9 for `sh2-b`. Each named feature build measures R6 = 21 and R10 = 266,
+with zero linked `sh2` functions. See [the BC-0 report](proto/bc/reports/bc-0.md).
