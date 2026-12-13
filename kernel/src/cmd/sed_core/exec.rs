@@ -230,6 +230,7 @@ pub(crate) fn run(
                     return Ok(Step::NeedLine(ReadNext::Cycle));
                 };
                 let len = m.pattern.len();
+                charge_copy(ctx, len - at - 1)?;
                 m.pattern.as_mut_slice().copy_within(at + 1..len, 0);
                 m.pattern.truncate(len - at - 1);
                 flush(ctx, m)?;
