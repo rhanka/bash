@@ -38,55 +38,27 @@ impl Caps {
 
 pub(crate) type Res<T> = Result<T, Fail>;
 
-pub(crate) fn push_u64(out: &mut KBytes, mut n: u64) -> Res<()> {
+#[inline(never)]
+pub(crate) fn push_u64(out: &mut KBytes, n: u64) -> Res<()> {
     let mut buf = [0u8; 20];
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    out.try_extend_from_slice(&buf[i..]).map_err(Fail::Mem)
+    out.try_extend_from_slice(super::support::fmt_u64(n, &mut buf)).map_err(Fail::Mem)
 }
 
-fn limit_text(budget: &Budget, head: &[u8], cap: u64, bytes: bool) -> Res<KBytes> {
-    let mut out = KBytes::new_in(budget);
-    out.try_extend_from_slice(head).map_err(Fail::Mem)?;
-    out.try_extend_from_slice(b" limit exceeded (").map_err(Fail::Mem)?;
-    push_u64(&mut out, cap)?;
-    if bytes { out.try_extend_from_slice(b" bytes").map_err(Fail::Mem)?; }
-    out.try_push(b')').map_err(Fail::Mem)?;
-    Ok(out)
-}
-
+#[inline(never)]
 pub(crate) fn raw_limit(budget: &Budget, head: &[u8], cap: u64, bytes: bool, limit: &'static str) -> Fail {
-    limit_text(budget, head, cap, bytes).map_or_else(|e| e, |text| Fail::RawLimit { text, limit })
+    let what = head.strip_prefix(b"awk: ").unwrap_or(head);
+    super::support::build_limit(budget, b"awk", what, cap, bytes, limit, true)
 }
 
-fn cmd_limit(budget: &Budget, head: &[u8], cap: u64, limit: &'static str) -> Fail {
-    limit_text(budget, head, cap, false).map_or_else(|e| e, |text| Fail::CmdLimit { text, limit })
+#[inline(never)]
+fn cmd_limit(budget: &Budget, what: &[u8], cap: u64, limit: &'static str) -> Fail {
+    super::support::build_limit(budget, b"awk", what, cap, false, limit, false)
 }
+
+const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR";
 
 pub(crate) fn token_name(tok: &Token) -> &str {
-    use lex::Kind::*;
-    match tok.kind {
-        Eof => "EOF", Newline => "NEWLINE", Semicolon => "SEMICOLON", LBrace => "LBRACE",
-        RBrace => "RBRACE", LParen => "LPAREN", RParen => "RPAREN", LBracket => "LBRACKET",
-        RBracket => "RBRACKET", Comma => "COMMA",
-        Begin => "BEGIN", End => "END", Print => "PRINT", Printf => "PRINTF",
-        Name => "NAME", Number => "NUMBER", Str => "STRING", Regex => "REGEX", Other => "OTHER",
-        Dollar => "DOLLAR", Match => "MATCH", NotMatch => "NOT_MATCH",
-        Plus => "PLUS", Minus => "MINUS", Star => "MULTIPLY", Slash => "DIVIDE",
-        Percent => "MODULO", Caret | StarStar => "POWER", Inc => "INCREMENT", Dec => "DECREMENT",
-        Assign => "ASSIGN", PlusEq => "PLUS_ASSIGN", MinusEq => "MINUS_ASSIGN",
-        StarEq => "MUL_ASSIGN", SlashEq => "DIV_ASSIGN", PercentEq => "MOD_ASSIGN",
-        CaretEq => "POW_ASSIGN", Lt => "LT", Le => "LE", Eq => "EQ", Ne => "NE",
-        Ge => "GE", Gt => "GT", And => "AND", Or => "OR", Not => "NOT",
-        Question => "QUESTION", Colon => "COLON",
-    }
+    TOKEN_NAMES.split('\0').nth(tok.kind as usize).unwrap_or("")
 }
 
 // --------------------------------------------------------------------- program
@@ -200,17 +172,19 @@ impl<'a> Parser<'a> {
         }
         Ok(Self { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, prog, work })
     }
+    #[inline(never)]
     fn op(&mut self, n: u64) -> Res<()> {
         if self.ops.saturating_add(n) > self.caps.ops {
-            return Err(cmd_limit(self.budget, b"awk: parser operation", self.caps.ops, "maxAwkParserOperations"));
+            return Err(cmd_limit(self.budget, b"parser operation", self.caps.ops, "maxAwkParserOperations"));
         }
         self.ops += n;
         Ok(())
     }
     /// Consumes the current token, charging the token and operation budgets first.
+    #[inline(never)]
     fn advance(&mut self) -> Res<Token> {
         if self.tokens >= self.caps.tokens {
-            return Err(cmd_limit(self.budget, b"awk: token", self.caps.tokens, "maxAwkParserTokens"));
+            return Err(cmd_limit(self.budget, b"token", self.caps.tokens, "maxAwkParserTokens"));
         }
         self.tokens += 1;
         if self.tokens & 15 == 0 { (self.work)(1)?; }
@@ -220,42 +194,25 @@ impl<'a> Parser<'a> {
     }
     fn enter(&mut self) -> Res<()> {
         if self.depth >= self.caps.depth {
-            return Err(cmd_limit(self.budget, b"awk: parser depth", self.caps.depth, "maxAwkParserDepth"));
+            return Err(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
         }
         self.depth += 1;
         Ok(())
     }
-    /// Builds `awk: <head> at line <l>:<c>`; an `Expected` head gains `, got <NAME>`
-    /// and an `Unexpected token` head gains `: <NAME>` before the position.
-    fn diag(&self, head: &[u8], tok: &Token) -> Fail {
+    #[inline(never)]
+    fn diag(&self, a: &[u8], b: &[u8], tok: &Token) -> Fail {
         let mut out = KBytes::new_in(self.budget);
         let build = (|| {
-            out.try_extend_from_slice(b"awk: ").map_err(Fail::Mem)?;
-            out.try_extend_from_slice(head).map_err(Fail::Mem)?;
-            if head.starts_with(b"Expected") {
-                out.try_extend_from_slice(b", got ").map_err(Fail::Mem)?;
-                out.try_extend_from_slice(token_name(tok).as_bytes()).map_err(Fail::Mem)?;
-            } else if head.starts_with(b"Unexpected") {
-                out.try_extend_from_slice(b": ").map_err(Fail::Mem)?;
-                out.try_extend_from_slice(token_name(tok).as_bytes()).map_err(Fail::Mem)?;
-            }
-            out.try_extend_from_slice(b" at line ").map_err(Fail::Mem)?;
-            push_u64(&mut out, u64::from(tok.line))?;
-            out.try_push(b':').map_err(Fail::Mem)?;
-            push_u64(&mut out, u64::from(tok.col))
+            for s in [b"awk: ", a, b, token_name(tok).as_bytes(), b" at line "] { out.try_extend_from_slice(s).map_err(Fail::Mem)?; }
+            push_u64(&mut out, u64::from(tok.line))?; out.try_push(b':').map_err(Fail::Mem)?; push_u64(&mut out, u64::from(tok.col))
         })();
         match build { Ok(()) => Fail::Arith(out), Err(e) => e }
     }
     fn expected(&self, want: &str, tok: &Token) -> Fail {
-        let mut head = [0u8; 24];
-        let wh = want.as_bytes();
-        head[..9].copy_from_slice(b"Expected ");
-        let n = wh.len().min(head.len() - 9);
-        head[9..9 + n].copy_from_slice(&wh[..n]);
-        self.diag(&head[..9 + n], tok)
+        self.diag(b"Expected ", want.as_bytes(), tok)
     }
     fn unexpected(&self, tok: &Token) -> Fail {
-        self.diag(b"Unexpected token", tok)
+        self.diag(b"Unexpected token: ", b"", tok)
     }
     fn static_diag(&self, msg: &[u8]) -> Fail {
         bytes_in(msg, self.budget).map_or_else(Fail::Mem, Fail::Arith)
@@ -339,7 +296,7 @@ impl<'a> Parser<'a> {
                     self.depth -= 1;
                     return Ok((start, count));
                 }
-                Eof => return Err(self.expected("RBRACE", &self.cur)),
+                Eof => return Err(self.expected("RBRACE, got ", &self.cur)),
                 _ => {
                     let stmt = self.stmt()?;
                     self.prog.stmts.try_push(stmt).map_err(Fail::Mem)?;
@@ -378,7 +335,7 @@ impl<'a> Parser<'a> {
     }
     fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
         if self.rec >= 512 {
-            return Err(cmd_limit(self.budget, b"awk: parser depth", self.caps.depth, "maxAwkParserDepth"));
+            return Err(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
         }
         self.rec += 1;
         let res = self.parse_expr_inner(min_bp, in_print);
@@ -424,7 +381,7 @@ impl<'a> Parser<'a> {
                 self.skip_newlines()?;
                 let t = self.parse_expr(1, in_print)?;
                 if !self.cur.is(Colon) {
-                    return Err(self.expected("COLON", &self.cur));
+                    return Err(self.expected("COLON, got ", &self.cur));
                 }
                 self.advance()?;
                 self.skip_newlines()?;
@@ -518,7 +475,7 @@ impl<'a> Parser<'a> {
                     e = self.push_expr(Expr::Comma(e, rhs))?;
                 }
                 if !self.cur.is(RParen) {
-                    return Err(self.expected("RPAREN", &self.cur));
+                    return Err(self.expected("RPAREN, got ", &self.cur));
                 }
                 self.advance()?;
                 self.op(2)?;
@@ -530,41 +487,25 @@ impl<'a> Parser<'a> {
     }
 }
 
+const ASSIGN_OPS: [AssignOp; 7] = [
+    AssignOp::Eq, AssignOp::Bin(BinOp::Add), AssignOp::Bin(BinOp::Sub),
+    AssignOp::Bin(BinOp::Mul), AssignOp::Bin(BinOp::Div), AssignOp::Bin(BinOp::Mod), AssignOp::Bin(BinOp::Pow),
+];
+
 fn assign_op(k: lex::Kind) -> Option<AssignOp> {
-    use lex::Kind::*;
-    Some(match k {
-        Assign => AssignOp::Eq,
-        PlusEq => AssignOp::Bin(BinOp::Add),
-        MinusEq => AssignOp::Bin(BinOp::Sub),
-        StarEq => AssignOp::Bin(BinOp::Mul),
-        SlashEq => AssignOp::Bin(BinOp::Div),
-        PercentEq => AssignOp::Bin(BinOp::Mod),
-        CaretEq => AssignOp::Bin(BinOp::Pow),
-        _ => return None,
-    })
+    ASSIGN_OPS.get((k as usize).wrapping_sub(lex::Kind::Assign as usize)).copied()
 }
 
+const INFIX_OPS: [(BinOp, u8, u8, bool); 17] = [
+    (BinOp::Pow, 22, 21, false), (BinOp::Pow, 22, 21, false), (BinOp::Mul, 17, 18, false), (BinOp::Div, 17, 18, false),
+    (BinOp::Mod, 17, 18, false), (BinOp::Add, 15, 16, false), (BinOp::Sub, 15, 16, false), (BinOp::Lt, 11, 12, false),
+    (BinOp::Le, 11, 12, false), (BinOp::Eq, 11, 12, false), (BinOp::Ne, 11, 12, false), (BinOp::Ge, 11, 12, false),
+    (BinOp::Gt, 11, 12, false), (BinOp::Match, 9, 10, false), (BinOp::NotMatch, 9, 10, false), (BinOp::And, 7, 8, true), (BinOp::Or, 5, 6, true),
+];
+
 fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
-    use lex::Kind::*;
-    Some(match k {
-        Caret | StarStar => (BinOp::Pow, 22, 21, false),
-        Star => (BinOp::Mul, 17, 18, false),
-        Slash => (BinOp::Div, 17, 18, false),
-        Percent => (BinOp::Mod, 17, 18, false),
-        Plus => (BinOp::Add, 15, 16, false),
-        Minus => (BinOp::Sub, 15, 16, false),
-        Lt => (BinOp::Lt, 11, 12, false),
-        Le => (BinOp::Le, 11, 12, false),
-        Eq => (BinOp::Eq, 11, 12, false),
-        Ne => (BinOp::Ne, 11, 12, false),
-        Ge => (BinOp::Ge, 11, 12, false),
-        Gt if !in_print => (BinOp::Gt, 11, 12, false),
-        Match => (BinOp::Match, 9, 10, false),
-        NotMatch => (BinOp::NotMatch, 9, 10, false),
-        And => (BinOp::And, 7, 8, true),
-        Or => (BinOp::Or, 5, 6, true),
-        _ => return None,
-    })
+    if in_print && k == lex::Kind::Gt { return None; }
+    INFIX_OPS.get((k as usize).wrapping_sub(lex::Kind::Caret as usize)).copied()
 }
 
 pub(crate) fn intern_var_name(prog: &mut Program, name: &[u8], budget: &Budget) -> Res<u32> {
