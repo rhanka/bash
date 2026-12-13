@@ -148,6 +148,27 @@ pub(crate) struct Program {
     pub ends: KVec<(u32, u16)>,
 }
 
+impl Program {
+    pub(crate) fn empty(budget: &Budget) -> Self {
+        Self {
+            vars: KVec::new_in(budget), strs: KVec::new_in(budget), regexes: KVec::new_in(budget),
+            exprs: KVec::new_in(budget), print_args: KVec::new_in(budget), stmts: KVec::new_in(budget),
+            begins: KVec::new_in(budget), rules: KVec::new_in(budget), ends: KVec::new_in(budget),
+        }
+    }
+    pub(crate) fn release(&mut self) {
+        self.vars.clear(); self.vars.shrink_to_fit();
+        self.strs.clear(); self.strs.shrink_to_fit();
+        self.regexes.clear(); self.regexes.shrink_to_fit();
+        self.exprs.clear(); self.exprs.shrink_to_fit();
+        self.print_args.clear(); self.print_args.shrink_to_fit();
+        self.stmts.clear(); self.stmts.shrink_to_fit();
+        self.begins.clear(); self.begins.shrink_to_fit();
+        self.rules.clear(); self.rules.shrink_to_fit();
+        self.ends.clear(); self.ends.shrink_to_fit();
+    }
+}
+
 struct Parser<'a> {
     lex: lex::Lexer<'a>,
     src: &'a [u8],
@@ -159,35 +180,25 @@ struct Parser<'a> {
     ops: u64,
     depth: u64,
     rec: u16,
-    prog: Program,
+    prog: &'a mut Program,
+    work: &'a mut dyn FnMut(u64) -> Res<()>,
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a [u8], budget: &'a Budget, caps: &'a Caps) -> Res<Self> {
+    fn new(src: &'a [u8], budget: &'a Budget, caps: &'a Caps, prog: &'a mut Program, work: &'a mut dyn FnMut(u64) -> Res<()>) -> Res<Self> {
+        work((src.len() as u64).div_ceil(256).max(1))?;
         let mut lex = lex::Lexer::new(src);
         let mut cur_text = KBytes::new_in(budget);
         let cur = lex.next_token(&mut cur_text).map_err(Fail::Mem)?;
-        let mut vars = KVec::new_in(budget);
         for name in [
             b"OFS".as_slice(), b"ORS".as_slice(), b"OFMT".as_slice(), b"FS".as_slice(),
             b"SUBSEP".as_slice(), b"RSTART".as_slice(), b"RLENGTH".as_slice(),
             b"ARGC".as_slice(), b"NR".as_slice(), b"FNR".as_slice(), b"NF".as_slice(),
             b"FILENAME".as_slice(),
         ] {
-            vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
+            prog.vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
         }
-        let prog = Program {
-            vars,
-            strs: KVec::new_in(budget),
-            regexes: KVec::new_in(budget),
-            exprs: KVec::new_in(budget),
-            print_args: KVec::new_in(budget),
-            stmts: KVec::new_in(budget),
-            begins: KVec::new_in(budget),
-            rules: KVec::new_in(budget),
-            ends: KVec::new_in(budget),
-        };
-        Ok(Self { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, prog })
+        Ok(Self { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, prog, work })
     }
     fn op(&mut self, n: u64) -> Res<()> {
         if self.ops.saturating_add(n) > self.caps.ops {
@@ -202,6 +213,7 @@ impl<'a> Parser<'a> {
             return Err(cmd_limit(self.budget, b"awk: token", self.caps.tokens, "maxAwkParserTokens"));
         }
         self.tokens += 1;
+        if self.tokens & 15 == 0 { (self.work)(1)?; }
         self.op(1)?;
         let old = core::mem::replace(&mut self.cur, self.lex.next_token(&mut self.cur_text).map_err(Fail::Mem)?);
         Ok(old)
@@ -254,13 +266,7 @@ impl<'a> Parser<'a> {
         Ok(idx)
     }
     fn intern_var(&mut self, span: (usize, usize)) -> Res<u32> {
-        let name = &self.src[span.0..span.1];
-        if let Some(pos) = self.prog.vars.iter().position(|v| v.as_slice() == name) {
-            return u32::try_from(pos).map_err(|_| Fail::Mem(MemError::Overflow));
-        }
-        let idx = u32::try_from(self.prog.vars.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-        self.prog.vars.try_push(bytes_in(name, self.budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
-        Ok(idx)
+        intern_var_name(self.prog, &self.src[span.0..span.1], self.budget)
     }
     fn lvalue(&self, id: u32) -> Option<LValue> {
         match self.prog.exprs.get(id as usize) {
@@ -561,15 +567,29 @@ fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
     })
 }
 
+pub(crate) fn intern_var_name(prog: &mut Program, name: &[u8], budget: &Budget) -> Res<u32> {
+    if let Some(pos) = prog.vars.iter().position(|v| v.as_slice() == name) {
+        return u32::try_from(pos).map_err(|_| Fail::Mem(MemError::Overflow));
+    }
+    let idx = u32::try_from(prog.vars.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+    prog.vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
+    Ok(idx)
+}
+
+pub(crate) fn parse_program(src: &[u8], budget: &Budget, caps: &Caps, prog: &mut Program, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+    let mut p = Parser::new(src, budget, caps, prog, work)?;
+    p.program()
+}
+
 /// Temporary native test entry for S1-S3 (spec section 2): parse and run `src`
 /// over named preloaded `sources`, returning `(status, stdout, stderr)`.
+#[cfg(test)]
 pub(crate) fn run_sources(src: &[u8], sources: &[(&[u8], &[u8])], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
-    let run = |b: &Budget| -> Res<(i32, KBytes, KBytes)> {
-        let mut p = Parser::new(src, b, caps)?;
-        p.program()?;
-        eval::execute(b, &p.prog, sources)
-    };
-    match run(budget) {
+    let mut prog = Program::empty(budget);
+    let mut noop = |_: u64| Ok(());
+    let run = parse_program(src, budget, caps, &mut prog, &mut noop)
+        .and_then(|()| eval::execute(budget, &prog, sources));
+    match run {
         Ok(res) => res,
         Err(fail) => {
             let mut line = KBytes::new_in(budget);
@@ -584,6 +604,7 @@ pub(crate) fn run_sources(src: &[u8], sources: &[(&[u8], &[u8])], budget: &Budge
     }
 }
 
+#[cfg(test)]
 pub(crate) fn run_begin(src: &[u8], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
     run_sources(src, &[], budget, caps)
 }
