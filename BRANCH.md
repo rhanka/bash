@@ -71,3 +71,12 @@ set of 4.9 and the calibration cases of 4.5, so that every later lot measures on
   build to `classify`, as the round-4 reading already had it: verified, no change (B3). Lot gate:
   `node --test proto/bc/test/*.test.mjs` 28 tests, 27 pass with the frozen set skipped, `511,518 B`
   gzip-9 and `3,474` panic sites, delta 0.
+- [x] **Lot 9 — Review fix round 6**: the blocking finding of the sixth review. A build keeps the trace
+  events it deals to the harness raw, so `runCase` masks what it drains once: a time-bearing event — the
+  `readdirTimeMs`, `statTimeMs`, `evalTimeMs`, `batchTimeMs` and `otherTimeMs` keys of `__trace find` —
+  reaches the result instead of failing a second masking and reading as a defect (B3.1). `breachOf` masks
+  the buffer it compares and reads an event the harness refuses as a breach of the build, never as a
+  throw out of a classification (B3.1). One regression covers the `readdirTimeMs` summary of
+  `__trace find`; it fails on the round-5 drain and passes on this one. Lot gate:
+  `node --test proto/bc/test/*.test.mjs` 29 tests, 28 pass with the frozen set skipped, `511,518 B`
+  gzip-9 and `3,474` panic sites, delta 0.
