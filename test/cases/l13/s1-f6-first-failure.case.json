@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-f6-first-failure",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed p nofile a.txt; echo $?"
+    },
+    {
+      "script": "sed p a.txt nofile nofile2; echo $?"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "the first unreadable operand ends the command"
+}

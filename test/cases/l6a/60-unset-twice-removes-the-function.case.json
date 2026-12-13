@@ -1,0 +1,15 @@
+{
+  "id": "l6a/60-unset-twice-removes-the-function",
+  "title": "unset: the second same-frame unset removes the function once the value is gone",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "x(){ echo fn; }; f(){ local x=L; unset x; unset x; x; }; f; echo \"after:$?\""
+    },
+    {
+      "script": "a(){ echo fn; }; f(){ local -a a=(1 2); unset a; unset a; a; }; f; echo \"after:$?\""
+    }
+  ]
+}
