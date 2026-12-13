@@ -1,0 +1,15 @@
+{
+  "env": {"LC_ALL": "C", "TZ": "UTC"},
+  "id": "l14a-s2/02b-newlines-and-continuations",
+  "steps": [
+    {"script": "awk 'BEGIN { print 1 +\n2 }'"},
+    {"script": "awk 'BEGIN { print 2 *\n3, 1 &&\n1, 0 ||\n1 }'"},
+    {"script": "awk 'BEGIN { x =\n4; print x }'"},
+    {"script": "awk 'BEGIN { print 1\n+ 2 }'"},
+    {"script": "awk 'BEGIN { print 1 +\n\n2 }'"},
+    {"script": "awk 'BEGIN { print (1 ?\n10 :\n20) }'"},
+    {"script": "awk 'BEGIN { print 1,\\\n2; print \"ab\\\ncd\" }'"},
+    {"script": "awk 'BEGIN { print (1 +\n2) }'"}
+  ],
+  "title": "newlines after binary operators, ternary, commas, and backslash-LF continuations"
+}

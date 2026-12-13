@@ -1,0 +1,8 @@
+{ "id": "l16a2/09-delimiter", "title": "delimiter stops options once and unified takes no separate value", "tags": ["l16a2","diff","delimiter","--"], "cwd": "/"
+, "files": {"/-u":"u1\nu2\n","/--version":"v1\nv2\n","/--":"d1\nd2\n","/a":"a1\na2\n","/b":"b1\nb2\n"}
+, "steps": [
+  {"script":"diff -- -u a"},
+  {"script":"diff -- --version a"},
+  {"script":"diff -- -- a"},
+  {"script":"diff --unified 0 a b"}
+]}
