@@ -408,6 +408,8 @@ pub struct Fiber {
     pub(crate) script_mode: u8,
     pub(crate) nested_cmd_hit: bool,
     pub(crate) nested_env: Option<Env>,
+    pub(crate) nested_deadline: Option<u64>,
+    pub(crate) elapsed_ms: u64,
     vm: Vm,
     pub(crate) active: Option<KBox<dyn CmdFrame>>,
     #[cfg(feature = "test-commands")]
@@ -598,6 +600,8 @@ impl Fiber {
             script_mode: 0,
             nested_cmd_hit: false,
             nested_env: None,
+            nested_deadline: None,
+            elapsed_ms: 0,
             active: None,
             #[cfg(feature = "test-commands")]
             active_test: None,
@@ -1883,6 +1887,7 @@ impl Fiber {
         self.opts = ShellOpts::default();
         self.shopt = ShoptOpts::default();
         self.script = None;
+        self.nested_deadline = None;
         self.active = None;
         #[cfg(feature = "test-commands")]
         {

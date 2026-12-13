@@ -180,6 +180,8 @@ pub(super) struct Vm {
     pub(super) nested_resolve: bool,
     /// That resolve's outcome, waiting for the parked search to consume it.
     pub(super) nested_cache: Option<(KBytes, ResolveOutcome)>,
+    /// Outermost expired `timeout` owner frame index awaiting unwind.
+    pub(super) timeout_owner: Option<usize>,
 }
 
 impl Vm {
@@ -221,6 +223,7 @@ impl Vm {
             nested_state: KVec::new_in(live),
             nested_resolve: false,
             nested_cache: None,
+            timeout_owner: None,
         }
     }
 }
@@ -297,6 +300,10 @@ enum Frame {
         /// `0` for nested commands, `1` for `bash`, `2` for `sh` script entry.
         script: u8,
         phase: u8,
+        /// Absolute `Fiber::elapsed_ms` deadline for `timeout` (§4.4), if any.
+        deadline: Option<u64>,
+        /// `true` while `vm.pipes` holds `(stdout, stderr)` capture buffers for `timeout`.
+        capture: bool,
     },
     ExecCmd {
         cmd: CmdId,
@@ -454,8 +461,10 @@ const N_LOOK: u8 = 2;
 const N_POST: u8 = 3;
 /// Command is running; its one status is read back on return.
 pub(super) const N_DISPATCH: u8 = 4;
+/// Flush `timeout` capture buffers before returning to parent.
+const N_FLUSH: u8 = 5;
 /// Restore the wrapper's state and resume it.
-const N_END: u8 = 5;
+pub(super) const N_END: u8 = 6;
 
 struct StageEnd {
     env: Env,
@@ -3461,7 +3470,7 @@ impl Fiber {
         argv: KVec<KBytes>,
         stdin: NestedStdin,
     ) -> Result<(), Fail> {
-        self.park_nested_inner(Some(frame), None, argv, KBytes::new_in(&self.live), stdin, 0, false, None)
+        self.park_nested_inner(Some(frame), None, argv, KBytes::new_in(&self.live), stdin, 0, false, None, None)
     }
 
     /// Parks either a `CmdFrame` or a `bash`/`sh` script continuation (§3.1, §4.1).
@@ -3475,17 +3484,18 @@ impl Fiber {
         let script = core::mem::take(&mut self.script_mode);
         let cmd_hit = core::mem::take(&mut self.nested_cmd_hit);
         let env = self.nested_env.take();
+        let deadline = self.nested_deadline.take();
         if script != 0 {
             let source = self.script.take();
             let name = if argv.is_empty() { KBytes::new_in(&self.live) } else { argv.remove(0) };
-            self.park_nested_inner(None, source, argv, name, NestedStdin::Forward, script, false, None)
+            self.park_nested_inner(None, source, argv, name, NestedStdin::Forward, script, false, None, None)
         } else {
             let frame = match frame {
                 Some(frame) => Some(frame),
-                None if cmd_hit => None,
+                None if cmd_hit || deadline.is_some() => None,
                 None => Some(self.active.take().ok_or(Fail::Unsupported("nested: no frame"))?),
             };
-            self.park_nested_inner(frame, None, argv, KBytes::new_in(&self.live), stdin, 0, cmd_hit, env)
+            self.park_nested_inner(frame, None, argv, KBytes::new_in(&self.live), stdin, 0, cmd_hit, env, deadline)
         }
     }
 
@@ -3500,6 +3510,7 @@ impl Fiber {
         script: u8,
         cmd_hit: bool,
         env: Option<Env>,
+        deadline: Option<u64>,
     ) -> Result<(), Fail> {
         // Settle the wrapper's lease here: the nested scope continues the same stream from the
         // position the wrapper reached, so neither side releases it twice.
@@ -3522,6 +3533,8 @@ impl Fiber {
             cmd_hit,
             script,
             phase: N_INIT,
+            deadline,
+            capture: false,
         })?;
         Ok(())
     }
@@ -3557,9 +3570,12 @@ impl Fiber {
         cmd_hit: bool,
         script: u8,
         phase: u8,
+        deadline: Option<u64>,
+        capture: bool,
     ) -> Result<(), Fail> {
         self.vm.frames.try_push(Frame::Nested {
             frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase,
+            deadline, capture,
         })?;
         Ok(())
     }
@@ -3696,6 +3712,8 @@ impl Fiber {
             cmd_hit,
             script,
             phase: _,
+            deadline,
+            mut capture,
         } = frame_in
         else {
             return Err(Fail::Unsupported("nested: boundary lost"));
@@ -3721,7 +3739,7 @@ impl Fiber {
         if script != 0 {
             let Some(src) = source.take() else {
                 let file = bytes_in(&name, &self.scratch)?;
-                self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, N_INIT)?;
+                self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, N_INIT, deadline, capture)?;
                 self.push_script_load(&file, script)?;
                 return Ok(None);
             };
@@ -3731,7 +3749,7 @@ impl Fiber {
             }
             let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
             env = Some(self.enter_nested_script(&name, args)?);
-            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, N_DISPATCH)?;
+            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, N_DISPATCH, deadline, capture)?;
             self.parse_and_enter_kind(src, b"syntax error", None, None, u8::MAX, 0)?;
             return Ok(None);
         }
@@ -3748,9 +3766,19 @@ impl Fiber {
             stdin = Some(core::mem::replace(&mut self.stdin, none));
             self.fds.std[0] = FdEntry::Stdin;
         }
+        if deadline.is_some() {
+            self.vm.pipes.try_reserve(2)?;
+            let out_idx = self.vm.pipes.len();
+            self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+            let err_idx = self.vm.pipes.len();
+            self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+            self.fds.std[1] = FdEntry::Pipe(out_idx);
+            self.fds.std[2] = FdEntry::Pipe(err_idx);
+            capture = true;
+        }
         let phase = if argv.is_empty() {
             self.last_exit = 0;
-            N_END
+            if capture { N_FLUSH } else { N_END }
         } else {
             self.hit("bash:cmd:SimpleCommand")?;
             if cmd_hit && self.shell.coverage {
@@ -3761,6 +3789,7 @@ impl Fiber {
         };
         frame_in = Frame::Nested {
             frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase,
+            deadline, capture,
         };
         self.step_nested(frame_in)
     }
@@ -3779,15 +3808,17 @@ impl Fiber {
             mut name,
             source: _,
             mut search,
-            env,
-            stdin,
+            mut env,
+            mut stdin,
             io,
             mut code,
             empty,
-            depth,
+            mut depth,
             cmd_hit,
             script,
             mut phase,
+            mut deadline,
+            mut capture,
         } = frame
         else {
             return Err(Fail::Unsupported("nested: boundary lost"));
@@ -3819,7 +3850,7 @@ impl Fiber {
                     // next one, so a suspended builtin never resumes with an empty command word.
                     let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                     let mut args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                    self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase)?;
+                    self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase, deadline, capture)?;
                     let mut last = KBytes::new_in(&self.live);
                     let flow = self.dispatch_builtin(id, &word, &mut args, &mut last)?;
                     // A builtin that suspends parks its own frame, so it runs to completion before
@@ -3840,20 +3871,20 @@ impl Fiber {
                             let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                             let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
                             phase = N_DISPATCH;
-                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase)?;
+                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase, deadline, capture)?;
                             let flow = self.invoke(command, &word, args)?;
                             return self.nested_result_after(flow);
                         }
                         NLook::Suspend(path) => {
                             self.vm.nested_resolve = true;
-                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase)?;
+                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase, deadline, capture)?;
                             return match self.emit_resolve(path)? {
                                 Some(Flow::Host(pending, req)) => Ok(Some(self.host(pending, req))),
                                 _ => Ok(Some(Step::OutOfFuel)),
                             };
                         }
                         NLook::OutOfFuel => {
-                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase)?;
+                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase, deadline, capture)?;
                             return Ok(Some(Step::OutOfFuel));
                         }
                         NLook::Failed => {
@@ -3911,6 +3942,22 @@ impl Fiber {
                 Ok(None)
             }
         }
+    }
+
+    pub(crate) fn earliest_timeout(&self) -> Option<(usize, u64)> {
+        let mut best: Option<(usize, u64)> = None;
+        for (idx, frame) in self.vm.frames.iter().enumerate() {
+            if let Frame::Nested { deadline: Some(dl), .. } = frame {
+                if best.is_none_or(|(_, b)| *dl < b) {
+                    best = Some((idx, *dl));
+                }
+            }
+        }
+        best
+    }
+
+    pub(crate) fn set_timeout_owner(&mut self, owner: usize) {
+        self.vm.timeout_owner = Some(owner);
     }
 }
 
