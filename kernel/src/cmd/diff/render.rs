@@ -238,29 +238,33 @@ impl DiffRender {
 
     #[inline(never)]
     pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], changes: &KVec<u64>) -> Result<CmdPoll, Fail> {
-        if self.phase == 0 && self.opts.equal && !self.opts.report_identical { self.phase = 4; }
-        let banner = self.opts.equal || self.opts.brief;
-        if self.phase == 0 && !banner && self.opts.style == Style::Normal { self.phase = 1; }
-        let hdr: [&[u8]; 3] = if banner {
-            [b"Files ", b" and ", if self.opts.equal { b" are identical\n" } else { b" differ\n" }]
-        } else if self.opts.style == Style::Unified {
-            [b"--- ", b"\n+++ ", b"\n"]
-        } else {
-            [b"*** ", b"\n--- ", b"\n"]
-        };
-        while self.phase == 0 {
-            if self.lbl_slot & 1 == 0 {
-                if let Some(&h) = hdr.get((self.lbl_slot >> 1) as usize) {
-                    append_out(ctx, &mut self.out, h)?;
+        if self.phase == 0 {
+            if self.opts.equal && !self.opts.report_identical { self.phase = 4; }
+            else {
+                let banner = self.opts.equal || self.opts.brief;
+                if !banner && self.opts.style == Style::Normal { self.phase = 1; }
+                let hdr: [&[u8]; 3] = if banner {
+                    [b"Files ", b" and ", if self.opts.equal { b" are identical\n" } else { b" differ\n" }]
+                } else if self.opts.style == Style::Unified {
+                    [b"--- ", b"\n+++ ", b"\n"]
+                } else {
+                    [b"*** ", b"\n--- ", b"\n"]
+                };
+                while self.phase == 0 {
+                    if self.lbl_slot & 1 == 0 {
+                        if let Some(&h) = hdr.get((self.lbl_slot >> 1) as usize) {
+                            append_out(ctx, &mut self.out, h)?;
+                        }
+                        if self.lbl_slot == 4 { self.phase = if banner { 3 } else { 1 }; }
+                        self.lbl_slot += 1;
+                    } else {
+                        let Some(side) = sides.get(usize::from(self.lbl_slot == 3)) else { break; };
+                        if !emit_label_step(ctx, &mut self.out, side.operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_quoted)? {
+                            return Ok(CmdPoll::Yield);
+                        }
+                        self.lbl_pos = 0; self.lbl_quoted = None; self.lbl_slot += 1;
+                    }
                 }
-                if self.lbl_slot == 4 { self.phase = if banner { 3 } else { 1 }; }
-                self.lbl_slot += 1;
-            } else {
-                let Some(side) = sides.get(usize::from(self.lbl_slot == 3)) else { break; };
-                if !emit_label_step(ctx, &mut self.out, side.operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_quoted)? {
-                    return Ok(CmdPoll::Yield);
-                }
-                self.lbl_pos = 0; self.lbl_quoted = None; self.lbl_slot += 1;
             }
         }
         while self.phase == 1 || self.phase == 2 {
@@ -298,7 +302,8 @@ impl DiffRender {
                     }
                 }
             };
-            if !self.emit_lines(ctx, &sides[side_idx], target, pfx)? { return Ok(CmdPoll::Yield); }
+            let Some(side) = sides.get(side_idx) else { break; };
+            if !self.emit_lines(ctx, side, target, pfx)? { return Ok(CmdPoll::Yield); }
             match self.opts.style {
                 Style::Normal => if self.sec == 0 && self.new_lo < self.new_hi {
                     append_out(ctx, &mut self.out, b"---\n")?; self.cur_line = self.new_lo; self.sec = 2;
@@ -344,7 +349,7 @@ mod tests {
             }
             if self.7 == 1 {
                 if self.6 {
-                    let Some(eq) = self.2.poll(ctx, s, false, self.5)? else { return Ok(CmdPoll::Yield); };
+                    let Some(eq) = self.2.poll(ctx, s, self.5)? else { return Ok(CmdPoll::Yield); };
                     self.4.opts.equal = eq;
                     self.7 = 3;
                 } else {

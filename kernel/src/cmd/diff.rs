@@ -36,16 +36,16 @@ impl DiffFrame {
     #[inline(never)]
     fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         let o = &mut *self.owned;
-        if self.phase == 0 {
-            if let Some(p) = o.acq.poll(ctx, &mut o.sides, outcome.take())? { return Ok(p); }
-            if o.acq.write_failure(ctx, &o.sides)? { return Ok(CmdPoll::Done(2)); }
-            if o.acq.same_stdin { o.render.opts.equal = true; self.phase = 4; }
-            else { self.phase = if self.fold { 2 } else { 1 }; }
-        }
         loop {
             match self.phase {
+                0 => {
+                    if let Some(p) = o.acq.poll(ctx, &mut o.sides, outcome.take())? { return Ok(p); }
+                    if o.acq.write_failure(ctx, &o.sides)? { return Ok(CmdPoll::Done(2)); }
+                    if o.acq.same_stdin { o.render.opts.equal = true; self.phase = 4; }
+                    else { self.phase = if self.fold { 2 } else { 1 }; }
+                }
                 1 => {
-                    let Some(eq) = o.stream.poll(ctx, &o.sides, o.acq.same_stdin, self.fold)? else { return Ok(CmdPoll::Yield); };
+                    let Some(eq) = o.stream.poll(ctx, &o.sides, self.fold)? else { return Ok(CmdPoll::Yield); };
                     if eq || o.render.opts.brief {
                         o.render.opts.equal = eq;
                         self.phase = 4;

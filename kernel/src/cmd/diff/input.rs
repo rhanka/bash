@@ -116,6 +116,7 @@ impl DiffAcquire {
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
         let max_in = ctx.limits().vals[I_INPUT_BYTES];
+        let left_dash = sides[0].operand.as_slice() == b"-";
         while let Some(s) = sides.get_mut(self.slot as usize) {
             if self.failed.is_some() { break; }
             if let Some(vfs) = self.in_flight.as_mut() {
@@ -144,7 +145,7 @@ impl DiffAcquire {
             ctx.charge_work(1)?;
             let op = s.operand.as_slice();
             if op == b"-" {
-                if self.slot == 1 && sides[0].operand.as_slice() == b"-" {
+                if self.slot == 1 && left_dash {
                     self.same_stdin = true;
                     self.slot = 2;
                     break;
@@ -153,7 +154,7 @@ impl DiffAcquire {
                 if n > max_in.saturating_sub(self.aggregate) { return Err(in_limit(ctx, max_in)); }
                 self.aggregate = self.aggregate.saturating_add(n);
                 charge_bytes(ctx, n as usize)?;
-                core::mem::swap(ctx.stdin(), &mut sides[self.slot as usize].data);
+                core::mem::swap(ctx.stdin(), &mut s.data);
                 self.slot += 1;
             } else if op.is_empty() || op.contains(&0) {
                 self.failed = Some((self.slot, Code::NotFound));
@@ -377,8 +378,7 @@ impl DiffStreamEq {
     pub(crate) fn new() -> Self { Self { line: 0, pos: 0 } }
 
     #[inline(never)]
-    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], same_stdin: bool, fold: bool) -> Result<Option<bool>, Fail> {
-        if same_stdin { return Ok(Some(true)); }
+    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], fold: bool) -> Result<Option<bool>, Fail> {
         if !fold {
             if sides[0].data.len() != sides[1].data.len() { return Ok(Some(false)); }
             return cmp_chunks_step(&sides[0].data, 0, &sides[1].data, 0, sides[0].data.len(), &mut self.pos, ctx);
@@ -528,7 +528,7 @@ pub(crate) mod tests {
                 let s = self.0.as_mut().ok_or(Fail::Output)?;
                 if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
                 if !self.2.poll(ctx, s, self.4)? { return Ok(CmdPoll::Yield); }
-                Ok(self.3.poll(ctx, s, self.1.same_stdin, self.4)?.map_or(CmdPoll::Yield, |eq| CmdPoll::Done(i32::from(!eq))))
+                Ok(self.3.poll(ctx, s, self.4)?.map_or(CmdPoll::Yield, |eq| CmdPoll::Done(i32::from(!eq))))
             }
         }
         for (a, b, fold, want) in [("/u1", "/u2", true, true), ("/s1", "/s2", true, false), ("/b1", "/b2", true, false), ("/w1", "/w2", true, true), ("/u1", "/u2", false, false)] {
