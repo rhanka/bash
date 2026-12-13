@@ -127,6 +127,129 @@ impl DiffEdit {
                 self.i = 0;
             }
         }
+        while self.phase == 2 {
+            if self.d == 0 {
+                if let Some(c) = self.open.take() { push_change(ctx, &mut self.changes, c, max_arr)?; }
+                self.release_trace();
+                self.rev_i = 0;
+                self.phase = 3;
+                break;
+            }
+            if !step_op(ctx, &mut ops)? { return Ok(Some(CmdPoll::Yield)); }
+            let (ins, prev_i, prev_x) = pred(&self.trace, self.d, self.cur_i)?;
+            let prev_y = coord_y(prev_x, self.d - 1, prev_i)?;
+            let (mid_x, mid_y) = if ins { (prev_x, prev_y + 1) } else { (prev_x + 1, prev_y) };
+            if self.cur_x > mid_x {
+                if let Some(c) = self.open.take() { push_change(ctx, &mut self.changes, c, max_arr)?; }
+            }
+            self.open = Some(match self.open.take() {
+                Some(mut c) => { c.old_start = prev_x; c.new_start = prev_y; c }
+                None => Change { old_start: prev_x, old_end: mid_x, new_start: prev_y, new_end: mid_y },
+            });
+            self.d -= 1;
+            self.cur_i = prev_i;
+            self.cur_x = prev_x;
+        }
+        while self.phase == 3 {
+            let cnt = chg_count(&self.changes);
+            if self.rev_i >= cnt / 2 { self.phase = 4; break; }
+            if !step_op(ctx, &mut ops)? { return Ok(Some(CmdPoll::Yield)); }
+            let (a, b) = (self.rev_i * 4, (cnt - 1 - self.rev_i) * 4);
+            let sl = self.changes.as_mut_slice();
+            for k in 0..4 { sl.swap(a + k, b + k); }
+            self.rev_i += 1;
+        }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::input::{tests::{chk, fiber_with, run_frame, side, TRes}, DiffPrep};
+    use super::super::super::CmdFrame;
+    use crate::fiber::{Outcome, Status};
+    use std::{cell::RefCell, rc::Rc, vec::Vec};
+
+    pub(crate) struct EditRun(Option<[DiffSide; 2]>, DiffPrep, DiffEdit, bool, Rc<RefCell<Vec<Change>>>);
+    impl CmdFrame for EditRun {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let s = self.0.as_mut().ok_or(Fail::Output)?;
+            if let Some(p) = self.1.poll(ctx, s, self.3)? { return Ok(p); }
+            if let Some(p) = self.2.poll(ctx, s, self.3)? { return Ok(p); }
+            let mut out = self.4.borrow_mut();
+            for i in 0..chg_count(&self.2.changes) { if let Some(c) = chg_at(&self.2.changes, i) { out.push(c); } }
+            Ok(CmdPoll::Done(0))
+        }
+    }
+
+    fn run_edit(a: &[u8], b: &[u8], fold: bool, ov: &[(&str, u64)], fuel: u64) -> Result<(Vec<Change>, Status, Option<String>, usize), String> {
+        let mut f = fiber_with(0, ov, |_| Ok(()))?;
+        let mut s = [side(&f, b"a")?, side(&f, b"b")?];
+        if !a.is_empty() { s[0].data.try_append(a).map_err(|e| std::format!("{e:?}"))?; }
+        if !b.is_empty() { s[1].data.try_append(b).map_err(|e| std::format!("{e:?}"))?; }
+        let out = Rc::new(RefCell::new(Vec::new()));
+        let frame = EditRun(Some(s), DiffPrep::new(f.live_budget()), DiffEdit::new(f.live_budget()), fold, Rc::clone(&out));
+        let (_, st, lim, yields) = run_frame(&mut f, frame, fuel)?;
+        let res = out.borrow().clone();
+        Ok((res, st, lim, yields))
+    }
+
+    #[test]
+    fn case_12_ties_and_empty_sides() -> TRes {
+        let c = |os, oe, ns, ne| Change { old_start: os, old_end: oe, new_start: ns, new_end: ne };
+        for (a, b, want) in [
+            (&b"0\n0\n"[..], &b"1\n0\n"[..], std::vec![c(0, 0, 0, 1), c(1, 2, 2, 2)]),
+            (b"0\n1\n", b"1\n0\n", std::vec![c(0, 1, 0, 0), c(2, 2, 1, 2)]),
+            (b"0\n", b"1\n0\n0\n", std::vec![c(0, 0, 0, 1), c(1, 1, 2, 3)]),
+            (b"", b"a\nb\n", std::vec![c(0, 0, 0, 2)]),
+            (b"a\nb\n", b"", std::vec![c(0, 2, 0, 0)]),
+            (b"a\n", b"a\n", std::vec![]),
+        ] {
+            let (got, st, _, _) = run_edit(a, b, false, &[], 10_000)?;
+            chk(st == Status::Completed && got == want, "tie/empty fixture")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn myers_961_binary_pairs() -> TRes {
+        let mut seqs: Vec<Vec<u8>> = Vec::new();
+        for len in 0..=4usize {
+            for mask in 0..(1usize << len) {
+                let mut v = Vec::new();
+                for bit in 0..len { v.push(if (mask >> bit) & 1 == 0 { b'0' } else { b'1' }); }
+                seqs.push(v);
+            }
+        }
+        let to_bytes = |v: &[u8]| v.iter().flat_map(|&b| [b, b'\n']).collect::<Vec<u8>>();
+        for a in &seqs {
+            for b in &seqs {
+                let (ba, bb) = (to_bytes(a), to_bytes(b));
+                let (chgs, st, _, _) = run_edit(&ba, &bb, false, &[], 10_000)?;
+                chk(st == Status::Completed, "961 status")?;
+                let (mut recon, mut oa, mut ob, mut dist) = (Vec::new(), 0usize, 0usize, 0usize);
+                for c in &chgs {
+                    let (os, oe, ns, ne) = (c.old_start as usize, c.old_end as usize, c.new_start as usize, c.new_end as usize);
+                    chk(os >= oa && oe >= os && ns >= ob && ne >= ns && os - oa == ns - ob, "monotone")?;
+                    while oa < os { chk(a[oa] == b[ob], "eq gap")?; recon.push(a[oa]); oa += 1; ob += 1; }
+                    recon.extend_from_slice(&b[ns..ne]);
+                    dist += (oe - os) + (ne - ns);
+                    oa = oe; ob = ne;
+                }
+                while oa < a.len() { chk(ob < b.len() && a[oa] == b[ob], "tail eq")?; recon.push(a[oa]); oa += 1; ob += 1; }
+                chk(ob == b.len() && recon == *b, "reconstruct")?;
+                let mut dp = [[0usize; 5]; 5];
+                for i in 0..=a.len() { dp[i][0] = i; }
+                for j in 0..=b.len() { dp[0][j] = j; }
+                for i in 1..=a.len() {
+                    for j in 1..=b.len() {
+                        dp[i][j] = if a[i - 1] == b[j - 1] { dp[i - 1][j - 1] } else { 1 + dp[i - 1][j].min(dp[i][j - 1]) };
+                    }
+                }
+                chk(dist == dp[a.len()][b.len()], "optimal edit distance")?;
+            }
+        }
+        Ok(())
     }
 }
