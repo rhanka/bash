@@ -33,6 +33,12 @@ the thresholds file and the track file are committed. The shipped default build 
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
+- **BC0-EX1 (conductor-owned)**: The review measured 401 insertions plus deletions across the seven BC-0
+  commits after `fd9978f01` and 397 in their combined diff, excluding the 14 replayed C0 commits.
+  The 300-line cap was exceeded by 101 lines across commits (97 in the combined diff) before round 1.
+  Rationale: keep the required stage split, frozen inputs and review corrections together. Impact: extra
+  authoring and review cost, with the 150-line limit on each authored non-merge commit. Rollback: the
+  conductor can revoke this exception and split the BC-0 work into separately reviewed lots.
 
 ## Stages (§3.1) and stage features (§4.2)
 | Stage | Content | Feature |
@@ -45,6 +51,21 @@ the thresholds file and the track file are committed. The shipped default build 
 | — | the paired heap sampler of §5.7 — later lot | `sh2-mem` |
 
 Stage builds are cumulative; stage B implies `sh2`; a reserved environment entry selects `sh2` (§4.2).
+
+## Reducer areas (§5.2)
+
+Prefixes below are relative to the demangled kernel crate name. For qualified methods, use the
+implementing type's path. A trailing `*` includes suffixed names and descendants.
+
+| Area | Demangled path prefixes |
+|---|---|
+| `A_old` | `fiber::` excluding `A_new` |
+| `A_new` | `fiber::sh2*` |
+| `A_prog` | `fiber::sh2::prog*` for routine machinery and generic primitives |
+| `A_cmd` | `cmd::` |
+| `A_x` | Command-specific functions of `cmd::<x>::` that no other command uses |
+| `A_eng` | `regex::`, `glob::`, `fs::`, `format::`, `num::` |
+| `A_abi` | `glue::`, `bindings::`, and functions of `wit_bindgen` origin |
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Rebase**: the C0 commits on `main`, no conflict, `sh2.rs` unchanged by it (point PT9).
