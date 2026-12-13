@@ -679,12 +679,11 @@ impl Frame {
                             self.look_filled = false;
                         }
                         None => {
-                            self.phase = Phase::Flush;
                             // `N` at the end of input prints the pattern once (§5.4).
                             if self.pending == ReadNext::Append {
                                 exec::finish_append(ctx, &mut self.machine)?;
                             }
-                            return self.step_flush(ctx);
+                            return self.finish_operand();
                         }
                     }
                 }
@@ -698,6 +697,7 @@ impl Frame {
                     let fail = support::limit(ctx, "sed", "string length", cap, true, "maxStringLength");
                     return limit_poll(ctx, fail);
                 }
+                self.machine.set_operand(self.operand_of(line.operand));
                 let kind = core::mem::replace(&mut self.pending, ReadNext::Cycle);
                 let next = self.machine.line_no.saturating_add(1);
                 match kind {
@@ -715,9 +715,7 @@ impl Frame {
                 }
                 self.running = true;
             }
-            let machine = &mut self.machine;
-            let prog = &self.prog;
-            let step = match exec::run(ctx, machine, prog, &mut self.regexes, at_last) {
+            let step = match exec::run(ctx, &mut self.machine, &self.prog, &mut self.regexes, at_last, &self.operands) {
                 Ok(step) => step,
                 Err(fail @ Fail::CmdLimit { .. }) => return limit_poll(ctx, fail),
                 Err(e) => return Err(e),
@@ -729,8 +727,79 @@ impl Frame {
                 }
                 Step::Yield => return Ok(CmdPoll::Yield),
                 Step::Quit => {
-                    self.phase = Phase::Flush;
-                    return self.step_flush(ctx);
+                    self.stop = self.in_place;
+                    return self.finish_operand();
+                }
+            }
+        }
+    }
+
+    /// The operand index `F` reports; a `-i` operand is the file being edited (§5.4, §5.6).
+    fn operand_of(&self, line: Option<usize>) -> Option<usize> {
+        match self.in_place {
+            true => Some(self.operand),
+            false => line,
+        }
+    }
+
+    /// Ends the current operand: `-i` commits it, otherwise stdout is flushed (§5.5, §5.6).
+    #[inline(never)]
+    fn finish_operand(&mut self) -> Result<CmdPoll, Fail> {
+        self.running = false;
+        self.pending = ReadNext::Cycle;
+        self.look = None;
+        self.look_filled = false;
+        self.step = STEP_BACKUP;
+        self.chunk = 0;
+        self.link = false;
+        self.mode = None;
+        self.io = None;
+        self.phase = match self.in_place {
+            true => Phase::Mutate,
+            false => Phase::Final,
+        };
+        self.cursor = 0;
+        Ok(CmdPoll::Yield)
+    }
+
+    /// Writes `F<SUFFIX>`, replaces a symbolic link, then writes `F` (§5.6 steps 3 and 4).
+    #[inline(never)]
+    fn step_mutate(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        mut outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if let Some(access) = self.io.as_mut() {
+                match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(Some(poll)),
+                    VfsPoll::Ready(reply) => {
+                        self.io = None;
+                        match reply {
+                            Ok(VfsReply::Info(info)) => {
+                                self.link = info.kind == Kind::Symlink;
+                                self.mode = if self.link { None } else { Some(info.mode) };
+                                self.step = if self.link { STEP_REMOVE } else { STEP_RESULT };
+                            }
+                            Ok(_) => {
+                                if self.step == STEP_REMOVE {
+                                    self.step = STEP_RESULT;
+                                } else {
+                                    self.chunk = self.chunk.saturating_add(1);
+                                }
+                            }
+                            Err(code) => {
+                                let sink = match self.step {
+                                    STEP_BACKUP => Sink::Backup,
+                                    _ => Sink::Result,
+                                };
+                                let path = self.sink_path(ctx.live_budget(), sink)?;
+                                self.write_failed(ctx, path.as_slice(), code)?;
+                                self.phase = Phase::Flush;
+                                return Ok(None);
+                            }
+                        }
+                    }
                 }
             }
         }
