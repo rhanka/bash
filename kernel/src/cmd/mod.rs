@@ -639,4 +639,91 @@ mod tests {
         }
         assert_eq!(coverage_id("bash:cmd:NoSuchFeature"), None);
     }
+
+    #[test]
+    fn read_all_metered_local_mount_host_and_lazy() -> Result<(), String> {
+        use crate::fiber::{Fiber, Opts, Status, Step};
+        use crate::fs::{BatchList, BatchOk, BatchResult};
+        use crate::mem::{KRc, LimitId};
+        use crate::shell::{Config, Shell, G_HOST_FS};
+        struct DummyList<'a>(&'a [u8]);
+        impl<'a> BatchList<'a, BatchResult<'a>> for DummyList<'a> {
+            fn len(&self) -> usize { 1 }
+            fn at(&self, i: usize) -> Option<BatchResult<'a>> {
+                (i == 0).then(|| Ok(BatchOk::Data(self.0)))
+            }
+        }
+        struct Probe { acc: Option<VfsAccess>, out: Option<Result<usize, Code>> }
+        impl CmdFrame for Probe {
+            fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                let Some(a) = self.acc.as_mut() else { return Ok(CmdPoll::Done(0)); };
+                match a.poll(ctx, o)? {
+                    VfsPoll::Pending(p) => Ok(p),
+                    VfsPoll::Ready(r) => { self.out = Some(r.map(|rep| match rep { VfsReply::Bytes(c) => c.len() as usize, _ => 0 })); Ok(CmdPoll::Done(0)) }
+                }
+            }
+        }
+        crate::mem::testing::reset(1 << 30);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| format!("{e:?}"))?;
+        let sub = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| format!("{e:?}"))?, &meta).map_err(|(_, e)| format!("{e:?}"))?;
+        let payload = [b'x'; 700];
+        sub.op(Op::WriteFile { path: b"/m.txt", data: &payload, offset: Some(0), truncate: true, mode: None, mtime_ms: None }).map_err(|e| format!("{e:?}"))?;
+        let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| format!("{e:?}"))?, &meta).map_err(|(_, e)| format!("{e:?}"))?;
+        vfs.op(Op::WriteFile { path: b"/a.txt", data: &payload, offset: Some(0), truncate: true, mode: None, mtime_ms: None }).map_err(|e| format!("{e:?}"))?;
+        vfs.op(Op::WriteLazy { path: b"/lz.txt", mode: 0o644, mtime_ms: None }).map_err(|e| format!("{e:?}"))?;
+        vfs.mount_vfs(b"/mnt", sub).map_err(|e| format!("{e:?}"))?;
+        vfs.mount_host(b"/host", 1).map_err(|e| format!("{e:?}"))?;
+        let cfg = Config { profile: 1, overrides: &[], grants: G_HOST_FS, ..Config::default() };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, 1 << 30).map_err(|e| format!("{e:?}"))?, &meta).map_err(|(_, e)| format!("{e:?}"))?;
+        let run_case = |path: &[u8], max: u64, fuel: u64, lazy: Option<&[u8]>, chunks: &[&[u8]]| -> Result<(Option<Result<usize, Code>>, usize), String> {
+            let mut f = Fiber::spawn(sh.clone(), None, &Opts { script: b":", ..Opts::default() }).map_err(|e| format!("{e:?}"))?;
+            let acc = VfsAccess::read_all_metered(&CmdCtx { fiber: &mut f, xpg_echo: false }, path, max).map_err(|e| format!("{e:?}"))?;
+            let out_rc = KRc::try_new_in(core::cell::Cell::new(None), &meta).map_err(|(_, e)| format!("{e:?}"))?;
+            struct Shared { p: Probe, out: KRc<core::cell::Cell<Option<Result<usize, Code>>>> }
+            impl CmdFrame for Shared {
+                fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                    let r = self.p.resume(ctx, o)?;
+                    if let Some(v) = self.p.out.take() { self.out.set(Some(v)); }
+                    Ok(r)
+                }
+            }
+            f.active = Some(dyn_frame(KBox::try_new_in(Shared { p: Probe { acc: Some(acc), out: None }, out: out_rc.clone() }, f.live_budget()).map_err(|(_, e)| format!("{e:?}"))?));
+            let (mut yields, mut hi, mut step) = (0usize, 0usize, f.run(fuel));
+            loop {
+                match step {
+                    Step::OutOfFuel => { yields += 1; step = f.run(fuel); }
+                    Step::Done(_) => return Ok((out_rc.get(), yields)),
+                    Step::Host { epoch, req: HostReq::LazyFile(_) } => {
+                        if let Some(b) = lazy { f.body.try_append(b).map_err(|e| format!("{e:?}"))?; }
+                        step = f.resume(epoch, Outcome::Completed).map_err(|e| format!("{e:?}"))?;
+                    }
+                    Step::Host { epoch, req: HostReq::FsBatch { .. } } => {
+                        let c = chunks.get(hi).copied().unwrap_or(b"");
+                        hi += 1;
+                        let dl = DummyList(c);
+                        step = f.resume(epoch, Outcome::Fs(&dl)).map_err(|e| format!("{e:?}"))?;
+                    }
+                    Step::Host { .. } => return Err("unexpected host req".into()),
+                }
+            }
+        };
+        if run_case(b"/a.txt", 700, 1, None, &[])?.0 != Some(Ok(700)) { return Err("local exact".into()); }
+        if run_case(b"/a.txt", 699, 10, None, &[])?.0 != Some(Err(Code::TooLarge)) { return Err("local over".into()); }
+        if run_case(b"/mnt/m.txt", 700, 10, None, &[])?.0 != Some(Ok(700)) { return Err("mnt".into()); }
+        if run_case(b"/host/h.txt", 300, 10, None, &[&[b'a'; 256], &[b'b'; 10]])?.0 != Some(Ok(266)) { return Err("host short".into()); }
+        if run_case(b"/host/h.txt", 260, 10, None, &[&[b'a'; 256], &[b'b'; 5]])?.0 != Some(Err(Code::TooLarge)) { return Err("host over".into()); }
+        let (lz, y) = run_case(b"/lz.txt", 700, 1, Some(&payload), &[])?;
+        if lz != Some(Ok(700)) || y == 0 { return Err(format!("lazy: {lz:?} y={y}")); }
+        let mut f = Fiber::spawn(sh, None, &Opts { script: b":", ..Opts::default() }).map_err(|e| format!("{e:?}"))?;
+        struct RawProbe;
+        impl CmdFrame for RawProbe {
+            fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                Err(Fail::RawLimit { text: bytes_in(b"awk: record limit exceeded (3)", ctx.live_budget())?, limit: "maxAwkIterations" })
+            }
+        }
+        f.active = Some(dyn_frame(KBox::try_new_in(RawProbe, f.live_budget()).map_err(|(_, e)| format!("{e:?}"))?));
+        let Step::Done(res) = f.run(10) else { return Err("expected Done".into()); };
+        if (res.exit, res.status, res.limit_name.as_deref()) != (126, Status::LimitExceeded, Some("maxAwkIterations")) { return Err("raw limit".into()); }
+        Ok(())
+    }
 }
