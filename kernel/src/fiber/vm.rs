@@ -100,7 +100,7 @@ mod program_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "test-commands"))]
 #[path = "nested_tests.rs"]
 mod nested_tests;
 #[cfg(test)]

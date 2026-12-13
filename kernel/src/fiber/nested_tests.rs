@@ -1,5 +1,6 @@
 //! Native unit tests for L9a-2 S1 (§3.1, §3.2): same-fiber nested argv entry, return and unwind.
-//! The requester is the test-only `__nested`/`__nestede` command, so nothing here ships.
+//! The requester is the test-only `__nested`/`__nestede` command, so nothing here ships and the
+//! module needs `--features test-commands`.
 use super::super::*;
 use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, HostKind, HostStat, Ok_, Op, Vfs};
 use crate::shell::{Config, Shell, G_HOST_FS};
