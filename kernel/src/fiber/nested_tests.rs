@@ -363,3 +363,11 @@ fn nested_depth_charges_the_inner_scope() {
     assert_eq!(r.limit.as_deref(), Some("maxExecDepth"));
     assert_eq!((r.exit, r.status, r.out.as_str()), (126, Status::LimitExceeded, ""));
 }
+
+/// 11: the child scope's command word never reaches the caller's shell functions (§3.1).
+#[test]
+fn nested_lookup_skips_functions() {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run_fuel(sh, "f() { echo fn; }; __nested f; echo \" st=$?\"", 1);
+    assert_eq!((r.out.as_str(), r.err.as_str()), (" st=127\n", "bash: f: command not found\n"));
+}
