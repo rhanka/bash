@@ -164,11 +164,11 @@ mod tests {
     fn options_precedence_and_byte_stdin() -> TRes {
         for (argv, stdin, want_out, want_err, want_exit) in [
             (&[b"--bad".as_slice(), b"--version", b"--", b"--help"][..], None, super::HELP.as_bytes(), b"".as_slice(), 0),
-            (&[b"-uc", b"--version"][..], None, b"diff (just-bash)\n".as_slice(), b"".as_slice(), 0),
-            (&[b"--help=x", b"--version"][..], None, b"".as_slice(), b"diff: unrecognized option '--help=x'\n".as_slice(), 1),
-            (&[b"-uc"][..], None, b"".as_slice(), b"diff: conflicting output style options\ndiff: Try 'diff --help' for more information.\n".as_slice(), 2),
-            (&[b"-s", b"-", b"-"][..], Some(b"\xff\n".as_slice()), b"Files - and - are identical\n".as_slice(), b"".as_slice(), 0),
-            (&[b"-", b"/b"][..], Some(b"\xff\n".as_slice()), b"1c1\n< \xff\n---\n> \xfe\n".as_slice(), b"".as_slice(), 1),
+            (&[b"-uc".as_slice(), b"--version"][..], None, b"diff (just-bash)\n".as_slice(), b"".as_slice(), 0),
+            (&[b"--help=x".as_slice(), b"--version"][..], None, b"".as_slice(), b"diff: unrecognized option '--help=x'\n".as_slice(), 1),
+            (&[b"-uc".as_slice()][..], None, b"".as_slice(), b"diff: conflicting output style options\ndiff: Try 'diff --help' for more information.\n".as_slice(), 2),
+            (&[b"-s".as_slice(), b"-", b"-"][..], Some(b"\xff\n".as_slice()), b"Files - and - are identical\n".as_slice(), b"".as_slice(), 0),
+            (&[b"-".as_slice(), b"/b"][..], Some(b"\xff\n".as_slice()), b"1c1\n< \xff\n---\n> \xfe\n".as_slice(), b"".as_slice(), 1),
         ] {
             let mut f = fiber_with(0, &[], |v| wf(v, b"/b", &[0xfe, 0x0a]))?;
             let (out, err, exit) = run_diff(&mut f, argv, stdin)?;
