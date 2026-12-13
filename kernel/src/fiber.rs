@@ -1,6 +1,6 @@
 //! One exec: a resumable VM, its pipe streams and the epoch-checked resource boundary.
 #![forbid(unsafe_code)]
-use crate::cmd::{CmdCtx, CmdFrame, CmdPoll};
+use crate::cmd::{CmdCtx, CmdFrame, CmdPoll, VfsAccess};
 use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, Code};
 use crate::limits::{
     self, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_COMMAND_COUNT, I_EXEC_DEPTH, I_FS_BYTES, I_INPUT_BYTES,
@@ -410,6 +410,7 @@ pub struct Fiber {
     pub(crate) nested_env: Option<Env>,
     pub(crate) nested_deadline: Option<u64>,
     pub(crate) elapsed_ms: u64,
+    pub(crate) time_vfs: Option<VfsAccess>,
     vm: Vm,
     pub(crate) active: Option<KBox<dyn CmdFrame>>,
     #[cfg(feature = "test-commands")]
@@ -602,6 +603,7 @@ impl Fiber {
             nested_env: None,
             nested_deadline: None,
             elapsed_ms: 0,
+            time_vfs: None,
             active: None,
             #[cfg(feature = "test-commands")]
             active_test: None,
@@ -1891,6 +1893,7 @@ impl Fiber {
         self.shopt = ShoptOpts::default();
         self.script = None;
         self.nested_deadline = None;
+        self.time_vfs = None;
         self.active = None;
         #[cfg(feature = "test-commands")]
         {

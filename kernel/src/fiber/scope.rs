@@ -391,6 +391,7 @@ impl Fiber {
             }
             self.vm.exit_script = false;
             self.vm.early_exit = false;
+            self.time_vfs = None;
         });
     }
 
@@ -398,6 +399,7 @@ impl Fiber {
     /// substitutions and prefix assignments so a fatal end leaves no leaked variable.
     #[inline(never)]
     pub(in super::super) fn unwind_scopes(&mut self, exit: i32) {
+        self.time_vfs = None;
         let mut swapped = false;
         reserve_scope(|| {
             if let Some(mut simple) = self.vm.simple.take() {
