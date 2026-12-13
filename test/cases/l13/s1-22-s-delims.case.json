@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-22-s-delims",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo abc | sed 's|b|\\||'"
+    },
+    {
+      "script": "echo abc | sed 's,b,\\,,'"
+    },
+    {
+      "script": "echo a/c | sed 's/[/]/x/'"
+    },
+    {
+      "script": "echo abc | sed 's/b/\\//'"
+    },
+    {
+      "script": "sed s a.txt"
+    },
+    {
+      "script": "sed s/a a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "substitution delimiters"
+}

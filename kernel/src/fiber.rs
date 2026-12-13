@@ -1964,7 +1964,9 @@ mod testcmd;
 mod complete;
 mod completion;
 mod file_pred;
+mod getopts;
 mod history;
+mod let_builtin;
 #[cfg(test)]
 mod history_tests;
 mod predicate;

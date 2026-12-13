@@ -1,0 +1,6 @@
+{ "id": "l16a2/22-invalid-utf8", "title": "Expected divergence (V-L16a2-1): invalid UTF-8 bytes preserved instead of U+FFFD", "tags": ["l16a2","diff","bytes","divergence","V-L16a2-1"], "divergence": "V-L16a2-1", "cwd": "/"
+, "files": {"/bad1":{"base64":"/wo="},"/bad1b":{"base64":"/wo="},"/bad2":{"base64":"/go="}}
+, "steps": [
+  {"script":"diff bad1 bad2"},
+  {"script":"diff bad1 bad1b"}
+]}

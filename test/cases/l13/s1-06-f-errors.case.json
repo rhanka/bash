@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-06-f-errors",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -f nof a.txt"
+    },
+    {
+      "script": "sed -f - a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "missing and dash script files"
+}

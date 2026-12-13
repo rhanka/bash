@@ -1,0 +1,12 @@
+{
+  "id": "l6a/62-unset-prefix-peel-scope",
+  "title": "unset: retiring an inner cell also peels the call prefix when an outer cell survives",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "x=G; h(){ unset x; echo \"h:$x\"; }; m(){ local x=M; h; echo \"m:$x\"; }; f(){ local x=F; x=T m; echo \"f:$x\"; }; f; echo \"top:$x\""
+    }
+  ]
+}
