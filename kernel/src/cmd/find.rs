@@ -813,3 +813,104 @@ impl Find {
         self.stats.results_found = self.stats.results_found.saturating_add(1);
         Ok(())
     }
+
+    #[inline(never)]
+    fn root_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        match reply {
+            Ok(VfsReply::Info(stat)) => {
+                self.stats.stat_calls = self.stats.stat_calls.saturating_add(1);
+                let b = ctx.live_budget().clone();
+                let display = bytes_in(self.root_disp.as_slice(), &b)?;
+                let tag = node_tag(0, stat.kind, false, false);
+                self.pending = Some((display, tag));
+                self.stat_done = false;
+                self.read_done = false;
+                self.stats.node_count = 0;
+                self.stats.readdir_calls = 0;
+                self.stats.eval_calls = 0;
+                self.stats.results_found = 0;
+                self.count_node(ctx, 0)?;
+                if self.has_empty {
+                    self.stat_done = true;
+                    let empty = stat.kind != Kind::Dir && stat.size == 0;
+                    if let Some((_, tag)) = self.pending.as_mut() {
+                        *tag = node_tag(0, stat.kind, empty, false);
+                    }
+                }
+                self.phase = PH_NODE;
+                Ok(())
+            }
+            Ok(_) => {
+                self.root_diag(ctx, Code::Io)?;
+                self.phase = PH_ROOT;
+                Ok(())
+            }
+            Err(code) => {
+                self.root_diag(ctx, code)?;
+                self.phase = PH_ROOT;
+                Ok(())
+            }
+        }
+    }
+
+    fn stat_reply(&mut self, _ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        self.stats.stat_calls = self.stats.stat_calls.saturating_add(1);
+        self.stat_done = true;
+        if let (Ok(VfsReply::Info(stat)), Some((_, tag))) = (reply, self.pending.as_mut()) {
+            let empty = stat.kind != Kind::Dir && stat.size == 0;
+            let depth = tag_depth(*tag);
+            *tag = node_tag(depth, stat.kind, empty, false);
+        }
+        self.phase = PH_NODE;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn read_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        self.read_done = true;
+        self.entries.clear();
+        if let Ok(VfsReply::Entries(entries)) = reply {
+            self.stats.readdir_calls = self.stats.readdir_calls.saturating_add(1);
+            ctx.charge_work(1 + entries.len() as u64)?;
+            for entry in entries.as_slice() {
+                self.entries.try_push((bytes_in(entry.0.as_slice(), ctx.live_budget())?, entry.1))?;
+            }
+            sort_entries(self.entries.as_mut_slice());
+            let empty = self.entries.is_empty();
+            if let Some((_, tag)) = self.pending.as_mut() {
+                let (depth, kind) = (tag_depth(*tag), tag_kind(*tag));
+                *tag = node_tag(depth, kind, empty, tag_post(*tag));
+            }
+        }
+        self.phase = PH_NODE;
+        Ok(())
+    }
+}
+
+/// Appends the implicit AND of adjacency, reducing the tighter pending operators first.
+fn push_and(
+    ops: &mut KVec<(KBytes, u32)>,
+    parts: &mut KVec<(KBytes, u32)>,
+    prog: &mut KVec<(KBytes, u32)>,
+    b: &Budget,
+) -> Result<(), Fail> {
+    while let Some((_, op)) = ops.as_slice().last() {
+        if *op == OPS_OPEN || *op < OPS_AND {
+            break;
+        }
+        reduce(ops, parts, prog, b)?;
+    }
+    Ok(ops.try_push((KBytes::new_in(b), OPS_AND))?)
+}
+
+/// One `-name`/`-iname` match against the budgeted glob engine, charging its work units.
+fn glob_hit(ctx: &mut CmdCtx<'_>, glob: &CompiledGlob, subject: &[u8]) -> Result<bool, Fail> {
+    let b = ctx.live_budget().clone();
+    let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
+    match glob.is_match(subject, &b, &mut charge) {
+        Ok(hit) => Ok(hit),
+        Err(GlobError::Mem(err)) => Err(err.into()),
+        Err(GlobError::FuelExhausted) => Err(Fail::Work),
+        Err(_) => Ok(false),
+    }
+}
