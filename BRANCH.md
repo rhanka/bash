@@ -31,14 +31,16 @@ Implement and register `timeout` (L9a-2 slice S5) on top of S1–S4's same-fiber
   - Declare exception ID `L9a2S5-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
 
 ## Feedback Loop
-- None yet.
+- Size measurements (`kernel.core.wasm` gzip-9): S4 baseline `544231` B -> pre-merge S5 `546924` B (`+2693` B) -> post-`origin/main`-merge S5 `547439` B (cap `570839` B; `+3208` B over S4).
+- `make size` caps & rules (merged `origin/main` vs PR): `core=547439/570839`, `eager=22473/23501`, `lazy=9510/9530`, `js-graph=31983/33031`, `p-total=658922/683370`, `p-cold=569912/594340`, `R4=3573/3599`, `r1=42/49`, `r3=41/61`, `r5=0/6`, `r6=21/21`, `r10=266/266` (`compareBase` fails against unmerged `origin/main` where S1–S4 are absent).
+- Validation: `cmd::cmd_timeout::tests` (2/2), `cmd::tests::registry_is_sorted_and_unique` (1/1), `fiber::vm::nested_tests` (24/24), `node --test` S1–S5 parity + registry/coverage/membrane (91 passed, 0 failed, 1 intentional S3 skip), `check-attribution`, `check-no-python`, `check-no-deps` OK.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm local clone `tmp/lane-clone`, disk symlinks, and scope boundaries.
-- [ ] **Lot 1 — S5 oracle cases (`19..23`)**
-  - [ ] Write `test/cases/l9a2-s5/*.case.json` and record snapshots with `adapter-just-bash.mjs`.
-- [ ] **Lot 2 — Kernel implementation (`timeout`, `sleep`, fiber/VM deadline & capture)**
-  - [ ] Implement `kernel/src/cmd/timeout.rs`, `sleep.rs` integration, fiber-local `elapsed_ms`, and `Frame::Nested` capture/unwind.
-- [ ] **Lot 3 — Unit tests, parity, registry updates & size gate**
-  - [ ] Add unit tests, `test/parity/l9a2-s5.test.mjs`, update registry assertions, merge `origin/main`, and verify `make size`.
+- [x] **Lot 1 — S5 oracle cases (`19..23`)**
+  - [x] Write `test/cases/l9a2-s5/*.case.json` and record snapshots with `adapter-just-bash.mjs` (`19..22`, direct tests for Case 23).
+- [x] **Lot 2 — Kernel implementation (`timeout`, `sleep`, fiber/VM deadline & capture)**
+  - [x] Implement `kernel/src/cmd/timeout.rs`, `sleep.rs` integration, fiber-local `elapsed_ms`, and `Frame::Nested` capture/unwind.
+- [x] **Lot 3 — Unit tests, parity, registry updates & size gate**
+  - [x] Add unit tests, `test/parity/l9a2-s5.test.mjs`, update registry assertions, merge `origin/main`, and verify `make size`.
