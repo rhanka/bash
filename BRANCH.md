@@ -52,3 +52,12 @@ set of 4.9 and the calibration cases of 4.5, so that every later lot measures on
   and single line, no output beyond the statements before it, no entry the case does not hold — and a
   `fail` otherwise (B3). Lot gate: `node --test proto/bc/test/*.test.mjs` 24 of 25 with the frozen set
   skipped, replay 242 of 242 on `cur`, `511,518 B` gzip-9 and `3,474` panic sites, delta 0.
+- [x] **Lot 7 — Review fix round 4**: the blocking findings of the fourth review. A rejection of 3.6 is
+  read at the boundary its stage places: `statements` splits a script at its top-level statements and
+  `boundaryOf` names the first one the build's stage does not hold; the statements before it answer to
+  today's core on the truncated case, so no output and no entry of a statement that was never reached
+  counts as the contract's own, and a rejection whose boundary cannot be established is a `fail` (B3).
+  The steps that completed before the rejected one are compared with their committed expectation instead
+  of being discarded (B3), and a snapshot that declares no tree no longer accepts arbitrary filesystem
+  changes (B3). Lot gate: `node --test proto/bc/test/*.test.mjs` 27 tests, 26 pass with the frozen set
+  skipped, `511,518 B` gzip-9 and `3,474` panic sites, delta 0.
