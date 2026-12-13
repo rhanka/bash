@@ -2038,6 +2038,12 @@ impl Fiber {
                 } else {
                     self.command_error(name, b"command not found", 127)?;
                 }
+                // `builtin` resolved and ran: its status replaces the scope (§5.8.1 Case A/C), so
+                // the failure is not an `exec` resolution failure and the traps do not fire.
+                if replace && only {
+                    self.vm.frames.try_push(Frame::ExecEnd)?;
+                    return Ok(Some(Flow::Next));
+                }
                 return self.exec_resolution_failure(replace).map(Some);
             }
         }

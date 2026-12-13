@@ -175,3 +175,16 @@ trap 'echo CHILD_EXIT' EXIT
   assert.equal(r.stdout, [1, 2].map(i => `L=2|EX=1|UN=u|10=p10|-=hBs\nfn:127\nloc:1\nret:1\nCHILD_EXIT\niter:${i}:0\n`).join("") + "PARENT_EXIT\n");
   assert.equal(r.stderr, "bash: local: can only be used in a function\nbash: return: can only `return' from a function or sourced script\n".repeat(2));
 });
+
+test("L6a-3 case 71 replaces the scope with the builtin's own failure", async () => {
+  const steps = [
+    ["shopt -s execfail; trap 'echo NO_EXIT' EXIT; trap 'echo NO_ERR' ERR; exec builtin nosuch; echo no", "", "bash: builtin: nosuch: not a shell builtin\n", 1],
+    ["trap 'echo NO_EXIT' EXIT; exec builtin caller; echo no", "", "bash: caller: command not found\n", 127],
+    ["exec builtin echo ok; echo no", "ok\n", "", 0],
+    ["exec command nosuch; echo no", "", "bash: nosuch: command not found\n", 127],
+  ];
+  for (const [script, stdout, stderr, exitCode] of steps) {
+    const r = await new Bash().exec(script);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], [stdout, stderr, exitCode], script);
+  }
+});
