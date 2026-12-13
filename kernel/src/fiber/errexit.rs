@@ -18,7 +18,7 @@ impl Fiber {
         for f in self.vm.frames.iter().rev() {
             match f {
                 Frame::PipelineEnd { in_cond, negated, .. } => return *in_cond || *negated,
-                Frame::StageEnd(e) => return e.in_cond, Frame::SubstEnd(_) => return false, _ => {}
+                Frame::StageEnd(e) => return e.in_cond, Frame::SubstEnd(_) | Frame::Nested { .. } => return false, _ => {}
             }
         }
         false
@@ -101,7 +101,7 @@ impl Fiber {
         Ok(())
     }
     fn has_isolation_frame(&self) -> bool {
-        self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)))
+        self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::Nested { .. }))
     }
     fn is_body_boundary(frame: &Frame) -> bool {
         match frame {
@@ -125,6 +125,9 @@ impl Fiber {
             Fail::LexerFatal { line, msg } if catch => {
                 let l = number(i64::from(line));
                 self.diag(&[b"line ", l.bytes(), b": ", &msg], 2)?; self.finish_scope_fail(2)
+            }
+            Fail::DeferredSyntax(msg) if catch => {
+                self.diag(&[b"syntax error: Parse error at 1:1: ", &msg], 2)?; self.finish_scope_fail(2)
             }
             other => Err(other),
         }

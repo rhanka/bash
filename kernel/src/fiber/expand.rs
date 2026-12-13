@@ -60,7 +60,7 @@ impl<'a> Expander<'a> {
                     return Err(Fail::BadSubstitution(bytes_in(name, &f.live)?));
                 }
                 match parse_u64(name) {
-                    Some(0) => Value::Text(b"bash"),
+                    Some(0) => f.env.position(b"0").map_or(Value::Text(b"bash"), Value::Env),
                     Some(n) if f.positional_arg(n).is_some() => Value::Arg(n as usize - 1),
                     _ => Value::Text(b""),
                 }
@@ -82,7 +82,7 @@ impl<'a> Expander<'a> {
                 .get(name)
                 .is_some_and(|e| !check_empty || !e.value.is_empty()),
             _ => match parse_u64(name) {
-                Some(0) => true,
+                Some(0) => f.env.get(b"0").map_or(true, |e| !check_empty || !e.value.is_empty()),
                 Some(n) => f.positional_arg(n).is_some_and(|v| !check_empty || !v.is_empty()),
                 _ => false,
             },
