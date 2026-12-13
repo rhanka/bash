@@ -32,11 +32,15 @@ Slice S4 of lot L14a (AWK core): register the `awk` command (`kernel/src/cmd/awk
   - `kernel/src/cmd/mod.rs`
   - `kernel/src/fs.rs`
   - `kernel/src/fiber.rs`
+  - `kernel/src/format/printf.rs`
+  - `kernel/src/cmd/support/mod.rs`
 
 ## Feedback Loop
 - `BR14a-EX1` (`kernel/src/cmd/mod.rs`): Remove temporary `mod awk;` declaration, update `COVERAGE_FEATURES.len()` assertion (`334 -> 336`), add opt-in `VfsAccess::read_all_metered` (§4.2) and `CmdFrame::release` default no-op for cancellation cleanup. Affected callers: `read_all` callers keep unchanged contract; `CmdFrame` impls inherit no-op `release`. Rollback: revert `cmd/mod.rs` hunk.
 - `BR14a-EX2` (`kernel/src/fs.rs`): Add `lazy_budget_routed` / `commit_lazy_routed` helpers for metered chunked lazy body publication (§4.2). Affected callers: `materialize_routed` shares commit helper with unchanged semantics. Rollback: revert `fs.rs` hunk.
 - `BR14a-EX3` (`kernel/src/fiber.rs`): Add `Fail::RawLimit { text, limit }` so AWK runtime limit diagnostics emit without the automatic `"bash: "` prefix (§5.8), and call `frame.release()` on `Fiber::finish`. Affected callers: existing `Fail::CmdLimit` callers unchanged. Rollback: revert `fiber.rs` hunk.
+- `BR14a-EX4` (`kernel/src/format/printf.rs`): Outline/deduplicate `format_awk_printf` helpers (`push_awk_bytes`, `awk_str`, `strip_awk_g_zeros`, `finish_awk_num`, `map_awk_float_err`) to cut code size and R6 footprint without behaviour change. Affected callers: `awk` `OFMT` formatting. Rollback: revert `format/printf.rs` hunk.
+- `BR14a-EX5` (`kernel/src/cmd/support/mod.rs`): Expose shared `build_limit` helper for `Fail::RawLimit` / `Fail::CmdLimit` so `awk` reuses `support` limit formatting and `write_stderr_parts` instead of local copies. Affected callers: `support::limit` callers unchanged. Rollback: revert `support/mod.rs` hunk.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**: confirm `feat/l14a-s4` and scope boundaries.
