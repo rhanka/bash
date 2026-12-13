@@ -124,3 +124,10 @@ argv through the existing resolver/builtin/invoke paths and hands the wrapper ex
   - [x] The R2 note on partial-read cursors has no reachable command on this base (`read` and
         `mapfile` are still unimplemented PRE entries, and `head` pulls whole input chunks), so the
         shared-cursor evidence stays test 07; noted in `tmp/REPORT-fix-r2.md`.
+- [x] **Lot 8 — Review 163 R3 (blocking findings)**
+  - [x] Read the final child status after the EXIT handler and continue command lookup when a
+        builtin is unavailable. Park the return phase before a builtin can unwind.
+  - [x] Contain fatal errors, invalid loop jumps, variable scope scans and subshell loop detection
+        at the nested boundary. Restore parked wrapper state during fatal unwind.
+  - [x] Record the reference probes and test the real same-fiber requester at fuel 1. Reuse V29
+        for traps and register the pre-existing builtin and lexer gaps as V65 and V66.
