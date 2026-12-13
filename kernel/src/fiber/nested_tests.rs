@@ -414,3 +414,69 @@ fn div_v64_executable_files_wait_for_l6a_3() {
         assert_eq!((r.out.as_str(), r.err.as_str(), r.exit), (out, err, exit), "{script}");
     }
 }
+
+#[test]
+fn nested_review_r3_returns_the_child_status() -> Result<(), String> {
+    let cases = [
+        (
+            r#"__nested eval "trap 'echo bye:\$?; exit 9; echo nope' EXIT; exit 3"; echo "wrapper:$?""#,
+            "bye:3\nwrapper:9\n",
+            "",
+        ),
+        ("__nested command echo hi; echo st=$?", "st=127\n", "bash: command: command not found\n"),
+        ("__nested read R; echo st=$?", "st=127\n", "bash: read: command not found\n"),
+        ("__nested eval 'readonly R=1; R=2'; echo wrapper:$?", "wrapper:1\n", "bash: R: readonly variable\n"),
+        (r#"__nested eval 'echo "${UNDEF?missing}"'; echo wrapper:$?"#, "wrapper:1\n", "bash: missing\n"),
+        (
+            "__nested eval 'for i in 1; do break bad; done'; echo wrapper:$?",
+            "wrapper:128\n",
+            "bash: break: bad: numeric argument required\n",
+        ),
+        ("__nested eval 'readonly R=1; : {R}>/out'; echo wrapper:$?", "wrapper:1\n", "bash: R: readonly variable\n"),
+        (
+            "set -o posix; __nested set -o badopt; echo st=$?",
+            "st=1\n",
+            "bash: set: badopt: invalid option name\n",
+        ),
+        (
+            "set -o posix; for i in 1 2; do __nested set -o badopt; echo wrapper:$i:$?; done",
+            "wrapper:1:1\nwrapper:2:1\n",
+            "bash: set: badopt: invalid option name\n",
+        ),
+    ];
+    for (script, out, err) in cases {
+        for fuel in [1, 100_000] {
+            let (sh, _) = shell(&[], &[("maxExecDepth", 1)], 0);
+            let r = run_fuel(sh, script, fuel);
+            let diagnostic_matches = if script.contains("badopt") {
+                r.err.matches(err).count() == out.lines().count()
+                    && !r.err.contains("command not found")
+            } else {
+                r.err == err
+            };
+            if r.out != out || !diagnostic_matches || (r.exit, r.status) != (0, Status::Completed) {
+                return Err(format!("{script} (fuel {fuel}): {:?}, {:?}, {}", r.out, r.err, r.exit));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_review_r3_preserves_the_wrapper_frames() -> Result<(), String> {
+    let cases = [
+        ("X=outer; f() { local X=local_f; g; }; g() { __nested eval 'unset X'; }; f; echo after:$X", "after:outer\n"),
+        ("X=outer; f() { __nested eval 'unset X'; }; X=temp f; echo after:$X", "after:outer\n"),
+        ("for i in 1; do __nested eval '( break; echo child_after )'; done", "child_after\n"),
+        ("for i in 1; do __nested eval '( break; echo stage_after ) | cat'; done", "stage_after\n"),
+        ("for i in 1; do __nested eval '( break; echo redir_after ) >/f'; cat /f; done", "redir_after\n"),
+    ];
+    for (script, out) in cases {
+        let (sh, _) = shell(&[], &[], 0);
+        let r = run_fuel(sh, script, 1);
+        if (r.out.as_str(), r.err.as_str(), r.exit) != (out, "", 0) {
+            return Err(format!("{script}: {:?}, {:?}, {}", r.out, r.err, r.exit));
+        }
+    }
+    Ok(())
+}
