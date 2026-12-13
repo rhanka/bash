@@ -1107,10 +1107,6 @@ pub fn format_awk_printf(
     let mut i = 0usize;
     let mut steps = 0usize;
 
-    let push_bytes = |out: &mut KVec<u8>, slice: &[u8], steps: &mut usize, work: &mut dyn FnMut(u64) -> Result<(), ()>| {
-        push_awk_bytes(out, slice, steps, work, max_bytes)
-    };
-
     while i < fmt.len() {
         awk_step(&mut steps, work, max_bytes)?;
 
@@ -1124,15 +1120,15 @@ pub fn format_awk_printf(
                     other => other,
                 };
                 if fmt[i + 1].is_ascii() {
-                    push_bytes(&mut out, &[ch], &mut steps, work)?;
+                    push_awk_bytes(&mut out, &[ch], &mut steps, work, max_bytes)?;
                     i += 2;
                 } else {
                     let (_, len) = next_utf8_recovery(&fmt[i + 1..]);
-                    push_bytes(&mut out, &fmt[i + 1..i + 1 + len], &mut steps, work)?;
+                    push_awk_bytes(&mut out, &fmt[i + 1..i + 1 + len], &mut steps, work, max_bytes)?;
                     i += 1 + len;
                 }
             } else {
-                push_bytes(&mut out, b"\\", &mut steps, work)?;
+                push_awk_bytes(&mut out, b"\\", &mut steps, work, max_bytes)?;
                 i += 1;
             }
             continue;
@@ -1140,18 +1136,18 @@ pub fn format_awk_printf(
 
         if fmt[i] != b'%' {
             let (_, len) = next_utf8_recovery(&fmt[i..]);
-            push_bytes(&mut out, &fmt[i..i + len], &mut steps, work)?;
+            push_awk_bytes(&mut out, &fmt[i..i + len], &mut steps, work, max_bytes)?;
             i += len;
             continue;
         }
 
         if i + 1 >= fmt.len() {
-            push_bytes(&mut out, b"%", &mut steps, work)?;
+            push_awk_bytes(&mut out, b"%", &mut steps, work, max_bytes)?;
             i += 1;
             continue;
         }
         if fmt[i + 1] == b'%' {
-            push_bytes(&mut out, b"%", &mut steps, work)?;
+            push_awk_bytes(&mut out, b"%", &mut steps, work, max_bytes)?;
             i += 2;
             continue;
         }
@@ -1228,7 +1224,7 @@ pub fn format_awk_printf(
         }
 
         if j >= fmt.len() {
-            push_bytes(&mut out, &fmt[dir_start..], &mut steps, work)?;
+            push_awk_bytes(&mut out, &fmt[dir_start..], &mut steps, work, max_bytes)?;
             break;
         }
 
@@ -1240,7 +1236,7 @@ pub fn format_awk_printf(
             spec,
             b's' | b'd' | b'i' | b'o' | b'x' | b'X' | b'f' | b'e' | b'E' | b'g' | b'G' | b'c'
         ) {
-            push_bytes(&mut out, &fmt[dir_start..dir_end], &mut steps, work)?;
+            push_awk_bytes(&mut out, &fmt[dir_start..dir_end], &mut steps, work, max_bytes)?;
             i = dir_end;
             continue;
         }

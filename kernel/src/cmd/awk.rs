@@ -29,6 +29,7 @@ struct Frame {
 }
 
 impl Frame {
+    #[inline(never)]
     fn release_all(&mut self) {
         let o = &mut *self.owned;
         o.args.clear(); o.args.shrink_to_fit(); o.v_ixs.clear(); o.v_ixs.shrink_to_fit();

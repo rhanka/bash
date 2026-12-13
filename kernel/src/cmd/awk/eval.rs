@@ -31,15 +31,17 @@ fn raw_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], v: Val)
 }
 
 #[inline(never)]
+fn val_num_slice<'a>(n: f64, budget: &Budget, buf: &'a mut KBytes) -> Res<&'a [u8]> {
+    let s = f64_to_js_text(n, budget).map_err(Fail::Mem)?;
+    buf.clear(); buf.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem)?;
+    Ok(buf.as_slice())
+}
+
 fn val_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], budget: &Budget, v: Val, buf: &'a mut KBytes) -> Res<&'a [u8]> {
     if let Some(s) = raw_slice(pool, rec0, strs, v) { return Ok(s); }
     match v {
         Val::Uninit => Ok(b""),
-        Val::Num(n) => {
-            let s = f64_to_js_text(n, budget).map_err(Fail::Mem)?;
-            buf.clear(); buf.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem)?;
-            Ok(buf.as_slice())
-        }
+        Val::Num(n) => val_num_slice(n, budget, buf),
         _ => Ok(b""),
     }
 }
@@ -548,15 +550,11 @@ impl<'a> Ctx<'a> {
     fn set_fail(&mut self, f: Fail) { *self.fail = f; }
     fn mem<T>(&mut self, r: Result<T, MemError>) -> ERes<T> { r.map_err(|e| self.set_fail(Fail::Mem(e))) }
     fn res<T>(&mut self, r: Res<T>) -> ERes<T> { r.map_err(|f| self.set_fail(f)) }
-    #[inline(never)]
     fn pop_v(&mut self, vals: &mut KVec<Val>) -> ERes<Val> {
         match vals.pop() { Some(v) => Ok(v), None => { self.set_fail(Fail::Mem(MemError::Overflow)); Err(()) } }
     }
-    #[inline(never)]
     fn push_v(&mut self, vals: &mut KVec<Val>, v: Val) -> ERes<()> { let r = vals.try_push(v); self.mem(r) }
-    #[inline(never)]
     fn push_t(&mut self, tasks: &mut KVec<Task>, t: Task) -> ERes<()> { let r = tasks.try_push(t); self.mem(r) }
-    #[inline(never)]
     fn push_eval(&mut self, tasks: &mut KVec<Task>, t: Task, eid: u32) -> ERes<()> {
         self.push_t(tasks, t)?;
         self.push_t(tasks, Task::Eval(eid))
@@ -624,7 +622,6 @@ impl<'a> Ctx<'a> {
         core::mem::forget(core::mem::replace(&mut self.st.print_vals, evaluated));
         r
     }
-    #[inline(never)]
     fn run_block(&mut self, start: u32, count: u16) -> ERes<()> {
         for i in 0..count as usize {
             if self.err_code != 0 { return Ok(()); }
@@ -635,7 +632,6 @@ impl<'a> Ctx<'a> {
         }
         Ok(())
     }
-    #[inline(never)]
     fn eval_cond(&mut self, e: u32) -> ERes<bool> {
         let v = eval_expr(self, e)?; let b = is_truthy(&self.st, self.prog, v); self.st.drop_val(v); Ok(b)
     }
