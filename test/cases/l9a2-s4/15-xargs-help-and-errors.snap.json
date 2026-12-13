@@ -1,0 +1,210 @@
+{
+  "case": "l9a2-s4/15-xargs-help-and-errors",
+  "caseHash": "34074a4eeb68cbd46c1702adc585d36b5aed71d2bb127f7a1243035f13fd0c3e",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "xargs - build and execute command lines from standard input\n\nUsage: xargs [OPTION]... [COMMAND [INITIAL-ARGS]]\n\nOptions:\n  -I REPLACE   replace occurrences of REPLACE with input\n  -d DELIM     use DELIM as input delimiter (e.g., -d '\\n' for newline)\n  -n NUM       use at most NUM arguments per command line\n  -P NUM       run at most NUM processes at a time\n  -0, --null   items are separated by null, not whitespace\n  -t, --verbose  print commands before executing\n  -r, --no-run-if-empty  do not run command if input is empty\n      --help   display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "xargs - build and execute command lines from standard input\nxargs - build and execute command lines from standard input\nxargs - build and execute command lines from standard input\nxargs - build and execute command lines from standard input\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "xargs: invalid option -- 'd'\nxargs: invalid option -- 'I'\nxargs: invalid option -- 'n'\nxargs: invalid option -- 'P'\n",
+      "stdout": "e1=1\ne2=1\ne3=1\ne4=1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "xargs: invalid option -- 'd'\nxargs: invalid option -- 'I'\nxargs: invalid option -- 'n'\nxargs: invalid option -- 'P'\n",
+      "stdout": "e5=1\ne6=1\ne7=1\ne8=1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "xargs: delimiter must not be empty\nxargs: replacement string must not be empty\n",
+      "stdout": "e9=1\ne10=0\ne10b=1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "xargs: invalid number for -n: '0'\nxargs: invalid number for -n: '-1'\nxargs: invalid number for -n: '1.5'\nxargs: invalid number for -n: 'abc'\nxargs: invalid number for -n: ''\n",
+      "stdout": "e11=1\ne12=1\ne13=1\ne14=1\ne15=1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "xargs: invalid number for -P: '-1'\nxargs: invalid number for -P: 'abc'\nxargs: invalid number for -P: ''\nxargs: invalid number for -P: '1a'\n",
+      "stdout": "e16=1\ne17=1\ne18=1\ne19=1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "xargs: invalid option -- 'x'\nxargs: invalid option -- 'L'\nxargs: invalid option -- 's'\nxargs: invalid option -- 'E'\nxargs: invalid option -- 'a'\nxargs: invalid option -- 'p'\nxargs: invalid option -- 'x'\nxargs: invalid option -- 'L'\n",
+      "stdout": "e20=1\ne21=1\ne22=1\ne23=1\ne24=1\ne25=1\ne26=1\ne27=1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "xargs: unrecognized option '--'\nxargs: unrecognized option '--bogus'\nxargs: unrecognized option '--delimiter=,'\nxargs: unrecognized option '--replace={}'\nxargs: unrecognized option '--max-args=1'\nxargs: unrecognized option '--max-procs=1'\n",
+      "stdout": "e28=1\ne29=1\ne30=1\ne31=1\ne32=1\ne33=1\n"
+    }
+  ]
+}

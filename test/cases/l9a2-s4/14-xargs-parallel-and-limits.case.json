@@ -1,0 +1,30 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s4/14-xargs-parallel-and-limits",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\nc\\n' | xargs -P 0 -n 1 echo"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | xargs -P 1 -n 1 echo"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | xargs -P 2 -n 1 sh -c 'if [ \"$1\" = a ]; then sleep 0.02; fi; echo \"$1\"' _"
+    },
+    {
+      "script": "printf '1\\n2\\n3\\n4\\n' | xargs -P 2 -n 2 printf '[%s,%s]\\n'"
+    },
+    {
+      "script": "printf '2\\n5\\n0\\n' | xargs -P 2 -n 1 sh -c 'exit \"$1\"' _; echo \"st=$?\""
+    }
+  ],
+  "tags": [
+    "s4",
+    "xargs"
+  ],
+  "title": "xargs -P 0/1/2 ordered output and status retention"
+}
