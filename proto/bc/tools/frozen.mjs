@@ -5,8 +5,9 @@
 // those show up as `fail`: the divergence rows of `test/parity` are what makes them expected. A
 // rejection of 3.6 counts as one only when it is the whole observable of its statement: the status and
 // the single line, nothing on standard output beyond what the statements before it print, and no entry
-// of the tree the case does not touch (`breachOf`). Otherwise the build is at fault and the case is a
-// `fail`, never an `unsupported` that would hide it.
+// of the tree the case does not touch (`breachOf`); the steps that completed before it answer to their
+// committed expectation like any other, so their streams and their effects cannot be hidden behind the
+// rejection. Otherwise the build is at fault and the case is a `fail`, never an `unsupported` that hides it.
 // Two gaps of the parity suites are mirrored here so that the reading is not polluted by them (see
 // `engineOf` and `create`).
 import { existsSync, readFileSync } from "node:fs";
@@ -49,15 +50,20 @@ function engineOf(engine, kernel) {
  * the single line on standard error, nothing more on standard output, and no entry of the tree the case
  * does not touch. The statements before it do run, so their output is a prefix of the committed step and
  * their effects are the entries the committed expectation holds; anything beyond is the build's own and
- * the case is no `unsupported`.
- * @param {{at: number, stdout: string, diff: object}} reject what the rejected step emitted and changed.
+ * the case is no `unsupported`. The steps that completed before the rejected one are read against their
+ * committed expectation first: a wrong stream or status there is the build's, never the contract's.
+ * @param {{reject: {at: number, stdout: string, diff: object}, done: object[]}} ad what the build did.
  * @param {{steps?: object[], fs?: object}} snap the committed expectation of the case.
  * @returns {string | undefined} why the rejection is not the contract's own, `undefined` when it is.
  */
-export function breachOf({ at, stdout, diff }, snap) {
-  const want = snap.steps?.[at]?.stdout ?? "";
+export function breachOf(ad, snap) {
+  const { at, stdout, diff } = ad.reject;
+  const want = snap.steps ?? [];
   const bad = [];
-  if (!want.startsWith(stdout)) bad.push(`standard output ${JSON.stringify(stdout)}`);
+  if (at >= want.length) return `the rejection of 3.6 ends step ${at} of a case of ${want.length} step(s)`;
+  const done = compare({ steps: want.slice(0, at) }, { steps: ad.done });
+  if (done.length) bad.push(formatDiffs(done));
+  if (!want[at].stdout.startsWith(stdout)) bad.push(`standard output ${JSON.stringify(stdout)}`);
   // A snapshot that declares no tree leaves nothing to read a change against; every other one holds the
   // entries the case ends with, and the step of a rejection adds none of its own.
   if (snap.fs !== undefined) {
@@ -78,9 +84,12 @@ export function adapter({ engine = "cur", kernel } = {}) {
     rejected: false,
     /** What that rejection emitted and left behind, read against the committed expectation. */
     reject: null,
+    /** The steps that did complete, as `runCase` records them: their observable is not the rejection's. */
+    done: [],
     async create(init) {
       build.rejected = false;
       build.reject = null;
+      build.done = [];
       const lim = init.engine?.executionLimits ?? {};
       const session = await sentropic.create({ ...init, engine: engineOf(init.engine, kernel) });
       // `test/parity/l4.test.mjs`: the host fs API caps a path at `maxStringLength` (EFBIG), so listing
@@ -95,7 +104,6 @@ export function adapter({ engine = "cur", kernel } = {}) {
                 throw e;
               })
           : readFs;
-      let at = 0;
       return {
         ...session,
         readFs: capped,
@@ -107,10 +115,12 @@ export function adapter({ engine = "cur", kernel } = {}) {
           // A build that does not implement the construct ends the exec with the contract of 3.6: the
           // step is recorded before it throws, so the run stays a classification and never a defect.
           if (!rejects({ exit: r.exitCode, err: r.stderr })) {
-            at++;
+            const res = { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, env: { ...r.env } };
+            if (r.stdoutKind !== undefined) res.stdoutKind = r.stdoutKind;
+            build.done.push(res);
             return r;
           }
-          build.reject = { at, stdout: r.stdout, diff: diffFs(before, await capped()) };
+          build.reject = { at: build.done.length, stdout: r.stdout, diff: diffFs(before, await capped()) };
           build.rejected = true;
           throw Object.assign(new Error("unsupported"), { code: "UNSUPPORTED" });
         },
@@ -132,7 +142,7 @@ function expectationOf(entry) {
 async function outcomeOf(ad, obj, snap) {
   const r = await runCase(ad, obj);
   if (ad.rejected) {
-    const breach = breachOf(ad.reject, snap);
+    const breach = breachOf(ad, snap);
     return breach === undefined ? { kind: "unsupported" } : { kind: "defect", reason: breach };
   }
   if (r.outcome === "ok") return { kind: "ok", result: r.result };

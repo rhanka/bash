@@ -14,6 +14,8 @@ const KERNEL_TEST = fileURLToPath(new URL("../../../dist/test/js/kernel-test/ker
 const STATUSES = ["pass", "fail", "unsupported", "defect"];
 /** The reason `breachOf` gives when a rejection of 3.6 came with something of its own. */
 const came = (with_) => `the rejection of 3.6 came with ${with_}`;
+/** A build that ended with the contract of 3.6: what its rejected step did, and the steps before it. */
+const ended = (reject, done = []) => ({ rejected: true, reject, done });
 
 test("the committed cases of l2 to l5 classify against their committed expectation", async () => {
   const results = await classify({});
@@ -46,18 +48,18 @@ test("a rejection of 3.6 is `unsupported` only when it is the whole observable o
   const removal = { "/home/user/gone": null };
   const snap = { steps: [{ stdout: "a\nb\n" }], fs: { "/home/user/f": bytes, ...removal } };
   // The statement is the first of its step and leaves nothing behind: the contract's own rejection.
-  assert.equal(breachOf({ at: 0, stdout: "", diff: {} }, snap), undefined);
+  assert.equal(breachOf(ended({ at: 0, stdout: "", diff: {} }), snap), undefined);
   // The statements before it in the same step do run, so their output is the prefix of the committed
   // step and their effect is an entry the committed tree holds.
-  assert.equal(breachOf({ at: 0, stdout: "a\n", diff: { "/home/user/f": bytes } }, snap), undefined);
-  assert.equal(breachOf({ at: 0, stdout: "", diff: removal }, snap), undefined);
+  assert.equal(breachOf(ended({ at: 0, stdout: "a\n", diff: { "/home/user/f": bytes } }), snap), undefined);
+  assert.equal(breachOf(ended({ at: 0, stdout: "", diff: removal }), snap), undefined);
   // Output the earlier statements cannot print, a file the case never holds, and a path whose committed
   // bytes differ are the build's own: the case is no `unsupported`.
-  assert.equal(breachOf({ at: 0, stdout: "zz\n", diff: {} }, snap), came(`standard output ${JSON.stringify("zz\n")}`));
-  assert.equal(breachOf({ at: 0, stdout: "", diff: { "/home/user/elsewhere": bytes } }, snap), came("files /home/user/elsewhere"));
-  assert.equal(breachOf({ at: 0, stdout: "", diff: { "/home/user/f": removal["/home/user/gone"] } }, snap), came("files /home/user/f"));
+  assert.equal(breachOf(ended({ at: 0, stdout: "zz\n", diff: {} }), snap), came(`standard output ${JSON.stringify("zz\n")}`));
+  assert.equal(breachOf(ended({ at: 0, stdout: "", diff: { "/home/user/elsewhere": bytes } }), snap), came("files /home/user/elsewhere"));
+  assert.equal(breachOf(ended({ at: 0, stdout: "", diff: { "/home/user/f": removal["/home/user/gone"] } }), snap), came("files /home/user/f"));
   // A snapshot that declares no tree says nothing about the filesystem, so nothing is read from it.
-  assert.equal(breachOf({ at: 0, stdout: "", diff: { "/home/user/any": bytes } }, { steps: [{ stdout: "" }] }), undefined);
+  assert.equal(breachOf(ended({ at: 0, stdout: "", diff: { "/home/user/any": bytes } }), { steps: [{ stdout: "" }] }), undefined);
 });
 
 test("the adapter records the rejection of 3.6 with what its statement emitted and changed", async () => {
@@ -68,18 +70,38 @@ test("the adapter records the rejection of 3.6 with what its statement emitted a
     const r = await parityCase(ad, { capture: { fs: true }, steps: [{ script }] });
     assert.equal(r.outcome, "defect", script); // the run stops at the rejected step, never a result
     assert.equal(ad.rejected, true, script);
-    return ad.reject;
+    return ad;
   };
   const quiet = "echo 'sh2: unsupported' >&2; exit 2";
-  const first = await play(quiet);
+  const first = (await play(quiet)).reject;
   assert.deepEqual([first.at, first.stdout, Object.entries(first.diff)], [0, "", []]);
   assert.equal(breachOf(await play(quiet), { steps: [{ stdout: "a\n" }] }), undefined);
-  const noisy = await play("echo hi; echo 'sh2: unsupported' >&2; exit 2");
-  assert.equal(breachOf(noisy, { steps: [{ stdout: "" }] }), came(`standard output ${JSON.stringify("hi\n")}`));
-  const wrote = await play("printf x > f; echo 'sh2: unsupported' >&2; exit 2");
+  const noisy = (await play("echo hi; echo 'sh2: unsupported' >&2; exit 2")).reject;
+  assert.equal(breachOf(ended(noisy), { steps: [{ stdout: "" }] }), came(`standard output ${JSON.stringify("hi\n")}`));
+  const wroteAd = await play("printf x > f; echo 'sh2: unsupported' >&2; exit 2");
+  const wrote = wroteAd.reject;
   assert.deepEqual(Object.keys(wrote.diff), ["/home/user/f"]);
-  assert.equal(breachOf(wrote, { steps: [{ stdout: "" }], fs: {} }), came("files /home/user/f"));
-  assert.equal(breachOf(wrote, { steps: [{ stdout: "" }], fs: wrote.diff }), undefined);
+  assert.equal(breachOf(wroteAd, { steps: [{ stdout: "" }], fs: {} }), came("files /home/user/f"));
+  assert.equal(breachOf(wroteAd, { steps: [{ stdout: "" }], fs: wrote.diff }), undefined);
+});
+
+test("the steps that completed before a rejection answer to their committed expectation", async () => {
+  // The observable of a completed step is not the rejection's: a build that printed something else there
+  // is at fault, and the case is a `fail` rather than an `unsupported` that would hide it.
+  const ad = adapter({ engine: "sh2" });
+  const steps = [{ script: "echo one" }, { script: "echo 'sh2: unsupported' >&2; exit 2" }];
+  assert.equal((await parityCase(ad, { capture: { fs: true }, steps })).outcome, "defect");
+  assert.equal(ad.rejected, true);
+  assert.deepEqual(ad.done.map((s) => s.stdout), ["one\n"]);
+  assert.equal(ad.reject.at, 1);
+  const snap = { steps: [{ ...ad.done[0] }, { stdout: "" }] };
+  assert.equal(breachOf(ad, snap), undefined);
+  const wrong = { steps: [{ ...snap.steps[0], stdout: "two\n" }, snap.steps[1]] };
+  assert.match(breachOf(ad, wrong), /came with steps\[0\]\.stdout: first difference/);
+  const status = { steps: [{ ...snap.steps[0], exitCode: 1 }, snap.steps[1]] };
+  assert.match(breachOf(ad, status), /came with steps\[0\]\.exitCode/);
+  // A rejection that ends a step the committed expectation does not hold is no reading of the build.
+  assert.match(breachOf(ad, { steps: [{ stdout: "" }] }), /^the rejection of 3\.6 ends step 1/);
 });
 
 test("the frozen replay set of 3.7 loads its ids once lot BC-0 has committed them", async (t) => {
