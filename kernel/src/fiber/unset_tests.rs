@@ -220,6 +220,43 @@ fn unset_valueless_local_keeps_the_prefix_pending() -> Result<(), String> {
 }
 
 #[test]
+fn unset_valueless_local_written_later_reveals_nothing() -> Result<(), String> {
+    // Only a declaration gives a local its own value: `local x` followed by a plain write updates
+    // the binding but leaves the local value-less, so the `unset` wipes it and exposes no pre-call
+    // binding, unlike `local x=L` (Case 64 step 2) and exactly as the oracle does (Case 65).
+    check(
+        "x=G; f(){ local x; x=L; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\"",
+        0,
+        "in:[u]\nout:G\n",
+        "",
+    )?;
+    check(
+        "x=G; f(){ local -a x=(L); unset x; echo \"in:[${x[0]-u}]\"; }; x=T f; echo \"out:$x\"",
+        0,
+        "in:[u]\nout:G\n",
+        "",
+    )?;
+    check(
+        "x=G; f(){ local x; x[0]=L; unset x; echo \"in:[${x[0]-u}]\"; }; x=T f; echo \"out:$x\"",
+        0,
+        "in:[u]\nout:G\n",
+        "",
+    )
+}
+
+#[test]
+fn unset_repeat_after_a_reveal_stops_at_the_retired_cell() -> Result<(), String> {
+    // Case 66: the first `unset` retires inner's own cell and keeps the `x=T inner` entry for the
+    // return; the second stops at that retired cell, so `outer` keeps its local value.
+    check(
+        "x=G; outer(){ local x=O; inner(){ local x=I; echo \"$x\"; unset x; unset x; }; x=T inner; echo \"outer:[${x-u}]\"; }; outer; echo \"out:$x\"",
+        0,
+        "I\nouter:[O]\nout:G\n",
+        "",
+    )
+}
+
+#[test]
 fn unset_prefix_reveal_ignores_a_set_test() -> Result<(), String> {
     // `[[ -v x ]]` does not materialise the local's value, so the unset still wipes it.
     check(
@@ -339,7 +376,7 @@ fn unset_cross_frame_retire_then_peel_charges_the_pair_before_mutating() -> Resu
 fn unset_prefix_reveal_charges_the_pair_before_mutating() -> Result<(), String> {
     // §4.2 (S3/S4) with §5.5.1 item 3 and Case 64: retiring a valued local and writing the pre-call
     // binding back is one pre-charge, so a budget that affords the retire alone leaves the local at
-    // its own value. The charge is two units, hence `u64::MAX` overflows and `0` succeeds.
+    // its own value. The charge is two units, hence `cap - 1` fails and `0` succeeds.
     let script = b"x=G; f(){ local x=L; : \"$x\"; while :; do :; done; }; x=T f";
     let arg = |f: &Fiber| bytes_in(b"x", &f.live).map_err(|e| format!("{e:?}"));
     let mut f = spawn(&[], script).ok_or("the script must spawn")?;
@@ -361,9 +398,10 @@ fn unset_prefix_reveal_charges_the_pair_before_mutating() -> Result<(), String> 
     if local != Some(b"L".as_slice()) {
         return Err(String::from("the local must hold its own value before the unset"));
     }
-    f.work.set(u64::MAX);
+    let cap = f.shell.lim.vals[crate::limits::I_WORK_UNITS];
+    f.work.set(cap - 1);
     if !matches!(f.exec_unset(std::slice::from_ref(&a)), Err(Fail::Work)) {
-        return Err(String::from("an exhausted budget must fail the retire+reveal pair"));
+        return Err(String::from("one unit is affordable, so the retire+reveal pair must fail"));
     }
     let still = f.env.get(b"x").map(|c| c.value.as_slice());
     if still != Some(b"L".as_slice()) || tombstone(&f) {
