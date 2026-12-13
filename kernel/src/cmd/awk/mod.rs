@@ -331,7 +331,17 @@ impl<'a> Parser<'a> {
                 arg.try_push(Lit::Num(raw)).map_err(Fail::Mem)?;
                 self.op(1)
             }
-            LParen => Err(self.unexpected(&self.cur)),
+            LParen => {
+                let mut lits = self.group()?;
+                let mut rev: KVec<Lit> = KVec::new_in(self.budget);
+                while let Some(lit) = lits.pop() {
+                    rev.try_push(lit).map_err(Fail::Mem)?;
+                }
+                while let Some(lit) = rev.pop() {
+                    arg.try_push(lit).map_err(Fail::Mem)?;
+                }
+                Ok(())
+            }
             Other => {
                 self.op(1)?;
                 self.advance()?;
@@ -340,7 +350,34 @@ impl<'a> Parser<'a> {
             _ => Err(self.unexpected(&self.cur)),
         }
     }
+    /// A parenthesized literal list: comma elements are tuples, the last wins.
     fn group(&mut self) -> Res<KVec<Lit>> {
-        Err(self.unexpected(&self.cur))
+        use lex::Kind::*;
+        self.enter()?;
+        self.op(2)?;
+        self.advance()?;
+        let mut last: KVec<Lit> = KVec::new_in(self.budget);
+        loop {
+            let mut elem: KVec<Lit> = KVec::new_in(self.budget);
+            loop {
+                self.primary(&mut elem)?;
+                if !matches!(self.cur.kind, Str | Number | LParen) {
+                    break;
+                }
+            }
+            last = elem;
+            if self.cur.is(Comma) {
+                self.advance()?;
+                continue;
+            }
+            break;
+        }
+        if !self.cur.is(RParen) {
+            return Err(self.expected("RPAREN", &self.cur));
+        }
+        self.advance()?;
+        self.op(2)?;
+        self.depth -= 1;
+        Ok(last)
     }
 }
