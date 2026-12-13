@@ -270,7 +270,7 @@ enum Frame {
     ProcCleanup { fd: u8, path: KBytes, body: Option<Span> },
     /// `$(<file)` on a host mount, waiting on `vm.host_read`.
     ShorthandRead,
-    FdStream(KBox<read_builtin::FdStream>),
+    FdStream(read_builtin::FdStream),
     Define {
         def: CmdId,
         remaining: usize,

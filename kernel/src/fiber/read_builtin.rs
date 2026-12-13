@@ -417,7 +417,7 @@ impl Fiber {
                     fetched: 0, consumed: 0,
                 };
                 if job.file.host_mount {
-                    self.request_fd_input(KBox::try_new_in(job, &self.live).map_err(|(_, e)| e)?)
+                    self.request_fd_input(job)
                 } else {
                     loop {
                         let op = Op::ReadFile { path: &job.file.path, offset: job.start + job.fetched, len: FD_READ_BYTES };
@@ -662,7 +662,7 @@ pub(super) struct FdStream {
 }
 
 impl Fiber {
-    fn request_fd_input(&mut self, job: KBox<FdStream>) -> Result<Flow, Fail> {
+    fn request_fd_input(&mut self, job: FdStream) -> Result<Flow, Fail> {
         let Some((mount, path)) = self.shell.root.resolve_host_mount(&job.file.path) else {
             return self.fd_read_error(job.map, u64::from(job.fd));
         };
