@@ -114,7 +114,9 @@ impl Fiber {
 
     /// True when the cell of frame `i` saved an unread prefix binding, a declaration then gave the
     /// local its own value, a read or a write materialised that value, and the call prefix is still
-    /// the next holder: a same-frame `unset` then reveals the pre-call binding.
+    /// the next holder: a same-frame `unset` then reveals the pre-call binding. A value-less
+    /// declaration stays value-less when a plain assignment writes it later, so it reveals nothing
+    /// (Case 65).
     fn cell_reveals_prefix(&self, i: usize, t: &[u8]) -> bool {
         let valued = match &self.vm.frames[i] {
             Frame::Func(fr) => fr.cells.get(t).is_some_and(|c| c.local_valued.get() && !c.fully_unset),
