@@ -14,6 +14,13 @@ pub(crate) const STEP_BYTES: usize = 16_384;
 pub(crate) const FNV_OFF: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 
+pub(crate) fn charge_bytes(ctx: &mut CmdCtx<'_>, bytes: usize) -> Result<(), Fail> {
+    let u = (bytes as u64).div_ceil(BYTE_CHUNK as u64).max(1);
+    ctx.charge_work(u)?;
+    ctx.fiber.burn_ticks(u);
+    Ok(())
+}
+
 pub(crate) fn hash_step(mut h: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
         h ^= u64::from(b);
@@ -93,7 +100,7 @@ impl DiffAcquire {
                     VfsPoll::Pending(poll) => return Ok(Some(poll)),
                     VfsPoll::Ready(reply) => match reply {
                         Ok(VfsReply::Chunk(chunk, eof)) => {
-                            ctx.charge_work((chunk.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                            charge_bytes(ctx, chunk.len())?;
                             self.aggregate = self.aggregate.saturating_add(chunk.len() as u64);
                             if !chunk.is_empty() { sides[self.slot as usize].data.try_append(&chunk)?; }
                             if eof { self.in_flight = None; self.slot += 1; }
@@ -124,7 +131,7 @@ impl DiffAcquire {
                     return Err(support::limit(ctx, "diff", "aggregate input size", max_in, true, "maxInputBytes"));
                 }
                 self.aggregate = self.aggregate.saturating_add(data.len());
-                ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64).max(1))?;
+                charge_bytes(ctx, data.len() as usize)?;
                 sides[self.slot as usize].data = data;
                 self.slot += 1;
             } else if op.is_empty() || op.contains(&0) {
@@ -190,7 +197,7 @@ impl DiffPrep {
                     self.line_hash = FNV_OFF;
                     continue;
                 }
-                ctx.charge_work((n as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                charge_bytes(ctx, n)?;
                 let mut scan = 0usize;
                 while let Some(rel) = buf.get(scan..n).and_then(|w| w.iter().position(|&b| b == b'\n')) {
                     let end = scan + rel;
@@ -228,7 +235,7 @@ impl DiffPrep {
                 if rem > 0 {
                     let n = s.data.read_at(self.pos, &mut buf[..rem.min(STEP_BYTES as u64) as usize]);
                     let k = if self.pos + (n as u64) < ix.end { complete_utf8_prefix_len(&buf[..n]) } else { n };
-                    ctx.charge_work((k as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                    charge_bytes(ctx, k)?;
                     normalize_slice(&buf[..k], &mut self.line_buf, &mut self.preceded_cased, &mut self.pending_sigma)?;
                     self.pos += k as u64;
                 } else {
@@ -298,4 +305,135 @@ fn normalize_slice(slice: &[u8], out: &mut KBytes, preceded_cased: &mut bool, pe
         }
     }
     Ok(())
+}
+
+/// Resumable exact byte comparison across two `KChunks` ranges, yielding on fuel.
+pub(crate) fn cmp_chunks_step(
+    a: &KChunks, a_off: u64, b: &KChunks, b_off: u64, len: u64, pos: &mut u64, ctx: &mut CmdCtx<'_>,
+) -> Result<Option<bool>, Fail> {
+    let (mut ba, mut bb) = ([0u8; 4096], [0u8; 4096]);
+    let mut win = 0usize;
+    while *pos < len {
+        if win >= STEP_BYTES || ctx.should_yield() { return Ok(None); }
+        let want = len.saturating_sub(*pos).min(4096) as usize;
+        let na = a.read_at(a_off + *pos, &mut ba[..want]);
+        let nb = b.read_at(b_off + *pos, &mut bb[..want]);
+        charge_bytes(ctx, na)?;
+        if na != nb || ba[..na] != bb[..nb] { return Ok(Some(false)); }
+        if na == 0 { break; }
+        *pos += na as u64;
+        win += na;
+    }
+    Ok(Some(true))
+}
+
+/// Aligned streaming equality check (raw bytes without `-i`, normalized lines with `-i`).
+pub(crate) struct DiffStreamEq { line: usize, pos: u64 }
+
+impl DiffStreamEq {
+    pub(crate) fn new() -> Self { Self { line: 0, pos: 0 } }
+
+    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], same_stdin: bool, fold: bool) -> Result<Option<bool>, Fail> {
+        if same_stdin { return Ok(Some(true)); }
+        if !fold {
+            if sides[0].data.len() != sides[1].data.len() { return Ok(Some(false)); }
+            return cmp_chunks_step(&sides[0].data, 0, &sides[1].data, 0, sides[0].data.len(), &mut self.pos, ctx);
+        }
+        let n = sides[0].line_count();
+        if n != sides[1].line_count() { return Ok(Some(false)); }
+        let mut ops = 0u16;
+        while self.line < n {
+            if ops >= 256 || ctx.should_yield() { return Ok(None); }
+            let (Some((s0, e0, nl0)), Some((s1, e1, nl1))) = (sides[0].key_span(self.line, true), sides[1].key_span(self.line, true)) else {
+                return Ok(Some(false));
+            };
+            if nl0 != nl1 || e0 - s0 != e1 - s1 || sides[0].hashes.get(self.line) != sides[1].hashes.get(self.line) {
+                return Ok(Some(false));
+            }
+            match cmp_chunks_step(&sides[0].keys, s0, &sides[1].keys, s1, e0 - s0, &mut self.pos, ctx)? {
+                None => return Ok(None),
+                Some(false) => return Ok(Some(false)),
+                Some(true) => { self.line += 1; self.pos = 0; ops += 1; ctx.charge_work(1)?; }
+            }
+        }
+        Ok(Some(true))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use super::super::super::{dyn_frame, CmdFrame};
+    use crate::fiber::{Fiber, Opts, Status, Step};
+    use crate::fs::{Op, Vfs};
+    use crate::mem::{Budget, KBox, KRc, LimitId};
+    use crate::shell::{Config, Shell};
+    use crate::util::bytes_in;
+    use std::{format, string::String, vec::Vec};
+
+    pub(crate) type TRes = Result<(), String>;
+    pub(crate) fn chk(ok: bool, msg: &str) -> TRes { if ok { Ok(()) } else { Err(msg.into()) } }
+
+    pub(crate) fn fiber_with(grants: u8, ov: &[(&str, u64)], setup: impl FnOnce(&Vfs) -> Result<(), Code>) -> Result<Fiber, String> {
+        crate::mem::testing::reset(1 << 30);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| format!("{e:?}"))?;
+        let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| format!("{e:?}"))?, &meta).map_err(|(_, e)| format!("{e:?}"))?;
+        setup(&vfs).map_err(|e| format!("{e:?}"))?;
+        let cfg = Config { profile: 1, overrides: ov, grants, cwd: Some(b"/"), ..Config::default() };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, 1 << 30).map_err(|e| format!("{e:?}"))?, &meta).map_err(|(_, e)| format!("{e:?}"))?;
+        Fiber::spawn(sh, None, &Opts { script: b"exit $?", ..Opts::default() }).map_err(|e| format!("{e:?}"))
+    }
+
+    pub(crate) fn wf(v: &Vfs, p: &[u8], d: &[u8]) -> Result<(), Code> {
+        v.op(Op::WriteFile { path: p, data: d, offset: None, truncate: true, mode: None, mtime_ms: None }).map(|_| ())
+    }
+
+    pub(crate) fn run_frame<F: CmdFrame + 'static>(f: &mut Fiber, frame: F, fuel: u64) -> Result<(i32, Status, Option<String>, usize), String> {
+        let boxf = KBox::try_new_in(frame, f.live_budget()).map_err(|(_, e)| format!("{e:?}"))?;
+        f.active = Some(dyn_frame(boxf));
+        let mut yields = 0usize;
+        loop {
+            match f.run(fuel) {
+                Step::Done(r) => return Ok((r.exit, r.status, r.limit_name.map(|s| s.as_str().into()), yields)),
+                Step::OutOfFuel => yields += 1,
+                Step::Host { .. } => return Err("unexpected host step".into()),
+            }
+        }
+    }
+
+    pub(crate) fn side(f: &Fiber, p: &[u8]) -> Result<DiffSide, String> {
+        Ok(DiffSide::new(f.live_budget(), bytes_in(p, f.live_budget()).map_err(|e| format!("{e:?}"))?))
+    }
+
+    pub(crate) fn read_all_bytes(c: &KChunks) -> Vec<u8> {
+        let mut out = Vec::new();
+        for ch in c.chunks() { out.extend_from_slice(ch); }
+        out
+    }
+
+    #[test]
+    fn acquire_local_low_fuel_and_errors() -> TRes {
+        let big: Vec<u8> = (0..40_000usize).map(|i| b'a' + (i % 23) as u8).collect();
+        let mut f = fiber_with(0, &[], |v| { wf(v, b"/big", &big)?; wf(v, b"/dir/x", b"1") })?;
+        struct P(Option<[DiffSide; 2]>, DiffAcquire);
+        impl CmdFrame for P {
+            fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                let s = self.0.as_mut().ok_or(Fail::Output)?;
+                if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
+                Ok(CmdPoll::Done(i32::from(self.1.write_failure(ctx, s)?)))
+            }
+        }
+        let s = [side(&f, b"/big")?, side(&f, b"/big")?];
+        let (exit, st, _, yields) = run_frame(&mut f, P(Some(s), DiffAcquire::new()), 1)?;
+        chk(exit == 0 && st == Status::Completed && yields >= 3, "low fuel multi-chunk")?;
+        for (a, b, msg) in [("", "/big", "diff: : No such file or directory\n"), ("/a\0b", "/big", "diff: /a\0b: No such file or directory\n"), ("/dir", "/big", "diff: /dir: No such file or directory\n")] {
+            let mut f2 = fiber_with(0, &[], |v| { wf(v, b"/dir/x", b"1") })?;
+            let s2 = [side(&f2, a.as_bytes())?, side(&f2, b.as_bytes())?];
+            let (e2, _, _, _) = run_frame(&mut f2, P(Some(s2), DiffAcquire::new()), 10_000)?;
+            let mut err = Vec::new();
+            f2.drain_output(true, 1024, |c| err.extend_from_slice(c));
+            chk(e2 == 1 && err == msg.as_bytes(), a)?;
+        }
+        Ok(())
+    }
 }
