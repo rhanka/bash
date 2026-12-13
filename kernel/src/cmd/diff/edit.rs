@@ -252,4 +252,53 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn collision_long_snake_fold_and_limits() -> TRes {
+        let mut f = fiber_with(0, &[], |_| Ok(()))?;
+        let mut s = [side(&f, b"a")?, side(&f, b"b")?];
+        s[0].data.try_append(b"alpha\n").map_err(|e| std::format!("{e:?}"))?;
+        s[1].data.try_append(b"omega\n").map_err(|e| std::format!("{e:?}"))?;
+        struct Collide(Option<[DiffSide; 2]>, DiffPrep, DiffEdit, Rc<RefCell<Vec<Change>>>);
+        impl CmdFrame for Collide {
+            fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                let s = self.0.as_mut().ok_or(Fail::Output)?;
+                if let Some(p) = self.1.poll(ctx, s, false)? { return Ok(p); }
+                if let Some(h) = s[0].hashes.first().copied() { if let Some(slot) = s[1].hashes.as_mut_slice().first_mut() { *slot = h; } }
+                if let Some(p) = self.2.poll(ctx, s, false)? { return Ok(p); }
+                s[0].release_keys();
+                let mut out = self.3.borrow_mut();
+                for i in 0..chg_count(&self.2.changes) { if let Some(c) = chg_at(&self.2.changes, i) { out.push(c); } }
+                Ok(CmdPoll::Done(0))
+            }
+        }
+        let out = Rc::new(RefCell::new(Vec::new()));
+        let frame = Collide(Some(s), DiffPrep::new(f.live_budget()), DiffEdit::new(f.live_budget()), Rc::clone(&out));
+        let (_, st, _, _) = run_frame(&mut f, frame, 10_000)?;
+        chk(st == Status::Completed && out.borrow().as_slice() == [Change { old_start: 0, old_end: 1, new_start: 0, new_end: 1 }], "collision rejected")?;
+
+        let mut big = vec![b'z'; 20_000];
+        big.push(b'\n');
+        let (mut big_a, mut big_b) = (big.clone(), big);
+        big_a.extend_from_slice(b"old\n");
+        big_b.extend_from_slice(b"new\n");
+        let (ch, st_b, _, yields) = run_edit(&big_a, &big_b, false, &[], 1)?;
+        chk(st_b == Status::Completed && yields >= 2 && ch == [Change { old_start: 1, old_end: 2, new_start: 1, new_end: 2 }], "long snake fuel")?;
+
+        let (ch_i, st_i, _, _) = run_edit(b"Alpha\nBETA\nDELTA", b"alpha\nEDIT\ndelta", true, &[], 10_000)?;
+        chk(st_i == Status::Completed && ch_i == [Change { old_start: 1, old_end: 2, new_start: 1, new_end: 2 }], "-i edit")?;
+
+        let (_, st_tr, lim_tr, _) = run_edit(b"1\n2\n3\n", b"a\nb\nc\n", false, &[("maxArrayElements", 8)], 10_000)?;
+        chk(st_tr == Status::LimitExceeded && lim_tr.as_deref() == Some("maxArrayElements"), "trace cap")?;
+
+        let f_ch = fiber_with(0, &[], |_| Ok(()))?;
+        let mut chv = KVec::new_in(f_ch.live_budget());
+        let ctx_ch = CmdCtx { fiber: &mut { f_ch }, xpg_echo: false };
+        let c0 = Change { old_start: 0, old_end: 1, new_start: 0, new_end: 1 };
+        push_change(&ctx_ch, &mut chv, c0, 1).map_err(|e| std::format!("{e:?}"))?;
+        chk(push_change(&ctx_ch, &mut chv, c0, 1).is_err(), "change cap")?;
+
+        let (_, st_w, lim_w, _) = run_edit(b"1\n2\n3\n", b"a\nb\nc\n", false, &[("maxWorkUnits", 15)], 10_000)?;
+        chk(st_w == Status::LimitExceeded && lim_w.as_deref() == Some("maxWorkUnits"), "work cap")
+    }
 }
