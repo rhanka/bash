@@ -1,0 +1,55 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s6/25-time-registered-options-and-coverage",
+  "steps": [
+    {
+      "script": "\"time\"; echo \"empty=$?\"; \"time\" -p; echo \"p_empty=$?\"; \"time\" -v; echo \"v_empty=$?\""
+    },
+    {
+      "script": "\"time\" --help --version -pv -q --quiet true; echo \"unk=$?\""
+    },
+    {
+      "script": "\"time\" -p echo ok; echo \"p=$?\""
+    },
+    {
+      "script": "\"time\" --portability echo ok; echo \"pl=$?\""
+    },
+    {
+      "script": "\"time\" -v echo a 'b c'; echo \"v=$?\""
+    },
+    {
+      "script": "\"time\" --verbose echo x; echo \"vl=$?\""
+    },
+    {
+      "script": "\"time\" -f; echo \"mf=$?\""
+    },
+    {
+      "script": "\"time\" --format; echo \"mfl=$?\""
+    },
+    {
+      "script": "\"time\" -o; echo \"mo=$?\""
+    },
+    {
+      "script": "\"time\" --output; echo \"mol=$?\""
+    },
+    {
+      "script": "\"time\" -- echo -n hi; echo \"|dd=$?\""
+    },
+    {
+      "script": "\"time\" --format='%e' true; echo \"eq=$?\""
+    }
+  ],
+  "tags": [
+    "s6",
+    "time",
+    "coverage"
+  ],
+  "title": "registered time option scan, long forms, unknown skips, missing operands and coverage"
+}

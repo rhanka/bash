@@ -1,0 +1,48 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s6/24-time-keyword-basic",
+  "steps": [
+    {
+      "script": "time -p true; echo \"tp=$?\""
+    },
+    {
+      "script": "time -p false; echo \"fp=$?\""
+    },
+    {
+      "script": "time -p; echo \"ep=$?\""
+    },
+    {
+      "script": "TIMEFORMAT='custom %R'; time -p true"
+    },
+    {
+      "script": "TIMEFORMAT='custom %R' time true"
+    },
+    {
+      "script": "{ time true; echo \"t=$?\"; } 2> t.err; sed 's/\\(real\\t0m0\\.\\)[0-9]\\{3\\}s/\\1XXXs/' t.err; rm t.err"
+    },
+    {
+      "script": "{ time false; echo \"f=$?\"; } 2> t.err; sed 's/\\(real\\t0m0\\.\\)[0-9]\\{3\\}s/\\1XXXs/' t.err; rm t.err"
+    },
+    {
+      "script": "{ time; echo \"e=$?\"; } 2> t.err; sed 's/\\(real\\t0m0\\.\\)[0-9]\\{3\\}s/\\1XXXs/' t.err; rm t.err"
+    },
+    {
+      "script": "{ time --; echo \"d=$?\"; } 2> t.err; sed 's/\\(real\\t0m0\\.\\)[0-9]\\{3\\}s/\\1XXXs/' t.err; rm t.err"
+    },
+    {
+      "script": "{ time --help; echo \"h=$?\"; } 2> t.err; sed 's/\\(real\\t0m0\\.\\)[0-9]\\{3\\}s/\\1XXXs/' t.err; rm t.err"
+    },
+    {
+      "script": "{ time -v; echo \"v=$?\"; } 2> t.err; sed 's/\\(real\\t0m0\\.\\)[0-9]\\{3\\}s/\\1XXXs/' t.err; rm t.err"
+    }
+  ],
+  "tags": [
+    "s6",
+    "time"
+  ],
+  "title": "keyword time and -p, empty invocation, exit status, TIMEFORMAT and option-like command names"
+}
