@@ -94,7 +94,7 @@ pub(crate) fn token_name(tok: &Token) -> &str {
     use lex::Kind::*;
     match tok.kind {
         Eof => "EOF", Newline => "NEWLINE", Semicolon => "SEMICOLON", LBrace => "LBRACE",
-        RBrace => "RBRACE", LParen => "LPAREN", RParen => "RParen", Comma => "COMMA",
+        RBrace => "RBRACE", LParen => "LPAREN", RParen => "RPAREN", Comma => "COMMA",
         Begin => "BEGIN", End => "END", Print => "PRINT", Printf => "PRINTF",
         Name => "NAME", Number => "NUMBER", Str => "STRING", Other => "OTHER",
         Plus => "PLUS", Minus => "MINUS", Star => "MULTIPLY", Slash => "DIVIDE",
@@ -657,6 +657,66 @@ mod tests {
         eq("BEGIN{print(((\"x\")))}", &dep3, (126, "", "bash: awk: parser depth limit exceeded (3)\n"))?;
         eq("BEGIN{print(\"x\")}", &dep3, (0, "x\n", ""))?;
         eq("BEGIN{print \"again\"}", &roomy(), (0, "again\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s2_newlines_and_numbers() -> Result<(), String> {
+        let c = roomy();
+        eq("BEGIN { print 1 +\n2 }", &c, (1, "", "awk: Unexpected token: NEWLINE at line 1:18\n"))?;
+        eq("BEGIN { x =\n4; print x }", &c, (1, "", "awk: Unexpected token: NEWLINE at line 1:12\n"))?;
+        eq("BEGIN { print 1\n+ 2 }", &c, (0, "1\n", ""))?;
+        eq("BEGIN { print (1 ?\n10 :\n20) }", &c, (0, "10\n", ""))?;
+        eq("BEGIN { print 1,\\\n2; print \"ab\\\ncd\" }", &c, (0, "1 2\nab\ncd\n", ""))?;
+        eq("BEGIN { print 1,\n2; print (1,\n2); print 1 &&\n2; print 0 ||\n2 }", &c, (0, "1 2\n2\n1\n1\n", ""))?;
+        eq("BEGIN { print 010, 1e2, 1E-2, 1e+2, .25, 3., 0.5, 0, 00 }", &c, (0, "10 100 0.01 100 0.25 3 0.5 0 0\n", ""))?;
+        eq("BEGIN { print 0x10, 0b10, 0xff, 1e, 1e+, 1E- }", &c, (0, "0 0 0 1 1 1\n", ""))?;
+        eq("BEGIN { print . }", &c, (0, "\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s2_arith_coercion_and_relations() -> Result<(), String> {
+        let c = roomy();
+        eq("BEGIN { print 1+2, 5-8, 3*4, 7/2, -5%3, 5%-3, -5%-3, 5.5%2 }", &c, (0, "3 -3 12 3.5 -2 2 -2 1.5\n", ""))?;
+        eq("BEGIN { print 2^3^2, -2^2, (-2)^2, 2**3, 2**(-1), +3, -(-3) }", &c, (0, "512 -4 4 8 0.5 3 3\n", ""))?;
+        eq("BEGIN { x = 10; x /= 2; print x, 1/0, 0/0, 1%0, 0%0 }", &c, (0, "5 0 0 0 0\n", ""))?;
+        eq("BEGIN { print 2^-1 }", &c, (1, "", "awk: Unexpected token: MINUS at line 1:17\n"))?;
+        eq("BEGIN { print \"a\" 1+2, 1+2 \"a\", \"x\" (1+2) }", &c, (0, "a3 3a x3\n", ""))?;
+        eq("BEGIN { print \"12xx\"+1, \"+3.5abc\"+0, \"  -1e2z\"*2, \"abc\"+1, \"\"+1, \".5x\"+1, \"0x10\"+1 }", &c, (0, "13 3.5 -200 1 1 1.5 1\n", ""))?;
+        eq("BEGIN { inf=1e308*10; ninf=-1e308*10; print x, x+1, \"a\" x \"b\", inf, ninf, inf-inf, (-1)^0.5, \"Infinity\"+1, \"inf\"+1 }", &c, (0, " 1 ab Infinity -Infinity 0 0 Infinity 1\n", ""))?;
+        eq("BEGIN { print (\"02\"==\"2\"), (\"02\"<\"10\"), (\"02\"==2), (\"2xx\"==2), (\"2xx\"==\"2\") }", &c, (0, "1 1 1 0 0\n", ""))?;
+        eq("BEGIN { print (\"0x0\"==0), (\"0x10\"==0), (\"0b10\"==0), (\"0x0\"==\"0\"), (\"\"==0), (\"  \"==0) }", &c, (0, "1 1 1 1 0 0\n", ""))?;
+        eq("BEGIN { print (u==0), (u==\"\"), (u<0), (u<\"a\"), (u!=0), (u<=0), (u>=0) }", &c, (0, "0 1 1 1 1 1 0\n", ""))?;
+        eq("BEGIN { print (\" 2 \"==2), (\" +2\"==2), (\"1e2\"==\"100\"), (\"-0\"==0), (\"+1.5e1\"==\"15\"), (\"1e2\"<\"99\") }", &c, (0, "1 1 1 1 1 0\n", ""))?;
+        eq("BEGIN { print (\"！\" > \"😀\"), (\"！\" < \"😀\"), (\"😀\" < \"𐀀\") }", &c, (0, "1 0 0\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s2_logic_assign_print_and_lvalues() -> Result<(), String> {
+        let c = roomy();
+        eq("BEGIN { a=b=c=d=0; print (0 && (a=1)), (1 && (b=1)), (1 || (c=1)), (0 || (d=1)), a, b, c, d }", &c, (0, "0 1 1 1 0 1 0 1\n", ""))?;
+        eq("BEGIN { e=f=g=h=0; print (1 ? (e=1) : (f=1)), (0 ? (g=1) : (h=1)), e, f, g, h }", &c, (0, "1 1 1 0 0 1\n", ""))?;
+        eq("BEGIN { print !0, !-0, !1, !\"\", !\"0\", !\"00\", !\"0.0\", !\" 0\", !\"-0\", !\"false\", !u }", &c, (0, "1 1 0 1 1 0 0 0 0 0 1\n", ""))?;
+        eq("BEGIN { a = b = 5; x = 10; x += 2; x -= 3; x *= 4; x /= 6; x %= 4; x ^= 3; print a, b, x }", &c, (0, "5 5 8\n", ""))?;
+        eq("BEGIN { x = 5; print ++x, x++, x, --x, x--, x, ++u, v--, u, v }", &c, (0, "6 6 7 6 6 5 1 0 1 -1\n", ""))?;
+        eq("BEGIN { x = 1; print (x += x += 2), x }", &c, (0, "6 6\n", ""))?;
+        eq("BEGIN { x = 1; print x++ + ++x, x }", &c, (0, "4 3\n", ""))?;
+        eq("BEGIN { x = 2; x **= 3 }", &c, (1, "", "awk: Unexpected token: ASSIGN at line 1:20\n"))?;
+        eq("BEGIN { (x+1) = 3 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { 1 = 2 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { \"a\" = 2 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { (a, b) = 1 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { 1++ }", &c, (1, "", "awk: Invalid increment operand\n"))?;
+        eq("BEGIN { (x+1)++ }", &c, (1, "", "awk: Invalid increment operand\n"))?;
+        eq("BEGIN { print ++1, --5, --\"a\", ++(x+1) }", &c, (0, "1 5 0 1\n", ""))?;
+        eq("BEGIN { print 1, 2, 3; print (1, 2); print (1, 2), 3; print (a=1, a+2), a }", &c, (0, "1 2 3\n2\n2 3\n3 1\n", ""))?;
+        eq("BEGIN { print 1 < 2, (2 > 1), (1 > 2) }", &c, (0, "1 1 0\n", ""))?;
+        eq("BEGIN { OFS=\",\"; ORS=\"|\"; print 1, 2; print 3; print \"\" }", &c, (0, "1,2|3||", ""))?;
+        eq("BEGIN { print 1.5, 2, 1/3, 1234567, 1e-5, 0.0001, 123456.789 }", &c, (0, "1.5 2 0.333333 1234567 1e-5 0.0001 123457\n", ""))?;
+        eq("BEGIN { OFMT=\"%.2f\"; print 1.5, 2, 1/3, -2.345, 0, -0 }", &c, (0, "1.50 2 0.33 -2.35 0 0\n", ""))?;
+        eq("BEGIN { OFMT=\"%d\"; print 3.7, 4; CONVFMT=\"%.1f\"; print 1.25, 1.25 \"\" }", &c, (0, "3 4\n1 1.25\n", ""))?;
         Ok(())
     }
 }
