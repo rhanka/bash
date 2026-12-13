@@ -74,5 +74,15 @@ expansion limits before growing a buffer, and close the `[0, 0]` step interval o
 ## Measurements
 - Core (`dist/js/kernel/kernel.core.wasm`): `1,344,448` B raw, `538,365` B `gzip -9c`; before this round
   `1,344,362` B raw and `538,253` B gz, so the two round-2 fixes cost `+86` B raw and `+112` B gz.
-- Round 1 carried: named core (gate build) `537,864` B gz, `exec::run` `5739` B of `6000`, R4 `3516`/`3599`,
-  R6 `21`/`21`, R10 `266`/`266`, r1 `42`/`49`, r3 `41`/`61`, r5 `0`/`6`.
+- Merge of `origin/main` (`177241438`, the `proto/bc` spike) into this branch: clean, no conflict, so
+  `BR160-EX1` was not needed this round.
+- Size gate run from the base judges at `origin/main`, as CI does: every cap green — core
+  `537,878`/`570,839` B gz, eager `22,460`/`23,501`, lazy `9,510`/`9,530`, js-graph `31,970`/`33,031`,
+  p-total `649,348`/`683,370`, p-cold `560,338`/`594,340`; rules r1 `42`/`49`, r3 `41`/`61`, r5 `0`/`6`,
+  R4 `3,519`/`3,599` (+3 assert sites, the two new tests), R6 `21`/`21`, R10 `266`/`266`.
+- Named core `exec::run`: `5,834` B against the `6,000` B R6 threshold (round 1: `5,739`), so the `D`
+  charge costs `+95` B in the largest `sed` function and its headroom is now `166` B.
+- Open: the §8.2 no-growth rule against the base CI build still fails on the whole branch (`core`
+  `537,878` against `532,446` B gz, `+5,432`; `p-total` `649,348` against `643,916`; `p-cold` `560,338`
+  against `554,906`). All three failures are that one delta, the S1+S2 feature growth merged before this
+  round; it needs a raise in `size-budget.json`, which this lane's scope forbids.
