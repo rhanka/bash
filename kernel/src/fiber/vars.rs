@@ -110,6 +110,8 @@ impl Fiber {
                 let items = self.positional()?;
                 return Ok(Some(self.join_items(&items, name == b"*")?));
             }
+            // A scalar beside an array of the same name (`printf -v` and `getopts` destination
+            // writes both leave one behind) shadows element 0, as the reference does.
             _ if identifier(name) => self.env.get(name).map(|e| e.value.as_slice()).or_else(|| match self.arrays.arrays.get(name) {
                 Some(arr @ ShellArray::Indexed(_)) => arr.get_indexed(0),
                 Some(arr) => arr.get_assoc(b"0"),
