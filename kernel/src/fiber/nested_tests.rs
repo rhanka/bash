@@ -371,3 +371,90 @@ fn nested_lookup_skips_functions() {
     let r = run_fuel(sh, "f() { echo fn; }; __nested f; echo \" st=$?\"", 1);
     assert_eq!((r.out.as_str(), r.err.as_str()), (" st=127\n", "bash: f: command not found\n"));
 }
+
+fn eq_or<T: PartialEq + core::fmt::Debug>(got: T, want: T, label: &str) -> Result<(), String> {
+    if got != want {
+        return Err(std::format!("{label}: got {got:?}, want {want:?}"));
+    }
+    Ok(())
+}
+
+/// S2-12: `bash /m/sub.sh` loads a host-mount script at both 100k and 1 fuel without skipping steps.
+#[test]
+fn bash_host_mount_script_runs_at_low_and_high_fuel() -> Result<(), String> {
+    static SCRIPT: &[u8] = b"echo \"s:$0:$1:$2\"\n";
+    let hstat = || host_file(SCRIPT.len() as u64);
+    for fuel in [100_000u64, 1] {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+        let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?;
+        let vfs = KRc::try_new_in(vfs, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+        vfs.mount_host(b"/m", 1).map_err(|e| std::format!("{e:?}"))?;
+        let cfg = Config {
+            profile: 1,
+            grants: G_HOST_FS,
+            env: &[(b"PATH", b"/usr/bin:/bin", true)],
+            ..Config::default()
+        };
+        let sh = Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?;
+        let sh = KRc::try_new_in(sh, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+        let mut f = Fiber::spawn(sh, None, &Opts { script: b"bash /m/sub.sh a b; echo $?", ..Opts::default() })
+            .map_err(|e| std::format!("{e:?}"))?;
+        let (mut epochs, mut step) = (Vec::new(), f.run(fuel));
+        let res = loop {
+            match step {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => step = f.run(fuel),
+                Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                    epochs.push(epoch);
+                    let replies: Vec<BatchResult<'static>> = match ops.as_slice() {
+                        [BatchOp::Stat(_)] => std::vec![Ok(BatchOk::Info(hstat()))],
+                        [BatchOp::Stat(_), BatchOp::ReadFile { offset, len, .. }]
+                        | [BatchOp::ReadFile { offset, len, .. }] => {
+                            let s = (*offset as usize).min(SCRIPT.len());
+                            let e = (s + *len as usize).min(SCRIPT.len());
+                            if ops.len() == 2 {
+                                std::vec![Ok(BatchOk::Info(hstat())), Ok(BatchOk::Data(&SCRIPT[s..e]))]
+                            } else {
+                                std::vec![Ok(BatchOk::Data(&SCRIPT[s..e]))]
+                            }
+                        }
+                        _ => return Err(std::format!("unexpected host ops len {}", ops.len())),
+                    };
+                    step = f.resume(epoch, Outcome::Fs(&HostList(replies))).map_err(|e| std::format!("{e:?}"))?;
+                }
+                Step::Host { .. } => return Err(String::from("unexpected non-fs host call")),
+            }
+        };
+        let o = collect(&mut f, res);
+        eq_or(o.out.as_str(), "s:/m/sub.sh:a:b\n0\n", "host stdout")?;
+        eq_or(o.err.as_str(), "", "host stderr")?;
+        let mut sorted = epochs.clone();
+        sorted.sort_unstable();
+        eq_or(epochs == sorted, true, "monotonic epochs")?;
+        eq_or(!sorted.is_empty(), true, "host epochs non-empty")?;
+    }
+    Ok(())
+}
+
+/// S2-13: child `bash`/`sh` resets traps without disturbing the parent's traps or call stack.
+#[test]
+fn bash_trap_and_call_stack_isolation() -> Result<(), String> {
+    let (sh, _) = shell(&[(b"/work/sub.sh", b"echo sub:${FUNCNAME[*]}:${BASH_SOURCE[*]}")], &[], 0);
+    let r = run_fuel(
+        sh,
+        "trap 'echo parent-exit' EXIT; \
+         outer() { bash -c 'trap \"echo child-exit\" EXIT; echo in-child'; \
+                   bash /work/sub.sh; \
+                   echo after:${FUNCNAME[0]}; }; \
+         outer",
+        1,
+    );
+    eq_or(r.exit, 0, "trap exit")?;
+    eq_or(r.err.as_str(), "", "trap err")?;
+    eq_or(
+        r.out.as_str(),
+        "in-child\nchild-exit\nsub::\nafter:outer\nparent-exit\n",
+        "trap & stack out",
+    )
+}
