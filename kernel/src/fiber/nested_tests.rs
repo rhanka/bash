@@ -587,3 +587,20 @@ fn bash_open_failure_keeps_the_parent_exit_trap() -> Result<(), String> {
         "open-failure err",
     )
 }
+
+/// S2-18: `unset` inside the child script stops at the marker (§3.1, §5.5): the caller's prefix
+/// binding and enclosing function local survive the child's own copy.
+#[test]
+fn bash_unset_stops_at_the_script_boundary() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run(sh, "X=orig; X=temp bash -c 'unset X; echo \"child:[$X]\"'; echo \"parent:[$X]\"");
+    eq_or(r.out.as_str(), "child:[]\nparent:[orig]\n", "prefix peel")?;
+
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run(
+        sh,
+        "export X=global; f() { local X=loc; g() { bash -c 'unset X; echo \"child:[$X]\"'; }; g; }; \
+         f; echo \"after:[$X]\"",
+    );
+    eq_or(r.out.as_str(), "child:[]\nafter:[global]\n", "local retire")
+}
