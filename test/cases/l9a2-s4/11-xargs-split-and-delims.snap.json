@@ -1,6 +1,6 @@
 {
   "case": "l9a2-s4/11-xargs-split-and-delims",
-  "caseHash": "e63438673d1b7743e5f2f6348e35d5e47c059bbab990da6c826a2a716d724456",
+  "caseHash": "6a9d2dc4ff5edd32b87c16335ee01602db94e9d74d74e71743ec158293102998",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -50,7 +50,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[a][b][cd][e][f][g]"
+      "stdout": "[a][b][c][d][e][f][g]"
     },
     {
       "env": {

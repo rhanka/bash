@@ -4,13 +4,16 @@
     "TZ": "UTC",
     "X": "outer"
   },
+  "files": {
+    "/work/ws.txt": "a\u00a0b\u2003c\ufeffd\u3000e\u000bf\u000cg"
+  },
   "id": "l9a2-s4/11-xargs-split-and-delims",
   "steps": [
     {
       "script": "printf '  a \"b c\" '\\''d e'\\'' f\\\\ g \\t\\n\\r h  ' | xargs printf '[%s]'"
     },
     {
-      "script": "printf 'a\\xc2\\xa0b\\xe2\\x80\\x83c\\xef\\xbb\\xbfd\\xe3\\x80\\x80e\\x0bf\\x0cg' | xargs printf '[%s]'"
+      "script": "xargs printf '[%s]' < ws.txt"
     },
     {
       "script": "printf '\\0 a \\0\\0b\\tc\\n\\0' | xargs -0 printf '[%s]'; echo; printf 'x\\0 y \\0' | xargs --null printf '[%s]'"
