@@ -61,3 +61,13 @@ set of 4.9 and the calibration cases of 4.5, so that every later lot measures on
   of being discarded (B3), and a snapshot that declares no tree no longer accepts arbitrary filesystem
   changes (B3). Lot gate: `node --test proto/bc/test/*.test.mjs` 27 tests, 26 pass with the frozen set
   skipped, `511,518 B` gzip-9 and `3,474` panic sites, delta 0.
+- [x] **Lot 8 — Review fix round 5**: the blocking findings of the fifth review. A build of 4.2 deals its
+  trace and its coverage to the parity harness once per step, so the events of a case that does not
+  reject reach its result instead of being drained into the session the harness never reads again, and a
+  rejection keeps those of the step that reached its boundary (B3). The statement scanner carries the
+  quotes an expansion holds inside a double quote or a backtick and the escapes of `$'...'`, so no split
+  lands inside a quote and an expansion it cannot close reads as a whole; an `&&` list stays one
+  statement, which 4.4 compiles before it runs any command of it (B3). `frozen` forwards the stage of the
+  build to `classify`, as the round-4 reading already had it: verified, no change (B3). Lot gate:
+  `node --test proto/bc/test/*.test.mjs` 28 tests, 27 pass with the frozen set skipped, `511,518 B`
+  gzip-9 and `3,474` panic sites, delta 0.
