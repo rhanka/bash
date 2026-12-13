@@ -1,0 +1,39 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s4/11-xargs-split-and-delims",
+  "steps": [
+    {
+      "script": "printf '  a \"b c\" '\\''d e'\\'' f\\\\ g \\t\\n\\r h  ' | xargs printf '[%s]'"
+    },
+    {
+      "script": "printf 'a\\xc2\\xa0b\\xe2\\x80\\x83c\\xef\\xbb\\xbfd\\xe3\\x80\\x80e\\x0bf\\x0cg' | xargs printf '[%s]'"
+    },
+    {
+      "script": "printf '\\0 a \\0\\0b\\tc\\n\\0' | xargs -0 printf '[%s]'; echo; printf 'x\\0 y \\0' | xargs --null printf '[%s]'"
+    },
+    {
+      "script": "printf 'a,b\\0c,d' | xargs -d , -0 printf '[%s]'; echo; printf 'a,b\\0c,d' | xargs -0 -d , printf '[%s]'"
+    },
+    {
+      "script": "printf 'a b\\nc\\n\\nd' | xargs -d '\\n' printf '[%s]'; echo; printf 'a b\\tc\\t\\td' | xargs -d '\\t' printf '[%s]'"
+    },
+    {
+      "script": "printf 'a b\\rc\\r\\rd' | xargs -d '\\r' printf '[%s]'; echo; printf 'a\\0\\0b c\\0' | xargs -d '\\0' printf '[%s]'"
+    },
+    {
+      "script": "printf 'a\\\\ab\\\\ac' | xargs -d '\\a' printf '[%s]'; echo; printf 'a::b::::c::' | xargs -d :: printf '[%s]'"
+    },
+    {
+      "script": "printf 'h\\xc3\\xa9llo\\xc3\\xa9world' | xargs -d '\\xc3\\xa9' printf '[%s]'; echo; printf 'a,b;c,d' | xargs -d , -d ';' printf '[%s]'"
+    }
+  ],
+  "tags": [
+    "s4",
+    "xargs"
+  ],
+  "title": "xargs whitespace tokenization with quotes/backslash/Unicode, -0/--null, delimiter escapes and multibyte delimiters"
+}
