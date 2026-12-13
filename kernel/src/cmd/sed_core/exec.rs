@@ -42,7 +42,23 @@ pub(crate) struct Machine {
     pub(crate) reset_line: u64,
     /// Reused by `y` so a translation does not allocate per line.
     pub(crate) scratch: KBytes,
+    /// Cached `r`/`R` bytes and their `R` cursor, per file-table slot (§5.5).
+    pub(crate) reads: KVec<KBytes>,
+    pub(crate) cursors: KVec<u64>,
+    /// Deferred `w`, `W` and `s///w` output, per file-table slot (§5.5).
+    pub(crate) writes: KVec<KBytes>,
+    /// Program file index to file-table slot, after alias merging (`§5.5`).
+    pub(crate) keys: KVec<u32>,
+    /// `w /dev/stdout` text while `-i` turns `out` into the file buffer (§5.5).
+    pub(crate) streams: KChunks,
+    pub(crate) in_place: bool,
+    /// Operand of the current input, `u32::MAX` for standard input (§5.4 `F`).
+    pub(crate) operand: u32,
 }
+
+/// Sink of `w /dev/stdout` and `w /dev/stderr` in `Machine::keys` (§5.5).
+pub(crate) const SINK_OUT: u32 = u32::MAX;
+pub(crate) const SINK_ERR: u32 = u32::MAX - 1;
 
 impl Machine {
     /// A machine before the program exists, replaced in `prepare`.
@@ -65,21 +81,32 @@ impl Machine {
             max_iterations: 0,
             reset_line: 0,
             scratch: KBytes::new_in(b),
+            reads: KVec::new_in(b),
+            cursors: KVec::new_in(b),
+            writes: KVec::new_in(b),
+            keys: KVec::new_in(b),
+            streams: KChunks::new_in(b),
+            in_place: false,
+            operand: u32::MAX,
         }
     }
 
-    pub(crate) fn new(ctx: &CmdCtx<'_>, p: &Program, empty_re: u32) -> Result<Self, Fail> {
+    pub(crate) fn new(ctx: &CmdCtx<'_>, p: &Program, empty_re: u32, keys: KVec<u32>, slots: usize) -> Result<Self, Fail> {
         let budget = ctx.live_budget().clone();
         let mut ranges = KVec::new_in(&budget);
         for cmd in p.cmds.iter() {
             if cmd.slot == u32::MAX {
                 continue;
             }
-            let state = match (cmd.addr.first, cmd.addr.second) {
-                (Point::Line(0), Point::Re(_)) => RangeState::Re { started_at: 0, once: true },
-                _ => RangeState::Inactive,
-            };
-            ranges.try_push(state)?;
+            ranges.try_push(initial(cmd))?;
+        }
+        let mut reads = KVec::new_in(&budget);
+        let mut cursors = KVec::new_in(&budget);
+        let mut writes = KVec::new_in(&budget);
+        for _ in 0..slots {
+            reads.try_push(KBytes::new_in(&budget))?;
+            cursors.try_push(0)?;
+            writes.try_push(KBytes::new_in(&budget))?;
         }
         let max_iterations = crate::limits::index_of("maxSedIterations")
             .and_then(|i| ctx.limits().vals.get(i).copied())
@@ -102,7 +129,40 @@ impl Machine {
             max_iterations,
             reset_line: 0,
             scratch: KBytes::new_in(&budget),
+            reads,
+            cursors,
+            writes,
+            keys,
+            streams: KChunks::new_in(&budget),
+            in_place: false,
+            operand: u32::MAX,
         })
+    }
+
+    /// Starts a `-i` operand: line 1, fresh ranges, empty hold space and append queue (§5.6).
+    /// The `r`/`R` caches, their cursors and the deferred `w` buffers survive across operands.
+    pub(crate) fn restart(&mut self, p: &Program) -> Result<(), Fail> {
+        self.pc = 0;
+        self.line_no = 0;
+        self.pattern.truncate(0);
+        self.newline = true;
+        self.hold.truncate(0);
+        self.out.clear();
+        self.last_re = None;
+        self.pending_nl = false;
+        self.append.truncate(0);
+        self.substituted = false;
+        self.iterations = 0;
+        self.reset_line = 0;
+        self.operand = u32::MAX;
+        self.ranges.clear();
+        for cmd in p.cmds.iter() {
+            if cmd.slot == u32::MAX {
+                continue;
+            }
+            self.ranges.try_push(initial(cmd))?;
+        }
+        Ok(())
     }
 
     /// Starts a cycle on a freshly read line: PC, `substituted` and iterations restart (§5.4).
@@ -122,6 +182,27 @@ impl Machine {
         self.pattern = text;
         self.newline = newline;
         self.substituted = false;
+    }
+
+    /// The operand `F` reports; `None` is standard input, which prints `-` (§5.4).
+    pub(crate) fn set_operand(&mut self, index: Option<usize>) {
+        self.operand = match index {
+            Some(v) if v < SINK_ERR as usize => v as u32,
+            _ => u32::MAX,
+        };
+    }
+
+    /// `-i`: `out` becomes the edited file, so `/dev/stdout` needs its own buffer (§5.5).
+    pub(crate) fn set_in_place(&mut self, on: bool) {
+        self.in_place = on;
+    }
+}
+
+/// The opening state of a stateful range (`0,/re/` can end on line 1).
+fn initial(cmd: &Cmd) -> RangeState {
+    match (cmd.addr.first, cmd.addr.second) {
+        (Point::Line(0), Point::Re(_)) => RangeState::Re { started_at: 0, once: true },
+        _ => RangeState::Inactive,
     }
 }
 
