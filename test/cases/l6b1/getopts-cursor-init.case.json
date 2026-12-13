@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/getopts-cursor-init",
+  "steps": [
+    {
+      "script": "OPTIND=abc; getopts a o -a; echo \"u:$?:$o:$OPTIND:${__GETOPTS_CHARINDEX-unset}\"; __GETOPTS_CHARINDEX=7; OPTIND=abc; getopts a o -a; echo \"s:$?:$OPTIND:${__GETOPTS_CHARINDEX-unset}\"; OPTIND=1; __GETOPTS_CHARINDEX=4294967297; getopts abc o -ab -c; echo \"w:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; OPTIND=1; __GETOPTS_CHARINDEX=18446744073709551617; getopts abc o -ab -c; echo \"x:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "getopts"
+  ],
+  "title": "getopts cursor initialization on invalid OPTIND and out-of-range cursor values"
+}

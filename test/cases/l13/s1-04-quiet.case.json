@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-04-quiet",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n p a.txt"
+    },
+    {
+      "script": "sed --quiet p a.txt"
+    },
+    {
+      "script": "sed --silent p a.txt"
+    },
+    {
+      "script": "sed p a.txt -n"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "quiet long options and option order"
+}

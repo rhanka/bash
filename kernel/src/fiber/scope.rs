@@ -15,7 +15,7 @@ pub(super) struct FuncFrame {
     /// The program active at the call site (§4.3).
     prior_prog: KRc<Program>,
     /// Locals declared in this frame, in declaration order, indexed by name for O(log N) lookup.
-    cells: OrderedNames<SavedCell>,
+    pub(super) cells: OrderedNames<SavedCell>,
 }
 
 /// Positional env mirrors in bit order (`1`..`9`, `#`, `@`, `*`), shared by frame entry and exit.
@@ -105,6 +105,14 @@ pub(super) struct SavedCell {
     pub(super) was_exported: bool,
     /// Prior `VarAttrs::DECLARED` bit before this local scope.
     pub(super) was_global_declared: bool,
+    /// The prefix temp-env binding of this name was materialised before the `local` (L6a §4.1):
+    /// a same-frame `unset` then reveals that binding instead of wiping the value (§5.5.1 item 3).
+    pub(super) temp_env_revealed: bool,
+    /// A declaration of this frame then gave the local its own value (`local name=value`). A
+    /// same-frame `unset` reveals the call prefix once a read or a write materialised that value.
+    pub(super) local_valued: Cell<bool>,
+    /// Non-restoring tombstone left by a cross-frame `unset` (L6a §4.1 item 5).
+    pub(super) fully_unset: bool,
 }
 
 impl Fiber {
@@ -196,6 +204,29 @@ impl Fiber {
         }
     }
 
+    /// Applies one saved cell: scalar, array and declared/exported bits return to `name`.
+    pub(super) fn restore_cell(&mut self, name: &crate::util::Name, mut cell: SavedCell, check_budget: bool, err: &mut Option<MemError>) {
+        cell.restore_credit.release_all();
+        match cell.scalar {
+            Some(v) => self.restore_env_slot(name, Some(v), err),
+            None => if let Some(pos) = self.env.position(name.bytes()) { drop(self.env.remove_at(pos)); },
+        }
+        if check_budget {
+            match cell.array {
+                Some(a) => if let Some(s) = self.arrays.arrays.get_mut(name.bytes()) { *s = a; }
+                    else if let Err(e) = bytes_in(name.bytes(), &self.live).and_then(|k| self.arrays.arrays.try_insert(k, a)) { err.get_or_insert(e); },
+                None => drop(self.arrays.arrays.remove(name.bytes())),
+            }
+            for (was, bit) in [(cell.was_global_declared, VarAttrs::DECLARED), (cell.was_exported, VarAttrs::EXPORTED)] {
+                if was {
+                    if let Err(e) = self.arrays.set_attr(name.bytes(), bit, &self.live) { err.get_or_insert(e); }
+                } else {
+                    self.arrays.clear_attr(name.bytes(), bit);
+                }
+            }
+        }
+    }
+
     #[inline(never)]
     fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Result<(), Fail> {
         let FuncFrame { prior_params, pos_env, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
@@ -211,25 +242,9 @@ impl Fiber {
         drop(name);
         let mut err = None;
         reserve_scope(|| {
-            while let Some((name, mut cell)) = cells.pop() {
-                cell.restore_credit.release_all();
-                match cell.scalar {
-                    Some(v) => self.restore_env_slot(&name, Some(v), &mut err),
-                    None => if let Some(pos) = self.env.position(name.bytes()) { drop(self.env.remove_at(pos)); },
-                }
-                if check_budget {
-                    match cell.array {
-                        Some(a) => if let Some(s) = self.arrays.arrays.get_mut(name.bytes()) { *s = a; }
-                            else if let Err(e) = bytes_in(name.bytes(), &self.live).and_then(|k| self.arrays.arrays.try_insert(k, a)) { err.get_or_insert(e); },
-                        None => drop(self.arrays.arrays.remove(name.bytes())),
-                    }
-                    for (was, bit) in [(cell.was_global_declared, VarAttrs::DECLARED), (cell.was_exported, VarAttrs::EXPORTED)] {
-                        if was {
-                            if let Err(e) = self.arrays.set_attr(name.bytes(), bit, &self.live) { err.get_or_insert(e); }
-                        } else {
-                            self.arrays.clear_attr(name.bytes(), bit);
-                        }
-                    }
+            while let Some((name, cell)) = cells.pop() {
+                if !cell.fully_unset {
+                    self.restore_cell(&name, cell, check_budget, &mut err);
                 }
             }
         });
@@ -332,11 +347,14 @@ impl Fiber {
             ))
             .any(|f| matches!(f, Frame::Restore { undo, .. } if undo.position(name).is_some()));
         let (exists, cells) = match &self.vm.frames[at] {
-            Frame::Func(frame) => (frame.cells.position(name).is_some(), frame.cells.len()),
+            Frame::Func(frame) => (frame.cells.get(name).is_some_and(|c| !c.fully_unset), frame.cells.len()),
             _ => (false, 0),
         };
         if exists {
             return Ok(());
+        }
+        if let Frame::Func(f) = &mut self.vm.frames[at] {
+            if let Some(p) = f.cells.position(name) { drop(f.cells.remove_at(p)); }
         }
         self.charge_work((1 + Self::name_work(name.len(), cells, 3) + 2 * Self::name_work(name.len(), self.env.len(), 3)) as u64)?;
         let pos = self.env.position(name);
@@ -347,9 +365,10 @@ impl Fiber {
         restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array) + extra_key)?;
         let was_exported = self.arrays.has_attr(name, VarAttrs::EXPORTED);
         let was_global_declared = self.arrays.has_attr(name, VarAttrs::DECLARED);
+        let temp_env_revealed = prefixed && pos.and_then(|p| self.env.entry(p)).is_some_and(|(_, v)| v.materialized.get());
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
         let slot = frame.cells.len();
-        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false };
+        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false, temp_env_revealed: false, local_valued: Cell::new(false), fully_unset: false };
         match &existing_name {
             Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
             None => { frame.cells.insert(name, placeholder)?; }
@@ -361,13 +380,22 @@ impl Fiber {
         };
         let array = self.arrays.arrays.remove(name);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
-        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared }));
+        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared, temp_env_revealed, local_valued: Cell::new(false), fully_unset: false }));
         Ok(())
+    }
+
+    /// Records that a declaration of this frame gave the local `name` its own value
+    /// (`local name=value`, §5.5.1 item 3): a same-frame `unset` then reveals the call prefix
+    /// again once a read or a write materialised that value.
+    pub(super) fn mark_local_valued(&self, name: &[u8]) {
+        if let Some(Frame::Func(fr)) = self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))) {
+            if let Some(c) = fr.cells.get(name) { c.local_valued.set(true); }
+        }
     }
 
     /// True when the innermost function frame already holds a cell for `name`.
     pub(super) fn innermost_has_cell(&self, name: &[u8]) -> bool {
-        matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.position(name).is_some())
+        matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.get(name).is_some_and(|c| !c.fully_unset))
     }
 
     /// `local` with no operand: the innermost frame's set scalar locals as sorted `name=value`.
@@ -452,7 +480,7 @@ impl Fiber {
 impl Fiber {
     /// Writes `bash: ` and `parts` as one stderr line and sets the status (§8.2 rule 1).
     #[inline(never)]
-    pub(super) fn diag(&mut self, parts: &[&[u8]], code: i32) -> Result<(), Fail> {
+    pub(in crate::fiber) fn diag(&mut self, parts: &[&[u8]], code: i32) -> Result<(), Fail> {
         let len = 7 + parts.iter().map(|p| p.len()).sum::<usize>();
         if !self.out_len_ok(len as u64) {
             return Err(Fail::Output);

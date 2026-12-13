@@ -1,0 +1,27 @@
+{
+  "id": "l6a/65-unset-valueless-local-stays-valueless",
+  "title": "unset: a value-less local stays value-less when a plain assignment writes it later",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "x=G; f(){ local x; x=L; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; f(){ local x=L; x=M; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; f(){ local -a x=(L); unset x; echo \"in:[${x[0]-u}]\"; }; x=T f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; f(){ local x; x[0]=L; unset x; echo \"in:[${x[0]-u}]\"; }; x=T f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; f(){ local x; x=L; unset x; echo \"one:[${x-u}]\"; unset x; echo \"two:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; f(){ local x; x=L; unset x; echo \"in:[${x-u}]\"; }; f; echo \"out:$x\""
+    }
+  ]
+}

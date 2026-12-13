@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-23-s-replacement",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo abc | sed 's/b/[&\\&]/'"
+    },
+    {
+      "script": "echo abc | sed 's/\\(a\\)\\(b\\)/\\2\\1/'"
+    },
+    {
+      "script": "echo abc | sed 's/b/x\\ny\\tz\\\\w/'"
+    },
+    {
+      "script": "echo abc | sed 's/b/x\\\ny/'"
+    },
+    {
+      "script": "echo abc | sed 's/b/\\u&/'"
+    },
+    {
+      "script": "echo abc | sed 's/.*/\\0/'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "replacement escapes and backreferences"
+}

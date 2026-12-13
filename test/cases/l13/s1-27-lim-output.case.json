@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal",
+    "executionLimits": {
+      "maxStringLength": 24
+    }
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-27-lim-output",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed p a.txt; echo after $?"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "output size limit"
+}

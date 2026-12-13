@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-16-range-repeat",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\na\\nb\\na\\n' | sed -n '/a/,/b/p'"
+    },
+    {
+      "script": "printf 'a\\nb\\na\\nc\\n' | sed -n '0,/a/p'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\nd\\ne\\n' | sed -n '3!{/a/,+2p}'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "stateful ranges repeat and restart"
+}

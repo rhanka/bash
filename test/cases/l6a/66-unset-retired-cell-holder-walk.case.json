@@ -1,0 +1,24 @@
+{
+  "id": "l6a/66-unset-retired-cell-holder-walk",
+  "title": "unset: one holder per operand, and a retired cell stops the repeat at its own call prefix",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "x=G; outer(){ local x=O; inner(){ local x=I; echo \"$x\"; unset x; unset x; }; x=T inner; echo \"outer:[${x-u}]\"; }; outer; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; outer(){ local x=O; inner(){ unset x; unset x; }; inner; echo \"outer:[${x-u}]\"; }; outer; unset x"
+    },
+    {
+      "script": "x=G; outer(){ local x=O; inner(){ unset x; echo \"in:[${x-u}]\"; }; inner; echo \"outer:[${x-u}]\"; }; outer"
+    },
+    {
+      "script": "x=G; outer(){ local x=O; inner(){ unset x; echo \"in:[${x-u}]\"; }; x=P inner; echo \"outer:[${x-u}]\"; }; outer"
+    },
+    {
+      "script": "x=G; f(){ echo \"$x\"; local x=L; unset x; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    }
+  ]
+}
