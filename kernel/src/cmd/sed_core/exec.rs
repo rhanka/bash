@@ -246,6 +246,7 @@ pub(crate) fn run(
     p: &Program,
     rx: &mut KVec<CompiledRegex>,
     at_last: bool,
+    operands: &[KBytes],
 ) -> Result<Step, Fail> {
     loop {
         if ctx.should_yield() {
@@ -286,6 +287,9 @@ pub(crate) fn run(
                     if sub.print {
                         emit_pattern(ctx, m)?;
                     }
+                    if sub.write != u32::MAX {
+                        write_out(ctx, m, sub.write, false)?;
+                    }
                 }
                 m.pc = m.pc.saturating_add(1);
             }
@@ -303,19 +307,8 @@ pub(crate) fn run(
                 return Ok(Step::NeedLine(ReadNext::Cycle));
             }
             Op::DeleteFirst => {
-                let Some(at) = m.pattern.as_slice().iter().position(|&c| c == b'\n') else {
-                    m.pc = 0;
-                    flush(ctx, m)?;
-                    return Ok(Step::NeedLine(ReadNext::Cycle));
-                };
-                let len = m.pattern.len();
-                m.pattern.as_mut_slice().copy_within(at + 1..len, 0);
-                m.pattern.truncate(len - at - 1);
-                flush(ctx, m)?;
-                m.pc = 0;
-                if m.line_no != m.reset_line {
-                    m.iterations = 0;
-                    m.reset_line = m.line_no;
+                if let Some(step) = delete_first(ctx, m)? {
+                    return Ok(step);
                 }
             }
             Op::Quit { silent } => {
@@ -330,31 +323,8 @@ pub(crate) fn run(
                 core::mem::swap(&mut m.pattern, &mut m.hold);
                 m.pc = m.pc.saturating_add(1);
             }
-            Op::HoldSet => {
-                m.hold = m.pattern.try_clone()?;
-                m.pc = m.pc.saturating_add(1);
-            }
-            Op::HoldAppend => {
-                let add = (m.pattern.len() as u64).saturating_add(u64::from(!m.hold.is_empty()));
-                ensure(ctx, m.hold.len() as u64, add)?;
-                ctx.charge_work((m.pattern.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
-                if !m.hold.is_empty() {
-                    m.hold.try_push(b'\n')?;
-                }
-                m.hold.try_extend_from_slice(m.pattern.as_slice())?;
-                m.pc = m.pc.saturating_add(1);
-            }
-            Op::GetSet => {
-                m.pattern = m.hold.try_clone()?;
-                m.pc = m.pc.saturating_add(1);
-            }
-            Op::GetAppend => {
-                let add = (m.hold.len() as u64).saturating_add(1);
-                ensure(ctx, m.pattern.len() as u64, add)?;
-                ctx.charge_work((m.hold.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
-                m.pattern.try_push(b'\n')?;
-                m.pattern.try_extend_from_slice(m.hold.as_slice())?;
-                m.pc = m.pc.saturating_add(1);
+            Op::HoldSet | Op::HoldAppend | Op::GetSet | Op::GetAppend => {
+                hold_cmd(ctx, m, &cmd.op)?;
             }
             Op::Next => {
                 if !m.quiet {
@@ -402,15 +372,7 @@ pub(crate) fn run(
                 emit_line(ctx, m, text.as_slice())?;
                 m.pc = m.pc.saturating_add(1);
             }
-            Op::Change(text) => {
-                if sel.closes {
-                    emit_line(ctx, m, text.as_slice())?;
-                }
-                m.pattern.truncate(0);
-                m.pc = 0;
-                flush(ctx, m)?;
-                return Ok(Step::NeedLine(ReadNext::Cycle));
-            }
+            Op::Change(text) => return change(ctx, m, text, sel.closes),
             Op::Translit(t) => {
                 transliterate(ctx, m, t)?;
                 m.pc = m.pc.saturating_add(1);
@@ -425,8 +387,94 @@ pub(crate) fn run(
                 emit_list(ctx, m)?;
                 m.pc = m.pc.saturating_add(1);
             }
+            Op::ReadFile { .. } | Op::WriteFile { .. } | Op::PrintFile | Op::Version => {
+                file_cmd(ctx, m, &cmd.op, operands)?;
+            }
         }
     }
+}
+
+/// `D`: drops the first line of the pattern space and restarts, or reads a line when only one is left.
+#[inline(never)]
+fn delete_first(ctx: &mut CmdCtx<'_>, m: &mut Machine) -> Result<Option<Step>, Fail> {
+    let Some(at) = m.pattern.as_slice().iter().position(|&c| c == b'\n') else {
+        m.pc = 0;
+        flush(ctx, m)?;
+        return Ok(Some(Step::NeedLine(ReadNext::Cycle)));
+    };
+    let len = m.pattern.len();
+    m.pattern.as_mut_slice().copy_within(at + 1..len, 0);
+    m.pattern.truncate(len - at - 1);
+    flush(ctx, m)?;
+    m.pc = 0;
+    if m.line_no != m.reset_line {
+        m.iterations = 0;
+        m.reset_line = m.line_no;
+    }
+    Ok(None)
+}
+
+/// `h H g G`: the hold space halves of §5.4; each arm only writes its buffer and advances.
+#[inline(never)]
+fn hold_cmd(ctx: &mut CmdCtx<'_>, m: &mut Machine, op: &Op) -> Result<(), Fail> {
+    match op {
+        Op::HoldSet => m.hold = m.pattern.try_clone()?,
+        Op::HoldAppend => {
+            let add = (m.pattern.len() as u64).saturating_add(u64::from(!m.hold.is_empty()));
+            ensure(ctx, m.hold.len() as u64, add)?;
+            ctx.charge_work((m.pattern.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+            if !m.hold.is_empty() {
+                m.hold.try_push(b'\n')?;
+            }
+            m.hold.try_extend_from_slice(m.pattern.as_slice())?;
+        }
+        Op::GetSet => m.pattern = m.hold.try_clone()?,
+        _ => {
+            let add = (m.hold.len() as u64).saturating_add(1);
+            ensure(ctx, m.pattern.len() as u64, add)?;
+            ctx.charge_work((m.hold.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+            m.pattern.try_push(b'\n')?;
+            m.pattern.try_extend_from_slice(m.hold.as_slice())?;
+        }
+    }
+    m.pc = m.pc.saturating_add(1);
+    Ok(())
+}
+
+/// `c`: the text lands once, on the line that closes the range (§5.4).
+#[inline(never)]
+fn change(ctx: &mut CmdCtx<'_>, m: &mut Machine, text: &KBytes, closes: bool) -> Result<Step, Fail> {
+    if closes {
+        emit_line(ctx, m, text.as_slice())?;
+    }
+    m.pattern.truncate(0);
+    m.pc = 0;
+    flush(ctx, m)?;
+    Ok(Step::NeedLine(ReadNext::Cycle))
+}
+
+/// `r R w W F v`: the file table arms of §5.5; each only acts and advances.
+#[inline(never)]
+fn file_cmd(
+    ctx: &mut CmdCtx<'_>,
+    m: &mut Machine,
+    op: &Op,
+    operands: &[KBytes],
+) -> Result<(), Fail> {
+    match op {
+        Op::ReadFile { file, all } => read_file(ctx, m, *file, *all)?,
+        Op::WriteFile { file, first } => write_out(ctx, m, *file, *first)?,
+        Op::PrintFile => {
+            let name = match m.operand {
+                u32::MAX => b"-".as_slice(),
+                index => operands.get(index as usize).map_or(b"-".as_slice(), KBytes::as_slice),
+            };
+            emit_line(ctx, m, name)?;
+        }
+        _ => {}
+    }
+    m.pc = m.pc.saturating_add(1);
+    Ok(())
 }
 
 #[inline(never)]
