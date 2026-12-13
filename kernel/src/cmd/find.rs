@@ -914,3 +914,126 @@ fn glob_hit(ctx: &mut CmdCtx<'_>, glob: &CompiledGlob, subject: &[u8]) -> Result
         Err(_) => Ok(false),
     }
 }
+
+/// Evaluates the prefix program of one entry with an explicit work stack (short-circuit, no
+/// recursion) and records the explicit actions it ran, in evaluation order.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn eval_prog(
+    prog: &[(KBytes, u32)],
+    globs: &[CompiledGlob],
+    ctx: &mut CmdCtx<'_>,
+    display: &[u8],
+    kind: Kind,
+    empty: bool,
+    actions: &mut KVec<(KBytes, u32)>,
+) -> Result<bool, Fail> {
+    let b = ctx.live_budget().clone();
+    let mut work = KVec::<(KBytes, u32)>::new_in(&b);
+    let mut vals = KVec::<u8>::new_in(&b);
+    work.try_push((KBytes::new_in(&b), word(W_EVAL, 0)))?;
+    let name = basename(display);
+    while let Some((_, item)) = work.pop() {
+        match op_of(item) {
+            W_EVAL => {
+                let at = aux_of(item) as usize;
+                let Some((_, node)) = prog.get(at) else {
+                    return Ok(false);
+                };
+                match op_of(*node) {
+                    OP_NOT => {
+                        work.try_push((KBytes::new_in(&b), word(W_NOT, 0)))?;
+                        work.try_push((KBytes::new_in(&b), word(W_EVAL, (at + 1) as u32)))?;
+                    }
+                    OP_AND | OP_OR => {
+                        let left = aux_of(*node);
+                        let rhs = (at as u32).saturating_add(1).saturating_add(left);
+                        let code = if op_of(*node) == OP_AND { W_AND } else { W_OR };
+                        work.try_push((KBytes::new_in(&b), word(code, rhs)))?;
+                        work.try_push((KBytes::new_in(&b), word(W_EVAL, (at + 1) as u32)))?;
+                    }
+                    op => {
+                        let hit = match op {
+                            OP_NAME | OP_INAME => {
+                                let index = aux_of(*node);
+                                match globs.get(index as usize) {
+                                    Some(glob) if index != NO_GLOB => glob_hit(ctx, glob, name)?,
+                                    _ => false,
+                                }
+                            }
+                            OP_TYPE => {
+                                let want = aux_of(*node);
+                                u32::from(kind_code(kind)) == want && kind != Kind::Symlink
+                            }
+                            OP_EMPTY => empty,
+                            _ => {
+                                actions.try_push((KBytes::new_in(&b), *node))?;
+                                true
+                            }
+                        };
+                        vals.try_push(u8::from(hit))?;
+                    }
+                }
+            }
+            W_NOT => {
+                let value = vals.pop().unwrap_or(0);
+                vals.try_push(u8::from(value == 0))?;
+            }
+            W_AND => {
+                let value = vals.pop().unwrap_or(0);
+                if value == 0 {
+                    vals.try_push(0)?;
+                } else {
+                    work.try_push((KBytes::new_in(&b), word(W_EVAL, aux_of(item))))?;
+                }
+            }
+            _ => {
+                let value = vals.pop().unwrap_or(0);
+                if value != 0 {
+                    vals.try_push(1)?;
+                } else {
+                    work.try_push((KBytes::new_in(&b), word(W_EVAL, aux_of(item))))?;
+                }
+            }
+        }
+    }
+    Ok(vals.pop() == Some(1))
+}
+
+fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    if support::wants_help(&args) {
+        return support::help(ctx, HELP);
+    }
+    let mut frame = Find::new(ctx)?;
+    let mut i = 0usize;
+    while let Some(word) = args.get(i) {
+        let word = word.as_slice();
+        if starts_expression(word) {
+            break;
+        }
+        let root = bytes_in(word, ctx.live_budget())?;
+        frame.roots.try_push(root)?;
+        i += 1;
+    }
+    if frame.roots.is_empty() {
+        let root = bytes_in(b".", ctx.live_budget())?;
+        frame.roots.try_push(root)?;
+    }
+    frame.roots.as_mut_slice().reverse();
+    if let Some(body) = frame.scan(ctx, args.as_slice(), i)? {
+        return support::usage_error(ctx, "find", body.as_slice(), 1);
+    }
+    finish_frame(ctx, frame)
+}
+
+impl CmdFrame for Find {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let poll = self.drive(ctx, outcome);
+        match &poll {
+            Ok(CmdPoll::Done(_)) => self.release(),
+            Err(_) => self.release(),
+            Ok(_) => {}
+        }
+        poll
+    }
+}
