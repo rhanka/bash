@@ -71,5 +71,13 @@ and the iteration accounting of §5.7, their unit tests and the recorded S2 orac
   - [x] Direct divergence assertions for the `S2` rows of §8.1.
   - [x] Native unit tests for the parser, the queue and the iteration reset.
 - [ ] **Lot 5 — Final validation**
-  - [ ] Merge `origin/main` and pass `make size` under the existing caps.
+  - [x] Merge `origin/main` (`522d43da13` is already an ancestor; the merge is a no-op).
+  - [ ] Pass `make size` under the existing caps: `r6 21/21` holds, `r10 273/266` does not.
+    The slice's own growth is gone (it was `r6 23`, `r10 274`): the two bodies that crossed 6000 B
+    are out of line again and the one dropped type S2 added is gone. The remaining seven
+    `drop_in_place` instances are inherited — `5` sed types and `8` other-lane command types arrived
+    between the `SZ-0a` commit and the S1 tip, `6` disappeared, and reaching `266` needs type-level
+    restructuring well past this slice or the budget's raise mechanism, which this lane forbids.
+    Measurement and the exact rows are in `tmp/REPORT.md`; the caps, the gate and the budget are
+    untouched.
   - [ ] `tmp/REPORT.md` with cases passing, size delta and open divergences.
