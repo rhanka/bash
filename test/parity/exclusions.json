@@ -15,6 +15,7 @@
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
     "l5/81-div-rematch-array-cap": "V26",
+    "l6a/13-unset-scoping-cells-tempenv": "V37",
     "l6b1/test-bracket-invalid-integer": "V47",
     "l6b1/test-coverage": "pending-l6a: command lands in L6a",
     "l6b1/test-file-symlink": "pending-fs-fixture: symlink fixtures land with the conductor fixture shape",
@@ -67,6 +68,10 @@
     "V49": "upstream-defect",
     "V50": "upstream-defect",
     "V51": "kernel-divergence",
-    "V53": "kernel-divergence"
+    "V53": "kernel-divergence",
+    "V60": "upstream-defect",
+    "V61": "upstream-defect",
+    "V62": "sandbox",
+    "V63": "upstream-defect"
   }
 }

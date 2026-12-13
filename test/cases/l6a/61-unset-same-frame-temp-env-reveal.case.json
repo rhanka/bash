@@ -1,0 +1,12 @@
+{
+  "id": "l6a/61-unset-same-frame-temp-env-reveal",
+  "title": "unset: a prefixed call reveals the saved temp-env binding on a same-frame unset",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "x=G; f(){ echo \"$x\"; local x=L; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    }
+  ]
+}
