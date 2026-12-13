@@ -119,10 +119,14 @@ impl Fiber {
                     None => return Ok(HostReadStep::Err(Code::Io)),
                 };
                 if is_dir { return Ok(HostReadStep::Err(Code::IsDirectory)); }
-                if hr.trusts_size(self) && size > hr.byte_cap { return Err(hr.cap_fail(self)); }
-                let loaded = if hr.phase == 2 { reply.data.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |d| d.len() as u64) } else { 0 };
-                let rem = (usize::try_from(size).map_err(|_| hr.cap_fail(self))? as u64).saturating_sub(loaded);
-                if hr.trusts_size(self) && rem > 0 { self.live.charge(rem)?; self.live.release(rem); }
+                // An untrusted `st.size` is ignored entirely: a streaming or synthetic host file may report
+                // any width, and converting it to `usize` would fail on the 32-bit target before the read.
+                if hr.trusts_size(self) {
+                    if size > hr.byte_cap { return Err(hr.cap_fail(self)); }
+                    let loaded = if hr.phase == 2 { reply.data.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |d| d.len() as u64) } else { 0 };
+                    let rem = (usize::try_from(size).map_err(|_| hr.cap_fail(self))? as u64).saturating_sub(loaded);
+                    if rem > 0 { self.live.charge(rem)?; self.live.release(rem); }
+                }
             }
             if hr.phase == 1 {
                 hr.req_len = hr.next_len();
