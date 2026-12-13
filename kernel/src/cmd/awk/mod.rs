@@ -377,73 +377,52 @@ impl<'a> Parser<'a> {
         self.op(1)?;
         Ok(Stmt::Print(start, count))
     }
-    /// One literal primary into `arg`: string, number, a group, or a skipped byte.
-    fn primary(&mut self, arg: &mut KVec<Lit>) -> Res<()> {
+    fn parse_primary(&mut self) -> Res<u32> {
         use lex::Kind::*;
         match self.cur.kind {
             Str => {
                 self.op(1)?;
                 let tok = self.advance()?;
-                arg.try_push(Lit::Str(tok.text)).map_err(Fail::Mem)?;
-                self.op(1)
+                let idx = u32::try_from(self.prog.strs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+                self.prog.strs.try_push(tok.text).map_err(Fail::Mem)?;
+                self.op(1)?;
+                self.push_expr(Expr::Str(idx))
             }
             Number => {
                 self.op(1)?;
                 let tok = self.advance()?;
-                let (a, b) = tok.span;
-                let mut raw = KBytes::new_in(self.budget);
-                raw.try_extend_from_slice(&self.src[a..b]).map_err(Fail::Mem)?;
-                arg.try_push(Lit::Num(raw)).map_err(Fail::Mem)?;
-                self.op(1)
+                let v = parse_f64_prefix(&self.src[tok.span.0..tok.span.1]).unwrap_or(0.0);
+                self.op(1)?;
+                self.push_expr(Expr::Num(v))
+            }
+            Name => {
+                self.op(1)?;
+                let tok = self.advance()?;
+                let vid = self.intern_var(tok.span)?;
+                self.op(1)?;
+                self.push_expr(Expr::Var(vid))
             }
             LParen => {
-                let mut lits = self.group()?;
-                let mut rev: KVec<Lit> = KVec::new_in(self.budget);
-                while let Some(lit) = lits.pop() {
-                    rev.try_push(lit).map_err(Fail::Mem)?;
-                }
-                while let Some(lit) = rev.pop() {
-                    arg.try_push(lit).map_err(Fail::Mem)?;
-                }
-                Ok(())
-            }
-            Other => {
-                self.op(1)?;
+                self.enter()?;
+                self.op(2)?;
                 self.advance()?;
-                self.op(1)
+                let mut e = self.parse_expr(0, false)?;
+                while self.cur.is(Comma) {
+                    self.advance()?;
+                    self.skip_newlines()?;
+                    let rhs = self.parse_expr(0, false)?;
+                    e = self.push_expr(Expr::Comma(e, rhs))?;
+                }
+                if !self.cur.is(RParen) {
+                    return Err(self.expected("RPAREN", &self.cur));
+                }
+                self.advance()?;
+                self.op(2)?;
+                self.depth -= 1;
+                Ok(e)
             }
             _ => Err(self.unexpected(&self.cur)),
         }
-    }
-    /// A parenthesized literal list: comma elements are tuples, the last wins.
-    fn group(&mut self) -> Res<KVec<Lit>> {
-        use lex::Kind::*;
-        self.enter()?;
-        self.op(2)?;
-        self.advance()?;
-        let mut last: KVec<Lit> = KVec::new_in(self.budget);
-        loop {
-            let mut elem: KVec<Lit> = KVec::new_in(self.budget);
-            loop {
-                self.primary(&mut elem)?;
-                if !matches!(self.cur.kind, Str | Number | LParen) {
-                    break;
-                }
-            }
-            last = elem;
-            if self.cur.is(Comma) {
-                self.advance()?;
-                continue;
-            }
-            break;
-        }
-        if !self.cur.is(RParen) {
-            return Err(self.expected("RPAREN", &self.cur));
-        }
-        self.advance()?;
-        self.op(2)?;
-        self.depth -= 1;
-        Ok(last)
     }
 }
 
