@@ -168,6 +168,7 @@ impl Frame {
             if word.len() > 1 && word.starts_with(b"--") {
                 match word {
                     b"--quiet" | b"--silent" => self.quiet = true,
+                    b"--in-place" => self.in_place = true,
                     _ => return Ok(Some(support::unknown_option(ctx, "sed", word)?)),
                 }
             } else if word.len() > 1 && word.starts_with(b"-") {
@@ -176,6 +177,13 @@ impl Frame {
                     match letter {
                         b'n' => self.quiet = true,
                         b'E' | b'r' => self.extended = true,
+                        b'i' => {
+                            // The rest of the cluster is the suffix, literally (§5.1, `P-L13-12`).
+                            self.in_place = true;
+                            self.suffix.truncate(0);
+                            self.suffix.try_extend_from_slice(word.get(j + 1..).unwrap_or(b""))?;
+                            break;
+                        }
                         b'e' | b'f' => {
                             // An `e` or `f` with no next argument adds no fragment; the rest of the
                             // cluster is still read as options (`-e1p` faults on `1`).
@@ -271,7 +279,7 @@ impl Frame {
             self.read = Some(VfsAccess::read_all(ctx, value.as_slice(), max)?);
             return Ok(None);
         }
-        self.prepare(ctx)
+        self.compile_program(ctx)
     }
 
     fn script_error(&self, ctx: &mut CmdCtx<'_>, index: usize) -> Result<CmdPoll, Fail> {
@@ -283,9 +291,10 @@ impl Frame {
         Ok(CmdPoll::Done(1))
     }
 
-    /// `#n` on the first line turns `-n` on (`P-L13-17`), then parses and compiles the program.
+    /// `#n` on the first line turns `-n` on (`P-L13-17`), then parses, compiles and prepares the
+    /// file table (§5.1 order of checks).
     #[inline(never)]
-    fn prepare(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+    fn compile_program(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         if self.script.starts_with(b"#n") && self.script.get(2).map_or(true, |&b| b == b'\n') {
             self.quiet = true;
         }
@@ -309,14 +318,17 @@ impl Frame {
         let Some(empty_re) = self.compile(ctx, &prog, mode)? else {
             return Ok(Some(CmdPoll::Done(1)));
         };
-        self.machine = Machine::new(ctx, &prog, empty_re)?;
         self.prog = prog;
+        let slots = self.build_slots(ctx)?;
+        if self.in_place && self.operands.is_empty() {
+            support::write_stderr_parts(ctx, &[b"sed: -i requires at least one file argument\n"])?;
+            return Ok(Some(CmdPoll::Done(1)));
+        }
+        let keys = core::mem::replace(&mut self.keys, KVec::new_in(ctx.live_budget()));
+        self.machine = Machine::new(ctx, &self.prog, empty_re, keys, slots)?;
+        self.machine.set_in_place(self.in_place);
         self.scan = LineScan::new(ctx.live_budget());
-        let operands = core::mem::replace(&mut self.operands, KVec::new_in(ctx.live_budget()));
-        let mut inputs = Inputs::new(ctx, "sed", operands, Dash::Stdin)?;
-        inputs.set_aggregate(self.aggregate);
-        self.inputs = Some(inputs);
-        self.phase = Phase::Inputs;
+        self.phase = Phase::Prepare;
         Ok(None)
     }
 
@@ -356,8 +368,85 @@ impl Frame {
         }
     }
 
+    /// Resolves the `r`, `R`, `w`, `W` and `s///w` names: one slot per normalized path (§5.5).
+    /// Consumes the file table, which nothing reads once the slots exist.
     #[inline(never)]
-    fn step_inputs(
+    fn build_slots(&mut self, ctx: &mut CmdCtx<'_>) -> Result<usize, Fail> {
+        let files = core::mem::replace(&mut self.prog.files, KVec::new_in(ctx.live_budget()));
+        let mut uses = KVec::new_in(ctx.live_budget());
+        for _ in 0..files.len() {
+            uses.try_push(0u8)?;
+        }
+        for cmd in self.prog.cmds.iter() {
+            match &cmd.op {
+                Op::ReadFile { file, .. } => mark(&mut uses, *file, KIND_READ)?,
+                Op::WriteFile { file, .. } => mark(&mut uses, *file, KIND_WRITE)?,
+                Op::Sub(sub) => mark(&mut uses, sub.write, KIND_WRITE)?,
+                _ => {}
+            }
+        }
+        for index in 0..files.len() {
+            let name = &files[index];
+            let used = uses[index];
+            let slot = match name.as_slice() {
+                b"/dev/stdout" => exec::SINK_OUT,
+                b"/dev/stderr" => exec::SINK_ERR,
+                _ => self.slot(ctx, name.as_slice(), used)?,
+            };
+            self.keys.try_push(slot)?;
+        }
+        Ok(self.norms.len())
+    }
+
+    /// The slot of one name, merging spellings of the same normalized path (§5.5).
+    #[inline(never)]
+    fn slot(&mut self, ctx: &mut CmdCtx<'_>, name: &[u8], used: u8) -> Result<u32, Fail> {
+        let norm = match ctx.vfs().resolve(ctx.cwd(), name) {
+            Ok(path) => path,
+            Err(_) => {
+                let slot = self.norms.len() as u32;
+                self.norms.try_push(KBytes::new_in(ctx.live_budget()))?;
+                self.spells.try_push(bytes_of(ctx, name)?)?;
+                self.kinds.try_push(used | KIND_BROKEN)?;
+                return Ok(slot);
+            }
+        };
+        for i in 0..self.norms.len() {
+            if self.norms[i].as_slice() == norm.as_slice() {
+                if let Some(kind) = self.kinds.get_mut(i) {
+                    *kind |= used;
+                }
+                return Ok(i as u32);
+            }
+        }
+        let slot = self.norms.len() as u32;
+        self.norms.try_push(norm)?;
+        self.spells.try_push(bytes_of(ctx, name)?)?;
+        self.kinds.try_push(used)?;
+        Ok(slot)
+    }
+
+    /// §5.1: a NUL in a `w` name is a prepare error, before the first operand is edited (§5.5).
+    #[inline(never)]
+    fn step_prepare(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        while self.cursor < self.norms.len() {
+            let slot = self.cursor;
+            let kind = self.kinds[slot];
+            if kind & KIND_WRITE != 0 && kind & KIND_BROKEN != 0 {
+                let name = self.spells[slot].as_slice();
+                return Ok(Some(self.open_failed(ctx, name, Code::Invalid)?));
+            }
+            self.cursor = self.cursor.saturating_add(1);
+        }
+        self.cursor = 0;
+        self.phase = Phase::Aids;
+        Ok(None)
+    }
+
+    /// Without `-i`, create or truncate every `w` destination once the inputs are read, before the first
+    /// cycle (`P-L13-14`).
+    #[inline(never)]
+    fn step_truncate(
         &mut self,
         ctx: &mut CmdCtx<'_>,
         mut outcome: Option<Outcome<'_>>,
