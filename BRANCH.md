@@ -72,10 +72,14 @@ conflict (07/0, 07/1) while `-u -u` is valid (07/2) and `--version` overrides th
   - [x] `fs: {}` on every case (no fixture change) and `cwd: "/"` (§6).
 - [x] **Lot 2 — Case/flag map**
   - [x] Map all 13 spellings to their steps (table above) and to each case's `tags`.
-- [ ] **Lot 3 — Final validation**
+- [x] **Lot 3 — Final validation**
   - [x] `parity-record --check`: eight `unchanged` (canonical and stable).
   - [x] Every file loads and validates through `loadCases`/`validateCase`: eight valid, zero invalid.
-  - [ ] Merge `origin/main`, `make size` under the existing caps, `tmp/REPORT.md`.
+  - [x] `node tools/build.mjs` green here and on the base worktree, with identical artefacts.
+  - [x] `make size` (`origin/main` already an ancestor, so no merge commit): gate OK, core gzip delta
+    0 B (517,039 B before and after), raw 1,290,318 B both, R4 3,474 → 3,474, R6 21/21, R10 266/266.
+  - [x] `tools/check-attribution.sh a013a026aa..HEAD`: 9 commits, no attribution.
+  - [x] `tmp/REPORT.md` with the recorded cases, the size delta and the open items.
 
 ## Evidence against the spec pins (§6 rows 01–08, §5.1, §5.2)
 - 01: help and version bytes equal the §5.1 blocks; 01/2 returns help at status 0 despite `--bad` and a
