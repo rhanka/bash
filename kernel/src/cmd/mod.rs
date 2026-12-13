@@ -91,6 +91,11 @@ impl CmdCtx<'_> {
         self.fiber.script_mode = if sh { 2 } else { 1 };
         CmdPoll::Request { argv, stdin: NestedStdin::Forward }
     }
+    pub(crate) fn env_poll(&mut self, env: Env, argv: KVec<KBytes>) -> CmdPoll {
+        self.fiber.nested_env = Some(env);
+        self.fiber.nested_cmd_hit = true;
+        CmdPoll::Request { argv, stdin: NestedStdin::Forward }
+    }
     pub fn suspend(&mut self, frame: KBox<dyn CmdFrame>) {
         self.fiber.active = Some(frame);
     }

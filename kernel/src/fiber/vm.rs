@@ -292,6 +292,8 @@ enum Frame {
         empty: bool,
         /// `true` once this scope charged `maxExecDepth`.
         depth: bool,
+        /// `true` when `env` asked for `bash:builtin:command` before the nested target hits.
+        cmd_hit: bool,
         /// `0` for nested commands, `1` for `bash`, `2` for `sh` script entry.
         script: u8,
         phase: u8,
@@ -3459,7 +3461,7 @@ impl Fiber {
         argv: KVec<KBytes>,
         stdin: NestedStdin,
     ) -> Result<(), Fail> {
-        self.park_nested_inner(Some(frame), None, argv, KBytes::new_in(&self.live), stdin, 0)
+        self.park_nested_inner(Some(frame), None, argv, KBytes::new_in(&self.live), stdin, 0, false, None)
     }
 
     /// Parks either a `CmdFrame` or a `bash`/`sh` script continuation (§3.1, §4.1).
@@ -3471,19 +3473,23 @@ impl Fiber {
         stdin: NestedStdin,
     ) -> Result<(), Fail> {
         let script = core::mem::take(&mut self.script_mode);
+        let cmd_hit = core::mem::take(&mut self.nested_cmd_hit);
+        let env = self.nested_env.take();
         if script != 0 {
             let source = self.script.take();
             let name = if argv.is_empty() { KBytes::new_in(&self.live) } else { argv.remove(0) };
-            self.park_nested_inner(None, source, argv, name, NestedStdin::Forward, script)
+            self.park_nested_inner(None, source, argv, name, NestedStdin::Forward, script, false, None)
         } else {
             let frame = match frame {
-                Some(frame) => frame,
-                None => self.active.take().ok_or(Fail::Unsupported("nested: no frame"))?,
+                Some(frame) => Some(frame),
+                None if cmd_hit => None,
+                None => Some(self.active.take().ok_or(Fail::Unsupported("nested: no frame"))?),
             };
-            self.park_nested_inner(Some(frame), None, argv, KBytes::new_in(&self.live), stdin, 0)
+            self.park_nested_inner(frame, None, argv, KBytes::new_in(&self.live), stdin, 0, cmd_hit, env)
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn park_nested_inner(
         &mut self,
         frame: Option<KBox<dyn CmdFrame>>,
@@ -3492,6 +3498,8 @@ impl Fiber {
         name: KBytes,
         stdin: NestedStdin,
         script: u8,
+        cmd_hit: bool,
+        env: Option<Env>,
     ) -> Result<(), Fail> {
         // Settle the wrapper's lease here: the nested scope continues the same stream from the
         // position the wrapper reached, so neither side releases it twice.
@@ -3505,12 +3513,13 @@ impl Fiber {
             name,
             source,
             search: PathSearch::default(),
-            env: None,
+            env,
             stdin: None,
             io,
             code: 0,
             empty: matches!(stdin, NestedStdin::Empty),
             depth: false,
+            cmd_hit,
             script,
             phase: N_INIT,
         })?;
@@ -3545,11 +3554,12 @@ impl Fiber {
         code: i32,
         empty: bool,
         depth: bool,
+        cmd_hit: bool,
         script: u8,
         phase: u8,
     ) -> Result<(), Fail> {
         self.vm.frames.try_push(Frame::Nested {
-            frame, argv, name, source, search, env, stdin, io, code, empty, depth, script, phase,
+            frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase,
         })?;
         Ok(())
     }
@@ -3683,6 +3693,7 @@ impl Fiber {
             code,
             empty,
             mut depth,
+            cmd_hit,
             script,
             phase: _,
         } = frame_in
@@ -3710,7 +3721,7 @@ impl Fiber {
         if script != 0 {
             let Some(src) = source.take() else {
                 let file = bytes_in(&name, &self.scratch)?;
-                self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, N_INIT)?;
+                self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, N_INIT)?;
                 self.push_script_load(&file, script)?;
                 return Ok(None);
             };
@@ -3720,14 +3731,18 @@ impl Fiber {
             }
             let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
             env = Some(self.enter_nested_script(&name, args)?);
-            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, N_DISPATCH)?;
+            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, N_DISPATCH)?;
             self.parse_and_enter_kind(src, b"syntax error", None, None, u8::MAX, 0)?;
             return Ok(None);
         }
-        let child = self.env.try_clone()?;
-        env = Some(core::mem::replace(&mut self.env, child));
+        let child = match env.take() {
+            Some(custom) => custom,
+            None => self.env.try_clone()?,
+        };
+        self.vm.nested_state.try_reserve(1)?;
         let saved = self.save_state()?;
-        self.vm.nested_state.try_push(saved)?;
+        let _ = self.vm.nested_state.try_push(saved);
+        env = Some(core::mem::replace(&mut self.env, child));
         if empty {
             let none = KChunks::new_in(&self.live);
             stdin = Some(core::mem::replace(&mut self.stdin, none));
@@ -3738,11 +3753,14 @@ impl Fiber {
             N_END
         } else {
             self.hit("bash:cmd:SimpleCommand")?;
+            if cmd_hit && self.shell.coverage {
+                self.hit_coverage_id(builtins::cov_id(builtins::ID_COMMAND))?;
+            }
             name = argv.remove(0);
             N_PRE
         };
         frame_in = Frame::Nested {
-            frame, argv, name, source, search, env, stdin, io, code, empty, depth, script, phase,
+            frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase,
         };
         self.step_nested(frame_in)
     }
@@ -3767,6 +3785,7 @@ impl Fiber {
             mut code,
             empty,
             depth,
+            cmd_hit,
             script,
             mut phase,
         } = frame
@@ -3777,7 +3796,13 @@ impl Fiber {
             match phase {
                 N_PRE | N_POST => {
                     let post = phase == N_POST;
-                    let id = builtins::lookup(&name).filter(|&id| {
+                    let bid = builtins::lookup(&name);
+                    if !post && self.shell.coverage {
+                        if let Some(id) = bid {
+                            self.hit_coverage_id(builtins::cov_id(id))?;
+                        }
+                    }
+                    let id = bid.filter(|&id| {
                         if post {
                             builtins::is_post(id, self.opts.posix)
                         } else {
@@ -3788,16 +3813,13 @@ impl Fiber {
                         phase = if post { N_LOOK } else { N_POST };
                         continue;
                     };
-                    if self.shell.coverage {
-                        self.hit_coverage_id(builtins::cov_id(id))?;
-                    }
                     // The marker is parked below whatever the builtin pushes, so `eval`, `source`
                     // and `exit` stop at the nested boundary and the status is read back here or
                     // once the frames they pushed have run. It keeps the phase in flight, not the
                     // next one, so a suspended builtin never resumes with an empty command word.
                     let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                     let mut args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                    self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, phase)?;
+                    self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase)?;
                     let mut last = KBytes::new_in(&self.live);
                     let flow = self.dispatch_builtin(id, &word, &mut args, &mut last)?;
                     // A builtin that suspends parks its own frame, so it runs to completion before
@@ -3818,20 +3840,20 @@ impl Fiber {
                             let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                             let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
                             phase = N_DISPATCH;
-                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, phase)?;
+                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase)?;
                             let flow = self.invoke(command, &word, args)?;
                             return self.nested_result_after(flow);
                         }
                         NLook::Suspend(path) => {
                             self.vm.nested_resolve = true;
-                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, phase)?;
+                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase)?;
                             return match self.emit_resolve(path)? {
                                 Some(Flow::Host(pending, req)) => Ok(Some(self.host(pending, req))),
                                 _ => Ok(Some(Step::OutOfFuel)),
                             };
                         }
                         NLook::OutOfFuel => {
-                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, phase)?;
+                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase)?;
                             return Ok(Some(Step::OutOfFuel));
                         }
                         NLook::Failed => {
