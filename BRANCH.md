@@ -63,6 +63,14 @@ the existing `no_std` kernel, based on `origin/main`.
   - Impact: one `Cell` store after an existing lookup in each of the two funnels.
   - Rollback: drop the two stores; a read that goes through those funnels then leaves the binding
     unmaterialised and Case `63`'s read-before-`local` contrast flips to `in:[u]`.
+- `BR06a2-EX4` — `kernel/src/fiber/decl.rs` (allowed for `ref_end` visibility only, review round 3).
+  - Reason: `local x=…` must record on the frame's cell that the declaration gave the local its own
+    value, the other half of the reveal rule of §5.5.1 item 3: a valued local that was read or
+    written since reveals the pre-call binding, a value-less one does not.
+  - Impact: one `Cell` store after the existing scalar store of `apply_operand`, no extra lookup,
+    no new branch, no allocation.
+  - Rollback: drop the store; `unset` then falls back to the wipe action and Case `64` step 1 flips
+    to `in:[u]`.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -84,6 +92,14 @@ the existing `no_std` kernel, based on `origin/main`.
   - [x] `B5` note: charge the cross-frame retire+peel pair as one pre-charge and cover it natively
     with a budget sufficient for the retire alone.
   - [x] Comment fix: the temp-env reveal condition references Case `61`, not Case `58`.
+- [x] **Lot 5 — Review fix round 3 (`review-143-r3`)**
+  - [x] `B6` a valued `local` that was read or written since reveals the pre-call binding once,
+    keeping the prefix entry for the return (§5.5.1 item 3, Case `64` steps 1-3).
+    The reviewer's expected/actual were swapped: the oracle is `in:[G]`, HEAD gave `in:[u]`.
+  - [x] `B7` a retired (tombstone) cell stops the holder search, so a repeated `unset` removes the
+    revealed value instead of peeling the prefix again (Case `64` steps 4-5).
+  - [x] Budget: the retire+reveal pair is one pre-charge, covered natively by `u64::MAX` (overflow)
+    and `0` (Case `64` step 1).
 - [ ] **Lot N — Final validation**
   - [ ] Merge `origin/main`; size gate as CI does; release build green.
   - [ ] Gzip and R4 delta recorded in `tmp/REPORT.md`; bundle written to `tmp/lane.bundle`.
