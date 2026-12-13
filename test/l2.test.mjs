@@ -19,8 +19,8 @@ test("the generated registry sorts standard commands and filters each shell", as
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
   const bash = new Bash();
-  assert.deepEqual(getCommandNames(), ["base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
-  assert.deepEqual(bash.getCommandNames(), ["base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
+  assert.deepEqual(getCommandNames(), ["base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
+  assert.deepEqual(bash.getCommandNames(), ["base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,7 +71,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [342, 342]);
+  assert.deepEqual([names.length, new Set(names).size], [346, 346]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:base64:-d", "cmd:flag:base64:-w", "cmd:flag:basename:-a", "cmd:flag:basename:-s",
@@ -109,7 +109,9 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:sort:-h", "cmd:flag:sort:-V", "cmd:flag:sort:-d", "cmd:flag:sort:-M",
     "cmd:flag:sort:-b", "cmd:flag:sort:-s", "cmd:flag:sort:-k", "cmd:flag:sort:-t",
     "cmd:flag:stat:-c", "cmd:flag:stat:-L", "cmd:flag:tail:-n", "cmd:flag:tail:-c",
-    "cmd:flag:tail:-q", "cmd:flag:tail:-v", "cmd:flag:tee:-a", "cmd:flag:touch:-a",
+    "cmd:flag:tail:-q", "cmd:flag:tail:-v", "cmd:flag:tee:-a",
+    "cmd:flag:timeout:-k", "cmd:flag:timeout:-s", "cmd:flag:timeout:--preserve-status", "cmd:flag:timeout:--foreground",
+    "cmd:flag:touch:-a",
     "cmd:flag:touch:-c", "cmd:flag:touch:-d", "cmd:flag:touch:-m", "cmd:flag:tr:-c",
     "cmd:flag:tr:-C", "cmd:flag:tr:-d", "cmd:flag:tr:-s", "cmd:flag:unexpand:-t",
     "cmd:flag:unexpand:-a", "cmd:flag:uniq:-c", "cmd:flag:uniq:-d", "cmd:flag:uniq:-u",
