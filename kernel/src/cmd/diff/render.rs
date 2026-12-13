@@ -250,12 +250,14 @@ impl DiffRender {
         };
         while self.phase == 0 {
             if self.lbl_slot & 1 == 0 {
-                append_out(ctx, &mut self.out, hdr[(self.lbl_slot >> 1) as usize])?;
+                if let Some(&h) = hdr.get((self.lbl_slot >> 1) as usize) {
+                    append_out(ctx, &mut self.out, h)?;
+                }
                 if self.lbl_slot == 4 { self.phase = if banner { 3 } else { 1 }; }
                 self.lbl_slot += 1;
             } else {
-                let slot = usize::from(self.lbl_slot == 3);
-                if !emit_label_step(ctx, &mut self.out, sides[slot].operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_quoted)? {
+                let Some(side) = sides.get(usize::from(self.lbl_slot == 3)) else { break; };
+                if !emit_label_step(ctx, &mut self.out, side.operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_quoted)? {
                     return Ok(CmdPoll::Yield);
                 }
                 self.lbl_pos = 0; self.lbl_quoted = None; self.lbl_slot += 1;
@@ -337,7 +339,7 @@ mod tests {
         fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
             let s = self.0.as_mut().ok_or(Fail::Output)?;
             if self.7 == 0 {
-                if let Some(p) = self.1.poll(ctx, s, self.5)? { return Ok(p); }
+                if !self.1.poll(ctx, s, self.5)? { return Ok(CmdPoll::Yield); }
                 self.7 = 1;
             }
             if self.7 == 1 {
@@ -346,7 +348,7 @@ mod tests {
                     self.4.opts.equal = eq;
                     self.7 = 3;
                 } else {
-                    if let Some(p) = self.3.poll(ctx, s, self.5)? { return Ok(p); }
+                    if !self.3.poll(ctx, s, self.5)? { return Ok(CmdPoll::Yield); }
                     self.4.opts.equal = chg_count(&self.3.changes) == 0;
                     self.7 = 3;
                 }

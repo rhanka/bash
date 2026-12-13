@@ -116,7 +116,8 @@ impl DiffAcquire {
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
         let max_in = ctx.limits().vals[I_INPUT_BYTES];
-        while self.slot < 2 && self.failed.is_none() {
+        while let Some(s) = sides.get_mut(self.slot as usize) {
+            if self.failed.is_some() { break; }
             if let Some(vfs) = self.in_flight.as_mut() {
                 if outcome.is_none() && ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
                 match vfs.poll(ctx, outcome.take())? {
@@ -127,7 +128,7 @@ impl DiffAcquire {
                             Ok(VfsReply::Chunk(chunk, eof)) => {
                                 charge_bytes(ctx, chunk.len())?;
                                 self.aggregate = self.aggregate.saturating_add(chunk.len() as u64);
-                                if !chunk.is_empty() { sides[self.slot as usize].data.try_append(&chunk)?; }
+                                if !chunk.is_empty() { s.data.try_append(&chunk)?; }
                                 if eof { self.slot += 1; }
                             }
                             Ok(_) => self.failed = Some((self.slot, Code::Io)),
@@ -141,7 +142,7 @@ impl DiffAcquire {
             }
             if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
             ctx.charge_work(1)?;
-            let op = sides[self.slot as usize].operand.as_slice();
+            let op = s.operand.as_slice();
             if op == b"-" {
                 if self.slot == 1 && sides[0].operand.as_slice() == b"-" {
                     self.same_stdin = true;
@@ -211,13 +212,12 @@ impl DiffPrep {
     }
 
     #[inline(never)]
-    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &mut [DiffSide; 2], fold: bool) -> Result<Option<CmdPoll>, Fail> {
+    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &mut [DiffSide; 2], fold: bool) -> Result<bool, Fail> {
         let max_arr = ctx.limits().vals[I_ARRAY_ELEMENTS];
         let mut buf = [0u8; STEP_BYTES];
         if self.phase == 0 {
-            while self.side < 2 {
-                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
-                let s = &mut sides[self.side];
+            while let Some(s) = sides.get_mut(self.side) {
+                if ctx.should_yield() { return Ok(false); }
                 let n = s.data.read_at(self.pos, &mut buf);
                 if n == 0 {
                     if self.line_start < s.data.len() {
@@ -251,15 +251,14 @@ impl DiffPrep {
         }
         if self.phase == 1 {
             let mut ops = 0u16;
-            while self.side < 2 {
-                let s = &mut sides[self.side];
+            while let Some(s) = sides.get_mut(self.side) {
                 let Some(ix) = s.line_ix(self.line_idx) else {
                     self.side += 1;
                     self.line_idx = 0;
                     self.pos = 0;
                     continue;
                 };
-                if ops >= 256 || ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+                if ops >= 256 || ctx.should_yield() { return Ok(false); }
                 let len = ix.end.saturating_sub(ix.start);
                 let rem = len.saturating_sub(self.pos);
                 if rem > 0 {
@@ -287,7 +286,7 @@ impl DiffPrep {
             self.line_buf.shrink_to_fit();
             self.phase = 2;
         }
-        Ok(None)
+        Ok(true)
     }
 }
 
@@ -528,7 +527,7 @@ pub(crate) mod tests {
             fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
                 let s = self.0.as_mut().ok_or(Fail::Output)?;
                 if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
-                if let Some(p) = self.2.poll(ctx, s, self.4)? { return Ok(p); }
+                if !self.2.poll(ctx, s, self.4)? { return Ok(CmdPoll::Yield); }
                 Ok(self.3.poll(ctx, s, self.1.same_stdin, self.4)?.map_or(CmdPoll::Yield, |eq| CmdPoll::Done(i32::from(!eq))))
             }
         }

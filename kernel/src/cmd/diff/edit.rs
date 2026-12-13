@@ -70,7 +70,7 @@ impl DiffEdit {
     }
 
     #[inline(never)]
-    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], fold: bool) -> Result<Option<CmdPoll>, Fail> {
+    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], fold: bool) -> Result<bool, Fail> {
         let max_arr = ctx.limits().vals[I_ARRAY_ELEMENTS];
         let (n, m) = (sides[0].line_count() as u64, sides[1].line_count() as u64);
         if self.phase == 0 {
@@ -83,7 +83,7 @@ impl DiffEdit {
         let mut ops = 0u16;
         while self.phase == 1 {
             if !self.snake {
-                if !step_op(ctx, &mut ops)? { return Ok(Some(CmdPoll::Yield)); }
+                if !step_op(ctx, &mut ops)? { return Ok(false); }
                 let (sx, sy) = if self.d == 0 { (0, 0) } else {
                     let (ins, _, px) = pred(&self.trace, self.d, self.i);
                     let x = px + u64::from(!ins);
@@ -95,9 +95,9 @@ impl DiffEdit {
                 self.snake = true;
             }
             while self.x < n && self.y < m {
-                if self.cmp_pos == 0 && !step_op(ctx, &mut ops)? { return Ok(Some(CmdPoll::Yield)); }
+                if self.cmp_pos == 0 && !step_op(ctx, &mut ops)? { return Ok(false); }
                 match lines_eq_step(ctx, sides, fold, self.x as usize, self.y as usize, &mut self.cmp_pos)? {
-                    None => return Ok(Some(CmdPoll::Yield)),
+                    None => return Ok(false),
                     Some(true) => { self.x += 1; self.y += 1; self.cmp_pos = 0; }
                     Some(false) => { self.cmp_pos = 0; break; }
                 }
@@ -123,7 +123,7 @@ impl DiffEdit {
                 self.phase = 3;
                 break;
             }
-            if !step_op(ctx, &mut ops)? { return Ok(Some(CmdPoll::Yield)); }
+            if !step_op(ctx, &mut ops)? { return Ok(false); }
             let (ins, prev_i, prev_x) = pred(&self.trace, self.d, self.cur_i);
             let prev_y = coord_y(prev_x, self.d - 1, prev_i);
             let (mid_x, mid_y) = (prev_x + u64::from(!ins), prev_y + u64::from(ins));
@@ -145,13 +145,13 @@ impl DiffEdit {
         while self.phase == 3 {
             let cnt = chg_count(&self.changes);
             if self.rev_i >= cnt / 2 { self.phase = 4; break; }
-            if !step_op(ctx, &mut ops)? { return Ok(Some(CmdPoll::Yield)); }
+            if !step_op(ctx, &mut ops)? { return Ok(false); }
             let (a, b) = (self.rev_i * 4, (cnt - 1 - self.rev_i) * 4);
             let sl = self.changes.as_mut_slice();
             for k in 0..4 { sl.swap(a + k, b + k); }
             self.rev_i += 1;
         }
-        Ok(None)
+        Ok(true)
     }
 }
 
@@ -167,8 +167,8 @@ mod tests {
     impl CmdFrame for EditRun {
         fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
             let s = self.0.as_mut().ok_or(Fail::Output)?;
-            if let Some(p) = self.1.poll(ctx, s, self.3)? { return Ok(p); }
-            if let Some(p) = self.2.poll(ctx, s, self.3)? { return Ok(p); }
+            if !self.1.poll(ctx, s, self.3)? { return Ok(CmdPoll::Yield); }
+            if !self.2.poll(ctx, s, self.3)? { return Ok(CmdPoll::Yield); }
             let mut out = self.4.borrow_mut();
             for i in 0..chg_count(&self.2.changes) { if let Some(c) = chg_at(&self.2.changes, i) { out.push(c); } }
             Ok(CmdPoll::Done(0))
@@ -255,9 +255,9 @@ mod tests {
         impl CmdFrame for Collide {
             fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
                 let s = self.0.as_mut().ok_or(Fail::Output)?;
-                if let Some(p) = self.1.poll(ctx, s, false)? { return Ok(p); }
+                if !self.1.poll(ctx, s, false)? { return Ok(CmdPoll::Yield); }
                 if let Some(h) = s[0].hashes.first().copied() { if let Some(slot) = s[1].hashes.as_mut_slice().first_mut() { *slot = h; } }
-                if let Some(p) = self.2.poll(ctx, s, false)? { return Ok(p); }
+                if !self.2.poll(ctx, s, false)? { return Ok(CmdPoll::Yield); }
                 s[0].release_keys();
                 let mut out = self.3.borrow_mut();
                 for i in 0..chg_count(&self.2.changes) { if let Some(c) = chg_at(&self.2.changes, i) { out.push(c); } }

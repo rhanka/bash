@@ -54,11 +54,11 @@ impl DiffFrame {
                     }
                 }
                 2 => {
-                    if let Some(p) = o.prep.poll(ctx, &mut o.sides, self.fold)? { return Ok(p); }
+                    if !o.prep.poll(ctx, &mut o.sides, self.fold)? { return Ok(CmdPoll::Yield); }
                     self.phase = if self.fold { 1 } else { 3 };
                 }
                 3 => {
-                    if let Some(p) = o.edit.poll(ctx, &o.sides, self.fold)? { return Ok(p); }
+                    if !o.edit.poll(ctx, &o.sides, self.fold)? { return Ok(CmdPoll::Yield); }
                     o.render.opts.equal = chg_count(&o.edit.changes) == 0;
                     self.phase = 4;
                 }
@@ -111,25 +111,27 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         if w == b"--" { after_dd = true; continue; }
         if let Some(rest) = w.strip_prefix(b"--") {
             let name = match rest.iter().position(|&b| b == b'=') { Some(p) => &rest[..p], None => rest };
-            let Some(&(_, tag)) = LONG_OPTS.iter().find(|&&(k, _)| k == name) else {
-                return support::unknown_option(ctx, "diff", w);
-            };
-            apply_opt(tag, &mut style, &mut conflict, &mut flags);
+            let mut hit = 0u8;
+            for &(k, tag) in LONG_OPTS { if k == name { hit = tag; break; } }
+            if hit == 0 { return support::unknown_option(ctx, "diff", w); }
+            apply_opt(hit, &mut style, &mut conflict, &mut flags);
             continue;
         }
         for p in 1..w.len() {
-            let Some(pos) = SHORT_OPTS.iter().position(|&c| c == w[p]) else {
-                return support::invalid_bundle_opt(ctx, "diff", w.get(p..).unwrap_or(b""));
-            };
-            apply_opt(pos as u8 + 2, &mut style, &mut conflict, &mut flags);
+            let mut hit = 0u8;
+            for (pos, &c) in SHORT_OPTS.iter().enumerate() { if c == w[p] { hit = pos as u8 + 2; break; } }
+            if hit == 0 { return support::invalid_bundle_opt(ctx, "diff", w.get(p..).unwrap_or(b"")); }
+            apply_opt(hit, &mut style, &mut conflict, &mut flags);
         }
     }
     if flags & 8 != 0 { return support::help(ctx, VERSION); }
     if conflict {
         return support::usage_error(ctx, "diff", b"conflicting output style options\ndiff: Try 'diff --help' for more information.", 2);
     }
-    if count < 2 { return support::usage_error(ctx, "diff", b"missing operand", 2); }
-    let (a, b) = (args[op_idx[0]].try_clone()?, args[op_idx[1]].try_clone()?);
+    let (Some(a), Some(b)) = (args.get(op_idx[0]).filter(|_| count >= 2), args.get(op_idx[1]).filter(|_| count >= 2)) else {
+        return support::usage_error(ctx, "diff", b"missing operand", 2);
+    };
+    let (a, b) = (a.try_clone()?, b.try_clone()?);
     let budget = ctx.live_budget();
     let fold = flags & 4 != 0;
     let st = match style { 2 => Style::Unified, 3 => Style::Context, _ => Style::Normal };
