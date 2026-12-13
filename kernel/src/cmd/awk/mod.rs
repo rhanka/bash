@@ -1,5 +1,6 @@
 //! AWK core (spec L14a): lexer, parser, rule phases, fields and regex.
 //! S1-S3 are test-only native entries; the command registers in `awk.rs` at S4.
+pub(crate) use crate::fiber::Fail;
 use crate::limits::Resolved;
 use crate::mem::{Budget, KBytes, KVec, MemError};
 
@@ -35,18 +36,9 @@ impl Caps {
     }
 }
 
-/// A parse failure: a diagnostic line, or a parser budget with its cap value.
-pub(crate) enum Fail {
-    Diag(KBytes),
-    Token(u64),
-    Depth(u64),
-    Ops(u64),
-    Mem(MemError),
-}
+pub(crate) type Res<T> = Result<T, Fail>;
 
-type Res<T> = Result<T, Fail>;
-
-fn push_u64(out: &mut KBytes, mut n: u64) -> Res<()> {
+pub(crate) fn push_u64(out: &mut KBytes, mut n: u64) -> Res<()> {
     let mut buf = [0u8; 20];
     let mut i = buf.len();
     loop {
@@ -60,41 +52,22 @@ fn push_u64(out: &mut KBytes, mut n: u64) -> Res<()> {
     out.try_extend_from_slice(&buf[i..]).map_err(Fail::Mem)
 }
 
-/// The exact stderr line (with its LF) for a failure, per sections 5.2 and 5.8.
-pub(crate) fn fail_line(budget: &Budget, fail: &Fail) -> Res<KBytes> {
+fn limit_text(budget: &Budget, head: &[u8], cap: u64, bytes: bool) -> Res<KBytes> {
     let mut out = KBytes::new_in(budget);
-    let map = |r: Result<(), MemError>| r.map_err(Fail::Mem);
-    match fail {
-        Fail::Diag(text) => {
-            map(out.try_extend_from_slice(text))?;
-        }
-        Fail::Token(cap) => {
-            map(out.try_extend_from_slice(b"bash: awk: token limit exceeded ("))?;
-            push_u64(&mut out, *cap)?;
-            map(out.try_push(b')'))?;
-        }
-        Fail::Depth(cap) => {
-            map(out.try_extend_from_slice(b"bash: awk: parser depth limit exceeded ("))?;
-            push_u64(&mut out, *cap)?;
-            map(out.try_push(b')'))?;
-        }
-        Fail::Ops(cap) => {
-            map(out.try_extend_from_slice(b"bash: awk: parser operation limit exceeded ("))?;
-            push_u64(&mut out, *cap)?;
-            map(out.try_push(b')'))?;
-        }
-        Fail::Mem(e) => return Err(Fail::Mem(*e)),
-    }
-    map(out.try_push(b'\n'))?;
+    out.try_extend_from_slice(head).map_err(Fail::Mem)?;
+    out.try_extend_from_slice(b" limit exceeded (").map_err(Fail::Mem)?;
+    push_u64(&mut out, cap)?;
+    if bytes { out.try_extend_from_slice(b" bytes").map_err(Fail::Mem)?; }
+    out.try_push(b')').map_err(Fail::Mem)?;
     Ok(out)
 }
 
-fn status(fail: &Fail) -> i32 {
-    match fail {
-        Fail::Diag(_) => 1,
-        Fail::Mem(_) => 1,
-        _ => 126,
-    }
+pub(crate) fn raw_limit(budget: &Budget, head: &[u8], cap: u64, bytes: bool, limit: &'static str) -> Fail {
+    limit_text(budget, head, cap, bytes).map_or_else(|e| e, |text| Fail::RawLimit { text, limit })
+}
+
+fn cmd_limit(budget: &Budget, head: &[u8], cap: u64, limit: &'static str) -> Fail {
+    limit_text(budget, head, cap, false).map_or_else(|e| e, |text| Fail::CmdLimit { text, limit })
 }
 
 pub(crate) fn token_name(tok: &Token) -> &str {
@@ -218,7 +191,7 @@ impl<'a> Parser<'a> {
     }
     fn op(&mut self, n: u64) -> Res<()> {
         if self.ops.saturating_add(n) > self.caps.ops {
-            return Err(Fail::Ops(self.caps.ops));
+            return Err(cmd_limit(self.budget, b"awk: parser operation", self.caps.ops, "maxAwkParserOperations"));
         }
         self.ops += n;
         Ok(())
@@ -226,7 +199,7 @@ impl<'a> Parser<'a> {
     /// Consumes the current token, charging the token and operation budgets first.
     fn advance(&mut self) -> Res<Token> {
         if self.tokens >= self.caps.tokens {
-            return Err(Fail::Token(self.caps.tokens));
+            return Err(cmd_limit(self.budget, b"awk: token", self.caps.tokens, "maxAwkParserTokens"));
         }
         self.tokens += 1;
         self.op(1)?;
@@ -235,7 +208,7 @@ impl<'a> Parser<'a> {
     }
     fn enter(&mut self) -> Res<()> {
         if self.depth >= self.caps.depth {
-            return Err(Fail::Depth(self.caps.depth));
+            return Err(cmd_limit(self.budget, b"awk: parser depth", self.caps.depth, "maxAwkParserDepth"));
         }
         self.depth += 1;
         Ok(())
@@ -259,10 +232,7 @@ impl<'a> Parser<'a> {
             out.try_push(b':').map_err(Fail::Mem)?;
             push_u64(&mut out, u64::from(tok.col))
         })();
-        match build {
-            Ok(()) => Fail::Diag(out),
-            Err(e) => e,
-        }
+        match build { Ok(()) => Fail::Arith(out), Err(e) => e }
     }
     fn expected(&self, want: &str, tok: &Token) -> Fail {
         let mut head = [0u8; 24];
@@ -276,10 +246,7 @@ impl<'a> Parser<'a> {
         self.diag(b"Unexpected token", tok)
     }
     fn static_diag(&self, msg: &[u8]) -> Fail {
-        match bytes_in(msg, self.budget) {
-            Ok(b) => Fail::Diag(b),
-            Err(e) => Fail::Mem(e),
-        }
+        bytes_in(msg, self.budget).map_or_else(Fail::Mem, Fail::Arith)
     }
     fn push_expr(&mut self, e: Expr) -> Res<u32> {
         let idx = u32::try_from(self.prog.exprs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
@@ -405,7 +372,7 @@ impl<'a> Parser<'a> {
     }
     fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
         if self.rec >= 512 {
-            return Err(Fail::Depth(self.caps.depth));
+            return Err(cmd_limit(self.budget, b"awk: parser depth", self.caps.depth, "maxAwkParserDepth"));
         }
         self.rec += 1;
         let res = self.parse_expr_inner(min_bp, in_print);
@@ -605,8 +572,13 @@ pub(crate) fn run_sources(src: &[u8], sources: &[(&[u8], &[u8])], budget: &Budge
     match run(budget) {
         Ok(res) => res,
         Err(fail) => {
-            let code = status(&fail);
-            let line = fail_line(budget, &fail).unwrap_or_else(|_| KBytes::new_in(budget));
+            let mut line = KBytes::new_in(budget);
+            let code = match fail {
+                Fail::Arith(m) => { line = m; let _ = line.try_push(b'\n'); 1 }
+                Fail::CmdLimit { text, .. } => { let _ = line.try_extend_from_slice(b"bash: "); let _ = line.try_extend_from_slice(&text); let _ = line.try_push(b'\n'); 126 }
+                Fail::RawLimit { text, .. } => { let _ = line.try_extend_from_slice(&text); let _ = line.try_push(b'\n'); 126 }
+                _ => 1,
+            };
             (code, KBytes::new_in(budget), line)
         }
     }

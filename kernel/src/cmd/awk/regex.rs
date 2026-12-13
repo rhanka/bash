@@ -1,9 +1,9 @@
 //! AWK regex compilation wrapper over `crate::regex` (`RegexMode::Perl`),
 //! expanding observed Unicode property escapes `\pL`, `\p{L}`, `\p{Nd}`, and `\p{Latin}`.
 use super::regex_tbl::{PROP_L, PROP_LATIN, PROP_ND};
-use super::{Fail, Res};
+use super::{raw_limit, Fail, Res};
 use crate::mem::{Budget, KBytes, MemError};
-use crate::regex::{CompileLimits, CompiledRegex, MatchError, RegexError, RegexFlags, RegexMode};
+use crate::regex::{CapKind, CompileLimits, CompiledRegex, MatchError, RegexError, RegexFlags, RegexMode};
 
 fn read_varint(tbl: &[u8], pos: &mut usize) -> u32 {
     let (mut val, mut shift) = (0u32, 0u32);
@@ -88,12 +88,26 @@ pub(crate) fn compile_awk(pat: &[u8], budget: &Budget) -> Res<Option<CompiledReg
     match CompiledRegex::compile(src, RegexMode::Perl, RegexFlags::default(), CompileLimits::default(), budget) {
         Ok(re) => Ok(Some(re)),
         Err(RegexError::Syntax(_)) => Ok(None),
-        Err(RegexError::CompileCap(_)) => Err(Fail::Mem(MemError::Overflow)),
+        Err(RegexError::CompileCap(cap)) => {
+            let n = match cap {
+                CapKind::ProgramTooLarge { limit } => limit as u64,
+                CapKind::RepeatTooLarge { limit } | CapKind::NestingTooDeep { limit } | CapKind::TooManyCaptures { limit } => u64::from(limit),
+            };
+            Err(raw_limit(budget, b"awk: regex program", n, false, "regex-program"))
+        }
         Err(RegexError::Mem(e)) => Err(Fail::Mem(e)),
     }
 }
 
-pub(crate) fn is_match(re: &mut CompiledRegex, hay: &[u8], budget: &Budget) -> Res<bool> {
-    let mut noop = |_: u64| Ok(());
-    re.is_match(hay, budget, &mut noop).map_err(|e| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Mem(MemError::Overflow) })
+pub(crate) fn is_match(
+    re: &mut CompiledRegex,
+    hay: &[u8],
+    budget: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), Fail>,
+) -> Res<bool> {
+    let mut cb = |u: u64| work(u).map_err(|_| ());
+    re.is_match(hay, budget, &mut cb).map_err(|e| match e {
+        MatchError::Mem(m) => Fail::Mem(m),
+        MatchError::FuelExhausted | MatchError::BacktrackLimitExceeded => Fail::Work,
+    })
 }

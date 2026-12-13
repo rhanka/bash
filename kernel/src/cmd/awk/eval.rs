@@ -226,14 +226,16 @@ impl<'a> State<'a> {
             self.lit_re[idx] = Some(regex::compile_awk(self.prog.regexes[idx].as_slice(), self.budget)?);
         }
         let target = hay.unwrap_or(self.rec0.as_slice());
+        let mut noop = |_: u64| Ok(());
         match &mut self.lit_re[idx] {
-            Some(Some(re)) => regex::is_match(re, target, self.budget),
+            Some(Some(re)) => regex::is_match(re, target, self.budget, &mut noop),
             _ => Ok(false),
         }
     }
     fn match_dyn(&mut self, pat: &[u8], hay: &[u8]) -> Res<bool> {
+        let mut noop = |_: u64| Ok(());
         match cached_regex(&mut self.dyn_re, pat, self.budget)? {
-            Some(re) => regex::is_match(re, hay, self.budget),
+            Some(re) => regex::is_match(re, hay, self.budget, &mut noop),
             None => Ok(false),
         }
     }
