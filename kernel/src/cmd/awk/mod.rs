@@ -195,4 +195,152 @@ impl<'a> Parser<'a> {
     fn unexpected(&self, tok: &Token) -> Fail {
         self.diag(b"Unexpected token", tok)
     }
+    fn skip_newlines(&mut self) -> Res<()> {
+        while self.cur.is(lex::Kind::Newline) {
+            self.advance()?;
+            self.op(1)?;
+        }
+        Ok(())
+    }
+    /// A whole program: BEGIN rules keep their blocks; END and bare blocks are
+    /// parsed and discarded until their owning slices (S3) execute them.
+    fn program(&mut self) -> Res<Program> {
+        use lex::Kind::*;
+        let mut prog = Program { begins: KVec::new_in(self.budget) };
+        loop {
+            match self.cur.kind {
+                Eof => {
+                    self.advance()?;
+                    return Ok(prog);
+                }
+                Newline => {
+                    self.advance()?;
+                    self.op(1)?;
+                }
+                Begin => {
+                    self.advance()?;
+                    self.op(1)?;
+                    self.skip_newlines()?;
+                    let block = self.block()?;
+                    prog.begins.try_push(block).map_err(Fail::Mem)?;
+                }
+                End => {
+                    self.advance()?;
+                    self.op(1)?;
+                    self.skip_newlines()?;
+                    let _discarded = self.block()?;
+                }
+                LBrace => {
+                    let _discarded = self.block()?;
+                }
+                _ => return Err(self.unexpected(&self.cur)),
+            }
+        }
+    }
+    fn block(&mut self) -> Res<KVec<Stmt>> {
+        use lex::Kind::*;
+        let mut stmts: KVec<Stmt> = KVec::new_in(self.budget);
+        if !self.cur.is(LBrace) {
+            return Err(self.unexpected(&self.cur));
+        }
+        self.enter()?;
+        self.advance()?;
+        self.op(1)?;
+        loop {
+            while matches!(self.cur.kind, Newline | Semicolon) {
+                self.advance()?;
+                self.op(1)?;
+            }
+            match self.cur.kind {
+                RBrace => {
+                    self.advance()?;
+                    self.op(1)?;
+                    self.depth -= 1;
+                    return Ok(stmts);
+                }
+                Eof => return Err(self.expected("RBRACE", &self.cur)),
+                _ => {
+                    let stmt = self.stmt()?;
+                    stmts.try_push(stmt).map_err(Fail::Mem)?;
+                }
+            }
+        }
+    }
+    fn stmt(&mut self) -> Res<Stmt> {
+        if self.cur.is(lex::Kind::Print) {
+            return self.print_stmt();
+        }
+        Err(self.unexpected(&self.cur))
+    }
+    fn print_stmt(&mut self) -> Res<Stmt> {
+        use lex::Kind::*;
+        self.advance()?;
+        self.op(1)?;
+        let mut args: KVec<KVec<Lit>> = KVec::new_in(self.budget);
+        if self.cur.is(LParen) {
+            let lits = self.group()?;
+            if !lits.is_empty() {
+                args.try_push(lits).map_err(Fail::Mem)?;
+            }
+        } else {
+            let mut after_comma = false;
+            loop {
+                if !matches!(self.cur.kind, Str | Number | LParen | Other) {
+                    if after_comma {
+                        return Err(self.unexpected(&self.cur));
+                    }
+                    break;
+                }
+                let mut arg: KVec<Lit> = KVec::new_in(self.budget);
+                loop {
+                    self.primary(&mut arg)?;
+                    if !matches!(self.cur.kind, Str | Number | LParen) {
+                        break;
+                    }
+                }
+                if !arg.is_empty() {
+                    args.try_push(arg).map_err(Fail::Mem)?;
+                }
+                if self.cur.is(Comma) {
+                    self.advance()?;
+                    after_comma = true;
+                    continue;
+                }
+                break;
+            }
+        }
+        self.op(1)?;
+        Ok(Stmt::Print(PrintStmt { args }))
+    }
+    /// One literal primary into `arg`: string, number, a group, or a skipped byte.
+    fn primary(&mut self, arg: &mut KVec<Lit>) -> Res<()> {
+        use lex::Kind::*;
+        match self.cur.kind {
+            Str => {
+                self.op(1)?;
+                let tok = self.advance()?;
+                arg.try_push(Lit::Str(tok.text)).map_err(Fail::Mem)?;
+                self.op(1)
+            }
+            Number => {
+                self.op(1)?;
+                let tok = self.advance()?;
+                let (a, b) = tok.span;
+                let mut raw = KBytes::new_in(self.budget);
+                raw.try_extend_from_slice(&self.src[a..b]).map_err(Fail::Mem)?;
+                arg.try_push(Lit::Num(raw)).map_err(Fail::Mem)?;
+                self.op(1)
+            }
+            LParen => Err(self.unexpected(&self.cur)),
+            Other => {
+                self.op(1)?;
+                self.advance()?;
+                self.op(1)
+            }
+            _ => Err(self.unexpected(&self.cur)),
+        }
+    }
+    fn group(&mut self) -> Res<KVec<Lit>> {
+        Err(self.unexpected(&self.cur))
+    }
 }
