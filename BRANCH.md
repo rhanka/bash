@@ -103,3 +103,30 @@ plus four new oracle cases `test/cases/l13/s1-f{1,3,4,6}-*.case.json` and their 
 - [x] `B6` missing-first-operand test under a tight `maxInputBytes`.
 - [x] Oracle: `l13/s1-f1-resume`, `s1-f3-regexp-extended`, `s1-f4-empty-fragment`, `s1-f6-first-failure`.
 - [ ] Merge `origin/main`, `make size` under the existing caps, `tmp/REPORT-fix-r1.md`.
+
+## Fix round r10 (size rule R10 on the named core)
+
+CI fails `rules.r10: 273 exceeds ceiling 266`. The ceiling is the base count, so the rule demands a
+net reduction, and all seven additions are this slice's: `cmd_sed::Frame`, `sed_core::Program`,
+`sed_core::exec::Machine`, `sed_core::Op`, `KVec<sed_core::RangeState>`, `Option<Inputs>` and the
+`Option` around a read line. Removing them needs no behaviour change, only a different ownership
+shape (SZ §7 R10, "arenas with bulk release"). Paths: the same allowed set as above, plus one new
+exception.
+
+### `BR13-EX3` — `kernel/src/cmd/support/lines.rs`
+
+Reason: `LineScan` is a shared support type whose only owned field is its pending-line buffer. The sed
+frame keeps one for the whole command, and releasing a frame by hand (R10) needs the scanner to give
+that buffer back.
+Impact: one private `release` method with no allocation and no glue of its own; the constructor and
+the six existing callers are unchanged.
+Rollback: revert with the sed consumer.
+
+## Plan / Todo — fix round r10
+
+- [ ] Replacement text in a shared arena, so `Sub`, `Op` and `Cmd` are `Copy`.
+- [ ] The read line carried as bytes plus flags instead of an `Option`.
+- [ ] `Inputs` held directly instead of behind an `Option`.
+- [ ] Frame state released explicitly (`Program`, `Machine`, ranges and buffers).
+- [ ] `cargo test -p sentropic-bash-kernel`, the L13 parity suites, `make size` under the caps.
+- [ ] `tmp/REPORT-r10.md` with the before/after counts.
