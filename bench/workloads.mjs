@@ -181,12 +181,12 @@ export function m2xWarmProgram(url) {
  * Ceilings are derived from local measurements of main (this branch only touches bench/ and
  * test/, so its kernel is main's): six campaigns of this module's program on a 32-CPU machine
  * with node 22 (two batches of three, load average 16-38), each campaign giving ours/just-bash
- * from the pooled medians. The per-workload ratio spread over the six campaigns is 1.04x-1.47x,
- * so a ceiling is the WORST observed ratio times PERF_MARGIN, rounded up to three decimals, and
- * the ratio is stable when absolute times are not (ours moved 40% between batches, the ratios
- * under 15%). PERF_MARGIN therefore buys the same headroom over the worst local observation on
- * every workload, and a 1.7x slowdown of ours, or a reference that runs 1.7x faster than the
- * worst local one, still fails. `local:` on each row is that worst ratio. */
+ * from the pooled medians. A ceiling is the WORST observed ratio times PERF_MARGIN, rounded up to
+ * three decimals, so the margin is the whole allowance over the worst local observation. The ratio
+ * is the steadier quantity: over the six campaigns the absolute medians moved by 1.4x-1.8x while
+ * the per-workload ratios moved by 1.15x-1.56x, which is what makes a shared runner judgeable at
+ * all. A 1.7x slowdown of ours, or a reference that runs 1.7x faster than the worst local one,
+ * still fails. `local:` on each row is that worst ratio. */
 export const PERF_MARGIN = 1.7;
 /** Interleaved rounds over the two engines, and the discarded and kept iterations of each. */
 export const PERF_ROUNDS = 3;
