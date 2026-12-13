@@ -64,11 +64,20 @@ impl DiffSide {
     pub(crate) fn key_chunks(&self, fold: bool) -> &KChunks { if fold { &self.keys } else { &self.data } }
 
     pub(crate) fn release_keys(&mut self) {
-        self.keys = KChunks::new_in(self.keys.budget());
+        self.keys.clear();
         self.key_ends.clear();
         self.key_ends.shrink_to_fit();
         self.hashes.clear();
         self.hashes.shrink_to_fit();
+    }
+
+    pub(crate) fn release(&mut self) {
+        self.operand.clear();
+        self.operand.shrink_to_fit();
+        self.data.clear();
+        self.lines.clear();
+        self.lines.shrink_to_fit();
+        self.release_keys();
     }
 }
 
@@ -86,6 +95,9 @@ impl DiffAcquire {
         Self { slot: 0, aggregate: 0, same_stdin: false, in_flight: None, failed: None }
     }
 
+    pub(crate) fn release(&mut self) { self.in_flight = None; }
+
+    #[inline(never)]
     pub(crate) fn poll(
         &mut self,
         ctx: &mut CmdCtx<'_>,
@@ -174,6 +186,12 @@ impl DiffPrep {
         }
     }
 
+    pub(crate) fn release(&mut self) {
+        self.line_buf.clear();
+        self.line_buf.shrink_to_fit();
+    }
+
+    #[inline(never)]
     pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &mut [DiffSide; 2], fold: bool) -> Result<Option<CmdPoll>, Fail> {
         let max_arr = ctx.limits().vals[I_ARRAY_ELEMENTS];
         let mut buf = [0u8; STEP_BYTES];
@@ -333,6 +351,7 @@ pub(crate) struct DiffStreamEq { line: usize, pos: u64 }
 impl DiffStreamEq {
     pub(crate) fn new() -> Self { Self { line: 0, pos: 0 } }
 
+    #[inline(never)]
     pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], same_stdin: bool, fold: bool) -> Result<Option<bool>, Fail> {
         if same_stdin { return Ok(Some(true)); }
         if !fold {

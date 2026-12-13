@@ -75,11 +75,18 @@ impl DiffEdit {
         }
     }
 
+    pub(crate) fn release(&mut self) {
+        self.release_trace();
+        self.changes.clear();
+        self.changes.shrink_to_fit();
+    }
+
     fn release_trace(&mut self) {
         self.trace.clear();
         self.trace.shrink_to_fit();
     }
 
+    #[inline(never)]
     pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], fold: bool) -> Result<Option<CmdPoll>, Fail> {
         let max_arr = ctx.limits().vals[I_ARRAY_ELEMENTS];
         let (n, m) = (sides[0].line_count() as u64, sides[1].line_count() as u64);

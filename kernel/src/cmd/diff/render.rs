@@ -38,6 +38,7 @@ pub(crate) fn needs_quote(label: &[u8]) -> bool {
     false
 }
 
+#[inline(never)]
 fn emit_label_step(
     ctx: &mut CmdCtx<'_>, out: &mut KChunks, op: &[u8], allow_quote: bool, pos: &mut usize, quoted: &mut Option<bool>,
 ) -> Result<bool, Fail> {
@@ -158,7 +159,7 @@ fn has_edits(changes: &KVec<u64>, start: usize, end: usize, is_new: bool) -> boo
 
 /// Resumable renderer for normal, unified, context, `-q`, and `-s` `diff` outputs.
 pub(crate) struct DiffRender {
-    opts: RenderOpts, phase: u8, lbl_slot: u8, lbl_pos: usize, lbl_quoted: Option<bool>,
+    pub opts: RenderOpts, phase: u8, lbl_slot: u8, lbl_pos: usize, lbl_quoted: Option<bool>,
     chg_i: usize, hunk_end: usize, sub_ci: usize, sec: u8, cur_line: u64,
     old_lo: u64, old_hi: u64, new_lo: u64, new_hi: u64, line_pos: u64,
     out: KChunks, written: u64,
@@ -173,6 +174,8 @@ impl DiffRender {
         }
     }
 
+    pub(crate) fn release(&mut self) { self.out.clear(); }
+
     fn emit_lines(&mut self, ctx: &mut CmdCtx<'_>, side: &DiffSide, end: u64, pfx: &[u8]) -> Result<bool, Fail> {
         while self.cur_line < end {
             if !emit_line_step(ctx, &mut self.out, side, self.cur_line as usize, pfx, &mut self.line_pos)? { return Ok(false); }
@@ -181,6 +184,7 @@ impl DiffRender {
         Ok(true)
     }
 
+    #[inline(never)]
     fn start_hunk(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], changes: &KVec<u64>) -> Result<bool, Fail> {
         let Some(first) = chg_at(changes, self.chg_i) else { self.phase = 3; return Ok(false); };
         if ctx.should_yield() { return Ok(true); }
@@ -229,6 +233,7 @@ impl DiffRender {
         Ok(false)
     }
 
+    #[inline(never)]
     fn context_side_step(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], changes: &KVec<u64>, is_new: bool) -> Result<bool, Fail> {
         let (hi, side) = if is_new { (self.new_hi, &sides[1]) } else { (self.old_hi, &sides[0]) };
         if self.sec & 1 == 0 {
@@ -246,6 +251,7 @@ impl DiffRender {
         Ok(true)
     }
 
+    #[inline(never)]
     pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], changes: &KVec<u64>) -> Result<CmdPoll, Fail> {
         if self.phase == 0 && self.opts.equal && !self.opts.report_identical { self.phase = 4; }
         let banner = self.opts.equal || self.opts.brief;
