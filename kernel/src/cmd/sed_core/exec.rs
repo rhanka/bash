@@ -68,9 +68,14 @@ impl Machine {
         }
     }
 
-    pub(crate) fn new(ctx: &CmdCtx<'_>, p: &Program, empty_re: u32) -> Result<Self, Fail> {
-        let budget = ctx.live_budget().clone();
-        let mut ranges = KVec::new_in(&budget);
+    /// Fills `idle` for `p`: the frame keeps one machine for its whole life, so no cycle run
+    /// ever drops a whole machine (rule R10 counts one drop glue per owned type).
+    pub(crate) fn fill(
+        &mut self,
+        p: &Program,
+        empty_re: u32,
+        max_iterations: u64,
+    ) -> Result<(), Fail> {
         for cmd in p.cmds.iter() {
             if cmd.slot == u32::MAX {
                 continue;
@@ -79,47 +84,44 @@ impl Machine {
                 (Point::Line(0), Point::Re(_)) => RangeState::Re { started_at: 0, once: true },
                 _ => RangeState::Inactive,
             };
-            ranges.try_push(state)?;
+            self.ranges.try_push(state)?;
         }
-        let max_iterations = crate::limits::index_of("maxSedIterations")
-            .and_then(|i| ctx.limits().vals.get(i).copied())
-            .unwrap_or(u64::MAX);
-        Ok(Self {
-            pc: 0,
-            line_no: 0,
-            pattern: KBytes::new_in(&budget),
-            newline: false,
-            hold: KBytes::new_in(&budget),
-            out: KChunks::new_in(&budget),
-            ranges,
-            last_re: None,
-            empty_re,
-            quiet: p.quiet,
-            pending_nl: false,
-            append: KBytes::new_in(&budget),
-            substituted: false,
-            iterations: 0,
-            max_iterations,
-            reset_line: 0,
-            scratch: KBytes::new_in(&budget),
-        })
+        self.empty_re = empty_re;
+        self.quiet = p.quiet;
+        self.max_iterations = max_iterations;
+        Ok(())
     }
 
-    /// Starts a cycle on a freshly read line: PC, `substituted` and iterations restart (§5.4).
-    pub(crate) fn start_cycle(&mut self, line_no: u64, text: KBytes, newline: bool) {
+    /// Gives every buffer back; the machine itself is never dropped.
+    pub(crate) fn release(&mut self) {
+        self.pattern.clear();
+        self.pattern.shrink_to_fit();
+        self.hold.clear();
+        self.hold.shrink_to_fit();
+        self.out.clear();
+        self.ranges.clear();
+        self.ranges.shrink_to_fit();
+        self.append.clear();
+        self.append.shrink_to_fit();
+        self.scratch.clear();
+        self.scratch.shrink_to_fit();
+    }
+
+    /// Starts a cycle on the pattern space the caller already swapped in: PC, `substituted`
+    /// and the iteration counters restart (§5.4).
+    pub(crate) fn start_cycle(&mut self, line_no: u64, newline: bool) {
         self.pc = 0;
         self.line_no = line_no;
-        self.pattern = text;
         self.newline = newline;
         self.substituted = false;
         self.iterations = 0;
         self.reset_line = line_no;
     }
 
-    /// `n`: the pattern is replaced, PC and iterations continue, `substituted` is cleared (§5.4).
-    pub(crate) fn replace_line(&mut self, line_no: u64, text: KBytes, newline: bool) {
+    /// `n`: the pattern space is already swapped in, PC and iterations continue, `substituted`
+    /// is cleared (§5.4).
+    pub(crate) fn replace_line(&mut self, line_no: u64, newline: bool) {
         self.line_no = line_no;
-        self.pattern = text;
         self.newline = newline;
         self.substituted = false;
     }
@@ -130,14 +132,14 @@ pub(crate) fn append_line(
     ctx: &mut CmdCtx<'_>,
     m: &mut Machine,
     line_no: u64,
-    text: KBytes,
+    text: &[u8],
     newline: bool,
 ) -> Result<(), Fail> {
     let add = (text.len() as u64).saturating_add(1);
     ensure(ctx, m.pattern.len() as u64, add)?;
     ctx.charge_work((text.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
     m.pattern.try_push(b'\n')?;
-    m.pattern.try_extend_from_slice(text.as_slice())?;
+    m.pattern.try_extend_from_slice(text)?;
     m.line_no = line_no;
     m.newline = newline;
     Ok(())
@@ -199,7 +201,7 @@ pub(crate) fn run(
         }
         match &cmd.op {
             Op::Sub(sub) => {
-                let replaced = substitute(ctx, m, rx, sub)?;
+                let replaced = substitute(ctx, m, rx, p, sub)?;
                 if replaced {
                     m.substituted = true;
                     if sub.print {
@@ -314,16 +316,16 @@ pub(crate) fn run(
                 m.pc = m.pc.saturating_add(1);
             }
             Op::Append(text) => {
-                queue(ctx, m, text)?;
+                queue(ctx, m, p.slice(*text))?;
                 m.pc = m.pc.saturating_add(1);
             }
             Op::Insert(text) => {
-                emit_line(ctx, m, text.as_slice())?;
+                emit_line(ctx, m, p.slice(*text))?;
                 m.pc = m.pc.saturating_add(1);
             }
             Op::Change(text) => {
                 if sel.closes {
-                    emit_line(ctx, m, text.as_slice())?;
+                    emit_line(ctx, m, p.slice(*text))?;
                 }
                 m.pattern.truncate(0);
                 m.pc = 0;
@@ -331,7 +333,7 @@ pub(crate) fn run(
                 return Ok(Step::NeedLine(ReadNext::Cycle));
             }
             Op::Translit(t) => {
-                transliterate(ctx, m, t)?;
+                transliterate(ctx, m, p, t)?;
                 m.pc = m.pc.saturating_add(1);
             }
             Op::Number => {
@@ -577,9 +579,14 @@ fn escape(byte: u8, out: &mut [u8; 4]) -> usize {
 
 /// `y`: maps each character of the pattern space; the first occurrence in the source wins (§5.4).
 #[inline(never)]
-fn transliterate(ctx: &mut CmdCtx<'_>, m: &mut Machine, t: &Translit) -> Result<(), Fail> {
-    let from = t.from.as_slice();
-    let to = t.to.as_slice();
+fn transliterate(
+    ctx: &mut CmdCtx<'_>,
+    m: &mut Machine,
+    p: &Program,
+    t: &Translit,
+) -> Result<(), Fail> {
+    let from = p.slice(t.from);
+    let to = p.slice(t.to);
     m.scratch.truncate(0);
     let mut rest = m.pattern.as_slice();
     while !rest.is_empty() {
@@ -633,6 +640,7 @@ fn substitute(
     ctx: &mut CmdCtx<'_>,
     m: &mut Machine,
     rx: &mut KVec<CompiledRegex>,
+    p: &Program,
     sub: &super::Sub,
 ) -> Result<bool, Fail> {
     let index = effective(m, sub.re);
@@ -649,7 +657,7 @@ fn substitute(
     let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
     let replaced = re.replace_sed(
         m.pattern.as_slice(),
-        sub.rep.as_slice(),
+        p.slice(sub.rep),
         mode,
         EmptyAdvance::PosixSed,
         cap,
