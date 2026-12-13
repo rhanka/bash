@@ -39,15 +39,31 @@ growing a buffer, and close the `[0, 0]` step interval on line 1.
 - [x] **Lot 0 — Baseline, merge and measure**
   - [x] Merge `origin/main` (`b2ef553b`) into `feat/l13-s2`; resolve the `DIVERGENCES.md` conflict (`BR160-EX1`).
   - [x] Baseline core: `1,336,053` B raw, `535,402` B `gzip -9c`.
-- [ ] **Lot 1 — P1: `N` at the end of input and the S2 work charges**
+- [x] **Lot 1 — P1: `N` at the end of input and the S2 work charges**
   - [x] `exec::finish_append` limits go through `limit_poll` like `append_line`.
   - [x] Charge the `h`/`g` copies, the `y` set scans, and each label comparison of the parser.
-- [ ] **Lot 2 — P2: pre-growth expansion checks and the zero-bound range**
+- [x] **Lot 2 — P2: pre-growth expansion checks and the zero-bound range**
   - [x] `emit_list` and `transliterate` refuse the growth before extending their buffer.
   - [x] `first~step,0` selects line 1 and closes there.
-- [ ] **Lot 3 — Oracle cases and direct tests**
+- [x] **Lot 3 — Oracle cases and direct tests**
   - [x] Record `l13/s2-18..20` against the reference adapter; replay them in `test/parity/l13-s2.test.mjs`.
-  - [x] Direct tests in `test/l13-s2.test.mjs` and `kernel/src/cmd/sed.rs` for every finding.
-- [ ] **Lot 4 — Final validation**
-  - [ ] Narrow tests green; `make size` (base judges) green on the merged tree.
-  - [ ] Core gzip delta and R4/R6/R10 counts recorded; PR body = this `BRANCH.md`.
+  - [x] Direct tests in `kernel/src/cmd/sed.rs` for every finding, including the pre-growth ordering,
+    which an oracle case cannot express (the harness reads the fs back, so `maxStringLength` must stay
+    above the built-in path lengths: the cases use 64, the unit test lowers `maxLiveBytes` instead).
+- [x] **Lot 4 — Final validation**
+  - [x] `cargo test -p sentropic-bash-kernel --lib cmd::cmd_sed`: 14 tests green (0.10 s).
+  - [x] `node --test test/parity/l13-s2.test.mjs`: 26 ok, 0 failed (the three new cases replay).
+    `node --test test/l13-s2.test.mjs`: 7 ok.
+  - [x] Size gate from the base judges (`tmp/size-base`): every cap green, `exec::run` `5739`/`6000` B,
+    R4 `3516`/`3599`, R6 `21`/`21`, R10 `266`/`266`. The `no growth` rule against the base CI build
+    still fails on the whole branch (`core` `537864` vs `532446` B gz, i.e. `+5418`): that growth is the
+    S1/S2 feature growth merged before this round (`535402` B gz before the `origin/main` merge, `537720`
+    B gz before this round's fixes), so it needs a raise in `size-budget.json`, which this round's scope
+    forbids.
+
+## Measurements
+- Core (`dist/js/kernel/kernel.core.wasm`): `1,344,362` B raw, `538,253` B `gzip -9c`; the post-merge
+  baseline was `538,097` B, so the four fixes cost `+156` B.
+- Named core (gate build): `537,864` B gz, `exec::run` `5739` B of `6000` (was `5565`, so `+174`).
+- Rule counts after the round: R4 `3516`/`3599` (`+5` panic sites), R6 `21`/`21`, R10 `266`/`266`,
+  r1 `42`/`49`, r3 `41`/`61`, r5 `0`/`6`.
