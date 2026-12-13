@@ -28,10 +28,10 @@ Land slice S5 of lot L16a-2 (`spec/lots/L16a-2.md` §2–§4, §5.2, §6, §9): 
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Confirm branch `feat/l16a2-s5`, baseline `1,331,087` B raw / `533,308` B `gzip -9c`, R4 `3,511`.
   - [x] Declare S5 scope and allowed/forbidden paths in `BRANCH.md`.
-- [ ] **Lot 1 — Label quoting, range formatting, and `DiffRender` state machine**
-  - [ ] Implement `needs_quote`, resumable label/line writers, and shared range formatter.
-  - [ ] Implement resumable brief/identical, normal, unified, and context renderers with preflight + flush.
-- [ ] **Lot 2 — Native format, quoting, and limit tests**
-  - [ ] Pin normal coordinates, newline markers, context pure edits/windows, CR/NUL, `-i` context, all §5.2 quoting controls, and low-fuel/output limits.
-- [ ] **Lot 3 — Final validation**
-  - [ ] `cargo test` (`cmd::diff`) and `make size` pass with zero delta in core wasm and R4/R6/R10 within caps.
+- [x] **Lot 1 — Label quoting, range formatting, and `DiffRender` state machine**
+  - [x] Implement `needs_quote`, resumable label/line writers, and shared range formatter.
+  - [x] Implement resumable brief/identical, normal, unified, and context renderers with preflight + flush.
+- [x] **Lot 2 — Native format, quoting, and limit tests**
+  - [x] Pin normal coordinates, newline markers, context pure edits/windows, CR/NUL, `-i` context, all §5.2 quoting controls, and low-fuel/output limits.
+- [x] **Lot 3 — Final validation**
+  - [x] `cargo test` (`cmd::diff` 10/10) and `make size` (vs `origin/feat/l16a2-s4`) pass: `1,331,087` B raw (+0 B), `532,622` B gate gz (+0 B), R4 `3,511/3,599` (0 delta), R1 `42/49`, R3 `41/61`, R5 `0/6`, R6 `21/21`, R10 `266/266`.
