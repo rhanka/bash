@@ -121,6 +121,7 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    #[inline(never)]
     pub(crate) fn empty(budget: &Budget) -> Self {
         Self {
             vars: KVec::new_in(budget), strs: KVec::new_in(budget), regexes: KVec::new_in(budget),
@@ -128,16 +129,14 @@ impl Program {
             begins: KVec::new_in(budget), rules: KVec::new_in(budget), ends: KVec::new_in(budget),
         }
     }
+    #[inline(never)]
     pub(crate) fn release(&mut self) {
-        self.vars.clear(); self.vars.shrink_to_fit();
-        self.strs.clear(); self.strs.shrink_to_fit();
-        self.regexes.clear(); self.regexes.shrink_to_fit();
+        for v in [&mut self.vars, &mut self.strs, &mut self.regexes] { v.clear(); v.shrink_to_fit(); }
         self.exprs.clear(); self.exprs.shrink_to_fit();
         self.print_args.clear(); self.print_args.shrink_to_fit();
         self.stmts.clear(); self.stmts.shrink_to_fit();
-        self.begins.clear(); self.begins.shrink_to_fit();
+        for v in [&mut self.begins, &mut self.ends] { v.clear(); v.shrink_to_fit(); }
         self.rules.clear(); self.rules.shrink_to_fit();
-        self.ends.clear(); self.ends.shrink_to_fit();
     }
 }
 
@@ -217,10 +216,25 @@ impl<'a> Parser<'a> {
     fn static_diag(&self, msg: &[u8]) -> Fail {
         bytes_in(msg, self.budget).map_or_else(Fail::Mem, Fail::Arith)
     }
+    #[inline(never)]
     fn push_expr(&mut self, e: Expr) -> Res<u32> {
         let idx = u32::try_from(self.prog.exprs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
         self.prog.exprs.try_push(e).map_err(Fail::Mem)?;
         Ok(idx)
+    }
+    fn op_adv(&mut self) -> Res<Token> {
+        self.op(1)?;
+        self.advance()
+    }
+    #[inline(never)]
+    fn push_cur_text(&mut self, is_re: bool) -> Res<u32> {
+        let text = core::mem::replace(&mut self.cur_text, KBytes::new_in(self.budget));
+        let _ = self.op_adv()?;
+        let dst = if is_re { &mut self.prog.regexes } else { &mut self.prog.strs };
+        let idx = u32::try_from(dst.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        dst.try_push(text).map_err(Fail::Mem)?;
+        self.op(1)?;
+        self.push_expr(if is_re { Expr::Regex(idx) } else { Expr::Str(idx) })
     }
     fn intern_var(&mut self, span: (usize, usize)) -> Res<u32> {
         intern_var_name(self.prog, &self.src[span.0..span.1], self.budget)
@@ -240,6 +254,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
     /// Parses a whole AWK program: BEGIN rules, pattern/action rules, and END rules.
+    #[inline(never)]
     fn program(&mut self) -> Res<()> {
         use lex::Kind::*;
         loop {
@@ -311,6 +326,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Stmt::Expr(self.parse_expr(0, false)?))
     }
+    #[inline(never)]
     fn print_stmt(&mut self) -> Res<Stmt> {
         use lex::Kind::*;
         self.advance()?;
@@ -407,7 +423,7 @@ impl<'a> Parser<'a> {
                 lhs = self.push_expr(Expr::Binary(op, lhs, rhs))?;
                 continue;
             }
-            if matches!(self.cur.kind, Number | Str | Name | LParen | Not | Inc | Dec | Dollar | Regex | Other) {
+            if (CONCAT_MASK & (1u64 << (self.cur.kind as u8))) != 0 {
                 if 13 < min_bp { break; }
                 let rhs = self.parse_expr(14, in_print)?;
                 lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
@@ -417,75 +433,59 @@ impl<'a> Parser<'a> {
         }
         Ok(lhs)
     }
+    #[inline(never)]
+    fn parse_paren(&mut self) -> Res<u32> {
+        self.enter()?;
+        self.op(2)?;
+        self.advance()?;
+        let mut e = self.parse_expr(0, false)?;
+        while self.cur.is(lex::Kind::Comma) {
+            self.advance()?;
+            self.skip_newlines()?;
+            let rhs = self.parse_expr(0, false)?;
+            e = self.push_expr(Expr::Comma(e, rhs))?;
+        }
+        if !self.cur.is(lex::Kind::RParen) {
+            return Err(self.expected("RPAREN, got ", &self.cur));
+        }
+        self.advance()?;
+        self.op(2)?;
+        self.depth -= 1;
+        Ok(e)
+    }
+    #[inline(never)]
     fn parse_primary(&mut self) -> Res<u32> {
         use lex::Kind::*;
         match self.cur.kind {
-            Str => {
-                self.op(1)?;
-                let text = core::mem::replace(&mut self.cur_text, KBytes::new_in(self.budget));
-                let _ = self.advance()?;
-                let idx = u32::try_from(self.prog.strs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                self.prog.strs.try_push(text).map_err(Fail::Mem)?;
-                self.op(1)?;
-                self.push_expr(Expr::Str(idx))
-            }
-            Regex => {
-                self.op(1)?;
-                let text = core::mem::replace(&mut self.cur_text, KBytes::new_in(self.budget));
-                let _ = self.advance()?;
-                let idx = u32::try_from(self.prog.regexes.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                self.prog.regexes.try_push(text).map_err(Fail::Mem)?;
-                self.op(1)?;
-                self.push_expr(Expr::Regex(idx))
-            }
+            Str | Regex => self.push_cur_text(self.cur.is(Regex)),
             Number => {
-                self.op(1)?;
-                let tok = self.advance()?;
+                let tok = self.op_adv()?;
                 let v = parse_f64_prefix(&self.src[tok.span.0..tok.span.1]).unwrap_or(0.0);
                 self.op(1)?;
                 self.push_expr(Expr::Num(v))
             }
             Name => {
-                self.op(1)?;
-                let tok = self.advance()?;
+                let tok = self.op_adv()?;
                 let vid = self.intern_var(tok.span)?;
                 self.op(1)?;
                 self.push_expr(Expr::Var(vid))
             }
             Dollar => {
-                self.op(1)?;
-                self.advance()?;
+                self.op_adv()?;
                 let inner = self.parse_primary()?;
                 self.push_expr(Expr::Field(inner))
             }
-            Other => {
-                self.op(1)?;
-                self.advance()?;
-                self.push_expr(Expr::Uninit)
-            }
-            LParen => {
-                self.enter()?;
-                self.op(2)?;
-                self.advance()?;
-                let mut e = self.parse_expr(0, false)?;
-                while self.cur.is(Comma) {
-                    self.advance()?;
-                    self.skip_newlines()?;
-                    let rhs = self.parse_expr(0, false)?;
-                    e = self.push_expr(Expr::Comma(e, rhs))?;
-                }
-                if !self.cur.is(RParen) {
-                    return Err(self.expected("RPAREN, got ", &self.cur));
-                }
-                self.advance()?;
-                self.op(2)?;
-                self.depth -= 1;
-                Ok(e)
-            }
+            Other => { self.op_adv()?; self.push_expr(Expr::Uninit) }
+            LParen => self.parse_paren(),
             _ => Err(self.unexpected(&self.cur)),
         }
     }
 }
+
+const CONCAT_MASK: u64 = (1u64 << lex::Kind::Name as u8) | (1u64 << lex::Kind::Number as u8)
+    | (1u64 << lex::Kind::Str as u8) | (1u64 << lex::Kind::Regex as u8) | (1u64 << lex::Kind::Other as u8)
+    | (1u64 << lex::Kind::Inc as u8) | (1u64 << lex::Kind::Dec as u8) | (1u64 << lex::Kind::LParen as u8)
+    | (1u64 << lex::Kind::Dollar as u8) | (1u64 << lex::Kind::Not as u8);
 
 const ASSIGN_OPS: [AssignOp; 7] = [
     AssignOp::Eq, AssignOp::Bin(BinOp::Add), AssignOp::Bin(BinOp::Sub),
