@@ -371,3 +371,46 @@ fn nested_lookup_skips_functions() {
     let r = run_fuel(sh, "f() { echo fn; }; __nested f; echo \" st=$?\"", 1);
     assert_eq!((r.out.as_str(), r.err.as_str()), (" st=127\n", "bash: f: command not found\n"));
 }
+
+/// 12: the child's own `EXIT` trap resolves inside the scope that set it (§3.1): it runs with the
+/// child's status before the parent state returns, and the parent's trap is only back afterwards.
+#[test]
+fn nested_child_exit_trap_runs_before_the_state_returns() {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run_fuel(
+        sh,
+        "trap 'echo parent-exit' EXIT; __nested eval \"trap 'echo child-exit:\\$?' EXIT; exit 3\"; \
+         echo \"wrapper:$?\"; __nested echo mid",
+        1,
+    );
+    assert_eq!(
+        (r.out.as_str(), r.err.as_str(), r.exit),
+        ("child-exit:3\nwrapper:3\nmid\nparent-exit\n", "", 0)
+    );
+}
+
+/// V64 (pending-L6a-3): a `PATH` hit or an explicit executable file answers `command not found`
+/// here instead of running the script, at the top level and in the child scope alike. A special
+/// builtin and a regular one both win in the two engines, and a non-executable file is no command
+/// in either, so the row stays narrow.
+#[test]
+fn div_v64_executable_files_wait_for_l6a_3() {
+    let files: [(&[u8], &[u8]); 2] = [
+        (b"/work/echo", b"#!/bin/sh\nprintf 'ext-echo\\n'\n"),
+        (b"/work/plain", b"plain\n"),
+    ];
+    let cases = [
+        ("chmod +x /work/echo; PATH=/work:$PATH; echo hi", "", "bash: echo: command not found\n", 127),
+        ("chmod +x /work/echo; PATH=/work:$PATH; __nested echo hi", "", "bash: echo: command not found\n", 127),
+        ("chmod +x /work/echo; PATH=/work:$PATH; /work/echo x", "", "bash: /work/echo: command not found\n", 127),
+        ("chmod +x /work/echo; PATH=/work:$PATH; __nested /work/echo x", "", "bash: /work/echo: command not found\n", 127),
+        ("chmod +x /work/echo; PATH=/work:$PATH; type echo", "echo is a shell builtin\n", "", 0),
+        ("PATH=/work:$PATH; export V=1; printf 'v=%s\\n' \"$V\"", "v=1\n", "", 0),
+        ("PATH=/work:$PATH; /work/plain; printf 'p=%s\\n' \"$?\"", "p=126\n", "bash: /work/plain: Permission denied\n", 0),
+    ];
+    for (script, out, err, exit) in cases {
+        let (sh, _) = shell(&files, &[], 0);
+        let r = run_fuel(sh, script, 1);
+        assert_eq!((r.out.as_str(), r.err.as_str(), r.exit), (out, err, exit), "{script}");
+    }
+}
