@@ -19,6 +19,7 @@ import { compare, formatDiffs } from "../../../harness/parity/compare.mjs";
 import { canonicalize } from "../../../harness/parity/canonical.mjs";
 import { diffFs, runCase } from "../../../harness/parity/run.mjs";
 import { loadCases, validateSnapshot } from "../../../harness/parity/validate.mjs";
+import { check } from "./generate.mjs";
 import { INTERNAL, rejects } from "./run.mjs";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -73,6 +74,77 @@ export function breachOf(ad, snap) {
     if (untold.length) bad.push(`files ${untold.join(", ")}`);
   }
   return bad.length ? `the rejection of 3.6 came with ${bad.join(" and ")}` : undefined;
+}
+
+/** The words that open a construct holding statements of their own: a `;` inside them is no boundary. */
+const COMPOUND = /\b(if|then|elif|else|fi|for|while|until|do|done|case|esac|select|function)\b/;
+
+/** The offset of the `q` that closes the quote opened at `i`, or `-1` when it is not closed. */
+function closeOf(script, i, q) {
+  for (let j = i + 1; j < script.length; j++) {
+    if (script[j] === "\\" && q !== "'") j++;
+    else if (script[j] === q) return j;
+  }
+  return -1;
+}
+
+/**
+ * The statements of one script, as `{start, end}` offsets into it, or `null` when its top-level boundaries
+ * are not established. Quotes, comments, `$( ... )`, `( ... )`, `{ ... }` and `${ ... }` are skipped; a
+ * here-document, a `;;` alternation or a compound word hold statements of their own, so a script that
+ * carries one reads as a single statement and its boundary is taken as a whole.
+ */
+export function statements(script) {
+  if (/<<|;;/.test(script) || COMPOUND.test(script)) return null;
+  const out = [];
+  const open = [];
+  let start = 0;
+  for (let i = 0; i < script.length; i++) {
+    const c = script[i];
+    if (c === "\\") i++;
+    else if (c === "'" || c === '"' || c === "`") {
+      const j = closeOf(script, i, c);
+      if (j < 0) return null;
+      i = j;
+    } else if (c === "#" && (i === 0 || /[\s;&|(]/.test(script[i - 1]))) {
+      const j = script.indexOf("\n", i);
+      if (j < 0) break;
+      i = j - 1;
+    } else if (c === "$" && script[i + 1] === "{") {
+      open.push("}");
+      i++;
+    } else if (c === "(" || c === "{") open.push(c === "(" ? ")" : "}");
+    else if (c === ")" || c === "}") {
+      if (open.pop() !== c) return null;
+    } else if (open.length === 0 && (c === ";" || c === "\n")) {
+      out.push({ start, end: i });
+      start = i + 1;
+    }
+  }
+  if (open.length) return null;
+  if (start < script.length) out.push({ start, end: script.length });
+  // Trimmed, so that a statement the separator indented still reads as itself to the stage scan.
+  const body = [];
+  for (const { start: s, end: e } of out) {
+    const text = script.slice(s, e);
+    const from = s + text.length - text.trimStart().length;
+    const to = s + text.trimEnd().length;
+    if (to > from) body.push({ start: from, end: to });
+  }
+  return body.length ? body : null;
+}
+
+/**
+ * Where the build of `stage` stops, as `{at, prefix}`: the first statement the stage does not hold — the
+ * one 3.6 rejects before any command of it runs — and the script of the statements before it, which do
+ * run. `null` when every statement stays inside the stage: the build then rejected input it holds, which
+ * is no rejection of 3.6 at all.
+ */
+export function boundaryOf(script, stage) {
+  const stmts = statements(script) ?? [{ start: 0, end: script.length }];
+  const at = stmts.findIndex((s) => check(stage, script.slice(s.start, s.end)).length > 0);
+  if (at < 0) return null;
+  return { at, prefix: at === 0 ? "" : script.slice(0, stmts[at - 1].end) };
 }
 
 /** An adapter on the case protocol of `harness/parity`: `cur`, or a feature build with `sh2`. */

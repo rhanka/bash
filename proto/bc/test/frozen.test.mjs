@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { adapter, breachOf, classify, frozen, replayIds, tally } from "../tools/frozen.mjs";
+import { adapter, boundaryOf, breachOf, classify, frozen, replayIds, statements, tally } from "../tools/frozen.mjs";
 import { runCase as parityCase } from "../../../harness/parity/run.mjs";
 import { kernelOf, runCase } from "../tools/run.mjs";
 
@@ -41,6 +41,22 @@ test("a case whose committed expectation is bash's output fails, one that matche
   const v24 = by.get("l5/68a-div-case-quoting");
   assert.equal(v24.status, "fail");
   assert.match(v24.reason, /^steps\[0\]\.stdout: first difference/);
+});
+
+test("the boundary of a rejection is the first statement the stage of the build does not hold", () => {
+  // Top-level statements, with the separators of the script outside the offsets.
+  assert.deepEqual(statements("echo a; echo b"), [{ start: 0, end: 6 }, { start: 8, end: 14 }]);
+  assert.deepEqual(statements("x=$(a; b); echo c").length, 2); // a `;` inside `$( )` is no boundary
+  assert.deepEqual(statements("echo 'a; b'; echo c").length, 2); // nor is one inside a quote
+  // A here-document, a compound word and a `;;` hold statements of their own: the script reads as one.
+  for (const s of ["cat <<EOF\nx\nEOF", "if true; then echo a; fi", "case x in x) echo a;; esac", "echo }"]) {
+    assert.equal(statements(s), null, s);
+  }
+  // `>&2` is a stage B construct, so a stage A build stops at the second statement and runs the first.
+  assert.deepEqual(boundaryOf("echo hi; echo x >&2", "A"), { at: 1, prefix: "echo hi" });
+  assert.equal(boundaryOf("echo hi", "A"), null); // the whole script stays inside stage A
+  // `l4/cmd-subst-basics`: the first statement is a command substitution, so nothing precedes it.
+  assert.deepEqual(boundaryOf("x=$(printf a); echo \"[$x]\"", "A"), { at: 0, prefix: "" });
 });
 
 test("a rejection of 3.6 is `unsupported` only when it is the whole observable of its statement", () => {
