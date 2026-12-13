@@ -293,9 +293,10 @@ impl<'a> Parser<'a> {
         self.prog.vars.try_push(bytes_in(name, self.budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
         Ok(idx)
     }
-    fn lvalue_var(&self, id: u32) -> Option<u32> {
+    fn lvalue(&self, id: u32) -> Option<LValue> {
         match self.prog.exprs.get(id as usize) {
-            Some(Expr::Var(vid)) => Some(*vid),
+            Some(Expr::Var(vid)) => Some(LValue::Var(*vid)),
+            Some(Expr::Field(inner)) => Some(LValue::Field(*inner)),
             _ => None,
         }
     }
@@ -386,14 +387,6 @@ impl<'a> Parser<'a> {
         let mut count = 0u16;
         if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
             loop {
-                while self.cur.is(Other) {
-                    self.op(1)?;
-                    self.advance()?;
-                    self.op(1)?;
-                }
-                if count == 0 && matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
-                    break;
-                }
                 let e = self.parse_expr(0, true)?;
                 self.prog.print_args.try_push(e).map_err(Fail::Mem)?;
                 count = count.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
@@ -419,16 +412,16 @@ impl<'a> Parser<'a> {
     }
     fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
         use lex::Kind::*;
-        let mut lhs = if min_bp < 19 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
+        let mut lhs = if min_bp < 21 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
             let k = self.cur.kind;
             self.advance()?;
-            let rhs = self.parse_expr(17, in_print)?;
+            let rhs = self.parse_expr(19, in_print)?;
             match k {
                 Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs))?,
                 Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs))?,
                 Not => self.push_expr(Expr::Unary(UnOp::Not, rhs))?,
-                _ => match self.lvalue_var(rhs) {
-                    Some(vid) => self.push_expr(Expr::Inc(vid, k == Inc, false))?,
+                _ => match self.lvalue(rhs) {
+                    Some(lv) => self.push_expr(Expr::Inc(lv, k == Inc, false))?,
                     None => {
                         let u = if k == Inc { UnOp::Plus } else { UnOp::Neg };
                         let inner = self.push_expr(Expr::Unary(u, rhs))?;
@@ -441,13 +434,13 @@ impl<'a> Parser<'a> {
         };
         loop {
             if matches!(self.cur.kind, Inc | Dec) {
-                if 21 < min_bp { break; }
-                let Some(vid) = self.lvalue_var(lhs) else {
+                if 23 < min_bp { break; }
+                let Some(lv) = self.lvalue(lhs) else {
                     return Err(self.static_diag(b"awk: Invalid increment operand"));
                 };
                 let is_inc = self.cur.is(Inc);
                 self.advance()?;
-                lhs = self.push_expr(Expr::Inc(vid, is_inc, true))?;
+                lhs = self.push_expr(Expr::Inc(lv, is_inc, true))?;
                 continue;
             }
             if self.cur.is(Question) {
@@ -466,12 +459,12 @@ impl<'a> Parser<'a> {
             }
             if let Some(op) = assign_op(self.cur.kind) {
                 if 2 < min_bp { break; }
-                let Some(vid) = self.lvalue_var(lhs) else {
+                let Some(lv) = self.lvalue(lhs) else {
                     return Err(self.static_diag(b"awk: Invalid assignment target"));
                 };
                 self.advance()?;
                 let rhs = self.parse_expr(1, in_print)?;
-                lhs = self.push_expr(Expr::Assign(op, vid, rhs))?;
+                lhs = self.push_expr(Expr::Assign(op, lv, rhs))?;
                 continue;
             }
             if let Some((op, l_bp, r_bp, skip_nl)) = infix_bin(self.cur.kind, in_print) {
@@ -482,9 +475,9 @@ impl<'a> Parser<'a> {
                 lhs = self.push_expr(Expr::Binary(op, lhs, rhs))?;
                 continue;
             }
-            if matches!(self.cur.kind, Number | Str | Name | LParen | Not | Inc | Dec) {
-                if 11 < min_bp { break; }
-                let rhs = self.parse_expr(12, in_print)?;
+            if matches!(self.cur.kind, Number | Str | Name | LParen | Not | Inc | Dec | Dollar | Regex | Other) {
+                if 13 < min_bp { break; }
+                let rhs = self.parse_expr(14, in_print)?;
                 lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
                 continue;
             }
@@ -503,6 +496,14 @@ impl<'a> Parser<'a> {
                 self.op(1)?;
                 self.push_expr(Expr::Str(idx))
             }
+            Regex => {
+                self.op(1)?;
+                let tok = self.advance()?;
+                let idx = u32::try_from(self.prog.regexes.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+                self.prog.regexes.try_push(tok.text).map_err(Fail::Mem)?;
+                self.op(1)?;
+                self.push_expr(Expr::Regex(idx))
+            }
             Number => {
                 self.op(1)?;
                 let tok = self.advance()?;
@@ -516,6 +517,17 @@ impl<'a> Parser<'a> {
                 let vid = self.intern_var(tok.span)?;
                 self.op(1)?;
                 self.push_expr(Expr::Var(vid))
+            }
+            Dollar => {
+                self.op(1)?;
+                self.advance()?;
+                let inner = self.parse_primary()?;
+                self.push_expr(Expr::Field(inner))
+            }
+            Other => {
+                self.op(1)?;
+                self.advance()?;
+                self.push_expr(Expr::Uninit)
             }
             LParen => {
                 self.enter()?;
@@ -558,43 +570,46 @@ fn assign_op(k: lex::Kind) -> Option<AssignOp> {
 fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
     use lex::Kind::*;
     Some(match k {
-        Caret | StarStar => (BinOp::Pow, 20, 19, false),
-        Star => (BinOp::Mul, 15, 16, false),
-        Slash => (BinOp::Div, 15, 16, false),
-        Percent => (BinOp::Mod, 15, 16, false),
-        Plus => (BinOp::Add, 13, 14, false),
-        Minus => (BinOp::Sub, 13, 14, false),
-        Lt => (BinOp::Lt, 9, 10, false),
-        Le => (BinOp::Le, 9, 10, false),
-        Eq => (BinOp::Eq, 9, 10, false),
-        Ne => (BinOp::Ne, 9, 10, false),
-        Ge => (BinOp::Ge, 9, 10, false),
-        Gt if !in_print => (BinOp::Gt, 9, 10, false),
+        Caret | StarStar => (BinOp::Pow, 22, 21, false),
+        Star => (BinOp::Mul, 17, 18, false),
+        Slash => (BinOp::Div, 17, 18, false),
+        Percent => (BinOp::Mod, 17, 18, false),
+        Plus => (BinOp::Add, 15, 16, false),
+        Minus => (BinOp::Sub, 15, 16, false),
+        Lt => (BinOp::Lt, 11, 12, false),
+        Le => (BinOp::Le, 11, 12, false),
+        Eq => (BinOp::Eq, 11, 12, false),
+        Ne => (BinOp::Ne, 11, 12, false),
+        Ge => (BinOp::Ge, 11, 12, false),
+        Gt if !in_print => (BinOp::Gt, 11, 12, false),
+        Match => (BinOp::Match, 9, 10, false),
+        NotMatch => (BinOp::NotMatch, 9, 10, false),
         And => (BinOp::And, 7, 8, true),
         Or => (BinOp::Or, 5, 6, true),
         _ => return None,
     })
 }
 
-/// Temporary native test entry for S1-S3 (spec section 2): parse and run the
-/// BEGIN phase of `src`, returning `(status, stdout, stderr)`. A parse failure
-/// precedes evaluation and emits no stdout; a parser budget failure is 126.
-pub(crate) fn run_begin(src: &[u8], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
-    let run = |budget: &Budget| -> Res<KBytes> {
-        let mut parser = Parser::new(src, budget, caps)?;
-        parser.program()?;
-        eval::execute(budget, &parser.prog)
+/// Temporary native test entry for S1-S3 (spec section 2): parse and run `src`
+/// over named preloaded `sources`, returning `(status, stdout, stderr)`.
+pub(crate) fn run_sources(src: &[u8], sources: &[(&[u8], &[u8])], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
+    let run = |b: &Budget| -> Res<(i32, KBytes, KBytes)> {
+        let mut p = Parser::new(src, b, caps)?;
+        p.program()?;
+        eval::execute(b, &p.prog, sources)
     };
     match run(budget) {
-        Ok(out) => (0, out, KBytes::new_in(budget)),
+        Ok(res) => res,
         Err(fail) => {
             let code = status(&fail);
-            match fail_line(budget, &fail) {
-                Ok(line) => (code, KBytes::new_in(budget), line),
-                Err(_) => (code, KBytes::new_in(budget), KBytes::new_in(budget)),
-            }
+            let line = fail_line(budget, &fail).unwrap_or_else(|_| KBytes::new_in(budget));
+            (code, KBytes::new_in(budget), line)
         }
     }
+}
+
+pub(crate) fn run_begin(src: &[u8], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
+    run_sources(src, &[], budget, caps)
 }
 
 #[cfg(test)]
