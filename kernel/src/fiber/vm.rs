@@ -3499,6 +3499,155 @@ impl Fiber {
             Flow::Next | Flow::Exit => Ok(None),
         }
     }
+
+    /// One nested-command slice (§3.1): enter the child scope, look the command word up, run it and
+    /// hand the wrapper exactly one status. The continuation rides on the frame itself, so a nested
+    /// command needs no state table: parking it is a frame push and resuming it a frame pop.
+    fn step_nested(&mut self, frame: Frame) -> Result<Option<Step>, Fail> {
+        let Frame::Nested {
+            mut frame,
+            mut argv,
+            mut name,
+            mut search,
+            mut env,
+            mut stdin,
+            io,
+            mut code,
+            empty,
+            mut depth,
+            mut phase,
+        } = frame
+        else {
+            return Err(Fail::Unsupported("nested: boundary lost"));
+        };
+        loop {
+            match phase {
+                N_INIT => {
+                    let lim = self.shell.lim.vals;
+                    let cmds = self.work.cmds.get();
+                    if cmds >= lim[I_COMMAND_COUNT] {
+                        return Err(Fail::CommandCount);
+                    }
+                    self.work.cmds.set(cmds.saturating_add(1));
+                    if self.exec_depth.saturating_add(1) > lim[I_EXEC_DEPTH] {
+                        return Err(Fail::ExecDepth);
+                    }
+                    self.exec_depth = self.exec_depth.saturating_add(1);
+                    depth = true;
+                    for arg in argv.iter() {
+                        self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
+                    }
+                    let child = self.env.try_clone()?;
+                    env = Some(core::mem::replace(&mut self.env, child));
+                    let saved = self.save_state()?;
+                    self.vm.nested_state.try_push(saved)?;
+                    if empty {
+                        let none = KChunks::new_in(&self.live);
+                        stdin = Some(core::mem::replace(&mut self.stdin, none));
+                        self.fds.std[0] = FdEntry::Stdin;
+                    }
+                    if argv.is_empty() {
+                        self.last_exit = 0;
+                        phase = N_END;
+                        continue;
+                    }
+                    self.hit("bash:cmd:SimpleCommand")?;
+                    name = argv.remove(0);
+                    phase = N_PRE;
+                }
+                N_PRE | N_POST => {
+                    let post = phase == N_POST;
+                    phase = if post { N_LOOK } else { N_POST };
+                    let id = builtins::lookup(&name).filter(|&id| {
+                        if post {
+                            builtins::is_post(id, self.opts.posix)
+                        } else {
+                            builtins::is_pre(id, self.opts.posix)
+                        }
+                    });
+                    let Some(id) = id else { continue };
+                    if self.shell.coverage {
+                        self.hit_coverage_id(builtins::cov_id(id))?;
+                    }
+                    // The marker is parked below whatever the builtin pushes, so `eval`, `source`
+                    // and `exit` stop at the nested boundary and the status is read back here or
+                    // once the frames they pushed have run.
+                    let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
+                    let mut args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
+                    self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                    let mut last = KBytes::new_in(&self.live);
+                    let flow = self.dispatch_builtin(id, &word, &mut args, &mut last)?;
+                    if let Some(flow @ (Flow::Host(..) | Flow::Yield | Flow::Spin)) = flow {
+                        // Suspended before running: this phase runs the builtin again on the next
+                        // slice, and a parked resolve answers from the cache without a round trip.
+                        return self.nested_result_after(flow);
+                    }
+                    self.retarget_marker(N_DISPATCH)?;
+                    return Ok(None);
+                }
+                N_LOOK => {
+                    if self.vm.nested_cache.is_some() {
+                        search.resolve_cache = self.vm.nested_cache.take();
+                    }
+                    let looked = self.nested_lookup(&name, &mut search);
+                    match looked? {
+                        NLook::Run(command) => {
+                            let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
+                            let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
+                            phase = N_DISPATCH;
+                            self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                            let flow = self.invoke(command, &word, args)?;
+                            return self.nested_result_after(flow);
+                        }
+                        NLook::Suspend(path) => {
+                            self.vm.nested_resolve = true;
+                            self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                            return match self.emit_resolve(path)? {
+                                Some(Flow::Host(pending, req)) => Ok(Some(self.host(pending, req))),
+                                _ => Ok(Some(Step::OutOfFuel)),
+                            };
+                        }
+                        NLook::OutOfFuel => {
+                            self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                            return Ok(Some(Step::OutOfFuel));
+                        }
+                        NLook::Failed => {
+                            code = self.last_exit;
+                            phase = N_END;
+                        }
+                        NLook::Missing => {
+                            self.command_error(&name, b"command not found", 127)?;
+                            code = self.last_exit;
+                            phase = N_END;
+                        }
+                    }
+                }
+                N_DISPATCH => {
+                    code = self.last_exit;
+                    phase = N_END;
+                }
+                _ => {
+                    if depth {
+                        self.exec_depth = self.exec_depth.saturating_sub(1);
+                    }
+                    if let Some(vars) = env.take() {
+                        self.env = vars;
+                    }
+                    if let Some(saved) = self.vm.nested_state.pop() {
+                        self.restore_state(saved);
+                    }
+                    if let Some(held) = stdin.take() {
+                        self.stdin = held;
+                    }
+                    self.vm.io.unpark(io);
+                    return match frame.take() {
+                        Some(frame) => self.step_command(frame, Some(Outcome::CommandExit(code))),
+                        None => Ok(None),
+                    };
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
