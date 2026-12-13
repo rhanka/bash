@@ -1546,6 +1546,9 @@ impl Fiber {
             CmdPoll::Done(code) => {
                 if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
                 self.last_exit = self.finish_cmd_io(code);
+                if let Some(owner) = self.vm.timeout_owner.take() {
+                    self.expire_timeout(owner);
+                }
                 return Ok(None);
             }
             CmdPoll::Request { argv, stdin } => {
