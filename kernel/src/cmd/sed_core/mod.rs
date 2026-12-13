@@ -27,6 +27,8 @@ pub(crate) struct Sub {
     pub(crate) global: bool,
     pub(crate) nth: Option<u64>,
     pub(crate) print: bool,
+    /// Index in the file table of the `w` flag destination (`u32::MAX` when absent).
+    pub(crate) write: u32,
 }
 
 /// The two sets of a `y` command, as written (§5.2).
@@ -66,6 +68,14 @@ pub(crate) enum Op {
     Translit(Translit),
     Number,
     List,
+    /// `r` (the whole file) or `R` (one line per execution) of a file table entry.
+    ReadFile { file: u32, all: bool },
+    /// `w` (the pattern space) or `W` (its first line) to a file table entry.
+    WriteFile { file: u32, first: bool },
+    /// `F`: the operand as typed, `-` for standard input.
+    PrintFile,
+    /// `v`: accepted, does nothing.
+    Version,
 }
 
 pub(crate) struct Cmd {
@@ -81,6 +91,8 @@ pub(crate) struct Program {
     /// Pattern texts in compilation order, with their ignore-case flag.
     pub(crate) pats: KVec<KBytes>,
     pub(crate) icase: KVec<bool>,
+    /// The `r`, `R`, `w`, `W` and `s///w` names, deduplicated in parse order (§4.2).
+    pub(crate) files: KVec<KBytes>,
     pub(crate) slots: usize,
     /// Some address or `s` uses the empty regex.
     pub(crate) needs_empty: bool,
@@ -90,7 +102,15 @@ pub(crate) struct Program {
 impl Program {
     /// An empty program, replaced by the parser before the first cycle.
     pub(crate) fn empty(b: &Budget) -> Self {
-        Self { cmds: KVec::new_in(b), pats: KVec::new_in(b), icase: KVec::new_in(b), slots: 0, needs_empty: false, quiet: false }
+        Self {
+            cmds: KVec::new_in(b),
+            pats: KVec::new_in(b),
+            icase: KVec::new_in(b),
+            files: KVec::new_in(b),
+            slots: 0,
+            needs_empty: false,
+            quiet: false,
+        }
     }
 }
 

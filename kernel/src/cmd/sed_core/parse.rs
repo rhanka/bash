@@ -14,6 +14,7 @@ const UNEQUAL_SETS: &str = "transliteration sets must have same length";
 const EXTRA_TRANSFORM: &str = "invalid command: extra text at the end of a transform command";
 const UNTERMINATED_SET: &str = "invalid command: unterminated transliteration ";
 const UNDEFINED_LABEL: &str = "undefined label '";
+const SANDBOX_E: &str = "e command (shell execution) is not supported in sandboxed environment";
 
 /// A diagnostic of §5.2: a fixed text, the offending bytes and an optional closing text.
 pub(crate) struct Diag {
@@ -45,6 +46,7 @@ pub(crate) fn run(s: &[u8], b: &Budget, max_tokens: u64) -> Result<Program, Pars
             cmds: KVec::new_in(b),
             pats: KVec::new_in(b),
             icase: KVec::new_in(b),
+            files: KVec::new_in(b),
             slots: 0,
             needs_empty: false,
             quiet: false,
@@ -163,27 +165,12 @@ impl Parser<'_> {
             b'z' => self.simple(addr, negate, Op::Zap),
             b'=' => self.simple(addr, negate, Op::Number),
             b'l' => self.simple(addr, negate, Op::List),
-            b'{' => {
-                self.pos += 1;
-                self.token()?;
-                let index = self.prog.cmds.len() as u32;
-                self.push(addr, negate, Op::Group { end: 0 })?;
-                self.open.try_push(index).map_err(ParseFail::Mem)
-            }
-            b'}' => {
-                self.pos += 1;
-                self.token()?;
-                let Some(index) = self.open.pop() else {
-                    return Err(self.diag(UNKNOWN_BRACE, b""));
-                };
-                let end = self.prog.cmds.len();
-                if let Some(cmd) = self.prog.cmds.get_mut(index as usize) {
-                    if let Op::Group { end: slot } = &mut cmd.op {
-                        *slot = end;
-                    }
-                }
-                Ok(())
-            }
+            b'F' => self.simple(addr, negate, Op::PrintFile),
+            b'v' => self.version(addr, negate),
+            b'r' | b'R' | b'w' | b'W' => self.file_cmd(addr, negate, letter),
+            b'e' => Err(self.diag(SANDBOX_E, b"")),
+            b'{' => self.group(addr, negate, true),
+            b'}' => self.group(addr, negate, false),
             _ => {
                 let rest = self.s.get(self.pos..).unwrap_or(b"");
                 let len = next_char_len(rest);
@@ -193,10 +180,88 @@ impl Parser<'_> {
         }
     }
 
+    /// `{` opens a group whose end is patched by `}`, the only unmatched-brace diagnostic (§5.2).
+    #[inline(never)]
+    fn group(&mut self, addr: Addr, negate: bool, open: bool) -> Result<(), ParseFail> {
+        self.pos += 1;
+        self.token()?;
+        if open {
+            let index = self.prog.cmds.len() as u32;
+            self.push(addr, negate, Op::Group { end: 0 })?;
+            return self.open.try_push(index).map_err(ParseFail::Mem);
+        }
+        let Some(index) = self.open.pop() else {
+            return Err(self.diag(UNKNOWN_BRACE, b""));
+        };
+        let end = self.prog.cmds.len();
+        if let Some(cmd) = self.prog.cmds.get_mut(index as usize) {
+            if let Op::Group { end: slot } = &mut cmd.op {
+                *slot = end;
+            }
+        }
+        Ok(())
+    }
+
     fn simple(&mut self, addr: Addr, negate: bool, op: Op) -> Result<(), ParseFail> {
         self.pos += 1;
         self.token()?;
         self.push(addr, negate, op)
+    }
+
+    /// `v [V]`: the rest of the command is its version text, ignored (§5.2).
+    fn version(&mut self, addr: Addr, negate: bool) -> Result<(), ParseFail> {
+        self.pos += 1;
+        self.token()?;
+        while self.s.get(self.pos).is_some_and(|&c| c != b';' && c != b'\n') {
+            self.pos += 1;
+        }
+        self.push(addr, negate, Op::Version)
+    }
+
+    /// `r`, `R`, `w`, `W`: the name is the rest of the line, blanks trimmed; an empty name is a
+    /// no-op, which `u32::MAX` records (§5.2).
+    fn file_cmd(&mut self, addr: Addr, negate: bool, letter: u8) -> Result<(), ParseFail> {
+        self.pos += 1;
+        self.token()?;
+        let name = self.name()?;
+        let file = if name.is_empty() { u32::MAX } else { self.file(name)? };
+        let op = match letter {
+            b'r' => Op::ReadFile { file, all: true },
+            b'R' => Op::ReadFile { file, all: false },
+            b'w' => Op::WriteFile { file, first: false },
+            _ => Op::WriteFile { file, first: true },
+        };
+        self.push(addr, negate, op)
+    }
+
+    /// Bytes up to `;` or the end of the line, with the leading command blanks and the trailing
+    /// blanks of the name removed.
+    fn name(&mut self) -> Result<KBytes, ParseFail> {
+        let mut out = KBytes::new_in(self.b);
+        self.blanks();
+        while let Some(&c) = self.s.get(self.pos) {
+            if c == b';' || c == b'\n' {
+                break;
+            }
+            out.try_push(c).map_err(ParseFail::Mem)?;
+            self.pos += 1;
+        }
+        while out.last().is_some_and(|&c| c == b' ' || c == b'\t') {
+            out.truncate(out.len().saturating_sub(1));
+        }
+        Ok(out)
+    }
+
+    /// Index of `name` in the file table, deduplicated by spelling (§4.2).
+    fn file(&mut self, name: KBytes) -> Result<u32, ParseFail> {
+        for (i, known) in self.prog.files.iter().enumerate() {
+            if known.as_slice() == name.as_slice() {
+                return Ok(i as u32);
+            }
+        }
+        let index = self.prog.files.len() as u32;
+        self.prog.files.try_push(name).map_err(ParseFail::Mem)?;
+        Ok(index)
     }
 
     fn push(&mut self, addr: Addr, negate: bool, op: Op) -> Result<(), ParseFail> {
@@ -357,13 +422,19 @@ impl Parser<'_> {
         let Some(rep) = self.replacement(delim) else {
             return Err(self.diag(UNTERMINATED, b""));
         };
-        let (mut global, mut print, mut nth, mut icase) = (false, false, None, false);
+        let (mut global, mut print, mut nth, mut icase, mut write) = (false, false, None, false, u32::MAX);
         loop {
             let Some(&flag) = self.s.get(self.pos) else { break };
             match flag {
                 b'g' => global = true,
                 b'p' => print = true,
                 b'i' | b'I' => icase = true,
+                b'w' => {
+                    self.pos += 1;
+                    let name = self.name()?;
+                    write = if name.is_empty() { u32::MAX } else { self.file(name)? };
+                    break;
+                }
                 b'0'..=b'9' => {
                     // `0` selects nothing, like an absent ordinal.
                     let n = self.number()?;
@@ -376,7 +447,7 @@ impl Parser<'_> {
         }
         let re = self.pattern(pat, icase)?;
         self.token()?;
-        self.push(addr, negate, Op::Sub(Sub { re, rep, global, nth, print }))
+        self.push(addr, negate, Op::Sub(Sub { re, rep, global, nth, print, write }))
     }
 
     /// `y`: both sets are read with the escapes of §5.2, then compared as character counts.
