@@ -178,6 +178,36 @@ pub enum ReplaceStyle {
     Literal,
 }
 
+/// Which matches of a replacement apply (`sed` slice S1, L13 §3 `BR13-EX1`): the first, exactly the
+/// `k`th, all of them, or every match from the `k`th onward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplaceMode {
+    First,
+    Nth(usize),
+    All,
+    From(usize),
+}
+
+/// A bounded replacement fails either in the engine or on its logical result length.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplaceFail {
+    Match(MatchError),
+    /// The result would exceed the caller's bound; the destination is left for the caller to drop.
+    TooLarge,
+}
+
+impl From<MemError> for ReplaceFail {
+    fn from(e: MemError) -> Self {
+        Self::Match(MatchError::Mem(e))
+    }
+}
+
+impl From<MatchError> for ReplaceFail {
+    fn from(e: MatchError) -> Self {
+        Self::Match(e)
+    }
+}
+
 pub struct CompiledRegex {
     insts: KVec<compiler::Inst>,
     classes: KVec<parser::CharClass>,
@@ -331,6 +361,22 @@ impl CompiledRegex {
     ) -> Result<(KVec<u8>, bool), MatchError> {
         self.exec_ctx(haystack, b, work)
             .replace_all(replacement, style, nth, policy)
+    }
+
+    /// Bounded `sed` replacement (`BR13-EX1`): `mode` chooses the matches, `max_len` bounds the
+    /// logical result, and `\0` expands to the whole match. `replace_all` keeps its own contract.
+    pub fn replace_sed(
+        &mut self,
+        haystack: &[u8],
+        replacement: &[u8],
+        mode: ReplaceMode,
+        policy: EmptyAdvance,
+        max_len: u64,
+        b: &Budget,
+        work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    ) -> Result<(KVec<u8>, bool), ReplaceFail> {
+        self.exec_ctx(haystack, b, work)
+            .replace_sed(replacement, mode, policy, max_len)
     }
 
     #[cfg(test)]

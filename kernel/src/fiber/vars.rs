@@ -50,6 +50,15 @@ impl Fiber {
         Some((x & 0x7fff) as i64)
     }
 
+    /// The env entry of `name`, recorded as read: a prefix temp-env binding becomes materialised,
+    /// and `local` copies that marker into its cell (§4.1, §5.5.1 item 3).
+    #[inline]
+    fn seen_env(&self, name: &[u8]) -> Option<&crate::util::EnvValue> {
+        let e = self.env.get(name)?;
+        e.materialized.set(true);
+        Some(e)
+    }
+
     /// The value of a scalar, special or positional parameter or array element (`None`: unset).
     pub(super) fn scalar(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
         let (base, sub) = split_sub(name).unwrap_or((name, b"0"));
@@ -112,7 +121,7 @@ impl Fiber {
             }
             // A scalar beside an array of the same name (`printf -v` and `getopts` destination
             // writes both leave one behind) shadows element 0, as the reference does.
-            _ if identifier(name) => self.env.get(name).map(|e| e.value.as_slice()).or_else(|| match self.arrays.arrays.get(name) {
+            _ if identifier(name) => self.seen_env(name).map(|e| e.value.as_slice()).or_else(|| match self.arrays.arrays.get(name) {
                 Some(arr @ ShellArray::Indexed(_)) => arr.get_indexed(0),
                 Some(arr) => arr.get_assoc(b"0"),
                 None => None,

@@ -1,0 +1,24 @@
+{
+  "id": "l6a/15-unset-errors",
+  "title": "unset: invalid identifiers, readonly, scalar and bad subscripts",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "x=1; unset -- x; echo \"dd:$?:[${x-u}]\"; unset 1bad -z; echo s:$?; unset -f -- 1bad; echo f:$?"
+    },
+    {
+      "script": "readonly R=1; readonly -a RA=(x); unset R 'RA[0]'; echo \"alive:$?:$R:${RA[0]}\""
+    },
+    {
+      "script": "s=scalar; declare u; unset 's[0]'; echo a:$?; unset -v 'u[0]'; echo b:$?"
+    },
+    {
+      "script": "a=(1); unset \"a['k']\"; echo a:$?; unset \"no_such_arr['k']\"; echo b:$?"
+    },
+    {
+      "script": "e=(); a=(1); unset 'e[-1]'; echo e:$?; unset 'a[-2]'; echo a:$?"
+    }
+  ]
+}

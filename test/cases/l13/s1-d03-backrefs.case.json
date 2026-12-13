@@ -1,0 +1,24 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-3",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-d03-backrefs",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo aab | sed 's/\\(a\\)\\1/x/'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "BRE backreferences match"
+}

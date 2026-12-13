@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-1",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-d01-address-ere",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -E -n '/o\\|w/p' a.txt"
+    },
+    {
+      "script": "sed -E -n '/(o)/p' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "address regex dialect under -E"
+}

@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-21-s-print",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n s/o/0/gp a.txt"
+    },
+    {
+      "script": "sed -n 's/o/0/ p' a.txt"
+    },
+    {
+      "script": "sed -n 's/o/0/;p' a.txt"
+    },
+    {
+      "script": "sed 's/o/0/q' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "s p flag and q after a substitution"
+}
