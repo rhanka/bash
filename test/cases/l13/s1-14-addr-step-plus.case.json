@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-14-addr-step-plus",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n '1~2p' a.txt"
+    },
+    {
+      "script": "sed -n '0~2p' a.txt"
+    },
+    {
+      "script": "sed -n '2~0p' a.txt"
+    },
+    {
+      "script": "sed -n '1,+1p' a.txt"
+    },
+    {
+      "script": "sed -n '/e$/,+0p' a.txt"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\nd\\na\\nf\\ng\\nh\\n' | sed -n '/a/,+2p'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "step and relative-end addresses"
+}

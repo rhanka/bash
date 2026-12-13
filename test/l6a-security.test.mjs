@@ -73,6 +73,17 @@ test("runtime source limits apply to host content even when the reported file si
   assert.equal((await bash.exec("echo alive")).stdout, "alive\n");
 });
 
+test("an executable host script is capped on its bytes, never on the size its mount reports", async () => {
+  const mount = (body) => {
+    const stat = async () => ({ isFile: true, isDirectory: false, isSymbolicLink: false, mode: 493, size: 1_000_000, mtime: new Date(0) });
+    return { stat, lstat: stat, exists: async () => true, readdir: async () => ["p"], readFileBuffer: async () => Buffer.from(body) };
+  };
+  const short = kernelBash({ fs: new MountableFs({ mounts: [{ mountPoint: "/mounted", filesystem: mount("echo host\n") }] }), executionLimitProfile: "normal", executionLimits: { maxSourceBytes: 64 } });
+  assert.deepEqual(await short.exec("/mounted/p; echo rc:$?").then((r) => [r.stdout, r.stderr, r.exitCode]), ["host\nrc:0\n", "", 0]);
+  const long = kernelBash({ fs: new MountableFs({ mounts: [{ mountPoint: "/mounted", filesystem: mount("echo " + "x".repeat(100)) }] }), executionLimitProfile: "normal", executionLimits: { maxSourceBytes: 64 } });
+  assert.deepEqual(await long.exec("/mounted/p").then((r) => [r.stdout, r.stderr, r.exitCode]), ["", "bash: /mounted/p: script input size limit exceeded (64 bytes)\n", 126]);
+});
+
 test("builtin never dispatches to a colliding custom command", async () => {
   const caller = defineCommand("caller", () => assert.fail("builtin dispatched the custom command"));
   const bash = kernelBash({ customCommands: [caller] }, {
@@ -114,7 +125,7 @@ test("stream variable names stay ordinary keys on a null prototype", async () =>
   assert.deepEqual(["__proto__", "constructor", "prototype", "toString", "valueOf"].map(key => r.env[key]), ["a", "b", "c", "d", "e"]);
 });
 
-test("an executable child script never sees nor leaks the completion registry (V57)", async () => {
+test("an executable child script never sees nor leaks the completion registry (V69)", async () => {
   const files = {
     "/k": "complete -p parent; echo in:$?\ncomplete -W kidkid kid; complete -p kid; echo in:$?\n",
   };

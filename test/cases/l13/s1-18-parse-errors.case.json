@@ -1,0 +1,41 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-18-parse-errors",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed '1!!p' a.txt"
+    },
+    {
+      "script": "sed 1 a.txt"
+    },
+    {
+      "script": "sed '1,p' a.txt"
+    },
+    {
+      "script": "sed k nofile"
+    },
+    {
+      "script": "sed '}' a.txt"
+    },
+    {
+      "script": "sed '1{p' a.txt"
+    },
+    {
+      "script": "sed '/x' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "parse diagnostics"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "l6a/68-source-directory-targets",
+  "title": "source directory targets",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/w/.keep":"","/d/.keep":"","/w/sub/k":""},
+  "steps": [
+    {"script":"source /d; echo a:$?; . /d; echo b:$?","cwd":"/w"},
+    {"script":"source d; echo c:$?; . d; echo d:$?","cwd":"/"},
+    {"script":"source /d/; echo e:$?; source sub; echo f:$?; . ./sub; echo g:$?","cwd":"/w"}
+  ]
+}

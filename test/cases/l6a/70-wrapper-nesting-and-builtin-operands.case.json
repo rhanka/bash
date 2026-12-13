@@ -1,0 +1,14 @@
+{
+  "id": "l6a/70-wrapper-nesting-and-builtin-operands",
+  "title": "wrapper nesting and builtin operands",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/w/.keep":"","/w/tool.sh":{"content":"echo tool\n","mode":493}},
+  "steps": [
+    {"script":"builtin eval 'echo ev'; echo a:$?; command builtin echo cb; echo b:$?","cwd":"/w"},
+    {"script":"builtin command echo bc; echo c:$?; builtin -- command echo dc; echo d:$?","cwd":"/w"},
+    {"script":"builtin; echo e:$?; builtin --; echo f:$?; builtin -n; echo g:$?","cwd":"/w"},
+    {"script":"builtin ./tool.sh; echo h:$?; builtin nosuch; echo i:$?","cwd":"/w"}
+  ]
+}

@@ -55,7 +55,14 @@ impl<'a> Expander<'a> {
             _ if identifier(name) => f
                 .env
                 .position(name)
-                .map_or(Value::Text(b""), Value::Env),
+                .map_or(Value::Text(b""), |i| {
+                    // §4.1: an expansion materialises this binding, which is what tells `local`
+                    // that the prefix temp-env value beneath it was read (Case 61, Case 63).
+                    if let Some((_, e)) = f.env.entry(i) {
+                        e.materialized.set(true);
+                    }
+                    Value::Env(i)
+                }),
             _ => {
                 if !name[0].is_ascii_alphanumeric() && !b"_?$!#@*-".contains(&name[0]) {
                     return Err(Fail::BadSubstitution(bytes_in(name, &f.live)?));
@@ -81,7 +88,10 @@ impl<'a> Expander<'a> {
             _ if identifier(name) => f
                 .env
                 .get(name)
-                .is_some_and(|e| !check_empty || !e.value.is_empty()),
+                .is_some_and(|e| {
+                    e.materialized.set(true);
+                    !check_empty || !e.value.is_empty()
+                }),
             _ => match parse_u64(name) {
                 Some(0) => true,
                 Some(n) => f.positional_arg(n).is_some_and(|v| !check_empty || !v.is_empty()),

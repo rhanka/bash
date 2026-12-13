@@ -8,7 +8,8 @@
 use super::compiler::Inst;
 use super::parser::{AssertKind, CharClass};
 use super::{
-    EmptyAdvance, MatchError, Prefilter, ReplaceStyle, Span, MAX_BACKREF_VISITED_STATES,
+    EmptyAdvance, MatchError, Prefilter, ReplaceFail, ReplaceMode, ReplaceStyle, Span,
+    MAX_BACKREF_VISITED_STATES,
 };
 use crate::mem::{Budget, KBytes, KMap, KVec, MemError, MemResult, TryClone};
 
@@ -173,6 +174,24 @@ fn next_class_at(haystack: &[u8], pos: usize) -> u8 {
     } else {
         byte_class(haystack[pos])
     }
+}
+
+/// Appends `bytes` unless the logical result would exceed `max` (`BR13-EX1`).
+fn push_span(out: &mut KVec<u8>, bytes: &[u8], max: u64) -> Result<(), ReplaceFail> {
+    if (out.len() as u64).saturating_add(bytes.len() as u64) > max {
+        return Err(ReplaceFail::TooLarge);
+    }
+    out.try_extend_from_slice(bytes)?;
+    Ok(())
+}
+
+/// Appends one byte under the same bound.
+fn push_byte(out: &mut KVec<u8>, byte: u8, max: u64) -> Result<(), ReplaceFail> {
+    if (out.len() as u64).saturating_add(1) > max {
+        return Err(ReplaceFail::TooLarge);
+    }
+    out.try_push(byte)?;
+    Ok(())
 }
 
 fn find_bytes(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
@@ -557,6 +576,39 @@ impl<'a> ExecCtx<'a> {
         nth: Option<usize>,
         policy: EmptyAdvance,
     ) -> Result<(KVec<u8>, bool), MatchError> {
+        let mode = match nth {
+            None => ReplaceMode::All,
+            Some(k) => ReplaceMode::Nth(k),
+        };
+        match self.replace_with(replacement, style, mode, policy, u64::MAX, false) {
+            Ok(out) => Ok(out),
+            // The bound is `u64::MAX` here: the only failure left is a memory one.
+            Err(ReplaceFail::Match(err)) => Err(err),
+            Err(ReplaceFail::TooLarge) => Err(MatchError::Mem(MemError::Ceiling)),
+        }
+    }
+
+    /// The bounded `sed` form (`BR13-EX1`): same loop, with `max` on the logical result and `\0`
+    /// expanding to the whole match instead of a literal `0`.
+    pub(crate) fn replace_sed(
+        &mut self,
+        replacement: &[u8],
+        mode: ReplaceMode,
+        policy: EmptyAdvance,
+        max: u64,
+    ) -> Result<(KVec<u8>, bool), ReplaceFail> {
+        self.replace_with(replacement, ReplaceStyle::Sed, mode, policy, max, true)
+    }
+
+    fn replace_with(
+        &mut self,
+        replacement: &[u8],
+        style: ReplaceStyle,
+        mode: ReplaceMode,
+        policy: EmptyAdvance,
+        max: u64,
+        sed_zero: bool,
+    ) -> Result<(KVec<u8>, bool), ReplaceFail> {
         let need_caps = !matches!(style, ReplaceStyle::Literal);
         let mut out = KVec::new_in(self.b);
         let mut copy_from = 0usize;
@@ -565,8 +617,8 @@ impl<'a> ExecCtx<'a> {
         let mut changed = false;
         let mut last_nonempty = false;
 
-        if nth == Some(0) {
-            out.try_extend_from_slice(self.haystack)?;
+        if mode == ReplaceMode::Nth(0) {
+            push_span(&mut out, self.haystack, max)?;
             return Ok((out, false));
         }
 
@@ -591,17 +643,20 @@ impl<'a> ExecCtx<'a> {
             }
 
             match_num += 1;
-            let do_replace = match nth {
-                None => true,
-                Some(k) => match_num == k,
+            let do_replace = match mode {
+                ReplaceMode::All => true,
+                ReplaceMode::First => match_num == 1,
+                ReplaceMode::Nth(k) => match_num == k,
+                ReplaceMode::From(k) => match_num >= k,
             };
 
             if do_replace {
-                out.try_extend_from_slice(&self.haystack[copy_from..m.reported_start])?;
-                self.expand_replacement(&mut out, replacement, style, &m)?;
+                let head = copy_from.min(m.reported_start);
+                push_span(&mut out, self.haystack.get(head..m.reported_start).unwrap_or(b""), max)?;
+                self.expand_replacement(&mut out, replacement, style, &m, max, sed_zero)?;
                 copy_from = m.end;
                 changed = true;
-                if nth.is_some() {
+                if matches!(mode, ReplaceMode::Nth(_)) {
                     break;
                 }
             }
@@ -618,8 +673,7 @@ impl<'a> ExecCtx<'a> {
                 pos = m.end + step;
             }
         }
-
-        out.try_extend_from_slice(&self.haystack[copy_from..])?;
+        push_span(&mut out, self.haystack.get(copy_from.min(self.haystack.len())..).unwrap_or(b""), max)?;
         Ok((out, changed))
     }
 
@@ -656,33 +710,38 @@ impl<'a> ExecCtx<'a> {
         replacement: &[u8],
         style: ReplaceStyle,
         m: &MatchSlots,
-    ) -> MemResult<()> {
+        max: u64,
+        sed_zero: bool,
+    ) -> Result<(), ReplaceFail> {
+        let whole = self.haystack.get(m.reported_start..m.end).unwrap_or(b"");
         match style {
-            ReplaceStyle::Literal => out.try_extend_from_slice(replacement),
+            ReplaceStyle::Literal => push_span(out, replacement, max),
             ReplaceStyle::Sed => {
                 let mut i = 0;
                 while i < replacement.len() {
-                    let c = replacement[i];
+                    let Some(&c) = replacement.get(i) else { break };
                     if c == b'&' {
-                        out.try_extend_from_slice(&self.haystack[m.reported_start..m.end])?;
+                        push_span(out, whole, max)?;
                         i += 1;
                     } else if c == b'\\' && i + 1 < replacement.len() {
-                        let nc = replacement[i + 1];
+                        let Some(&nc) = replacement.get(i + 1) else { break };
                         i += 2;
                         match nc {
-                            b'n' => out.try_push(b'\n')?,
-                            b't' => out.try_push(b'\t')?,
-                            b'r' => out.try_push(b'\r')?,
-                            b'\\' => out.try_push(b'\\')?,
-                            b'&' => out.try_push(b'&')?,
+                            b'n' => push_byte(out, b'\n', max)?,
+                            b't' => push_byte(out, b'\t', max)?,
+                            b'r' => push_byte(out, b'\r', max)?,
+                            b'\\' => push_byte(out, b'\\', max)?,
+                            b'&' => push_byte(out, b'&', max)?,
                             b'1'..=b'9' => {
                                 let g = (nc - b'0') as usize;
-                                self.push_group_slice(out, m, g)?;
+                                self.push_group_slice(out, m, g, max)?;
                             }
-                            other => out.try_push(other)?,
+                            // `sed` (BR13-EX1): `\0` is the whole match; elsewhere the letter stays.
+                            b'0' if sed_zero => push_span(out, whole, max)?,
+                            other => push_byte(out, other, max)?,
                         }
                     } else {
-                        out.try_push(c)?;
+                        push_byte(out, c, max)?;
                         i += 1;
                     }
                 }
@@ -691,42 +750,42 @@ impl<'a> ExecCtx<'a> {
             ReplaceStyle::Dollar => {
                 let mut i = 0;
                 while i < replacement.len() {
-                    let c = replacement[i];
+                    let Some(&c) = replacement.get(i) else { break };
                     if c == b'$' && i + 1 < replacement.len() {
-                        let nc = replacement[i + 1];
+                        let Some(&nc) = replacement.get(i + 1) else { break };
                         match nc {
                             b'$' => {
-                                out.try_push(b'$')?;
+                                push_byte(out, b'$', max)?;
                                 i += 2;
                             }
                             b'&' => {
-                                out.try_extend_from_slice(&self.haystack[m.reported_start..m.end])?;
+                                push_span(out, whole, max)?;
                                 i += 2;
                             }
                             b'1'..=b'9' => {
                                 let g = (nc - b'0') as usize;
-                                self.push_group_slice(out, m, g)?;
+                                self.push_group_slice(out, m, g, max)?;
                                 i += 2;
                             }
                             b'{' => {
-                                if let Some(rel_end) = replacement[i + 2..].iter().position(|&x| x == b'}') {
-                                    let name = &replacement[i + 2..i + 2 + rel_end];
+                                if let Some(rel_end) = replacement.get(i + 2..).and_then(|r| r.iter().position(|&x| x == b'}')) {
+                                    let name = replacement.get(i + 2..i + 2 + rel_end).unwrap_or(b"");
                                     if let Some((_, idx)) = self.names.iter().find(|(n, _)| n.as_slice() == name) {
-                                        self.push_group_slice(out, m, *idx as usize)?;
+                                        self.push_group_slice(out, m, *idx as usize, max)?;
                                     }
                                     i += 2 + rel_end + 1;
                                 } else {
-                                    out.try_push(b'$')?;
+                                    push_byte(out, b'$', max)?;
                                     i += 1;
                                 }
                             }
                             _ => {
-                                out.try_push(b'$')?;
+                                push_byte(out, b'$', max)?;
                                 i += 1;
                             }
                         }
                     } else {
-                        out.try_push(c)?;
+                        push_byte(out, c, max)?;
                         i += 1;
                     }
                 }
@@ -735,13 +794,13 @@ impl<'a> ExecCtx<'a> {
         }
     }
 
-    fn push_group_slice(&self, out: &mut KVec<u8>, m: &MatchSlots, g: usize) -> MemResult<()> {
+    fn push_group_slice(&self, out: &mut KVec<u8>, m: &MatchSlots, g: usize, max: u64) -> Result<(), ReplaceFail> {
         let s = m.slots.as_slice().get(g * 2).copied().flatten();
         let e = m.slots.as_slice().get(g * 2 + 1).copied().flatten();
         if let (Some(a), Some(b_end)) = (s, e) {
             if a <= b_end {
                 if let Some(slice) = self.haystack.get(a..b_end) {
-                    out.try_extend_from_slice(slice)?;
+                    push_span(out, slice, max)?;
                 }
             }
         }

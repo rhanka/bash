@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-24-s-empty-match",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo abc | sed 's/b*/-/g'"
+    },
+    {
+      "script": "sed 's/x*/&-/2' a.txt"
+    },
+    {
+      "script": "echo abc | sed -E 's/^|$/_/g'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "empty matches in substitutions"
+}
