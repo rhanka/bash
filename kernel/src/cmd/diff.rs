@@ -135,3 +135,45 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     };
     finish_frame(ctx, DiffFrame { owned: ManuallyDrop::new(owned), phase: 0, brief, fold })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::diff::input::tests::{chk, fiber_with, wf, TRes};
+    use super::super::CmdCtx;
+    use crate::fiber::{Fiber, Step};
+    use crate::mem::{KBytes, KVec};
+    use crate::util::bytes_in;
+    use std::{format, string::String, vec::Vec};
+
+    fn run_diff(f: &mut Fiber, argv: &[&[u8]], stdin: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8>, i32), String> {
+        if let Some(d) = stdin { f.write_stdin(d, true).map_err(|e| format!("{e:?}"))?; }
+        let b = f.live_budget().clone();
+        let mut args: KVec<KBytes> = KVec::new_in(&b);
+        for &a in argv { args.try_push(bytes_in(a, &b).map_err(|e| format!("{e:?}"))?).map_err(|e| format!("{e:?}"))?; }
+        let poll = { let mut ctx = CmdCtx { fiber: f, xpg_echo: false }; super::start(&mut ctx, args).map_err(|e| format!("{e:?}"))? };
+        let exit = if let super::CmdPoll::Done(e) = poll { e } else {
+            loop { match f.run(10_000) { Step::Done(r) => break r.exit, Step::OutOfFuel => {} Step::Host { .. } => return Err("host".into()) } }
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        f.drain_output(false, 4096, |c| out.extend_from_slice(c));
+        f.drain_output(true, 4096, |c| err.extend_from_slice(c));
+        Ok((out, err, exit))
+    }
+
+    #[test]
+    fn options_precedence_and_byte_stdin() -> TRes {
+        for (argv, stdin, want_out, want_err, want_exit) in [
+            (&[b"--bad".as_slice(), b"--version", b"--", b"--help"][..], None, super::HELP.as_bytes(), b"".as_slice(), 0),
+            (&[b"-uc", b"--version"][..], None, b"diff (just-bash)\n".as_slice(), b"".as_slice(), 0),
+            (&[b"--help=x", b"--version"][..], None, b"".as_slice(), b"diff: unrecognized option '--help=x'\n".as_slice(), 1),
+            (&[b"-uc"][..], None, b"".as_slice(), b"diff: conflicting output style options\ndiff: Try 'diff --help' for more information.\n".as_slice(), 2),
+            (&[b"-s", b"-", b"-"][..], Some(b"\xff\n".as_slice()), b"Files - and - are identical\n".as_slice(), b"".as_slice(), 0),
+            (&[b"-", b"/b"][..], Some(b"\xff\n".as_slice()), b"1c1\n< \xff\n---\n> \xfe\n".as_slice(), b"".as_slice(), 1),
+        ] {
+            let mut f = fiber_with(0, &[], |v| wf(v, b"/b", &[0xfe, 0x0a]))?;
+            let (out, err, exit) = run_diff(&mut f, argv, stdin)?;
+            chk((out.as_slice(), err.as_slice(), exit) == (want_out, want_err, want_exit), &format!("{out:?} {err:?} {exit}"))?;
+        }
+        Ok(())
+    }
+}
