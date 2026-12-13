@@ -31,11 +31,12 @@ Land slice S4 of lot L16a-2 (`spec/lots/L16a-2.md` §2–§4, §7–§9): the op
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Confirm branch `feat/l16a2-s4`, baseline `1,330,629` B raw / `533,288` B `gzip -9c`.
   - [x] Declare S4 scope and allowed/forbidden paths in `BRANCH.md`.
-- [ ] **Lot 1 — Bounded VFS read seam and shared case predicates**
-  - [ ] Add `VfsAccess::read_chunk` (`Req::ReadChunk`, `VfsReply::Chunk`) in `kernel/src/cmd/mod.rs`.
-  - [ ] Share `is_cased` and `is_case_ignorable` between `uniq.rs` and `support/utf8.rs`.
-- [ ] **Lot 2 — `diff/input.rs` and `diff/edit.rs` with native tests**
-  - [ ] Two-slot acquisition, line indexer, `-i` key normalizer, and aligned streaming compare.
-  - [ ] Resumable forward Myers search, triangular trace, retrace, and 961-pair + tie tests.
-- [ ] **Lot 3 — Final validation**
-  - [ ] Narrow `cargo test`, `node tools/build.mjs`, `make size`, attribution and bundle checks.
+- [x] **Lot 1 — Bounded VFS read seam and shared case predicates**
+  - [x] Add `VfsAccess::read_chunk` (`Req::ReadChunk`, `VfsReply::Chunk`) in `kernel/src/cmd/mod.rs`.
+  - [x] Share `is_cased` and `is_case_ignorable` between `uniq.rs` and `support/utf8.rs`.
+- [x] **Lot 2 — `diff/input.rs` and `diff/edit.rs` with native tests**
+  - [x] Two-slot acquisition, line indexer, `-i` key normalizer, and aligned streaming compare.
+  - [x] Resumable forward Myers search, triangular trace, retrace, and 961-pair + tie tests.
+- [x] **Lot 3 — Final validation**
+  - [x] `cargo test` (`cmd::diff` 6/6, `cmd::tests` 1/1, `cmd::support::tests` 16/16) and `test/parity/l9b-s3.test.mjs` (43/43 pass, 7 excluded) green.
+  - [x] Core size: `1,331,119` B raw (+490 B), `533,340` B `gzip -9c` (+52 B), `532,618` B gate gz (+172 B); R4 `3,511/3,599` (0 delta), R1 `42/49`, R3 `41/61`, R5 `0/6`, R6 `21/21`, R10 `266/266`.
