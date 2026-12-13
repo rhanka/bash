@@ -439,7 +439,12 @@ impl Frame {
                         self.phase = Phase::Flush;
                         // `N` at the end of input prints the pattern once (§5.4).
                         if self.pending == ReadNext::Append {
-                            exec::finish_append(ctx, &mut self.owned.machine)?;
+                            if let Err(fail) = exec::finish_append(ctx, &mut self.owned.machine) {
+                                return match fail {
+                                    Fail::CmdLimit { .. } => limit_poll(ctx, fail),
+                                    other => Err(other),
+                                };
+                            }
                         }
                         return self.step_flush(ctx);
                     }
