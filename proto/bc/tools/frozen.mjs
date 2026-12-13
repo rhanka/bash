@@ -17,7 +17,6 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { defineCommand } from "../../../host/index.js";
 import sentropic from "../../../harness/parity/sentropic-adapter.mjs";
-import { canonicalize } from "../../../harness/parity/canonical.mjs";
 import { compare, formatDiffs } from "../../../harness/parity/compare.mjs";
 import { diffFs, runCase } from "../../../harness/parity/run.mjs";
 import { loadCases, validateSnapshot } from "../../../harness/parity/validate.mjs";
@@ -89,14 +88,8 @@ export async function breachOf(ad, obj, snap, stage) {
   if (prior.stdout !== stdout) bad.push(`standard output ${JSON.stringify(stdout)} where the statements before the boundary print ${JSON.stringify(prior.stdout)}`);
 
   if ((prior.stdoutKind ?? "text") !== (kind ?? "text")) bad.push(`standard output kind ${kind ?? "text"} where the statements before the boundary write ${prior.stdoutKind ?? "text"}`);
-  // A snapshot that declares no tree says nothing about the filesystem; every other one holds the entries
-  // the case ends with, and the step of a rejection adds none of its own.
-  if (snap.fs !== undefined) {
-    const untold = Object.entries(diff)
-      .filter(([path, entry]) => snap.fs[path] === undefined || canonicalize(snap.fs[path]) !== canonicalize(entry))
-      .map(([path]) => path);
-    if (untold.length) bad.push(`files ${untold.join(", ")}`);
-  }
+  const diffs = compare({ fs: exp.fs }, { fs: diff });
+  if (diffs.length) bad.push(formatDiffs(diffs));
   return bad.length ? `the rejection of 3.6 came with ${bad.join(" and ")}` : undefined;
 }
 

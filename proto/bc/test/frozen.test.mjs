@@ -60,6 +60,36 @@ test("the boundary of a rejection is the first statement the stage of the build 
   assert.deepEqual(boundaryOf("x=$(printf a); echo \"[$x]\"", "A"), { at: 0, prefix: "" });
 });
 
+test("a rejection of 3.6 is `unsupported` only at the boundary of its stage", async () => {
+  const obj = (script) => ({ capture: { fs: true }, steps: [{ script }] });
+  // The committed step is no longer a prefix source: a prefix of it does not prove its statements ran.
+  const snap = { steps: [{ stdout: "hi\nx\n" }] };
+  const two = "echo hi; echo 'sh2: unsupported' >&2; exit 2";
+  // What the statement before the boundary prints, and nothing else, is the rejected step's output.
+  assert.equal(await breachOf(ended({ at: 0, stdout: "hi\n", diff: {} }), obj(two), snap, "A"), undefined);
+  // Output past the boundary was never reached, and output short of it means the build skipped a
+  // statement it holds: both are the build's, and neither is an `unsupported`.
+  for (const out of ["hi\nx\n", "hi\nzz\n", ""]) {
+    const why = `standard output ${JSON.stringify(out)} where the statements before the boundary print ${JSON.stringify("hi\n")}`;
+    assert.equal(await breachOf(ended({ at: 0, stdout: out, diff: {} }), obj(two), snap, "A"), came(why), out);
+  }
+  // A rejection whose boundary cannot be established is never verified: no declared stage, a script that
+  // stays inside the stage of the build, a script that is not text.
+  assert.match(await breachOf(ended({ at: 0, stdout: "", diff: {} }), obj(two), snap), /declares no stage/);
+  assert.match(await breachOf(ended({ at: 0, stdout: "", diff: {} }), obj("echo hi"), snap, "B"), /stays inside stage B/);
+  const binary = { capture: { fs: true }, steps: [{ script: { base64: "ZWNobyBoaQ==" } }] };
+  assert.match(await breachOf(ended({ at: 0, stdout: "", diff: {} }), binary, snap, "A"), /is not text/);
+  // The tree is read at the boundary too: `touch` stays inside stage A, so its entry is the prefix's.
+  const file = { kind: "file", mode: 420, content: { base64: "" } };
+  const touch = "touch f; echo 'sh2: unsupported' >&2; exit 2";
+  assert.equal(await breachOf(ended({ at: 0, stdout: "", diff: { "/home/user/f": file } }), obj(touch), snap, "A"), undefined);
+  // A snapshot that declares no tree says nothing about the filesystem, and today's core on the truncated
+  // script says it instead: an entry the boundary does not produce is the build's own.
+  const last = (why) => assert.match(why, /^the rejection of 3\.6 came with fs\[/);
+  last(await breachOf(ended({ at: 0, stdout: "", diff: { "/home/user/g": file } }), obj(touch), snap, "A"));
+  last(await breachOf(ended({ at: 0, stdout: "", diff: { "/home/user/f": file } }), obj("echo 'sh2: unsupported' >&2; exit 2"), snap, "A"));
+});
+
 test("the adapter records the rejection of 3.6 with what its statement emitted and changed", async () => {
   // Today's core answers the reserved selector of 4.2 by running the script, so a script of the case
   // protocol can play a build that ends with the contract of 3.6; `cur` never sets the selector.
