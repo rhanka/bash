@@ -337,3 +337,20 @@ fn nested_pipeline_stage_and_double_nesting() {
     );
     assert_eq!((r.out.as_str(), r.err.as_str(), r.exit), ("a\nb\na\nb\ninner\n st=0\n", "", 0));
 }
+
+/// 09: `return` and `exit` inside the child scope end only that scope, restore the wrapper's state
+/// and its depth charge, and hand back one status.
+#[test]
+fn nested_return_and_exit_restore_the_child_scope() {
+    let (sh, _) = shell(&[], &[("maxExecDepth", 1)], 0);
+    let r = run_fuel(
+        sh,
+        "X=outer; f() { __nested eval 'X=inner; return 5'; echo \"in=$?[$X]\"; }; f; \
+         echo \"[$X]\"; __nested echo one; __nested exit 3; echo \"st=$?\"; __nested echo two",
+        1,
+    );
+    assert_eq!(
+        (r.out.as_str(), r.err.as_str(), r.exit),
+        ("in=5[outer]\n[outer]\none\nst=3\ntwo\n", "", 0)
+    );
+}
