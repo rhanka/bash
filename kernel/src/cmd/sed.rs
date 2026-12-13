@@ -801,6 +801,89 @@ impl Frame {
                         }
                     }
                 }
+                continue;
+            }
+            match self.step {
+                STEP_BACKUP => {
+                    if self.suffix.is_empty() {
+                        self.step = STEP_STAT;
+                        self.chunk = 0;
+                        continue;
+                    }
+                    if self.write_chunk(ctx, Sink::Backup)? {
+                        continue;
+                    }
+                    self.step = STEP_STAT;
+                    self.chunk = 0;
+                }
+                STEP_STAT => {
+                    let path = self.sink_path(ctx.live_budget(), Sink::Result)?;
+                    self.io = Some(VfsAccess::stat(ctx, path.as_slice(), false)?);
+                }
+                STEP_REMOVE => {
+                    let path = self.sink_path(ctx.live_budget(), Sink::Result)?;
+                    self.io = Some(VfsAccess::remove(ctx, path.as_slice(), false, false)?);
+                }
+                _ => {
+                    if self.write_chunk(ctx, Sink::Result)? {
+                        continue;
+                    }
+                    self.inputs = None;
+                    self.step = STEP_BACKUP;
+                    self.chunk = 0;
+                    if self.stop {
+                        self.phase = Phase::Final;
+                        self.cursor = 0;
+                        return Ok(None);
+                    }
+                    self.operand = self.operand.saturating_add(1);
+                    self.phase = Phase::Inputs;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    /// Writes each `w` buffer in first occurrence order, empty ones included (§5.5).
+    #[inline(never)]
+    fn step_final(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        mut outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if let Some(access) = self.io.as_mut() {
+                match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(Some(poll)),
+                    VfsPoll::Ready(reply) => {
+                        self.io = None;
+                        if let Err(code) = reply {
+                            let path = self.sink_path(ctx.live_budget(), Sink::Slot(self.cursor))?;
+                            self.write_failed(ctx, path.as_slice(), code)?;
+                            self.phase = Phase::Flush;
+                            return Ok(None);
+                        }
+                        self.cursor = self.cursor.saturating_add(1);
+                    }
+                }
+                continue;
+            }
+            let mut next = None;
+            while self.cursor < self.norms.len() {
+                let slot = self.cursor;
+                if self.kinds[slot] & KIND_WRITE != 0 {
+                    next = Some(slot);
+                    break;
+                }
+                self.cursor = self.cursor.saturating_add(1);
+            }
+            let Some(slot) = next else {
+                self.cursor = 0;
+                self.phase = Phase::Flush;
+                return Ok(None);
+            };
+            if !self.write_chunk(ctx, Sink::Slot(slot))? {
+                self.cursor = self.cursor.saturating_add(1);
             }
         }
     }
