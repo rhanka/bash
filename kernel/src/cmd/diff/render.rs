@@ -46,15 +46,13 @@ fn emit_label_step(
         Some(q) => q,
         None => {
             if ctx.should_yield() { return Ok(false); }
-            let q = allow_quote && needs_quote(op);
-            if q { append_out(ctx, out, b"\"")?; }
-            *quoted = Some(q);
             if op.is_empty() {
-                if q { append_out(ctx, out, b"\"")?; }
-                ctx.charge_work(1)?;
-                ctx.fiber.burn_ticks(1);
+                *quoted = Some(false);
+                charge_bytes(ctx, 0)?;
                 return Ok(true);
             }
+            let q = allow_quote && needs_quote(op);
+            *quoted = Some(q);
             q
         }
     };
@@ -67,34 +65,34 @@ fn emit_label_step(
             append_out(ctx, out, slice)?;
         } else {
             let (mut buf, mut len) = ([0u8; 512], 0usize);
+            if *pos == 0 { buf[0] = b'"'; len = 1; }
             for &b in slice {
-                if len + 4 > buf.len() { append_out(ctx, out, &buf[..len])?; len = 0; }
-                match b {
-                    b'"' | b'\\' => { buf[len] = b'\\'; buf[len + 1] = b; len += 2; }
-                    b'\t' => { buf[len] = b'\\'; buf[len + 1] = b't'; len += 2; }
-                    b'\n' => { buf[len] = b'\\'; buf[len + 1] = b'n'; len += 2; }
-                    b'\r' => { buf[len] = b'\\'; buf[len + 1] = b'r'; len += 2; }
-                    0x00..=0x1F | 0x7F => {
-                        buf[len] = b'\\'; buf[len + 1] = b'0' + (b >> 6);
-                        buf[len + 2] = b'0' + ((b >> 3) & 7); buf[len + 3] = b'0' + (b & 7);
-                        len += 4;
-                    }
-                    _ => { buf[len] = b; len += 1; }
+                if len + 5 > buf.len() { append_out(ctx, out, &buf[..len])?; len = 0; }
+                let esc = match b {
+                    b'"' | b'\\' => b, b'\t' => b't', b'\n' => b'n', b'\r' => b'r', _ => 0,
+                };
+                if esc != 0 {
+                    buf[len] = b'\\'; buf[len + 1] = esc; len += 2;
+                } else if b < 0x20 || b == 0x7f {
+                    buf[len] = b'\\'; buf[len + 1] = b'0' + (b >> 6);
+                    buf[len + 2] = b'0' + ((b >> 3) & 7); buf[len + 3] = b'0' + (b & 7);
+                    len += 4;
+                } else {
+                    buf[len] = b; len += 1;
                 }
             }
+            if end == op.len() { buf[len] = b'"'; len += 1; }
             append_out(ctx, out, &buf[..len])?;
         }
         *pos = end;
     }
-    if q { append_out(ctx, out, b"\"")?; }
     Ok(true)
 }
 
 fn push_bytes(buf: &mut [u8; 96], pos: &mut usize, s: &[u8]) {
-    let end = (*pos + s.len()).min(buf.len());
-    let take = end - *pos;
-    buf[*pos..end].copy_from_slice(&s[..take]);
-    *pos = end;
+    for &x in s {
+        if let Some(slot) = buf.get_mut(*pos) { *slot = x; *pos += 1; }
+    }
 }
 
 fn push_u64(buf: &mut [u8; 96], pos: &mut usize, n: u64) {
@@ -116,30 +114,37 @@ fn push_range(buf: &mut [u8; 96], pos: &mut usize, lo: u64, hi: u64, unified: bo
     }
 }
 
+fn push_ctx_hdr(buf: &mut [u8; 96], pos: &mut usize, pre: &[u8], lo: u64, hi: u64, suf: &[u8]) {
+    push_bytes(buf, pos, pre);
+    push_range(buf, pos, lo, hi, false, true);
+    push_bytes(buf, pos, suf);
+}
+
 fn emit_line_step(
     ctx: &mut CmdCtx<'_>, out: &mut KChunks, side: &DiffSide, line_idx: usize, prefix: &[u8], line_pos: &mut u64,
 ) -> Result<bool, Fail> {
-    if ctx.should_yield() { return Ok(false); }
     let Some(ix) = side.line_ix(line_idx) else { return Ok(true); };
     let len = ix.end.saturating_sub(ix.start);
-    if *line_pos == 0 { append_out(ctx, out, prefix)?; }
-    if len == 0 {
-        charge_bytes(ctx, 0)?;
-    } else {
-        let mut buf = [0u8; 4096];
-        while *line_pos < len {
-            if *line_pos > 0 && ctx.should_yield() { return Ok(false); }
-            let want = (len - *line_pos).min(4096) as usize;
-            let n = side.data.read_at(ix.start + *line_pos, &mut buf[..want]);
-            charge_bytes(ctx, n)?;
-            append_out(ctx, out, &buf[..n])?;
-            *line_pos += n as u64;
-            if n == 0 { break; }
+    let mut buf = [0u8; 4130];
+    loop {
+        if ctx.should_yield() { return Ok(false); }
+        let mut off = 0usize;
+        if *line_pos == 0 {
+            for &b in prefix { if let Some(s) = buf.get_mut(off) { *s = b; off += 1; } }
         }
+        let want = len.saturating_sub(*line_pos).min(4096) as usize;
+        let n = if want > 0 { side.data.read_at(ix.start + *line_pos, &mut buf[off..off + want]) } else { 0 };
+        charge_bytes(ctx, n)?;
+        off += n;
+        *line_pos += n as u64;
+        let done = *line_pos >= len || n < want;
+        if done {
+            let tail = if ix.had_nl { b"\n".as_slice() } else { b"\n\\ No newline at end of file\n".as_slice() };
+            for &b in tail { if let Some(s) = buf.get_mut(off) { *s = b; off += 1; } }
+        }
+        append_out(ctx, out, &buf[..off])?;
+        if done { *line_pos = 0; return Ok(true); }
     }
-    append_out(ctx, out, if ix.had_nl { b"\n" } else { b"\n\\ No newline at end of file\n" })?;
-    *line_pos = 0;
-    Ok(true)
 }
 
 fn hunk_end_idx(changes: &KVec<u64>, start: usize) -> usize {
@@ -218,9 +223,7 @@ impl DiffRender {
                     self.cur_line = self.old_lo;
                     self.sec = 0;
                 } else {
-                    push_bytes(&mut b, &mut p, b"***************\n*** ");
-                    push_range(&mut b, &mut p, self.old_lo, self.old_hi, false, true);
-                    push_bytes(&mut b, &mut p, b" ****\n");
+                    push_ctx_hdr(&mut b, &mut p, b"***************\n*** ", self.old_lo, self.old_hi, b" ****\n");
                     let old_ed = has_edits(changes, self.chg_i, self.hunk_end, false);
                     self.cur_line = self.old_lo;
                     self.sec = if old_ed { 0 } else { 2 };
