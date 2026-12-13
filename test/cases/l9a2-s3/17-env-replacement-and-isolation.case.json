@@ -1,0 +1,49 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s3/17-env-replacement-and-isolation",
+  "steps": [
+    {
+      "script": "env A=1 bash -c 'echo \"[$A]\"'"
+    },
+    {
+      "script": "env -i A=1 env"
+    },
+    {
+      "script": "env -i env"
+    },
+    {
+      "script": "env -i pwd"
+    },
+    {
+      "script": "env -u X sh -c 'echo \"[$X]\"'; echo \"parent:$X\""
+    },
+    {
+      "script": "env X=child sh -c 'echo \"[$X]\"; X=mutated; echo \"inner:$X\"'; echo \"after:$X\""
+    },
+    {
+      "script": "export KEEP=orig; env -u KEEP sh -c 'env -i A=1 sh -c '\\''echo \"[$KEEP][$A]\"'\\''; echo \"mid:[$KEEP]\"'; echo \"end:$KEEP\""
+    },
+    {
+      "script": "export Q=1; env - bash -c 'echo \"[$Q]\"'; env - env"
+    },
+    {
+      "script": "env -i A=1 B=2 env -u A C=3 env"
+    },
+    {
+      "script": "U=unexp; env sh -c 'echo \"[$U][$X]\"'"
+    }
+  ],
+  "tags": [
+    "s3",
+    "env",
+    "divergence"
+  ],
+  "title": "env -i, -u, -, nested env/sh exact replacement semantics and parent restoration"
+}
