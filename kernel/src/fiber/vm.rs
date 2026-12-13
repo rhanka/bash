@@ -277,7 +277,7 @@ enum Frame {
         io: fdio::ParkedIo,
         /// Status handed back to the wrapper.
         code: i32,
-        /// The nested scope reads an empty stream (`env`, `xargs`), not the wrapper's.
+        /// The nested scope reads an empty stream (`xargs`, `find -exec`), not the wrapper's.
         empty: bool,
         /// `true` once this scope charged `maxExecDepth`.
         depth: bool,
@@ -3565,7 +3565,6 @@ impl Fiber {
                 }
                 N_PRE | N_POST => {
                     let post = phase == N_POST;
-                    phase = if post { N_LOOK } else { N_POST };
                     let id = builtins::lookup(&name).filter(|&id| {
                         if post {
                             builtins::is_post(id, self.opts.posix)
@@ -3573,24 +3572,28 @@ impl Fiber {
                             builtins::is_pre(id, self.opts.posix)
                         }
                     });
-                    let Some(id) = id else { continue };
+                    let Some(id) = id else {
+                        phase = if post { N_LOOK } else { N_POST };
+                        continue;
+                    };
                     if self.shell.coverage {
                         self.hit_coverage_id(builtins::cov_id(id))?;
                     }
                     // The marker is parked below whatever the builtin pushes, so `eval`, `source`
                     // and `exit` stop at the nested boundary and the status is read back here or
-                    // once the frames they pushed have run.
+                    // once the frames they pushed have run. It keeps the phase in flight, not the
+                    // next one, so a suspended builtin never resumes with an empty command word.
                     let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                     let mut args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
                     self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
                     let mut last = KBytes::new_in(&self.live);
                     let flow = self.dispatch_builtin(id, &word, &mut args, &mut last)?;
+                    // A builtin that suspends parks its own frame, so it runs to completion before
+                    // the marker reads the status it leaves.
+                    self.retarget_marker(N_DISPATCH)?;
                     if let Some(flow @ (Flow::Host(..) | Flow::Yield | Flow::Spin)) = flow {
-                        // Suspended before running: this phase runs the builtin again on the next
-                        // slice, and a parked resolve answers from the cache without a round trip.
                         return self.nested_result_after(flow);
                     }
-                    self.retarget_marker(N_DISPATCH)?;
                     return Ok(None);
                 }
                 N_LOOK => {

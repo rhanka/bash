@@ -206,3 +206,103 @@ fn nested_host_read_keeps_one_pending_slot() {
     }
 }
 
+/// 05: each nested entry is charged exactly once, and a limit stops the script before its next
+/// command or any filesystem effect.
+#[test]
+fn nested_limits_stop_before_the_next_command() {
+    for (overrides, limit) in [
+        (&[("maxCommandCount", 1u64)][..], "maxCommandCount"),
+        (&[("maxExecDepth", 0)], "maxExecDepth"),
+        (&[("maxWorkUnits", 1)], "maxWorkUnits"),
+    ] {
+        let (sh, _) = shell(&[], overrides, 0);
+        let r = run(sh, "__nested echo hi; echo after");
+        assert_eq!(r.limit.as_deref(), Some(limit), "{limit}");
+        assert_eq!((r.exit, r.status), (126, Status::LimitExceeded), "{limit}");
+        assert_eq!((r.out.as_str(), r.err.is_empty()), ("", false), "{limit}");
+    }
+    let (sh, _) = shell(&[], &[("maxOutputSize", 8)], 0);
+    let r = run(sh, "__nested echo 0123456789; echo after");
+    assert_eq!(r.limit.as_deref(), Some("maxOutputSize"));
+    assert_eq!(r.status, Status::LimitExceeded);
+}
+
+/// An empty stdin policy gives the child its own empty stream, not the wrapper's.
+#[test]
+fn nested_empty_stdin_policy_keeps_the_wrapper_stream() {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run_fuel(sh, "printf 'one\\ntwo\\n' | { __nestede cat; cat; }", 1);
+    assert_eq!(r.out, "one\ntwo\n");
+    assert_eq!(r.err, "");
+    assert_eq!((r.exit, r.status), (0, Status::Completed));
+}
+
+/// A child `exit` ends only the nested scope, including under a pipeline stage wrapper.
+#[test]
+fn nested_exit_unwinds_the_child_scope_only() {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run_fuel(sh, "__nested exit 3 | cat; echo \"st=$?\"; __nested exit 4; echo \"st=$?\"", 1);
+    assert_eq!(
+        (r.exit, r.status, r.limit.clone(), r.out.clone(), r.err.clone()),
+        (0, Status::Completed, None, String::from("st=0\nst=4\n"), String::new())
+    );
+    assert_eq!(r.err, "");
+    assert_eq!(r.exit, 0);
+}
+
+/// A child `break`/`continue` resolves inside the child scope: the wrapper's loop keeps running.
+#[test]
+fn nested_loop_jump_leaves_the_wrapper_loop_alone() {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run(sh, "for i in 1 2; do __nested break; __nested continue; echo \"[$i]\"; done");
+    assert_eq!((r.out.as_str(), r.err.as_str()), ("[1]\n[2]\n", ""));
+}
+
+/// 06: a builtin that suspends inside the child scope resumes on the phase it was parked on, so the
+/// continuation reads the status it leaves instead of rerunning an empty command word.
+#[test]
+fn nested_builtin_suspension_keeps_the_command_word() {
+    static DATA: [u8; 2] = *b"h\n";
+    for fuel in [100_000u64, 1] {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).unwrap(), &meta).ok().unwrap();
+        vfs.mount_host(b"/m", 1).unwrap();
+        let cfg = Config {
+            profile: 1,
+            grants: G_HOST_FS,
+            env: &[(b"PATH", b"/usr/bin:/bin", true)],
+            ..Config::default()
+        };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).unwrap(), &meta).ok().unwrap();
+        let mut f = Fiber::spawn(
+            sh,
+            None,
+            &Opts { script: b"__nested [ -f /m/f ]; echo \" st=$?\"; __nested [ -f /m/f ]; echo \" st=$?\"", ..Opts::default() },
+        )
+        .unwrap();
+        let (mut hosts, mut step) = (0, f.run(fuel));
+        let res = loop {
+            match step {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => step = f.run(fuel),
+                Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                    hosts += 1;
+                    let replies: Vec<BatchResult<'static>> = ops
+                        .as_slice()
+                        .iter()
+                        .map(|op| match op {
+                            BatchOp::ReadFile { .. } => Ok(BatchOk::Data(&DATA[..])),
+                            _ => Ok(BatchOk::Info(host_file(DATA.len() as u64))),
+                        })
+                        .collect();
+                    step = f.resume(epoch, Outcome::Fs(&HostList(replies))).unwrap();
+                }
+                Step::Host { .. } => panic!("unexpected host call"),
+            }
+        };
+        let o = collect(&mut f, res);
+        assert_eq!((o.out.as_str(), o.err.as_str(), o.exit), (" st=0\n st=0\n", "", 0), "fuel {fuel}");
+        assert!(hosts > 0, "the child must suspend on the host");
+    }
+}
