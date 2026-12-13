@@ -29,14 +29,16 @@ Implement and register `time` (L9a-2 slice S6) on top of S1–S5, sharing one in
   - Declare exception ID `L9a2S6-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
 
 ## Feedback Loop
-- Baseline (`feat/l9a2-s5`): `kernel.core.wasm` gzip-9 `546951` B, `r1=42/49`, `r3=41/61`, `r4=3573/3599`, `r5=0/6`, `r6=21/21`, `r10=266/266`.
+- Size measurements (`kernel.core.wasm` gzip-9 via `gzip -9c`): S5 baseline `546951` B -> S6 `550176` B (`+3225` B).
+- `size-gate.mjs` vs `upstream/main` (`17724143`, already ancestor of `feat/l9a2-s6`): `core=550113/570839`, `eager=22474/23501`, `lazy=9510/9530`, `js-graph=31984/33031`, `p-total=661597/683370`, `p-cold=572587/594340`, `R4=3573/3599` (delta `0`), `r1=42/49`, `r3=41/61`, `r5=0/6`, `r6=21/21`, `r10=266/266` (`compareBase` requires built base artefacts; S1–S5 are absent on `main`).
+- Validation: `cmd::cmd_time::tests` (3/3), `cmd::cmd_timeout::tests` (2/2), `cmd::tests::registry_is_sorted_and_unique` (1/1), `node --test` S1–S6 parity + registry/coverage (`72` passed, `0` failed, `1` intentional S3 skip), `l4` + `l5` parity (`135` passed, `0` failed, `30` existing skips), `check-attribution`, `check-no-python`, `check-no-deps` OK.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm local clone `tmp/lane-clone`, disk symlinks, and scope boundaries.
-- [ ] **Lot 1 — S6 oracle cases (`24..29`)**
+- [x] **Lot 1 — S6 oracle cases (`24..29`)**
   - [x] Write `test/cases/l9a2-s6/*.case.json` and record snapshots with `adapter-just-bash.mjs`.
-- [ ] **Lot 2 — Kernel implementation (`time` command & virtual `PipelineEnd`)**
-  - [ ] Implement `kernel/src/cmd/time.rs`, `PipelineEnd` elapsed sampling, and `Frame::Nested` / `Fiber::time_vfs` wiring.
-- [ ] **Lot 3 — Unit tests, parity, registry updates & size gate**
-  - [ ] Add unit tests, `test/parity/l9a2-s6.test.mjs`, update registry assertions, merge `origin/main`, and verify `make size`.
+- [x] **Lot 2 — Kernel implementation (`time` command & virtual `PipelineEnd`)**
+  - [x] Implement `kernel/src/cmd/time.rs`, `PipelineEnd` elapsed sampling, and `Frame::Nested` / `Fiber::time_vfs` wiring.
+- [x] **Lot 3 — Unit tests, parity, registry updates & size gate**
+  - [x] Add unit tests, `test/parity/l9a2-s6.test.mjs`, update registry assertions, verify `upstream/main` ancestry and `size-gate.mjs`.
