@@ -3,8 +3,11 @@
 use crate::limits::Resolved;
 use crate::mem::{Budget, KBytes, KVec, MemError};
 
+pub(crate) mod eval;
 pub(crate) mod lex;
 
+use crate::num::parse_f64_prefix;
+use crate::util::bytes_in;
 use lex::Token;
 
 /// Parser budgets of section 5.8, read from the limit table by index:
@@ -94,29 +97,58 @@ pub(crate) fn token_name(tok: &Token) -> &str {
         RBrace => "RBRACE", LParen => "LPAREN", RParen => "RPAREN", Comma => "COMMA",
         Begin => "BEGIN", End => "END", Print => "PRINT", Printf => "PRINTF",
         Name => "NAME", Number => "NUMBER", Str => "STRING", Other => "OTHER",
+        Plus => "PLUS", Minus => "MINUS", Star => "MULTIPLY", Slash => "DIVIDE",
+        Percent => "MODULO", Caret | StarStar => "POWER", Inc => "INCREMENT", Dec => "DECREMENT",
+        Assign => "ASSIGN", PlusEq => "PLUS_ASSIGN", MinusEq => "MINUS_ASSIGN",
+        StarEq => "MUL_ASSIGN", SlashEq => "DIV_ASSIGN", PercentEq => "MOD_ASSIGN",
+        CaretEq => "POW_ASSIGN", Lt => "LT", Le => "LE", Eq => "EQ", Ne => "NE",
+        Ge => "GE", Gt => "GT", And => "AND", Or => "OR", Not => "NOT",
+        Question => "QUESTION", Colon => "COLON",
     }
 }
 
 // --------------------------------------------------------------------- program
-// S1 AST: BEGIN blocks of literal `print` statements. Later slices grow these
-// types (expressions, fields, control flow) in the same indexed-node shape.
+// Compact indexed AST nodes (`Expr` and `Stmt` are Copy; strings and var names
+// live in flat arenas on `Program`).
 
-pub(crate) enum Lit {
-    Str(KBytes),
-    Num(KBytes),
+#[derive(Clone, Copy)]
+pub(crate) enum UnOp { Plus, Neg, Not }
+
+#[derive(Clone, Copy)]
+pub(crate) enum BinOp {
+    Add, Sub, Mul, Div, Mod, Pow, Concat,
+    Lt, Le, Eq, Ne, Ge, Gt, And, Or,
 }
 
-pub(crate) struct PrintStmt {
-    /// One entry per comma-separated argument; each holds concatenated literals.
-    args: KVec<KVec<Lit>>,
+#[derive(Clone, Copy)]
+pub(crate) enum AssignOp { Eq, Bin(BinOp) }
+
+#[derive(Clone, Copy)]
+pub(crate) enum Expr {
+    Num(f64),
+    Str(u32),
+    Var(u32),
+    Unary(UnOp, u32),
+    Binary(BinOp, u32, u32),
+    Ternary(u32, u32, u32),
+    Assign(AssignOp, u32, u32),
+    Inc(u32, bool, bool),
+    Comma(u32, u32),
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Stmt {
-    Print(PrintStmt),
+    Expr(u32),
+    Print(u32, u16),
 }
 
 pub(crate) struct Program {
-    begins: KVec<KVec<Stmt>>,
+    pub vars: KVec<KBytes>,
+    pub strs: KVec<KBytes>,
+    pub exprs: KVec<Expr>,
+    pub print_args: KVec<u32>,
+    pub stmts: KVec<Stmt>,
+    pub begins: KVec<(u32, u16)>,
 }
 
 struct Parser<'a> {
@@ -128,13 +160,27 @@ struct Parser<'a> {
     tokens: u64,
     ops: u64,
     depth: u64,
+    rec: u16,
+    prog: Program,
 }
 
 impl<'a> Parser<'a> {
     fn new(src: &'a [u8], budget: &'a Budget, caps: &'a Caps) -> Res<Self> {
         let mut lex = lex::Lexer::new(src, budget);
         let cur = lex.next_token().map_err(Fail::Mem)?;
-        Ok(Self { lex, src, budget, caps, cur, tokens: 0, ops: 0, depth: 0 })
+        let mut vars = KVec::new_in(budget);
+        for name in [b"OFS".as_slice(), b"ORS", b"OFMT"] {
+            vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
+        }
+        let prog = Program {
+            vars,
+            strs: KVec::new_in(budget),
+            exprs: KVec::new_in(budget),
+            print_args: KVec::new_in(budget),
+            stmts: KVec::new_in(budget),
+            begins: KVec::new_in(budget),
+        };
+        Ok(Self { lex, src, budget, caps, cur, tokens: 0, ops: 0, depth: 0, rec: 0, prog })
     }
     fn op(&mut self, n: u64) -> Res<()> {
         if self.ops.saturating_add(n) > self.caps.ops {
@@ -195,6 +241,32 @@ impl<'a> Parser<'a> {
     fn unexpected(&self, tok: &Token) -> Fail {
         self.diag(b"Unexpected token", tok)
     }
+    fn static_diag(&self, msg: &[u8]) -> Fail {
+        match bytes_in(msg, self.budget) {
+            Ok(b) => Fail::Diag(b),
+            Err(e) => Fail::Mem(e),
+        }
+    }
+    fn push_expr(&mut self, e: Expr) -> Res<u32> {
+        let idx = u32::try_from(self.prog.exprs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        self.prog.exprs.try_push(e).map_err(Fail::Mem)?;
+        Ok(idx)
+    }
+    fn intern_var(&mut self, span: (usize, usize)) -> Res<u32> {
+        let name = &self.src[span.0..span.1];
+        if let Some(pos) = self.prog.vars.iter().position(|v| v.as_slice() == name) {
+            return u32::try_from(pos).map_err(|_| Fail::Mem(MemError::Overflow));
+        }
+        let idx = u32::try_from(self.prog.vars.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        self.prog.vars.try_push(bytes_in(name, self.budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
+        Ok(idx)
+    }
+    fn lvalue_var(&self, id: u32) -> Option<u32> {
+        match self.prog.exprs.get(id as usize) {
+            Some(Expr::Var(vid)) => Some(*vid),
+            _ => None,
+        }
+    }
     fn skip_newlines(&mut self) -> Res<()> {
         while self.cur.is(lex::Kind::Newline) {
             self.advance()?;
@@ -204,14 +276,13 @@ impl<'a> Parser<'a> {
     }
     /// A whole program: BEGIN rules keep their blocks; END and bare blocks are
     /// parsed and discarded until their owning slices (S3) execute them.
-    fn program(&mut self) -> Res<Program> {
+    fn program(&mut self) -> Res<()> {
         use lex::Kind::*;
-        let mut prog = Program { begins: KVec::new_in(self.budget) };
         loop {
             match self.cur.kind {
                 Eof => {
                     self.advance()?;
-                    return Ok(prog);
+                    return Ok(());
                 }
                 Newline => {
                     self.advance()?;
@@ -222,30 +293,33 @@ impl<'a> Parser<'a> {
                     self.op(1)?;
                     self.skip_newlines()?;
                     let block = self.block()?;
-                    prog.begins.try_push(block).map_err(Fail::Mem)?;
+                    self.prog.begins.try_push(block).map_err(Fail::Mem)?;
                 }
                 End => {
                     self.advance()?;
                     self.op(1)?;
                     self.skip_newlines()?;
-                    let _discarded = self.block()?;
+                    let (start, _) = self.block()?;
+                    self.prog.stmts.truncate(start as usize);
                 }
                 LBrace => {
-                    let _discarded = self.block()?;
+                    let (start, _) = self.block()?;
+                    self.prog.stmts.truncate(start as usize);
                 }
                 _ => return Err(self.unexpected(&self.cur)),
             }
         }
     }
-    fn block(&mut self) -> Res<KVec<Stmt>> {
+    fn block(&mut self) -> Res<(u32, u16)> {
         use lex::Kind::*;
-        let mut stmts: KVec<Stmt> = KVec::new_in(self.budget);
         if !self.cur.is(LBrace) {
             return Err(self.unexpected(&self.cur));
         }
         self.enter()?;
         self.advance()?;
         self.op(1)?;
+        let start = u32::try_from(self.prog.stmts.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        let mut count = 0u16;
         loop {
             while matches!(self.cur.kind, Newline | Semicolon) {
                 self.advance()?;
@@ -256,12 +330,13 @@ impl<'a> Parser<'a> {
                     self.advance()?;
                     self.op(1)?;
                     self.depth -= 1;
-                    return Ok(stmts);
+                    return Ok((start, count));
                 }
                 Eof => return Err(self.expected("RBRACE", &self.cur)),
                 _ => {
                     let stmt = self.stmt()?;
-                    stmts.try_push(stmt).map_err(Fail::Mem)?;
+                    self.prog.stmts.try_push(stmt).map_err(Fail::Mem)?;
+                    count = count.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
                 }
             }
         }
@@ -270,170 +345,204 @@ impl<'a> Parser<'a> {
         if self.cur.is(lex::Kind::Print) {
             return self.print_stmt();
         }
-        Err(self.unexpected(&self.cur))
+        Ok(Stmt::Expr(self.parse_expr(0, false)?))
     }
     fn print_stmt(&mut self) -> Res<Stmt> {
         use lex::Kind::*;
         self.advance()?;
         self.op(1)?;
-        let mut args: KVec<KVec<Lit>> = KVec::new_in(self.budget);
-        if self.cur.is(LParen) {
-            let lits = self.group()?;
-            if !lits.is_empty() {
-                args.try_push(lits).map_err(Fail::Mem)?;
-            }
-        } else {
-            let mut after_comma = false;
+        let start = u32::try_from(self.prog.print_args.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        let mut count = 0u16;
+        if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
             loop {
-                if !matches!(self.cur.kind, Str | Number | LParen | Other) {
-                    if after_comma {
-                        return Err(self.unexpected(&self.cur));
-                    }
+                while self.cur.is(Other) {
+                    self.op(1)?;
+                    self.advance()?;
+                    self.op(1)?;
+                }
+                if count == 0 && matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
                     break;
                 }
-                let mut arg: KVec<Lit> = KVec::new_in(self.budget);
-                loop {
-                    self.primary(&mut arg)?;
-                    if !matches!(self.cur.kind, Str | Number | LParen) {
-                        break;
-                    }
-                }
-                if !arg.is_empty() {
-                    args.try_push(arg).map_err(Fail::Mem)?;
-                }
+                let e = self.parse_expr(0, true)?;
+                self.prog.print_args.try_push(e).map_err(Fail::Mem)?;
+                count = count.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
                 if self.cur.is(Comma) {
                     self.advance()?;
-                    after_comma = true;
+                    self.skip_newlines()?;
                     continue;
                 }
                 break;
             }
         }
         self.op(1)?;
-        Ok(Stmt::Print(PrintStmt { args }))
+        Ok(Stmt::Print(start, count))
     }
-    /// One literal primary into `arg`: string, number, a group, or a skipped byte.
-    fn primary(&mut self, arg: &mut KVec<Lit>) -> Res<()> {
+    fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
+        if self.rec >= 512 {
+            return Err(Fail::Depth(self.caps.depth));
+        }
+        self.rec += 1;
+        let res = self.parse_expr_inner(min_bp, in_print);
+        self.rec -= 1;
+        res
+    }
+    fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
+        use lex::Kind::*;
+        let mut lhs = if min_bp < 19 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
+            let k = self.cur.kind;
+            self.advance()?;
+            let rhs = self.parse_expr(17, in_print)?;
+            match k {
+                Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs))?,
+                Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs))?,
+                Not => self.push_expr(Expr::Unary(UnOp::Not, rhs))?,
+                _ => match self.lvalue_var(rhs) {
+                    Some(vid) => self.push_expr(Expr::Inc(vid, k == Inc, false))?,
+                    None => {
+                        let u = if k == Inc { UnOp::Plus } else { UnOp::Neg };
+                        let inner = self.push_expr(Expr::Unary(u, rhs))?;
+                        self.push_expr(Expr::Unary(u, inner))?
+                    }
+                },
+            }
+        } else {
+            self.parse_primary()?
+        };
+        loop {
+            if matches!(self.cur.kind, Inc | Dec) {
+                if 21 < min_bp { break; }
+                let Some(vid) = self.lvalue_var(lhs) else {
+                    return Err(self.static_diag(b"awk: Invalid increment operand"));
+                };
+                let is_inc = self.cur.is(Inc);
+                self.advance()?;
+                lhs = self.push_expr(Expr::Inc(vid, is_inc, true))?;
+                continue;
+            }
+            if self.cur.is(Question) {
+                if 4 < min_bp { break; }
+                self.advance()?;
+                self.skip_newlines()?;
+                let t = self.parse_expr(1, in_print)?;
+                if !self.cur.is(Colon) {
+                    return Err(self.expected("COLON", &self.cur));
+                }
+                self.advance()?;
+                self.skip_newlines()?;
+                let e = self.parse_expr(3, in_print)?;
+                lhs = self.push_expr(Expr::Ternary(lhs, t, e))?;
+                continue;
+            }
+            if let Some(op) = assign_op(self.cur.kind) {
+                if 2 < min_bp { break; }
+                let Some(vid) = self.lvalue_var(lhs) else {
+                    return Err(self.static_diag(b"awk: Invalid assignment target"));
+                };
+                self.advance()?;
+                let rhs = self.parse_expr(1, in_print)?;
+                lhs = self.push_expr(Expr::Assign(op, vid, rhs))?;
+                continue;
+            }
+            if let Some((op, l_bp, r_bp, skip_nl)) = infix_bin(self.cur.kind, in_print) {
+                if l_bp < min_bp { break; }
+                self.advance()?;
+                if skip_nl { self.skip_newlines()?; }
+                let rhs = self.parse_expr(r_bp, in_print)?;
+                lhs = self.push_expr(Expr::Binary(op, lhs, rhs))?;
+                continue;
+            }
+            if matches!(self.cur.kind, Number | Str | Name | LParen | Not | Inc | Dec) {
+                if 11 < min_bp { break; }
+                let rhs = self.parse_expr(12, in_print)?;
+                lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
+                continue;
+            }
+            break;
+        }
+        Ok(lhs)
+    }
+    fn parse_primary(&mut self) -> Res<u32> {
         use lex::Kind::*;
         match self.cur.kind {
             Str => {
                 self.op(1)?;
                 let tok = self.advance()?;
-                arg.try_push(Lit::Str(tok.text)).map_err(Fail::Mem)?;
-                self.op(1)
+                let idx = u32::try_from(self.prog.strs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+                self.prog.strs.try_push(tok.text).map_err(Fail::Mem)?;
+                self.op(1)?;
+                self.push_expr(Expr::Str(idx))
             }
             Number => {
                 self.op(1)?;
                 let tok = self.advance()?;
-                let (a, b) = tok.span;
-                let mut raw = KBytes::new_in(self.budget);
-                raw.try_extend_from_slice(&self.src[a..b]).map_err(Fail::Mem)?;
-                arg.try_push(Lit::Num(raw)).map_err(Fail::Mem)?;
-                self.op(1)
+                let v = parse_f64_prefix(&self.src[tok.span.0..tok.span.1]).unwrap_or(0.0);
+                self.op(1)?;
+                self.push_expr(Expr::Num(v))
+            }
+            Name => {
+                self.op(1)?;
+                let tok = self.advance()?;
+                let vid = self.intern_var(tok.span)?;
+                self.op(1)?;
+                self.push_expr(Expr::Var(vid))
             }
             LParen => {
-                let mut lits = self.group()?;
-                let mut rev: KVec<Lit> = KVec::new_in(self.budget);
-                while let Some(lit) = lits.pop() {
-                    rev.try_push(lit).map_err(Fail::Mem)?;
-                }
-                while let Some(lit) = rev.pop() {
-                    arg.try_push(lit).map_err(Fail::Mem)?;
-                }
-                Ok(())
-            }
-            Other => {
-                self.op(1)?;
+                self.enter()?;
+                self.op(2)?;
                 self.advance()?;
-                self.op(1)
+                let mut e = self.parse_expr(0, false)?;
+                while self.cur.is(Comma) {
+                    self.advance()?;
+                    self.skip_newlines()?;
+                    let rhs = self.parse_expr(0, false)?;
+                    e = self.push_expr(Expr::Comma(e, rhs))?;
+                }
+                if !self.cur.is(RParen) {
+                    return Err(self.expected("RPAREN", &self.cur));
+                }
+                self.advance()?;
+                self.op(2)?;
+                self.depth -= 1;
+                Ok(e)
             }
             _ => Err(self.unexpected(&self.cur)),
         }
     }
-    /// A parenthesized literal list: comma elements are tuples, the last wins.
-    fn group(&mut self) -> Res<KVec<Lit>> {
-        use lex::Kind::*;
-        self.enter()?;
-        self.op(2)?;
-        self.advance()?;
-        let mut last: KVec<Lit> = KVec::new_in(self.budget);
-        loop {
-            let mut elem: KVec<Lit> = KVec::new_in(self.budget);
-            loop {
-                self.primary(&mut elem)?;
-                if !matches!(self.cur.kind, Str | Number | LParen) {
-                    break;
-                }
-            }
-            last = elem;
-            if self.cur.is(Comma) {
-                self.advance()?;
-                continue;
-            }
-            break;
-        }
-        if !self.cur.is(RParen) {
-            return Err(self.expected("RPAREN", &self.cur));
-        }
-        self.advance()?;
-        self.op(2)?;
-        self.depth -= 1;
-        Ok(last)
-    }
 }
 
-// --------------------------------------------------------------------- execute
-// BEGIN-phase execution (S1): literal `print` only. Bare print emits the empty
-// initial `$0` plus LF; arguments join with one space (the initial OFS).
-
-fn num_text(budget: &Budget, raw: &[u8]) -> Res<KBytes> {
-    let mut out = KBytes::new_in(budget);
-    if !raw.is_empty() && raw.iter().all(|b| b.is_ascii_digit()) {
-        let first = raw.iter().position(|b| *b != b'0');
-        let text = match first {
-            Some(i) => &raw[i..],
-            None => b"0",
-        };
-        return out.try_extend_from_slice(text).map(|()| out).map_err(Fail::Mem);
-    }
-    match crate::num::parse_f64_strict(raw) {
-        Some(v) => {
-            let text = crate::num::f64_to_js_string(v, budget).map_err(|e| Fail::Mem(e.into_mem_error()))?;
-            out.try_extend_from_slice(text.as_bytes()).map_err(Fail::Mem)?;
-            Ok(out)
-        }
-        None => out.try_extend_from_slice(raw).map(|()| out).map_err(Fail::Mem),
-    }
+fn assign_op(k: lex::Kind) -> Option<AssignOp> {
+    use lex::Kind::*;
+    Some(match k {
+        Assign => AssignOp::Eq,
+        PlusEq => AssignOp::Bin(BinOp::Add),
+        MinusEq => AssignOp::Bin(BinOp::Sub),
+        StarEq => AssignOp::Bin(BinOp::Mul),
+        SlashEq => AssignOp::Bin(BinOp::Div),
+        PercentEq => AssignOp::Bin(BinOp::Mod),
+        CaretEq => AssignOp::Bin(BinOp::Pow),
+        _ => return None,
+    })
 }
 
-fn emit_lit(budget: &Budget, out: &mut KBytes, lit: &Lit) -> Res<()> {
-    match lit {
-        Lit::Str(bytes) => out.try_extend_from_slice(bytes.as_slice()),
-        Lit::Num(raw) => {
-            let text = num_text(budget, raw.as_slice())?;
-            out.try_extend_from_slice(text.as_slice())
-        }
-    }
-    .map_err(Fail::Mem)
-}
-
-fn execute(budget: &Budget, prog: &Program) -> Res<KBytes> {
-    let mut out = KBytes::new_in(budget);
-    for block in prog.begins.iter() {
-        for stmt in block.iter() {
-            let Stmt::Print(print) = stmt;
-            for (i, arg) in print.args.iter().enumerate() {
-                if i > 0 {
-                    out.try_push(b' ').map_err(Fail::Mem)?;
-                }
-                for lit in arg.iter() {
-                    emit_lit(budget, &mut out, lit)?;
-                }
-            }
-            out.try_push(b'\n').map_err(Fail::Mem)?;
-        }
-    }
-    Ok(out)
+fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
+    use lex::Kind::*;
+    Some(match k {
+        Caret | StarStar => (BinOp::Pow, 20, 19, false),
+        Star => (BinOp::Mul, 15, 16, false),
+        Slash => (BinOp::Div, 15, 16, false),
+        Percent => (BinOp::Mod, 15, 16, false),
+        Plus => (BinOp::Add, 13, 14, false),
+        Minus => (BinOp::Sub, 13, 14, false),
+        Lt => (BinOp::Lt, 9, 10, false),
+        Le => (BinOp::Le, 9, 10, false),
+        Eq => (BinOp::Eq, 9, 10, false),
+        Ne => (BinOp::Ne, 9, 10, false),
+        Ge => (BinOp::Ge, 9, 10, false),
+        Gt if !in_print => (BinOp::Gt, 9, 10, false),
+        And => (BinOp::And, 7, 8, true),
+        Or => (BinOp::Or, 5, 6, true),
+        _ => return None,
+    })
 }
 
 /// Temporary native test entry for S1-S3 (spec section 2): parse and run the
@@ -442,8 +551,8 @@ fn execute(budget: &Budget, prog: &Program) -> Res<KBytes> {
 pub(crate) fn run_begin(src: &[u8], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
     let run = |budget: &Budget| -> Res<KBytes> {
         let mut parser = Parser::new(src, budget, caps)?;
-        let prog = parser.program()?;
-        execute(budget, &prog)
+        parser.program()?;
+        eval::execute(budget, &parser.prog)
     };
     match run(budget) {
         Ok(out) => (0, out, KBytes::new_in(budget)),
@@ -548,6 +657,72 @@ mod tests {
         eq("BEGIN{print(((\"x\")))}", &dep3, (126, "", "bash: awk: parser depth limit exceeded (3)\n"))?;
         eq("BEGIN{print(\"x\")}", &dep3, (0, "x\n", ""))?;
         eq("BEGIN{print \"again\"}", &roomy(), (0, "again\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s2_newlines_and_numbers() -> Result<(), String> {
+        let c = roomy();
+        eq("BEGIN { print 1 +\n2 }", &c, (1, "", "awk: Unexpected token: NEWLINE at line 1:18\n"))?;
+        eq("BEGIN { x =\n4; print x }", &c, (1, "", "awk: Unexpected token: NEWLINE at line 1:12\n"))?;
+        eq("BEGIN { print 1\n+ 2 }", &c, (0, "1\n", ""))?;
+        eq("BEGIN { print (1 ?\n10 :\n20) }", &c, (0, "10\n", ""))?;
+        eq("BEGIN { print 1,\\\n2; print \"ab\\\ncd\" }", &c, (0, "1 2\nab\ncd\n", ""))?;
+        eq("BEGIN { print 1,\n2; print (1,\n2); print 1 &&\n2; print 0 ||\n2 }", &c, (0, "1 2\n2\n1\n1\n", ""))?;
+        eq("BEGIN { print 010, 1e2, 1E-2, 1e+2, .25, 3., 0.5, 0, 00 }", &c, (0, "10 100 0.01 100 0.25 3 0.5 0 0\n", ""))?;
+        eq("BEGIN { print 0x10, 0b10, 0xff, 1e, 1e+, 1E- }", &c, (0, "0 0 0 1 1 1\n", ""))?;
+        eq("BEGIN { print . }", &c, (0, "\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s2_arith_coercion_and_relations() -> Result<(), String> {
+        let c = roomy();
+        eq("BEGIN { print 1+2, 5-8, 3*4, 7/2, -5%3, 5%-3, -5%-3, 5.5%2 }", &c, (0, "3 -3 12 3.5 -2 2 -2 1.5\n", ""))?;
+        eq("BEGIN { print 2^3^2, -2^2, (-2)^2, 2**3, 2**(-1), +3, -(-3) }", &c, (0, "512 -4 4 8 0.5 3 3\n", ""))?;
+        eq("BEGIN { x = 10; x /= 2; print x, 1/0, 0/0, 1%0, 0%0 }", &c, (0, "5 0 0 0 0\n", ""))?;
+        eq("BEGIN { print 2^-1 }", &c, (1, "", "awk: Unexpected token: MINUS at line 1:17\n"))?;
+        eq("BEGIN { print \"a\" 1+2, 1+2 \"a\", \"x\" (1+2) }", &c, (0, "a3 3a x3\n", ""))?;
+        eq("BEGIN { print \"12xx\"+1, \"+3.5abc\"+0, \"  -1e2z\"*2, \"abc\"+1, \"\"+1, \".5x\"+1, \"0x10\"+1 }", &c, (0, "13 3.5 -200 1 1 1.5 1\n", ""))?;
+        eq("BEGIN { inf=1e308*10; ninf=-1e308*10; print x, x+1, \"a\" x \"b\", inf, ninf, inf-inf, (-1)^0.5, \"Infinity\"+1, \"inf\"+1 }", &c, (0, " 1 ab Infinity -Infinity 0 0 Infinity 1\n", ""))?;
+        eq("BEGIN { print (\"02\"==\"2\"), (\"02\"<\"10\"), (\"02\"==2), (\"2xx\"==2), (\"2xx\"==\"2\") }", &c, (0, "1 1 1 0 0\n", ""))?;
+        eq("BEGIN { print (\"0x0\"==0), (\"0x10\"==0), (\"0b10\"==0), (\"0x0\"==\"0\"), (\"\"==0), (\"  \"==0) }", &c, (0, "1 1 1 1 0 0\n", ""))?;
+        eq("BEGIN { print (u==0), (u==\"\"), (u<0), (u<\"a\"), (u!=0), (u<=0), (u>=0) }", &c, (0, "0 1 1 1 1 1 0\n", ""))?;
+        eq("BEGIN { print (\" 2 \"==2), (\" +2\"==2), (\"1e2\"==\"100\"), (\"-0\"==0), (\"+1.5e1\"==\"15\"), (\"1e2\"<\"99\") }", &c, (0, "1 1 1 1 1 0\n", ""))?;
+        eq("BEGIN { print (\"！\" > \"😀\"), (\"！\" < \"😀\"), (\"😀\" < \"𐀀\") }", &c, (0, "1 0 0\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s2_logic_assign_print_and_lvalues() -> Result<(), String> {
+        let c = roomy();
+        eq("BEGIN { a=b=c=d=0; print (0 && (a=1)), (1 && (b=1)), (1 || (c=1)), (0 || (d=1)), a, b, c, d }", &c, (0, "0 1 1 1 0 1 0 1\n", ""))?;
+        eq("BEGIN { e=f=g=h=0; print (1 ? (e=1) : (f=1)), (0 ? (g=1) : (h=1)), e, f, g, h }", &c, (0, "1 1 1 0 0 1\n", ""))?;
+        eq("BEGIN { print !0, !-0, !1, !\"\", !\"0\", !\"00\", !\"0.0\", !\" 0\", !\"-0\", !\"false\", !u }", &c, (0, "1 1 0 1 1 0 0 0 0 0 1\n", ""))?;
+        eq("BEGIN { a = b = 5; x = 10; x += 2; x -= 3; x *= 4; x /= 6; x %= 4; x ^= 3; print a, b, x }", &c, (0, "5 5 8\n", ""))?;
+        eq("BEGIN { x = 5; print ++x, x++, x, --x, x--, x, ++u, v--, u, v }", &c, (0, "6 6 7 6 6 5 1 0 1 -1\n", ""))?;
+        eq("BEGIN { x = 1; print (x += x += 2), x }", &c, (0, "6 6\n", ""))?;
+        eq("BEGIN { x = 1; print x++ + ++x, x }", &c, (0, "4 3\n", ""))?;
+        eq("BEGIN { x = 2; x **= 3 }", &c, (1, "", "awk: Unexpected token: ASSIGN at line 1:20\n"))?;
+        eq("BEGIN { (x+1) = 3 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { 1 = 2 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { \"a\" = 2 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { (a, b) = 1 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { 1++ }", &c, (1, "", "awk: Invalid increment operand\n"))?;
+        eq("BEGIN { (x+1)++ }", &c, (1, "", "awk: Invalid increment operand\n"))?;
+        eq("BEGIN { print ++1, --5, --\"a\", ++(x+1) }", &c, (0, "1 5 0 1\n", ""))?;
+        eq("BEGIN { print 1, 2, 3; print (1, 2); print (1, 2), 3; print (a=1, a+2), a }", &c, (0, "1 2 3\n2\n2 3\n3 1\n", ""))?;
+        eq("BEGIN { print 1 < 2, (2 > 1), (1 > 2) }", &c, (0, "1 1 0\n", ""))?;
+        eq("BEGIN { OFS=\",\"; ORS=\"|\"; print 1, 2; print 3; print \"\" }", &c, (0, "1,2|3||", ""))?;
+        eq("BEGIN { print 1.5, 2, 1/3, 1234567, 1e-5, 0.0001, 123456.789 }", &c, (0, "1.5 2 0.333333 1234567 1e-5 0.0001 123457\n", ""))?;
+        eq("BEGIN { OFMT=\"%.2f\"; print 1.5, 2, 1/3, -2.345, 0, -0 }", &c, (0, "1.50 2 0.33 -2.35 0 0\n", ""))?;
+        eq("BEGIN { OFMT=\"%d\"; print 3.7, 4; CONVFMT=\"%.1f\"; print 1.25, 1.25 \"\" }", &c, (0, "3 4\n1 1.25\n", ""))?;
+        eq("BEGIN { print (CONVFMT == \"\"), \"[\" CONVFMT \"]\" }", &c, (0, "1 []\n", ""))?;
+        eq("BEGIN { inf = 1e308 * 10; print (inf - inf) + 1, \"\" (inf - inf), !(inf - inf), ((inf - inf) == 0) }", &c, (0, "0 NaN 0 0\n", ""))?;
+        eq("BEGIN { inf = 1e308 * 10; print inf + (-inf), inf * 0, inf / inf, inf % 2, 1 ^ inf, (-1) ^ 0.5 }", &c, (0, "0 0 0 0 0 0\n", ""))?;
+        eq("BEGIN { print (0/0)+1, \"\" (0/0), !(0/0), ((0/0)==0); OFMT=\"%.2f\"; inf=1e308*10; print inf-inf, (-1)^0.5 + 1, \"\" ((-1)^0.5) }", &c, (0, "1 0 1 1\n0.00 0.00 NaN\n", ""))?;
+        eq("BEGIN { OFMT=\"%s\"; inf=1e308*10; print inf-inf; OFMT=\"%d\"; print inf-inf }", &c, (0, "NaN\n0\n", ""))?;
+        eq("BEGIN { print ((2 ^ 1023.6) > 1e308), ((2 ^ 1023.6) < 1e309) }", &c, (0, "1 1\n", ""))?;
         Ok(())
     }
 }

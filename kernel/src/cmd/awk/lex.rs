@@ -7,6 +7,9 @@ use crate::mem::{Budget, KBytes, MemError};
 pub(crate) enum Kind {
     Eof, Newline, Semicolon, LBrace, RBrace, LParen, RParen, Comma,
     Begin, End, Print, Printf, Name, Number, Str, Other,
+    Plus, Minus, Star, Slash, Percent, Caret, StarStar,
+    Inc, Dec, Assign, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, CaretEq,
+    Lt, Le, Eq, Ne, Ge, Gt, And, Or, Not, Question, Colon,
 }
 
 /// One token. `span` is the source range for names and numbers; `text` holds the
@@ -51,6 +54,14 @@ impl<'a> Lexer<'a> {
         }
         Some(b)
     }
+    fn eat(&mut self, want: u8) -> bool {
+        if self.peek() == Some(want) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
     fn at(&self, kind: Kind) -> Token {
         Token { kind, line: self.line, col: self.col, span: (self.pos, self.pos), text: KBytes::new_in(self.budget) }
     }
@@ -88,6 +99,20 @@ impl<'a> Lexer<'a> {
             Some(b'(') => Ok(mk(Kind::LParen, (start, self.pos), empty())),
             Some(b')') => Ok(mk(Kind::RParen, (start, self.pos), empty())),
             Some(b',') => Ok(mk(Kind::Comma, (start, self.pos), empty())),
+            Some(b'?') => Ok(mk(Kind::Question, (start, self.pos), empty())),
+            Some(b':') => Ok(mk(Kind::Colon, (start, self.pos), empty())),
+            Some(b'+') => Ok(mk(if self.eat(b'+') { Kind::Inc } else if self.eat(b'=') { Kind::PlusEq } else { Kind::Plus }, (start, self.pos), empty())),
+            Some(b'-') => Ok(mk(if self.eat(b'-') { Kind::Dec } else if self.eat(b'=') { Kind::MinusEq } else { Kind::Minus }, (start, self.pos), empty())),
+            Some(b'*') => Ok(mk(if self.eat(b'*') { Kind::StarStar } else if self.eat(b'=') { Kind::StarEq } else { Kind::Star }, (start, self.pos), empty())),
+            Some(b'/') => Ok(mk(if self.eat(b'=') { Kind::SlashEq } else { Kind::Slash }, (start, self.pos), empty())),
+            Some(b'%') => Ok(mk(if self.eat(b'=') { Kind::PercentEq } else { Kind::Percent }, (start, self.pos), empty())),
+            Some(b'^') => Ok(mk(if self.eat(b'=') { Kind::CaretEq } else { Kind::Caret }, (start, self.pos), empty())),
+            Some(b'=') => Ok(mk(if self.eat(b'=') { Kind::Eq } else { Kind::Assign }, (start, self.pos), empty())),
+            Some(b'!') => Ok(mk(if self.eat(b'=') { Kind::Ne } else { Kind::Not }, (start, self.pos), empty())),
+            Some(b'<') => Ok(mk(if self.eat(b'=') { Kind::Le } else { Kind::Lt }, (start, self.pos), empty())),
+            Some(b'>') => Ok(mk(if self.eat(b'=') { Kind::Ge } else { Kind::Gt }, (start, self.pos), empty())),
+            Some(b'&') => Ok(mk(if self.eat(b'&') { Kind::And } else { Kind::Other }, (start, self.pos), empty())),
+            Some(b'|') => Ok(mk(if self.eat(b'|') { Kind::Or } else { Kind::Other }, (start, self.pos), empty())),
             Some(b'"') => self.string(start, line, col),
             Some(b) if b.is_ascii_alphabetic() || b == b'_' => {
                 while matches!(self.peek(), Some(b) if b.is_ascii_alphanumeric() || b == b'_') {
@@ -122,24 +147,17 @@ impl<'a> Lexer<'a> {
         }
         self.exponent();
     }
-    /// A signed exponent counts only when digits follow; else the `e` is left over.
+    /// Consumes an optional `e`/`E` exponent (including malformed `1e`, `1e+`, `1E-`).
     fn exponent(&mut self) {
         if !matches!(self.peek(), Some(b'e' | b'E')) {
             return;
         }
-        let save = (self.pos, self.line, self.col);
         self.bump();
         if matches!(self.peek(), Some(b'+' | b'-')) {
             self.bump();
         }
-        if matches!(self.peek(), Some(b) if b.is_ascii_digit()) {
-            while matches!(self.peek(), Some(b) if b.is_ascii_digit()) {
-                self.bump();
-            }
-        } else {
-            self.pos = save.0;
-            self.line = save.1;
-            self.col = save.2;
+        while matches!(self.peek(), Some(b) if b.is_ascii_digit()) {
+            self.bump();
         }
     }
     /// Reads a string token after the opening quote; decoding lands in `escape`.
