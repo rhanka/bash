@@ -419,6 +419,7 @@ impl VfsAccess {
         }
     }
 
+    #[inline(never)]
     fn local(&mut self, vfs: &Vfs) -> Result<Result<Ok_, (Code, KBytes)>, Fail> {
         let (a, b) = (self.a.as_slice(), self.b.as_slice());
         let budget = self.out.budget().clone();
@@ -451,6 +452,7 @@ impl VfsAccess {
     }
 
     /// A host-mount request for the next step, or `None` when the path is served by the kernel.
+    #[inline(never)]
     fn host_request(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<Result<HostReq, Code>>, Fail> {
         let root = ctx.vfs();
         let Some((id, rel)) = root.resolve_host_mount(&self.a) else { return Ok(None) };
@@ -507,6 +509,7 @@ impl VfsAccess {
         Ok(Some(ctx.fiber.host_fs_batch(id, ops)))
     }
 
+    #[inline(never)]
     fn host_reply(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<VfsPoll<VfsReply>, Fail> {
         let first = match outcome {
             Some(Outcome::Fs(list)) if list.len() == 1 => list.at(0),

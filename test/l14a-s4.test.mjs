@@ -66,7 +66,7 @@ test("S4 Group D runtime limits and negative controls", async () => {
   const r51 = await p51.bash.exec("awk 'BEGIN { print \"prior\"; OFMT = \"%200.2f\"; print 1.5 } END { print \"end\" }'; echo follow");
   assert.deepEqual([r51.exitCode, p51.last.limit, r51.stdout, r51.stderr], [126, "maxStringLength", "prior\n", "awk: printf width limit exceeded (100 bytes)\n"]);
   const p73 = probed({});
-  const r73 = await p73.bash.exec(`awk '/${"a(".repeat(500)}${")".repeat(500)}/ { print 1 }'`, { stdin: "a\n" });
+  const r73 = await p73.bash.exec("awk 'BEGIN { print (\"a\" ~ \"a{1001}\") }'");
   assert.deepEqual([r73.exitCode, p73.last.limit, r73.stderr], [126, "regex-program", "awk: regex program limit exceeded (1000)\n"]);
   assert.equal((await p73.bash.exec(`awk '/${"a".repeat(200)}/ { print 1 }'`, { stdin: `${"a".repeat(200)}\n` })).stdout, "1\n");
 });

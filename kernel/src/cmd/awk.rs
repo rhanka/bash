@@ -84,21 +84,30 @@ fn strip_bom(c: &mut KChunks) {
     if c.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { c.drain_front(3, |_| {}); }
 }
 
+#[inline(never)]
+fn parse_cli(ctx: &mut CmdCtx<'_>, args: &[KBytes], v_ixs: &mut KVec<u32>) -> Result<(Option<(usize, usize)>, Option<usize>, Option<CmdPoll>), Fail> {
+    let (mut fs_arg, mut i) = (None, 0usize);
+    while i < args.len() {
+        let w = args[i].as_slice();
+        if w == b"-F" { i += 1; if i >= args.len() { return Ok((None, None, Some(stderr_parts(ctx, &[b"awk: missing program\n"])?))); } fs_arg = Some((i, 0)); i += 1; }
+        else if w.starts_with(b"-F") { fs_arg = Some((i, 2)); i += 1; }
+        else if w == b"-v" { i += 1; if i >= args.len() { return Ok((None, None, Some(stderr_parts(ctx, &[b"awk: missing program\n"])?))); } v_ixs.try_push(i as u32).map_err(Fail::Mem)?; i += 1; }
+        else if w.starts_with(b"-v") { i += 1; }
+        else if w.starts_with(b"--") { return Ok((None, None, Some(support::unknown_option(ctx, "awk", w)?))); }
+        else if w.starts_with(b"-") && w.len() > 1 { return Ok((None, None, Some(support::invalid_bundle_opt(ctx, "awk", &w[1..])?))); }
+        else { return Ok((fs_arg, Some(i), None)); }
+    }
+    Ok((None, None, Some(stderr_parts(ctx, &[b"awk: missing program\n"])?)))
+}
+
+#[inline(never)]
 pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(args.as_slice()) { return support::help(ctx, HELP); }
     let b = ctx.live_budget().clone();
-    let (mut v_ixs, mut fs_arg, mut prog_ix, mut i) = (KVec::new_in(&b), None, None, 0usize);
-    while i < args.len() {
-        let w = args[i].as_slice();
-        if w == b"-F" { i += 1; if i >= args.len() { return stderr_parts(ctx, &[b"awk: missing program\n"]); } fs_arg = Some((i, 0)); i += 1; }
-        else if w.starts_with(b"-F") { fs_arg = Some((i, 2)); i += 1; }
-        else if w == b"-v" { i += 1; if i >= args.len() { return stderr_parts(ctx, &[b"awk: missing program\n"]); } v_ixs.try_push(i as u32).map_err(Fail::Mem)?; i += 1; }
-        else if w.starts_with(b"-v") { i += 1; }
-        else if w.starts_with(b"--") { return support::unknown_option(ctx, "awk", w); }
-        else if w.starts_with(b"-") && w.len() > 1 { return support::invalid_bundle_opt(ctx, "awk", &w[1..]); }
-        else { prog_ix = Some(i); break; }
-    }
-    let Some(pix) = prog_ix else { return stderr_parts(ctx, &[b"awk: missing program\n"]); };
+    let mut v_ixs = KVec::new_in(&b);
+    let (fs_arg, prog_ix, early) = parse_cli(ctx, args.as_slice(), &mut v_ixs)?;
+    if let Some(p) = early { return Ok(p); }
+    let Some(pix) = prog_ix else { return Ok(CmdPoll::Done(1)); };
     let (caps, max_input) = (Caps::from_limits(ctx.limits()), ctx.limits().vals[I_INPUT_BYTES]);
     let mut owned = Owned {
         args, v_ixs, opt_buf: KBytes::new_in(&b), line_buf: KBytes::new_in(&b),
@@ -117,6 +126,7 @@ pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll,
     finish_frame(ctx, frame)
 }
 
+#[inline(never)]
 fn init_vars(ctx: &CmdCtx<'_>, b: &Budget, o: &mut Owned, argc: f64, fs_arg: Option<(usize, usize)>) -> Result<(), Fail> {
     for &vi in o.v_ixs.as_slice() {
         let raw = o.args[vi as usize].as_slice();
