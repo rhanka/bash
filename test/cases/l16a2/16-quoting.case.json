@@ -1,0 +1,8 @@
+{ "id": "l16a2/16-quoting", "title": "label quoting for space, quote, tab, LF and Unicode space", "tags": ["l16a2","diff","quoting","-u","-c","-q"], "cwd": "/"
+, "files": {"/a b":"1\n","/c\"d\te":"2\n","/x\ny":"1\n","/back\\slash":"1\n","/u\u00a0s":"2\n","/target":"2\n"}
+, "steps": [
+  {"script":"diff -u 'a b' 'c\"d\te'"},
+  {"script":"diff -c 'x\ny' target"},
+  {"script":"diff -u 'back\\slash' 'u\u00a0s'"},
+  {"script":"diff -q 'a b' target"}
+]}
