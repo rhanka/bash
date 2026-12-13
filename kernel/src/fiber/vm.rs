@@ -3850,6 +3850,13 @@ impl Fiber {
                     phase = N_END;
                 }
                 _ => {
+                    // A trap set inside the child scope resolves there (§3.1): run its `EXIT`
+                    // action with the child's status before the wrapper's trap table comes back.
+                    if self.traps.can_fire_exit() {
+                        self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, phase)?;
+                        self.fire_trap(false, false)?;
+                        return Ok(None);
+                    }
                     return self.finish_nested(depth, env, stdin, io, frame, code);
                 }
             }
