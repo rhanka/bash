@@ -172,6 +172,61 @@ fn scan_ws_chunk(slice: &[u8], mut i: usize, more: bool, want_ws: bool) -> (usiz
     (i, 0, false)
 }
 
+fn needs_quote(word: &[u8]) -> bool {
+    let mut i = 0usize;
+    while let Some(rest) = word.get(i..) {
+        let Some(&b0) = rest.first() else { break; };
+        if b0 < 0x80 {
+            if matches!(b0, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c | b'"' | b'\'' | b'\\' | b'$' | b'`' | b'*' | b'?' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'<' | b'>' | b'|' | b'&' | b';' | b'!' | b'#') {
+                return true;
+            }
+            i += 1;
+        } else {
+            let (ws, len) = char_step(rest);
+            if ws { return true; }
+            i += len;
+        }
+    }
+    false
+}
+
+fn write_verbose(ctx: &mut CmdCtx<'_>, argv: &[KBytes]) -> Result<(), Fail> {
+    let mut line = KBytes::new_in(ctx.live_budget());
+    for (idx, w) in argv.iter().enumerate() {
+        if idx > 0 { line.try_push(b' ')?; }
+        let s = w.as_slice();
+        if needs_quote(s) {
+            line.try_push(b'"')?;
+            for &b in s {
+                if matches!(b, b'\\' | b'"' | b'$' | b'`') { line.try_push(b'\\')?; }
+                line.try_push(b)?;
+            }
+            line.try_push(b'"')?;
+        } else {
+            line.try_extend_from_slice(s)?;
+        }
+        if !ctx.fiber.out_len_ok(line.len() as u64 + 1) { return Err(Fail::Output); }
+    }
+    line.try_push(b'\n')?;
+    ctx.charge_work((line.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+    if !ctx.fiber.out_len_ok(line.len() as u64) { return Err(Fail::Output); }
+    ctx.stderr(&line)
+}
+
+fn replace_word(
+    word: &[u8], needle: &[u8], item: &[u8], max_str: u64, budget: &Budget, ctx: &CmdCtx<'_>,
+) -> Result<KBytes, Fail> {
+    if support::fields::find_subslice(word, needle).is_none() { return Ok(bytes_in(word, budget)?); }
+    let (mut out, mut pos) = (KBytes::new_in(budget), 0usize);
+    while let Some(rel) = word.get(pos..).and_then(|rest| support::fields::find_subslice(rest, needle)) {
+        push_bounded(ctx, &mut out, word.get(pos..pos + rel).unwrap_or(b""), max_str)?;
+        push_bounded(ctx, &mut out, item, max_str)?;
+        pos += rel + needle.len();
+    }
+    push_bounded(ctx, &mut out, word.get(pos..).unwrap_or(b""), max_str)?;
+    Ok(out)
+}
+
 impl XargsFrame {
     fn next_item(&mut self, ctx: &mut CmdCtx<'_>) -> Result<u8, Fail> {
         let (max_str, total_len, mut buf) = (ctx.limits().vals[I_STRING_LENGTH], self.input.len(), [0u8; 512]);
@@ -221,6 +276,7 @@ impl XargsFrame {
 
     fn dispatch(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         let argv = core::mem::replace(&mut self.batch, KVec::new_in(ctx.live_budget()));
+        if self.verbose { write_verbose(ctx, &argv)?; }
         self.in_child = true;
         Ok(CmdPoll::Request { argv, stdin: NestedStdin::Empty })
     }
@@ -234,12 +290,29 @@ impl CmdFrame for XargsFrame {
         }
         if self.eof { return Ok(CmdPoll::Done(self.last_nonzero)); }
         let (budget, max_arr) = (ctx.live_budget().clone(), ctx.limits().vals[I_ARRAY_ELEMENTS]);
+        let max_str = ctx.limits().vals[I_STRING_LENGTH];
         loop {
             match self.next_item(ctx)? {
                 0 => {
+                    if !self.any_run {
+                        self.any_run = true;
+                        if self.has_replace && self.replace.is_empty() {
+                            return support::usage_error(ctx, "xargs", b"replacement string must not be empty", 1);
+                        }
+                    }
                     if self.items_seen >= max_arr { return Err(limit_arr(ctx, max_arr)); }
                     self.items_seen = self.items_seen.saturating_add(1);
                     let item = core::mem::replace(&mut self.item_buf, KBytes::new_in(&budget));
+                    if self.has_replace {
+                        if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
+                        self.batch.try_reserve(self.cmd.len())?;
+                        for w in self.cmd.iter() {
+                            ctx.charge_work(1)?;
+                            let r = replace_word(w.as_slice(), self.replace.as_slice(), item.as_slice(), max_str, &budget, ctx)?;
+                            self.batch.try_push(r)?;
+                        }
+                        return self.dispatch(ctx);
+                    }
                     if self.batch.is_empty() {
                         if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
                         for w in self.cmd.iter() { self.batch.try_push(bytes_in(w.as_slice(), &budget)?)?; }
