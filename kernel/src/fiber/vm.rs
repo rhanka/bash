@@ -14,7 +14,7 @@ use super::syntax::{
 };
 use super::predicate::parse_int;
 use super::*;
-use crate::cmd::CommandSpec;
+use crate::cmd::{CmdFrame, CommandSpec, NestedStdin};
 use crate::fs::{BatchOp, Code, HostKind, HostStat, Kind, Stat};
 use crate::mem::KMap;
 use crate::util::OrderedNames;
@@ -161,6 +161,12 @@ pub(super) struct Vm {
     pub(super) pred_reply: Option<bool>,
     redir_req: Option<(Span, RedirPolicy)>,
     pub(super) opt: opts::OptState,
+    /// The parent scopes of the nested commands in flight, restored innermost first (§3.2).
+    nested_state: KVec<ShellState>,
+    /// `true` while a nested command word's host resolve is in flight (§3.1).
+    pub(super) nested_resolve: bool,
+    /// That resolve's outcome, waiting for the parked search to consume it.
+    pub(super) nested_cache: Option<(KBytes, ResolveOutcome)>,
 }
 
 impl Vm {
@@ -200,6 +206,9 @@ impl Vm {
             pred_reply: None,
             redir_req: None,
             opt: opts::OptState::new(live),
+            nested_state: KVec::new_in(live),
+            nested_resolve: false,
+            nested_cache: None,
         }
     }
 }
@@ -212,6 +221,9 @@ impl Drop for Vm {
     }
 }
 
+// The nested continuation is inlined on purpose: a boxed payload would instantiate one more
+// `drop_in_place`, and the size gate counts those (§SZ r10).
+#[allow(clippy::large_enum_variant)]
 enum Frame {
     StmtList {
         list: Span,
@@ -243,6 +255,31 @@ enum Frame {
         in_cond: bool,
     },
     StageEnd(KBox<StageEnd>),
+    /// A same-fiber nested command (L9a-2 §3.1): the parked wrapper, its expanded argv and the
+    /// child scope's bookkeeping. The continuation hands the wrapper exactly one status.
+    Nested {
+        /// The requesting frame, resumed with `Outcome::CommandExit`.
+        frame: Option<KBox<dyn CmdFrame>>,
+        /// Owned expanded argv; `argv[0]` is the command word until the child scope takes it.
+        argv: KVec<KBytes>,
+        /// The command word, kept for its diagnostics.
+        name: KBytes,
+        /// The command-word search, resumed across slices while a host resolve answers.
+        search: PathSearch,
+        /// The wrapper's environment, restored on return.
+        env: Option<Env>,
+        /// The wrapper's stdin buffer, held when the nested scope gets an empty stream.
+        stdin: Option<KChunks>,
+        /// The wrapper's command I/O bookkeeping, restored on return.
+        io: fdio::ParkedIo,
+        /// Status handed back to the wrapper.
+        code: i32,
+        /// The nested scope reads an empty stream (`env`, `xargs`), not the wrapper's.
+        empty: bool,
+        /// `true` once this scope charged `maxExecDepth`.
+        depth: bool,
+        phase: u8,
+    },
     ExecCmd {
         cmd: CmdId,
         in_cond: bool,
@@ -377,6 +414,20 @@ struct SubstEnd {
     state: ShellState,
     kind: subst::SubstKind,
 }
+
+
+/// Setup: charge, enter the child scope and split the command word off the argv.
+const N_INIT: u8 = 0;
+/// Builtins bash runs before functions and the `PATH` search.
+const N_PRE: u8 = 1;
+/// The command-word search (explicit path, then `PATH`).
+const N_LOOK: u8 = 2;
+/// Builtins bash runs after the failed `PATH` search.
+const N_POST: u8 = 3;
+/// A command is running; its one status is read back on return.
+const N_DISPATCH: u8 = 4;
+/// Restore the wrapper's state and resume it.
+const N_END: u8 = 5;
 
 struct StageEnd {
     env: Env,
@@ -3327,6 +3378,82 @@ fn split_keyed_array_parts(
 fn is_decimal(bytes: &[u8]) -> bool {
     let digits = bytes.strip_prefix(b"-").or_else(|| bytes.strip_prefix(b"+")).unwrap_or(bytes);
     !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
+}
+
+// ----------------------------------------------- nested commands on the same fiber (L9a-2 §3.1)
+
+/// One nested command-word lookup (§3.1): the command to run, a host resolve to wait on, nothing
+/// found yet, or a diagnostic already written for this word.
+enum NLook {
+    Run(Dispatch),
+    Suspend(KBytes),
+    OutOfFuel,
+    Missing,
+    Failed,
+}
+
+impl Fiber {
+    /// Parks a requesting frame on a nested continuation: the wrapper's state, environment and
+    /// command I/O bookkeeping move with it, and only the VM runs the argv (§3.1).
+    pub(super) fn park_nested(
+        &mut self,
+        frame: KBox<dyn CmdFrame>,
+        argv: KVec<KBytes>,
+        stdin: NestedStdin,
+    ) -> Result<(), Fail> {
+        // Settle the wrapper's lease here: the nested scope continues the same stream from the
+        // position the wrapper reached, so neither side releases it twice.
+        if self.vm.io.stdin_lease.is_some() {
+            self.unmount_stdin();
+        }
+        let io = self.vm.io.park();
+        self.vm.frames.try_push(Frame::Nested {
+            frame: Some(frame),
+            argv,
+            name: KBytes::new_in(&self.live),
+            search: PathSearch::default(),
+            env: None,
+            stdin: None,
+            io,
+            code: 0,
+            empty: matches!(stdin, NestedStdin::Empty),
+            depth: false,
+            phase: N_INIT,
+        })?;
+        Ok(())
+    }
+
+    /// Points the innermost nested marker at the status its dispatch leaves (`§3.1`): the frames
+    /// the builtin pushed run first, then the marker finishes the child scope.
+    fn retarget_marker(&mut self, phase: u8) -> Result<(), Fail> {
+        for frame in self.vm.frames.as_mut_slice().iter_mut().rev() {
+            if let Frame::Nested { phase: p, .. } = frame {
+                *p = phase;
+                return Ok(());
+            }
+        }
+        Err(Fail::Unsupported("nested: boundary lost"))
+    }
+
+    /// Parks the nested continuation on its return marker for the next slice (`§3.1`).
+    #[allow(clippy::too_many_arguments)]
+    fn park_marker(
+        &mut self,
+        frame: Option<KBox<dyn CmdFrame>>,
+        argv: KVec<KBytes>,
+        name: KBytes,
+        search: PathSearch,
+        env: Option<Env>,
+        stdin: Option<KChunks>,
+        io: fdio::ParkedIo,
+        code: i32,
+        empty: bool,
+        depth: bool,
+        phase: u8,
+    ) -> Result<(), Fail> {
+        self.vm.frames.try_push(Frame::Nested { frame, argv, name, search, env, stdin, io, code, empty, depth, phase })?;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
