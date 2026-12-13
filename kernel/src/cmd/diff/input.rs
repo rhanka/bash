@@ -405,31 +405,26 @@ pub(crate) mod tests {
         Ok(DiffSide::new(f.live_budget(), bytes_in(p, f.live_budget()).map_err(|e| format!("{e:?}"))?))
     }
 
-    pub(crate) fn read_all_bytes(c: &KChunks) -> Vec<u8> {
-        let mut out = Vec::new();
-        for ch in c.chunks() { out.extend_from_slice(ch); }
-        out
+    struct AcqFrame(Option<[DiffSide; 2]>, DiffAcquire);
+    impl CmdFrame for AcqFrame {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let s = self.0.as_mut().ok_or(Fail::Output)?;
+            if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
+            Ok(CmdPoll::Done(i32::from(self.1.write_failure(ctx, s)?)))
+        }
     }
 
     #[test]
     fn acquire_local_low_fuel_and_errors() -> TRes {
         let big: Vec<u8> = (0..40_000usize).map(|i| b'a' + (i % 23) as u8).collect();
         let mut f = fiber_with(0, &[], |v| { wf(v, b"/big", &big)?; wf(v, b"/dir/x", b"1") })?;
-        struct P(Option<[DiffSide; 2]>, DiffAcquire);
-        impl CmdFrame for P {
-            fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-                let s = self.0.as_mut().ok_or(Fail::Output)?;
-                if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
-                Ok(CmdPoll::Done(i32::from(self.1.write_failure(ctx, s)?)))
-            }
-        }
         let s = [side(&f, b"/big")?, side(&f, b"/big")?];
-        let (exit, st, _, yields) = run_frame(&mut f, P(Some(s), DiffAcquire::new()), 1)?;
+        let (exit, st, _, yields) = run_frame(&mut f, AcqFrame(Some(s), DiffAcquire::new()), 1)?;
         chk(exit == 0 && st == Status::Completed && yields >= 3, "low fuel multi-chunk")?;
         for (a, b, msg) in [("", "/big", "diff: : No such file or directory\n"), ("/a\0b", "/big", "diff: /a\0b: No such file or directory\n"), ("/dir", "/big", "diff: /dir: No such file or directory\n")] {
-            let mut f2 = fiber_with(0, &[], |v| { wf(v, b"/dir/x", b"1") })?;
+            let mut f2 = fiber_with(0, &[], |v| wf(v, b"/dir/x", b"1"))?;
             let s2 = [side(&f2, a.as_bytes())?, side(&f2, b.as_bytes())?];
-            let (e2, _, _, _) = run_frame(&mut f2, P(Some(s2), DiffAcquire::new()), 10_000)?;
+            let (e2, _, _, _) = run_frame(&mut f2, AcqFrame(Some(s2), DiffAcquire::new()), 10_000)?;
             let mut err = Vec::new();
             f2.drain_output(true, 1024, |c| err.extend_from_slice(c));
             chk(e2 == 1 && err == msg.as_bytes(), a)?;
@@ -441,55 +436,37 @@ pub(crate) mod tests {
     fn acquire_stdin_limits_and_host_mount() -> TRes {
         let mut f = fiber_with(0, &[("maxInputBytes", 6)], |v| wf(v, b"/a", b"ab"))?;
         f.write_stdin(b"123456", true).map_err(|e| format!("{e:?}"))?;
-        struct P(Option<[DiffSide; 2]>, DiffAcquire);
-        impl CmdFrame for P {
-            fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-                let s = self.0.as_mut().ok_or(Fail::Output)?;
-                if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
-                Ok(CmdPoll::Done(i32::from(self.1.write_failure(ctx, s)?)))
-            }
-        }
         let s = [side(&f, b"-")?, side(&f, b"-")?];
-        let (e, st, _, _) = run_frame(&mut f, P(Some(s), DiffAcquire::new()), 1000)?;
+        let (e, st, _, _) = run_frame(&mut f, AcqFrame(Some(s), DiffAcquire::new()), 1000)?;
         chk(e == 0 && st == Status::Completed, "- - within cap")?;
         let mut f2 = fiber_with(0, &[("maxInputBytes", 6)], |v| wf(v, b"/a", b"ab"))?;
         f2.write_stdin(b"12345", true).map_err(|e| format!("{e:?}"))?;
         let s2 = [side(&f2, b"-")?, side(&f2, b"/a")?];
-        let (_, st2, lim, _) = run_frame(&mut f2, P(Some(s2), DiffAcquire::new()), 1000)?;
+        let (_, st2, lim, _) = run_frame(&mut f2, AcqFrame(Some(s2), DiffAcquire::new()), 1000)?;
         chk(st2 == Status::LimitExceeded && lim.as_deref() == Some("maxInputBytes"), "stdin+file cap+1")?;
 
         struct L(Vec<BatchResult<'static>>);
         impl<'a> BatchList<'a, BatchResult<'a>> for L {
             fn len(&self) -> usize { self.0.len() }
             fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
-                self.0.get(i).map(|r| match r {
-                    Ok(BatchOk::Data(d)) => Ok(BatchOk::Data(d)),
-                    Err((c, m)) => Err((*c, *m)),
-                    _ => Err((Code::Io, b"".as_slice())),
-                })
+                self.0.get(i).map(|r| match r { Ok(BatchOk::Data(d)) => Ok(BatchOk::Data(d)), Err((c, m)) => Err((*c, *m)), _ => Err((Code::Io, b"".as_slice())) })
             }
         }
         static PAY: [u8; 20_000] = [b'x'; 20_000];
         let mut f3 = fiber_with(G_HOST_FS, &[], |v| v.mount_host(b"/m", 1))?;
         let s3 = [side(&f3, b"/m/f")?, side(&f3, b"/m/f")?];
-        let boxf = KBox::try_new_in(P(Some(s3), DiffAcquire::new()), f3.live_budget()).map_err(|(_, e)| format!("{e:?}"))?;
+        let boxf = KBox::try_new_in(AcqFrame(Some(s3), DiffAcquire::new()), f3.live_budget()).map_err(|(_, e)| format!("{e:?}"))?;
         f3.active = Some(dyn_frame(boxf));
-        let mut step = f3.run(10_000);
-        let mut calls = 0usize;
+        let (mut step, mut calls) = (f3.run(10_000), 0usize);
         let res = loop {
             match step {
                 Step::Done(r) => break r,
                 Step::OutOfFuel => step = f3.run(10_000),
                 Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
                     calls += 1;
-                    let rep = match ops.as_slice() {
-                        [BatchOp::ReadFile { offset, len, .. }] => {
-                            let st = (*offset as usize).min(PAY.len());
-                            let en = (st + *len as usize).min(PAY.len());
-                            std::vec![Ok(BatchOk::Data(&PAY[st..en]))]
-                        }
-                        _ => return Err("unexpected batch op".into()),
-                    };
+                    let [BatchOp::ReadFile { offset, len, .. }] = ops.as_slice() else { return Err("bad op".into()); };
+                    let st = (*offset as usize).min(PAY.len());
+                    let rep = std::vec![Ok(BatchOk::Data(&PAY[st..(st + *len as usize).min(PAY.len())]))];
                     step = f3.resume(epoch, Outcome::Fs(&L(rep))).map_err(|e| format!("{e:?}"))?;
                 }
                 Step::Host { .. } => return Err("unexpected host".into()),
@@ -498,7 +475,7 @@ pub(crate) mod tests {
         chk(res.exit == 0 && calls == 4, "host 2 chunks per side")?;
         let mut f4 = fiber_with(0, &[], |v| v.mount_host(b"/m", 1))?;
         let s4 = [side(&f4, b"/m/f")?, side(&f4, b"/m/f")?];
-        let (e4, _, _, _) = run_frame(&mut f4, P(Some(s4), DiffAcquire::new()), 1000)?;
+        let (e4, _, _, _) = run_frame(&mut f4, AcqFrame(Some(s4), DiffAcquire::new()), 1000)?;
         chk(e4 == 1, "denied host mount")
     }
 
@@ -508,48 +485,31 @@ pub(crate) mod tests {
         split_utf8.extend_from_slice("Ä\n".as_bytes());
         let mut split_low = vec![b'a'; STEP_BYTES - 1];
         split_low.extend_from_slice("ä\n".as_bytes());
-        struct Q(Option<[DiffSide; 2]>, DiffPrep, DiffStreamEq, bool, Option<bool>);
+        struct Q(Option<[DiffSide; 2]>, DiffAcquire, DiffPrep, DiffStreamEq, bool);
         impl CmdFrame for Q {
-            fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
                 let s = self.0.as_mut().ok_or(Fail::Output)?;
-                if let Some(p) = self.1.poll(ctx, s, self.3)? { return Ok(p); }
-                match self.2.poll(ctx, s, false, self.3)? {
-                    None => Ok(CmdPoll::Yield),
-                    Some(eq) => { self.4 = Some(eq); Ok(CmdPoll::Done(i32::from(!eq))) }
-                }
+                if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
+                if let Some(p) = self.2.poll(ctx, s, self.4)? { return Ok(p); }
+                self.3.poll(ctx, s, self.1.same_stdin, self.4).map(|r| Some(r.map_or(CmdPoll::Yield, |eq| CmdPoll::Done(i32::from(!eq))))).transpose().map(|x| x.unwrap_or(CmdPoll::Yield))
             }
         }
         for (a, b, fold, want) in [("/u1", "/u2", true, true), ("/s1", "/s2", true, false), ("/b1", "/b2", true, false), ("/w1", "/w2", true, true), ("/u1", "/u2", false, false)] {
             let mut fx = fiber_with(0, &[("maxArrayElements", 20)], |v| {
-                wf(v, b"/u1", "Ä\nİ\nΟΣ\nK\nẞ\n".as_bytes())?;
-                wf(v, b"/u2", "ä\ni\u{0307}\nος\nk\nß\n".as_bytes())?;
-                wf(v, b"/s1", "AΣ\u{200B}B\n".as_bytes())?;
-                wf(v, b"/s2", "aσ\u{200B}b\n".as_bytes())?;
-                wf(v, b"/b1", &[0xff, 0x0a])?;
-                wf(v, b"/b2", &[0xfe, 0x0a])?;
-                wf(v, b"/w1", &split_utf8)?;
-                wf(v, b"/w2", &split_low)
+                wf(v, b"/u1", "Ä\nİ\nΟΣ\nK\nẞ\n".as_bytes())?; wf(v, b"/u2", "ä\ni\u{0307}\nος\nk\nß\n".as_bytes())?;
+                wf(v, b"/s1", "AΣ\u{200B}B\n".as_bytes())?; wf(v, b"/s2", "aσ\u{200B}b\n".as_bytes())?;
+                wf(v, b"/b1", &[0xff, 0x0a])?; wf(v, b"/b2", &[0xfe, 0x0a])?;
+                wf(v, b"/w1", &split_utf8)?; wf(v, b"/w2", &split_low)
             })?;
-            let mut s = [side(&fx, a.as_bytes())?, side(&fx, b.as_bytes())?];
-            for x in &mut s {
-                let mut acc = VfsAccess::read_chunk(&CmdCtx { fiber: &mut fx, xpg_echo: false }, x.operand.as_slice(), 1 << 20, 4096).map_err(|e| format!("{e:?}"))?;
-                loop {
-                    let p = acc.poll(&mut CmdCtx { fiber: &mut fx, xpg_echo: false }, None).map_err(|e| format!("{e:?}"))?;
-                    if let VfsPoll::Ready(Ok(VfsReply::Chunk(ch, eof))) = p {
-                        if !ch.is_empty() { x.data.try_append(&ch).map_err(|e| format!("{e:?}"))?; }
-                        if eof { break; }
-                    } else { return Err("read err".into()); }
-                }
-            }
+            let s = [side(&fx, a.as_bytes())?, side(&fx, b.as_bytes())?];
             let prep = DiffPrep::new(fx.live_budget());
-            let (e, st, _, _) = run_frame(&mut fx, Q(Some(s), prep, DiffStreamEq::new(), fold, None), 1)?;
+            let (e, st, _, _) = run_frame(&mut fx, Q(Some(s), DiffAcquire::new(), prep, DiffStreamEq::new(), fold), 1)?;
             chk(st == Status::Completed && e == i32::from(!want), a)?;
         }
-        let mut f_lim = fiber_with(0, &[("maxArrayElements", 3)], |_| Ok(()))?;
-        let mut s_lim = [side(&f_lim, b"a")?, side(&f_lim, b"b")?];
-        s_lim[0].data.try_append(b"1\n2\n3\n4\n").map_err(|e| format!("{e:?}"))?;
+        let mut f_lim = fiber_with(0, &[("maxArrayElements", 3)], |v| { wf(v, b"/a", b"1\n2\n3\n4\n")?; wf(v, b"/b", b"x\n") })?;
+        let s_lim = [side(&f_lim, b"/a")?, side(&f_lim, b"/b")?];
         let prep = DiffPrep::new(f_lim.live_budget());
-        let (_, st_l, lim, _) = run_frame(&mut f_lim, Q(Some(s_lim), prep, DiffStreamEq::new(), false, None), 1000)?;
+        let (_, st_l, lim, _) = run_frame(&mut f_lim, Q(Some(s_lim), DiffAcquire::new(), prep, DiffStreamEq::new(), false), 1000)?;
         chk(st_l == Status::LimitExceeded && lim.as_deref() == Some("maxArrayElements"), "line count limit")
     }
 }
