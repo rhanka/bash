@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-f4-empty-fragment",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo a | sed -e '' -e '#n'"
+    },
+    {
+      "script": "sed -e '' -e p a.txt"
+    },
+    {
+      "script": "sed -n -e '' -e '$p' a.txt"
+    },
+    {
+      "script": "echo a | sed -e '' -e -e 'p'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "a leading empty script fragment keeps its separator"
+}
