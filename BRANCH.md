@@ -51,6 +51,14 @@ argv through the existing resolver/builtin/invoke paths and hands the wrapper ex
   real defect (a suspended builtin left the marker on the next phase with an empty command word) and
   is fixed forward; findings 2–4 describe behaviour this slice already had, now pinned by direct
   tests and by the recorded child-scope case. No divergence row, no exclusion row, no size raise.
+  Finding 1's ordering claim holds for the reference, but the divergence it points at sits in the
+  top-level `dispatch()`: recorded probes show just-bash resolving a `PATH` script before a regular
+  builtin (`echo` shadowed by an executable `/work/echo`) and after a special one (`export`
+  unaffected), while this kernel has always run `PRE` → functions → `POST` → `LOOK` and the nested
+  path mirrors it on purpose (§3.1 runs the same resolver). Moving `LOOK` ahead of `POST` belongs to
+  `dispatch()` and to the lot that can run a VFS script (`Dispatch::Script`, L6a-3); inside
+  `step_nested` alone it would make `__nested echo` disagree with `echo` in the same shell, and
+  before L6a-3 every shadowed regular builtin would answer 127 instead of running.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
