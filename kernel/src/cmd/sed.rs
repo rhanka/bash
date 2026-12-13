@@ -533,8 +533,109 @@ impl Frame {
             }
             self.cursor = self.cursor.saturating_add(1);
         }
-        self.phase = Phase::Run;
         Ok(None)
+    }
+
+    /// Stores one cached read; a missing or unreadable `r` file stays empty without a word (§5.5).
+    fn take_aid(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        let slot = self.cursor;
+        self.cursor = self.cursor.saturating_add(1);
+        match reply {
+            Ok(VfsReply::Bytes(data)) => {
+                ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64).max(1))?;
+                self.aggregate = self.aggregate.saturating_add(data.len());
+                let Some(cell) = self.machine.reads.get_mut(slot) else { return Ok(()) };
+                for chunk in data.chunks() {
+                    cell.try_extend_from_slice(chunk)?;
+                }
+            }
+            Err(Code::TooLarge) => {
+                let max = ctx.limits().vals[I_INPUT_BYTES];
+                return Err(support::limit(ctx, "sed", "aggregate input size", max, true, "maxInputBytes"));
+            }
+            Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Acquires the inputs: all operands at once, or one `-i` operand at a time (§5.5, §5.6).
+    #[inline(never)]
+    fn step_inputs(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        mut outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if let Some(inputs) = self.inputs.as_mut() {
+                if let Some(poll) = inputs.poll(ctx, outcome.take())? {
+                    return Ok(Some(poll));
+                }
+                if self.in_place {
+                    if inputs.first_failed().is_some() {
+                        self.drop_operand();
+                        let name = self.operands.get(self.operand).map_or(b"".as_slice(), KBytes::as_slice);
+                        support::write_stderr_parts(ctx, &[b"sed: ", name, b": No such file or directory\n"])?;
+                        self.status = 1;
+                        self.operand = self.operand.saturating_add(1);
+                        continue;
+                    }
+                    let bytes = inputs.inputs().iter().map(|i| i.data.len()).sum::<u64>();
+                    self.aggregate = self.aggregate.saturating_add(bytes);
+                    self.machine.restart(&self.prog)?;
+                    self.scan = LineScan::new(ctx.live_budget());
+                } else if let Some((index, _)) = inputs.first_failed() {
+                    // §5.5: one unreadable operand stops the whole run with status 1.
+                    let name = inputs.operands().get(index).map_or(b"".as_slice(), KBytes::as_slice);
+                    support::write_stderr_parts(ctx, &[b"sed: ", name, b": No such file or directory\n"])?;
+                    return Ok(Some(CmdPoll::Done(1)));
+                }
+                self.phase = match self.in_place {
+                    true => Phase::Run,
+                    false => Phase::Truncate,
+                };
+                return Ok(None);
+            }
+            let Some(inputs) = self.next_operand(ctx)? else {
+                self.phase = Phase::Final;
+                self.cursor = 0;
+                self.chunk = 0;
+                return Ok(None);
+            };
+            self.inputs = Some(inputs);
+        }
+    }
+
+    /// Starts the acquisition of the next input set (§5.5, §5.6). `-` is skipped under `-i`.
+    #[inline(never)]
+    fn next_operand(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<Inputs>, Fail> {
+        if self.in_place {
+            while let Some(name) = self.operands.get(self.operand) {
+                let dash = name.as_slice() == b"-";
+                if !dash {
+                    let mut one = KVec::new_in(ctx.live_budget());
+                    one.try_push(name.try_clone()?)?;
+                    let mut inputs = Inputs::new(ctx, "sed", one, Dash::Stdin)?;
+                    inputs.set_aggregate(self.aggregate);
+                    return Ok(Some(inputs));
+                }
+                self.operand = self.operand.saturating_add(1);
+            }
+            return Ok(None);
+        }
+        let mut list = KVec::new_in(ctx.live_budget());
+        for name in self.operands.iter() {
+            list.try_push(name.try_clone()?)?;
+        }
+        let mut inputs = Inputs::new(ctx, "sed", list, Dash::Stdin)?;
+        inputs.set_aggregate(self.aggregate);
+        Ok(Some(inputs))
+    }
+
+    /// Releases the acquired operand, keeping the aggregate count (§5.7).
+    fn drop_operand(&mut self) {
+        self.inputs = None;
+        self.machine.set_operand(None);
     }
 
     /// Fills the one-line lookahead: `Ok(false)` means the caller must yield first.
