@@ -427,24 +427,29 @@ impl State {
         self.drop_val(old);
         Ok(())
     }
-    fn rebuild_fields(&mut self, _prog: &Program, new_len: usize, replace: Option<(usize, &[u8])>) -> Res<()> {
-        let ofs = to_bytes(&self.vars[VAR_OFS], &self.budget)?;
-        self.tmp_rec.clear(); self.tmp_spans.clear();
-        for k in 0..new_len {
-            if k > 0 { self.tmp_rec.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
-            let s = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-            match replace {
-                Some((idx, bytes)) if k == idx => self.tmp_rec.try_extend_from_slice(bytes).map_err(Fail::Mem)?,
-                _ => if let Some(&(fs, fe)) = self.fields.get(k) {
-                    self.tmp_rec.try_extend_from_slice(&self.rec0.as_slice()[fs as usize..fe as usize]).map_err(Fail::Mem)?;
+    fn rebuild_fields(&mut self, prog: &Program, new_len: usize, replace: Option<(usize, &[u8])>) -> Res<()> {
+        let mut ofs_buf = core::mem::replace(&mut self.tmp_b, KBytes::new_in(&self.budget));
+        let r = (|| -> Res<()> {
+            let ofs = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, &self.vars[VAR_OFS], &mut ofs_buf)?;
+            self.tmp_rec.clear(); self.tmp_spans.clear();
+            for k in 0..new_len {
+                if k > 0 { self.tmp_rec.try_extend_from_slice(ofs).map_err(Fail::Mem)?; }
+                let s = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+                match replace {
+                    Some((idx, bytes)) if k == idx => self.tmp_rec.try_extend_from_slice(bytes).map_err(Fail::Mem)?,
+                    _ => if let Some(&(fs, fe)) = self.fields.get(k) {
+                        self.tmp_rec.try_extend_from_slice(&self.rec0.as_slice()[fs as usize..fe as usize]).map_err(Fail::Mem)?;
+                    }
                 }
+                let e = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+                self.tmp_spans.try_push((s, e)).map_err(Fail::Mem)?;
             }
-            let e = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-            self.tmp_spans.try_push((s, e)).map_err(Fail::Mem)?;
-        }
-        core::mem::swap(&mut self.rec0, &mut self.tmp_rec);
-        core::mem::swap(&mut self.fields, &mut self.tmp_spans);
-        Ok(())
+            core::mem::swap(&mut self.rec0, &mut self.tmp_rec);
+            core::mem::swap(&mut self.fields, &mut self.tmp_spans);
+            Ok(())
+        })();
+        ofs_buf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_b, ofs_buf));
+        r
     }
     fn read_field(&self, idx: f64) -> Res<Val> {
         let t = f64_trunc(idx);
@@ -545,7 +550,7 @@ impl<'a> Ctx<'a> {
         for i in 0..count as usize {
             if self.err_code != 0 { return Ok(()); }
             match self.prog.stmts.as_slice()[start as usize + i] {
-                Stmt::Expr(eid) => { let _ = eval_expr(self, eid)?; }
+                Stmt::Expr(eid) => { let v = eval_expr(self, eid)?; self.st.drop_val(v); }
                 Stmt::Print(pstart, pcount) => {
                     if pcount == 0 { self.st.print_rec0(self.prog)?; continue; }
                     let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
@@ -553,17 +558,21 @@ impl<'a> Ctx<'a> {
                     let r = (|| -> Res<()> {
                         for j in 0..pcount as usize {
                             let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
-                            if self.err_code != 0 { return Ok(()); }
+                            if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
                             evaluated.try_push(v).map_err(Fail::Mem)?;
                         }
-                        let (ofs, ors, ofmt) = (to_bytes(&self.vars[VAR_OFS], self.budget)?, to_bytes(&self.vars[VAR_ORS], self.budget)?, to_bytes(&self.vars[VAR_OFMT], self.budget)?);
+                        let (mut bo, mut br, mut bf) = (KBytes::new_in(self.budget), KBytes::new_in(self.budget), KBytes::new_in(self.budget));
+                        let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
+                        let ofs = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, &s.vars[VAR_OFS], &mut bo)?;
+                        let ors = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, &s.vars[VAR_ORS], &mut br)?;
+                        let ofmt = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, &s.vars[VAR_OFMT], &mut bf)?;
                         for (idx, v) in evaluated.iter().enumerate() {
-                            if idx > 0 { push_out(&mut self.st.out, ofs.as_slice(), self.st.limits.max_out)?; }
-                            print_val(v, ofmt.as_slice(), &mut self.st.out, self.st.limits, self.budget, self.work)?;
+                            if idx > 0 { push_out(&mut s.out, ofs, s.limits.max_out)?; }
+                            print_val(s.str_pool.as_slice(), s.rec0.as_slice(), strs, &mut s.out, s.limits, b, v, ofmt, self.work)?;
                         }
-                        push_out(&mut self.st.out, ors.as_slice(), self.st.limits.max_out)
+                        push_out(&mut s.out, ors, s.limits.max_out)
                     })();
-                    evaluated.clear();
+                    while let Some(v) = evaluated.pop() { self.st.drop_val(v); }
                     core::mem::forget(core::mem::replace(&mut self.st.print_vals, evaluated));
                     r?;
                 }
@@ -571,19 +580,22 @@ impl<'a> Ctx<'a> {
         }
         Ok(())
     }
+    fn eval_cond(&mut self, e: u32) -> Res<bool> {
+        let v = eval_expr(self, e)?; let b = is_truthy(&v); self.st.drop_val(v); Ok(b)
+    }
     fn run_record_rules(&mut self) -> Res<()> {
         for ri in 0..self.prog.rules.len() {
             let rule = self.prog.rules.as_slice()[ri];
             if self.err_code != 0 { return Ok(()); }
             let matched = match rule.pat {
                 Pat::All => true,
-                Pat::Expr(eid) => is_truthy(&eval_expr(self, eid)?),
+                Pat::Expr(eid) => self.eval_cond(eid)?,
                 Pat::Range(s_eid, e_eid) => if !self.range_on[ri] {
-                    let hit = is_truthy(&eval_expr(self, s_eid)?);
-                    if hit { self.range_on[ri] = !is_truthy(&eval_expr(self, e_eid)?); }
+                    let hit = self.eval_cond(s_eid)?;
+                    if hit { self.range_on[ri] = !self.eval_cond(e_eid)?; }
                     hit
                 } else {
-                    if is_truthy(&eval_expr(self, e_eid)?) { self.range_on[ri] = false; }
+                    if self.eval_cond(e_eid)? { self.range_on[ri] = false; }
                     true
                 },
             };
@@ -744,10 +756,12 @@ fn decode_into(out: &mut KBytes, mut raw: &[u8]) -> Res<()> {
     Ok(())
 }
 
-fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, lim: RunLimits, budget: &Budget, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, lim: RunLimits, budget: &Budget, v: &Val, ofmt: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+    if let Some(s) = raw_slice(pool, rec0, strs, v) {
+        return push_out(out, s, lim.max_out);
+    }
     match v {
-        Val::Uninit => Ok(()),
-        Val::Str(s) => push_out(out, s.as_slice(), lim.max_out),
+        Val::Uninit | Val::Str(_) => Ok(()),
         Val::Num(n) => {
             if n.is_nan() { return push_out(out, b"0", lim.max_out); }
             if n.is_infinite() {
