@@ -186,7 +186,9 @@ export function m2xWarmProgram(url) {
  * is the steadier quantity: over the six campaigns the absolute medians moved by 1.4x-1.8x while
  * the per-workload ratios moved by 1.15x-1.56x, which is what makes a shared runner judgeable at
  * all. A 1.7x slowdown of ours, or a reference that runs 1.7x faster than the worst local one,
- * still fails. `local:` on each row is that worst ratio. */
+ * still fails. `local:` on each row is that worst ratio and `ceiling` is exactly
+ * ceil(local x PERF_MARGIN) at three decimals, which test/bench-workload-gate.test.mjs recomputes per
+ * row; that rule is what corrected `l4-parameter-ops` from 0.433 to 0.434 (0.255 x 1.7 = 0.4335). */
 export const PERF_MARGIN = 1.7;
 /** Interleaved rounds over the two engines, and the discarded and kept iterations of each. */
 export const PERF_ROUNDS = 3;
@@ -209,42 +211,42 @@ export const PERF_WORKLOADS = Object.freeze([
   { id: "l4-arithmetic", lot: "l4", title: "arithmetic, 1 000 loop turns",
     script: "s=0; for ((i=0;i<1000;i++)); do (( s += (i * 3 + 7) ^ (i >> 1) )); done; echo $s",
     expect: "1514300\n",
-    ceiling: 0.643 }, // local 0.378 x 1.7
+    local: 0.378, ceiling: 0.643 },
   { id: "l4-parameter-ops", lot: "l4", title: "parameter ops, 167 turns of six expansions",
     script: "v=\"prefix-middle-suffix\"; for ((i=0;i<167;i++)); do x=${v:-d}${#v}${v:2:5}${v#pre}${v/mid/X}${v^^}; done; echo $x",
     expect: "prefix-middle-suffix20efix-fix-middle-suffixprefix-Xdle-suffixPREFIX-MIDDLE-SUFFIX\n",
-    ceiling: 0.433 }, // local 0.255 x 1.7
+    local: 0.255, ceiling: 0.434 },
   { id: "l4-pattern-strip-50k", lot: "l4", title: "pattern strip/replace on 50 KiB",
     script: "a=${big##*a}; b=${big%%a*}; c=${big//ab/XY}; echo ${#a} ${#b} ${#c}",
     expect: "0 1 51200\n",
     options: bigBytes(25600),
-    ceiling: 0.015 }, // local 0.0085 x 1.7
+    local: 0.0085, ceiling: 0.015 },
   { id: "l4-pattern-strip-10k", lot: "l4", title: "pattern strip/replace on 10 KiB",
     script: "a=${big##*a}; b=${big%%a*}; c=${big//ab/XY}; echo ${#a} ${#b} ${#c}",
     expect: "0 1 10240\n",
     options: bigBytes(5120),
-    ceiling: 0.027 }, // local 0.0153 x 1.7
+    local: 0.0153, ceiling: 0.027 },
   { id: "l4-brace-sequence", lot: "l4", title: "brace sequence of 5 000 words",
     script: "x=({1..5000}); echo ${#x[@]}",
     expect: "5000\n",
-    ceiling: 1.537 }, // local 0.904 x 1.7
+    local: 0.904, ceiling: 1.537 },
   { id: "l4-pathname-globstar", lot: "l4", title: "pathname globstar over 500 files",
     script: "shopt -s globstar; x=(/tree/**/*.txt); echo ${#x[@]}",
     expect: "500\n",
     options: { files: treeFiles() },
-    ceiling: 0.597 }, // local 0.351 x 1.7
+    local: 0.351, ceiling: 0.597 },
   { id: "l4-command-substitution", lot: "l4", title: "command substitution, 200 turns",
     script: "for ((i=0;i<200;i++)); do x=$(echo \"$i\"); done; echo $x",
     expect: "199\n",
-    ceiling: 0.129 }, // local 0.0757 x 1.7
+    local: 0.0757, ceiling: 0.129 },
   { id: "l5-function-calls", lot: "l5", title: "1 000 function calls with 2 arguments and one local",
     script: "f() { local x=$1; s=$x$2; }; for ((i=0;i<1000;i++)); do f a b; done; echo $s",
     expect: "ab\n",
-    ceiling: 0.296 }, // local 0.174 x 1.7
+    local: 0.174, ceiling: 0.296 },
   { id: "l5-eval", lot: "l5", title: "1 000 eval 'x=$((x+1))'",
     script: "x=0; for ((i=0;i<1000;i++)); do eval 'x=$((x+1))'; done; echo $x",
     expect: "1000\n",
-    ceiling: 0.531 }, // local 0.312 x 1.7
+    local: 0.312, ceiling: 0.531 },
 ]);
 
 /** The L4 linearity requirement (50 KiB under 8x the 10 KiB median) as a ratio of two medians of

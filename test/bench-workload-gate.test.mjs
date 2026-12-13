@@ -11,7 +11,7 @@ import * as gate from "../bench/speed-gate.mjs";
 import * as work from "../bench/workloads.mjs";
 
 const { decideGrowth, decideWorkload, decideWorkloads } = gate;
-const { PERF_GROWTH, PERF_ROUNDS, PERF_SAMPLES, PERF_WARMUP, PERF_WORKLOADS, perfProgram } = work;
+const { PERF_GROWTH, PERF_MARGIN, PERF_ROUNDS, PERF_SAMPLES, PERF_WARMUP, PERF_WORKLOADS, perfProgram } = work;
 const ids = PERF_WORKLOADS.map((w) => w.id);
 const table = (times) => JSON.stringify(Object.fromEntries(ids.map((id) => [id, times])));
 const OURS = "OURS_TOKEN", REF = "REF_TOKEN";
@@ -72,6 +72,18 @@ test("the program builds a fresh shell per workload and re-checks the oracle aft
   assert.equal(PERF_WORKLOADS.filter((w) => w.lot === "l4").length, 7);
   assert.equal(PERF_WORKLOADS.filter((w) => w.lot === "l5").length, 2);
   for (const w of PERF_WORKLOADS) assert.ok(Number.isFinite(w.ceiling) && w.ceiling > 0, `${w.id} ceiling`);
+});
+
+test("every ceiling is the worst local ratio x PERF_MARGIN, rounded up to three decimals", () => {
+  // ceil at three decimals, with the epsilon that keeps a float just under a half-boundary (0.255 x
+  // 1.7 = 0.43349999999999994) on the mathematical value: 0.4335 rounds up to 0.434.
+  const ceil3 = (x) => Math.ceil(x * 1000 - 1e-9) / 1000;
+  assert.equal(ceil3(0.255 * PERF_MARGIN), 0.434);
+  assert.equal(ceil3(0.5 * PERF_MARGIN), 0.85); // an exact three-decimal product is not pushed up
+  for (const w of PERF_WORKLOADS) {
+    assert.ok(Number.isFinite(w.local) && w.local > 0, `${w.id} local`);
+    assert.equal(w.ceiling, ceil3(w.local * PERF_MARGIN), w.id);
+  }
 });
 
 test("the comparison interleaves one spawn per engine and round, and judges the medians", () => {
