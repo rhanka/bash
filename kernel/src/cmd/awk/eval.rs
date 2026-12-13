@@ -17,10 +17,17 @@ pub(crate) enum Val {
     Uninit,
     Num(f64),
     Str(u32),
+    Lit(u32),
+    Rec(u32, u32),
 }
 
-fn raw_slice<'a>(pool: &'a [KBytes], _rec0: &'a [u8], _strs: &'a [KBytes], v: Val) -> Option<&'a [u8]> {
-    match v { Val::Str(id) => Some(pool[id as usize].as_slice()), Val::Uninit | Val::Num(_) => None }
+fn raw_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], v: Val) -> Option<&'a [u8]> {
+    match v {
+        Val::Str(id) => Some(pool[id as usize].as_slice()),
+        Val::Lit(id) => Some(strs[id as usize].as_slice()),
+        Val::Rec(s, e) => Some(&rec0[s as usize..e as usize]),
+        Val::Uninit | Val::Num(_) => None,
+    }
 }
 
 fn val_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], budget: &Budget, v: Val, buf: &'a mut KBytes) -> Res<&'a [u8]> {
@@ -333,11 +340,21 @@ impl State {
     fn retain_val(&mut self, v: Val) -> Res<Val> {
         match v {
             Val::Str(id) => { self.str_rc[id as usize] += 1; Ok(v) }
+            Val::Rec(s, e) => {
+                self.tmp_a.clear(); self.tmp_a.try_extend_from_slice(&self.rec0.as_slice()[s as usize..e as usize]).map_err(Fail::Mem)?;
+                let mut tmp = core::mem::replace(&mut self.tmp_a, KBytes::new_in(&self.budget));
+                let r = self.alloc_slot(tmp.as_slice());
+                tmp.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, tmp));
+                Ok(Val::Str(r?))
+            }
             _ => Ok(v),
         }
     }
     fn drop_val(&mut self, v: Val) { if let Val::Str(id) = v { self.free_slot(id); } }
-    fn pin_recs(&mut self, _vals: &mut [Val]) -> Res<()> { Ok(()) }
+    fn pin_recs(&mut self, vals: &mut [Val]) -> Res<()> {
+        for v in vals { if matches!(*v, Val::Rec(_, _)) { *v = self.retain_val(*v)?; } }
+        Ok(())
+    }
     pub(crate) fn set_var_bytes(&mut self, vid: usize, bytes: &[u8]) -> Res<()> {
         let old = self.vars[vid]; self.vars[vid] = Val::Str(self.alloc_slot(bytes)?); self.drop_val(old); Ok(())
     }
@@ -436,16 +453,12 @@ impl State {
         ofs_buf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_b, ofs_buf));
         r
     }
-    fn read_field(&mut self, idx: f64) -> Res<Val> {
+    fn read_field(&self, idx: f64) -> Val {
         let t = f64_trunc(idx);
-        if t.is_nan() || t < 0.0 || t > (usize::MAX as f64) { return Ok(Val::Uninit); }
-        let span = if t == 0.0 { Some((0u32, self.rec0.len() as u32)) } else { self.fields.get((t as usize) - 1).copied() };
-        let Some((s, e)) = span else { return Ok(Val::Uninit); };
-        let mut tmp = core::mem::replace(&mut self.tmp_a, KBytes::new_in(&self.budget));
-        tmp.clear();
-        let r = tmp.try_extend_from_slice(&self.rec0.as_slice()[s as usize..e as usize]).map_err(Fail::Mem).and_then(|_| self.alloc_slot(tmp.as_slice()));
-        tmp.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, tmp));
-        Ok(Val::Str(r?))
+        if t.is_nan() || t < 0.0 { return Val::Uninit; }
+        if t == 0.0 { return Val::Rec(0, self.rec0.len() as u32); }
+        if t > (usize::MAX as f64) { return Val::Uninit; }
+        match self.fields.get((t as usize) - 1) { Some(&(s, e)) => Val::Rec(s, e), None => Val::Uninit }
     }
     fn write_field(&mut self, prog: &Program, idx: f64, val: Val, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let t = f64_trunc(idx);
@@ -612,13 +625,12 @@ impl<'a> Ctx<'a> {
 
 #[inline(never)]
 fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id: u32) -> Res<()> {
-    let budget = st.budget;
     let push_t = |t: &mut KVec<Task>, v: Task| t.try_push(v).map_err(Fail::Mem);
     let push_v = |s: &mut KVec<Val>, v: Val| s.try_push(v).map_err(Fail::Mem);
     match st.prog.exprs[id as usize] {
         Expr::Uninit => push_v(vals, Val::Uninit),
         Expr::Num(n) => push_v(vals, Val::Num(n)),
-        Expr::Str(sid) => { let id = st.st.alloc_slot(st.prog.strs[sid as usize].as_slice())?; push_v(vals, Val::Str(id)) }
+        Expr::Str(sid) => push_v(vals, Val::Lit(sid)),
         Expr::Regex(rid) => { let m = st.match_lit(rid, None)?; push_v(vals, Val::Num(m as u8 as f64)) }
         Expr::Var(vid) => { let v = st.st.retain_val(st.vars[vid as usize])?; push_v(vals, v) }
         Expr::Field(inner) => { push_t(tasks, Task::FieldRead)?; push_t(tasks, Task::Eval(inner)) }
@@ -706,9 +718,9 @@ fn eval_field_or_match(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> Re
             let out = match op {
                 AssignOp::Eq => { st.write_field_val(idx, rhs)?; rhs }
                 AssignOp::Bin(bop) => {
-                    let fv = st.read_field(idx)?;
+                    let fv = st.read_field(idx);
                     let v = Val::Num(apply_arith(bop, to_num(&st.st, st.prog, fv), to_num(&st.st, st.prog, rhs)));
-                    st.st.drop_val(fv); st.st.drop_val(rhs); st.write_field_val(idx, v)?; v
+                    st.st.drop_val(rhs); st.write_field_val(idx, v)?; v
                 }
             };
             push_v(vals, out)
@@ -716,7 +728,7 @@ fn eval_field_or_match(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> Re
         Task::IncField(is_inc, is_post) => {
             let iv = pop_v(vals)?; let idx = to_num(&st.st, st.prog, iv); st.st.drop_val(iv);
             st.st.pin_recs(vals.as_mut_slice())?;
-            let fv = st.read_field(idx)?; let old = to_num(&st.st, st.prog, fv); st.st.drop_val(fv);
+            let fv = st.read_field(idx); let old = to_num(&st.st, st.prog, fv);
             let new = if is_inc { old + 1.0 } else { old - 1.0 };
             st.write_field_val(idx, Val::Num(new))?;
             push_v(vals, Val::Num(if is_post { old } else { new }))
@@ -737,7 +749,7 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, roo
         if st.err_code != 0 { return Ok(Val::Uninit); }
         match task {
             Task::Eval(id) => eval_push(st, vals, tasks, id)?,
-            Task::FieldRead => { let iv = pop_v(vals)?; let n = to_num(&st.st, st.prog, iv); st.st.drop_val(iv); let v = st.read_field(n)?; push_v(vals, v)?; }
+            Task::FieldRead => { let iv = pop_v(vals)?; let n = to_num(&st.st, st.prog, iv); st.st.drop_val(iv); push_v(vals, st.read_field(n))?; }
             Task::Unary(op) => {
                 let v = pop_v(vals)?;
                 let n = match op { UnOp::Plus => to_num(&st.st, st.prog, v), UnOp::Neg => -to_num(&st.st, st.prog, v), UnOp::Not => if is_truthy(&st.st, st.prog, v) { 0.0 } else { 1.0 } };
@@ -799,7 +811,7 @@ fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, li
         return push_out(out, s, lim.max_out);
     }
     match v {
-        Val::Uninit | Val::Str(_) => Ok(()),
+        Val::Uninit | Val::Str(_) | Val::Lit(_) | Val::Rec(_, _) => Ok(()),
         Val::Num(n) => {
             if n.is_nan() { return push_out(out, b"0", lim.max_out); }
             if n.is_infinite() {
