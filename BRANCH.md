@@ -43,9 +43,18 @@ tests and parity cases 30–33.
 
 ## Feedback Loop
 - Size measurements (`kernel.core.wasm` gzip-9 via `gzip -9c`): S6 baseline `550176` B; S7 measured
-  value and delta recorded below once the slice is green.
-- Slice acceptance: cases 30–33 strict, S7 unit tests, registry count update, `size-gate.mjs`
-  rules R4/R6/R10 under their existing ceilings.
+  `561797` B (`1401577` B raw), delta `+11621` B against the SZ-0a `core` cap of `570839` B.
+- `make size` (`SIZE_BASE_ROOT=tmp/size-base`, base `origin/main` `522d43da1`, G-0 bootstrap because
+  `main` still predates `size-budget.json`): `eager` `22477`/`23501`, `lazy` `9510`/`9530`, `core`
+  `561267`/`570839`, `js-graph` `31987`/`33031`, `p-total` `672754`/`683370`, `p-cold`
+  `583744`/`594340`, every row `ok`, `size gate: OK`. No cap, ceiling or budget file changed; the
+  G-0 path skips the no-growth `compareBase` judge, which `main` cannot run yet.
+- Named core rules on that build: `r1=44/49`, `r3=41/61`, `r5=0/6`, `r6=21/21`, `r10=266/266`;
+  `R4` panic sites `3573/3599` (`+0` vs the S6 baseline `3573`).
+- Slice acceptance: cases 30–33 strict (`test/parity/l9a2-s7.test.mjs`, 6/6), 5 `find::` unit tests,
+  `cmd::tests` registry plus the `find` registry/coverage assertions (`355` features).
+- Slice width: about `1400` hand-written lines against the `930` the spec planned for S7; the excess
+  is the expression parser, the resumable walk and their unit tests.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
