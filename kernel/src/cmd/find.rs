@@ -685,3 +685,131 @@ impl Find {
         }
         total
     }
+
+    fn push_node(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], tag: u32) -> Result<(), Fail> {
+        let mut slot = KBytes::new_in(ctx.live_budget());
+        slot.try_extend_from_slice(display)?;
+        self.stack.try_push((slot, tag))?;
+        ctx.charge_work(1)
+    }
+
+    /// Handles one popped entry: counts it, then asks the VFS for what the expression needs.
+    fn pop_node(&mut self, ctx: &mut CmdCtx<'_>, node: (KBytes, u32)) -> Result<(), Fail> {
+        if tag_post(node.1) {
+            self.pending = Some(node);
+            self.stat_done = true;
+            self.read_done = true;
+            self.phase = PH_NODE;
+            return Ok(());
+        }
+        self.count_node(ctx, tag_depth(node.1))?;
+        self.pending = Some(node);
+        self.stat_done = false;
+        self.read_done = false;
+        self.phase = PH_NODE;
+        Ok(())
+    }
+
+    /// Advances the pending entry through its metadata and listing phases, then evaluates it.
+    #[inline(never)]
+    fn step_node(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let Some((display, tag)) = self.pending.as_ref() else {
+            self.phase = PH_WALK;
+            return Ok(());
+        };
+        let (kind, depth) = (tag_kind(*tag), tag_depth(*tag));
+        if self.has_empty && !self.stat_done {
+            let path = self.vpath(display.as_slice(), ctx.live_budget())?;
+            let access = VfsAccess::stat(ctx, path.as_slice(), false)?;
+            self.probe = Some(access);
+            self.probe_tag = PT_STAT;
+            return Ok(());
+        }
+        let descend = kind == Kind::Dir && depth < self.maxdepth;
+        if kind == Kind::Dir && (descend || self.has_empty) && !self.read_done {
+            let path = self.vpath(display.as_slice(), ctx.live_budget())?;
+            let access = VfsAccess::read_dir(ctx, path.as_slice(), false)?;
+            self.probe = Some(access);
+            self.probe_tag = PT_READ;
+            return Ok(());
+        }
+        self.finish_node(ctx)
+    }
+
+    /// Evaluates the pending entry in its result phase and queues its children (§5.1, §5.4).
+    #[inline(never)]
+    fn finish_node(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let Some((display, tag)) = self.pending.take() else {
+            self.phase = PH_WALK;
+            return Ok(());
+        };
+        let (kind, depth) = (tag_kind(tag), tag_depth(tag));
+        let empty = tag_empty(tag);
+        let post = tag_post(tag);
+        let descend = kind == Kind::Dir && depth < self.maxdepth;
+        // `-depth` evaluates a descended directory once, at its post marker (§5.1).
+        let late = self.post && !post && descend;
+        if !late {
+            self.eval_node(ctx, display.as_slice(), kind, depth, empty)?;
+        }
+        if descend && !post {
+            if self.post {
+                let tag = node_tag(depth, kind, empty, true);
+                self.push_node(ctx, display.as_slice(), tag)?;
+            }
+            let b = ctx.live_budget().clone();
+            // The entries are sorted by name and popped from the end, so the last name is queued
+            // first and the stack pops the first name first.
+            while let Some((name, kind)) = self.entries.pop() {
+                let child = child_display(display.as_slice(), name.as_slice(), &b)?;
+                let tag = node_tag(depth + 1, kind, false, false);
+                self.stack.try_push((child, tag))?;
+                ctx.charge_work(1)?;
+            }
+        }
+        self.entries.clear();
+        self.phase = PH_WALK;
+        Ok(())
+    }
+
+    /// Runs the result phase of one entry: the compiled expression, then the implicit or explicit print.
+    #[inline(never)]
+    fn eval_node(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        display: &[u8],
+        kind: Kind,
+        depth: u32,
+        empty: bool,
+    ) -> Result<(), Fail> {
+        if depth < self.mindepth {
+            return Ok(());
+        }
+        if self.prog.is_empty() {
+            if !self.has_action {
+                return self.print(ctx, display, false);
+            }
+            return Ok(());
+        }
+        self.stats.eval_calls = self.stats.eval_calls.saturating_add(1);
+        let mut actions = KVec::<(KBytes, u32)>::new_in(ctx.live_budget());
+        let matched = eval_prog(self.prog.as_slice(), self.globs.as_slice(), ctx, display, kind, empty, &mut actions)?;
+        if self.has_action {
+            for action in actions.as_slice() {
+                let zero = op_of(action.1) == OP_PRINT0;
+                self.print(ctx, display, zero)?;
+            }
+            return Ok(());
+        }
+        if matched {
+            self.print(ctx, display, false)?;
+        }
+        Ok(())
+    }
+
+    fn print(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], zero: bool) -> Result<(), Fail> {
+        ctx.stdout(display)?;
+        ctx.stdout(if zero { b"\0".as_slice() } else { b"\n".as_slice() })?;
+        self.stats.results_found = self.stats.results_found.saturating_add(1);
+        Ok(())
+    }
