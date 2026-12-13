@@ -36,4 +36,4 @@ Land slice S6 of lot L16a-2 (`spec/lots/L16a-2.md` §2–§9): option parser, re
   - [x] Add `test/parity/l16a2.test.mjs`, `test/l16a2-direct.test.mjs`, and registry updates.
 - [x] **Lot 3 — Final validation**
   - [x] Merged `origin/main` (`25a5b9e466`); `cargo test --release --lib cmd::` (65/65) and `node --test` (`l1b-exec`, `l2`, `parity/l16a2` 20/20 strict + 4 Group D controls, `l16a2-direct` 4/4, `parity/l9b-s3`) pass.
-  - [x] Core size: `1,355,810` B raw (+24,723 B vs S5 / +25,181 B vs `origin/main`), `543,483` B `gzip -9c` (+10,174 B vs S5), `543,598` B gate gz (under `570,839` B cap); R4 `3,511/3,599` (+0), R1 `42/49`, R3 `41/61`, R5 `0/6`, R6 `21/21`, R10 `266/266`.
+  - [x] Core size: `1,351,572` B raw (+20,485 B vs S5 / +20,943 B vs `origin/main`), `542,863` B `gzip -9c` (+9,554 B vs S5), `542,445` B gate gz (+9,823 B vs S5, under `570,839` B cap); R4 `3,511/3,599` (+0), R1 `42/49`, R3 `41/61`, R5 `0/6`, R6 `21/21`, R10 `266/266`.
