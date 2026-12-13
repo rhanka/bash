@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-08-stdin",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo hi | sed p"
+    },
+    {
+      "script": "echo hi | sed p - a.txt"
+    },
+    {
+      "script": "sed -n '$p' - < a.txt"
+    },
+    {
+      "script": "sed p - - < a.txt"
+    },
+    {
+      "script": "sed - a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "standard input operands"
+}

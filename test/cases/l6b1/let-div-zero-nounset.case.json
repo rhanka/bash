@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/let-div-zero-nounset",
+  "steps": [
+    {
+      "script": "x=7; let 'x/0'; echo \"1:$?:$x\"; let 'x%0'; echo \"2:$?:$x\"; let 'x=x/0'; echo \"3:$?:$x\"; let 'y=1/0'; echo \"4:$?:${y-unset}\"; set -u; let 'novar + 1'; echo \"5:$?\"; let 'newvar=3'; echo \"6:$?:$newvar\"; set +u; echo done"
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "let"
+  ],
+  "title": "let division by zero diagnostics and nounset read versus assignment"
+}

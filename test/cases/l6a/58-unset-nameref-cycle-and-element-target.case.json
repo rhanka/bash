@@ -1,0 +1,15 @@
+{
+  "id": "l6a/58-unset-nameref-cycle-and-element-target",
+  "title": "unset: a cyclic nameref chain targets the operand itself, an element target is a no-op",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "declare -n a=b b=a; unset a; echo \"s:$?:a=[${a-u}] b=[${b-u}]\""
+    },
+    {
+      "script": "arr=(x y z); declare -n r=\"arr[2]\"; unset r; echo \"s:$? r=[${r-u}] arr=${arr[*]}\""
+    }
+  ]
+}

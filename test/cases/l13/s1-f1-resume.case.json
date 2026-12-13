@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-f1-resume",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\n' | sed -n 's/a/A/;p'"
+    },
+    {
+      "script": "printf 'a\\nb\\n' | sed -n 's/a/A/gp'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed -n '2{p}'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "a cycle keeps its pattern space across a yield"
+}

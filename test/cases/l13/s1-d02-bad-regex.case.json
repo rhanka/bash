@@ -1,0 +1,30 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-2",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-d02-bad-regex",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo abc | sed 's/\\(a/x/'; echo $?"
+    },
+    {
+      "script": "sed -E -n '/(/p' a.txt"
+    },
+    {
+      "script": "sed -n '/[z-a]/p' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "invalid regular expressions are diagnosed"
+}

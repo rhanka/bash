@@ -1,0 +1,18 @@
+{
+  "id": "l6a/14-unset-arrays-and-namerefs",
+  "title": "unset: indexed and associative subscripts, namerefs",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "a=(zero one two three); unset 'a[1]'; unset 'a[-1]'; echo \"${!a[*]}:${a[*]}\"; unset 'a[@]'; echo \"${#a[@]}\"; b=(1 2); unset 'b[*]'; echo \"${#b[@]}\""
+    },
+    {
+      "script": "declare -A d=([plain]=1 ['lit']=2 ['@']=at [\"1],a[1\"]=3); k='1],a[1'; unset -v 'd[plain]' \"d['lit']\" \"d['@']\" 'd[\"$k\"]'; echo \"${#d[@]}\"; declare -A d2=(['@']=at [k]=v); unset 'd2[@]'; echo \"${#d2[@]}\""
+    },
+    {
+      "script": "t=val; declare -n r=t; unset r; echo \"[${t-u}]|${r@a}\"; declare -n dng=missing; unset dng; echo \"dng:$?:${dng@a}\""
+    }
+  ]
+}
