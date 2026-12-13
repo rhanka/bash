@@ -96,6 +96,12 @@ mod program_tests;
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
 #[cfg(test)]
+#[path = "let_tests.rs"]
+mod let_tests;
+#[cfg(test)]
+#[path = "getopts_tests.rs"]
+mod getopts_tests;
+#[cfg(test)]
 #[path = "trap_tests.rs"]
 mod trap_tests;
 #[cfg(test)]
@@ -2245,6 +2251,8 @@ impl Fiber {
                 }
             }
             b"test" => return self.exec_test_builtin(args, false).map(Some),
+            b"let" => return self.exec_let_builtin(args).map(Some),
+            b"getopts" => return self.exec_getopts_builtin(args).map(Some),
             b"history" => return self.exec_history_builtin(args).map(|()| Some(Flow::Next)),
             b"complete" | b"compopt" => return self.exec_complete_builtin(args, name == b"compopt").map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
