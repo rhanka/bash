@@ -246,6 +246,7 @@ fn cached_regex<'a>(
     Ok(re_slot.get_mut(0))
 }
 
+#[inline(never)]
 fn push_span(fields: &mut KVec<(u32, u32)>, a: usize, b: usize, max_e: u64, budget: &Budget) -> Res<()> {
     if (fields.len() as u64) >= max_e {
         return Err(raw_limit(budget, b"awk: field element", max_e, false, "maxArrayElements"));
@@ -265,6 +266,9 @@ fn check_str(len: usize, max_str: u64, budget: &Budget) -> Res<()> {
     Ok(())
 }
 
+#[inline(never)]
+pub(crate) fn rel_bytes(b: &mut KBytes) { b.clear(); b.shrink_to_fit(); }
+
 impl State {
     #[inline(never)]
     pub(crate) fn idle(budget: &Budget) -> Self {
@@ -281,18 +285,18 @@ impl State {
         }
     }
     pub(crate) fn release(&mut self) {
-        self.vars.clear(); self.vars.shrink_to_fit(); self.rec0.clear(); self.rec0.shrink_to_fit();
+        self.vars.clear(); self.vars.shrink_to_fit();
         self.fields.clear(); self.fields.shrink_to_fit(); self.lit_re.clear(); self.lit_re.shrink_to_fit();
         self.lit_re_idx.clear(); self.lit_re_idx.shrink_to_fit(); self.dyn_re.clear(); self.dyn_re.shrink_to_fit();
-        self.dyn_pat.clear(); self.dyn_pat.shrink_to_fit(); self.fs_re.clear(); self.fs_re.shrink_to_fit();
-        self.fs_pat.clear(); self.fs_pat.shrink_to_fit(); self.range_on.clear(); self.range_on.shrink_to_fit();
+        self.fs_re.clear(); self.fs_re.shrink_to_fit(); self.range_on.clear(); self.range_on.shrink_to_fit();
         self.vals.clear(); self.vals.shrink_to_fit(); self.tasks.clear(); self.tasks.shrink_to_fit();
         self.print_vals.clear(); self.print_vals.shrink_to_fit();
-        while let Some(mut s) = self.str_pool.pop() { s.clear(); s.shrink_to_fit(); core::mem::forget(s); }
+        while let Some(mut s) = self.str_pool.pop() { rel_bytes(&mut s); core::mem::forget(s); }
         self.str_pool.shrink_to_fit(); self.str_rc.clear(); self.str_rc.shrink_to_fit(); self.str_free.clear(); self.str_free.shrink_to_fit();
-        self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit(); self.tmp_rec.clear(); self.tmp_rec.shrink_to_fit();
-        self.tmp_a.clear(); self.tmp_a.shrink_to_fit(); self.tmp_b.clear(); self.tmp_b.shrink_to_fit();
-        self.out.clear(); self.out.shrink_to_fit(); self.err_msg.clear(); self.err_msg.shrink_to_fit();
+        self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit();
+        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg] {
+            rel_bytes(b);
+        }
     }
     fn alloc_slot(&mut self, bytes: &[u8]) -> Res<u32> {
         let id = if let Some(ix) = self.str_free.pop() { ix } else {
@@ -336,11 +340,12 @@ impl State {
         match v {
             Val::Str(id) => { self.str_rc[id as usize] += 1; Ok(v) }
             Val::Rec(s, e) => {
-                self.tmp_a.clear(); self.tmp_a.try_extend_from_slice(&self.rec0.as_slice()[s as usize..e as usize]).map_err(Fail::Mem)?;
-                let mut tmp = core::mem::replace(&mut self.tmp_a, KBytes::new_in(&self.budget));
-                let r = self.alloc_slot(tmp.as_slice());
-                tmp.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, tmp));
-                Ok(Val::Str(r?))
+                let id = self.alloc_slot(b"")?;
+                if let Err(err) = self.str_pool[id as usize].try_extend_from_slice(&self.rec0.as_slice()[s as usize..e as usize]) {
+                    self.free_slot(id);
+                    return Err(Fail::Mem(err));
+                }
+                Ok(Val::Str(id))
             }
             _ => Ok(v),
         }
@@ -501,14 +506,9 @@ impl State {
         Ok(())
     }
     fn print_rec0(&mut self, prog: &Program) -> Res<()> {
-        let mut buf = core::mem::replace(&mut self.tmp_a, KBytes::new_in(&self.budget));
-        let r = (|| -> Res<()> {
-            let ors = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_ORS], &mut buf)?;
-            push_out(&mut self.out, self.rec0.as_slice(), self.limits.max_out)?;
-            push_out(&mut self.out, ors, self.limits.max_out)
-        })();
-        buf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, buf));
-        r
+        let ors = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_ORS], &mut self.tmp_a)?;
+        push_out(&mut self.out, self.rec0.as_slice(), self.limits.max_out)?;
+        push_out(&mut self.out, ors, self.limits.max_out)
     }
 }
 
