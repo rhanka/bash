@@ -143,6 +143,8 @@ impl Program {
     }
 }
 
+type PRes<T> = Result<T, ()>;
+
 struct Parser<'a> {
     lex: lex::Lexer<'a>,
     src: &'a [u8],
@@ -156,17 +158,14 @@ struct Parser<'a> {
     rec: u16,
     prog: &'a mut Program,
     work: &'a mut dyn FnMut(u64) -> Res<()>,
+    fail: &'a mut Fail,
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a [u8], budget: &'a Budget, caps: &'a Caps, prog: &'a mut Program, work: &'a mut dyn FnMut(u64) -> Res<()>) -> Res<Self> {
-        work((src.len() as u64).div_ceil(256).max(1))?;
-        let mut lex = lex::Lexer::new(src);
-        let mut cur_text = KBytes::new_in(budget);
-        let cur = lex.next_token(&mut cur_text).map_err(Fail::Mem)?;
-        prog.var_count = BUILTIN_VARS.len() as u32;
-        Ok(Self { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, prog, work })
-    }
+    #[inline(never)]
+    fn set_fail(&mut self, f: Fail) { *self.fail = f; }
+    fn mem<T>(&mut self, r: Result<T, MemError>) -> PRes<T> { r.map_err(|e| self.set_fail(Fail::Mem(e))) }
+    fn res<T>(&mut self, r: Res<T>) -> PRes<T> { r.map_err(|f| self.set_fail(f)) }
     #[inline(never)]
     fn op(&mut self, n: u64) -> Res<()> {
         if self.ops.saturating_add(n) > self.caps.ops {
@@ -251,98 +250,102 @@ impl<'a> Parser<'a> {
     }
     /// Parses a whole AWK program: BEGIN rules, pattern/action rules, and END rules.
     #[inline(never)]
-    fn program(&mut self) -> Res<()> {
+    fn program(&mut self) -> PRes<()> {
         use lex::Kind::*;
         loop {
-            while matches!(self.cur.kind, Newline | Semicolon) { self.advance()?; self.op(1)?; }
+            while matches!(self.cur.kind, Newline | Semicolon) { let r = self.advance(); self.res(r)?; let r = self.op(1); self.res(r)?; }
             match self.cur.kind {
-                Eof => { self.advance()?; return Ok(()); }
+                Eof => { let r = self.advance(); self.res(r)?; return Ok(()); }
                 Begin => {
-                    self.advance()?; self.op(1)?; self.skip_newlines()?;
+                    let r = self.advance(); self.res(r)?; let r = self.op(1); self.res(r)?; let r = self.skip_newlines(); self.res(r)?;
                     let block = self.block()?;
-                    self.prog.begins.try_push(block).map_err(Fail::Mem)?;
+                    let r = self.prog.begins.try_push(block); self.mem(r)?;
                 }
                 End => {
-                    self.advance()?; self.op(1)?; self.skip_newlines()?;
+                    let r = self.advance(); self.res(r)?; let r = self.op(1); self.res(r)?; let r = self.skip_newlines(); self.res(r)?;
                     let block = if self.cur.is(LBrace) { self.block()? } else {
-                        let start = u32::try_from(self.prog.stmts.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                        self.prog.stmts.try_push(Stmt::Print(0, 0)).map_err(Fail::Mem)?;
+                        let start = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
+                        let r = self.prog.stmts.try_push(Stmt::Print(0, 0)); self.mem(r)?;
                         (start, 1)
                     };
-                    self.prog.ends.try_push(block).map_err(Fail::Mem)?;
+                    let r = self.prog.ends.try_push(block); self.mem(r)?;
                 }
                 LBrace => {
                     let block = self.block()?;
-                    self.prog.rules.try_push(Rule { pat: Pat::All, action: Some(block) }).map_err(Fail::Mem)?;
+                    let r = self.prog.rules.try_push(Rule { pat: Pat::All, action: Some(block) }); self.mem(r)?;
                 }
                 _ => {
-                    let p1 = self.parse_expr(0, false)?;
-                    let pat = if self.cur.is(Comma) { self.advance()?; self.skip_newlines()?; Pat::Range(p1, self.parse_expr(0, false)?) } else { Pat::Expr(p1) };
-                    self.skip_newlines()?;
+                    let p1 = self.parse_expr(0, false); let p1 = self.res(p1)?;
+                    let pat = if self.cur.is(Comma) {
+                        let r = self.advance(); self.res(r)?; let r = self.skip_newlines(); self.res(r)?;
+                        let p2 = self.parse_expr(0, false); Pat::Range(p1, self.res(p2)?)
+                    } else { Pat::Expr(p1) };
+                    let r = self.skip_newlines(); self.res(r)?;
                     let action = if self.cur.is(LBrace) { Some(self.block()?) } else { None };
-                    self.prog.rules.try_push(Rule { pat, action }).map_err(Fail::Mem)?;
+                    let r = self.prog.rules.try_push(Rule { pat, action }); self.mem(r)?;
                 }
             }
         }
     }
-    fn block(&mut self) -> Res<(u32, u16)> {
+    fn block(&mut self) -> PRes<(u32, u16)> {
         use lex::Kind::*;
         if !self.cur.is(LBrace) {
-            return Err(self.unexpected(&self.cur));
+            let f = self.unexpected(&self.cur); self.set_fail(f); return Err(());
         }
-        self.enter()?;
-        self.advance()?;
-        self.op(1)?;
-        let start = u32::try_from(self.prog.stmts.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        let r = self.enter(); self.res(r)?;
+        let r = self.advance(); self.res(r)?;
+        let r = self.op(1); self.res(r)?;
+        let start = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
         let mut count = 0u16;
         loop {
             while matches!(self.cur.kind, Newline | Semicolon) {
-                self.advance()?;
-                self.op(1)?;
+                let r = self.advance(); self.res(r)?;
+                let r = self.op(1); self.res(r)?;
             }
             match self.cur.kind {
                 RBrace => {
-                    self.advance()?;
-                    self.op(1)?;
+                    let r = self.advance(); self.res(r)?;
+                    let r = self.op(1); self.res(r)?;
                     self.depth -= 1;
                     return Ok((start, count));
                 }
-                Eof => return Err(self.expected("RBRACE, got ", &self.cur)),
+                Eof => { let f = self.expected("RBRACE, got ", &self.cur); self.set_fail(f); return Err(()); }
                 _ => {
                     let stmt = self.stmt()?;
-                    self.prog.stmts.try_push(stmt).map_err(Fail::Mem)?;
-                    count = count.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
+                    let r = self.prog.stmts.try_push(stmt); self.mem(r)?;
+                    count = self.mem(count.checked_add(1).ok_or(MemError::Overflow))?;
                 }
             }
         }
     }
-    fn stmt(&mut self) -> Res<Stmt> {
+    fn stmt(&mut self) -> PRes<Stmt> {
         if self.cur.is(lex::Kind::Print) {
             return self.print_stmt();
         }
-        Ok(Stmt::Expr(self.parse_expr(0, false)?))
+        let e = self.parse_expr(0, false);
+        Ok(Stmt::Expr(self.res(e)?))
     }
     #[inline(never)]
-    fn print_stmt(&mut self) -> Res<Stmt> {
+    fn print_stmt(&mut self) -> PRes<Stmt> {
         use lex::Kind::*;
-        self.advance()?;
-        self.op(1)?;
-        let start = u32::try_from(self.prog.print_args.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        let r = self.advance(); self.res(r)?;
+        let r = self.op(1); self.res(r)?;
+        let start = self.mem(u32::try_from(self.prog.print_args.len()).map_err(|_| MemError::Overflow))?;
         let mut count = 0u16;
         if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
             loop {
-                let e = self.parse_expr(0, true)?;
-                self.prog.print_args.try_push(e).map_err(Fail::Mem)?;
-                count = count.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
+                let e = self.parse_expr(0, true); let e = self.res(e)?;
+                let r = self.prog.print_args.try_push(e); self.mem(r)?;
+                count = self.mem(count.checked_add(1).ok_or(MemError::Overflow))?;
                 if self.cur.is(Comma) {
-                    self.advance()?;
-                    self.skip_newlines()?;
+                    let r = self.advance(); self.res(r)?;
+                    let r = self.skip_newlines(); self.res(r)?;
                     continue;
                 }
                 break;
             }
         }
-        self.op(1)?;
+        let r = self.op(1); self.res(r)?;
         Ok(Stmt::Print(start, count))
     }
     fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
@@ -523,8 +526,16 @@ pub(crate) fn intern_var_name(prog: &mut Program, name: &[u8], budget: &Budget) 
 
 #[inline(never)]
 pub(crate) fn parse_program(src: &[u8], budget: &Budget, caps: &Caps, prog: &mut Program, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
-    let mut p = Parser::new(src, budget, caps, prog, work)?;
-    p.program()
+    work((src.len() as u64).div_ceil(256).max(1))?;
+    let mut lex = lex::Lexer::new(src);
+    let mut cur_text = KBytes::new_in(budget);
+    let cur = lex.next_token(&mut cur_text).map_err(Fail::Mem)?;
+    prog.var_count = BUILTIN_VARS.len() as u32;
+    let mut fail = Fail::Output;
+    let mut p = Parser { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, prog, work, fail: &mut fail };
+    let r = p.program();
+    if r.is_err() { return Err(fail); }
+    Ok(())
 }
 
 /// Temporary native test entry for S1-S3 (spec section 2): parse and run `src`
