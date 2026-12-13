@@ -41,9 +41,15 @@ argv through the existing resolver/builtin/invoke paths and hands the wrapper ex
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+- `L9a2S1-EX1` (conditional paths `DIVERGENCES.md` and `test/parity/exclusions.json`, review 163 R2
+  finding 1, conductor instruction): reason — L9a-2 §1.4 needs a published divergence and parity
+  exclusion for an observable difference this slice cannot close. Impact — one new `V64` row and one
+  new `divergences` entry, no budget, gate or behaviour change. Rollback — revert both files; the
+  recorded case then fails parity, which is the pre-registration state.
 - subagent/agent: `blocked` on L6a-3 `exec_script` / `enter_child_program` / `Frame::ScriptEnd`:
-  absent on this base, so `Dispatch::Script` still reports 127 and `command`/`builtin`/`exec` remain
-  unimplemented (L6a owns them). Reported in `tmp/REPORT.md`, no local workaround.
+  absent on this base, so `Dispatch::Script` reports 127 and `command`/`builtin`/`exec` remain
+  unimplemented (L6a owns them). Registered as divergence `V64` (`pending-l6a-3`) with the recorded
+  case `test/cases/l9a2-s1/path-lookup-order.*` and the exclusion entry, per L9a-2 §1.4.
 - conductor/owner: `clarification` on the core gzip delta: S1 costs +3.8 KiB against the base CI
   build, above the 1.5 KiB planning stop line and above the no-growth row. The PR rows pass under
   the existing caps; only the conductor can raise or re-scope.
@@ -52,13 +58,19 @@ argv through the existing resolver/builtin/invoke paths and hands the wrapper ex
   is fixed forward; findings 2–4 describe behaviour this slice already had, now pinned by direct
   tests and by the recorded child-scope case. No divergence row, no exclusion row, no size raise.
   Finding 1's ordering claim holds for the reference, but the divergence it points at sits in the
-  top-level `dispatch()`: recorded probes show just-bash resolving a `PATH` script before a regular
-  builtin (`echo` shadowed by an executable `/work/echo`) and after a special one (`export`
-  unaffected), while this kernel has always run `PRE` → functions → `POST` → `LOOK` and the nested
-  path mirrors it on purpose (§3.1 runs the same resolver). Moving `LOOK` ahead of `POST` belongs to
-  `dispatch()` and to the lot that can run a VFS script (`Dispatch::Script`, L6a-3); inside
-  `step_nested` alone it would make `__nested echo` disagree with `echo` in the same shell, and
-  before L6a-3 every shadowed regular builtin would answer 127 instead of running.
+  top-level `dispatch()`: recorded probes show just-bash resolving a `PATH` script before the
+  commands this kernel resolves through its registry (`echo`, `pwd` shadowed by an executable
+  `/work/echo`) and after a special one (`export` unaffected), while regular builtins (`test`,
+  `type`) win in both engines. Moving `LOOK` ahead of `POST` belongs to `dispatch()` and to the lot
+  that can run a VFS script (`Dispatch::Script`, L6a-3); inside `step_nested` alone it would make
+  `__nested echo` disagree with `echo` in the same shell.
+- conductor/gpt: review `review-163-r2-gpt` filed two blocking findings. Finding 2 (child `EXIT`
+  traps discarded on `Frame::Nested`) is a real defect and is fixed (§3.1 resolves traps inside the
+  active child scope); finding 1's observable part is the missing L6a-3 dispatch, now registered as
+  `V64` with the recorded case and the exclusion entry. No dispatch reorder, no cap raised.
+  The round-2 note on the `fd_sched` `CmdPoll::Request` arm has no producer on this base (the only
+  requester is the test-only `__nested`, which a child scope cannot resolve), so that regression
+  lands with S3/S4, whose `env`/`xargs` are the first registered requesters.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -95,3 +107,16 @@ argv through the existing resolver/builtin/invoke paths and hands the wrapper ex
         its `maxExecDepth` charge are restored (tests 09, 10).
   - [x] Recorded case `test/cases/l9a2-s1/child-scope-return-and-state.*` pins the child-scope
         return/exit/state semantics on the just-bash 3.6.0 oracle.
+- [x] **Lot 7 — Review 163 R2 (blocking findings)**
+  - [x] Finding 2: `exit_fire_for` never recognised `Frame::Nested`, so a trap the child scope set
+        was dropped by the `N_END` restore. `step_nested` now runs the child's `EXIT` action with
+        the child's status before it restores the wrapper's trap table (test 12:
+        `child-exit:3`, `wrapper:3`, then the parent trap at script end only).
+  - [x] Finding 1: L6a-3 is absent, so no dispatch order changes here. Registered `V64`
+        (`pending-l6a-3`) in `DIVERGENCES.md`, the `test/parity/exclusions.json` entry and the
+        recorded `test/cases/l9a2-s1/path-lookup-order.*` case (exception `L9a2S1-EX1`), with exact
+        kernel assertions in `div_v64_executable_files_wait_for_l6a_3` and its negative controls
+        (`type`/`export` builtins and a non-executable file agree with the oracle).
+  - [x] The R2 note on partial-read cursors has no reachable command on this base (`read` and
+        `mapfile` are still unimplemented PRE entries, and `head` pulls whole input chunks), so the
+        shared-cursor evidence stays test 07; noted in `tmp/REPORT-fix-r2.md`.
