@@ -1,6 +1,6 @@
 {
   "case": "l14a-s2/12a-print-and-ofmt",
-  "caseHash": "45298dc119e3e7e4a41d0d98d52bfaddd9325d4a0cf6555487a0ca300e8d03ae",
+  "caseHash": "3cfc7e5a2994c1b5e9f723f7a439d0a3eb389442adecdba1394194a2038eba17",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -139,6 +139,28 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "3 4\n1 1.25\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "LC_ALL": "C",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1 []\n"
     }
   ]
 }
