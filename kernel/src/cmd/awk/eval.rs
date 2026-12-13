@@ -503,6 +503,21 @@ fn eval_expr(st: &mut State<'_>, root: u32) -> Res<Val> {
     pop_v(&mut vals)
 }
 
+fn decode_line(mut raw: &[u8], budget: &Budget) -> Res<KBytes> {
+    let mut out = KBytes::new_in(budget);
+    while !raw.is_empty() {
+        match core::str::from_utf8(raw) {
+            Ok(s) => { out.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem)?; break; }
+            Err(e) => {
+                out.try_extend_from_slice(&raw[..e.valid_up_to()]).map_err(Fail::Mem)?;
+                out.try_extend_from_slice("\u{fffd}".as_bytes()).map_err(Fail::Mem)?;
+                raw = &raw[e.valid_up_to() + e.error_len().unwrap_or(raw.len() - e.valid_up_to())..];
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, budget: &Budget) -> Res<()> {
     match v {
         Val::Uninit => Ok(()),
@@ -526,36 +541,58 @@ fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, budget: &Budget) -> Res<()>
     }
 }
 
-pub(crate) fn execute(budget: &Budget, prog: &Program) -> Res<KBytes> {
+fn run_blocks(st: &mut State<'_>, blocks: &[(u32, u16)], budget: &Budget) -> Res<Option<(i32, KBytes, KBytes)>> {
+    for &(s, c) in blocks {
+        st.run_block(s, c)?;
+        if let Some((code, msg)) = st.err.take() {
+            return Ok(Some((code, core::mem::replace(&mut st.out, KBytes::new_in(budget)), msg)));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])]) -> Res<(i32, KBytes, KBytes)> {
     let mut vars: KVec<Val> = KVec::with_capacity_in(prog.vars.len(), budget).map_err(Fail::Mem)?;
-    let init: [&[u8]; 4] = [b" ", b"\n", b"%.6g", b"%.6g"];
+    let argc = if sources.is_empty() || (sources.len() == 1 && sources[0].0.is_empty()) { 1.0 } else { (sources.len() + 1) as f64 };
     for i in 0..prog.vars.len() {
-        let v = match init.get(i) {
-            Some(b) => Val::Str(bytes_in(b, budget).map_err(Fail::Mem)?),
-            None => Val::Uninit,
+        let v = match i {
+            VAR_OFS | VAR_FS => Val::Str(bytes_in(b" ", budget).map_err(Fail::Mem)?),
+            VAR_ORS => Val::Str(bytes_in(b"\n", budget).map_err(Fail::Mem)?),
+            VAR_OFMT => Val::Str(bytes_in(b"%.6g", budget).map_err(Fail::Mem)?),
+            VAR_SUBSEP => Val::Str(bytes_in(b"\x1c", budget).map_err(Fail::Mem)?),
+            VAR_RSTART | VAR_NR | VAR_FNR | VAR_NF => Val::Num(0.0),
+            VAR_RLENGTH => Val::Num(-1.0),
+            VAR_ARGC => Val::Num(argc),
+            VAR_FILENAME => Val::Str(KBytes::new_in(budget)),
+            _ => Val::Uninit,
         };
         vars.try_push(v).map_err(Fail::Mem)?;
     }
-    let mut out = KBytes::new_in(budget);
-    for &(start, count) in prog.begins.iter() {
-        for stmt in &prog.stmts.as_slice()[start as usize..start as usize + count as usize] {
-            match *stmt {
-                Stmt::Expr(eid) => { let _ = eval_expr(budget, prog, vars.as_mut_slice(), eid)?; }
-                Stmt::Print(pstart, pcount) => {
-                    let mut evaluated: KVec<Val> = KVec::with_capacity_in(pcount as usize, budget).map_err(Fail::Mem)?;
-                    for &eid in &prog.print_args.as_slice()[pstart as usize..pstart as usize + pcount as usize] {
-                        let v = eval_expr(budget, prog, vars.as_mut_slice(), eid)?;
-                        evaluated.try_push(v).map_err(Fail::Mem)?;
-                    }
-                    let (ofs, ors, ofmt) = (to_bytes(&vars[0], budget)?, to_bytes(&vars[1], budget)?, to_bytes(&vars[2], budget)?);
-                    for (i, v) in evaluated.iter().enumerate() {
-                        if i > 0 { out.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
-                        print_val(v, ofmt.as_slice(), &mut out, budget)?;
-                    }
-                    out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)?;
-                }
+    let mut lit_re: KVec<Option<Option<CompiledRegex>>> = KVec::with_capacity_in(prog.regexes.len(), budget).map_err(Fail::Mem)?;
+    for _ in 0..prog.regexes.len() { lit_re.try_push(None).map_err(Fail::Mem)?; }
+    let mut st = State { budget, prog, vars, rec0: KBytes::new_in(budget), fields: KVec::new_in(budget), lit_re, dyn_re: None, fs_re: None, out: KBytes::new_in(budget), err: None };
+    if let Some(r) = run_blocks(&mut st, prog.begins.as_slice(), budget)? { return Ok(r); }
+    if !prog.rules.is_empty() || !prog.ends.is_empty() {
+        let mut range_on: KVec<bool> = KVec::with_capacity_in(prog.rules.len(), budget).map_err(Fail::Mem)?;
+        for _ in 0..prog.rules.len() { range_on.try_push(false).map_err(Fail::Mem)?; }
+        let empty_stdin: [(&[u8], &[u8]); 1] = [(b"", b"")];
+        for &(name, raw) in if sources.is_empty() { empty_stdin.as_slice() } else { sources } {
+            st.vars[VAR_FILENAME] = Val::Str(bytes_in(name, budget).map_err(Fail::Mem)?);
+            st.vars[VAR_FNR] = Val::Num(0.0);
+            let (data, mut pos) = (raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw), 0usize);
+            while pos < data.len() {
+                let end = data[pos..].iter().position(|&b| b == b'\n').map_or(data.len(), |i| pos + i);
+                st.rec0 = decode_line(&data[pos..end], budget)?;
+                pos = if end < data.len() { end + 1 } else { data.len() };
+                st.vars[VAR_NR] = Val::Num(to_num(&st.vars[VAR_NR]) + 1.0);
+                st.vars[VAR_FNR] = Val::Num(to_num(&st.vars[VAR_FNR]) + 1.0);
+                st.split_fields()?;
+                if let Some((c, m)) = st.err { return Ok((c, st.out, m)); }
+                st.run_record_rules(range_on.as_mut_slice())?;
+                if let Some((c, m)) = st.err { return Ok((c, st.out, m)); }
             }
         }
     }
-    Ok(out)
+    if let Some(r) = run_blocks(&mut st, prog.ends.as_slice(), budget)? { return Ok(r); }
+    Ok((0, st.out, KBytes::new_in(budget)))
 }
