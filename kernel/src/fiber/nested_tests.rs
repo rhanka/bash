@@ -354,3 +354,12 @@ fn nested_return_and_exit_restore_the_child_scope() {
         ("in=5[outer]\n[outer]\none\nst=3\ntwo\n", "", 0)
     );
 }
+
+/// 10: an argv target that is itself a nested request charges the next `maxExecDepth` level.
+#[test]
+fn nested_depth_charges_the_inner_scope() {
+    let (sh, _) = shell(&[], &[("maxExecDepth", 1)], 0);
+    let r = run_fuel(sh, "__nested eval '__nested echo inner'; echo after", 1);
+    assert_eq!(r.limit.as_deref(), Some("maxExecDepth"));
+    assert_eq!((r.exit, r.status, r.out.as_str()), (126, Status::LimitExceeded, ""));
+}
