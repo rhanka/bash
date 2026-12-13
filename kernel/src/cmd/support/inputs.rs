@@ -59,6 +59,18 @@ impl Inputs {
     /// mask its diagnostic with a limit failure.
     pub(crate) fn set_stop_on_failure(&mut self) { self.stop_on_failure = true; }
 
+    /// Gives every buffer back, for a caller that releases its state by hand (rule R10).
+    pub(crate) fn release(&mut self) {
+        self.operands.clear();
+        self.operands.shrink_to_fit();
+        self.inputs.clear();
+        self.inputs.shrink_to_fit();
+        self.failed.clear();
+        self.failed.shrink_to_fit();
+        self.in_flight = None;
+        self.stdin_cache = None;
+    }
+
     fn take_stdin(&mut self, ctx: &mut CmdCtx<'_>, operand: Option<usize>) -> Result<(), Fail> {
         let budget = ctx.live_budget().clone();
         let data = if self.repeat_stdin && operand.is_some() {

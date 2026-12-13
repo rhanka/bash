@@ -498,12 +498,14 @@ impl Frame {
         owned.regexes.clear();
         owned.regexes.shrink_to_fit();
         owned.read = None;
+        owned.scan.release();
         owned.cur.clear();
         owned.cur.shrink_to_fit();
         owned.look.clear();
         owned.look.shrink_to_fit();
         owned.prog.release();
         owned.machine.release();
+        owned.inputs.release();
     }
 
     /// Runs the phase machine until it yields or ends.
