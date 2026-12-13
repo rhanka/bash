@@ -146,6 +146,8 @@ enum Req {
     ReadDir(bool),
     Walk(u32, u32),
     Read(u64),
+    #[allow(dead_code)]
+    ReadChunk(u64, u32),
     Write { append: bool, auto_parents: bool, mode: Option<u32>, mtime_ms: Option<i64> },
     Excl(u32, bool),
     Mkdir(bool, Option<u32>),
@@ -178,6 +180,8 @@ pub enum VfsReply {
     Info(Stat),
     Path(KBytes),
     Bytes(KChunks),
+    #[allow(dead_code)]
+    Chunk(KBytes, bool),
     Entries(KVec<(KBytes, Kind)>),
     EntriesPlus(KVec<(KBytes, Stat)>),
 }
@@ -239,6 +243,10 @@ impl VfsAccess {
         Self::new(ctx, Req::Walk(max_depth, max_entries), root, None, b"")
     }
     pub fn read_all(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64) -> MemResult<Self> { Self::new(ctx, Req::Read(max_bytes), path, None, b"") }
+    #[allow(dead_code)]
+    pub fn read_chunk(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64, chunk_len: u32) -> MemResult<Self> {
+        Self::new(ctx, Req::ReadChunk(max_bytes, chunk_len), path, None, b"")
+    }
     pub fn write_all(
         ctx: &CmdCtx<'_>, path: &[u8], data: &[u8], append: bool, auto_parents: bool, mode: Option<u32>, mtime_ms: Option<i64>,
     ) -> MemResult<Self> {
@@ -318,15 +326,19 @@ impl VfsAccess {
         let budget = self.out.budget().clone();
         let err = move |c| Err((c, KBytes::new_in(&budget)));
         Ok(match self.req {
-            Req::Read(max) => loop {
-                match vfs.op_detailed(Op::ReadFile { path: a, offset: self.pos, len: VFS_CHUNK as u32 }) {
-                    Ok(Ok_::Data(d)) if self.pos + d.len() as u64 > max => break err(Code::TooLarge),
+            Req::Read(max) | Req::ReadChunk(max, _) => loop {
+                let want = match self.req { Req::ReadChunk(_, c) => c.clamp(1, VFS_CHUNK as u32), _ => VFS_CHUNK as u32 };
+                match vfs.op_detailed(Op::ReadFile { path: a, offset: self.pos, len: want }) {
+                    Ok(Ok_::Data(d)) if d.len() as u64 > max.saturating_sub(self.pos) => break err(Code::TooLarge),
                     Ok(Ok_::Data(d)) => {
-                        self.out.try_append(&d)?;
-                        self.pos += d.len() as u64;
-                        if d.len() < VFS_CHUNK {
-                            break Ok(Ok_::None);
+                        self.pos = self.pos.saturating_add(d.len() as u64);
+                        let done = d.len() < want as usize;
+                        if matches!(self.req, Req::ReadChunk(_, _)) {
+                            self.next = u64::from(done);
+                            break Ok(Ok_::Data(d));
                         }
+                        self.out.try_append(&d)?;
+                        if done { break Ok(Ok_::None); }
                     }
                     Ok(_) => break err(Code::Io),
                     Err(e) => break Err(e),
@@ -359,7 +371,10 @@ impl VfsAccess {
             Req::ReadDir(false) => BatchOp::ReadDir(p(rel)?),
             Req::ReadDir(true) => BatchOp::ReadDirPlus(p(rel)?),
             Req::Walk(max_depth, max_entries) => BatchOp::Walk { root: p(rel)?, max_depth, max_entries },
-            Req::Read(_) => BatchOp::ReadFile { path: p(rel)?, offset: self.pos, len: HOST_READ as u32 },
+            Req::Read(_) | Req::ReadChunk(_, _) => {
+                let len = match self.req { Req::ReadChunk(_, c) => c.clamp(1, HOST_READ as u32), _ => HOST_READ as u32 };
+                BatchOp::ReadFile { path: p(rel)?, offset: self.pos, len }
+            }
             Req::Write { append, mode, mtime_ms, .. } => {
                 let start = self.pos as usize;
                 let end = (start + VFS_CHUNK - HOST_REQ_FIXED - rel.len()).min(self.data.len());
@@ -419,16 +434,20 @@ impl VfsAccess {
             size: s.size, mode: s.mode, mtime_ms: s.mtime_ms, dev: s.dev, ino: s.ino,
         };
         let reply = match (&self.req, ok) {
-            (Req::Read(max), BatchOk::Data(d)) => {
-                if self.pos + d.len() as u64 > *max {
+            (Req::Read(max) | Req::ReadChunk(max, _), BatchOk::Data(d)) => {
+                let want = match self.req { Req::ReadChunk(_, c) => c.clamp(1, HOST_READ as u32) as usize, _ => HOST_READ };
+                if d.len() as u64 > max.saturating_sub(self.pos) {
                     return Ok(VfsPoll::Ready(Err(Code::TooLarge)));
                 }
-                self.out.try_append(d)?;
-                self.pos += d.len() as u64;
-                if d.len() == HOST_READ {
-                    return self.poll(ctx, None);
+                self.pos = self.pos.saturating_add(d.len() as u64);
+                let done = d.len() < want;
+                if matches!(self.req, Req::ReadChunk(_, _)) {
+                    VfsReply::Chunk(bytes_in(d, &budget)?, done)
+                } else {
+                    self.out.try_append(d)?;
+                    if !done { return self.poll(ctx, None); }
+                    VfsReply::Bytes(core::mem::replace(&mut self.out, KChunks::new_in(&budget)))
                 }
-                VfsReply::Bytes(core::mem::replace(&mut self.out, KChunks::new_in(&budget)))
             }
             (Req::Write { .. }, BatchOk::None) => {
                 self.pos = self.next;
@@ -481,7 +500,7 @@ impl VfsAccess {
             Req::HardLink => Op::HardLink { source: a, target: b },
             Req::Chmod(mode) => Op::Chmod { path: a, mode },
             Req::Utimes(atime_ms, mtime_ms) => Op::Utimes { path: a, atime_ms, mtime_ms },
-            Req::Read(_) | Req::Write { .. } => Op::AllPaths,
+            Req::Read(_) | Req::ReadChunk(_, _) | Req::Write { .. } => Op::AllPaths,
         }
     }
 
@@ -496,6 +515,7 @@ impl VfsAccess {
             Ok_::Path(p) => VfsReply::Path(p),
             Ok_::Entries(e) => VfsReply::Entries(e),
             Ok_::EntriesPlus(e) => VfsReply::EntriesPlus(e),
+            Ok_::Data(d) if matches!(self.req, Req::ReadChunk(_, _)) => VfsReply::Chunk(d, self.next != 0),
             Ok_::None | Ok_::Data(_) | Ok_::Paths(_) => VfsReply::None,
         }
     }
