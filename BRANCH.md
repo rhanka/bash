@@ -30,9 +30,10 @@ Land slice S6 of lot L16a-2 (`spec/lots/L16a-2.md` §2–§9): option parser, re
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Confirm branch `feat/l16a2-s6`, baseline `1,331,087` B raw / `533,309` B `gzip -9c` (`532,622` B gate gz), R4 `3,511/3,599`, R6 `21/21`, R10 `266/266`.
   - [x] Declare S6 scope and allowed/forbidden paths in `BRANCH.md`.
-- [ ] **Lot 1 — `diff` command parser, frame, and registration**
-  - [ ] Implement `kernel/src/cmd/diff.rs` and wire `cmd/mod.rs`.
-- [ ] **Lot 2 — Parity replay, Group D controls, registry, and direct tests**
-  - [ ] Add `test/parity/l16a2.test.mjs`, `test/l16a2-direct.test.mjs`, and registry updates.
-- [ ] **Lot 3 — Final validation**
-  - [ ] Merge `origin/main`, run `cargo test`, parity/direct tests, and `make size`.
+- [x] **Lot 1 — `diff` command parser, frame, and registration**
+  - [x] Implement `kernel/src/cmd/diff.rs` and wire `cmd/mod.rs`.
+- [x] **Lot 2 — Parity replay, Group D controls, registry, and direct tests**
+  - [x] Add `test/parity/l16a2.test.mjs`, `test/l16a2-direct.test.mjs`, and registry updates.
+- [x] **Lot 3 — Final validation**
+  - [x] Merged `origin/main` (`25a5b9e466`); `cargo test --release --lib cmd::` (65/65) and `node --test` (`l1b-exec`, `l2`, `parity/l16a2` 20/20 strict + 4 Group D controls, `l16a2-direct` 4/4, `parity/l9b-s3`) pass.
+  - [x] Core size: `1,355,810` B raw (+24,723 B vs S5 / +25,181 B vs `origin/main`), `543,483` B `gzip -9c` (+10,174 B vs S5), `543,598` B gate gz (under `570,839` B cap); R4 `3,511/3,599` (+0), R1 `42/49`, R3 `41/61`, R5 `0/6`, R6 `21/21`, R10 `266/266`.
