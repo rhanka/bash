@@ -3,7 +3,7 @@ use super::regex;
 use super::{
     push_u64, raw_limit, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program, Res, Stmt, UnOp,
     VAR_ARGC, VAR_FILENAME, VAR_FNR, VAR_FS, VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS,
-    VAR_RLENGTH, VAR_RSTART, VAR_SUBSEP,
+    VAR_RLENGTH, VAR_RSTART,
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
 use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_OUTPUT_SIZE, I_STRING_LENGTH};
@@ -274,6 +274,7 @@ fn check_str(len: usize, max_str: u64, budget: &Budget) -> Res<()> {
 }
 
 impl State {
+    #[inline(never)]
     pub(crate) fn idle(budget: &Budget) -> Self {
         Self {
             budget: budget.clone(), vars: KVec::new_in(budget), rec0: KBytes::new_in(budget),
@@ -317,19 +318,21 @@ impl State {
         let rc = &mut self.str_rc[id as usize];
         if *rc > 1 { *rc -= 1; } else if *rc == 1 { *rc = 0; self.str_pool[id as usize].clear(); let _ = self.str_free.try_push(id); }
     }
+    #[inline(never)]
     pub(crate) fn init(&mut self, prog: &Program, argc: f64, limits: RunLimits) -> Res<()> {
         self.limits = limits; self.recs = 0; self.err_code = 0; self.out.clear(); self.err_msg.clear();
         self.vars.clear(); self.lit_re_idx.clear(); self.range_on.clear();
         self.str_free.clear();
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
-        for i in 0..prog.vars.len() {
+        let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
+        for i in 0..prog.var_count as usize {
             let v = match i {
-                VAR_OFS | VAR_FS => Val::Str(self.alloc_slot(b" ")?),
-                VAR_ORS => Val::Str(self.alloc_slot(b"\n")?),
-                VAR_OFMT => Val::Str(self.alloc_slot(b"%.6g")?),
-                VAR_SUBSEP => Val::Str(self.alloc_slot(b"\x1c")?),
-                VAR_RSTART | VAR_NR | VAR_FNR | VAR_NF => Val::Num(0.0), VAR_RLENGTH => Val::Num(-1.0),
-                VAR_ARGC => Val::Num(argc), VAR_FILENAME => Val::Str(self.alloc_slot(b"")?), _ => Val::Uninit,
+                0..=4 => Val::Str(self.alloc_slot(init_strs[i])?),
+                VAR_RSTART | VAR_NR | VAR_FNR | VAR_NF => Val::Num(0.0),
+                VAR_RLENGTH => Val::Num(-1.0),
+                VAR_ARGC => Val::Num(argc),
+                VAR_FILENAME => Val::Str(self.alloc_slot(b"")?),
+                _ => Val::Uninit,
             };
             self.vars.try_push(v).map_err(Fail::Mem)?;
         }
@@ -790,18 +793,12 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, roo
     pop_v(vals)
 }
 
-fn decode_into(out: &mut KBytes, mut raw: &[u8]) -> Res<()> {
+fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
     out.clear();
-    if core::str::from_utf8(raw).is_ok() { return out.try_extend_from_slice(raw).map_err(Fail::Mem); }
-    while !raw.is_empty() {
-        match core::str::from_utf8(raw) {
-            Ok(s) => { out.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem)?; break; }
-            Err(e) => {
-                out.try_extend_from_slice(&raw[..e.valid_up_to()]).map_err(Fail::Mem)?;
-                out.try_extend_from_slice("\u{fffd}".as_bytes()).map_err(Fail::Mem)?;
-                raw = &raw[e.valid_up_to() + e.error_len().unwrap_or(raw.len() - e.valid_up_to())..];
-            }
-        }
+    if raw.is_ascii() { return out.try_extend_from_slice(raw).map_err(Fail::Mem); }
+    for c in raw.utf8_chunks() {
+        out.try_extend_from_slice(c.valid().as_bytes()).map_err(Fail::Mem)?;
+        if !c.invalid().is_empty() { out.try_extend_from_slice("\u{fffd}".as_bytes()).map_err(Fail::Mem)?; }
     }
     Ok(())
 }

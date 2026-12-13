@@ -14,7 +14,7 @@ use crate::util::bytes_in;
 use lex::Token;
 
 pub(crate) const VAR_OFS: usize = 0; pub(crate) const VAR_ORS: usize = 1; pub(crate) const VAR_OFMT: usize = 2;
-pub(crate) const VAR_FS: usize = 3; pub(crate) const VAR_SUBSEP: usize = 4; pub(crate) const VAR_RSTART: usize = 5;
+pub(crate) const VAR_FS: usize = 3; #[allow(dead_code)] pub(crate) const VAR_SUBSEP: usize = 4; pub(crate) const VAR_RSTART: usize = 5;
 pub(crate) const VAR_RLENGTH: usize = 6; pub(crate) const VAR_ARGC: usize = 7; pub(crate) const VAR_NR: usize = 8;
 pub(crate) const VAR_FNR: usize = 9; pub(crate) const VAR_NF: usize = 10; pub(crate) const VAR_FILENAME: usize = 11;
 
@@ -109,6 +109,7 @@ pub(crate) enum Pat { All, Expr(u32), Range(u32, u32) }
 pub(crate) struct Rule { pub pat: Pat, pub action: Option<(u32, u16)> }
 
 pub(crate) struct Program {
+    pub var_count: u32,
     pub vars: KVec<KBytes>,
     pub strs: KVec<KBytes>,
     pub regexes: KVec<KBytes>,
@@ -124,6 +125,7 @@ impl Program {
     #[inline(never)]
     pub(crate) fn empty(budget: &Budget) -> Self {
         Self {
+            var_count: BUILTIN_VARS.len() as u32,
             vars: KVec::new_in(budget), strs: KVec::new_in(budget), regexes: KVec::new_in(budget),
             exprs: KVec::new_in(budget), print_args: KVec::new_in(budget), stmts: KVec::new_in(budget),
             begins: KVec::new_in(budget), rules: KVec::new_in(budget), ends: KVec::new_in(budget),
@@ -131,6 +133,7 @@ impl Program {
     }
     #[inline(never)]
     pub(crate) fn release(&mut self) {
+        self.var_count = BUILTIN_VARS.len() as u32;
         for v in [&mut self.vars, &mut self.strs, &mut self.regexes] { v.clear(); v.shrink_to_fit(); }
         self.exprs.clear(); self.exprs.shrink_to_fit();
         self.print_args.clear(); self.print_args.shrink_to_fit();
@@ -161,14 +164,7 @@ impl<'a> Parser<'a> {
         let mut lex = lex::Lexer::new(src);
         let mut cur_text = KBytes::new_in(budget);
         let cur = lex.next_token(&mut cur_text).map_err(Fail::Mem)?;
-        for name in [
-            b"OFS".as_slice(), b"ORS".as_slice(), b"OFMT".as_slice(), b"FS".as_slice(),
-            b"SUBSEP".as_slice(), b"RSTART".as_slice(), b"RLENGTH".as_slice(),
-            b"ARGC".as_slice(), b"NR".as_slice(), b"FNR".as_slice(), b"NF".as_slice(),
-            b"FILENAME".as_slice(),
-        ] {
-            prog.vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
-        }
+        prog.var_count = BUILTIN_VARS.len() as u32;
         Ok(Self { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, prog, work })
     }
     #[inline(never)]
@@ -508,15 +504,24 @@ fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
     INFIX_OPS.get((k as usize).wrapping_sub(lex::Kind::Caret as usize)).copied()
 }
 
+const BUILTIN_VARS: &[&[u8]] = &[
+    b"OFS", b"ORS", b"OFMT", b"FS", b"SUBSEP", b"RSTART", b"RLENGTH", b"ARGC", b"NR", b"FNR", b"NF", b"FILENAME",
+];
+
 pub(crate) fn intern_var_name(prog: &mut Program, name: &[u8], budget: &Budget) -> Res<u32> {
-    if let Some(pos) = prog.vars.iter().position(|v| v.as_slice() == name) {
-        return u32::try_from(pos).map_err(|_| Fail::Mem(MemError::Overflow));
+    if let Some(pos) = BUILTIN_VARS.iter().position(|&v| v == name) {
+        return Ok(pos as u32);
     }
-    let idx = u32::try_from(prog.vars.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+    if let Some(pos) = prog.vars.iter().position(|v| v.as_slice() == name) {
+        return Ok(BUILTIN_VARS.len() as u32 + pos as u32);
+    }
+    let idx = prog.var_count;
+    prog.var_count = idx.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
     prog.vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
     Ok(idx)
 }
 
+#[inline(never)]
 pub(crate) fn parse_program(src: &[u8], budget: &Budget, caps: &Caps, prog: &mut Program, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
     let mut p = Parser::new(src, budget, caps, prog, work)?;
     p.program()
