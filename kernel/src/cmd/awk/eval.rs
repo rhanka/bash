@@ -175,3 +175,134 @@ fn pop_v(vals: &mut KVec<Val>) -> Res<Val> {
     vals.pop().ok_or(Fail::Mem(MemError::Overflow))
 }
 
+fn eval_expr(budget: &Budget, prog: &Program, vars: &mut [Val], root: u32) -> Res<Val> {
+    let mut vals: KVec<Val> = KVec::new_in(budget);
+    let mut tasks: KVec<Task> = KVec::new_in(budget);
+    let push_t = |t: &mut KVec<Task>, v: Task| t.try_push(v).map_err(Fail::Mem);
+    let push_v = |s: &mut KVec<Val>, v: Val| s.try_push(v).map_err(Fail::Mem);
+    push_t(&mut tasks, Task::Eval(root))?;
+    while let Some(task) = tasks.pop() {
+        match task {
+            Task::Eval(id) => match prog.exprs[id as usize] {
+                Expr::Num(n) => push_v(&mut vals, Val::Num(n))?,
+                Expr::Str(sid) => push_v(&mut vals, Val::Str(bytes_in(prog.strs[sid as usize].as_slice(), budget).map_err(Fail::Mem)?))?,
+                Expr::Var(vid) => push_v(&mut vals, vars[vid as usize].try_clone(budget)?)?,
+                Expr::Unary(op, inner) => { push_t(&mut tasks, Task::Unary(op))?; push_t(&mut tasks, Task::Eval(inner))?; }
+                Expr::Binary(op, l, r) => { push_t(&mut tasks, Task::BinaryRhs(op, r))?; push_t(&mut tasks, Task::Eval(l))?; }
+                Expr::Ternary(c, t, e) => { push_t(&mut tasks, Task::TernaryBranch(t, e))?; push_t(&mut tasks, Task::Eval(c))?; }
+                Expr::Assign(op, target, rhs) => { push_t(&mut tasks, Task::AssignApply(op, target))?; push_t(&mut tasks, Task::Eval(rhs))?; }
+                Expr::Inc(vid, is_inc, is_post) => {
+                    let old = to_num(&vars[vid as usize]);
+                    let new = if is_inc { old + 1.0 } else { old - 1.0 };
+                    vars[vid as usize] = Val::Num(new);
+                    push_v(&mut vals, Val::Num(if is_post { old } else { new }))?;
+                }
+                Expr::Comma(l, r) => { push_t(&mut tasks, Task::CommaNext(r))?; push_t(&mut tasks, Task::Eval(l))?; }
+            },
+            Task::Unary(op) => {
+                let v = pop_v(&mut vals)?;
+                let n = match op { UnOp::Plus => to_num(&v), UnOp::Neg => -to_num(&v), UnOp::Not => if is_truthy(&v) { 0.0 } else { 1.0 } };
+                push_v(&mut vals, Val::Num(n))?;
+            }
+            Task::BinaryRhs(op @ (BinOp::And | BinOp::Or), rhs) => {
+                let lhs = pop_v(&mut vals)?;
+                let want = matches!(op, BinOp::Or);
+                if is_truthy(&lhs) == want {
+                    push_v(&mut vals, Val::Num(if want { 1.0 } else { 0.0 }))?;
+                } else {
+                    push_t(&mut tasks, Task::ToBool)?;
+                    push_t(&mut tasks, Task::Eval(rhs))?;
+                }
+            }
+            Task::BinaryRhs(op, rhs) => { push_t(&mut tasks, Task::BinaryApply(op))?; push_t(&mut tasks, Task::Eval(rhs))?; }
+            Task::ToBool => { let v = pop_v(&mut vals)?; push_v(&mut vals, Val::Num(if is_truthy(&v) { 1.0 } else { 0.0 }))?; }
+            Task::BinaryApply(op) => {
+                let (rhs, lhs) = (pop_v(&mut vals)?, pop_v(&mut vals)?);
+                let out = match op {
+                    BinOp::Concat => {
+                        let (mut a, b) = (to_bytes(&lhs, budget)?, to_bytes(&rhs, budget)?);
+                        a.try_extend_from_slice(b.as_slice()).map_err(Fail::Mem)?;
+                        Val::Str(a)
+                    }
+                    BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne | BinOp::Ge | BinOp::Gt => {
+                        Val::Num(if cmp_vals(op, &lhs, &rhs, budget)? { 1.0 } else { 0.0 })
+                    }
+                    _ => Val::Num(apply_arith(op, to_num(&lhs), to_num(&rhs))),
+                };
+                push_v(&mut vals, out)?;
+            }
+            Task::TernaryBranch(t, e) => { let c = pop_v(&mut vals)?; push_t(&mut tasks, Task::Eval(if is_truthy(&c) { t } else { e }))?; }
+            Task::AssignApply(op, vid) => {
+                let rhs = pop_v(&mut vals)?;
+                let out = match op {
+                    AssignOp::Eq => { vars[vid as usize] = rhs.try_clone(budget)?; rhs }
+                    AssignOp::Bin(bop) => {
+                        let res = apply_arith(bop, to_num(&vars[vid as usize]), to_num(&rhs));
+                        vars[vid as usize] = Val::Num(res);
+                        Val::Num(res)
+                    }
+                };
+                push_v(&mut vals, out)?;
+            }
+            Task::CommaNext(r) => { let _ = vals.pop(); push_t(&mut tasks, Task::Eval(r))?; }
+        }
+    }
+    pop_v(&mut vals)
+}
+
+fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, budget: &Budget) -> Res<()> {
+    match v {
+        Val::Uninit => Ok(()),
+        Val::Str(s) => out.try_extend_from_slice(s.as_slice()).map_err(Fail::Mem),
+        Val::Num(n) => {
+            if n.is_nan() { return out.try_push(b'0').map_err(Fail::Mem); }
+            if n.is_infinite() {
+                return out.try_extend_from_slice(if *n > 0.0 { b"Infinity" } else { b"-Infinity" }).map_err(Fail::Mem);
+            }
+            if *n == f64_trunc(*n) && n.abs() < 1e16 {
+                let s = f64_to_js_text(if *n == 0.0 { 0.0 } else { *n }, budget).map_err(Fail::Mem)?;
+                return out.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem);
+            }
+            let mut noop = |_: u64| Ok(());
+            let formatted = format_awk_printf(ofmt, &[AwkArg::Num(*n)], 16 << 20, budget, &mut noop).map_err(|e| match e {
+                FormatLimitKind::Mem(m) => Fail::Mem(m),
+                _ => Fail::Mem(MemError::Overflow),
+            })?;
+            out.try_extend_from_slice(formatted.as_slice()).map_err(Fail::Mem)
+        }
+    }
+}
+
+pub(crate) fn execute(budget: &Budget, prog: &Program) -> Res<KBytes> {
+    let mut vars: KVec<Val> = KVec::with_capacity_in(prog.vars.len(), budget).map_err(Fail::Mem)?;
+    let init: [&[u8]; 4] = [b" ", b"\n", b"%.6g", b"%.6g"];
+    for i in 0..prog.vars.len() {
+        let v = match init.get(i) {
+            Some(b) => Val::Str(bytes_in(b, budget).map_err(Fail::Mem)?),
+            None => Val::Uninit,
+        };
+        vars.try_push(v).map_err(Fail::Mem)?;
+    }
+    let mut out = KBytes::new_in(budget);
+    for &(start, count) in prog.begins.iter() {
+        for stmt in &prog.stmts.as_slice()[start as usize..start as usize + count as usize] {
+            match *stmt {
+                Stmt::Expr(eid) => { let _ = eval_expr(budget, prog, vars.as_mut_slice(), eid)?; }
+                Stmt::Print(pstart, pcount) => {
+                    let mut evaluated: KVec<Val> = KVec::with_capacity_in(pcount as usize, budget).map_err(Fail::Mem)?;
+                    for &eid in &prog.print_args.as_slice()[pstart as usize..pstart as usize + pcount as usize] {
+                        let v = eval_expr(budget, prog, vars.as_mut_slice(), eid)?;
+                        evaluated.try_push(v).map_err(Fail::Mem)?;
+                    }
+                    let (ofs, ors, ofmt) = (to_bytes(&vars[0], budget)?, to_bytes(&vars[1], budget)?, to_bytes(&vars[2], budget)?);
+                    for (i, v) in evaluated.iter().enumerate() {
+                        if i > 0 { out.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
+                        print_val(v, ofmt.as_slice(), &mut out, budget)?;
+                    }
+                    out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)?;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
