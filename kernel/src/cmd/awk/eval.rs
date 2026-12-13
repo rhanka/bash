@@ -178,7 +178,9 @@ fn apply_arith(op: BinOp, a: f64, b: f64) -> f64 {
 #[derive(Clone, Copy)]
 enum Task {
     Eval(u32), Unary(UnOp), BinaryRhs(BinOp, u32), BinaryApply(BinOp),
-    ToBool, TernaryBranch(u32, u32), AssignApply(AssignOp, u32), CommaNext(u32),
+    MatchLit(BinOp, u32), ToBool, TernaryBranch(u32, u32), FieldRead,
+    AssignVar(AssignOp, u32), AssignFieldIdx(AssignOp, u32), AssignFieldVal(AssignOp, f64),
+    IncField(bool, bool), CommaNext(u32),
 }
 
 fn pop_v(vals: &mut KVec<Val>) -> Res<Val> {
@@ -398,30 +400,42 @@ impl<'a> State<'a> {
     }
 }
 
-fn eval_expr(budget: &Budget, prog: &Program, vars: &mut [Val], root: u32) -> Res<Val> {
-    let mut vals: KVec<Val> = KVec::new_in(budget);
-    let mut tasks: KVec<Task> = KVec::new_in(budget);
+fn eval_expr(st: &mut State<'_>, root: u32) -> Res<Val> {
+    let budget = st.budget;
+    let (mut vals, mut tasks): (KVec<Val>, KVec<Task>) = (KVec::new_in(budget), KVec::new_in(budget));
     let push_t = |t: &mut KVec<Task>, v: Task| t.try_push(v).map_err(Fail::Mem);
     let push_v = |s: &mut KVec<Val>, v: Val| s.try_push(v).map_err(Fail::Mem);
     push_t(&mut tasks, Task::Eval(root))?;
     while let Some(task) = tasks.pop() {
+        if st.err.is_some() { return Ok(Val::Uninit); }
         match task {
-            Task::Eval(id) => match prog.exprs[id as usize] {
+            Task::Eval(id) => match st.prog.exprs[id as usize] {
+                Expr::Uninit => push_v(&mut vals, Val::Uninit)?,
                 Expr::Num(n) => push_v(&mut vals, Val::Num(n))?,
-                Expr::Str(sid) => push_v(&mut vals, Val::Str(bytes_in(prog.strs[sid as usize].as_slice(), budget).map_err(Fail::Mem)?))?,
-                Expr::Var(vid) => push_v(&mut vals, vars[vid as usize].try_clone(budget)?)?,
+                Expr::Str(sid) => push_v(&mut vals, Val::Str(bytes_in(st.prog.strs[sid as usize].as_slice(), budget).map_err(Fail::Mem)?))?,
+                Expr::Regex(rid) => { let m = st.match_lit(rid, None)?; push_v(&mut vals, Val::Num(m as u8 as f64))?; }
+                Expr::Var(vid) => push_v(&mut vals, st.vars[vid as usize].try_clone(budget)?)?,
+                Expr::Field(inner) => { push_t(&mut tasks, Task::FieldRead)?; push_t(&mut tasks, Task::Eval(inner))?; }
                 Expr::Unary(op, inner) => { push_t(&mut tasks, Task::Unary(op))?; push_t(&mut tasks, Task::Eval(inner))?; }
+                Expr::Binary(op @ (BinOp::Match | BinOp::NotMatch), l, r) => {
+                    if let Expr::Regex(rid) = st.prog.exprs[r as usize] { push_t(&mut tasks, Task::MatchLit(op, rid))?; }
+                    else { push_t(&mut tasks, Task::BinaryRhs(op, r))?; }
+                    push_t(&mut tasks, Task::Eval(l))?;
+                }
                 Expr::Binary(op, l, r) => { push_t(&mut tasks, Task::BinaryRhs(op, r))?; push_t(&mut tasks, Task::Eval(l))?; }
                 Expr::Ternary(c, t, e) => { push_t(&mut tasks, Task::TernaryBranch(t, e))?; push_t(&mut tasks, Task::Eval(c))?; }
-                Expr::Assign(op, target, rhs) => { push_t(&mut tasks, Task::AssignApply(op, target))?; push_t(&mut tasks, Task::Eval(rhs))?; }
-                Expr::Inc(vid, is_inc, is_post) => {
-                    let old = to_num(&vars[vid as usize]);
+                Expr::Assign(op, LValue::Var(vid), rhs) => { push_t(&mut tasks, Task::AssignVar(op, vid))?; push_t(&mut tasks, Task::Eval(rhs))?; }
+                Expr::Assign(op, LValue::Field(idx_e), rhs) => { push_t(&mut tasks, Task::AssignFieldIdx(op, rhs))?; push_t(&mut tasks, Task::Eval(idx_e))?; }
+                Expr::Inc(LValue::Var(vid), is_inc, is_post) => {
+                    let old = to_num(&st.vars[vid as usize]);
                     let new = if is_inc { old + 1.0 } else { old - 1.0 };
-                    vars[vid as usize] = Val::Num(new);
+                    st.write_var(vid as usize, Val::Num(new))?;
                     push_v(&mut vals, Val::Num(if is_post { old } else { new }))?;
                 }
+                Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { push_t(&mut tasks, Task::IncField(is_inc, is_post))?; push_t(&mut tasks, Task::Eval(idx_e))?; }
                 Expr::Comma(l, r) => { push_t(&mut tasks, Task::CommaNext(r))?; push_t(&mut tasks, Task::Eval(l))?; }
             },
+            Task::FieldRead => { let idx = pop_v(&mut vals)?; let v = st.read_field(to_num(&idx))?; push_v(&mut vals, v)?; }
             Task::Unary(op) => {
                 let v = pop_v(&mut vals)?;
                 let n = match op { UnOp::Plus => to_num(&v), UnOp::Neg => -to_num(&v), UnOp::Not => if is_truthy(&v) { 0.0 } else { 1.0 } };
@@ -430,15 +444,16 @@ fn eval_expr(budget: &Budget, prog: &Program, vars: &mut [Val], root: u32) -> Re
             Task::BinaryRhs(op @ (BinOp::And | BinOp::Or), rhs) => {
                 let lhs = pop_v(&mut vals)?;
                 let want = matches!(op, BinOp::Or);
-                if is_truthy(&lhs) == want {
-                    push_v(&mut vals, Val::Num(if want { 1.0 } else { 0.0 }))?;
-                } else {
-                    push_t(&mut tasks, Task::ToBool)?;
-                    push_t(&mut tasks, Task::Eval(rhs))?;
-                }
+                if is_truthy(&lhs) == want { push_v(&mut vals, Val::Num(if want { 1.0 } else { 0.0 }))?; }
+                else { push_t(&mut tasks, Task::ToBool)?; push_t(&mut tasks, Task::Eval(rhs))?; }
             }
             Task::BinaryRhs(op, rhs) => { push_t(&mut tasks, Task::BinaryApply(op))?; push_t(&mut tasks, Task::Eval(rhs))?; }
             Task::ToBool => { let v = pop_v(&mut vals)?; push_v(&mut vals, Val::Num(if is_truthy(&v) { 1.0 } else { 0.0 }))?; }
+            Task::MatchLit(op, rid) => {
+                let hay = to_bytes(&pop_v(&mut vals)?, budget)?;
+                let hit = st.match_lit(rid, Some(hay.as_slice()))?;
+                push_v(&mut vals, Val::Num((if matches!(op, BinOp::NotMatch) { !hit } else { hit }) as u8 as f64))?;
+            }
             Task::BinaryApply(op) => {
                 let (rhs, lhs) = (pop_v(&mut vals)?, pop_v(&mut vals)?);
                 let out = match op {
@@ -447,25 +462,40 @@ fn eval_expr(budget: &Budget, prog: &Program, vars: &mut [Val], root: u32) -> Re
                         a.try_extend_from_slice(b.as_slice()).map_err(Fail::Mem)?;
                         Val::Str(a)
                     }
-                    BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne | BinOp::Ge | BinOp::Gt => {
-                        Val::Num(if cmp_vals(op, &lhs, &rhs, budget)? { 1.0 } else { 0.0 })
+                    BinOp::Match | BinOp::NotMatch => {
+                        let (hay, pat) = (to_bytes(&lhs, budget)?, to_bytes(&rhs, budget)?);
+                        let hit = st.match_dyn(pat.as_slice(), hay.as_slice())?;
+                        Val::Num((if matches!(op, BinOp::NotMatch) { !hit } else { hit }) as u8 as f64)
                     }
+                    BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne | BinOp::Ge | BinOp::Gt => Val::Num(cmp_vals(op, &lhs, &rhs, budget)? as u8 as f64),
                     _ => Val::Num(apply_arith(op, to_num(&lhs), to_num(&rhs))),
                 };
                 push_v(&mut vals, out)?;
             }
             Task::TernaryBranch(t, e) => { let c = pop_v(&mut vals)?; push_t(&mut tasks, Task::Eval(if is_truthy(&c) { t } else { e }))?; }
-            Task::AssignApply(op, vid) => {
+            Task::AssignVar(op, vid) => {
                 let rhs = pop_v(&mut vals)?;
                 let out = match op {
-                    AssignOp::Eq => { vars[vid as usize] = rhs.try_clone(budget)?; rhs }
-                    AssignOp::Bin(bop) => {
-                        let res = apply_arith(bop, to_num(&vars[vid as usize]), to_num(&rhs));
-                        vars[vid as usize] = Val::Num(res);
-                        Val::Num(res)
-                    }
+                    AssignOp::Eq => { st.write_var(vid as usize, rhs.try_clone(budget)?)?; rhs }
+                    AssignOp::Bin(bop) => { let r = apply_arith(bop, to_num(&st.vars[vid as usize]), to_num(&rhs)); st.write_var(vid as usize, Val::Num(r))?; Val::Num(r) }
                 };
                 push_v(&mut vals, out)?;
+            }
+            Task::AssignFieldIdx(op, rhs) => { let idx = to_num(&pop_v(&mut vals)?); push_t(&mut tasks, Task::AssignFieldVal(op, idx))?; push_t(&mut tasks, Task::Eval(rhs))?; }
+            Task::AssignFieldVal(op, idx) => {
+                let rhs = pop_v(&mut vals)?;
+                let out = match op {
+                    AssignOp::Eq => { st.write_field(idx, &rhs)?; rhs }
+                    AssignOp::Bin(bop) => { let v = Val::Num(apply_arith(bop, to_num(&st.read_field(idx)?), to_num(&rhs))); st.write_field(idx, &v)?; v }
+                };
+                push_v(&mut vals, out)?;
+            }
+            Task::IncField(is_inc, is_post) => {
+                let idx = to_num(&pop_v(&mut vals)?);
+                let old = to_num(&st.read_field(idx)?);
+                let new = if is_inc { old + 1.0 } else { old - 1.0 };
+                st.write_field(idx, &Val::Num(new))?;
+                push_v(&mut vals, Val::Num(if is_post { old } else { new }))?;
             }
             Task::CommaNext(r) => { let _ = vals.pop(); push_t(&mut tasks, Task::Eval(r))?; }
         }
