@@ -548,6 +548,12 @@ fn emit_list(ctx: &mut CmdCtx<'_>, m: &mut Machine) -> Result<(), Fail> {
             text.try_push(b'\n')?;
             col = 0;
         }
+        // §5.7: refuse the growth before it happens, with the diagnostic `emit_line` reports.
+        let add = (text.len() as u64).saturating_add(size as u64).saturating_add(2)
+            .saturating_add(u64::from(m.pending_nl));
+        if m.out.len().saturating_add(add) > ctx.limits().vals[I_STRING_LENGTH] {
+            return Err(output_limit(ctx));
+        }
         text.try_extend_from_slice(frag)?;
         col += size as u64;
     }
