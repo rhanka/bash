@@ -565,37 +565,41 @@ impl<'a> Ctx<'a> {
         }
     }
     fn write_field_val(&mut self, idx: f64, val: Val) -> Res<()> { self.st.write_field(self.prog, idx, val, self.work) }
+    #[inline(never)]
+    fn run_print(&mut self, pstart: u32, pcount: u16) -> Res<()> {
+        if pcount == 0 { return self.st.print_rec0(self.prog); }
+        let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
+        evaluated.clear();
+        let r = (|| -> Res<()> {
+            for j in 0..pcount as usize {
+                let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
+                if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
+                evaluated.try_push(v).map_err(Fail::Mem)?;
+            }
+            let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
+            let mut bf = KBytes::new_in(b);
+            let ofmt = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFMT], &mut bf)?;
+            for (idx, &v) in evaluated.iter().enumerate() {
+                if idx > 0 {
+                    let ofs = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFS], &mut s.tmp_a)?;
+                    push_out(&mut s.out, ofs, s.limits.max_out)?;
+                }
+                print_val(s.str_pool.as_slice(), s.rec0.as_slice(), strs, &mut s.out, s.limits, b, v, ofmt, self.work)?;
+            }
+            let ors = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_ORS], &mut s.tmp_a)?;
+            push_out(&mut s.out, ors, s.limits.max_out)
+        })();
+        for &v in evaluated.iter() { self.st.drop_val(v); }
+        evaluated.clear();
+        core::mem::forget(core::mem::replace(&mut self.st.print_vals, evaluated));
+        r
+    }
     fn run_block(&mut self, start: u32, count: u16) -> Res<()> {
         for i in 0..count as usize {
             if self.err_code != 0 { return Ok(()); }
             match self.prog.stmts.as_slice()[start as usize + i] {
                 Stmt::Expr(eid) => { let v = eval_expr(self, eid)?; self.st.drop_val(v); }
-                Stmt::Print(pstart, pcount) => {
-                    if pcount == 0 { self.st.print_rec0(self.prog)?; continue; }
-                    let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
-                    evaluated.clear();
-                    let r = (|| -> Res<()> {
-                        for j in 0..pcount as usize {
-                            let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
-                            if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
-                            evaluated.try_push(v).map_err(Fail::Mem)?;
-                        }
-                        let (mut bo, mut br, mut bf) = (KBytes::new_in(self.budget), KBytes::new_in(self.budget), KBytes::new_in(self.budget));
-                        let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
-                        let ofs = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFS], &mut bo)?;
-                        let ors = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_ORS], &mut br)?;
-                        let ofmt = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFMT], &mut bf)?;
-                        for (idx, &v) in evaluated.iter().enumerate() {
-                            if idx > 0 { push_out(&mut s.out, ofs, s.limits.max_out)?; }
-                            print_val(s.str_pool.as_slice(), s.rec0.as_slice(), strs, &mut s.out, s.limits, b, v, ofmt, self.work)?;
-                        }
-                        push_out(&mut s.out, ors, s.limits.max_out)
-                    })();
-                    for &v in evaluated.iter() { self.st.drop_val(v); }
-                    evaluated.clear();
-                    core::mem::forget(core::mem::replace(&mut self.st.print_vals, evaluated));
-                    r?;
-                }
+                Stmt::Print(pstart, pcount) => self.run_print(pstart, pcount)?,
             }
         }
         Ok(())
@@ -803,36 +807,32 @@ fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
     Ok(())
 }
 
+#[inline(never)]
 fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, lim: RunLimits, budget: &Budget, v: Val, ofmt: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
-    if let Some(s) = raw_slice(pool, rec0, strs, v) {
-        return push_out(out, s, lim.max_out);
+    if let Some(s) = raw_slice(pool, rec0, strs, v) { return push_out(out, s, lim.max_out); }
+    let Val::Num(n) = v else { return Ok(()); };
+    if n.is_nan() { return push_out(out, b"0", lim.max_out); }
+    if n.is_infinite() { return push_out(out, if n > 0.0 { b"Infinity" } else { b"-Infinity" }, lim.max_out); }
+    if n == f64_trunc(n) && n.abs() < 1e16 {
+        let s = f64_to_js_text(if n == 0.0 { 0.0 } else { n }, budget).map_err(Fail::Mem)?;
+        return push_out(out, s.as_bytes(), lim.max_out);
     }
-    match v {
-        Val::Uninit | Val::Str(_) | Val::Lit(_) | Val::Rec(_, _) => Ok(()),
-        Val::Num(n) => {
-            if n.is_nan() { return push_out(out, b"0", lim.max_out); }
-            if n.is_infinite() {
-                return push_out(out, if n > 0.0 { b"Infinity" } else { b"-Infinity" }, lim.max_out);
-            }
-            if n == f64_trunc(n) && n.abs() < 1e16 {
-                let s = f64_to_js_text(if n == 0.0 { 0.0 } else { n }, budget).map_err(Fail::Mem)?;
-                return push_out(out, s.as_bytes(), lim.max_out);
-            }
-            let cap = lim.max_str.min(lim.max_out).min(usize::MAX as u64) as usize;
-            let fmt_lim = if lim.max_str <= lim.max_out { "maxStringLength" } else { "maxOutputSize" };
-            let mut werr = None;
-            let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
-            let formatted = format_awk_printf(ofmt, &[AwkArg::Num(n)], cap, budget, &mut fwork).map_err(|e| werr.take().unwrap_or_else(|| match e {
-                FormatLimitKind::Mem(m) => Fail::Mem(m),
-                FormatLimitKind::Width { limit_bytes } => raw_limit(budget, b"awk: printf width", limit_bytes as u64, true, fmt_lim),
-                FormatLimitKind::Precision { limit_bytes } => raw_limit(budget, b"awk: printf precision", limit_bytes as u64, true, fmt_lim),
-                FormatLimitKind::FormattedValueSize { limit_bytes } => raw_limit(budget, b"awk: formatted string size", limit_bytes as u64, true, fmt_lim),
-                FormatLimitKind::AwkFloatPrecision => raw_limit(budget, b"awk: printf floating-point precision", 100, false, fmt_lim),
-                _ => Fail::Output,
-            }))?;
-            push_out(out, formatted.as_slice(), lim.max_out)
-        }
-    }
+    let cap = lim.max_str.min(lim.max_out).min(usize::MAX as u64) as usize;
+    let fmt_lim = if lim.max_str <= lim.max_out { "maxStringLength" } else { "maxOutputSize" };
+    let mut werr = None;
+    let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+    let formatted = format_awk_printf(ofmt, &[AwkArg::Num(n)], cap, budget, &mut fwork).map_err(|e| werr.take().unwrap_or_else(|| {
+        let (what, val, bytes): (&[u8], u64, bool) = match e {
+            FormatLimitKind::Mem(m) => return Fail::Mem(m),
+            FormatLimitKind::Width { limit_bytes } => (b"awk: printf width", limit_bytes as u64, true),
+            FormatLimitKind::Precision { limit_bytes } => (b"awk: printf precision", limit_bytes as u64, true),
+            FormatLimitKind::FormattedValueSize { limit_bytes } => (b"awk: formatted string size", limit_bytes as u64, true),
+            FormatLimitKind::AwkFloatPrecision => (b"awk: printf floating-point precision", 100, false),
+            _ => return Fail::Output,
+        };
+        raw_limit(budget, what, val, bytes, fmt_lim)
+    }))?;
+    push_out(out, formatted.as_slice(), lim.max_out)
 }
 
 pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])]) -> Res<(i32, KBytes, KBytes)> {
