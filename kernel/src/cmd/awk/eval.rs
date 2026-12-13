@@ -514,12 +514,22 @@ impl State {
         buf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, buf));
         r
     }
+}
+
+type ERes<T> = Result<T, ()>;
+
+impl State {
+    #[inline(never)]
     pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[(u32, u16)], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
-        let b = self.budget.clone();
-        let mut cx = Ctx { st: self, prog, budget: &b, work };
-        for &(s, c) in blocks { cx.run_block(s, c)?; if cx.err_code != 0 { break; } }
+        let (b, mut fail) = (self.budget.clone(), Fail::Output);
+        let mut cx = Ctx { st: self, prog, budget: &b, work, fail: &mut fail };
+        for &(s, c) in blocks {
+            if cx.run_block(s, c).is_err() { return Err(fail); }
+            if cx.err_code != 0 { break; }
+        }
         Ok(())
     }
+    #[inline(never)]
     pub(crate) fn step_record(&mut self, prog: &Program, raw_rec: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         if self.recs >= self.limits.max_iters {
             return Err(raw_limit(&self.budget, b"awk: record", self.limits.max_iters, false, "maxAwkIterations"));
@@ -532,59 +542,99 @@ impl State {
         self.vars[VAR_FNR] = Val::Num(to_num(self, prog, self.vars[VAR_FNR]) + 1.0);
         self.split_fields(prog, work)?;
         if self.err_code != 0 { return Ok(()); }
-        Ctx { st: self, prog, budget: &b, work }.run_record_rules()
+        let mut fail = Fail::Output;
+        let r = Ctx { st: self, prog, budget: &b, work, fail: &mut fail }.run_record_rules();
+        if r.is_err() { return Err(fail); }
+        Ok(())
     }
 }
 
-struct Ctx<'a> { st: &'a mut State, prog: &'a Program, budget: &'a Budget, work: &'a mut dyn FnMut(u64) -> Res<()> }
+struct Ctx<'a> { st: &'a mut State, prog: &'a Program, budget: &'a Budget, work: &'a mut dyn FnMut(u64) -> Res<()>, fail: &'a mut Fail }
 impl<'a> core::ops::Deref for Ctx<'a> { type Target = State; fn deref(&self) -> &State { self.st } }
 impl<'a> core::ops::DerefMut for Ctx<'a> { fn deref_mut(&mut self) -> &mut State { self.st } }
 
 impl<'a> Ctx<'a> {
-    fn match_lit(&mut self, rid: u32, hay: Option<&[u8]>) -> Res<bool> {
+    #[inline(never)]
+    fn set_fail(&mut self, f: Fail) { *self.fail = f; }
+    fn mem<T>(&mut self, r: Result<T, MemError>) -> ERes<T> { r.map_err(|e| self.set_fail(Fail::Mem(e))) }
+    fn res<T>(&mut self, r: Res<T>) -> ERes<T> { r.map_err(|f| self.set_fail(f)) }
+    #[inline(never)]
+    fn pop_v(&mut self, vals: &mut KVec<Val>) -> ERes<Val> {
+        match vals.pop() { Some(v) => Ok(v), None => { self.set_fail(Fail::Mem(MemError::Overflow)); Err(()) } }
+    }
+    #[inline(never)]
+    fn push_v(&mut self, vals: &mut KVec<Val>, v: Val) -> ERes<()> { let r = vals.try_push(v); self.mem(r) }
+    #[inline(never)]
+    fn push_t(&mut self, tasks: &mut KVec<Task>, t: Task) -> ERes<()> { let r = tasks.try_push(t); self.mem(r) }
+    #[inline(never)]
+    fn push_eval(&mut self, tasks: &mut KVec<Task>, t: Task, eid: u32) -> ERes<()> {
+        self.push_t(tasks, t)?;
+        self.push_t(tasks, Task::Eval(eid))
+    }
+    #[inline(never)]
+    fn pop_num(&mut self, vals: &mut KVec<Val>) -> ERes<f64> {
+        let v = self.pop_v(vals)?;
+        let n = to_num(&self.st, self.prog, v);
+        self.st.drop_val(v);
+        Ok(n)
+    }
+    #[inline(never)]
+    fn pop_bool(&mut self, vals: &mut KVec<Val>) -> ERes<bool> {
+        let v = self.pop_v(vals)?;
+        let b = is_truthy(&self.st, self.prog, v);
+        self.st.drop_val(v);
+        Ok(b)
+    }
+    fn push_bool(&mut self, vals: &mut KVec<Val>, b: bool) -> ERes<()> { self.push_v(vals, Val::Num(b as u8 as f64)) }
+    fn match_lit(&mut self, rid: u32, hay: Option<&[u8]>) -> ERes<bool> {
         let idx = rid as usize;
         if self.st.lit_re_idx[idx] == u32::MAX {
-            if let Some(re) = regex::compile_awk(self.prog.regexes[idx].as_slice(), self.budget)? {
-                let pos = u32::try_from(self.st.lit_re.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                self.st.lit_re.try_push(re).map_err(Fail::Mem)?;
+            let r = regex::compile_awk(self.prog.regexes[idx].as_slice(), self.budget);
+            if let Some(re) = self.res(r)? {
+                let pos = self.mem(u32::try_from(self.st.lit_re.len()).map_err(|_| MemError::Overflow))?;
+                let r = self.st.lit_re.try_push(re); self.mem(r)?;
                 self.st.lit_re_idx[idx] = pos;
             } else { self.st.lit_re_idx[idx] = u32::MAX - 1; }
         }
         let target = hay.unwrap_or(self.st.rec0.as_slice());
         let ri = self.st.lit_re_idx[idx];
-        if ri < u32::MAX - 1 { regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, self.work) } else { Ok(false) }
+        if ri < u32::MAX - 1 { let r = regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, self.work); self.res(r) } else { Ok(false) }
     }
-    fn write_field_val(&mut self, idx: f64, val: Val) -> Res<()> { self.st.write_field(self.prog, idx, val, self.work) }
+    fn write_field_val(&mut self, idx: f64, val: Val) -> ERes<()> { let r = self.st.write_field(self.prog, idx, val, self.work); self.res(r) }
     #[inline(never)]
-    fn run_print(&mut self, pstart: u32, pcount: u16) -> Res<()> {
-        if pcount == 0 { return self.st.print_rec0(self.prog); }
+    fn run_print(&mut self, pstart: u32, pcount: u16) -> ERes<()> {
+        if pcount == 0 { let r = self.st.print_rec0(self.prog); return self.res(r); }
         let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
         evaluated.clear();
-        let r = (|| -> Res<()> {
+        let r = (|| -> ERes<()> {
             for j in 0..pcount as usize {
                 let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
                 if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
-                evaluated.try_push(v).map_err(Fail::Mem)?;
+                let r = evaluated.try_push(v); self.mem(r)?;
             }
             let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
-            let mut bf = KBytes::new_in(b);
-            let ofmt = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFMT], &mut bf)?;
+            let ofmt = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFMT], &mut s.tmp_b);
+            let ofmt = match ofmt { Ok(x) => x, Err(f) => { *self.fail = f; return Err(()); } };
             for (idx, &v) in evaluated.iter().enumerate() {
                 if idx > 0 {
-                    let ofs = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFS], &mut s.tmp_a)?;
-                    push_out(&mut s.out, ofs, s.limits.max_out)?;
+                    let r = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFS], &mut s.tmp_a)
+                        .and_then(|ofs| push_out(&mut s.out, ofs, s.limits.max_out));
+                    if let Err(f) = r { *self.fail = f; return Err(()); }
                 }
-                print_val(s.str_pool.as_slice(), s.rec0.as_slice(), strs, &mut s.out, s.limits, b, v, ofmt, self.work)?;
+                let r = print_val(s.str_pool.as_slice(), s.rec0.as_slice(), strs, &mut s.out, s.limits, b, v, ofmt, self.work);
+                if let Err(f) = r { *self.fail = f; return Err(()); }
             }
-            let ors = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_ORS], &mut s.tmp_a)?;
-            push_out(&mut s.out, ors, s.limits.max_out)
+            let r = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_ORS], &mut s.tmp_a)
+                .and_then(|ors| push_out(&mut s.out, ors, s.limits.max_out));
+            if let Err(f) = r { *self.fail = f; return Err(()); }
+            Ok(())
         })();
         for &v in evaluated.iter() { self.st.drop_val(v); }
         evaluated.clear();
         core::mem::forget(core::mem::replace(&mut self.st.print_vals, evaluated));
         r
     }
-    fn run_block(&mut self, start: u32, count: u16) -> Res<()> {
+    fn run_block(&mut self, start: u32, count: u16) -> ERes<()> {
         for i in 0..count as usize {
             if self.err_code != 0 { return Ok(()); }
             match self.prog.stmts.as_slice()[start as usize + i] {
@@ -594,10 +644,10 @@ impl<'a> Ctx<'a> {
         }
         Ok(())
     }
-    fn eval_cond(&mut self, e: u32) -> Res<bool> {
+    fn eval_cond(&mut self, e: u32) -> ERes<bool> {
         let v = eval_expr(self, e)?; let b = is_truthy(&self.st, self.prog, v); self.st.drop_val(v); Ok(b)
     }
-    fn run_record_rules(&mut self) -> Res<()> {
+    fn run_record_rules(&mut self) -> ERes<()> {
         for ri in 0..self.prog.rules.len() {
             let rule = self.prog.rules.as_slice()[ri];
             if self.err_code != 0 { return Ok(()); }
@@ -614,7 +664,7 @@ impl<'a> Ctx<'a> {
                 },
             };
             if self.err_code != 0 { return Ok(()); }
-            if matched { match rule.action { Some((s, c)) => self.run_block(s, c)?, None => self.st.print_rec0(self.prog)? } }
+            if matched { match rule.action { Some((s, c)) => self.run_block(s, c)?, None => { let r = self.st.print_rec0(self.prog); self.res(r)?; } } }
         }
         Ok(())
     }
@@ -628,7 +678,10 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
         Expr::Uninit => push_v(vals, Val::Uninit),
         Expr::Num(n) => push_v(vals, Val::Num(n)),
         Expr::Str(sid) => push_v(vals, Val::Lit(sid)),
-        Expr::Regex(rid) => { let m = st.match_lit(rid, None)?; push_v(vals, Val::Num(m as u8 as f64)) }
+        Expr::Regex(rid) => match st.match_lit(rid, None) {
+            Err(()) => Err(core::mem::replace(st.fail, Fail::Output)),
+            Ok(m) => push_v(vals, Val::Num(m as u8 as f64)),
+        },
         Expr::Var(vid) => { let v = st.st.retain_val(st.vars[vid as usize])?; push_v(vals, v) }
         Expr::Field(inner) => { push_t(tasks, Task::FieldRead)?; push_t(tasks, Task::Eval(inner)) }
         Expr::Unary(op, inner) => { push_t(tasks, Task::Unary(op))?; push_t(tasks, Task::Eval(inner)) }
@@ -692,12 +745,13 @@ fn eval_binary(st: &mut Ctx<'_>, op: BinOp, lhs: Val, rhs: Val) -> Res<Val> {
 }
 
 #[inline(never)]
-fn eval_expr(st: &mut Ctx<'_>, root: u32) -> Res<Val> {
+fn eval_expr(st: &mut Ctx<'_>, root: u32) -> ERes<Val> {
     let budget = st.budget;
     let mut vals = core::mem::replace(&mut st.st.vals, KVec::new_in(budget));
     let mut tasks = core::mem::replace(&mut st.st.tasks, KVec::new_in(budget));
     vals.clear(); tasks.clear();
     let r = eval_loop(st, &mut vals, &mut tasks, root);
+    let r = st.res(r);
     vals.clear(); tasks.clear();
     core::mem::forget(core::mem::replace(&mut st.st.vals, vals));
     core::mem::forget(core::mem::replace(&mut st.st.tasks, tasks));
@@ -715,18 +769,18 @@ fn eval_field_or_match(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> Re
             let mut hcopy = KBytes::new_in(budget);
             hcopy.try_extend_from_slice(val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), st.prog.strs.as_slice(), budget, v, &mut hb)?).map_err(Fail::Mem)?;
             st.st.drop_val(v);
-            let hit = st.match_lit(rid, Some(hcopy.as_slice()))?;
+            let hit = st.match_lit(rid, Some(hcopy.as_slice())).map_err(|()| core::mem::replace(st.fail, Fail::Output))?;
             push_v(vals, Val::Num((if matches!(op, BinOp::NotMatch) { !hit } else { hit }) as u8 as f64))
         }
         Task::AssignFieldVal(op, idx) => {
             let rhs = pop_v(vals)?;
             st.st.pin_recs(vals.as_mut_slice())?;
             let out = match op {
-                AssignOp::Eq => { st.write_field_val(idx, rhs)?; rhs }
+                AssignOp::Eq => { st.write_field_val(idx, rhs).map_err(|()| core::mem::replace(st.fail, Fail::Output))?; rhs }
                 AssignOp::Bin(bop) => {
                     let fv = st.read_field(idx);
                     let v = Val::Num(apply_arith(bop, to_num(&st.st, st.prog, fv), to_num(&st.st, st.prog, rhs)));
-                    st.st.drop_val(rhs); st.write_field_val(idx, v)?; v
+                    st.st.drop_val(rhs); st.write_field_val(idx, v).map_err(|()| core::mem::replace(st.fail, Fail::Output))?; v
                 }
             };
             push_v(vals, out)
@@ -736,7 +790,7 @@ fn eval_field_or_match(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> Re
             st.st.pin_recs(vals.as_mut_slice())?;
             let fv = st.read_field(idx); let old = to_num(&st.st, st.prog, fv);
             let new = if is_inc { old + 1.0 } else { old - 1.0 };
-            st.write_field_val(idx, Val::Num(new))?;
+            st.write_field_val(idx, Val::Num(new)).map_err(|()| core::mem::replace(st.fail, Fail::Output))?;
             push_v(vals, Val::Num(if is_post { old } else { new }))
         }
         _ => Ok(()),
