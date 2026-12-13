@@ -122,7 +122,26 @@ impl<'a> Lexer<'a> {
         }
         self.exponent();
     }
-    fn exponent(&mut self) {}
+    /// A signed exponent counts only when digits follow; else the `e` is left over.
+    fn exponent(&mut self) {
+        if !matches!(self.peek(), Some(b'e' | b'E')) {
+            return;
+        }
+        let save = (self.pos, self.line, self.col);
+        self.bump();
+        if matches!(self.peek(), Some(b'+' | b'-')) {
+            self.bump();
+        }
+        if matches!(self.peek(), Some(b) if b.is_ascii_digit()) {
+            while matches!(self.peek(), Some(b) if b.is_ascii_digit()) {
+                self.bump();
+            }
+        } else {
+            self.pos = save.0;
+            self.line = save.1;
+            self.col = save.2;
+        }
+    }
     /// Reads a string token after the opening quote; decoding lands in `escape`.
     fn string(&mut self, start: usize, line: u32, col: u32) -> Result<Token, MemError> {
         let mut out = KBytes::new_in(self.budget);
@@ -135,10 +154,61 @@ impl<'a> Lexer<'a> {
         }
         Ok(Token { kind: Kind::Str, line, col, span: (start, self.pos), text: out })
     }
+    /// Decodes one escape after the backslash (section 5.2): named controls,
+    /// up to three octal digits, up to two hex digits; an unknown escape drops
+    /// the backslash. Values are Unicode scalars encoded as UTF-8.
     fn escape(&mut self, out: &mut KBytes) -> Result<(), MemError> {
-        match self.bump() {
-            Some(b) => out.try_push(b),
-            None => Ok(()),
+        let Some(b) = self.bump() else { return Ok(()) };
+        let simple = match b {
+            b'a' => Some(7u32), b'b' => Some(8), b'f' => Some(12), b'n' => Some(10),
+            b'r' => Some(13), b't' => Some(9), b'v' => Some(11), b'\\' => Some(92), b'"' => Some(34),
+            _ => None,
+        };
+        if let Some(v) = simple {
+            return push_cp(out, v);
+        }
+        if b == b'x' {
+            return self.hex_escape(out);
+        }
+        if (b'0'..=b'7').contains(&b) {
+            let mut v = u32::from(b - b'0');
+            for _ in 0..2 {
+                match self.peek() {
+                    Some(d @ b'0'..=b'7') => {
+                        self.bump();
+                        v = v * 8 + u32::from(d - b'0');
+                    }
+                    _ => break,
+                }
+            }
+            return push_cp(out, v);
+        }
+        out.try_push(b)
+    }
+    fn hex_escape(&mut self, out: &mut KBytes) -> Result<(), MemError> {
+        // One or two hex digits; with none the backslash drops and `x` stays literal.
+        let mut v: u32 = 0;
+        let mut n = 0;
+        while n < 2 {
+            let d = match self.peek() {
+                Some(b'0'..=b'9') => u32::from(self.bump().unwrap_or(b'0') - b'0'),
+                Some(b'a'..=b'f') => u32::from(self.bump().unwrap_or(b'a') - b'a' + 10),
+                Some(b'A'..=b'F') => u32::from(self.bump().unwrap_or(b'A') - b'A' + 10),
+                _ => break,
+            };
+            v = v * 16 + d;
+            n += 1;
+        }
+        if n == 0 {
+            out.try_push(b'x')
+        } else {
+            push_cp(out, v)
         }
     }
+}
+
+fn push_cp(out: &mut KBytes, v: u32) -> Result<(), MemError> {
+    let mut buf = [0u8; 4];
+    let ch = char::from_u32(v).unwrap_or('\u{fffd}');
+    out.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())
 }

@@ -86,3 +86,13 @@ fn status(fail: &Fail) -> i32 {
         _ => 126,
     }
 }
+
+pub(crate) fn token_name(tok: &Token) -> &str {
+    use lex::Kind::*;
+    match tok.kind {
+        Eof => "EOF", Newline => "NEWLINE", Semicolon => "SEMICOLON", LBrace => "LBRACE",
+        RBrace => "RBRACE", LParen => "LPAREN", RParen => "RPAREN", Comma => "COMMA",
+        Begin => "BEGIN", End => "END", Print => "PRINT", Printf => "PRINTF",
+        Name => "NAME", Number => "NUMBER", Str => "STRING", Other => "OTHER",
+    }
+}
