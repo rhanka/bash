@@ -1037,3 +1037,143 @@ impl CmdFrame for Find {
         poll
     }
 }
+
+impl Find {
+    /// The phase machine of one `find` run; `resume` wraps it to release the buffers on every
+    /// terminal path.
+    #[inline(never)]
+    fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if let Some(mut access) = self.probe.take() {
+                let tag = self.probe_tag;
+                let reply = match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => {
+                        self.probe = Some(access);
+                        return Ok(poll);
+                    }
+                    VfsPoll::Ready(reply) => reply,
+                };
+                match tag {
+                    PT_ROOT => self.root_reply(ctx, reply)?,
+                    PT_STAT => self.stat_reply(ctx, reply)?,
+                    _ => self.read_reply(ctx, reply)?,
+                }
+                continue;
+            }
+            match self.phase {
+                PH_ROOT => {
+                    let Some(raw) = self.roots.pop() else {
+                        return Ok(CmdPoll::Done(self.status));
+                    };
+                    self.begin_root(raw.as_slice())?;
+                }
+                PH_STAT => {
+                    let key = if self.root_disp.is_empty() { b".".as_slice() } else { self.root_disp.as_slice() };
+                    match ctx.vfs().resolve(ctx.cwd(), key) {
+                        Ok(path) => {
+                            self.root_res.clear();
+                            self.root_res.try_extend_from_slice(path.as_slice())?;
+                            let access = VfsAccess::stat(ctx, path.as_slice(), false)?;
+                            self.probe = Some(access);
+                            self.probe_tag = PT_ROOT;
+                        }
+                        Err(code) => {
+                            self.root_diag(ctx, code)?;
+                            self.phase = PH_ROOT;
+                        }
+                    }
+                }
+                PH_CLOCK => match ctx.trace_clock_req() {
+                    Some(req) => {
+                        self.phase = PH_CLOCK_WAIT;
+                        return Ok(CmdPoll::Host(req));
+                    }
+                    None => self.phase = PH_STAT,
+                },
+                PH_CLOCK_WAIT => {
+                    if let Some(Outcome::Clock { monotonic_ns, .. }) = outcome.take() {
+                        self.start_ns = monotonic_ns;
+                    }
+                    self.phase = PH_STAT;
+                }
+                PH_NODE => self.step_node(ctx)?,
+                PH_WALK => {
+                    if self.stack.is_empty() {
+                        self.phase = PH_END;
+                        continue;
+                    }
+                    if ctx.should_yield() {
+                        return Ok(CmdPoll::Yield);
+                    }
+                    if let Some(node) = self.stack.pop() {
+                        self.pop_node(ctx, node)?;
+                    }
+                }
+                PH_END => match ctx.trace_clock_req() {
+                    Some(req) => {
+                        self.final_stats = FindTraceStats { batch_count: self.batch_count(), ..self.stats };
+                        self.phase = PH_END_WAIT;
+                        return Ok(CmdPoll::Host(req));
+                    }
+                    None => self.phase = PH_ROOT,
+                },
+                _ => self.end_root(ctx, outcome.take())?,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{aux_of, basename, child_display, depth_value, display_of, is_op, node_tag, op_of, sort_entries, tag_depth, tag_empty, tag_kind, tag_post, word, OP_NAME};
+    use crate::util::bytes_in;
+    use crate::fiber::{Fiber, Opts, Step};
+    use crate::fs::{Kind, Op, Vfs};
+    use crate::mem::{Budget, KRc, LimitId};
+    use crate::shell::{Config, Shell};
+    use std::{format, string::String, vec::Vec};
+
+    const CEIL: u64 = 1 << 30;
+    type Res = Result<(), String>;
+
+    fn eq<T: PartialEq + core::fmt::Debug>(got: T, want: T, tag: &str) -> Res {
+        if got == want { Ok(()) } else { Err(format!("{tag}: got {got:?}, want {want:?}")) }
+    }
+
+    fn msg(tag: &str, e: impl core::fmt::Debug) -> String {
+        format!("{tag}: {e:?}")
+    }
+
+    /// Runs `script` in a fresh shell over a fixture tree: `/w/a`, `/w/dir/c.txt`, `/w/dir/sub/z`.
+    fn run(script: &str) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| msg("meta", e))?;
+        let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|e| msg("vfs", e))?;
+        let dir = Op::Mkdir { path: b"/w/dir/sub", recursive: true, mode: None };
+        vfs.op(dir).map_err(|e| msg("mkdir", e))?;
+        for (path, data) in [
+            (b"/w/a".as_slice(), b"a".as_slice()),
+            (b"/w/dir/c.txt".as_slice(), b"abc".as_slice()),
+            (b"/w/dir/sub/z".as_slice(), b"".as_slice()),
+        ] {
+            let op = Op::WriteFile { path, data, offset: None, truncate: true, mode: None, mtime_ms: None };
+            vfs.op(op).map_err(|e| msg("write", e))?;
+        }
+        let vfs = KRc::try_new_in(vfs, &meta).map_err(|_| String::from("vfs rc"))?;
+        let cfg = Config { profile: 1, env: &[(b"PATH", b"/usr/bin:/bin", true)], cwd: Some(b"/w"), ..Config::default() };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| msg("shell", e))?, &meta)
+            .map_err(|_| String::from("shell rc"))?;
+        let opts = Opts { script: script.as_bytes(), ..Opts::default() };
+        let mut fiber = Fiber::spawn(sh, None, &opts).map_err(|e| msg("spawn", e))?;
+        let result = loop {
+            match fiber.run(200_000) {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => {}
+                Step::Host { .. } => return Err(String::from("unexpected host call")),
+            }
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        fiber.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
+        fiber.drain_output(true, 1 << 20, |c| err.extend_from_slice(c));
+        Ok((result.exit, out, err))
+    }
