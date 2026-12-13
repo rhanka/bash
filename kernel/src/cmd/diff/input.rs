@@ -1,5 +1,9 @@
 //! Bounded two-slot input acquisition, line indexing, `-i` key normalization, and aligned comparison for `diff`.
-use super::super::support::{self, lines::{ix_at, ix_count, LineIx}};
+use super::super::support::{
+    self,
+    lines::{ix_at, ix_count, LineIx},
+    utf8::{is_case_ignorable, is_cased},
+};
 use super::super::{CmdCtx, CmdPoll, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::Code;
@@ -141,7 +145,7 @@ impl DiffAcquire {
     }
 }
 
-/// Resumable line indexer and per-line hash builder.
+/// Resumable line indexer, `-i` key normalizer, and per-line hash builder.
 pub(crate) struct DiffPrep {
     phase: u8,
     side: usize,
@@ -149,11 +153,18 @@ pub(crate) struct DiffPrep {
     line_start: u64,
     line_hash: u64,
     total_lines: u64,
+    line_idx: usize,
+    preceded_cased: bool,
+    pending_sigma: Option<usize>,
+    line_buf: KBytes,
 }
 
 impl DiffPrep {
-    pub(crate) fn new(_budget: &Budget) -> Self {
-        Self { phase: 0, side: 0, pos: 0, line_start: 0, line_hash: FNV_OFF, total_lines: 0 }
+    pub(crate) fn new(budget: &Budget) -> Self {
+        Self {
+            phase: 0, side: 0, pos: 0, line_start: 0, line_hash: FNV_OFF, total_lines: 0,
+            line_idx: 0, preceded_cased: false, pending_sigma: None, line_buf: KBytes::new_in(budget),
+        }
     }
 
     pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &mut [DiffSide; 2], fold: bool) -> Result<Option<CmdPoll>, Fail> {
@@ -197,8 +208,94 @@ impl DiffPrep {
                 if !fold && scan < n { self.line_hash = hash_step(self.line_hash, &buf[scan..n]); }
                 self.pos += n as u64;
             }
-            self.phase = 1;
+            self.side = 0;
+            self.line_idx = 0;
+            self.pos = sides[0].line_ix(0).map_or(0, |ix| ix.start);
+            self.phase = if fold { 1 } else { 2 };
+        }
+        if self.phase == 1 {
+            let mut ops = 0u16;
+            while self.side < 2 {
+                let s = &mut sides[self.side];
+                let Some(ix) = s.line_ix(self.line_idx) else {
+                    self.side += 1;
+                    self.line_idx = 0;
+                    self.pos = sides.get(self.side).and_then(|x| x.line_ix(0)).map_or(0, |x| x.start);
+                    continue;
+                };
+                if ops >= 256 || ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+                let rem = ix.end.saturating_sub(self.pos);
+                if rem > 0 {
+                    let n = s.data.read_at(self.pos, &mut buf[..rem.min(STEP_BYTES as u64) as usize]);
+                    let k = if self.pos + (n as u64) < ix.end { complete_utf8_prefix_len(&buf[..n]) } else { n };
+                    ctx.charge_work((k as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                    normalize_slice(&buf[..k], &mut self.line_buf, &mut self.preceded_cased, &mut self.pending_sigma)?;
+                    self.pos += k as u64;
+                } else {
+                    ctx.charge_work(1)?;
+                }
+                ops += 1;
+                if self.pos >= ix.end {
+                    resolve_sigma(&mut self.line_buf, &mut self.pending_sigma, false);
+                    let h = hash_step(FNV_OFF, &self.line_buf);
+                    if !self.line_buf.is_empty() { s.keys.try_append(&self.line_buf)?; }
+                    s.key_ends.try_push(s.keys.len())?;
+                    s.hashes.try_push(h)?;
+                    self.line_buf.clear();
+                    self.preceded_cased = false;
+                    self.line_idx += 1;
+                    self.pos = s.line_ix(self.line_idx).map_or(0, |x| x.start);
+                }
+            }
+            self.line_buf.shrink_to_fit();
+            self.phase = 2;
         }
         Ok(None)
     }
+}
+
+fn complete_utf8_prefix_len(s: &[u8]) -> usize {
+    let mut back = 0usize;
+    while back < 3 && back < s.len() && (s[s.len() - 1 - back] & 0xC0) == 0x80 { back += 1; }
+    let lead = s.len().saturating_sub(back + 1);
+    if back < s.len() {
+        let need = match s[lead] { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => 1 };
+        if s.len() - lead < need { return lead; }
+    }
+    s.len()
+}
+
+fn resolve_sigma(out: &mut KBytes, pending: &mut Option<usize>, followed_cased: bool) {
+    if let Some(off) = pending.take() {
+        if !followed_cased {
+            if let Some(slot) = out.get_mut(off + 1) { *slot = 0x82; }
+        }
+    }
+}
+
+fn normalize_slice(slice: &[u8], out: &mut KBytes, preceded_cased: &mut bool, pending_sigma: &mut Option<usize>) -> Result<(), Fail> {
+    let mut enc = [0u8; 4];
+    for chunk in slice.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c == '\u{03A3}' {
+                resolve_sigma(out, pending_sigma, true);
+                if *preceded_cased { *pending_sigma = Some(out.len()); }
+                out.try_extend_from_slice("\u{03C3}".as_bytes())?;
+                *preceded_cased = true;
+            } else {
+                if !is_case_ignorable(c) {
+                    let cased = is_cased(c);
+                    resolve_sigma(out, pending_sigma, cased);
+                    *preceded_cased = cased;
+                }
+                for lc in c.to_lowercase() { out.try_extend_from_slice(lc.encode_utf8(&mut enc).as_bytes())?; }
+            }
+        }
+        if !chunk.invalid().is_empty() {
+            resolve_sigma(out, pending_sigma, false);
+            *preceded_cased = false;
+            out.try_extend_from_slice(chunk.invalid())?;
+        }
+    }
+    Ok(())
 }
