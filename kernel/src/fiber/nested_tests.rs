@@ -323,3 +323,17 @@ fn nested_stdin_policies_keep_the_wrapper_redirection() {
         assert_eq!((r.out.as_str(), r.err.as_str(), r.exit), (want, "", 0), "{script}");
     }
 }
+
+/// 08: a nested command runs the same way inside a pipeline stage, and a child scope opens its own
+/// nested scope with the wrapper's bindings restored afterwards.
+#[test]
+fn nested_pipeline_stage_and_double_nesting() {
+    let (sh, _) = shell(&[(b"/f", b"a\nb\n")], &[], 0);
+    let r = run_fuel(
+        sh,
+        "printf 'a\\nb\\n' | __nested cat | cat; cat < /f | __nested cat; \
+         __nested eval '__nested echo inner'; echo \" st=$?\"",
+        1,
+    );
+    assert_eq!((r.out.as_str(), r.err.as_str(), r.exit), ("a\nb\na\nb\ninner\n st=0\n", "", 0));
+}
