@@ -566,3 +566,24 @@ fn div_v64_executable_files_wait_for_l6a_3() {
         assert_eq!((r.out.as_str(), r.err.as_str(), r.exit), (out, err, exit), "{script}");
     }
 }
+
+/// S2-17: a script file that cannot be opened reports 127 through the marker and never runs the
+/// caller's `EXIT` trap at the boundary (§3.1, §4.1): the trap only runs at the parent's own exit.
+#[test]
+fn bash_open_failure_keeps_the_parent_exit_trap() -> Result<(), String> {
+    let (sh, _) = shell(&[(b"/work/dir/c.txt", b"abc")], &[], 0);
+    let r = run_fuel(
+        sh,
+        "trap 'echo parent-exit' EXIT; \
+         bash /work/none.sh; bash /work/dir; sh /work/none.sh; echo after",
+        1,
+    );
+    eq_or(r.out.as_str(), "after\nparent-exit\n", "open-failure out")?;
+    eq_or(
+        r.err.as_str(),
+        "bash: /work/none.sh: No such file or directory\n\
+         bash: /work/dir: No such file or directory\n\
+         sh: /work/none.sh: No such file or directory\n",
+        "open-failure err",
+    )
+}

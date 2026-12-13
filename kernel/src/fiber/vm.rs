@@ -589,7 +589,9 @@ impl Fiber {
                 Some(Frame::SubshellEnd(_) | Frame::BodyCatch) => true,
                 _ => false,
             },
-            Frame::Nested { phase: N_DISPATCH, .. } => true,
+            // Only once the child scope replaced the state (§3.1): a marker that never entered
+            // one still holds the caller's trap table, which is not this boundary's to run.
+            Frame::Nested { phase: N_DISPATCH, env: Some(_), .. } => true,
             _ => false,
         }
     }
@@ -3852,7 +3854,7 @@ impl Fiber {
                 _ => {
                     // A trap set inside the child scope resolves there (§3.1): run its `EXIT`
                     // action with the child's status before the wrapper's trap table comes back.
-                    if self.traps.can_fire_exit() {
+                    if env.is_some() && self.traps.can_fire_exit() {
                         self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, phase)?;
                         self.fire_trap(false, false)?;
                         return Ok(None);
