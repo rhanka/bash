@@ -151,6 +151,15 @@ fn lex(src: &[u8], budget: &Budget, work: &mut u64) -> ShRes<KVec<Token>> {
                 continue;
             }
             if c == b' ' || c == b'\t' || c == b'\r' || c == b'\n' || c == b';' || c == b'|' || c == b'&' { break; }
+            if matches!(c, b'<' | b'>') {
+                #[cfg(not(feature = "sh2-b"))]
+                return Err(err(E_UNSUPPORTED));
+                #[cfg(feature = "sh2-b")]
+                {
+                    if i != st { break; }
+                    if c == b'>' && sx(src, i, 1) == b'>' { i = nx(i)?; }
+                }
+            }
             if c == b'\\' { i = i.checked_add(2).ok_or(err(E_WORK))?; continue; }
             if c == b'\'' {
                 i = nx(i)?; let mut ok = false;
@@ -393,7 +402,7 @@ impl Vm {
         }
         #[cfg(not(feature = "sh2-b"))]
         if let Some(a) = argv.get(1) {
-            if a.as_slice() == b"-n" || a.as_slice() == b"-e" || a.as_slice() == b"-E" { return Err(err(E_UNSUPPORTED)); }
+            if is_echo_option(a.as_slice()) { return Err(err(E_UNSUPPORTED)); }
         }
         let mut first = true;
         while i < argv.len() {
@@ -693,6 +702,15 @@ fn emit_pipe(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
     while p.pk() == T_PIPE { p.pos = nx(p.pos)?; emit_simple(p, c, work)?; }
     Ok(())
 }
+#[cfg(not(feature = "sh2-b"))]
+fn is_echo_option(word: &[u8]) -> bool { matches!(word, b"-n" | b"-e" | b"-E") }
+
+#[cfg(not(feature = "sh2-b"))]
+fn emitted_literal(c: &Vm, start: usize) -> Option<&[u8]> {
+    let [OP_STR, a, b, d, e] = c.code.get(start..)? else { return None; };
+    c.get_str(u32::from_le_bytes([*a, *b, *d, *e])).ok()
+}
+
 fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
     #[cfg(feature = "sh2-b")]
     if hpk(p, p.src, b"[[") {
@@ -714,13 +732,14 @@ fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
     #[cfg(not(feature = "sh2-b"))]
     if hpk(p, p.src, b"[[") { return Err(err(E_UNSUPPORTED)); }
     let mut argc: u32 = 0;
+    #[cfg(not(feature = "sh2-b"))]
+    let mut echo = false;
     loop {
         work_ok(work, 1)?;
         if p.pk() != T_WORD { break; }
         let t = p.pt()?; let w: &[u8] = sl(p.src, t.1 as usize, t.2 as usize)?; p.pos = nx(p.pos)?;
-        let f = atn(&w, 0);
         #[cfg(feature = "sh2-b")]
-        if f == b'>' || f == b'<' {
+        if matches!(atn(w, 0), b'>' | b'<') {
             let mut i = 0;
             while i < w.len() && atn(&w, i).is_ascii_digit() { i = nx(i)?; }
             let op = at(&w, i)?;
@@ -734,15 +753,24 @@ fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
             };
             let nid = c.add_str(name)?; c.u8(OP_REDIR)?; c.u32(kind)?; c.u32(nid)?; continue;
         }
-        #[cfg(not(feature = "sh2-b"))]
-        if f == b'>' || f == b'<' { return Err(err(E_UNSUPPORTED)); }
         if let Some(eq) = w.iter().position(|&x| x == b'=') {
             if eq > 0 && is_ident(&w[..eq]) {
                 let nm = &w[..eq]; let vl = &w[eq.checked_add(1).ok_or(err(E_WORK))?..];
                 let vid = c.add_str(nm)?; eword(vl, c)?; c.u8(OP_SET)?; c.u32(vid)?; continue;
             }
         }
-        eword(&w, c)?; argc = argc.checked_add(1).ok_or(err(E_WORK))?;
+        #[cfg(not(feature = "sh2-b"))]
+        let start = c.code.len();
+        eword(&w, c)?;
+        #[cfg(not(feature = "sh2-b"))]
+        {
+            // Detect literal options during compilation, before any pipeline command runs.
+            if argc == 0 { echo = emitted_literal(c, start) == Some(b"echo"); }
+            if argc == 1 && echo && emitted_literal(c, start).is_some_and(is_echo_option) {
+                return Err(err(E_UNSUPPORTED));
+            }
+        }
+        argc = argc.checked_add(1).ok_or(err(E_WORK))?;
     }
     c.u8(OP_CALL)?; c.u32(argc)?; Ok(())
 }
@@ -871,6 +899,8 @@ mod tests {
         want_out("if true; then echo t; else echo f; fi\n", b"t\n")?;
         want_out("for v in a b; do echo $v; done\n", b"a\nb\n")?;
         want_out("echo 'q q' \"d d\"\n", b"q q d d\n")?;
+        want_out(r#"echo 'q>q' "d<d" \>"#, b"q>q d<d >\n")?;
+        want_out("echo word -n\n", b"word -n\n")?;
         want_out("true && echo yes\n", b"yes\n")?;
         Ok(())
     }
@@ -883,16 +913,31 @@ mod tests {
         want_out("if [[ a == a ]]; then echo eq; fi\n", b"eq\n")?;
         want_out("echo -n hi; echo there\n", b"hithere\n")?;
         want_out("echo hello > g.txt\ngrep hello g.txt\n", b"hello\n")?;
+        want_out("echo hi>out\necho there>>out\ngrep hi out\n", b"hi\n")?;
         Ok(())
     }
     #[cfg(not(feature = "sh2-b"))]
     #[test]
     fn stage_b_is_gated() -> ShRes<()> {
-        let b = bud()?; let mut m = Mock::new(&b);
-        match sh2_exec(b"echo $(echo x)\n", &b, &mut m) {
-            Err(e) => if e.0 == E_UNSUPPORTED { Ok(()) } else { Err(e) },
-            Ok(_) => Err(err(E_SYNTAX)),
+        let b = bud()?;
+        for script in [
+            "echo $(echo x)",
+            "echo hi>out",
+            "echo hi >out",
+            "echo hi>>out",
+            "echo hi<in",
+            "echo before | echo -n hi",
+            "echo before | 'echo' '-e' hi",
+            "echo before | echo \"-E\" hi",
+        ] {
+            let mut m = Mock::new(&b);
+            if !matches!(sh2_exec(script.as_bytes(), &b, &mut m), Err(ShErr(E_UNSUPPORTED)))
+                || !m.out.is_empty() || !m.files.is_empty()
+            {
+                return Err(err(E_SYNTAX));
+            }
         }
+        Ok(())
     }
     #[test]
     fn caps_are_results() -> ShRes<()> {
