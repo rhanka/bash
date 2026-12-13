@@ -42,9 +42,9 @@ impl Machine {
         }
     }
 
-    pub(crate) fn new(ctx: &CmdCtx<'_>, p: &Program, empty_re: u32) -> Result<Self, Fail> {
-        let budget = ctx.live_budget().clone();
-        let mut ranges = KVec::new_in(&budget);
+    /// Fills `idle` for `p`: the frame keeps one machine for its whole life, so no cycle run
+    /// ever drops a whole machine (rule R10 counts one drop glue per owned type).
+    pub(crate) fn fill(&mut self, p: &Program, empty_re: u32) -> Result<(), Fail> {
         for cmd in p.cmds.iter() {
             if cmd.slot == u32::MAX {
                 continue;
@@ -53,21 +53,11 @@ impl Machine {
                 (Point::Line(0), Point::Re(_)) => RangeState::Re { started_at: 0, once: true },
                 _ => RangeState::Inactive,
             };
-            ranges.try_push(state)?;
+            self.ranges.try_push(state)?;
         }
-        Ok(Self {
-            pc: 0,
-            line_no: 0,
-            pattern: KBytes::new_in(&budget),
-            newline: false,
-            hold: KBytes::new_in(&budget),
-            out: KChunks::new_in(&budget),
-            ranges,
-            last_re: None,
-            empty_re,
-            quiet: p.quiet,
-            pending_nl: false,
-        })
+        self.empty_re = empty_re;
+        self.quiet = p.quiet;
+        Ok(())
     }
 
     /// Starts a cycle on the line just read, which the command limits already accepted.

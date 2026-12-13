@@ -227,17 +227,15 @@ impl Frame {
         if self.script.starts_with(b"#n") && self.script.get(2).map_or(true, |&b| b == b'\n') {
             self.quiet = true;
         }
-        let Some(mut prog) = self.parse_script(ctx)? else {
+        if !self.parse_script(ctx)? {
             return Ok(Some(CmdPoll::Done(1)));
-        };
-        prog.quiet |= self.quiet;
+        }
+        self.prog.quiet |= self.quiet;
         let mode = if self.extended { RegexMode::Extended } else { RegexMode::Basic(BreDialect::Sed) };
-        let Some(empty_re) = self.compile(ctx, &prog, mode)? else {
+        let Some(empty_re) = self.compile(ctx, mode)? else {
             return Ok(Some(CmdPoll::Done(1)));
         };
-        self.machine = Machine::new(ctx, &prog, empty_re)?;
-        self.prog = prog;
-        self.scan = LineScan::new(ctx.live_budget());
+        self.machine.fill(&self.prog, empty_re)?;
         let operands = core::mem::replace(&mut self.operands, KVec::new_in(ctx.live_budget()));
         let mut inputs = Inputs::new(ctx, "sed", operands, Dash::Stdin)?;
         inputs.set_aggregate(self.aggregate);
@@ -248,21 +246,22 @@ impl Frame {
         Ok(None)
     }
 
-    /// Parses the script; `Ok(None)` means the failure was reported and ends the command with 1.
-    /// The parser charges its own work (§4.3.1): script scan, tokens and pattern comparisons.
+    /// Parses the script into `self.prog`; `Ok(false)` means the failure was reported and ends
+    /// the command with 1. The parser charges its own work (§4.3.1): script scan, tokens and
+    /// pattern comparisons.
     #[inline(never)]
-    fn parse_script(&self, ctx: &mut CmdCtx<'_>) -> Result<Option<Program>, Fail> {
+    fn parse_script(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
         let tokens = ctx.limits().vals[I_ARRAY_ELEMENTS];
         let parsed = {
             let budget = ctx.live_budget().clone();
             let mut work = |units| ctx.charge_work(units);
-            parse::run(self.script.as_slice(), &budget, tokens, &mut work)
+            parse::run(self.script.as_slice(), &budget, tokens, &mut work, &mut self.prog)
         };
         match parsed {
-            Ok(prog) => Ok(Some(prog)),
+            Ok(()) => Ok(true),
             Err(parse::ParseFail::Diag(diag)) => {
                 support::write_stderr_parts(ctx, &[b"sed: ", diag.text.as_bytes(), diag.arg.as_slice(), b"\n"])?;
-                Ok(None)
+                Ok(false)
             }
             Err(parse::ParseFail::Tokens) => {
                 Err(support::limit(ctx, "sed", "token", tokens, false, "maxArrayElements"))
@@ -274,10 +273,10 @@ impl Frame {
 
     /// Compiles the pattern table; `Ok(None)` means an invalid regex was reported (§5.2).
     #[inline(never)]
-    fn compile(&mut self, ctx: &mut CmdCtx<'_>, prog: &Program, mode: RegexMode) -> Result<Option<u32>, Fail> {
-        for (i, pattern) in prog.pats.iter().enumerate() {
+    fn compile(&mut self, ctx: &mut CmdCtx<'_>, mode: RegexMode) -> Result<Option<u32>, Fail> {
+        for (i, pattern) in self.prog.pats.iter().enumerate() {
             let flags = RegexFlags {
-                ignore_case: prog.icase.get(i).copied().unwrap_or(false),
+                ignore_case: self.prog.icase.get(i).copied().unwrap_or(false),
                 allow_backrefs: true,
                 comma_first_interval: true,
                 ..RegexFlags::default()
@@ -293,7 +292,7 @@ impl Frame {
                 }
             }
         }
-        if !prog.needs_empty {
+        if !self.prog.needs_empty {
             return Ok(Some(u32::MAX));
         }
         let limits = CompileLimits::default();

@@ -26,13 +26,14 @@ pub(crate) enum ParseFail {
     Work,
 }
 
-/// Parses one script. `max_tokens` bounds commands, addresses, `{`, `}` and separators.
+/// Parses one script into `prog`. `max_tokens` bounds commands, addresses, `{`, `}` and separators.
 pub(crate) fn run(
     s: &[u8],
     b: &Budget,
     max_tokens: u64,
     work: &mut impl FnMut(u64) -> Result<(), Fail>,
-) -> Result<Program, ParseFail> {
+    prog: &mut Program,
+) -> Result<(), ParseFail> {
     let parser = Parser {
         s,
         pos: 0,
@@ -41,15 +42,7 @@ pub(crate) fn run(
         tokens: 0,
         max: max_tokens,
         open: KVec::new_in(b),
-        prog: Program {
-            cmds: KVec::new_in(b),
-            pats: KVec::new_in(b),
-            reps: KBytes::new_in(b),
-            icase: KVec::new_in(b),
-            slots: 0,
-            needs_empty: false,
-            quiet: false,
-        },
+        prog,
     };
     parser.run()
 }
@@ -63,11 +56,11 @@ struct Parser<'a, W: FnMut(u64) -> Result<(), Fail>> {
     max: u64,
     /// Indices of the open `{` commands.
     open: KVec<u32>,
-    prog: Program,
+    prog: &'a mut Program,
 }
 
 impl<W: FnMut(u64) -> Result<(), Fail>> Parser<'_, W> {
-    fn run(mut self) -> Result<Program, ParseFail> {
+    fn run(mut self) -> Result<(), ParseFail> {
         // One work unit per scanned byte chunk, charged once for the whole script (§4.3.1).
         self.charge((self.s.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
         loop {
@@ -107,7 +100,7 @@ impl<W: FnMut(u64) -> Result<(), Fail>> Parser<'_, W> {
         if !self.open.is_empty() {
             return Err(self.diag(UNMATCHED_BRACE, b""));
         }
-        Ok(self.prog)
+        Ok(())
     }
 
     fn blanks(&mut self) {
@@ -388,8 +381,10 @@ mod tests {
         crate::mem::testing::reset(1 << 30);
         let mut work = |_: u64| -> Result<(), Fail> { Ok(()) };
         let roomy = Budget::root(LimitId::HEADROOM, 1 << 16).ok().unwrap();
-        assert!(matches!(run(b"s/a/b/", &roomy, 64, &mut work), Ok(_)));
+        let mut prog = Program::empty(&roomy);
+        assert!(matches!(run(b"s/a/b/", &roomy, 64, &mut work, &mut prog), Ok(_)));
         let cramped = Budget::root(LimitId::HEADROOM, 0).ok().unwrap();
-        assert!(matches!(run(b"s/a/b/", &cramped, 64, &mut work), Err(ParseFail::Mem(_))));
+        let mut prog = Program::empty(&cramped);
+        assert!(matches!(run(b"s/a/b/", &cramped, 64, &mut work, &mut prog), Err(ParseFail::Mem(_))));
     }
 }
