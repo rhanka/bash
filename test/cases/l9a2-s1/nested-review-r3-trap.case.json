@@ -1,0 +1,16 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s1/nested-review-r3-trap",
+  "steps": [
+    {
+      "script": "( eval \"trap 'echo bye:\\$?; exit 9; echo nope' EXIT; exit 3\" ); echo \"wrapper:$?\""
+    }
+  ],
+  "tags": [
+    "fiber",
+    "scope"
+  ],
+  "title": "V29: the reference does not run the child EXIT handler"
+}
