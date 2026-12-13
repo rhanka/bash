@@ -284,3 +284,119 @@ fn loosest(ops: &KVec<(KBytes, u32)>) -> Option<u32> {
     }
     found
 }
+
+fn op_word(op: u32) -> &'static [u8] {
+    match op {
+        OPS_NOT => b"!",
+        OPS_AND => b"-a",
+        _ => b"-o",
+    }
+}
+
+/// The buffers one `find` run owns. The frame keeps them in `ManuallyDrop` and gives them back in
+/// `Find::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds only
+/// scalars of its own and releases these by hand.
+struct Owned {
+    prog: KVec<(KBytes, u32)>,
+    globs: KVec<CompiledGlob>,
+    roots: KVec<KBytes>,
+    stack: KVec<(KBytes, u32)>,
+    levels: KVec<(KBytes, u32)>,
+    entries: KVec<(KBytes, Kind)>,
+    probe: Option<VfsAccess>,
+    pending: Option<(KBytes, u32)>,
+    root_raw: KBytes,
+    root_disp: KBytes,
+    root_res: KBytes,
+}
+
+/// The resumable `find` walk. Field access reaches `Owned` through `Deref`, so the frame owns no
+/// buffer of its own and costs no drop glue (rule R10).
+struct Find {
+    owned: ManuallyDrop<Owned>,
+    probe_tag: u8,
+    maxdepth: u32,
+    mindepth: u32,
+    phase: u8,
+    status: i32,
+    start_ns: u64,
+    stat_done: bool,
+    read_done: bool,
+    post: bool,
+    has_empty: bool,
+    has_action: bool,
+    stats: FindTraceStats,
+    final_stats: FindTraceStats,
+}
+
+impl Deref for Find {
+    type Target = Owned;
+    fn deref(&self) -> &Owned {
+        &self.owned
+    }
+}
+
+impl DerefMut for Find {
+    fn deref_mut(&mut self) -> &mut Owned {
+        &mut self.owned
+    }
+}
+
+impl Find {
+    fn new(ctx: &CmdCtx<'_>) -> Result<Self, Fail> {
+        let b = ctx.live_budget();
+        Ok(Self {
+            owned: ManuallyDrop::new(Owned {
+                prog: KVec::new_in(b),
+                globs: KVec::new_in(b),
+                roots: KVec::new_in(b),
+                stack: KVec::new_in(b),
+                levels: KVec::new_in(b),
+                entries: KVec::new_in(b),
+                probe: None,
+                pending: None,
+                root_raw: KBytes::new_in(b),
+                root_disp: KBytes::new_in(b),
+                root_res: KBytes::new_in(b),
+            }),
+            probe_tag: 0,
+            maxdepth: u32::MAX,
+            mindepth: 0,
+            phase: PH_ROOT,
+            status: 0,
+            start_ns: 0,
+            stat_done: false,
+            read_done: false,
+            post: false,
+            has_empty: false,
+            has_action: false,
+            stats: FindTraceStats::default(),
+            final_stats: FindTraceStats::default(),
+        })
+    }
+
+    /// Hands every buffer back to its budget: `Done` ends the walk, and so does an error. The frame
+    /// itself owns nothing that needs dropping (rule R10), so no destructor runs this.
+    fn release(&mut self) {
+        let owned = &mut *self.owned;
+        owned.prog.clear();
+        owned.prog.shrink_to_fit();
+        owned.globs.clear();
+        owned.globs.shrink_to_fit();
+        owned.roots.clear();
+        owned.roots.shrink_to_fit();
+        owned.stack.clear();
+        owned.stack.shrink_to_fit();
+        owned.levels.clear();
+        owned.levels.shrink_to_fit();
+        owned.entries.clear();
+        owned.entries.shrink_to_fit();
+        owned.pending = None;
+        owned.root_raw.clear();
+        owned.root_raw.shrink_to_fit();
+        owned.root_disp.clear();
+        owned.root_disp.shrink_to_fit();
+        owned.root_res.clear();
+        owned.root_res.shrink_to_fit();
+        owned.probe = None;
+    }
