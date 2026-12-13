@@ -33,7 +33,7 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    /// A machine before the program exists, replaced in `prepare`.
+    /// A machine before the program exists, filled in `prepare`.
     pub(crate) fn idle(b: &Budget) -> Self {
         Self {
             pc: 0, line_no: 0, pattern: KBytes::new_in(b), newline: false, hold: KBytes::new_in(b),
