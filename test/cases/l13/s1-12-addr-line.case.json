@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-12-addr-line",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n 2p a.txt"
+    },
+    {
+      "script": "sed -n '$p' a.txt"
+    },
+    {
+      "script": "sed -n 0p a.txt"
+    },
+    {
+      "script": "sed -n '2,1p' a.txt"
+    },
+    {
+      "script": "sed -n '3,0p' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "numeric and last-line addresses"
+}

@@ -1,0 +1,18 @@
+{
+  "id": "l6a/63-unset-temp-env-materialised",
+  "title": "unset: a same-frame unset reveals a prefix temp-env binding only once a read materialised it",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "x=G; f(){ local x=L; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; y=G2; f(){ echo \"y:$y\"; local x=L; unset x; echo \"in:[${x-u}]\"; }; x=T y=T2 f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; f(){ echo \"v:$x\"; local x=L; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    }
+  ]
+}

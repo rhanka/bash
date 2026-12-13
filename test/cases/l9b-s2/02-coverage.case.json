@@ -36,6 +36,9 @@
     },
     {
       "script": "date -R -d @0"
+    },
+    {
+      "script": "printf -v v x; printf '%s' \"$v\""
     }
   ],
   "files": {

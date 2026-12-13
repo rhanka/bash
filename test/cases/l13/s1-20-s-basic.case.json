@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-20-s-basic",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed s/o/0/ a.txt"
+    },
+    {
+      "script": "sed s/o/0/g a.txt"
+    },
+    {
+      "script": "echo ooooo | sed s/o/0/3"
+    },
+    {
+      "script": "echo OoOo | sed s/o/0/gi"
+    },
+    {
+      "script": "echo OoOo | sed s/o/0/I"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "substitution occurrence and case flags"
+}

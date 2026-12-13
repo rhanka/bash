@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-17-empty-regex",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n //p a.txt"
+    },
+    {
+      "script": "sed -n '/two/{//p}' a.txt"
+    },
+    {
+      "script": "echo abc | sed 's//x/'"
+    },
+    {
+      "script": "echo ab | sed '/zz/s/b/B/;s//X/'"
+    },
+    {
+      "script": "echo aaa | sed '/a/s//b/g'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "empty regular expression reuses the last one"
+}

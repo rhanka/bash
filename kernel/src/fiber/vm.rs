@@ -35,6 +35,8 @@ mod fd_sched;
 mod scope;
 #[path = "decl.rs"]
 mod decl;
+#[path = "unset.rs"]
+mod unset;
 #[path = "pattern.rs"]
 mod pattern;
 #[path = "case.rs"]
@@ -66,6 +68,9 @@ mod scope_tests;
 #[path = "decl_tests.rs"]
 mod decl_tests;
 #[cfg(test)]
+#[path = "unset_tests.rs"]
+mod unset_tests;
+#[cfg(test)]
 #[path = "case_tests.rs"]
 mod case_tests;
 #[cfg(test)]
@@ -96,11 +101,20 @@ mod program_tests;
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
 #[cfg(test)]
+#[path = "let_tests.rs"]
+mod let_tests;
+#[cfg(test)]
+#[path = "getopts_tests.rs"]
+mod getopts_tests;
+#[cfg(test)]
 #[path = "trap_tests.rs"]
 mod trap_tests;
 #[cfg(test)]
 #[path = "trap_extra_tests.rs"]
 mod trap_extra_tests;
+#[cfg(test)]
+#[path = "complete_tests.rs"]
+mod complete_tests;
 #[cfg(test)]
 #[path = "simple_tests.rs"]
 mod simple_tests;
@@ -121,6 +135,11 @@ pub(super) struct Vm {
     switched: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
+    /// Completion specs in registration order (L6b-1 S6): flat alternating
+    /// name and rendered-suffix blobs (see `complete.rs`).
+    pub(super) comps: KVec<KBytes>,
+    /// The rendered `complete -D` default suffix; empty bytes means none.
+    pub(super) comp_default: KBytes,
     pub(super) call_depth: u64,
     pub(super) source_depth: u64,
     pub(super) source_frames: u32,
@@ -163,6 +182,8 @@ impl Vm {
             switched: false,
             simple: None,
             functions: KMap::new_in(live),
+            comps: KVec::new_in(live),
+            comp_default: KBytes::new_in(live),
             call_depth: 0,
             source_depth: 0,
             source_frames: 0,
@@ -339,6 +360,9 @@ struct CStyleForState {
 struct SubshellEnd {
     env: Env,
     state: ShellState,
+    /// Registry saved at the subshell boundary (Case 48: only `(...)` isolates).
+    comps: KVec<KBytes>,
+    comp_default: KBytes,
     parent_in_loop: bool,
 }
 
@@ -1195,9 +1219,11 @@ impl Fiber {
                 Frame::Case(st) => return self.step_case(program, st),
                 Frame::Conditional(st) => return self.step_conditional(program, st),
                 Frame::SubshellEnd(saved) => {
-                    let SubshellEnd { env, state, .. } = KBox::into_inner(saved);
+                    let SubshellEnd { env, state, comps, comp_default, .. } = KBox::into_inner(saved);
                     self.env = env;
                     self.restore_state(state);
+                    self.vm.comps = comps;
+                    self.vm.comp_default = comp_default;
                 }
                 Frame::Restore { mut undo, mut remaining, mut credit } => {
                     while let Some(pos) = undo.len().checked_sub(1) {
@@ -1365,10 +1391,7 @@ impl Fiber {
                 let parent_in_loop = self.vm.frames.iter().rev()
                     .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
-                let env = self.env.try_clone()?;
-                let state = self.save_state()?;
-                let saved = KBox::try_new_in(SubshellEnd { env, state, parent_in_loop }, &self.live).map_err(|(_, e)| e)?;
-                self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
+                self.push_subshell_end(parent_in_loop)?;
                 self.vm.frames.try_push(Frame::BodyCatch)?;
                 self.push_stmt_list(body, in_cond)?;
             }
@@ -1474,6 +1497,20 @@ impl Fiber {
         self.setup_stage_fds(input, next_stage.is_some(), pipe_both)?;
         let end = KBox::try_new_in(end, &self.live).map_err(|(_, e)| e)?;
         self.vm.frames.try_push(Frame::StageEnd(end))?;
+        Ok(())
+    }
+
+    /// Saves env, shell state and the completion registry, then pushes the
+    /// `SubshellEnd` frame (shared by both subshell scheduling sites).
+    fn push_subshell_end(&mut self, parent_in_loop: bool) -> Result<(), Fail> {
+        let env = self.env.try_clone()?;
+        let state = self.save_state()?;
+        self.charge_work(self.comp_cost())?;
+        let mut comps = KVec::new_in(&self.live);
+        let mut comp_default = KBytes::new_in(&self.live);
+        self.save_comps(&mut comps, &mut comp_default)?;
+        let saved = KBox::try_new_in(SubshellEnd { env, state, comps, comp_default, parent_in_loop }, &self.live).map_err(|(_, e)| e)?;
+        self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
         Ok(())
     }
 
@@ -1736,6 +1773,9 @@ impl Fiber {
                 self.precharge_undo(&mut s.undo_credit)?;
             }
             let value = self.env.own_value(value, exported)?;
+            // §4.1: a plain assignment materialises the binding; a prefix assignment of this
+            // command is the unmaterialised temp-env value `local` may find beneath it.
+            value.materialized.set(!has_command);
             let (key, previous) = if let Some(pos) = a.position {
                 let previous = self.env.replace_at(pos, value);
                 (self.env.entry(pos).expect("just replaced").0, Some(previous))
@@ -2036,7 +2076,7 @@ impl Fiber {
         }
         let idx = self.array_index(name, sub_raw)?;
         self.append_fits(name, Ok(idx), val, append)?;
-        if let Some(pos) = self.env.position(name) {
+        if let Some(pos) = self.env.position(name).filter(|_| !self.arrays.arrays.contains_key(name)) {
             let (_, prev) = self.env.remove_at(pos);
             let arr = self.arrays.ensure_indexed(name, &self.live)?;
             arr.set_indexed(0, &prev.value, false, cap, &self.live)?;
@@ -2219,7 +2259,10 @@ impl Fiber {
                 }
             }
             b"test" => return self.exec_test_builtin(args, false).map(Some),
+            b"let" => return self.exec_let_builtin(args).map(Some),
+            b"getopts" => return self.exec_getopts_builtin(args).map(Some),
             b"history" => return self.exec_history_builtin(args).map(|()| Some(Flow::Next)),
+            b"complete" | b"compopt" => return self.exec_complete_builtin(args, name == b"compopt").map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
@@ -2245,6 +2288,7 @@ impl Fiber {
             b"declare" | b"typeset" | b"local" => {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
+            b"unset" => return self.exec_unset(args).map(|()| Some(Flow::Next)),
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
             b"return" => return self.exec_return(args).map(Some),
