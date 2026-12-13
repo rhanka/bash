@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-11-no-newline",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb' | sed p"
+    },
+    {
+      "script": "printf '' | sed p"
+    },
+    {
+      "script": "printf a > f; printf b > g; sed p f g"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "pattern space without a trailing newline"
+}

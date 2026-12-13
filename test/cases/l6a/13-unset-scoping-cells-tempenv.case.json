@@ -1,0 +1,21 @@
+{
+  "id": "l6a/13-unset-scoping-cells-tempenv",
+  "title": "unset: same-frame value-unset, cross-frame cell-unset and prefix temp-env reveal",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "x=global; f(){ local x=loc; unset x; echo \"in:[${x-u}]\"; declare -p x 2>/dev/null; echo dp:$?; }; f; echo \"out:$x\""
+    },
+    {
+      "script": "x=global; g(){ unset x; }; f(){ local x=loc; g; echo \"in:$x\"; }; f; echo \"out:$x\""
+    },
+    {
+      "script": "x=g; h(){ unset x; }; m(){ local x=m; h; echo \"m:$x\"; }; top(){ local x=t; m; echo \"t:$x\"; }; top"
+    },
+    {
+      "script": "x=global; f(){ unset x; echo \"in:$x\"; }; x=temp f; echo \"out:$x\""
+    }
+  ]
+}

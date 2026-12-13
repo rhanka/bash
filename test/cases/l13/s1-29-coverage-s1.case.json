@@ -1,0 +1,29 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-29-coverage-s1",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n -e '1{p}' -e 's/o/0/' -e 2d -e 3q a.txt"
+    },
+    {
+      "script": "sed -E -r --quiet 2Q a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "coverage of the S1 flags and commands"
+}
