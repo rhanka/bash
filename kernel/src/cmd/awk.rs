@@ -101,6 +101,18 @@ fn parse_cli(ctx: &mut CmdCtx<'_>, args: &[KBytes], v_ixs: &mut KVec<u32>) -> Re
 }
 
 #[inline(never)]
+fn parse_and_init(ctx: &mut CmdCtx<'_>, b: &Budget, f: &mut Frame, pix: usize, fs_arg: Option<(usize, usize)>) -> Result<Option<CmdPoll>, Fail> {
+    let caps = Caps::from_limits(ctx.limits());
+    let o = &mut *f.owned;
+    if let Err(e) = parse_program(o.args[pix].as_slice(), b, &caps, &mut o.prog, &mut |u| ctx.charge_work(u)) {
+        return if let Fail::Arith(m) = e { Ok(Some(stderr_parts(ctx, &[m.as_slice(), b"\n"])?)) } else { Err(e) };
+    }
+    let argc = if pix + 1 < o.args.len() { (o.args.len() - pix) as f64 } else { 1.0 };
+    init_vars(ctx, b, o, argc, fs_arg)?;
+    Ok(None)
+}
+
+#[inline(never)]
 pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(args.as_slice()) { return support::help(ctx, HELP); }
     let b = ctx.live_budget().clone();
@@ -108,22 +120,20 @@ pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll,
     let (fs_arg, prog_ix, early) = parse_cli(ctx, args.as_slice(), &mut v_ixs)?;
     if let Some(p) = early { return Ok(p); }
     let Some(pix) = prog_ix else { return Ok(CmdPoll::Done(1)); };
-    let (caps, max_input) = (Caps::from_limits(ctx.limits()), ctx.limits().vals[I_INPUT_BYTES]);
-    let mut owned = Owned {
-        args, v_ixs, opt_buf: KBytes::new_in(&b), line_buf: KBytes::new_in(&b),
-        cur_src: KChunks::new_in(&b), read: None, prog: Program::empty(&b), st: State::idle(&b),
-    };
-    if let Err(e) = parse_program(owned.args[pix].as_slice(), &b, &caps, &mut owned.prog, &mut |u| ctx.charge_work(u)) {
-        let out = if let Fail::Arith(m) = e { stderr_parts(ctx, &[m.as_slice(), b"\n"]) } else { Err(e) };
-        owned.prog.release(); owned.st.release(); return out;
-    }
-    let argc = if pix + 1 < owned.args.len() { (owned.args.len() - pix) as f64 } else { 1.0 };
-    if let Err(e) = init_vars(ctx, &b, &mut owned, argc, fs_arg) { owned.prog.release(); owned.st.release(); return Err(e); }
-    let frame = Frame {
-        owned: ManuallyDrop::new(owned), phase: Phase::Begin, op_ix: pix + 1, chunk_ix: 0, chunk_off: 0,
+    let max_input = ctx.limits().vals[I_INPUT_BYTES];
+    let mut frame = Frame {
+        owned: ManuallyDrop::new(Owned {
+            args, v_ixs, opt_buf: KBytes::new_in(&b), line_buf: KBytes::new_in(&b),
+            cur_src: KChunks::new_in(&b), read: None, prog: Program::empty(&b), st: State::idle(&b),
+        }),
+        phase: Phase::Begin, op_ix: pix + 1, chunk_ix: 0, chunk_off: 0,
         rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, code: 0, err_sent: false,
     };
-    finish_frame(ctx, frame)
+    match parse_and_init(ctx, &b, &mut frame, pix, fs_arg) {
+        Ok(Some(p)) => { frame.release_all(); Ok(p) }
+        Ok(None) => finish_frame(ctx, frame),
+        Err(e) => { frame.release_all(); Err(e) }
+    }
 }
 
 #[inline(never)]
