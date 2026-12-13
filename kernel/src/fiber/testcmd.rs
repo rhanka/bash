@@ -5,7 +5,7 @@ use crate::base64::{self, Base64DecodeMode, Base64Error, Base64Limits};
 use crate::format::{
     format_printf, format_strftime, FormatLimitKind, PrintfOpts,
 };
-use crate::cmd::{coverage_id, CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll, VfsReply, FindTraceStats, TraceDetail, TraceEvent, TraceValue};
+use crate::cmd::{coverage_id, CmdCtx, CmdFrame, CmdPoll, NestedStdin, VfsAccess, VfsPoll, VfsReply, FindTraceStats, TraceDetail, TraceEvent, TraceValue};
 use crate::fs::{BatchOk, Code, Kind, Ok_, Op};
 use crate::hash::{Md5, Sha1, Sha256};
 use crate::limits::{I_ARRAY_ELEMENTS, I_OUTPUT_SIZE, I_STRING_LENGTH};
@@ -25,12 +25,12 @@ use crate::shell::{G_ENTROPY, G_HOST_FS, G_NETWORK, G_REAL_CLOCK, G_REAL_SLEEP};
 use crate::util::parse_u64;
 
 /// The names of the test-only commands, matched by index so that they exist as data in this build only.
-const CMDS: [&[u8]; 30] = [
+const CMDS: [&[u8]; 32] = [
     b"__out", b"__err", b"__stdin", b"__alloc", b"__spin", b"__exit", b"__setenv", b"__write",
     b"__cat", b"__hostfs", b"__lazy", b"__fetch", b"__sleep", b"__clock", b"__entropy", b"__trap",
     b"__fsalloc", b"__work", b"__walk", b"__fsbatch",
     b"__num", b"__printf", b"__strftime", b"__hash", b"__base64", b"__cov", b"__trace", b"__regex", b"__glob",
-    b"__vfs",
+    b"__vfs", b"__nested", b"__nestede",
 ];
 const C_OUT: usize = 0;
 const C_ERR: usize = 1;
@@ -62,6 +62,8 @@ const C_TRACE: usize = 26;
 const C_REGEX: usize = 27;
 const C_GLOB: usize = 28;
 const C_VFS: usize = 29;
+const C_NESTED: usize = 30;
+const C_NESTEDE: usize = 31;
 
 const T_HOSTFS: u8 = 1;
 const T_LAZY: u8 = 2;
@@ -240,6 +242,10 @@ impl Fiber {
                 self.active_test = Some(frame);
                 Flow::Host(Pending::Kernel, req)
             }
+            CmdPoll::Request { argv, stdin } => match self.park_nested(crate::cmd::dyn_frame(frame), argv, stdin) {
+                Ok(()) => Flow::Next,
+                Err(fail) => Flow::Fail(fail),
+            },
         }
     }
 
@@ -536,6 +542,21 @@ impl Fiber {
             C_HASH => self.exec_test_hash(name, args),
             C_BASE64 => self.exec_test_base64(name, args),
             C_VFS => self.exec_test_vfs(name, args),
+            C_NESTED | C_NESTEDE => {
+                let mut argv = KVec::new_in(&self.live);
+                for arg in args {
+                    match bytes_in(arg, &self.live).and_then(|a| argv.try_push(a)) {
+                        Ok(()) => {}
+                        Err(e) => return Some(Flow::Fail(Fail::Mem(e))),
+                    }
+                }
+                let stdin = if idx == C_NESTEDE { NestedStdin::Empty } else { NestedStdin::Forward };
+                let frame = NestedFrame { argv, stdin, asked: false };
+                match KBox::try_new_in(TestCmdFrame::Nested(frame), &self.live) {
+                    Ok(frame) => self.start_frame(frame),
+                    Err((_, e)) => Flow::Fail(Fail::Mem(e)),
+                }
+            }
             C_COV => {
                 let Some(count) = num(0) else { return Some(self.t_bad(name)) };
                 let feature = match args.get(1) {
@@ -1835,7 +1856,7 @@ impl Fiber {
 }
 
 /// Enum wrapper avoiding `kbox_unsize!` under `forbid` in `fiber.rs`.
-pub(super) enum TestCmdFrame { Cov(CovFrame), TraceFlood(TraceFloodFrame), TraceClock(TraceClockFrame), Vfs(VfsFrame) }
+pub(super) enum TestCmdFrame { Cov(CovFrame), TraceFlood(TraceFloodFrame), TraceClock(TraceClockFrame), Vfs(VfsFrame), Nested(NestedFrame) }
 
 impl CmdFrame for TestCmdFrame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
@@ -1844,6 +1865,29 @@ impl CmdFrame for TestCmdFrame {
             Self::TraceFlood(f) => f.resume(ctx, outcome),
             Self::TraceClock(f) => f.resume(ctx, outcome),
             Self::Vfs(f) => f.resume(ctx, outcome),
+            Self::Nested(f) => f.resume(ctx, outcome),
+        }
+    }
+}
+
+/// Issues one nested-command request and hands its single status back (L9a-2 §3.1).
+pub(super) struct NestedFrame {
+    argv: KVec<KBytes>,
+    stdin: NestedStdin,
+    asked: bool,
+}
+
+impl CmdFrame for NestedFrame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        match outcome {
+            None if !self.asked => {
+                self.asked = true;
+                let argv = core::mem::replace(&mut self.argv, KVec::new_in(ctx.live_budget()));
+                Ok(CmdPoll::Request { argv, stdin: self.stdin })
+            }
+            None => Ok(CmdPoll::Done(1)),
+            Some(Outcome::CommandExit(code)) => Ok(CmdPoll::Done(code)),
+            Some(_) => Ok(CmdPoll::Done(126)),
         }
     }
 }

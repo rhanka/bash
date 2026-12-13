@@ -1396,6 +1396,9 @@ impl Fiber {
             }
             CmdPoll::Yield => Some(Step::OutOfFuel),
             CmdPoll::Host(req) => Some(self.host(Pending::Kernel, req)),
+            // `step_command` parks a request with its frame; a frame that cannot be parked never
+            // answers one, so no request reaches this funnel.
+            CmdPoll::Request { .. } => None,
         }
     }
 
@@ -1505,9 +1508,20 @@ impl Fiber {
             }
             return Ok(self.command_poll(poll));
         }
-        let Some(mut frame) = self.active.take() else {
+        let Some(frame) = self.active.take() else {
             return Err(Fail::Unsupported("command: missing frame"));
         };
+        self.step_command(frame, outcome)
+    }
+
+    /// Resumes one command frame. A nested-command request parks the frame on a VM continuation
+    /// instead of the active slot; the continuation resumes it with `Outcome::CommandExit`.
+    #[inline(never)]
+    fn step_command(
+        &mut self,
+        mut frame: KBox<dyn CmdFrame>,
+        outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<Step>, Fail> {
         let xpg_echo = self.shopt.xpg_echo;
         let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo }, outcome) {
             Ok(poll) => poll,
@@ -1517,13 +1531,21 @@ impl Fiber {
                 return Err(fail);
             }
         };
-        if let CmdPoll::Done(code) = poll {
-            if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
-            self.last_exit = self.finish_cmd_io(code);
-            return Ok(None);
+        match poll {
+            CmdPoll::Done(code) => {
+                if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
+                self.last_exit = self.finish_cmd_io(code);
+                return Ok(None);
+            }
+            CmdPoll::Request { argv, stdin } => {
+                self.park_nested(frame, argv, stdin)?;
+                return Ok(None);
+            }
+            poll => {
+                self.active = Some(frame);
+                Ok(self.command_poll(poll))
+            }
         }
-        self.active = Some(frame);
-        Ok(self.command_poll(poll))
     }
 
     #[inline(never)]
@@ -1593,6 +1615,13 @@ impl Fiber {
             _ => return Err(CompleteError::BadOutcome),
         };
         let want = self.resolve_want.take().ok_or(CompleteError::BadOutcome)?;
+        if self.vm.nested_resolve {
+            // A nested command word's search is parked on the VM's frame, so the outcome waits for
+            // the next slice to pick it up instead of landing in the current command's search.
+            self.vm.nested_resolve = false;
+            self.vm.nested_cache = Some((want, outcome));
+            return Ok(None);
+        }
         let simple = self.vm.simple.as_mut().ok_or(CompleteError::BadOutcome)?;
         simple.path.resolve_cache = Some((want, outcome));
         Ok(None)
