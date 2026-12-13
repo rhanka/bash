@@ -1,0 +1,72 @@
+# Feat: L9a-2 S1 — same-fiber argv entry, return and unwind
+
+## Objective
+Run one nested command on the requesting fiber itself (§3.1): a `CmdFrame` asks for an owned argv,
+the VM parks the wrapper on a budgeted continuation, enters an isolated child scope, dispatches the
+argv through the existing resolver/builtin/invoke paths and hands the wrapper exactly one status.
+
+## Scope / Guardrails
+- Scope limited to the nested-command request, the VM continuation and the child-scope unwind.
+- Make-only workflow; branch work in worktree `tmp/l9a2-s1`.
+- Commits via `make commit`; no AI/agent attribution (hook + CI).
+- Zero Python. All new text in English.
+- Slice budget: spec L9a-2 §2 plans 850 changed lines and 1.5 KiB gzip for S1; commits stay under
+  150 hand-written lines each (recorder snapshots excepted).
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `kernel/src/cmd/mod.rs` — the `CmdPoll::Request` outcome and its owned argv payload.
+  - `kernel/src/fiber.rs` — parking a requesting frame on first and resumed poll.
+  - `kernel/src/fiber/vm.rs` — `Frame::Nested`, `Vm` nested state, the phase machine and unwind.
+  - `kernel/src/fiber/{fdio,fd_sched,cond,test_builtin,testcmd}.rs` — the I/O bookkeeping that moves
+    with the parked wrapper and the test-only `__nested`/`__nestede` requester.
+  - `kernel/src/fiber/nested_tests.rs` — scoped VM/frame tests for this slice.
+  - `test/cases/l9a2-s1/**`, `test/parity/l9a2-s1.test.mjs` — recorded oracle cases and runner.
+  - `BRANCH.md`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `package.json`
+  - `.github/workflows/**`
+  - `.githooks/**`
+  - `LICENSE`
+  - `size-budget.json`, `tools/size-gate.mjs` (the conductor owns caps and raises)
+  - `host/**`, `packages/**`, WIT and build scripts
+  - `spec/**`, `plan/**`, `rules/**`, `bench/**`, `test/cases/**` outside `test/cases/l9a2-s1/`,
+    `tools/parity-record.mjs` and the reference material
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `test/parity/exclusions.json`, `DIVERGENCES.md` — only with conductor approval.
+- **Exception process**:
+  - Declare exception ID `L9a2S1-EXn` in `## Feedback Loop` before touching any conditional/forbidden
+    path.
+  - Include reason, impact, and rollback strategy.
+
+## Feedback Loop
+- subagent/agent: `blocked` on L6a-3 `exec_script` / `enter_child_program` / `Frame::ScriptEnd`:
+  absent on this base, so `Dispatch::Script` still reports 127 and `command`/`builtin`/`exec` remain
+  unimplemented (L6a owns them). Reported in `tmp/REPORT.md`, no local workaround.
+- conductor/owner: `clarification` on the core gzip delta: S1 costs +3.8 KiB against the base CI
+  build, above the 1.5 KiB planning stop line and above the no-growth row. The PR rows pass under
+  the existing caps; only the conductor can raise or re-scope.
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Confirm worktree `tmp/l9a2-s1`, base `ba090cfa56`, shared cargo target via `dist/target`.
+  - [x] Confirm scope boundaries; no exception needed.
+  - [x] Record the oracle case with `tools/parity-record.mjs` and the just-bash adapter.
+- [x] **Lot 1 — Request and parking**
+  - [x] `CmdPoll::Request { argv, stdin }` and the `NestedStdin` input policy.
+  - [x] `Fiber::park_nested` on first and resumed poll, moving the stdin lease and I/O bookkeeping.
+- [x] **Lot 2 — Child scope and dispatch**
+  - [x] `Frame::Nested` continuation with the `N_INIT`/`N_PRE`/`N_POST`/`N_LOOK`/`N_DISPATCH`/`N_END`
+        phases, the resumable `PathSearch` and the `nested_resolve`/`nested_cache` handoff.
+  - [x] `ShellState` save/restore kept on `Vm::nested_state`, `maxCommandCount`/`maxExecDepth` charges.
+- [x] **Lot 3 — Return and unwind**
+  - [x] One status back to the wrapper, `retarget_marker` for builtins that push frames, `exit`,
+        `return` and fatal failures stopping at the nested boundary.
+- [x] **Lot 4 — Tests and parity**
+  - [x] `kernel/src/fiber/nested_tests.rs` (fuel 1 and host-response cases).
+  - [x] `test/cases/l9a2-s1/child-scope-fd-lease.*` recorded from the oracle, `test/parity/l9a2-s1.test.mjs`.
+- [x] **Lot 5 — Final validation**
+  - [x] `cargo test -p sentropic-bash-kernel --lib --features test-commands` green (823 tests).
+  - [x] `node tools/build.mjs`, `node test/parity/l9a2-s1.test.mjs`, `make size` (PR rows).
+  - [ ] Full `make check` is CI's job; owner review and merge.
