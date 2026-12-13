@@ -82,7 +82,7 @@ test("builtin never dispatches to a colliding custom command", async () => {
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["", "bash: caller: command not found\n", 127]);
 });
 
-test("an executable child script never sees nor leaks the completion registry (V57)", async () => {
+test("an executable child script never sees nor leaks the completion registry (V69)", async () => {
   const files = {
     "/k": "complete -p parent; echo in:$?\ncomplete -W kidkid kid; complete -p kid; echo in:$?\n",
   };

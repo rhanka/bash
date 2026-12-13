@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal",
+    "executionLimits": {
+      "maxArrayElements": 3
+    }
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-28-lim-tokens",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed 'p;p;p;p;p;p;p;p' a.txt; echo after"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "script token limit"
+}

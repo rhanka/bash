@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-01-help",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed --help"
+    },
+    {
+      "script": "sed --bad -n p --help"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "help text and help precedence"
+}

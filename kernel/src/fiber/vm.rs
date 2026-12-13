@@ -103,6 +103,12 @@ mod program_tests;
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
 #[cfg(test)]
+#[path = "let_tests.rs"]
+mod let_tests;
+#[cfg(test)]
+#[path = "getopts_tests.rs"]
+mod getopts_tests;
+#[cfg(test)]
 #[path = "trap_tests.rs"]
 mod trap_tests;
 #[cfg(test)]
@@ -1796,6 +1802,9 @@ impl Fiber {
                 self.precharge_undo(&mut s.undo_credit)?;
             }
             let value = self.env.own_value(value, exported)?;
+            // §4.1: a plain assignment materialises the binding; a prefix assignment of this
+            // command is the unmaterialised temp-env value `local` may find beneath it.
+            value.materialized.set(!has_command);
             let (key, previous) = if let Some(pos) = a.position {
                 let previous = self.env.replace_at(pos, value);
                 (self.env.entry(pos).expect("just replaced").0, Some(previous))
@@ -2130,7 +2139,7 @@ impl Fiber {
         }
         let idx = self.array_index(name, sub_raw)?;
         self.append_fits(name, Ok(idx), val, append)?;
-        if let Some(pos) = self.env.position(name) {
+        if let Some(pos) = self.env.position(name).filter(|_| !self.arrays.arrays.contains_key(name)) {
             let (_, prev) = self.env.remove_at(pos);
             let arr = self.arrays.ensure_indexed(name, &self.live)?;
             arr.set_indexed(0, &prev.value, false, cap, &self.live)?;
@@ -2313,6 +2322,8 @@ impl Fiber {
                 }
             }
             b"test" => return self.exec_test_builtin(args, false).map(Some),
+            b"let" => return self.exec_let_builtin(args).map(Some),
+            b"getopts" => return self.exec_getopts_builtin(args).map(Some),
             b"history" => return self.exec_history_builtin(args).map(|()| Some(Flow::Next)),
             b"complete" | b"compopt" => return self.exec_complete_builtin(args, name == b"compopt").map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),

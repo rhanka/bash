@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/let-quote-adjacency",
+  "steps": [
+    {
+      "script": "let 'a \"x\"' 'b=7'; echo \"1:$b:$?\"; let 'b=7 \"x\"'; echo \"2:$b:$?\"; let '\"x\" 1'; echo \"3:$?\"; let 'a \"x\" 1' 'c=9'; echo \"4:$c:$?\"; let \"a 'x'\"; echo \"5:$?\"; let 'a \"x\" + 1'; echo \"6:$?\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "let"
+  ],
+  "title": "let closed quoted string after an operand: reference evaluates silently, kernel evaluator reports a syntax error"
+}

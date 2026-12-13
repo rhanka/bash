@@ -131,3 +131,38 @@ export function decideSpeed(results, caps, ceilings = {}) {
   const verdict = verdicts.includes("void") ? "void" : verdicts.includes("fail") ? "fail" : "pass";
   return { verdict, metrics, openBreaches };
 }
+
+/** Per-workload construct gate (owner decision 12/12: the CI gate compares @sentropic/bash with
+ * just-bash on the same runner, never with an absolute latency or a JavaScript calibration).
+ * `ceiling` is ours/just-bash for that workload, derived locally from main times PERF_MARGIN.
+ * Fails closed: a missing or non-finite median on either side, a non-positive reference median
+ * (nothing to divide by) or a missing ceiling is a failure, never a pass by default. */
+export function decideWorkload({ id, ours, ref, ceiling }) {
+  if (!Number.isFinite(ours) || !Number.isFinite(ref) || ref <= 0 || !Number.isFinite(ceiling)) {
+    return { id, ours: ours ?? null, ref: ref ?? null, ceiling: ceiling ?? null, verdict: "fail",
+      reason: "no usable measurement (fails closed: a workload without two medians and a ceiling cannot pass)" };
+  }
+  const ratio = ours / ref;
+  const pass = ratio <= ceiling;
+  return { id, ours, ref, ceiling, ratio, verdict: pass ? "pass" : "fail",
+    reason: pass ? `ratio ${ratio.toFixed(3)} <= ${ceiling}` : `ratio ${ratio.toFixed(3)} > ${ceiling} (ours ${ours} ms, just-bash ${ref} ms)` };
+}
+
+/** Whole construct table: fail when any workload fails, with the failing ids. */
+export function decideWorkloads(rows) {
+  const decided = rows.map(decideWorkload);
+  const failures = decided.filter((r) => r.verdict !== "pass").map((r) => r.id);
+  return { verdict: failures.length === 0 ? "pass" : "fail", rows: decided, failures };
+}
+
+/** L4 linearity: the large input's median must stay under `cap` times the small one's. Both medians
+ * come from the same engine in the same run, so the cap carries no absolute latency. Fails closed
+ * on a missing median or a non-positive small median. */
+export function decideGrowth({ small, large, cap }) {
+  if (!Number.isFinite(small) || !Number.isFinite(large) || !Number.isFinite(cap) || small <= 0) {
+    return { growth: null, verdict: "fail", reason: "no usable medians (fails closed)" };
+  }
+  const growth = large / small;
+  return { growth, cap, verdict: growth < cap ? "pass" : "fail",
+    reason: growth < cap ? `${growth.toFixed(2)}x < ${cap}x` : `${growth.toFixed(2)}x >= ${cap}x (large ${large} ms, small ${small} ms)` };
+}

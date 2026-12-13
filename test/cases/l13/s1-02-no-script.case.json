@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-02-no-script",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed"
+    },
+    {
+      "script": "sed -n"
+    },
+    {
+      "script": "sed -e"
+    },
+    {
+      "script": "sed -f"
+    },
+    {
+      "script": "sed p -f"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "no script diagnostics and ignored -e/-f"
+}

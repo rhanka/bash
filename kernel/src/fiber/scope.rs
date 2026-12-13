@@ -105,6 +105,12 @@ pub(super) struct SavedCell {
     pub(super) was_exported: bool,
     /// Prior `VarAttrs::DECLARED` bit before this local scope.
     pub(super) was_global_declared: bool,
+    /// The prefix temp-env binding of this name was materialised before the `local` (L6a §4.1):
+    /// a same-frame `unset` then reveals that binding instead of wiping the value (§5.5.1 item 3).
+    pub(super) temp_env_revealed: bool,
+    /// A declaration of this frame then gave the local its own value (`local name=value`). A
+    /// same-frame `unset` reveals the call prefix once a read or a write materialised that value.
+    pub(super) local_valued: Cell<bool>,
     /// Non-restoring tombstone left by a cross-frame `unset` (L6a §4.1 item 5).
     pub(super) fully_unset: bool,
 }
@@ -360,9 +366,10 @@ impl Fiber {
         restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array) + extra_key)?;
         let was_exported = self.arrays.has_attr(name, VarAttrs::EXPORTED);
         let was_global_declared = self.arrays.has_attr(name, VarAttrs::DECLARED);
+        let temp_env_revealed = prefixed && pos.and_then(|p| self.env.entry(p)).is_some_and(|(_, v)| v.materialized.get());
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
         let slot = frame.cells.len();
-        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false, fully_unset: false };
+        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false, temp_env_revealed: false, local_valued: Cell::new(false), fully_unset: false };
         match &existing_name {
             Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
             None => { frame.cells.insert(name, placeholder)?; }
@@ -374,8 +381,17 @@ impl Fiber {
         };
         let array = self.arrays.arrays.remove(name);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
-        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared, fully_unset: false }));
+        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared, temp_env_revealed, local_valued: Cell::new(false), fully_unset: false }));
         Ok(())
+    }
+
+    /// Records that a declaration of this frame gave the local `name` its own value
+    /// (`local name=value`, §5.5.1 item 3): a same-frame `unset` then reveals the call prefix
+    /// again once a read or a write materialised that value.
+    pub(super) fn mark_local_valued(&self, name: &[u8]) {
+        if let Some(Frame::Func(fr)) = self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))) {
+            if let Some(c) = fr.cells.get(name) { c.local_valued.set(true); }
+        }
     }
 
     /// True when the innermost function frame already holds a cell for `name`.
@@ -466,7 +482,7 @@ impl Fiber {
 impl Fiber {
     /// Writes `bash: ` and `parts` as one stderr line and sets the status (§8.2 rule 1).
     #[inline(never)]
-    pub(super) fn diag(&mut self, parts: &[&[u8]], code: i32) -> Result<(), Fail> {
+    pub(in crate::fiber) fn diag(&mut self, parts: &[&[u8]], code: i32) -> Result<(), Fail> {
         let len = 7 + parts.iter().map(|p| p.len()).sum::<usize>();
         if !self.out_len_ok(len as u64) {
             return Err(Fail::Output);
@@ -545,6 +561,27 @@ impl Fiber {
             self.env.set(&end, &value, exported)?;
         }
         Ok(())
+    }
+
+    /// Stores formatted bytes for `printf -v`, returning false for a circular nameref.
+    pub(crate) fn assign_from_command(&mut self, name: &[u8], value: &[u8]) -> Result<bool, Fail> {
+        let Some(target) = self.ref_chain(name)? else { return Ok(false); };
+        let subscript = param::split_sub(&target);
+        let base = subscript.map_or(target.as_slice(), |(base, _)| base);
+        if self.is_readonly(base) {
+            return Err(Fail::Readonly(bytes_in(base, &self.live)?));
+        }
+        if let Some((_, subscript)) = subscript {
+            self.assign_subscript(base, subscript, value, false)?;
+        } else if self.arrays.has_attr(base, VarAttrs::NAMEREF)
+            && !self.arrays.has_attr(base, VarAttrs::INERT_NAMEREF)
+        {
+            self.assign_ref(base, bytes_in(value, &self.live)?, false)?;
+        } else {
+            let exported = self.env.get(base).is_some_and(|entry| entry.exported);
+            self.env.set(base, value, exported)?;
+        }
+        Ok(true)
     }
 }
 

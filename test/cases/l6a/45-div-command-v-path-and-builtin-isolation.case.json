@@ -3,7 +3,7 @@
   "title": "div command v path and builtin isolation",
   "tags": ["l6a-3"],
   "capture": {"coverage":true},
-  "divergence": "V54",
+  "divergence": "V66",
   "files": {"/mybin/u.sh":{"content":":\n","mode":493},"/mybin/ls":{"content":"echo fake\n","mode":493},"/usr/bin/caller":{"content":"echo ESCAPE_CALLER\n","mode":493},"/mybin/echo":{"content":"echo ESCAPE_ECHO\n","mode":493}},
   "steps": [
     {"script":"PATH=/mybin:/usr/bin; fn(){ :; }; command -v fn u.sh; command -V fn u.sh"},

@@ -6,7 +6,7 @@
     "divergence",
     "sandbox"
   ],
-  "divergence": "V50",
+  "divergence": "V62",
   "steps": [
     {
       "script": "a=([0]=first [10]=last); unset 'a[-2]'; echo \"keep:${!a[*]}:${a[*]}\"; unset 'a[-1]'; echo \"after:${!a[*]}:${a[*]}\"; unset 'a[-12]'; echo \"oob:$?\""
