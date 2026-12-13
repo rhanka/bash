@@ -830,4 +830,70 @@ mod tests {
             ("sed p nofile nofile2", 1, "", "sed: nofile: No such file or directory\n"),
         ]);
     }
+
+    /// §5.4/§5.7: the print of `N` at the end of input is a sed command limit, not a fatal one.
+    #[test]
+    fn append_eof_print_reports_the_command_limit() {
+        let sh = shell(&[(b"/w/f", b"abcd\n")], &[("maxStringLength", 4)]);
+        check(&sh, &[("sed N f", 126, "", "sed: sed: output size limit exceeded (4 bytes)\n")]);
+    }
+
+    /// §5.3: the `[0, 0]` interval of a step start is line 1, and line 1 is also its closing line.
+    #[test]
+    fn zero_bound_step_range_closes_on_line_one() {
+        check(&shell(FILES, &[]), &[
+            ("printf 'a\\nb\\n' | sed -n '0~2,0c X'", 0, "X\n", ""),
+            ("printf 'a\\nb\\nc\\n' | sed -n '0~2,0p'", 0, "a\n", ""),
+            ("printf 'a\\nb\\n' | sed '0~2,0d'", 0, "b\n", ""),
+        ]);
+    }
+
+    /// §4.3.1: the `h`/`g` copies, each `y` set scan and each label comparison charge work.
+    #[test]
+    fn s2_work_is_charged() {
+        crate::mem::testing::reset(CEIL);
+        let big = std::vec![b'x'; 1 << 20];
+        let hold = shell(&[(b"/w/l.txt", &big)], &[("maxWorkUnits", 12_000)]);
+        let (code, out, _) = run_fuel(&hold, "sed -n d l.txt", 200_000);
+        assert_eq!((code, out.len()), (0, 0), "the read alone fits the budget");
+        let (code, out, err) = run_fuel(&hold, "sed -n -e h -e g -e d l.txt", 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "hold copy");
+        let mut script = std::string::String::from("sed -n '");
+        for k in 0..64 {
+            script.push_str(&std::format!(":a{k};"));
+        }
+        for k in 0..64 {
+            script.push_str(&std::format!("99b a{k};"));
+        }
+        script.push_str("' a.txt");
+        let labels = shell(FILES, &[("maxWorkUnits", 3_000)]);
+        let (code, out, err) = run_fuel(&labels, &script, 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "label resolution");
+        let set = "a".repeat(4 * 1024);
+        let script = std::format!("sed -n 'y/{set}/{}/' z.txt", "b".repeat(4 * 1024));
+        let grid = std::vec![b'z'; 4 * 1024];
+        let sets = shell(&[(b"/w/z.txt", &grid)], &[("maxWorkUnits", 1_000)]);
+        let (code, out, err) = run_fuel(&sets, &script, 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "y set scans");
+    }
+
+    /// §5.7: `l` refuses the growth of its escaped text before allocating it, so its line reports the
+    /// string-length limit; growing first would report the live-byte limit instead.
+    #[test]
+    fn list_escape_is_refused_before_it_grows() {
+        crate::mem::testing::reset(CEIL);
+        let mut line = std::vec![0u8; 64 * 1024];
+        line.push(b'\n');
+        let over = [
+            ("maxStringLength", 128 * 1024),
+            ("maxLiveBytes", 320 * 1024),
+            ("maxWorkUnits", 5_000_000),
+        ];
+        let sh = shell(&[(b"/w/n", &line)], &over);
+        let (code, out, err) = run_fuel(&sh, "sed -n l n", 200_000);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (126, "", "sed: sed: output size limit exceeded (131072 bytes)\n")
+        );
+    }
 }
