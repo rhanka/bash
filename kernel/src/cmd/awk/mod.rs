@@ -3,8 +3,11 @@
 use crate::limits::Resolved;
 use crate::mem::{Budget, KBytes, KVec, MemError};
 
+pub(crate) mod eval;
 pub(crate) mod lex;
 
+use crate::num::parse_f64_prefix;
+use crate::util::bytes_in;
 use lex::Token;
 
 /// Parser budgets of section 5.8, read from the limit table by index:
@@ -91,32 +94,61 @@ pub(crate) fn token_name(tok: &Token) -> &str {
     use lex::Kind::*;
     match tok.kind {
         Eof => "EOF", Newline => "NEWLINE", Semicolon => "SEMICOLON", LBrace => "LBRACE",
-        RBrace => "RBRACE", LParen => "LPAREN", RParen => "RPAREN", Comma => "COMMA",
+        RBrace => "RBRACE", LParen => "LPAREN", RParen => "RParen", Comma => "COMMA",
         Begin => "BEGIN", End => "END", Print => "PRINT", Printf => "PRINTF",
         Name => "NAME", Number => "NUMBER", Str => "STRING", Other => "OTHER",
+        Plus => "PLUS", Minus => "MINUS", Star => "MULTIPLY", Slash => "DIVIDE",
+        Percent => "MODULO", Caret | StarStar => "POWER", Inc => "INCREMENT", Dec => "DECREMENT",
+        Assign => "ASSIGN", PlusEq => "PLUS_ASSIGN", MinusEq => "MINUS_ASSIGN",
+        StarEq => "MUL_ASSIGN", SlashEq => "DIV_ASSIGN", PercentEq => "MOD_ASSIGN",
+        CaretEq => "POW_ASSIGN", Lt => "LT", Le => "LE", Eq => "EQ", Ne => "NE",
+        Ge => "GE", Gt => "GT", And => "AND", Or => "OR", Not => "NOT",
+        Question => "QUESTION", Colon => "COLON",
     }
 }
 
 // --------------------------------------------------------------------- program
-// S1 AST: BEGIN blocks of literal `print` statements. Later slices grow these
-// types (expressions, fields, control flow) in the same indexed-node shape.
+// Compact indexed AST nodes (`Expr` and `Stmt` are Copy; strings and var names
+// live in flat arenas on `Program`).
 
-pub(crate) enum Lit {
-    Str(KBytes),
-    Num(KBytes),
+#[derive(Clone, Copy)]
+pub(crate) enum UnOp { Plus, Neg, Not }
+
+#[derive(Clone, Copy)]
+pub(crate) enum BinOp {
+    Add, Sub, Mul, Div, Mod, Pow, Concat,
+    Lt, Le, Eq, Ne, Ge, Gt, And, Or,
 }
 
-pub(crate) struct PrintStmt {
-    /// One entry per comma-separated argument; each holds concatenated literals.
-    args: KVec<KVec<Lit>>,
+#[derive(Clone, Copy)]
+pub(crate) enum AssignOp { Eq, Bin(BinOp) }
+
+#[derive(Clone, Copy)]
+pub(crate) enum Expr {
+    Num(f64),
+    Str(u32),
+    Var(u32),
+    Unary(UnOp, u32),
+    Binary(BinOp, u32, u32),
+    Ternary(u32, u32, u32),
+    Assign(AssignOp, u32, u32),
+    Inc(u32, bool, bool),
+    Comma(u32, u32),
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Stmt {
-    Print(PrintStmt),
+    Expr(u32),
+    Print(u32, u16),
 }
 
 pub(crate) struct Program {
-    begins: KVec<KVec<Stmt>>,
+    pub vars: KVec<KBytes>,
+    pub strs: KVec<KBytes>,
+    pub exprs: KVec<Expr>,
+    pub print_args: KVec<u32>,
+    pub stmts: KVec<Stmt>,
+    pub begins: KVec<(u32, u16)>,
 }
 
 struct Parser<'a> {
@@ -128,13 +160,27 @@ struct Parser<'a> {
     tokens: u64,
     ops: u64,
     depth: u64,
+    rec: u16,
+    prog: Program,
 }
 
 impl<'a> Parser<'a> {
     fn new(src: &'a [u8], budget: &'a Budget, caps: &'a Caps) -> Res<Self> {
         let mut lex = lex::Lexer::new(src, budget);
         let cur = lex.next_token().map_err(Fail::Mem)?;
-        Ok(Self { lex, src, budget, caps, cur, tokens: 0, ops: 0, depth: 0 })
+        let mut vars = KVec::new_in(budget);
+        for name in [b"OFS".as_slice(), b"ORS", b"OFMT", b"CONVFMT"] {
+            vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
+        }
+        let prog = Program {
+            vars,
+            strs: KVec::new_in(budget),
+            exprs: KVec::new_in(budget),
+            print_args: KVec::new_in(budget),
+            stmts: KVec::new_in(budget),
+            begins: KVec::new_in(budget),
+        };
+        Ok(Self { lex, src, budget, caps, cur, tokens: 0, ops: 0, depth: 0, rec: 0, prog })
     }
     fn op(&mut self, n: u64) -> Res<()> {
         if self.ops.saturating_add(n) > self.caps.ops {
@@ -194,6 +240,32 @@ impl<'a> Parser<'a> {
     }
     fn unexpected(&self, tok: &Token) -> Fail {
         self.diag(b"Unexpected token", tok)
+    }
+    fn static_diag(&self, msg: &[u8]) -> Fail {
+        match bytes_in(msg, self.budget) {
+            Ok(b) => Fail::Diag(b),
+            Err(e) => Fail::Mem(e),
+        }
+    }
+    fn push_expr(&mut self, e: Expr) -> Res<u32> {
+        let idx = u32::try_from(self.prog.exprs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        self.prog.exprs.try_push(e).map_err(Fail::Mem)?;
+        Ok(idx)
+    }
+    fn intern_var(&mut self, span: (usize, usize)) -> Res<u32> {
+        let name = &self.src[span.0..span.1];
+        if let Some(pos) = self.prog.vars.iter().position(|v| v.as_slice() == name) {
+            return u32::try_from(pos).map_err(|_| Fail::Mem(MemError::Overflow));
+        }
+        let idx = u32::try_from(self.prog.vars.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        self.prog.vars.try_push(bytes_in(name, self.budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
+        Ok(idx)
+    }
+    fn lvalue_var(&self, id: u32) -> Option<u32> {
+        match self.prog.exprs.get(id as usize) {
+            Some(Expr::Var(vid)) => Some(*vid),
+            _ => None,
+        }
     }
     fn skip_newlines(&mut self) -> Res<()> {
         while self.cur.is(lex::Kind::Newline) {
