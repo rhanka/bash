@@ -37,8 +37,8 @@
     "divergence",
     "sandbox"
   ],
-  "title": "Expected divergence (V50): alias expansion length caps exit 126 with the alias name",
-  "divergence": "V50",
+  "title": "Expected divergence (V66): alias expansion length caps exit 126 with the alias name",
+  "divergence": "V66",
   "engine": {
     "executionLimits": {
       "maxStringLength": 48
