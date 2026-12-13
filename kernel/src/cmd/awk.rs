@@ -156,17 +156,30 @@ fn init_vars(ctx: &CmdCtx<'_>, b: &Budget, o: &mut Owned, argc: f64, fs_arg: Opt
     Ok(())
 }
 
+fn push_line(buf: &mut KBytes, s: &[u8], max_s: u64, b: &Budget) -> Result<(), Fail> {
+    if (buf.len().saturating_add(s.len()) as u64) > max_s {
+        return Err(raw_limit(b, b"awk: string length", max_s, true, "maxStringLength"));
+    }
+    buf.try_extend_from_slice(s).map_err(Fail::Mem)
+}
+
 impl Frame {
+    #[inline(never)]
+    fn input_limit(&self, b: &Budget) -> Fail {
+        raw_limit(b, b"awk: aggregate input size", self.max_input, true, "maxInputBytes")
+    }
     #[inline(never)]
     fn open_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
         let o = &mut *self.owned;
         if self.op_ix >= o.args.len() { self.phase = Phase::End; return Ok(None); }
-        if o.read.is_none() {
-            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
-            o.read = Some(VfsAccess::read_all_metered(ctx, o.args[self.op_ix].as_slice(), self.rem_input).map_err(Fail::Mem)?);
-        }
-        let poll = match o.read.as_mut() { Some(r) => r.poll(ctx, outcome.take())?, None => return Ok(None) };
-        match poll {
+        let r = match o.read.as_mut() {
+            Some(r) => r,
+            None => {
+                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+                o.read.insert(VfsAccess::read_all_metered(ctx, o.args[self.op_ix].as_slice(), self.rem_input).map_err(Fail::Mem)?)
+            }
+        };
+        match r.poll(ctx, outcome.take())? {
             VfsPoll::Pending(p) => Ok(Some(p)),
             VfsPoll::Ready(res) => {
                 o.read = None;
@@ -179,7 +192,7 @@ impl Frame {
                         self.op_ix += 1; self.chunk_ix = 0; self.chunk_off = 0; self.phase = Phase::Records;
                         Ok(None)
                     }
-                    Err(Code::TooLarge) => Err(raw_limit(&ctx.live_budget(), b"awk: aggregate input size", self.max_input, true, "maxInputBytes")),
+                    Err(Code::TooLarge) => Err(self.input_limit(&ctx.live_budget())),
                     Err(_) => { o.st.out.clear(); Ok(Some(err_done(ctx, &[b"awk: ", o.args[self.op_ix].as_slice(), b": No such file or directory\n"])?)) }
                     _ => Ok(Some(CmdPoll::Done(1))),
                 }
@@ -187,7 +200,7 @@ impl Frame {
         }
     }
     #[inline(never)]
-    fn records_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+    fn records_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
         let (b, max_s) = (ctx.live_budget().clone(), self.max_str);
         let o = &mut *self.owned;
         let cur = replace(&mut o.cur_src, KChunks::new_in(&b));
@@ -199,17 +212,15 @@ impl Frame {
                     if let Some(nl) = tail.iter().position(|&c| c == b'\n') {
                         let part = &tail[..nl];
                         self.chunk_off += nl + 1;
-                        if o.line_buf.is_empty() { o.st.step_record(&o.prog, part, &mut |u| ctx.charge_work(u))?; }
-                        else {
-                            if (o.line_buf.len().saturating_add(part.len()) as u64) > max_s { return Err(raw_limit(&b, b"awk: string length", max_s, true, "maxStringLength")); }
-                            o.line_buf.try_extend_from_slice(part).map_err(Fail::Mem)?;
-                            o.st.step_record(&o.prog, o.line_buf.as_slice(), &mut |u| ctx.charge_work(u))?;
-                            o.line_buf.clear();
-                        }
+                        let rec = if o.line_buf.is_empty() { part } else {
+                            push_line(&mut o.line_buf, part, max_s, &b)?;
+                            o.line_buf.as_slice()
+                        };
+                        o.st.step_record(&o.prog, rec, &mut |u| ctx.charge_work(u))?;
+                        o.line_buf.clear();
                         if o.st.err_code != 0 { return Ok(true); }
                     } else {
-                        if (o.line_buf.len().saturating_add(tail.len()) as u64) > max_s { return Err(raw_limit(&b, b"awk: string length", max_s, true, "maxStringLength")); }
-                        o.line_buf.try_extend_from_slice(tail).map_err(Fail::Mem)?;
+                        push_line(&mut o.line_buf, tail, max_s, &b)?;
                         self.chunk_off = chunk.len();
                     }
                 }
@@ -219,8 +230,8 @@ impl Frame {
             Ok(true)
         })();
         match res {
-            Ok(false) => { o.cur_src = cur; Ok(Some(CmdPoll::Yield)) }
-            Ok(true) => { drop(cur); self.phase = if o.st.err_code != 0 { self.code = o.st.err_code; Phase::Flush } else if self.op_ix <= o.args.len() { Phase::Open } else { Phase::End }; Ok(None) }
+            Ok(false) => { o.cur_src = cur; Ok(false) }
+            Ok(true) => { drop(cur); self.phase = if o.st.err_code != 0 { self.code = o.st.err_code; Phase::Flush } else if self.op_ix <= o.args.len() { Phase::Open } else { Phase::End }; Ok(true) }
             Err(e) => { drop(cur); Err(e) }
         }
     }
@@ -236,12 +247,12 @@ impl Frame {
                     else if self.op_ix < o.args.len() { self.phase = Phase::Open; }
                     else {
                         let mut cur = replace(ctx.stdin(), KChunks::new_in(&b));
-                        if cur.len() > self.rem_input { drop(cur); return Err(raw_limit(&b, b"awk: aggregate input size", self.max_input, true, "maxInputBytes")); }
+                        if cur.len() > self.rem_input { drop(cur); return Err(self.input_limit(&b)); }
                         self.rem_input -= cur.len(); strip_bom(&mut cur); o.cur_src = cur; self.phase = Phase::Records;
                     }
                 }
                 Phase::Open => if let Some(p) = self.open_step(ctx, outcome.take())? { return Ok(p); },
-                Phase::Records => if let Some(p) = self.records_step(ctx)? { return Ok(p); },
+                Phase::Records => if !self.records_step(ctx)? { return Ok(CmdPoll::Yield); },
                 Phase::End => {
                     let o = &mut *self.owned;
                     o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), &mut |u| ctx.charge_work(u))?;
