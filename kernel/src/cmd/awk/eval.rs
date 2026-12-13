@@ -211,6 +211,9 @@ pub(crate) struct State {
     fs_pat: KBytes,
     fs_set: bool,
     range_on: KVec<bool>,
+    vals: KVec<Val>,
+    tasks: KVec<Task>,
+    print_vals: KVec<Val>,
     pub(crate) out: KBytes,
     pub(crate) err_msg: KBytes,
     pub(crate) err_code: i32,
@@ -263,7 +266,7 @@ impl State {
             fields: KVec::new_in(budget), lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget),
             dyn_re: KVec::new_in(budget), dyn_pat: KBytes::new_in(budget), dyn_set: false,
             fs_re: KVec::new_in(budget), fs_pat: KBytes::new_in(budget), fs_set: false,
-            range_on: KVec::new_in(budget), out: KBytes::new_in(budget),
+            range_on: KVec::new_in(budget), vals: KVec::new_in(budget), tasks: KVec::new_in(budget), print_vals: KVec::new_in(budget), out: KBytes::new_in(budget),
             err_msg: KBytes::new_in(budget), err_code: 0, limits: RunLimits::default(), recs: 0,
         }
     }
@@ -273,6 +276,8 @@ impl State {
         self.lit_re_idx.clear(); self.lit_re_idx.shrink_to_fit(); self.dyn_re.clear(); self.dyn_re.shrink_to_fit();
         self.dyn_pat.clear(); self.dyn_pat.shrink_to_fit(); self.fs_re.clear(); self.fs_re.shrink_to_fit();
         self.fs_pat.clear(); self.fs_pat.shrink_to_fit(); self.range_on.clear(); self.range_on.shrink_to_fit();
+        self.vals.clear(); self.vals.shrink_to_fit(); self.tasks.clear(); self.tasks.shrink_to_fit();
+        self.print_vals.clear(); self.print_vals.shrink_to_fit();
         self.out.clear(); self.out.shrink_to_fit(); self.err_msg.clear(); self.err_msg.shrink_to_fit();
     }
     pub(crate) fn init(&mut self, prog: &Program, argc: f64, limits: RunLimits) -> Res<()> {
@@ -491,18 +496,24 @@ impl<'a> Ctx<'a> {
                 Stmt::Expr(eid) => { let _ = eval_expr(self, eid)?; }
                 Stmt::Print(pstart, pcount) => {
                     if pcount == 0 { self.print_rec0()?; continue; }
-                    let mut evaluated: KVec<Val> = KVec::with_capacity_in(pcount as usize, self.budget).map_err(Fail::Mem)?;
-                    for j in 0..pcount as usize {
-                        let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
-                        if self.err_code != 0 { return Ok(()); }
-                        evaluated.try_push(v).map_err(Fail::Mem)?;
-                    }
-                    let (ofs, ors, ofmt) = (to_bytes(&self.vars[VAR_OFS], self.budget)?, to_bytes(&self.vars[VAR_ORS], self.budget)?, to_bytes(&self.vars[VAR_OFMT], self.budget)?);
-                    for (idx, v) in evaluated.iter().enumerate() {
-                        if idx > 0 { push_out(&mut self.st.out, ofs.as_slice(), self.st.limits.max_out)?; }
-                        print_val(v, ofmt.as_slice(), &mut self.st.out, self.st.limits, self.budget, self.work)?;
-                    }
-                    push_out(&mut self.st.out, ors.as_slice(), self.st.limits.max_out)?;
+                    let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
+                    evaluated.clear();
+                    let r = (|| -> Res<()> {
+                        for j in 0..pcount as usize {
+                            let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
+                            if self.err_code != 0 { return Ok(()); }
+                            evaluated.try_push(v).map_err(Fail::Mem)?;
+                        }
+                        let (ofs, ors, ofmt) = (to_bytes(&self.vars[VAR_OFS], self.budget)?, to_bytes(&self.vars[VAR_ORS], self.budget)?, to_bytes(&self.vars[VAR_OFMT], self.budget)?);
+                        for (idx, v) in evaluated.iter().enumerate() {
+                            if idx > 0 { push_out(&mut self.st.out, ofs.as_slice(), self.st.limits.max_out)?; }
+                            print_val(v, ofmt.as_slice(), &mut self.st.out, self.st.limits, self.budget, self.work)?;
+                        }
+                        push_out(&mut self.st.out, ors.as_slice(), self.st.limits.max_out)
+                    })();
+                    evaluated.clear();
+                    core::mem::forget(core::mem::replace(&mut self.st.print_vals, evaluated));
+                    r?;
                 }
             }
         }
@@ -587,70 +598,82 @@ fn eval_binary(st: &mut Ctx<'_>, op: BinOp, lhs: Val, rhs: Val) -> Res<Val> {
 #[inline(never)]
 fn eval_expr(st: &mut Ctx<'_>, root: u32) -> Res<Val> {
     let budget = st.budget;
-    let (mut vals, mut tasks, mut ticks): (KVec<Val>, KVec<Task>, u64) = (KVec::new_in(budget), KVec::new_in(budget), 0);
+    let mut vals = core::mem::replace(&mut st.st.vals, KVec::new_in(budget));
+    let mut tasks = core::mem::replace(&mut st.st.tasks, KVec::new_in(budget));
+    vals.clear(); tasks.clear();
+    let r = eval_loop(st, &mut vals, &mut tasks, root);
+    vals.clear(); tasks.clear();
+    core::mem::forget(core::mem::replace(&mut st.st.vals, vals));
+    core::mem::forget(core::mem::replace(&mut st.st.tasks, tasks));
+    r
+}
+
+fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, root: u32) -> Res<Val> {
+    let budget = st.budget;
+    let mut ticks = 0u64;
     let push_t = |t: &mut KVec<Task>, v: Task| t.try_push(v).map_err(Fail::Mem);
     let push_v = |s: &mut KVec<Val>, v: Val| s.try_push(v).map_err(Fail::Mem);
-    push_t(&mut tasks, Task::Eval(root))?;
+    push_t(tasks, Task::Eval(root))?;
     while let Some(task) = tasks.pop() {
         ticks += 1;
         if ticks == 64 { (st.work)(64)?; ticks = 0; }
         if st.err_code != 0 { return Ok(Val::Uninit); }
         match task {
-            Task::Eval(id) => eval_push(st, &mut vals, &mut tasks, id)?,
-            Task::FieldRead => { let idx = pop_v(&mut vals)?; let v = st.read_field(to_num(&idx))?; push_v(&mut vals, v)?; }
+            Task::Eval(id) => eval_push(st, vals, tasks, id)?,
+            Task::FieldRead => { let idx = pop_v(vals)?; let v = st.read_field(to_num(&idx))?; push_v(vals, v)?; }
             Task::Unary(op) => {
-                let v = pop_v(&mut vals)?;
+                let v = pop_v(vals)?;
                 let n = match op { UnOp::Plus => to_num(&v), UnOp::Neg => -to_num(&v), UnOp::Not => if is_truthy(&v) { 0.0 } else { 1.0 } };
-                push_v(&mut vals, Val::Num(n))?;
+                push_v(vals, Val::Num(n))?;
             }
             Task::BinaryRhs(op @ (BinOp::And | BinOp::Or), rhs) => {
-                let lhs = pop_v(&mut vals)?;
+                let lhs = pop_v(vals)?;
                 let want = matches!(op, BinOp::Or);
-                if is_truthy(&lhs) == want { push_v(&mut vals, Val::Num(if want { 1.0 } else { 0.0 }))?; }
-                else { push_t(&mut tasks, Task::ToBool)?; push_t(&mut tasks, Task::Eval(rhs))?; }
+                if is_truthy(&lhs) == want { push_v(vals, Val::Num(if want { 1.0 } else { 0.0 }))?; }
+                else { push_t(tasks, Task::ToBool)?; push_t(tasks, Task::Eval(rhs))?; }
             }
-            Task::BinaryRhs(op, rhs) => { push_t(&mut tasks, Task::BinaryApply(op))?; push_t(&mut tasks, Task::Eval(rhs))?; }
-            Task::ToBool => { let v = pop_v(&mut vals)?; push_v(&mut vals, Val::Num(if is_truthy(&v) { 1.0 } else { 0.0 }))?; }
+            Task::BinaryRhs(op, rhs) => { push_t(tasks, Task::BinaryApply(op))?; push_t(tasks, Task::Eval(rhs))?; }
+            Task::ToBool => { let v = pop_v(vals)?; push_v(vals, Val::Num(if is_truthy(&v) { 1.0 } else { 0.0 }))?; }
             Task::MatchLit(op, rid) => {
-                let hay = to_bytes(&pop_v(&mut vals)?, budget)?;
+                let hay = to_bytes(&pop_v(vals)?, budget)?;
                 let hit = st.match_lit(rid, Some(hay.as_slice()))?;
-                push_v(&mut vals, Val::Num((if matches!(op, BinOp::NotMatch) { !hit } else { hit }) as u8 as f64))?;
+                push_v(vals, Val::Num((if matches!(op, BinOp::NotMatch) { !hit } else { hit }) as u8 as f64))?;
             }
             Task::BinaryApply(op) => {
-                let (rhs, lhs) = (pop_v(&mut vals)?, pop_v(&mut vals)?);
+                let (rhs, lhs) = (pop_v(vals)?, pop_v(vals)?);
                 let out = eval_binary(st, op, lhs, rhs)?;
-                push_v(&mut vals, out)?;
+                push_v(vals, out)?;
             }
-            Task::TernaryBranch(t, e) => { let c = pop_v(&mut vals)?; push_t(&mut tasks, Task::Eval(if is_truthy(&c) { t } else { e }))?; }
+            Task::TernaryBranch(t, e) => { let c = pop_v(vals)?; push_t(tasks, Task::Eval(if is_truthy(&c) { t } else { e }))?; }
             Task::AssignVar(op, vid) => {
-                let rhs = pop_v(&mut vals)?;
+                let rhs = pop_v(vals)?;
                 let out = match op {
                     AssignOp::Eq => { st.write_var(vid as usize, rhs.try_clone(budget)?)?; rhs }
                     AssignOp::Bin(bop) => { let r = apply_arith(bop, to_num(&st.vars[vid as usize]), to_num(&rhs)); st.write_var(vid as usize, Val::Num(r))?; Val::Num(r) }
                 };
-                push_v(&mut vals, out)?;
+                push_v(vals, out)?;
             }
-            Task::AssignFieldIdx(op, rhs) => { let idx = to_num(&pop_v(&mut vals)?); push_t(&mut tasks, Task::AssignFieldVal(op, idx))?; push_t(&mut tasks, Task::Eval(rhs))?; }
+            Task::AssignFieldIdx(op, rhs) => { let idx = to_num(&pop_v(vals)?); push_t(tasks, Task::AssignFieldVal(op, idx))?; push_t(tasks, Task::Eval(rhs))?; }
             Task::AssignFieldVal(op, idx) => {
-                let rhs = pop_v(&mut vals)?;
+                let rhs = pop_v(vals)?;
                 let out = match op {
                     AssignOp::Eq => { st.write_field_val(idx, &rhs)?; rhs }
                     AssignOp::Bin(bop) => { let v = Val::Num(apply_arith(bop, to_num(&st.read_field(idx)?), to_num(&rhs))); st.write_field_val(idx, &v)?; v }
                 };
-                push_v(&mut vals, out)?;
+                push_v(vals, out)?;
             }
             Task::IncField(is_inc, is_post) => {
-                let idx = to_num(&pop_v(&mut vals)?);
+                let idx = to_num(&pop_v(vals)?);
                 let old = to_num(&st.read_field(idx)?);
                 let new = if is_inc { old + 1.0 } else { old - 1.0 };
                 st.write_field_val(idx, &Val::Num(new))?;
-                push_v(&mut vals, Val::Num(if is_post { old } else { new }))?;
+                push_v(vals, Val::Num(if is_post { old } else { new }))?;
             }
-            Task::CommaNext(r) => { let _ = vals.pop(); push_t(&mut tasks, Task::Eval(r))?; }
+            Task::CommaNext(r) => { let _ = vals.pop(); push_t(tasks, Task::Eval(r))?; }
         }
     }
     if ticks > 0 { (st.work)(ticks)?; }
-    pop_v(&mut vals)
+    pop_v(vals)
 }
 
 fn decode_into(out: &mut KBytes, mut raw: &[u8]) -> Res<()> {
