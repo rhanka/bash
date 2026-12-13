@@ -3454,6 +3454,51 @@ impl Fiber {
         self.vm.frames.try_push(Frame::Nested { frame, argv, name, search, env, stdin, io, code, empty, depth, phase })?;
         Ok(())
     }
+
+    /// Resolves the nested command word (§3.1): an explicit path keeps its word for diagnostics,
+    /// else the `PATH` search runs with the same search state across slices.
+    fn nested_lookup(&mut self, name: &[u8], search: &mut PathSearch) -> Result<NLook, Fail> {
+        search.local_only = false;
+        if name.contains(&b'/') {
+            let path = self.resolve_path(&self.cwd, name)?;
+            let outcome = match self.stat_lookup(search, &path)? {
+                Lookup::Ready(outcome) => outcome,
+                Lookup::Suspend(path) => return Ok(NLook::Suspend(path)),
+            };
+            let base = path.rsplit(|&c| c == b'/').next().unwrap_or_default();
+            let reported = match outcome {
+                ResolveOutcome::File(mode) => match self.file_dispatch(&path, base, mode) {
+                    Some(command) => return Ok(NLook::Run(command)),
+                    None => 126,
+                },
+                ResolveOutcome::Missing => 127,
+                ResolveOutcome::Dir | ResolveOutcome::Denied => 126,
+            };
+            let message: &[u8] = if reported == 127 {
+                b"No such file or directory"
+            } else {
+                b"Permission denied"
+            };
+            self.command_error(name, message, reported)?;
+            return Ok(NLook::Failed);
+        }
+        match self.find_command(name, search)? {
+            Some(Find::Ready(Some(command))) => Ok(NLook::Run(command)),
+            Some(Find::Ready(None)) => Ok(NLook::Missing),
+            Some(Find::Suspend(path)) => Ok(NLook::Suspend(path)),
+            None => Ok(NLook::OutOfFuel),
+        }
+    }
+
+    /// Handles the flow a nested command dispatch returned while its continuation is parked.
+    fn nested_result_after(&mut self, flow: Flow) -> Result<Option<Step>, Fail> {
+        match flow {
+            Flow::Host(pending, req) => Ok(Some(self.host(pending, req))),
+            Flow::Yield | Flow::Spin => Ok(Some(Step::OutOfFuel)),
+            Flow::Fail(fail) => Err(fail),
+            Flow::Next | Flow::Exit => Ok(None),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
