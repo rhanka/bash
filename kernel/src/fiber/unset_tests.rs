@@ -196,6 +196,63 @@ fn unset_same_frame_prefix_reveal_follows_the_materialisation() -> Result<(), St
 }
 
 #[test]
+fn unset_same_frame_prefix_reveal_after_a_read() -> Result<(), String> {
+    // A local that owns its value and was read afterwards reveals the pre-call binding at once,
+    // and the call prefix still restores it on return (Case 64 step 1).
+    check(
+        "x=G; f(){ local x=L; echo \"$x\"; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\"",
+        0,
+        "L\nin:[G]\nout:G\n",
+        "",
+    )
+}
+
+#[test]
+fn unset_valueless_local_keeps_the_prefix_pending() -> Result<(), String> {
+    // `local x` binds no value of its own: the read sees the temp-env value and the unset only
+    // drops the local (Case 64 step 4).
+    check(
+        "x=G; f(){ local x; echo \"[$x]\"; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\"",
+        0,
+        "[T]\nin:[u]\nout:G\n",
+        "",
+    )
+}
+
+#[test]
+fn unset_prefix_reveal_ignores_a_set_test() -> Result<(), String> {
+    // `[[ -v x ]]` does not materialise the local's value, so the unset still wipes it.
+    check(
+        "x=G; f(){ local x=L; if [[ -v x ]]; then echo set; fi; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\"",
+        0,
+        "set\nin:[u]\nout:G\n",
+        "",
+    )
+}
+
+#[test]
+fn unset_repeated_after_the_prefix_reveal_removes_the_value() -> Result<(), String> {
+    // The retired cell still shadows the call prefix: the second unset drops the revealed value
+    // instead of peeling the pre-call binding into view (Case 64 step 3).
+    check(
+        "x=G; f(){ echo \"$x\"; local x=L; unset x; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\"",
+        0,
+        "T\nin:[u]\nout:G\n",
+        "",
+    )
+}
+
+#[test]
+fn unset_without_a_prefix_call_never_reveals() -> Result<(), String> {
+    check(
+        "x=G; f(){ local x=L; echo \"$x\"; unset x; echo \"in:[${x-u}]\"; }; f; echo \"out:$x\"",
+        0,
+        "L\nin:[u]\nout:G\n",
+        "",
+    )
+}
+
+#[test]
 fn unset_prefix_peel_when_an_outer_cell_survives() -> Result<(), String> {
     // 3.6.0 and GNU bash 5.3 both reveal `F`: retiring `m`'s cell also peels the `x=T m` prefix.
     check("x=G; h(){ unset x; echo \"h:$x\"; }; m(){ local x=M; h; echo \"m:$x\"; }; f(){ local x=F; x=T m; echo \"f:$x\"; }; f; echo \"top:$x\"", 0, "h:F\nm:F\nf:F\ntop:G\n", "")
@@ -274,6 +331,49 @@ fn unset_cross_frame_retire_then_peel_charges_the_pair_before_mutating() -> Resu
     let peeled = f.env.get(b"x").map(|c| c.value.as_slice());
     if peeled != Some(b"G".as_slice()) || !tombstone(&f) {
         return Err(String::from("the retire and the peel must reveal the pre-call binding"));
+    }
+    Ok(())
+}
+
+#[test]
+fn unset_prefix_reveal_charges_the_pair_before_mutating() -> Result<(), String> {
+    // §4.2 (S3/S4) with §5.5.1 item 3 and Case 64: retiring a valued local and writing the pre-call
+    // binding back is one pre-charge, so a budget that affords the retire alone leaves the local at
+    // its own value. The charge is two units, hence `u64::MAX` overflows and `0` succeeds.
+    let script = b"x=G; f(){ local x=L; : \"$x\"; while :; do :; done; }; x=T f";
+    let arg = |f: &Fiber| bytes_in(b"x", &f.live).map_err(|e| format!("{e:?}"));
+    let mut f = spawn(&[], script).ok_or("the script must spawn")?;
+    let mut parked = false;
+    for _ in 0..100_000 {
+        if f.frame_cells() != 0 && f.env.get(b"x").is_some_and(|c| c.materialized.get()) {
+            parked = true;
+            break;
+        }
+        if !matches!(f.run(1), Step::OutOfFuel) {
+            return Err(String::from("the script must park inside the frame"));
+        }
+    }
+    if !parked {
+        return Err(String::from("the script must park after the read of the local"));
+    }
+    let a = arg(&f)?;
+    let local = f.env.get(b"x").map(|c| c.value.as_slice());
+    if local != Some(b"L".as_slice()) {
+        return Err(String::from("the local must hold its own value before the unset"));
+    }
+    f.work.set(u64::MAX);
+    if !matches!(f.exec_unset(std::slice::from_ref(&a)), Err(Fail::Work)) {
+        return Err(String::from("an exhausted budget must fail the retire+reveal pair"));
+    }
+    let still = f.env.get(b"x").map(|c| c.value.as_slice());
+    if still != Some(b"L".as_slice()) || tombstone(&f) {
+        return Err(String::from("the reveal mutated the binding before the charge"));
+    }
+    f.work.set(0);
+    f.exec_unset(std::slice::from_ref(&a)).map_err(|e| format!("{e:?}"))?;
+    let revealed = f.env.get(b"x").map(|c| c.value.as_slice());
+    if revealed != Some(b"G".as_slice()) || !tombstone(&f) {
+        return Err(String::from("the retire and the reveal must expose the pre-call binding"));
     }
     Ok(())
 }
