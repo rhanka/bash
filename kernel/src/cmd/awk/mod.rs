@@ -545,68 +545,14 @@ fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
     })
 }
 
-// --------------------------------------------------------------------- execute
-// BEGIN-phase execution (S1): literal `print` only. Bare print emits the empty
-// initial `$0` plus LF; arguments join with one space (the initial OFS).
-
-fn num_text(budget: &Budget, raw: &[u8]) -> Res<KBytes> {
-    let mut out = KBytes::new_in(budget);
-    if !raw.is_empty() && raw.iter().all(|b| b.is_ascii_digit()) {
-        let first = raw.iter().position(|b| *b != b'0');
-        let text = match first {
-            Some(i) => &raw[i..],
-            None => b"0",
-        };
-        return out.try_extend_from_slice(text).map(|()| out).map_err(Fail::Mem);
-    }
-    match crate::num::parse_f64_strict(raw) {
-        Some(v) => {
-            let text = crate::num::f64_to_js_string(v, budget).map_err(|e| Fail::Mem(e.into_mem_error()))?;
-            out.try_extend_from_slice(text.as_bytes()).map_err(Fail::Mem)?;
-            Ok(out)
-        }
-        None => out.try_extend_from_slice(raw).map(|()| out).map_err(Fail::Mem),
-    }
-}
-
-fn emit_lit(budget: &Budget, out: &mut KBytes, lit: &Lit) -> Res<()> {
-    match lit {
-        Lit::Str(bytes) => out.try_extend_from_slice(bytes.as_slice()),
-        Lit::Num(raw) => {
-            let text = num_text(budget, raw.as_slice())?;
-            out.try_extend_from_slice(text.as_slice())
-        }
-    }
-    .map_err(Fail::Mem)
-}
-
-fn execute(budget: &Budget, prog: &Program) -> Res<KBytes> {
-    let mut out = KBytes::new_in(budget);
-    for block in prog.begins.iter() {
-        for stmt in block.iter() {
-            let Stmt::Print(print) = stmt;
-            for (i, arg) in print.args.iter().enumerate() {
-                if i > 0 {
-                    out.try_push(b' ').map_err(Fail::Mem)?;
-                }
-                for lit in arg.iter() {
-                    emit_lit(budget, &mut out, lit)?;
-                }
-            }
-            out.try_push(b'\n').map_err(Fail::Mem)?;
-        }
-    }
-    Ok(out)
-}
-
 /// Temporary native test entry for S1-S3 (spec section 2): parse and run the
 /// BEGIN phase of `src`, returning `(status, stdout, stderr)`. A parse failure
 /// precedes evaluation and emits no stdout; a parser budget failure is 126.
 pub(crate) fn run_begin(src: &[u8], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
     let run = |budget: &Budget| -> Res<KBytes> {
         let mut parser = Parser::new(src, budget, caps)?;
-        let prog = parser.program()?;
-        execute(budget, &prog)
+        parser.program()?;
+        eval::execute(budget, &parser.prog)
     };
     match run(budget) {
         Ok(out) => (0, out, KBytes::new_in(budget)),
