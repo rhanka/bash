@@ -491,7 +491,7 @@ pub(crate) mod tests {
                 let s = self.0.as_mut().ok_or(Fail::Output)?;
                 if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
                 if let Some(p) = self.2.poll(ctx, s, self.4)? { return Ok(p); }
-                self.3.poll(ctx, s, self.1.same_stdin, self.4).map(|r| Some(r.map_or(CmdPoll::Yield, |eq| CmdPoll::Done(i32::from(!eq))))).transpose().map(|x| x.unwrap_or(CmdPoll::Yield))
+                Ok(self.3.poll(ctx, s, self.1.same_stdin, self.4)?.map_or(CmdPoll::Yield, |eq| CmdPoll::Done(i32::from(!eq))))
             }
         }
         for (a, b, fold, want) in [("/u1", "/u2", true, true), ("/s1", "/s2", true, false), ("/b1", "/b2", true, false), ("/w1", "/w2", true, true), ("/u1", "/u2", false, false)] {
