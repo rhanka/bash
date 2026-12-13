@@ -35,6 +35,8 @@ mod fd_sched;
 mod scope;
 #[path = "decl.rs"]
 mod decl;
+#[path = "unset.rs"]
+mod unset;
 #[path = "pattern.rs"]
 mod pattern;
 #[path = "case.rs"]
@@ -66,6 +68,9 @@ mod scope_tests;
 #[path = "decl_tests.rs"]
 mod decl_tests;
 #[cfg(test)]
+#[path = "unset_tests.rs"]
+mod unset_tests;
+#[cfg(test)]
 #[path = "case_tests.rs"]
 mod case_tests;
 #[cfg(test)]
@@ -95,6 +100,12 @@ mod program_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
+#[cfg(test)]
+#[path = "let_tests.rs"]
+mod let_tests;
+#[cfg(test)]
+#[path = "getopts_tests.rs"]
+mod getopts_tests;
 #[cfg(test)]
 #[path = "trap_tests.rs"]
 mod trap_tests;
@@ -1762,6 +1773,9 @@ impl Fiber {
                 self.precharge_undo(&mut s.undo_credit)?;
             }
             let value = self.env.own_value(value, exported)?;
+            // §4.1: a plain assignment materialises the binding; a prefix assignment of this
+            // command is the unmaterialised temp-env value `local` may find beneath it.
+            value.materialized.set(!has_command);
             let (key, previous) = if let Some(pos) = a.position {
                 let previous = self.env.replace_at(pos, value);
                 (self.env.entry(pos).expect("just replaced").0, Some(previous))
@@ -2245,6 +2259,8 @@ impl Fiber {
                 }
             }
             b"test" => return self.exec_test_builtin(args, false).map(Some),
+            b"let" => return self.exec_let_builtin(args).map(Some),
+            b"getopts" => return self.exec_getopts_builtin(args).map(Some),
             b"history" => return self.exec_history_builtin(args).map(|()| Some(Flow::Next)),
             b"complete" | b"compopt" => return self.exec_complete_builtin(args, name == b"compopt").map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
@@ -2272,6 +2288,7 @@ impl Fiber {
             b"declare" | b"typeset" | b"local" => {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
+            b"unset" => return self.exec_unset(args).map(|()| Some(Flow::Next)),
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
             b"return" => return self.exec_return(args).map(Some),

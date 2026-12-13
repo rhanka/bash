@@ -379,7 +379,7 @@ impl Fiber {
             if let Some(pos) = self.env.position(target.as_slice()) {
                 if let Some((_, e)) = self.env.entry(pos) {
                     let val = e.value.clone();
-                    self.env.replace_at(pos, EnvValue { value: val, exported: false });
+                    self.env.replace_at(pos, EnvValue { value: val, exported: false, materialized: core::cell::Cell::new(false) });
                 }
             }
         }
@@ -431,6 +431,9 @@ impl Fiber {
             self.store_elem(target.as_slice(), self.arrays.is_assoc(target.as_slice()), None, 0, final_val.as_slice(), cap, 3)?;
         } else {
             self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
+            if local_eff {
+                self.mark_local_valued(target.as_slice());
+            }
         }
         self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
         Ok(false)
@@ -570,7 +573,7 @@ impl Fiber {
 
     /// Follows the nameref chain for `name`; `None` after emitting the circular diagnostic.
     #[inline(never)]
-    fn ref_end(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+    pub(super) fn ref_end(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
         match self.ref_chain(name)? {
             Some(e) => Ok(Some(e)),
             None => {

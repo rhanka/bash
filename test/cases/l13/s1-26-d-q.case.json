@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-26-d-q",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed 1d a.txt"
+    },
+    {
+      "script": "sed 2q a.txt b.txt"
+    },
+    {
+      "script": "sed 2Q a.txt"
+    },
+    {
+      "script": "sed qx a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "delete and quit"
+}

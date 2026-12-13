@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-13-addr-re",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n /w/p a.txt"
+    },
+    {
+      "script": "sed -n '/one/,/two/p' a.txt"
+    },
+    {
+      "script": "sed -n '0,/one/p' a.txt"
+    },
+    {
+      "script": "sed -n '0,/zzz/p' a.txt"
+    },
+    {
+      "script": "sed -n '2,$p' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "regex and last-line ranges"
+}
