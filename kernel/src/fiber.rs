@@ -935,10 +935,35 @@ impl Fiber {
         end_ns: u64,
         stats: &FindTraceStats,
     ) -> Result<(), Fail> {
+        self.emit_find_trace_path(raw_search_path, start_ns, end_ns, stats, true)
+    }
+
+    /// Like `emit_find_trace`, with the search path the walk itself displays (§5.3): no `.` default and
+    /// no trailing-slash normalisation, the caller already applied `display_of`.
+    pub(crate) fn emit_find_trace_exact(
+        &mut self,
+        search_path: &[u8],
+        start_ns: u64,
+        end_ns: u64,
+        stats: &FindTraceStats,
+    ) -> Result<(), Fail> {
+        self.emit_find_trace_path(search_path, start_ns, end_ns, stats, false)
+    }
+
+    fn emit_find_trace_path(
+        &mut self,
+        raw_search_path: &[u8],
+        start_ns: u64,
+        end_ns: u64,
+        stats: &FindTraceStats,
+        normalise: bool,
+    ) -> Result<(), Fail> {
         if !self.shell.trace {
             return Ok(());
         }
-        let norm_path = if raw_search_path.is_empty() {
+        let norm_path = if !normalise {
+            raw_search_path
+        } else if raw_search_path.is_empty() {
             b".".as_slice()
         } else if raw_search_path.len() > 1 && raw_search_path.ends_with(b"/") {
             &raw_search_path[..raw_search_path.len() - 1]
