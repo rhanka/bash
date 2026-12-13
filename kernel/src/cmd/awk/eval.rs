@@ -356,6 +356,7 @@ impl State {
         Ok(())
     }
     pub(crate) fn set_var_bytes(&mut self, vid: usize, bytes: &[u8]) -> Res<()> {
+        while self.vars.len() <= vid { self.vars.try_push(Val::Uninit).map_err(Fail::Mem)?; }
         let old = self.vars[vid]; self.vars[vid] = Val::Str(self.alloc_slot(bytes)?); self.drop_val(old); Ok(())
     }
     pub(crate) fn set_filename(&mut self, name: &[u8]) -> Res<()> {

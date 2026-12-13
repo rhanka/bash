@@ -2,7 +2,7 @@
 #[path = "awk/mod.rs"]
 pub(crate) mod core;
 
-use self::core::eval::{RunLimits, State};
+use self::core::eval::{rel_bytes, RunLimits, State};
 use self::core::{intern_var_name, parse_program, raw_limit, Caps, Program, VAR_FS};
 use super::support;
 use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, Outcome, VfsAccess, VfsPoll, VfsReply};
@@ -32,7 +32,7 @@ impl Frame {
     fn release_all(&mut self) {
         let o = &mut *self.owned;
         o.args.clear(); o.args.shrink_to_fit(); o.v_ixs.clear(); o.v_ixs.shrink_to_fit();
-        o.opt_buf.clear(); o.opt_buf.shrink_to_fit(); o.line_buf.clear(); o.line_buf.shrink_to_fit();
+        for b in [&mut o.opt_buf, &mut o.line_buf] { rel_bytes(b); }
         o.cur_src.clear(); o.read = None; o.prog.release(); o.st.release();
     }
 }
@@ -72,10 +72,9 @@ fn decode_opt(src: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     Ok(())
 }
 
-fn stderr_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<CmdPoll, Fail> {
-    let total: u64 = parts.iter().try_fold(0u64, |a, p| a.checked_add(p.len() as u64)).ok_or(Fail::Output)?;
-    if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
-    for p in parts { ctx.stderr(p)?; }
+#[inline(never)]
+fn err_done(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<CmdPoll, Fail> {
+    support::write_stderr_parts(ctx, parts)?;
     Ok(CmdPoll::Done(1))
 }
 
@@ -85,19 +84,24 @@ fn strip_bom(c: &mut KChunks) {
 }
 
 #[inline(never)]
-fn parse_cli(ctx: &mut CmdCtx<'_>, args: &[KBytes], v_ixs: &mut KVec<u32>) -> Result<(Option<(usize, usize)>, Option<usize>, Option<CmdPoll>), Fail> {
-    let (mut fs_arg, mut i) = (None, 0usize);
+fn parse_cli(
+    ctx: &mut CmdCtx<'_>, args: &[KBytes], v_ixs: &mut KVec<u32>,
+    fs_arg: &mut Option<(usize, usize)>, prog_ix: &mut usize,
+) -> Result<Option<CmdPoll>, Fail> {
+    let mut i = 0usize;
     while i < args.len() {
         let w = args[i].as_slice();
-        if w == b"-F" { i += 1; if i >= args.len() { return Ok((None, None, Some(stderr_parts(ctx, &[b"awk: missing program\n"])?))); } fs_arg = Some((i, 0)); i += 1; }
-        else if w.starts_with(b"-F") { fs_arg = Some((i, 2)); i += 1; }
-        else if w == b"-v" { i += 1; if i >= args.len() { return Ok((None, None, Some(stderr_parts(ctx, &[b"awk: missing program\n"])?))); } v_ixs.try_push(i as u32).map_err(Fail::Mem)?; i += 1; }
+        if w == b"-F" || w == b"-v" {
+            i += 1; if i >= args.len() { break; }
+            if w == b"-F" { *fs_arg = Some((i, 0)); } else { v_ixs.try_push(i as u32).map_err(Fail::Mem)?; }
+            i += 1;
+        } else if w.starts_with(b"-F") { *fs_arg = Some((i, 2)); i += 1; }
         else if w.starts_with(b"-v") { i += 1; }
-        else if w.starts_with(b"--") { return Ok((None, None, Some(support::unknown_option(ctx, "awk", w)?))); }
-        else if w.starts_with(b"-") && w.len() > 1 { return Ok((None, None, Some(support::invalid_bundle_opt(ctx, "awk", &w[1..])?))); }
-        else { return Ok((fs_arg, Some(i), None)); }
+        else if w.starts_with(b"--") { return support::unknown_option(ctx, "awk", w).map(Some); }
+        else if w.starts_with(b"-") && w.len() > 1 { return support::invalid_bundle_opt(ctx, "awk", &w[1..]).map(Some); }
+        else { *prog_ix = i; return Ok(None); }
     }
-    Ok((None, None, Some(stderr_parts(ctx, &[b"awk: missing program\n"])?)))
+    support::usage_error(ctx, "awk", b"missing program", 1).map(Some)
 }
 
 #[inline(never)]
@@ -105,7 +109,7 @@ fn parse_and_init(ctx: &mut CmdCtx<'_>, b: &Budget, f: &mut Frame, pix: usize, f
     let caps = Caps::from_limits(ctx.limits());
     let o = &mut *f.owned;
     if let Err(e) = parse_program(o.args[pix].as_slice(), b, &caps, &mut o.prog, &mut |u| ctx.charge_work(u)) {
-        return if let Fail::Arith(m) = e { Ok(Some(stderr_parts(ctx, &[m.as_slice(), b"\n"])?)) } else { Err(e) };
+        return if let Fail::Arith(m) = e { Ok(Some(err_done(ctx, &[m.as_slice(), b"\n"])?)) } else { Err(e) };
     }
     let argc = if pix + 1 < o.args.len() { (o.args.len() - pix) as f64 } else { 1.0 };
     init_vars(ctx, b, o, argc, fs_arg)?;
@@ -116,10 +120,8 @@ fn parse_and_init(ctx: &mut CmdCtx<'_>, b: &Budget, f: &mut Frame, pix: usize, f
 pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(args.as_slice()) { return support::help(ctx, HELP); }
     let b = ctx.live_budget().clone();
-    let mut v_ixs = KVec::new_in(&b);
-    let (fs_arg, prog_ix, early) = parse_cli(ctx, args.as_slice(), &mut v_ixs)?;
-    if let Some(p) = early { return Ok(p); }
-    let Some(pix) = prog_ix else { return Ok(CmdPoll::Done(1)); };
+    let (mut v_ixs, mut fs_arg, mut pix) = (KVec::new_in(&b), None, 0usize);
+    if let Some(p) = parse_cli(ctx, args.as_slice(), &mut v_ixs, &mut fs_arg, &mut pix)? { return Ok(p); }
     let max_input = ctx.limits().vals[I_INPUT_BYTES];
     let mut frame = Frame {
         owned: ManuallyDrop::new(Owned {
@@ -138,10 +140,6 @@ pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll,
 
 #[inline(never)]
 fn init_vars(ctx: &CmdCtx<'_>, b: &Budget, o: &mut Owned, argc: f64, fs_arg: Option<(usize, usize)>) -> Result<(), Fail> {
-    for &vi in o.v_ixs.as_slice() {
-        let raw = o.args[vi as usize].as_slice();
-        if let Some(eq) = raw.iter().position(|&c| c == b'=') { intern_var_name(&mut o.prog, &raw[..eq], b)?; }
-    }
     o.st.init(&o.prog, argc, RunLimits::from_limits(ctx.limits()))?;
     for &vi in o.v_ixs.as_slice() {
         let raw = o.args[vi as usize].as_slice();
@@ -182,7 +180,7 @@ impl Frame {
                         Ok(None)
                     }
                     Err(Code::TooLarge) => Err(raw_limit(&ctx.live_budget(), b"awk: aggregate input size", self.max_input, true, "maxInputBytes")),
-                    Err(_) => { o.st.out.clear(); Ok(Some(stderr_parts(ctx, &[b"awk: ", o.args[self.op_ix].as_slice(), b": No such file or directory\n"])?)) }
+                    Err(_) => { o.st.out.clear(); Ok(Some(err_done(ctx, &[b"awk: ", o.args[self.op_ix].as_slice(), b": No such file or directory\n"])?)) }
                     _ => Ok(Some(CmdPoll::Done(1))),
                 }
             }
