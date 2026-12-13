@@ -1,0 +1,25 @@
+{
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s1/05a-diagnostics",
+  "steps": [
+    {
+      "script": "awk 'BEGIN {print 1'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"abc }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (\"x\" }'"
+    },
+    {
+      "script": "awk 'BEGIN { print @ }'"
+    },
+    {
+      "script": "awk 'BEGIN { print() }'"
+    }
+  ],
+  "title": "unterminated string and group, skipped @, unclosed BEGIN block, empty print()"
+}

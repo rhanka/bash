@@ -1,0 +1,8 @@
+{ "id": "l16a2/18-cr-nul", "title": "CR and NUL bytes preserved as payload in normal and unified", "tags": ["l16a2","diff","cr","nul","-u"], "cwd": "/"
+, "files": {"/crlf":"a\r\nb\r\n","/lf":"a\nb\n","/na":"a\u0000b\n","/nb":"a\u0000c\n"}
+, "steps": [
+  {"script":"diff crlf lf"},
+  {"script":"diff -u crlf lf"},
+  {"script":"diff na nb"},
+  {"script":"diff -u na nb"}
+]}
