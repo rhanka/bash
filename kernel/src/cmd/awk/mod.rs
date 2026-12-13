@@ -1,0 +1,553 @@
+//! AWK core (spec L14a): lexer, parser and BEGIN-phase execution.
+//! S1 is test-only native entry; the command registers in `awk.rs` at S4.
+use crate::limits::Resolved;
+use crate::mem::{Budget, KBytes, KVec, MemError};
+
+pub(crate) mod lex;
+
+use lex::Token;
+
+/// Parser budgets of section 5.8, read from the limit table by index:
+/// 14 `maxAwkParserTokens`, 15 `maxAwkParserDepth`, 16 `maxAwkParserOperations`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Caps {
+    pub tokens: u64,
+    pub depth: u64,
+    pub ops: u64,
+}
+
+impl Caps {
+    pub(crate) fn from_limits(lim: &Resolved) -> Self {
+        Self { tokens: lim.vals[14], depth: lim.vals[15], ops: lim.vals[16] }
+    }
+    pub(crate) fn roomy() -> Self {
+        Self { tokens: u64::MAX, depth: u64::MAX, ops: u64::MAX }
+    }
+}
+
+/// A parse failure: a diagnostic line, or a parser budget with its cap value.
+pub(crate) enum Fail {
+    Diag(KBytes),
+    Token(u64),
+    Depth(u64),
+    Ops(u64),
+    Mem(MemError),
+}
+
+type Res<T> = Result<T, Fail>;
+
+fn push_u64(out: &mut KBytes, mut n: u64) -> Res<()> {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.try_extend_from_slice(&buf[i..]).map_err(Fail::Mem)
+}
+
+/// The exact stderr line (with its LF) for a failure, per sections 5.2 and 5.8.
+pub(crate) fn fail_line(budget: &Budget, fail: &Fail) -> Res<KBytes> {
+    let mut out = KBytes::new_in(budget);
+    let map = |r: Result<(), MemError>| r.map_err(Fail::Mem);
+    match fail {
+        Fail::Diag(text) => {
+            map(out.try_extend_from_slice(text))?;
+        }
+        Fail::Token(cap) => {
+            map(out.try_extend_from_slice(b"bash: awk: token limit exceeded ("))?;
+            push_u64(&mut out, *cap)?;
+            map(out.try_push(b')'))?;
+        }
+        Fail::Depth(cap) => {
+            map(out.try_extend_from_slice(b"bash: awk: parser depth limit exceeded ("))?;
+            push_u64(&mut out, *cap)?;
+            map(out.try_push(b')'))?;
+        }
+        Fail::Ops(cap) => {
+            map(out.try_extend_from_slice(b"bash: awk: parser operation limit exceeded ("))?;
+            push_u64(&mut out, *cap)?;
+            map(out.try_push(b')'))?;
+        }
+        Fail::Mem(e) => return Err(Fail::Mem(*e)),
+    }
+    map(out.try_push(b'\n'))?;
+    Ok(out)
+}
+
+fn status(fail: &Fail) -> i32 {
+    match fail {
+        Fail::Diag(_) => 1,
+        Fail::Mem(_) => 1,
+        _ => 126,
+    }
+}
+
+pub(crate) fn token_name(tok: &Token) -> &str {
+    use lex::Kind::*;
+    match tok.kind {
+        Eof => "EOF", Newline => "NEWLINE", Semicolon => "SEMICOLON", LBrace => "LBRACE",
+        RBrace => "RBRACE", LParen => "LPAREN", RParen => "RPAREN", Comma => "COMMA",
+        Begin => "BEGIN", End => "END", Print => "PRINT", Printf => "PRINTF",
+        Name => "NAME", Number => "NUMBER", Str => "STRING", Other => "OTHER",
+    }
+}
+
+// --------------------------------------------------------------------- program
+// S1 AST: BEGIN blocks of literal `print` statements. Later slices grow these
+// types (expressions, fields, control flow) in the same indexed-node shape.
+
+pub(crate) enum Lit {
+    Str(KBytes),
+    Num(KBytes),
+}
+
+pub(crate) struct PrintStmt {
+    /// One entry per comma-separated argument; each holds concatenated literals.
+    args: KVec<KVec<Lit>>,
+}
+
+pub(crate) enum Stmt {
+    Print(PrintStmt),
+}
+
+pub(crate) struct Program {
+    begins: KVec<KVec<Stmt>>,
+}
+
+struct Parser<'a> {
+    lex: lex::Lexer<'a>,
+    src: &'a [u8],
+    budget: &'a Budget,
+    caps: &'a Caps,
+    cur: Token,
+    tokens: u64,
+    ops: u64,
+    depth: u64,
+}
+
+impl<'a> Parser<'a> {
+    fn new(src: &'a [u8], budget: &'a Budget, caps: &'a Caps) -> Res<Self> {
+        let mut lex = lex::Lexer::new(src, budget);
+        let cur = lex.next_token().map_err(Fail::Mem)?;
+        Ok(Self { lex, src, budget, caps, cur, tokens: 0, ops: 0, depth: 0 })
+    }
+    fn op(&mut self, n: u64) -> Res<()> {
+        if self.ops.saturating_add(n) > self.caps.ops {
+            return Err(Fail::Ops(self.caps.ops));
+        }
+        self.ops += n;
+        Ok(())
+    }
+    /// Consumes the current token, charging the token and operation budgets first.
+    fn advance(&mut self) -> Res<Token> {
+        if self.tokens >= self.caps.tokens {
+            return Err(Fail::Token(self.caps.tokens));
+        }
+        self.tokens += 1;
+        self.op(1)?;
+        let old = core::mem::replace(&mut self.cur, self.lex.next_token().map_err(Fail::Mem)?);
+        Ok(old)
+    }
+    fn enter(&mut self) -> Res<()> {
+        if self.depth >= self.caps.depth {
+            return Err(Fail::Depth(self.caps.depth));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+    /// Builds `awk: <head> at line <l>:<c>`; an `Expected` head gains `, got <NAME>`
+    /// and an `Unexpected token` head gains `: <NAME>` before the position.
+    fn diag(&self, head: &[u8], tok: &Token) -> Fail {
+        let mut out = KBytes::new_in(self.budget);
+        let build = (|| {
+            out.try_extend_from_slice(b"awk: ").map_err(Fail::Mem)?;
+            out.try_extend_from_slice(head).map_err(Fail::Mem)?;
+            if head.starts_with(b"Expected") {
+                out.try_extend_from_slice(b", got ").map_err(Fail::Mem)?;
+                out.try_extend_from_slice(token_name(tok).as_bytes()).map_err(Fail::Mem)?;
+            } else if head.starts_with(b"Unexpected") {
+                out.try_extend_from_slice(b": ").map_err(Fail::Mem)?;
+                out.try_extend_from_slice(token_name(tok).as_bytes()).map_err(Fail::Mem)?;
+            }
+            out.try_extend_from_slice(b" at line ").map_err(Fail::Mem)?;
+            push_u64(&mut out, u64::from(tok.line))?;
+            out.try_push(b':').map_err(Fail::Mem)?;
+            push_u64(&mut out, u64::from(tok.col))
+        })();
+        match build {
+            Ok(()) => Fail::Diag(out),
+            Err(e) => e,
+        }
+    }
+    fn expected(&self, want: &str, tok: &Token) -> Fail {
+        let mut head = [0u8; 24];
+        let wh = want.as_bytes();
+        head[..9].copy_from_slice(b"Expected ");
+        let n = wh.len().min(head.len() - 9);
+        head[9..9 + n].copy_from_slice(&wh[..n]);
+        self.diag(&head[..9 + n], tok)
+    }
+    fn unexpected(&self, tok: &Token) -> Fail {
+        self.diag(b"Unexpected token", tok)
+    }
+    fn skip_newlines(&mut self) -> Res<()> {
+        while self.cur.is(lex::Kind::Newline) {
+            self.advance()?;
+            self.op(1)?;
+        }
+        Ok(())
+    }
+    /// A whole program: BEGIN rules keep their blocks; END and bare blocks are
+    /// parsed and discarded until their owning slices (S3) execute them.
+    fn program(&mut self) -> Res<Program> {
+        use lex::Kind::*;
+        let mut prog = Program { begins: KVec::new_in(self.budget) };
+        loop {
+            match self.cur.kind {
+                Eof => {
+                    self.advance()?;
+                    return Ok(prog);
+                }
+                Newline => {
+                    self.advance()?;
+                    self.op(1)?;
+                }
+                Begin => {
+                    self.advance()?;
+                    self.op(1)?;
+                    self.skip_newlines()?;
+                    let block = self.block()?;
+                    prog.begins.try_push(block).map_err(Fail::Mem)?;
+                }
+                End => {
+                    self.advance()?;
+                    self.op(1)?;
+                    self.skip_newlines()?;
+                    let _discarded = self.block()?;
+                }
+                LBrace => {
+                    let _discarded = self.block()?;
+                }
+                _ => return Err(self.unexpected(&self.cur)),
+            }
+        }
+    }
+    fn block(&mut self) -> Res<KVec<Stmt>> {
+        use lex::Kind::*;
+        let mut stmts: KVec<Stmt> = KVec::new_in(self.budget);
+        if !self.cur.is(LBrace) {
+            return Err(self.unexpected(&self.cur));
+        }
+        self.enter()?;
+        self.advance()?;
+        self.op(1)?;
+        loop {
+            while matches!(self.cur.kind, Newline | Semicolon) {
+                self.advance()?;
+                self.op(1)?;
+            }
+            match self.cur.kind {
+                RBrace => {
+                    self.advance()?;
+                    self.op(1)?;
+                    self.depth -= 1;
+                    return Ok(stmts);
+                }
+                Eof => return Err(self.expected("RBRACE", &self.cur)),
+                _ => {
+                    let stmt = self.stmt()?;
+                    stmts.try_push(stmt).map_err(Fail::Mem)?;
+                }
+            }
+        }
+    }
+    fn stmt(&mut self) -> Res<Stmt> {
+        if self.cur.is(lex::Kind::Print) {
+            return self.print_stmt();
+        }
+        Err(self.unexpected(&self.cur))
+    }
+    fn print_stmt(&mut self) -> Res<Stmt> {
+        use lex::Kind::*;
+        self.advance()?;
+        self.op(1)?;
+        let mut args: KVec<KVec<Lit>> = KVec::new_in(self.budget);
+        if self.cur.is(LParen) {
+            let lits = self.group()?;
+            if !lits.is_empty() {
+                args.try_push(lits).map_err(Fail::Mem)?;
+            }
+        } else {
+            let mut after_comma = false;
+            loop {
+                if !matches!(self.cur.kind, Str | Number | LParen | Other) {
+                    if after_comma {
+                        return Err(self.unexpected(&self.cur));
+                    }
+                    break;
+                }
+                let mut arg: KVec<Lit> = KVec::new_in(self.budget);
+                loop {
+                    self.primary(&mut arg)?;
+                    if !matches!(self.cur.kind, Str | Number | LParen) {
+                        break;
+                    }
+                }
+                if !arg.is_empty() {
+                    args.try_push(arg).map_err(Fail::Mem)?;
+                }
+                if self.cur.is(Comma) {
+                    self.advance()?;
+                    after_comma = true;
+                    continue;
+                }
+                break;
+            }
+        }
+        self.op(1)?;
+        Ok(Stmt::Print(PrintStmt { args }))
+    }
+    /// One literal primary into `arg`: string, number, a group, or a skipped byte.
+    fn primary(&mut self, arg: &mut KVec<Lit>) -> Res<()> {
+        use lex::Kind::*;
+        match self.cur.kind {
+            Str => {
+                self.op(1)?;
+                let tok = self.advance()?;
+                arg.try_push(Lit::Str(tok.text)).map_err(Fail::Mem)?;
+                self.op(1)
+            }
+            Number => {
+                self.op(1)?;
+                let tok = self.advance()?;
+                let (a, b) = tok.span;
+                let mut raw = KBytes::new_in(self.budget);
+                raw.try_extend_from_slice(&self.src[a..b]).map_err(Fail::Mem)?;
+                arg.try_push(Lit::Num(raw)).map_err(Fail::Mem)?;
+                self.op(1)
+            }
+            LParen => {
+                let mut lits = self.group()?;
+                let mut rev: KVec<Lit> = KVec::new_in(self.budget);
+                while let Some(lit) = lits.pop() {
+                    rev.try_push(lit).map_err(Fail::Mem)?;
+                }
+                while let Some(lit) = rev.pop() {
+                    arg.try_push(lit).map_err(Fail::Mem)?;
+                }
+                Ok(())
+            }
+            Other => {
+                self.op(1)?;
+                self.advance()?;
+                self.op(1)
+            }
+            _ => Err(self.unexpected(&self.cur)),
+        }
+    }
+    /// A parenthesized literal list: comma elements are tuples, the last wins.
+    fn group(&mut self) -> Res<KVec<Lit>> {
+        use lex::Kind::*;
+        self.enter()?;
+        self.op(2)?;
+        self.advance()?;
+        let mut last: KVec<Lit> = KVec::new_in(self.budget);
+        loop {
+            let mut elem: KVec<Lit> = KVec::new_in(self.budget);
+            loop {
+                self.primary(&mut elem)?;
+                if !matches!(self.cur.kind, Str | Number | LParen) {
+                    break;
+                }
+            }
+            last = elem;
+            if self.cur.is(Comma) {
+                self.advance()?;
+                continue;
+            }
+            break;
+        }
+        if !self.cur.is(RParen) {
+            return Err(self.expected("RPAREN", &self.cur));
+        }
+        self.advance()?;
+        self.op(2)?;
+        self.depth -= 1;
+        Ok(last)
+    }
+}
+
+// --------------------------------------------------------------------- execute
+// BEGIN-phase execution (S1): literal `print` only. Bare print emits the empty
+// initial `$0` plus LF; arguments join with one space (the initial OFS).
+
+fn num_text(budget: &Budget, raw: &[u8]) -> Res<KBytes> {
+    let mut out = KBytes::new_in(budget);
+    if !raw.is_empty() && raw.iter().all(|b| b.is_ascii_digit()) {
+        let first = raw.iter().position(|b| *b != b'0');
+        let text = match first {
+            Some(i) => &raw[i..],
+            None => b"0",
+        };
+        return out.try_extend_from_slice(text).map(|()| out).map_err(Fail::Mem);
+    }
+    match crate::num::parse_f64_strict(raw) {
+        Some(v) => {
+            let text = crate::num::f64_to_js_string(v, budget).map_err(|e| Fail::Mem(e.into_mem_error()))?;
+            out.try_extend_from_slice(text.as_bytes()).map_err(Fail::Mem)?;
+            Ok(out)
+        }
+        None => out.try_extend_from_slice(raw).map(|()| out).map_err(Fail::Mem),
+    }
+}
+
+fn emit_lit(budget: &Budget, out: &mut KBytes, lit: &Lit) -> Res<()> {
+    match lit {
+        Lit::Str(bytes) => out.try_extend_from_slice(bytes.as_slice()),
+        Lit::Num(raw) => {
+            let text = num_text(budget, raw.as_slice())?;
+            out.try_extend_from_slice(text.as_slice())
+        }
+    }
+    .map_err(Fail::Mem)
+}
+
+fn execute(budget: &Budget, prog: &Program) -> Res<KBytes> {
+    let mut out = KBytes::new_in(budget);
+    for block in prog.begins.iter() {
+        for stmt in block.iter() {
+            let Stmt::Print(print) = stmt;
+            for (i, arg) in print.args.iter().enumerate() {
+                if i > 0 {
+                    out.try_push(b' ').map_err(Fail::Mem)?;
+                }
+                for lit in arg.iter() {
+                    emit_lit(budget, &mut out, lit)?;
+                }
+            }
+            out.try_push(b'\n').map_err(Fail::Mem)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Temporary native test entry for S1-S3 (spec section 2): parse and run the
+/// BEGIN phase of `src`, returning `(status, stdout, stderr)`. A parse failure
+/// precedes evaluation and emits no stdout; a parser budget failure is 126.
+pub(crate) fn run_begin(src: &[u8], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
+    let run = |budget: &Budget| -> Res<KBytes> {
+        let mut parser = Parser::new(src, budget, caps)?;
+        let prog = parser.program()?;
+        execute(budget, &prog)
+    };
+    match run(budget) {
+        Ok(out) => (0, out, KBytes::new_in(budget)),
+        Err(fail) => {
+            let code = status(&fail);
+            match fail_line(budget, &fail) {
+                Ok(line) => (code, KBytes::new_in(budget), line),
+                Err(_) => (code, KBytes::new_in(budget), KBytes::new_in(budget)),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::LimitId;
+
+    fn run(src: &str, caps: &Caps) -> Result<(i32, String, String), String> {
+        let budget = Budget::root(LimitId::HEADROOM, 1 << 30).map_err(|e| format!("budget: {e:?}"))?;
+        let (code, out, err) = run_begin(src.as_bytes(), &budget, caps);
+        Ok((code, String::from_utf8_lossy(out.as_slice()).into_owned(), String::from_utf8_lossy(err.as_slice()).into_owned()))
+    }
+
+    fn eq(src: &str, caps: &Caps, want: (i32, &str, &str)) -> Result<(), String> {
+        let got = run(src, caps)?;
+        let want = (want.0, want.1.to_owned(), want.2.to_owned());
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!("{src:?} caps {caps:?}: got {got:?}, want {want:?}"))
+        }
+    }
+
+    fn roomy() -> Caps {
+        Caps::roomy()
+    }
+
+    #[test]
+    fn empty_whitespace_and_comments() -> Result<(), String> {
+        let caps = roomy();
+        eq("", &caps, (0, "", ""))?;
+        eq(" ", &caps, (0, "", ""))?;
+        eq("# comment only", &caps, (0, "", ""))?;
+        eq("BEGIN { # inline\nprint \"x\" }", &caps, (0, "x\n", ""))?;
+        eq("BEGIN {print \"a\"} BEGIN {print \"b\"}", &caps, (0, "a\nb\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn newlines_around_begin_and_groups() -> Result<(), String> {
+        let caps = roomy();
+        eq("BEGIN\n{print \"x\"}", &caps, (0, "x\n", ""))?;
+        eq("BEGIN {\nprint \"x\"\n}", &caps, (0, "x\n", ""))?;
+        eq("BEGIN { print (\n\"x\"\n) }", &caps, (1, "", "awk: Unexpected token: NEWLINE at line 1:16\n"))?;
+        eq("BEGIN{print \"x\"}\nBEGIN{print \"y\"}", &caps, (0, "x\ny\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn string_escapes() -> Result<(), String> {
+        let caps = roomy();
+        eq(r#"BEGIN{print "a\tb\nc\rd\be\ff\vg\ah\\i\"j"}"#, &caps, (0, "a\tb\nc\rd\u{8}e\u{c}f\u{b}g\u{7}h\\i\"j\n", ""))?;
+        eq(r#"BEGIN{print "\101\x42\q\x\xZ\x4\x414\777\0Z"}"#, &caps, (0, "ABqxxZ\u{4}A4\u{1ff}\u{0}Z\n", ""))?;
+        eq("BEGIN{print \"café ☃\"}", &caps, (0, "café ☃\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostics() -> Result<(), String> {
+        let caps = roomy();
+        eq("BEGIN {print 1", &caps, (1, "", "awk: Expected RBRACE, got EOF at line 1:15\n"))?;
+        eq("BEGIN { print \"abc }", &caps, (1, "", "awk: Expected RBRACE, got EOF at line 1:21\n"))?;
+        eq("BEGIN { print (\"x\" }", &caps, (1, "", "awk: Expected RPAREN, got RBRACE at line 1:20\n"))?;
+        eq("BEGIN { print @ }", &caps, (0, "\n", ""))?;
+        eq("BEGIN { print() }", &caps, (1, "", "awk: Unexpected token: RPAREN at line 1:15\n"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn parser_budgets() -> Result<(), String> {
+        let toks = Caps { tokens: 5, depth: u64::MAX, ops: u64::MAX };
+        eq("", &toks, (0, "", ""))?;
+        eq("\n", &toks, (0, "", ""))?;
+        eq("# c", &toks, (0, "", ""))?;
+        eq("BEGIN{print \"x\"}", &toks, (126, "", "bash: awk: token limit exceeded (5)\n"))?;
+        let ops = Caps { tokens: u64::MAX, depth: u64::MAX, ops: 12 };
+        eq("", &ops, (0, "", ""))?;
+        eq("\n", &ops, (0, "", ""))?;
+        eq("# c", &ops, (0, "", ""))?;
+        eq("BEGIN{print \"x\"}", &ops, (126, "", "bash: awk: parser operation limit exceeded (12)\n"))?;
+        let dep0 = Caps { tokens: u64::MAX, depth: 0, ops: u64::MAX };
+        eq("", &dep0, (0, "", ""))?;
+        eq("\n", &dep0, (0, "", ""))?;
+        eq("BEGIN{print \"x\"}", &dep0, (126, "", "bash: awk: parser depth limit exceeded (0)\n"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn deep_parser_then_fresh_run() -> Result<(), String> {
+        let dep3 = Caps { tokens: u64::MAX, depth: 3, ops: u64::MAX };
+        eq("BEGIN{print(((\"x\")))}", &dep3, (126, "", "bash: awk: parser depth limit exceeded (3)\n"))?;
+        eq("BEGIN{print(\"x\")}", &dep3, (0, "x\n", ""))?;
+        eq("BEGIN{print \"again\"}", &roomy(), (0, "again\n", ""))?;
+        Ok(())
+    }
+}
