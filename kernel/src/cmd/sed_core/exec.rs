@@ -60,10 +60,9 @@ impl Machine {
         Ok(())
     }
 
-    /// Starts a cycle on the line just read, which the command limits already accepted.
-    pub(crate) fn start_cycle(&mut self, line_no: u64, text: KBytes, newline: bool) {
+    /// Starts a cycle on the pattern space the caller already swapped in.
+    pub(crate) fn start_cycle(&mut self, line_no: u64, newline: bool) {
         self.line_no = line_no;
-        self.pattern = text;
         self.newline = newline;
     }
 }

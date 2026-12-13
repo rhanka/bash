@@ -29,14 +29,14 @@ enum Phase {
     Flush,
 }
 
-/// A script fragment in argument order: `true` is a text, `false` a file name.
-type Part = (bool, KBytes);
-
 struct Frame {
     phase: Phase,
     quiet: bool,
     extended: bool,
-    parts: KVec<Part>,
+    /// Script fragments in argument order, and one flag per fragment: `true` is a text,
+    /// `false` a file name.
+    frag: KVec<KBytes>,
+    texts: KVec<bool>,
     part_index: usize,
     read: Option<VfsAccess>,
     script: KBytes,
@@ -46,10 +46,16 @@ struct Frame {
     prog: Program,
     machine: Machine,
     regexes: KVec<CompiledRegex>,
-    inputs: Option<Inputs>,
+    inputs: Inputs,
     scan: LineScan,
-    cur: Option<LineOut>,
-    look: Option<LineOut>,
+    /// The line that starts the next cycle, with its trailing newline.
+    cur: KBytes,
+    cur_ok: bool,
+    cur_nl: bool,
+    /// The one-line lookahead; `look_ok` false is the end of input.
+    look: KBytes,
+    look_ok: bool,
+    look_nl: bool,
     look_filled: bool,
     /// A cycle is running: a resume continues it instead of starting a new one (§5.4).
     active: bool,
@@ -69,7 +75,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         phase: Phase::Scripts,
         quiet: false,
         extended: false,
-        parts: KVec::new_in(&budget),
+        frag: KVec::new_in(&budget),
+        texts: KVec::new_in(&budget),
         part_index: 0,
         read: None,
         script: KBytes::new_in(&budget),
@@ -79,10 +86,14 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         prog: Program::empty(&budget),
         machine: Machine::idle(&budget),
         regexes: KVec::new_in(&budget),
-        inputs: None,
+        inputs: Inputs::new(ctx, "sed", KVec::new_in(&budget), Dash::Stdin)?,
         scan: LineScan::new(&budget),
-        cur: None,
-        look: None,
+        cur: KBytes::new_in(&budget),
+        cur_ok: false,
+        cur_nl: false,
+        look: KBytes::new_in(&budget),
+        look_ok: false,
+        look_nl: false,
         look_filled: false,
         active: false,
         at_last: false,
@@ -117,7 +128,8 @@ impl Frame {
                             // An `e` or `f` with no next argument adds no fragment; the rest of the
                             // cluster is still read as options (`-e1p` faults on `1`).
                             if let Some(value) = args.get(i + 1) {
-                                self.parts.try_push((letter == b'e', value.try_clone()?))?;
+                                self.frag.try_push(value.try_clone()?)?;
+                                self.texts.try_push(letter == b'e')?;
                                 i += 1;
                             }
                         }
@@ -139,11 +151,12 @@ impl Frame {
     /// Without `-e` and `-f`, the first operand that is not `-` is the script (§5.1).
     #[inline(never)]
     fn pick(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
-        if self.parts.is_empty() {
+        if self.frag.is_empty() {
             let mut taken = false;
             for value in self.positionals.iter() {
                 if !taken && value.as_slice() != b"-" {
-                    self.parts.try_push((true, value.try_clone()?))?;
+                    self.frag.try_push(value.try_clone()?)?;
+                    self.texts.try_push(true)?;
                     taken = true;
                 } else {
                     self.operands.try_push(value.try_clone()?)?;
@@ -190,8 +203,8 @@ impl Frame {
                 }
             }
         }
-        while let Some((is_text, value)) = self.parts.get(self.part_index) {
-            let is_text = *is_text;
+        while let Some(value) = self.frag.get(self.part_index) {
+            let is_text = self.texts.get(self.part_index).copied().unwrap_or(false);
             let value = value.try_clone()?;
             // The separator follows the fragment index, so a leading empty fragment keeps its newline.
             if self.part_index > 0 {
@@ -213,7 +226,7 @@ impl Frame {
     }
 
     fn script_error(&self, ctx: &mut CmdCtx<'_>, index: usize) -> Result<CmdPoll, Fail> {
-        let name = self.parts.get(index).map_or(b"".as_slice(), |(_, n)| n.as_slice());
+        let name = self.frag.get(index).map_or(b"".as_slice(), KBytes::as_slice);
         support::write_stderr_parts(
             ctx,
             &[b"sed: couldn't open file ", name, b": No such file or directory\n"],
@@ -241,7 +254,7 @@ impl Frame {
         inputs.set_aggregate(self.aggregate);
         // §2.3: the first unreadable operand ends the command, so a later limit cannot mask it.
         inputs.set_stop_on_failure();
-        self.inputs = Some(inputs);
+        self.inputs = inputs;
         self.phase = Phase::Inputs;
         Ok(None)
     }
@@ -313,7 +326,7 @@ impl Frame {
         ctx: &mut CmdCtx<'_>,
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
-        let Some(inputs) = self.inputs.as_mut() else { return Ok(None) };
+        let inputs = &mut self.inputs;
         while let Some(poll) = inputs.poll(ctx, outcome.take())? {
             return Ok(Some(poll));
         }
@@ -330,17 +343,20 @@ impl Frame {
     /// Fills the one-line lookahead: `Ok(false)` means the caller must yield first.
     #[inline(never)]
     fn fill_look(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
-        let Some(inputs) = self.inputs.as_ref() else { return Ok(true) };
+        let inputs = &self.inputs;
         let scan = &mut self.scan;
         match scan.poll_line(ctx, inputs)? {
             LineStep::Line(line) => {
-                self.look = Some(line);
+                let LineOut { text, newline, .. } = line;
+                self.look = text;
+                self.look_ok = true;
+                self.look_nl = newline;
                 self.look_filled = true;
                 Ok(true)
             }
             LineStep::Yield => Ok(false),
             LineStep::Done => {
-                self.look = None;
+                self.look_ok = false;
                 self.look_filled = true;
                 Ok(true)
             }
@@ -351,33 +367,36 @@ impl Frame {
     fn step_run(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         loop {
             if !self.active {
-                if self.cur.is_none() {
+                if !self.cur_ok {
                     if !self.look_filled && !self.fill_look(ctx)? {
                         return Ok(CmdPoll::Yield);
                     }
-                    match self.look.take() {
-                        Some(line) => {
-                            self.cur = Some(line);
-                            self.look_filled = false;
-                        }
-                        None => {
-                            self.phase = Phase::Flush;
-                            return self.step_flush(ctx);
-                        }
+                    if !self.look_ok {
+                        self.phase = Phase::Flush;
+                        return self.step_flush(ctx);
                     }
+                    core::mem::swap(&mut self.cur, &mut self.look);
+                    self.cur_ok = true;
+                    self.cur_nl = self.look_nl;
+                    self.look_filled = false;
                 }
                 if !self.look_filled && !self.fill_look(ctx)? {
                     return Ok(CmdPoll::Yield);
                 }
-                let at_last = self.look.is_none();
-                let Some(line) = self.cur.take() else { continue };
+                let at_last = !self.look_ok;
+                if !self.cur_ok {
+                    continue;
+                }
                 let cap = ctx.limits().vals[I_STRING_LENGTH];
-                if line.text.len() as u64 > cap {
+                if self.cur.len() as u64 > cap {
                     let fail = support::limit(ctx, "sed", "string length", cap, true, "maxStringLength");
                     return limit_poll(ctx, fail);
                 }
                 let next = self.machine.line_no.saturating_add(1);
-                self.machine.start_cycle(next, line.text, line.newline);
+                let newline = self.cur_nl;
+                core::mem::swap(&mut self.machine.pattern, &mut self.cur);
+                self.cur_ok = false;
+                self.machine.start_cycle(next, newline);
                 self.at_last = at_last;
                 self.active = true;
             }
