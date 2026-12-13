@@ -1,7 +1,7 @@
 //! AWK lexer (spec L14a section 5.2): tokens with one-based line and column.
 //! Comments produce no token; an unescaped LF is a token; a backslash-LF is a
 //! continuation. String escapes decode in `string` below.
-use crate::mem::{Budget, KBytes, MemError};
+use crate::mem::{KBytes, MemError};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -13,14 +13,14 @@ pub(crate) enum Kind {
     Lt, Le, Eq, Ne, Ge, Gt, And, Or, Not, Question, Colon,
 }
 
-/// One token. `span` is the source range for names and numbers; `text` holds the
-/// decoded bytes of a string token.
+/// One token. `span` is the source range for names and numbers; string and regex
+/// bytes are written into the caller's reusable `text` buffer.
+#[derive(Clone, Copy)]
 pub(crate) struct Token {
     pub kind: Kind,
     pub line: u32,
     pub col: u32,
     pub span: (usize, usize),
-    pub text: KBytes,
 }
 
 impl Token {
@@ -35,12 +35,11 @@ pub(crate) struct Lexer<'a> {
     line: u32,
     col: u32,
     can_regex: bool,
-    budget: &'a Budget,
 }
 
 impl<'a> Lexer<'a> {
-    pub(crate) fn new(s: &'a [u8], budget: &'a Budget) -> Self {
-        Self { s, pos: 0, line: 1, col: 1, can_regex: true, budget }
+    pub(crate) fn new(s: &'a [u8]) -> Self {
+        Self { s, pos: 0, line: 1, col: 1, can_regex: true }
     }
     fn peek(&self) -> Option<u8> {
         self.s.get(self.pos).copied()
@@ -65,7 +64,7 @@ impl<'a> Lexer<'a> {
         }
     }
     fn at(&self, kind: Kind) -> Token {
-        Token { kind, line: self.line, col: self.col, span: (self.pos, self.pos), text: KBytes::new_in(self.budget) }
+        Token { kind, line: self.line, col: self.col, span: (self.pos, self.pos) }
     }
     /// Skips blanks, comments and line continuations before the next token.
     fn skip_trivia(&mut self) {
@@ -87,8 +86,8 @@ impl<'a> Lexer<'a> {
             }
         }
     }
-    pub(crate) fn next_token(&mut self) -> Result<Token, MemError> {
-        let tok = self.raw_token()?;
+    pub(crate) fn next_token(&mut self, text: &mut KBytes) -> Result<Token, MemError> {
+        let tok = self.raw_token(text)?;
         self.can_regex = matches!(
             tok.kind,
             Kind::Newline | Kind::Semicolon | Kind::LBrace | Kind::RBrace
@@ -102,40 +101,39 @@ impl<'a> Lexer<'a> {
         );
         Ok(tok)
     }
-    fn raw_token(&mut self) -> Result<Token, MemError> {
+    fn raw_token(&mut self, text: &mut KBytes) -> Result<Token, MemError> {
         self.skip_trivia();
         let (line, col, start) = (self.line, self.col, self.pos);
-        let mk = |kind: Kind, span: (usize, usize), text: KBytes| Token { kind, line, col, span, text };
-        let empty = || KBytes::new_in(self.budget);
+        let mk = |kind: Kind, span: (usize, usize)| Token { kind, line, col, span };
         match self.bump() {
             None => Ok(self.at(Kind::Eof)),
-            Some(b'\n') => Ok(mk(Kind::Newline, (start, self.pos), empty())),
-            Some(b';') => Ok(mk(Kind::Semicolon, (start, self.pos), empty())),
-            Some(b'{') => Ok(mk(Kind::LBrace, (start, self.pos), empty())),
-            Some(b'}') => Ok(mk(Kind::RBrace, (start, self.pos), empty())),
-            Some(b'(') => Ok(mk(Kind::LParen, (start, self.pos), empty())),
-            Some(b')') => Ok(mk(Kind::RParen, (start, self.pos), empty())),
-            Some(b'[') => Ok(mk(Kind::LBracket, (start, self.pos), empty())),
-            Some(b']') => Ok(mk(Kind::RBracket, (start, self.pos), empty())),
-            Some(b',') => Ok(mk(Kind::Comma, (start, self.pos), empty())),
-            Some(b'?') => Ok(mk(Kind::Question, (start, self.pos), empty())),
-            Some(b':') => Ok(mk(Kind::Colon, (start, self.pos), empty())),
-            Some(b'$') => Ok(mk(Kind::Dollar, (start, self.pos), empty())),
-            Some(b'~') => Ok(mk(Kind::Match, (start, self.pos), empty())),
-            Some(b'+') => Ok(mk(if self.eat(b'+') { Kind::Inc } else if self.eat(b'=') { Kind::PlusEq } else { Kind::Plus }, (start, self.pos), empty())),
-            Some(b'-') => Ok(mk(if self.eat(b'-') { Kind::Dec } else if self.eat(b'=') { Kind::MinusEq } else { Kind::Minus }, (start, self.pos), empty())),
-            Some(b'*') => Ok(mk(if self.eat(b'*') { Kind::StarStar } else if self.eat(b'=') { Kind::StarEq } else { Kind::Star }, (start, self.pos), empty())),
-            Some(b'/') if self.can_regex => self.regex(start, line, col),
-            Some(b'/') => Ok(mk(if self.eat(b'=') { Kind::SlashEq } else { Kind::Slash }, (start, self.pos), empty())),
-            Some(b'%') => Ok(mk(if self.eat(b'=') { Kind::PercentEq } else { Kind::Percent }, (start, self.pos), empty())),
-            Some(b'^') => Ok(mk(if self.eat(b'=') { Kind::CaretEq } else { Kind::Caret }, (start, self.pos), empty())),
-            Some(b'=') => Ok(mk(if self.eat(b'=') { Kind::Eq } else { Kind::Assign }, (start, self.pos), empty())),
-            Some(b'!') => Ok(mk(if self.eat(b'=') { Kind::Ne } else if self.eat(b'~') { Kind::NotMatch } else { Kind::Not }, (start, self.pos), empty())),
-            Some(b'<') => Ok(mk(if self.eat(b'=') { Kind::Le } else { Kind::Lt }, (start, self.pos), empty())),
-            Some(b'>') => Ok(mk(if self.eat(b'=') { Kind::Ge } else { Kind::Gt }, (start, self.pos), empty())),
-            Some(b'&') => Ok(mk(if self.eat(b'&') { Kind::And } else { Kind::Other }, (start, self.pos), empty())),
-            Some(b'|') => Ok(mk(if self.eat(b'|') { Kind::Or } else { Kind::Other }, (start, self.pos), empty())),
-            Some(b'"') => self.string(start, line, col),
+            Some(b'\n') => Ok(mk(Kind::Newline, (start, self.pos))),
+            Some(b';') => Ok(mk(Kind::Semicolon, (start, self.pos))),
+            Some(b'{') => Ok(mk(Kind::LBrace, (start, self.pos))),
+            Some(b'}') => Ok(mk(Kind::RBrace, (start, self.pos))),
+            Some(b'(') => Ok(mk(Kind::LParen, (start, self.pos))),
+            Some(b')') => Ok(mk(Kind::RParen, (start, self.pos))),
+            Some(b'[') => Ok(mk(Kind::LBracket, (start, self.pos))),
+            Some(b']') => Ok(mk(Kind::RBracket, (start, self.pos))),
+            Some(b',') => Ok(mk(Kind::Comma, (start, self.pos))),
+            Some(b'?') => Ok(mk(Kind::Question, (start, self.pos))),
+            Some(b':') => Ok(mk(Kind::Colon, (start, self.pos))),
+            Some(b'$') => Ok(mk(Kind::Dollar, (start, self.pos))),
+            Some(b'~') => Ok(mk(Kind::Match, (start, self.pos))),
+            Some(b'+') => Ok(mk(if self.eat(b'+') { Kind::Inc } else if self.eat(b'=') { Kind::PlusEq } else { Kind::Plus }, (start, self.pos))),
+            Some(b'-') => Ok(mk(if self.eat(b'-') { Kind::Dec } else if self.eat(b'=') { Kind::MinusEq } else { Kind::Minus }, (start, self.pos))),
+            Some(b'*') => Ok(mk(if self.eat(b'*') { Kind::StarStar } else if self.eat(b'=') { Kind::StarEq } else { Kind::Star }, (start, self.pos))),
+            Some(b'/') if self.can_regex => self.regex(start, line, col, text),
+            Some(b'/') => Ok(mk(if self.eat(b'=') { Kind::SlashEq } else { Kind::Slash }, (start, self.pos))),
+            Some(b'%') => Ok(mk(if self.eat(b'=') { Kind::PercentEq } else { Kind::Percent }, (start, self.pos))),
+            Some(b'^') => Ok(mk(if self.eat(b'=') { Kind::CaretEq } else { Kind::Caret }, (start, self.pos))),
+            Some(b'=') => Ok(mk(if self.eat(b'=') { Kind::Eq } else { Kind::Assign }, (start, self.pos))),
+            Some(b'!') => Ok(mk(if self.eat(b'=') { Kind::Ne } else if self.eat(b'~') { Kind::NotMatch } else { Kind::Not }, (start, self.pos))),
+            Some(b'<') => Ok(mk(if self.eat(b'=') { Kind::Le } else { Kind::Lt }, (start, self.pos))),
+            Some(b'>') => Ok(mk(if self.eat(b'=') { Kind::Ge } else { Kind::Gt }, (start, self.pos))),
+            Some(b'&') => Ok(mk(if self.eat(b'&') { Kind::And } else { Kind::Other }, (start, self.pos))),
+            Some(b'|') => Ok(mk(if self.eat(b'|') { Kind::Or } else { Kind::Other }, (start, self.pos))),
+            Some(b'"') => self.string(start, line, col, text),
             Some(b) if b.is_ascii_alphabetic() || b == b'_' => {
                 while matches!(self.peek(), Some(b) if b.is_ascii_alphanumeric() || b == b'_') {
                     self.bump();
@@ -147,13 +145,13 @@ impl<'a> Lexer<'a> {
                     b"printf" => Kind::Printf,
                     _ => Kind::Name,
                 };
-                Ok(mk(kind, (start, self.pos), empty()))
+                Ok(mk(kind, (start, self.pos)))
             }
             Some(b) if b.is_ascii_digit() || (b == b'.' && matches!(self.peek(), Some(d) if d.is_ascii_digit())) => {
                 self.number();
-                Ok(mk(Kind::Number, (start, self.pos), empty()))
+                Ok(mk(Kind::Number, (start, self.pos)))
             }
-            Some(_) => Ok(mk(Kind::Other, (start, self.pos), empty())),
+            Some(_) => Ok(mk(Kind::Other, (start, self.pos))),
         }
     }
     /// Scans the rest of a decimal number after its first digit or dot.
@@ -183,8 +181,8 @@ impl<'a> Lexer<'a> {
         }
     }
     /// Reads a regex literal after the opening `/`, stopping at unescaped `/` or LF/EOF.
-    fn regex(&mut self, start: usize, line: u32, col: u32) -> Result<Token, MemError> {
-        let mut out = KBytes::new_in(self.budget);
+    fn regex(&mut self, start: usize, line: u32, col: u32, out: &mut KBytes) -> Result<Token, MemError> {
+        out.clear();
         loop {
             match self.peek() {
                 None | Some(b'\n') => break,
@@ -211,19 +209,19 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
-        Ok(Token { kind: Kind::Regex, line, col, span: (start, self.pos), text: out })
+        Ok(Token { kind: Kind::Regex, line, col, span: (start, self.pos) })
     }
     /// Reads a string token after the opening quote; decoding lands in `escape`.
-    fn string(&mut self, start: usize, line: u32, col: u32) -> Result<Token, MemError> {
-        let mut out = KBytes::new_in(self.budget);
+    fn string(&mut self, start: usize, line: u32, col: u32, out: &mut KBytes) -> Result<Token, MemError> {
+        out.clear();
         loop {
             match self.bump() {
                 None | Some(b'"') => break,
-                Some(b'\\') => self.escape(&mut out)?,
+                Some(b'\\') => self.escape(out)?,
                 Some(b) => out.try_push(b)?,
             }
         }
-        Ok(Token { kind: Kind::Str, line, col, span: (start, self.pos), text: out })
+        Ok(Token { kind: Kind::Str, line, col, span: (start, self.pos) })
     }
     /// Decodes one escape after the backslash (section 5.2): named controls,
     /// up to three octal digits, up to two hex digits; an unknown escape drops

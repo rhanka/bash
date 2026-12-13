@@ -181,6 +181,7 @@ struct Parser<'a> {
     budget: &'a Budget,
     caps: &'a Caps,
     cur: Token,
+    cur_text: KBytes,
     tokens: u64,
     ops: u64,
     depth: u64,
@@ -190,8 +191,9 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn new(src: &'a [u8], budget: &'a Budget, caps: &'a Caps) -> Res<Self> {
-        let mut lex = lex::Lexer::new(src, budget);
-        let cur = lex.next_token().map_err(Fail::Mem)?;
+        let mut lex = lex::Lexer::new(src);
+        let mut cur_text = KBytes::new_in(budget);
+        let cur = lex.next_token(&mut cur_text).map_err(Fail::Mem)?;
         let mut vars = KVec::new_in(budget);
         for name in [
             b"OFS".as_slice(), b"ORS".as_slice(), b"OFMT".as_slice(), b"FS".as_slice(),
@@ -212,7 +214,7 @@ impl<'a> Parser<'a> {
             rules: KVec::new_in(budget),
             ends: KVec::new_in(budget),
         };
-        Ok(Self { lex, src, budget, caps, cur, tokens: 0, ops: 0, depth: 0, rec: 0, prog })
+        Ok(Self { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, prog })
     }
     fn op(&mut self, n: u64) -> Res<()> {
         if self.ops.saturating_add(n) > self.caps.ops {
@@ -228,7 +230,7 @@ impl<'a> Parser<'a> {
         }
         self.tokens += 1;
         self.op(1)?;
-        let old = core::mem::replace(&mut self.cur, self.lex.next_token().map_err(Fail::Mem)?);
+        let old = core::mem::replace(&mut self.cur, self.lex.next_token(&mut self.cur_text).map_err(Fail::Mem)?);
         Ok(old)
     }
     fn enter(&mut self) -> Res<()> {
@@ -490,17 +492,19 @@ impl<'a> Parser<'a> {
         match self.cur.kind {
             Str => {
                 self.op(1)?;
-                let tok = self.advance()?;
+                let text = core::mem::replace(&mut self.cur_text, KBytes::new_in(self.budget));
+                let _ = self.advance()?;
                 let idx = u32::try_from(self.prog.strs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                self.prog.strs.try_push(tok.text).map_err(Fail::Mem)?;
+                self.prog.strs.try_push(text).map_err(Fail::Mem)?;
                 self.op(1)?;
                 self.push_expr(Expr::Str(idx))
             }
             Regex => {
                 self.op(1)?;
-                let tok = self.advance()?;
+                let text = core::mem::replace(&mut self.cur_text, KBytes::new_in(self.budget));
+                let _ = self.advance()?;
                 let idx = u32::try_from(self.prog.regexes.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                self.prog.regexes.try_push(tok.text).map_err(Fail::Mem)?;
+                self.prog.regexes.try_push(text).map_err(Fail::Mem)?;
                 self.op(1)?;
                 self.push_expr(Expr::Regex(idx))
             }
