@@ -2695,7 +2695,7 @@ impl Fiber {
                     parent_in_loop = s.parent_in_loop;
                     break;
                 }
-                Frame::SubstEnd(_) => break,
+                Frame::SubstEnd(_) | Frame::Nested { .. } => break,
                 Frame::ProgEnd(pe) if matches!(pe.kind, program::ProgKind::Trap { .. }) => break,
                 _ => {}
             }

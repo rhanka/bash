@@ -249,3 +249,11 @@ fn nested_exit_unwinds_the_child_scope_only() {
     assert_eq!(r.err, "");
     assert_eq!(r.exit, 0);
 }
+
+/// A child `break`/`continue` resolves inside the child scope: the wrapper's loop keeps running.
+#[test]
+fn nested_loop_jump_leaves_the_wrapper_loop_alone() {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run(sh, "for i in 1 2; do __nested break; __nested continue; echo \"[$i]\"; done");
+    assert_eq!((r.out.as_str(), r.err.as_str()), ("[1]\n[2]\n", ""));
+}
