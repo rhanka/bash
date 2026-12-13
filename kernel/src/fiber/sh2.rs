@@ -319,7 +319,18 @@ impl Vm {
                 }
                 Ok(())
             }
+            #[cfg(feature = "sh2-b")]
             OP_PIPE0 => Ok(()),
+            #[cfg(not(feature = "sh2-b"))]
+            OP_PIPE0 => {
+                let end = self.imm32()? as usize;
+                if end != 0 {
+                    let mut work = self.work;
+                    self.check_pipeline(end, &mut work)?;
+                    self.work = work;
+                }
+                Ok(())
+            }
             OP_CALL => {
                 let argc = self.imm32()? as usize;
                 let mut argv: KVec<KBytes> = KVec::new_in(&self.budget);
@@ -337,6 +348,49 @@ impl Vm {
             }
             _ => Err(err(E_SYNTAX)),
         }
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    fn check_pipeline(&self, end: usize, work: &mut u64) -> ShRes<()> {
+        let mut pending = KVec::new_in(&self.budget);
+        for &id in self.stack.iter() {
+            let value = self.vals.get(id as usize).ok_or(err(E_SYNTAX))?;
+            pending.try_push(self.get_str(value.sref)?)?;
+        }
+        let mut assignments = KVec::new_in(&self.budget);
+        // The pipeline consists only of word evaluation, assignments and calls.
+        // Track word values without running commands or mutating the shell environment.
+        let mut ops = self.code.get(self.pc..end).ok_or(err(E_SYNTAX))?.chunks_exact(5);
+        for op in &mut ops {
+            work_ok(work, 1)?;
+            let [kind, a, b, c, d] = *op else { return Err(err(E_SYNTAX)); };
+            let operand = u32::from_le_bytes([a, b, c, d]);
+            match kind {
+                OP_STR => pending.try_push(self.get_str(operand)?)?,
+                OP_VAR => {
+                    let name = self.get_str(operand)?;
+                    // A command's status and the positional count are decimal strings.
+                    let value: &[u8] = if matches!(name, b"?" | b"#") { b"0" } else {
+                        assignments.iter().rev().find_map(|&(key, value)| (key == name).then_some(value))
+                            .or_else(|| self.env_get(name)).unwrap_or(b"")
+                    };
+                    pending.try_push(value)?;
+                }
+                OP_SET => {
+                    let value = pending.last().copied().ok_or(err(E_SYNTAX))?;
+                    pending.truncate(pending.len() - 1);
+                    assignments.try_push((self.get_str(operand)?, value))?;
+                }
+                OP_CALL => {
+                    let first = pending.len().checked_sub(operand as usize).ok_or(err(E_SYNTAX))?;
+                    if let Some([cmd, arg, ..]) = pending.get(first..) {
+                        if *cmd == b"echo" && is_echo_option(arg) { return Err(err(E_UNSUPPORTED)); }
+                    }
+                    pending.truncate(first);
+                }
+                _ => return Err(err(E_SYNTAX)),
+            }
+        }
+        if ops.remainder().is_empty() { Ok(()) } else { Err(err(E_SYNTAX)) }
     }
     fn imm32(&mut self) -> ShRes<u32> {
         let mut v: u32 = 0; let mut k = 0;
@@ -697,9 +751,17 @@ fn emit_cmd(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()> {
     Ok(())
 }
 fn emit_pipe(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
+    #[cfg(not(feature = "sh2-b"))]
+    let start = c.code.len();
     c.u8(OP_PIPE0)?;
+    #[cfg(not(feature = "sh2-b"))]
+    c.u32(0)?;
     emit_simple(p, c, work)?;
+    #[cfg(not(feature = "sh2-b"))]
+    let multi = p.pk() == T_PIPE;
     while p.pk() == T_PIPE { p.pos = nx(p.pos)?; emit_simple(p, c, work)?; }
+    #[cfg(not(feature = "sh2-b"))]
+    if multi { patch(c, start, idx32(c.code.len())?)?; }
     Ok(())
 }
 #[cfg(not(feature = "sh2-b"))]
@@ -929,6 +991,8 @@ mod tests {
             "echo before | echo -n hi",
             "echo before | 'echo' '-e' hi",
             "echo before | echo \"-E\" hi",
+            "opt=-n; echo before | echo \"$opt\" hi",
+            "cmd=echo; echo before | $cmd -n hi",
         ] {
             let mut m = Mock::new(&b);
             if !matches!(sh2_exec(script.as_bytes(), &b, &mut m), Err(ShErr(E_UNSUPPORTED)))
