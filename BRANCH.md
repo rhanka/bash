@@ -52,7 +52,13 @@ defect, and keep the size gate under the existing caps.
 - [x] **Lot 2 — Finding 5: untrusted `st.size`**
   - [x] `usize::try_from(size)` and the live-bytes charge stay inside `trusts_size`.
   - [x] Security test: a host script is capped on its bytes, never on the size its mount reports.
-- [ ] **Lot 3 — Final validation**
-  - [ ] `node tools/build.mjs`, targeted `cargo test`, parity 67-70 green.
-  - [ ] `git fetch origin main` + merge, `make size` under the existing caps (R6 <= 21, R10 <= 266).
+- [x] **Lot 3 — Final validation**
+  - [x] `node tools/build.mjs` green; `cargo test --lib -- wrapper_ host_read` 38 passed.
+  - [x] `node --test test/l6a-security.test.mjs test/parity/l6a.test.mjs test/l6a-caps.test.mjs
+    test/l6a-coverage.test.mjs` 84 tests, 70 passed, 14 excluded, 0 failed.
+  - [x] `origin/main` (`b2ef553b1e`, the L14a spec only) merged; `make size`: every cap and every
+    named rule passes (R4 3,511/3,599, r1 43/49, r3 41/61, r5 0/6, r6 21/21, r10 265/266).
+  - [x] No-growth rows: core, p-total and p-cold stay 6,461 B above the base CI build, the growth the
+    stacked L6a-2 parent already carried; the lane brief reserves `size-budget.json` to the conductor,
+    so no budget or judge was edited and this round's own delta is -16 B.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
