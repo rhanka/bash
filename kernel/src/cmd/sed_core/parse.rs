@@ -44,6 +44,7 @@ pub(crate) fn run(
         prog: Program {
             cmds: KVec::new_in(b),
             pats: KVec::new_in(b),
+            reps: KBytes::new_in(b),
             icase: KVec::new_in(b),
             slots: 0,
             needs_empty: false,
@@ -294,16 +295,18 @@ impl<W: FnMut(u64) -> Result<(), Fail>> Parser<'_, W> {
     }
 
     /// A replacement: `\\` collapses to `\` before the escapes of §5.2 are expanded, so `\\n` is a
-    /// backslash then `n` while `\n` is a newline.
-    fn replacement(&mut self, delim: u8) -> Result<Option<KBytes>, ParseFail> {
+    /// backslash then `n` while `\n` is a newline. The bytes land in the program arena and the
+    /// returned range is what the command keeps.
+    fn replacement(&mut self, delim: u8) -> Result<Option<(u32, u32)>, ParseFail> {
         let Some(rep) = self.until(delim, false)? else { return Ok(None) };
-        let mut out = KBytes::new_in(self.b);
+        let start = self.prog.reps.len() as u32;
         let mut i = 0;
         while let Some(&c) = rep.get(i) {
-            out.try_push(c).map_err(ParseFail::Mem)?;
+            self.prog.reps.try_push(c).map_err(ParseFail::Mem)?;
             i += if c == b'\\' && rep.get(i + 1) == Some(&b'\\') { 2 } else { 1 };
         }
-        Ok(Some(out))
+        let len = (self.prog.reps.len() as u32).saturating_sub(start);
+        Ok(Some((start, len)))
     }
 
     /// Index of `pat` in the pattern table, deduplicated, `u32::MAX` for the empty regex. Each

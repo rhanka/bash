@@ -20,16 +20,19 @@ pub(crate) struct Addr {
     pub(crate) second: Point,
 }
 
-/// One substitution: pattern index, replacement bytes and flags.
+/// One substitution: pattern index, replacement range and flags.
+#[derive(Clone, Copy)]
 pub(crate) struct Sub {
     pub(crate) re: u32,
-    pub(crate) rep: KBytes,
+    /// Half-open range of the replacement text in `Program::reps`.
+    pub(crate) rep: (u32, u32),
     pub(crate) global: bool,
     pub(crate) nth: Option<u64>,
     pub(crate) print: bool,
 }
 
 /// What a command does once its address matched.
+#[derive(Clone, Copy)]
 pub(crate) enum Op {
     Sub(Sub),
     Print,
@@ -40,6 +43,7 @@ pub(crate) enum Op {
     Exchange,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Cmd {
     pub(crate) addr: Addr,
     pub(crate) negate: bool,
@@ -52,6 +56,8 @@ pub(crate) struct Program {
     pub(crate) cmds: KVec<Cmd>,
     /// Pattern texts in compilation order, with their ignore-case flag.
     pub(crate) pats: KVec<KBytes>,
+    /// The replacement text of every `s` command, appended in parse order.
+    pub(crate) reps: KBytes,
     pub(crate) icase: KVec<bool>,
     pub(crate) slots: usize,
     /// Some address or `s` uses the empty regex.
@@ -62,7 +68,16 @@ pub(crate) struct Program {
 impl Program {
     /// An empty program, replaced by the parser before the first cycle.
     pub(crate) fn empty(b: &Budget) -> Self {
-        Self { cmds: KVec::new_in(b), pats: KVec::new_in(b), icase: KVec::new_in(b), slots: 0, needs_empty: false, quiet: false }
+        Self {
+            cmds: KVec::new_in(b), pats: KVec::new_in(b), reps: KBytes::new_in(b),
+            icase: KVec::new_in(b), slots: 0, needs_empty: false, quiet: false,
+        }
+    }
+
+    /// The replacement bytes of `range`, empty when the range is outside the arena.
+    pub(crate) fn rep(&self, range: (u32, u32)) -> &[u8] {
+        let start = range.0 as usize;
+        self.reps.get(start..start.saturating_add(range.1 as usize)).unwrap_or(b"")
     }
 }
 

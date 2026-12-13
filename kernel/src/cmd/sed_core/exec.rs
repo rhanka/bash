@@ -110,7 +110,7 @@ pub(crate) fn run(
         }
         match &cmd.op {
             Op::Sub(sub) => {
-                let replaced = substitute(ctx, m, rx, sub)?;
+                let replaced = substitute(ctx, m, rx, p, sub)?;
                 if replaced && sub.print {
                     emit_pattern(ctx, m)?;
                 }
@@ -180,6 +180,7 @@ fn substitute(
     ctx: &mut CmdCtx<'_>,
     m: &mut Machine,
     rx: &mut KVec<CompiledRegex>,
+    p: &Program,
     sub: &super::Sub,
 ) -> Result<bool, Fail> {
     let index = effective(m, sub.re);
@@ -196,7 +197,7 @@ fn substitute(
     let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
     let replaced = re.replace_sed(
         m.pattern.as_slice(),
-        sub.rep.as_slice(),
+        p.rep(sub.rep),
         mode,
         EmptyAdvance::PosixSed,
         cap,
