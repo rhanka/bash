@@ -1,0 +1,39 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s5/21-timeout-command-scope-and-io",
+  "steps": [
+    {
+      "script": "timeout 1 false; echo \"f=$?\"; timeout 1 sh -c 'exit 7'; echo \"e=$?\""
+    },
+    {
+      "script": "timeout 1 nosuch; echo \"n=$?\"; timeout 1 ./run; echo \"p=$?\"; timeout 1 ./missing; echo \"m=$?\""
+    },
+    {
+      "script": "timeout 1 printf '[%s]' 'a b' '' '$HOME' '\"q\"' -n; echo"
+    },
+    {
+      "script": "f() { echo fn; }; timeout 1 f; echo \"fn=$?\""
+    },
+    {
+      "script": "X=outer; timeout 1 sh -c 'X=inner; cd /; echo \"in=$X:$PWD\"'; echo \"out=$X:$PWD\""
+    },
+    {
+      "script": "printf 'hello\\n' | timeout 1 cat | tr a-z A-Z"
+    },
+    {
+      "script": "timeout 1 sh -c 'echo out; echo err >&2' > out.txt 2> err.txt; echo \"rc=$?\"; cat out.txt; printf 'ERR:'; cat err.txt"
+    }
+  ],
+  "tags": [
+    "s5",
+    "timeout"
+  ],
+  "title": "timeout command exit, lookup, literal argv, function bypass, scope isolation and pipeline/redirection I/O"
+}

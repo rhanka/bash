@@ -1,0 +1,43 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s5/20-timeout-options-and-help",
+  "steps": [
+    {
+      "script": "timeout --help"
+    },
+    {
+      "script": "timeout 1 echo --help; timeout -s --help; timeout -k --help"
+    },
+    {
+      "script": "timeout -s TERM 1 true; echo $?; timeout -sTERM 1 true; echo $?; timeout -s 9 1 true; echo $?; timeout -s NOPE 1 true; echo $?"
+    },
+    {
+      "script": "timeout --signal TERM 1 true; echo $?; timeout --signal=NOPE 1 true; echo $?; timeout -k 1 1 true; echo $?; timeout -k2 1 true; echo $?; timeout --kill-after 1 1 true; echo $?; timeout --kill-after=FOO 1 true; echo $?"
+    },
+    {
+      "script": "timeout --foreground --preserve-status 1 true; echo $?; timeout --preserve-status 0.05 sleep 1; echo $?"
+    },
+    {
+      "script": "timeout --bogus 1 true; echo \"u1=$?\"; timeout -x 1 true; echo \"u2=$?\"; timeout -v 1 true; echo \"u3=$?\"; timeout -1 true; echo \"u4=$?\""
+    },
+    {
+      "script": "timeout -sx 1 true; echo \"b1=$?\"; timeout -kx 1 true; echo \"b2=$?\"; timeout -xy 1 true; echo \"b3=$?\""
+    },
+    {
+      "script": "timeout -s; echo \"e1=$?\"; timeout -k; echo \"e2=$?\"; timeout --signal; echo \"e3=$?\"; timeout --kill-after; echo \"e4=$?\""
+    }
+  ],
+  "tags": [
+    "s5",
+    "timeout",
+    "coverage"
+  ],
+  "title": "timeout help, pre-scan, signal/kill-after/foreground/preserve-status forms, unknown options and coverage"
+}
