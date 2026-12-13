@@ -506,6 +506,12 @@ fn kind(op: &Op) -> &'static str {
         Op::Translit(_) => "sed:cmd:transliterate",
         Op::Number => "sed:cmd:lineNumber",
         Op::List => "sed:cmd:list",
+        Op::ReadFile { all: true, .. } => "sed:cmd:readFile",
+        Op::ReadFile { all: false, .. } => "sed:cmd:readFileLine",
+        Op::WriteFile { first: false, .. } => "sed:cmd:writeFile",
+        Op::WriteFile { first: true, .. } => "sed:cmd:writeFirstLine",
+        Op::PrintFile => "sed:cmd:printFilename",
+        Op::Version => "sed:cmd:version",
     }
 }
 
@@ -622,6 +628,107 @@ fn emit_line(ctx: &mut CmdCtx<'_>, m: &mut Machine, bytes: &[u8]) -> Result<(), 
     }
     m.out.try_append(bytes)?;
     m.out.try_append(b"\n")?;
+    Ok(())
+}
+
+/// The end of the record a `w`, `W` or `s///w` writes: the pattern space, or its first line (§5.4).
+fn record_end(pattern: &[u8], first: bool) -> usize {
+    if !first {
+        return pattern.len();
+    }
+    pattern.iter().position(|&c| c == b'\n').map_or(pattern.len(), |p| p + 1)
+}
+
+/// Appends one `w` record: its bytes and, unless they already end with one, a newline (§5.4).
+fn push_record(ctx: &mut CmdCtx<'_>, out: &mut KBytes, bytes: &[u8]) -> Result<(), Fail> {
+    let add = (bytes.len() as u64).saturating_add(u64::from(!bytes.ends_with(b"\n")));
+    if (out.len() as u64).saturating_add(add) > ctx.limits().vals[I_STRING_LENGTH] {
+        return Err(output_limit(ctx));
+    }
+    ctx.charge_work((bytes.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+    out.try_extend_from_slice(bytes)?;
+    if !bytes.ends_with(b"\n") {
+        out.try_push(b'\n')?;
+    }
+    Ok(())
+}
+
+/// `w`, `W` and `s///w`: one record of the pattern space to its sink (§5.5).
+fn write_out(ctx: &mut CmdCtx<'_>, m: &mut Machine, file: u32, first: bool) -> Result<(), Fail> {
+    let Some(&slot) = m.keys.get(file as usize) else { return Ok(()) };
+    let end = record_end(m.pattern.as_slice(), first);
+    if slot >= SINK_ERR {
+        return stream_out(ctx, m, slot, end);
+    }
+    let Some(out) = m.writes.get_mut(slot as usize) else { return Ok(()) };
+    let bytes = m.pattern.as_slice().get(..end).unwrap_or(b"");
+    push_record(ctx, out, bytes)
+}
+
+/// `/dev/stdout` and `/dev/stderr` writes, which touch no file (§5.5, `P-L13-15`).
+fn stream_out(ctx: &mut CmdCtx<'_>, m: &mut Machine, slot: u32, end: usize) -> Result<(), Fail> {
+    let bytes = m.pattern.as_slice().get(..end).unwrap_or(b"");
+    let newline: &[u8] = if bytes.ends_with(b"\n") { b"" } else { b"\n" };
+    if slot == SINK_ERR {
+        return support::write_stderr_parts(ctx, &[bytes, newline]);
+    }
+    let add = (bytes.len() as u64).saturating_add(newline.len() as u64);
+    let have = match m.in_place {
+        true => m.streams.len(),
+        false => m.out.len().saturating_add(u64::from(m.pending_nl)),
+    };
+    if have.saturating_add(add) > ctx.limits().vals[I_STRING_LENGTH] {
+        return Err(output_limit(ctx));
+    }
+    ctx.charge_work((bytes.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+    let pending = !m.in_place && m.pending_nl;
+    let sink = match m.in_place {
+        true => &mut m.streams,
+        false => &mut m.out,
+    };
+    if pending {
+        sink.try_append(b"\n")?;
+    }
+    sink.try_append(bytes)?;
+    sink.try_append(newline)?;
+    if !m.in_place {
+        m.pending_nl = false;
+    }
+    Ok(())
+}
+/// `r` queues the whole cached file, `R` its next line, shared per slot by its cursor (§5.5).
+fn read_file(ctx: &mut CmdCtx<'_>, m: &mut Machine, file: u32, all: bool) -> Result<(), Fail> {
+    let Some(&slot) = m.keys.get(file as usize) else { return Ok(()) };
+    if slot >= SINK_ERR {
+        return Ok(());
+    }
+    let i = slot as usize;
+    let Some(text) = m.reads.get(i) else { return Ok(()) };
+    let (bytes, used) = match all {
+        true => (text.as_slice(), 0),
+        false => {
+            let cursor = m.cursors.get(i).copied().unwrap_or(0);
+            let rest = text.as_slice().get(usize::try_from(cursor).unwrap_or(usize::MAX)..).unwrap_or(b"");
+            let end = rest.iter().position(|&c| c == b'\n').map_or(rest.len(), |p| p + 1);
+            (rest.get(..end).unwrap_or(b""), end)
+        }
+    };
+    let add = (bytes.len() as u64).saturating_add(u64::from(!bytes.ends_with(b"\n")));
+    if bytes.is_empty() {
+        // An empty or unreadable `r` file adds nothing (`P-L13-16`).
+        return Ok(());
+    }
+    ensure(ctx, m.append.len() as u64, add)?;
+    ctx.charge_work((bytes.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+    m.append.try_extend_from_slice(bytes)?;
+    if !bytes.ends_with(b"\n") {
+        m.append.try_push(b'\n')?;
+    }
+    if used > 0 {
+        if let Some(cell) = m.cursors.get_mut(i) {
+            *cell = cell.saturating_add(used as u64);
+        }
+    }
     Ok(())
 }
 
