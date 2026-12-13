@@ -97,20 +97,60 @@ export async function breachOf(ad, obj, snap, stage) {
 /** The words that open a construct holding statements of their own: a `;` inside them is no boundary. */
 const COMPOUND = /\b(if|then|elif|else|fi|for|while|until|do|done|case|esac|select|function)\b/;
 
-/** The offset of the `q` that closes the quote opened at `i`, or `-1` when it is not closed. */
-function closeOf(script, i, q) {
+/**
+ * The offset of the `q` that closes the quote opened at `i`, or `-1` when it is not closed. Inside a double
+ * quote and a backtick the expansions nest with their own quotes, so their `q` does not close it; a plain
+ * `'...'` reads no escape and `$'...'` reads its own (`esc`).
+ */
+function closeOf(script, i, q, esc = q !== "'") {
   for (let j = i + 1; j < script.length; j++) {
-    if (script[j] === "\\" && q !== "'") j++;
-    else if (script[j] === q) return j;
+    const c = script[j];
+    if (c === "\\" && esc) j++;
+    else if (c === q) return j;
+    else if (q !== "'" && c === "$" && (script[j + 1] === "(" || script[j + 1] === "{")) {
+      j = endOf(script, j + 2, script[j + 1] === "(" ? ")" : "}");
+      if (j < 0) return -1;
+    } else if (q !== "'" && c === "`") {
+      j = closeOf(script, j, "`");
+      if (j < 0) return -1;
+    } else if (q === "`" && (c === "'" || c === '"')) {
+      j = closeOf(script, j, c);
+      if (j < 0) return -1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * The offset of the `close` that ends the expansion or the group opened one or two bytes before `from`, or
+ * `-1` when it is not closed: the quotes inside are skipped whole and the same bracket nests, so `$((1+2))`
+ * and `$(echo ")")` each read as one construct.
+ */
+function endOf(script, from, close) {
+  let depth = 1;
+  for (let j = from; j < script.length; j++) {
+    const c = script[j];
+    if (c === "\\") j++;
+    else if (c === "$" && script[j + 1] === "'") {
+      j = closeOf(script, j + 1, "'", true);
+      if (j < 0) return -1;
+    } else if (c === "'" || c === '"' || c === "`") {
+      j = closeOf(script, j, c);
+      if (j < 0) return -1;
+    } else if (c === close) depth--;
+    else if (c === (close === ")" ? "(" : "{")) depth++;
+    if (depth === 0) return j;
   }
   return -1;
 }
 
 /**
  * The statements of one script, as `{start, end}` offsets into it, or `null` when its top-level boundaries
- * are not established. Quotes, comments, `$( ... )`, `( ... )`, `{ ... }` and `${ ... }` are skipped; a
- * here-document, a `;;` alternation or a compound word hold statements of their own, so a script that
- * carries one reads as a single statement and its boundary is taken as a whole.
+ * are not established. Quotes, comments, `$( ... )`, `( ... )`, `{ ... }` and `${ ... }` are skipped, with
+ * the quotes an expansion holds inside a double quote or a backtick; a here-document, a `;;` alternation or
+ * a compound word hold statements of their own, so a script that carries one reads as a single statement
+ * and its boundary is taken as a whole. An `&&` or `||` list stays inside its statement: 4.4 compiles a
+ * top-level statement before it runs it, so a rejection of the list runs no command of it.
  */
 export function statements(script) {
   if (/<<|;;/.test(script) || COMPOUND.test(script)) return null;
@@ -120,7 +160,11 @@ export function statements(script) {
   for (let i = 0; i < script.length; i++) {
     const c = script[i];
     if (c === "\\") i++;
-    else if (c === "'" || c === '"' || c === "`") {
+    else if (c === "$" && script[i + 1] === "'") {
+      const j = closeOf(script, i + 1, "'", true);
+      if (j < 0) return null;
+      i = j;
+    } else if (c === "'" || c === '"' || c === "`") {
       const j = closeOf(script, i, c);
       if (j < 0) return null;
       i = j;

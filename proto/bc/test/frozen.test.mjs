@@ -49,12 +49,23 @@ test("the boundary of a rejection is the first statement the stage of the build 
   assert.deepEqual(statements("echo a; echo b"), [{ start: 0, end: 6 }, { start: 8, end: 14 }]);
   assert.deepEqual(statements("x=$(a; b); echo c").length, 2); // a `;` inside `$( )` is no boundary
   assert.deepEqual(statements("echo 'a; b'; echo c").length, 2); // nor is one inside a quote
+  // A quote holds the quotes of the expansion it holds, and `$'...'` reads its escapes: splitting inside
+  // them would hand today's core a statement it cannot parse.
+  const split = (s) => statements(s).map(({ start, end }) => s.slice(start, end));
+  assert.deepEqual(split('echo "$(printf "a; b")"; echo c'), ['echo "$(printf "a; b")"', "echo c"]);
+  assert.deepEqual(split("echo $'a; b'; echo c"), ["echo $'a; b'", "echo c"]);
+  assert.deepEqual(split("echo $'\\''; echo c"), ["echo $'\\''", "echo c"]);
+  assert.equal(statements('echo "$(printf "a; b"'), null); // an expansion it cannot close is no boundary
   // A here-document, a compound word and a `;;` hold statements of their own: the script reads as one.
   for (const s of ["cat <<EOF\nx\nEOF", "if true; then echo a; fi", "case x in x) echo a;; esac", "echo }"]) {
     assert.equal(statements(s), null, s);
   }
   // `>&2` is a stage B construct, so a stage A build stops at the second statement and runs the first.
   assert.deepEqual(boundaryOf("echo hi; echo x >&2", "A"), { at: 1, prefix: "echo hi" });
+  // An `&&` list is one statement: 4.4 compiles a top-level statement before it runs it, so a rejection of
+  // the list runs no command of it, and `echo hi` is not a statement that precedes the boundary.
+  assert.deepEqual(split("echo hi && echo x >&2"), ["echo hi && echo x >&2"]);
+  assert.deepEqual(boundaryOf("echo hi && echo x >&2", "A"), { at: 0, prefix: "" });
   assert.equal(boundaryOf("echo hi", "A"), null); // the whole script stays inside stage A
   // `l4/cmd-subst-basics`: the first statement is a command substitution, so nothing precedes it.
   assert.deepEqual(boundaryOf("x=$(printf a); echo \"[$x]\"", "A"), { at: 0, prefix: "" });
