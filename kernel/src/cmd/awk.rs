@@ -140,7 +140,111 @@ fn init_vars(ctx: &CmdCtx<'_>, b: &Budget, o: &mut Owned, argc: f64, fs_arg: Opt
 
 impl Frame {
     #[inline(never)]
-    fn step(&mut self, _ctx: &mut CmdCtx<'_>, _outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        Ok(CmdPoll::Done(self.code))
+    fn open_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        let o = &mut *self.owned;
+        if self.op_ix >= o.args.len() { self.phase = Phase::End; return Ok(None); }
+        if o.read.is_none() {
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            o.read = Some(VfsAccess::read_all_metered(ctx, o.args[self.op_ix].as_slice(), self.rem_input).map_err(Fail::Mem)?);
+        }
+        let poll = match o.read.as_mut() { Some(r) => r.poll(ctx, outcome.take())?, None => return Ok(None) };
+        match poll {
+            VfsPoll::Pending(p) => Ok(Some(p)),
+            VfsPoll::Ready(res) => {
+                o.read = None;
+                match res {
+                    Ok(VfsReply::Bytes(mut chunks)) => {
+                        self.rem_input = self.rem_input.saturating_sub(chunks.len());
+                        strip_bom(&mut chunks);
+                        o.cur_src = chunks;
+                        o.st.set_filename(o.args[self.op_ix].as_slice())?;
+                        self.op_ix += 1; self.chunk_ix = 0; self.chunk_off = 0; self.phase = Phase::Records;
+                        Ok(None)
+                    }
+                    Err(Code::TooLarge) => Err(raw_limit(&ctx.live_budget(), b"awk: aggregate input size", self.max_input, true, "maxInputBytes")),
+                    Err(_) => { o.st.out.clear(); Ok(Some(stderr_parts(ctx, &[b"awk: ", o.args[self.op_ix].as_slice(), b": No such file or directory\n"])?)) }
+                    _ => Ok(Some(CmdPoll::Done(1))),
+                }
+            }
+        }
+    }
+    #[inline(never)]
+    fn records_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let (b, max_s) = (ctx.live_budget().clone(), self.max_str);
+        let o = &mut *self.owned;
+        let cur = replace(&mut o.cur_src, KChunks::new_in(&b));
+        let res = (|| -> Result<bool, Fail> {
+            for chunk in cur.chunks().skip(self.chunk_ix) {
+                while self.chunk_off < chunk.len() {
+                    if ctx.should_yield() { return Ok(false); }
+                    let tail = &chunk[self.chunk_off..];
+                    if let Some(nl) = tail.iter().position(|&c| c == b'\n') {
+                        let part = &tail[..nl];
+                        self.chunk_off += nl + 1;
+                        if o.line_buf.is_empty() { o.st.step_record(&o.prog, part, &mut |u| ctx.charge_work(u))?; }
+                        else {
+                            if (o.line_buf.len().saturating_add(part.len()) as u64) > max_s { return Err(raw_limit(&b, b"awk: string length", max_s, true, "maxStringLength")); }
+                            o.line_buf.try_extend_from_slice(part).map_err(Fail::Mem)?;
+                            o.st.step_record(&o.prog, o.line_buf.as_slice(), &mut |u| ctx.charge_work(u))?;
+                            o.line_buf.clear();
+                        }
+                        if o.st.err_code != 0 { return Ok(true); }
+                    } else {
+                        if (o.line_buf.len().saturating_add(tail.len()) as u64) > max_s { return Err(raw_limit(&b, b"awk: string length", max_s, true, "maxStringLength")); }
+                        o.line_buf.try_extend_from_slice(tail).map_err(Fail::Mem)?;
+                        self.chunk_off = chunk.len();
+                    }
+                }
+                self.chunk_ix += 1; self.chunk_off = 0;
+            }
+            if !o.line_buf.is_empty() { o.st.step_record(&o.prog, o.line_buf.as_slice(), &mut |u| ctx.charge_work(u))?; o.line_buf.clear(); }
+            Ok(true)
+        })();
+        match res {
+            Ok(false) => { o.cur_src = cur; Ok(Some(CmdPoll::Yield)) }
+            Ok(true) => { drop(cur); self.phase = if o.st.err_code != 0 { self.code = o.st.err_code; Phase::Flush } else if self.op_ix <= o.args.len() { Phase::Open } else { Phase::End }; Ok(None) }
+            Err(e) => { drop(cur); Err(e) }
+        }
+    }
+    #[inline(never)]
+    fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let b = ctx.live_budget().clone();
+        loop {
+            match self.phase {
+                Phase::Begin => {
+                    let o = &mut *self.owned;
+                    o.st.run_blocks(&o.prog, o.prog.begins.as_slice(), &mut |u| ctx.charge_work(u))?;
+                    if o.st.err_code != 0 || (o.prog.rules.is_empty() && o.prog.ends.is_empty()) { self.code = o.st.err_code; self.phase = Phase::Flush; }
+                    else if self.op_ix < o.args.len() { self.phase = Phase::Open; }
+                    else {
+                        let mut cur = replace(ctx.stdin(), KChunks::new_in(&b));
+                        if cur.len() > self.rem_input { drop(cur); return Err(raw_limit(&b, b"awk: aggregate input size", self.max_input, true, "maxInputBytes")); }
+                        self.rem_input -= cur.len(); strip_bom(&mut cur); o.cur_src = cur; self.phase = Phase::Records;
+                    }
+                }
+                Phase::Open => if let Some(p) = self.open_step(ctx, outcome.take())? { return Ok(p); },
+                Phase::Records => if let Some(p) = self.records_step(ctx)? { return Ok(p); },
+                Phase::End => {
+                    let o = &mut *self.owned;
+                    o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), &mut |u| ctx.charge_work(u))?;
+                    self.code = o.st.err_code; self.phase = Phase::Flush;
+                }
+                Phase::Flush => {
+                    let o = &*self.owned;
+                    if !self.err_sent {
+                        if !ctx.fiber.out_len_ok(o.st.out.len() as u64) || !ctx.fiber.out_len_ok(o.st.err_msg.len() as u64) { return Err(Fail::Output); }
+                        if !o.st.err_msg.is_empty() { ctx.stderr(o.st.err_msg.as_slice())?; }
+                        self.err_sent = true;
+                    }
+                    while self.written < o.st.out.len() {
+                        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                        let end = self.written.saturating_add(BYTE_CHUNK).min(o.st.out.len());
+                        ctx.stdout(&o.st.out.as_slice()[self.written..end])?;
+                        self.written = end;
+                    }
+                    return Ok(CmdPoll::Done(self.code));
+                }
+            }
+        }
     }
 }
