@@ -3441,6 +3441,7 @@ impl Fiber {
     }
 
     /// Restores the wrapper on normal return or fatal unwind.
+    #[inline(never)]
     pub(super) fn restore_nested(&mut self, env: Option<Env>, stdin: Option<KChunks>, io: fdio::ParkedIo) {
         if let Some(vars) = env {
             self.exec_depth = self.exec_depth.saturating_sub(1);
