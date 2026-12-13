@@ -172,6 +172,21 @@ dispatch_case!(wrapper_eval_blank, "eval ' '", 0, "", "");
 dispatch_case!(wrapper_eval_double_dash, "eval -- echo ok", 0, "ok\n", "");
 dispatch_case!(wrapper_source_params, "set -- caller; source /source child; echo $1", 0, "sourced:child\ncaller\n", "");
 dispatch_case!(wrapper_source_missing, ". /no; echo $?", 0, "1\n", "bash: /no: No such file or directory\n");
+dispatch_case!(wrapper_exec_query_replaces, "exec command -v true; echo no", 0, "true\n", "");
+dispatch_case!(wrapper_exec_query_failure, "exec command -v missing; echo no", 1, "", "");
+dispatch_case!(wrapper_exec_query_no_exit_trap, "trap 'echo no' EXIT; exec command -v missing", 1, "", "");
+dispatch_case!(wrapper_exec_command_no_operand, "exec command; echo no", 0, "", "");
+dispatch_case!(wrapper_builtin_dash_operand, "builtin -n; echo $?", 0, "1\n", "bash: builtin: -n: not a shell builtin\n");
+dispatch_case!(wrapper_command_dash_operand, "command -; echo $?; command - echo ok", 0, "0\nok\n", "");
+
+#[test]
+fn child_script_keeps_its_invoked_name_out_of_the_variable_listings() -> Result<(), std::string::String> {
+    let shell = make_shell(&[(b"/k", b"set\nenv\necho zero:$0\n")], &[], false);
+    let (res, stdout, stderr) = run(shell, None, "chmod +x /k; /k");
+    let named_zero = stdout.lines().any(|l| l.split_once('=').is_some_and(|(name, _)| name == "0"));
+    if res.exit == 0 && !named_zero && stdout.ends_with("zero:/k\n") && stderr.is_empty() { Ok(()) }
+    else { Err(std::format!("exit {:?}, stdout {stdout:?}, stderr {stderr:?}", res.exit)) }
+}
 
 #[test]
 fn wrapper_depth_is_iterative() -> Result<(), std::string::String> {
