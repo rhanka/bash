@@ -541,3 +541,147 @@ impl Find {
         *expect = true;
         Ok(None)
     }
+
+    /// Parses one leaf predicate into `(opcode, argument, words consumed)`; `Some` is the diagnostic
+    /// body. The caller has already flushed the implicit AND of adjacency.
+    #[inline(never)]
+    fn scan_leaf(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        args: &[KBytes],
+        i: usize,
+    ) -> Result<Result<(u32, u32, u32), KBytes>, Fail> {
+        let b = ctx.live_budget().clone();
+        let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
+        let leaf = match w {
+            b"-name" | b"-iname" => match args.get(i + 1) {
+                None => return Ok(Err(text(&b, &[b"missing argument to `", w, b"'"])?)),
+                Some(v) => {
+                    let nocase = w == b"-iname";
+                    let arg = self.push_glob(ctx, v.as_slice(), nocase)?;
+                    (if nocase { OP_INAME } else { OP_NAME }, arg, 2)
+                }
+            },
+            b"-type" => match args.get(i + 1) {
+                None => return Ok(Err(text(&b, &[b"missing argument to `", w, b"'"])?)),
+                Some(v) => match v.as_slice() {
+                    b"f" => (OP_TYPE, 0, 2),
+                    b"d" => (OP_TYPE, 1, 2),
+                    other => return Ok(Err(text(&b, &[b"Unknown argument to -type: ", other])?)),
+                },
+            },
+            b"-empty" => {
+                self.has_empty = true;
+                (OP_EMPTY, NO_AUX, 1)
+            }
+            b"-print" => {
+                self.has_action = true;
+                (OP_PRINT, NO_AUX, 1)
+            }
+            _ => {
+                self.has_action = true;
+                (OP_PRINT0, NO_AUX, 1)
+            }
+        };
+        Ok(Ok(leaf))
+    }
+
+    /// Compiles one `-name`/`-iname` pattern; an invalid pattern keeps `NO_GLOB` and never matches.
+    fn push_glob(&mut self, ctx: &CmdCtx<'_>, pattern: &[u8], nocase: bool) -> Result<u32, Fail> {
+        let b = ctx.live_budget().clone();
+        let depth = ctx.limits().vals[I_CALL_DEPTH].min(u64::from(u32::MAX)) as u32;
+        let opts = GlobOptions { extglob: false, nocase, pathname: false, dotglob: true, max_extglob_depth: depth };
+        match CompiledGlob::compile(pattern, opts, &b) {
+            Ok(glob) => {
+                let index = self.globs.len() as u32;
+                self.globs.try_push(glob)?;
+                Ok(index)
+            }
+            Err(GlobError::Mem(err)) => Err(err.into()),
+            Err(_) => Ok(NO_GLOB),
+        }
+    }
+
+    /// The filesystem path of one walk entry: the resolved root followed by the display suffix
+    /// (§5.1). An empty operand walks the current directory while displaying `/name` paths.
+    fn vpath(&self, display: &[u8], b: &Budget) -> Result<KBytes, Fail> {
+        let mut out = KBytes::new_in(b);
+        out.try_extend_from_slice(self.root_res.as_slice())?;
+        if let Some(suffix) = display.get(self.root_disp.len()..) {
+            out.try_extend_from_slice(suffix)?;
+        }
+        Ok(out)
+    }
+
+    fn begin_root(&mut self, raw: &[u8]) -> Result<(), Fail> {
+        self.root_raw.clear();
+        self.root_raw.try_extend_from_slice(raw)?;
+        self.root_disp.clear();
+        self.root_disp.try_extend_from_slice(display_of(raw))?;
+        self.stack.clear();
+        self.entries.clear();
+        self.levels.clear();
+        self.pending = None;
+        self.start_ns = 0;
+        self.stats = FindTraceStats::default();
+        self.phase = PH_CLOCK;
+        Ok(())
+    }
+
+    /// Reports one root the VFS could not reach; the walk continues with the later roots (§5.1).
+    fn root_diag(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Fail> {
+        if code == Code::NoSpace {
+            return Err(MemError::Ceiling.into());
+        }
+        let parts = [b"find: ".as_slice(), self.root_raw.as_slice(), b": ", fs_err::reason(code).as_bytes(), b"\n"];
+        support::write_stderr_parts(ctx, &parts)?;
+        self.status = 1;
+        Ok(())
+    }
+
+    /// Publishes the trace pair of one successful root (§5.3): `summary` then `searchPath`.
+    #[inline(never)]
+    fn end_root(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<(), Fail> {
+        let end_ns = match outcome {
+            Some(Outcome::Clock { monotonic_ns, .. }) => monotonic_ns,
+            _ => self.start_ns,
+        };
+        let stats = self.final_stats;
+        ctx.emit_find_trace_exact(self.root_disp.as_slice(), self.start_ns, end_ns, &stats)?;
+        self.phase = PH_ROOT;
+        Ok(())
+    }
+
+    /// Counts one visited node, charging its work and bounding the walk by the traversal limits.
+    #[inline(never)]
+    fn count_node(&mut self, ctx: &mut CmdCtx<'_>, depth: u32) -> Result<(), Fail> {
+        let entries = ctx.limits().vals[I_TRAVERSAL_ENTRIES];
+        let depths = ctx.limits().vals[I_TRAVERSAL_DEPTH];
+        ctx.charge_work(1)?;
+        self.stats.node_count = self.stats.node_count.saturating_add(1);
+        if self.stats.node_count > entries {
+            return Err(MemError::Limit(limits::id_of_index(I_TRAVERSAL_ENTRIES)).into());
+        }
+        if u64::from(depth) > depths {
+            return Err(MemError::Limit(limits::id_of_index(I_TRAVERSAL_DEPTH)).into());
+        }
+        let key = depth.to_le_bytes();
+        for level in self.levels.as_mut_slice() {
+            if level.0.as_slice() == key.as_slice() {
+                level.1 = level.1.saturating_add(1);
+                return Ok(());
+            }
+        }
+        let mut slot = KBytes::new_in(ctx.live_budget());
+        slot.try_extend_from_slice(&key)?;
+        Ok(self.levels.try_push((slot, 1))?)
+    }
+
+    /// `sum over levels of ceil(level nodes / 500)`: the logical batch count of §5.3.
+    fn batch_count(&self) -> u64 {
+        let mut total = 0u64;
+        for level in self.levels.as_slice() {
+            total = total.saturating_add(u64::from(level.1).div_ceil(500));
+        }
+        total
+    }
