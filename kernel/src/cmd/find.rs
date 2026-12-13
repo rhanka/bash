@@ -400,3 +400,144 @@ impl Find {
         owned.root_res.shrink_to_fit();
         owned.probe = None;
     }
+
+    /// Scans the expression of §5.1 into `prog` and `globs`; `Ok(Some(body))` is a diagnostic.
+    #[inline(never)]
+    fn scan(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<Option<KBytes>, Fail> {
+        let b = ctx.live_budget().clone();
+        let end = args.len();
+        // The depth globals are validated over the whole expression before the main scan (§5.1).
+        if let Some(body) = depth_globals(args, from, &b)? {
+            return Ok(Some(body));
+        }
+        let mut ops = KVec::<(KBytes, u32)>::new_in(&b);
+        let mut parts = KVec::<(KBytes, u32)>::new_in(&b);
+        let mut expect = true;
+        let mut i = from;
+        while i < end {
+            let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
+            if is_op(w) {
+                if let Some(body) = self.scan_op(args, i, &mut ops, &mut parts, &mut expect, &b)? {
+                    return Ok(Some(body));
+                }
+                i += 1;
+                continue;
+            }
+            if w == b"-maxdepth" || w == b"-mindepth" {
+                let v = args.get(i + 1).and_then(|word| depth_value(word.as_slice())).unwrap_or(0);
+                if w == b"-maxdepth" {
+                    self.maxdepth = v;
+                } else {
+                    self.mindepth = v;
+                }
+                i += 2;
+                continue;
+            }
+            if w == b"-depth" {
+                self.post = true;
+                i += 1;
+                continue;
+            }
+            let leaf = matches!(w, b"-name" | b"-iname" | b"-type" | b"-empty" | b"-print" | b"-print0");
+            if leaf {
+                if !expect {
+                    push_and(&mut ops, &mut parts, &mut self.prog, &b)?;
+                }
+                let (code, arg, step) = match self.scan_leaf(ctx, args, i)? {
+                    Ok(leaf) => leaf,
+                    Err(body) => return Ok(Some(body)),
+                };
+                let start = self.prog.len() as u32;
+                push_instr(&mut self.prog, code, arg, &b)?;
+                push_part(&mut parts, start, 1, &b)?;
+                expect = false;
+                i += step as usize;
+                continue;
+            }
+            if w.first() == Some(&b'-') {
+                return Ok(Some(text(&b, &[b"unknown predicate '", w, b"'"])?));
+            }
+            return Ok(Some(text(&b, &[b"paths must precede expression: `", w, b"'"])?));
+        }
+        if ops.as_slice().iter().any(|(_, op)| *op == OPS_OPEN) {
+            return Ok(Some(text(&b, &[b"missing closing `)'"])?));
+        }
+        if expect {
+            if let Some(op) = loosest(&ops) {
+                let op = op_word(op);
+                return Ok(Some(text(&b, &[b"expected an expression after `", op, b"'"])?));
+            }
+        }
+        while !ops.is_empty() {
+            reduce(&mut ops, &mut parts, &mut self.prog, &b)?;
+        }
+        Ok(None)
+    }
+
+    /// Handles one group or binary operator word; `Some` is the diagnostic body that replaces the
+    /// walk.
+    #[inline(never)]
+    fn scan_op(
+        &mut self,
+        args: &[KBytes],
+        i: usize,
+        ops: &mut KVec<(KBytes, u32)>,
+        parts: &mut KVec<(KBytes, u32)>,
+        expect: &mut bool,
+        b: &Budget,
+    ) -> Result<Option<KBytes>, Fail> {
+        let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
+        if w == b"(" {
+            if !*expect {
+                push_and(ops, parts, &mut self.prog, b)?;
+            }
+            ops.try_push((KBytes::new_in(b), OPS_OPEN))?;
+            *expect = true;
+            return Ok(None);
+        }
+        if w == b")" {
+            let grouped = ops.as_slice().iter().any(|(_, op)| *op == OPS_OPEN);
+            if !grouped {
+                return match (*expect, loosest(ops)) {
+                    (true, Some(op)) => {
+                        let op = op_word(op);
+                        Ok(Some(text(b, &[b"expected an expression after `", op, b"'"])?))
+                    }
+                    _ => Ok(Some(text(b, &[b"unexpected `)'"])?)),
+                };
+            }
+            if *expect {
+                return Ok(Some(text(b, &[b"missing closing `)'"])?));
+            }
+            while let Some((_, op)) = ops.as_slice().last() {
+                if *op == OPS_OPEN {
+                    break;
+                }
+                reduce(ops, parts, &mut self.prog, b)?;
+            }
+            ops.pop();
+            *expect = false;
+            return Ok(None);
+        }
+        if w == b"!" || w == b"-not" {
+            if !*expect {
+                push_and(ops, parts, &mut self.prog, b)?;
+            }
+            ops.try_push((KBytes::new_in(b), OPS_NOT))?;
+            *expect = true;
+            return Ok(None);
+        }
+        if *expect {
+            return Ok(Some(text(b, &[b"invalid expression"])?));
+        }
+        let prec = if w == b"-a" || w == b"-and" { OPS_AND } else { OPS_OR };
+        while let Some((_, op)) = ops.as_slice().last() {
+            if *op == OPS_OPEN || *op < prec {
+                break;
+            }
+            reduce(ops, parts, &mut self.prog, b)?;
+        }
+        ops.try_push((KBytes::new_in(b), prec))?;
+        *expect = true;
+        Ok(None)
+    }
