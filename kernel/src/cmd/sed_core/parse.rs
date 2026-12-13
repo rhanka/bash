@@ -39,7 +39,8 @@ pub(crate) fn run(s: &[u8], b: &Budget, max_tokens: u64) -> Result<Program, Pars
         max: max_tokens,
         open: KVec::new_in(b),
         labels: KVec::new_in(b),
-        branches: KVec::new_in(b),
+        branch_at: KVec::new_in(b),
+        branch_label: KVec::new_in(b),
         prog: Program {
             cmds: KVec::new_in(b),
             pats: KVec::new_in(b),
@@ -62,12 +63,15 @@ struct Parser<'a> {
     open: KVec<u32>,
     /// `:label` definitions in script order; the first one wins (§5.2).
     labels: KVec<(KBytes, usize)>,
-    /// `b`, `t` and `T` waiting for label resolution, with their command index.
-    branches: KVec<(usize, KBytes)>,
+    /// `b`, `t` and `T` waiting for label resolution: their command index, then their label name.
+    branch_at: KVec<u32>,
+    branch_label: KVec<KBytes>,
     prog: Program,
 }
 
 impl Parser<'_> {
+    /// The command loop: it stays out of its caller so the parser is not inlined whole (`R6`).
+    #[inline(never)]
     fn run(mut self) -> Result<Program, ParseFail> {
         loop {
             self.blanks();
@@ -136,6 +140,7 @@ impl Parser<'_> {
         ParseFail::Diag(Diag { text, arg: bytes, suffix })
     }
 
+    #[inline(never)]
     fn command(&mut self, addr: Addr, negate: bool, letter: u8) -> Result<(), ParseFail> {
         match letter {
             b's' => self.subst(addr, negate),
@@ -512,9 +517,10 @@ impl Parser<'_> {
             b't' => Op::BranchSubst { target: 0 },
             _ => Op::BranchNoSubst { target: 0 },
         };
-        let index = self.prog.cmds.len();
+        let index = self.prog.cmds.len() as u32;
         self.push(addr, negate, op)?;
-        self.branches.try_push((index, name)).map_err(ParseFail::Mem)
+        self.branch_at.try_push(index).map_err(ParseFail::Mem)?;
+        self.branch_label.try_push(name).map_err(ParseFail::Mem)
     }
 
     fn label_name(&mut self) -> Result<KBytes, ParseFail> {
@@ -534,8 +540,9 @@ impl Parser<'_> {
     fn resolve(&mut self) -> Result<(), ParseFail> {
         let end = self.prog.cmds.len();
         let mut i = 0;
-        while i < self.branches.len() {
-            let Some(&(index, ref name)) = self.branches.get(i) else { break };
+        while i < self.branch_at.len() {
+            let Some(&index) = self.branch_at.get(i) else { break };
+            let Some(name) = self.branch_label.get(i) else { break };
             i += 1;
             let target = if name.is_empty() {
                 end
@@ -552,7 +559,7 @@ impl Parser<'_> {
                     None => return Err(self.diag_quoted(UNDEFINED_LABEL, name.as_slice(), "'")),
                 }
             };
-            if let Some(cmd) = self.prog.cmds.get_mut(index) {
+            if let Some(cmd) = self.prog.cmds.get_mut(index as usize) {
                 match &mut cmd.op {
                     Op::Branch { target: slot }
                     | Op::BranchSubst { target: slot }

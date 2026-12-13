@@ -158,6 +158,7 @@ struct Sel {
 }
 
 /// Runs commands until the cycle ends. `at_last` is true when the pattern is the last input line.
+#[inline(never)]
 pub(crate) fn run(
     ctx: &mut CmdCtx<'_>,
     m: &mut Machine,
@@ -347,6 +348,7 @@ pub(crate) fn run(
     }
 }
 
+#[inline(never)]
 fn kind(op: &Op) -> &'static str {
     match op {
         Op::Sub(_) => "sed:cmd:substitute",
@@ -396,6 +398,7 @@ fn ensure(ctx: &CmdCtx<'_>, have: u64, add: u64) -> Result<(), Fail> {
 }
 
 /// The iteration command limit of §5.7, in the reference text.
+#[inline(never)]
 fn iteration_limit(ctx: &CmdCtx<'_>, max: u64) -> Fail {
     let mut text = KBytes::new_in(ctx.live_budget());
     let res = (|| -> MemResult<()> {
@@ -523,6 +526,7 @@ fn flush(ctx: &mut CmdCtx<'_>, m: &mut Machine) -> Result<(), Fail> {
 }
 
 /// Escapes the pattern space for `l` and folds it at 70 columns (§5.4, `P-L13-18`).
+#[inline(never)]
 fn emit_list(ctx: &mut CmdCtx<'_>, m: &mut Machine) -> Result<(), Fail> {
     let mut text = KBytes::new_in(ctx.live_budget());
     let mut col = 0u64;
@@ -572,6 +576,7 @@ fn escape(byte: u8, out: &mut [u8; 4]) -> usize {
 }
 
 /// `y`: maps each character of the pattern space; the first occurrence in the source wins (§5.4).
+#[inline(never)]
 fn transliterate(ctx: &mut CmdCtx<'_>, m: &mut Machine, t: &Translit) -> Result<(), Fail> {
     let from = t.from.as_slice();
     let to = t.to.as_slice();
@@ -623,6 +628,7 @@ fn to_nth(to: &[u8], n: usize) -> &[u8] {
     b""
 }
 
+#[inline(never)]
 fn substitute(
     ctx: &mut CmdCtx<'_>,
     m: &mut Machine,
@@ -678,6 +684,7 @@ fn effective(m: &Machine, index: u32) -> u32 {
 }
 
 /// The address of §5.3, with its state updated, and whether a range ends on this line.
+#[inline(never)]
 fn selection(
     ctx: &mut CmdCtx<'_>,
     m: &mut Machine,
@@ -694,6 +701,7 @@ fn selection(
     })
 }
 
+#[inline(never)]
 fn address(
     ctx: &mut CmdCtx<'_>,
     m: &mut Machine,
@@ -728,6 +736,7 @@ fn address(
     range_step(ctx, m, cmd.slot, first, second, rx, at_last)
 }
 
+#[inline(never)]
 fn range_step(
     ctx: &mut CmdCtx<'_>,
     m: &mut Machine,
