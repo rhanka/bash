@@ -1241,4 +1241,54 @@ mod tests {
 ("printf 'a\n' | sed -n '1h;G;D'", 126, "", "sed: sed: command execution exceeded maximum iterations (4)\n"),
         ]);
     }
+
+    #[test]
+    fn in_place_edits_each_operand() {
+        check(&shell(FILES, &[]), &[
+("printf 'one\ntwo\nthree\n' > f; sed -i s/o/0/ f; cat f", 0, "0ne\ntw0\nthree\n", ""),
+("printf 'x\ny\n' > f; sed -ni 2p f; cat f", 0, "y\n", ""),
+("printf 'a\nb\n' > f; printf 'c\nd\n' > g; sed -i = f g; cat f g", 0, "1\na\n2\nb\n1\nc\n2\nd\n", ""),
+("printf 'a\nb\n' > f; printf 'c\nd\n' > g; sed -i x f g; cat f g", 0, "\na\n\nc\n", ""),
+("printf 'a\nb\n' > f; printf 'c\nd\n' > g; sed -i '$d' f g; cat f g", 0, "a\nc\n", ""),
+("printf 'a\nb\n' > f; sed -i q f; cat f", 0, "a\n", ""),
+("printf 'a\nb\n' > f; printf 'c\nd\n' > g; sed -i q f g; cat f g", 0, "a\nc\nd\n", ""),
+("printf 'a\nb\n' > f; sed -i.bak s/a/x/ f; cat f f.bak", 0, "x\nb\na\nb\n", ""),
+("printf 'a\nb' > f; sed -i s/a/c/ f; cat f", 0, "c\nb", ""),
+("printf 'a\nb\n' > f; ln -s f l; sed -i s/a/x/ l; cat l f", 0, "x\nb\na\nb\n", ""),
+("printf 'a\nb\n' > f; chmod 600 f; sed -i p f; stat -c %a f", 0, "600\n", ""),
+("printf 'a\nb\n' > f; sed -i p f f; cat f", 0, "a\na\na\na\nb\nb\nb\nb\n", ""),
+("sed -i p; echo $?", 0, "1\n", "sed: -i requires at least one file argument\n"),
+("sed -i p nofile; echo $?", 0, "1\n", "sed: nofile: No such file or directory\n"),
+("printf 'a\nb\n' > f; sed -i p f -; cat f", 0, "a\na\nb\nb\n", ""),
+        ]);
+    }
+
+    #[test]
+    fn read_write_and_name_commands() {
+        check(&shell(FILES, &[]), &[
+("printf 'a\n' > f; printf 'x\ny\n' > g; sed 'r g' f", 0, "a\nx\ny\n", ""),
+("printf 'a\n' > f; sed 'r nope' f", 0, "a\n", ""),
+("printf 'a\n' > f; : > g; sed 'r g' f", 0, "a\n", ""),
+("printf 'a\n' > f; printf 'x' > g; sed 'r g' f", 0, "a\nx\n", ""),
+("printf 'a\nb\nc\n' > f; printf 'x\ny\n' > g; sed 'R g' f", 0, "a\nx\nb\ny\nc\n", ""),
+("printf 'a\nb\nc\n' > f; printf 'p\nq' > g; sed 'R g' f", 0, "a\np\nb\nq\nc\n", ""),
+("printf 'a\nb\nc\n' > f; sed 'R f' f", 0, "a\na\nb\nb\nc\nc\n", ""),
+("printf 'a\nb\n' > f; printf 'z\n' > o; sed 'w o' f; cat o", 0, "a\nb\na\nb\n", ""),
+("printf 'a\nb\n' > f; printf 'z\n' > o; sed -n '/zz/w o' f; cat o", 0, "", ""),
+("printf 'a\nb\n' > f; printf 'z\n' > o; sed -n 'w o;p' f; cat o", 0, "a\nb\na\nb\n", ""),
+("printf 'a\nb\n' > f; sed 'N;W o' f; cat o", 0, "a\nb\na\n", ""),
+("printf 'a\nb\n' > f; sed -n 's/a/x/w o' f; cat o", 0, "x\n", ""),
+("printf 'a\nb\n' > f; sed -n 'w /dev/stdout' f", 0, "a\nb\n", ""),
+("printf 'a\nb\n' > f; sed -n 'w /dev/stderr' f", 0, "", "a\nb\n"),
+("printf 'a\n' > f; sed -n 'w /nodir/x' f; echo $?", 0, "1\n", "sed: couldn't open file /nodir/x: No such file or directory\n"),
+("printf 'a\n' > f; sed 'w /nodir/x' f; echo after $?", 0, "after 1\n", "sed: couldn't open file /nodir/x: No such file or directory\n"),
+("sed -n F a.txt b.txt", 0, "a.txt\na.txt\na.txt\nb.txt\nb.txt\n", ""),
+("printf 'a\n' | sed -n F", 0, "-\n", ""),
+("sed v a.txt", 0, "one\ntwo\nthree\n", ""),
+("sed 'v 4.2' b.txt", 0, "x\ny\n", ""),
+("sed 1e a.txt", 1, "", "sed: e command (shell execution) is not supported in sandboxed environment\n"),
+("sed 'e echo hi' a.txt", 1, "", "sed: e command (shell execution) is not supported in sandboxed environment\n"),
+("sed s/o/0/e a.txt", 1, "", "sed: e command (shell execution) is not supported in sandboxed environment\n"),
+        ]);
+    }
 }
