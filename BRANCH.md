@@ -67,5 +67,8 @@ job keeps the spec workloads as functional cases and no longer asserts a duratio
 - [x] **Lot 3 — Ceilings from local measurements of main**
   - [x] Six campaigns of the shipped program, worst ratio x 1.7, rounded up to three decimals.
   - [x] A 3x slower engine fails all nine workloads; the unmodified build passes all nine.
-- [ ] **Lot 4 — Final validation**
-  - [ ] Release build, scoped node tests, R4/size delta, bundle and `tmp/REPORT-fix-r3.md`.
+- [x] **Lot 4 — Final validation**
+  - [x] Release build in the clone; 94 node tests green over the seven touched/related files.
+  - [x] Core gzip 517 039 B and R4 3 474 panic sites, both unchanged (JS and test code only).
+  - [x] The real gate passes 9/9 on the packed build; a 3x slower engine fails 9/9.
+  - [x] Bundle `tmp/lane.bundle` verified; details in `tmp/REPORT-fix-r3.md`.
