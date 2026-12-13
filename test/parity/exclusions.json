@@ -73,8 +73,8 @@
     "V61": "upstream-defect",
     "V62": "sandbox",
     "V63": "upstream-defect",
-    "V64": "pending-l6a-3",
-    "V65": "pending-l6a-3-and-l6a-4",
-    "V66": "kernel-divergence"
+    "V71": "pending-l6a-3",
+    "V72": "pending-l6a-3-and-l6a-4",
+    "V73": "kernel-divergence"
   }
 }

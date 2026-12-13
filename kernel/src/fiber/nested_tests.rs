@@ -390,12 +390,12 @@ fn nested_child_exit_trap_runs_before_the_state_returns() {
     );
 }
 
-/// V64 (pending-L6a-3): a `PATH` hit or an explicit executable file answers `command not found`
+/// V71 (pending-L6a-3): a `PATH` hit or an explicit executable file answers `command not found`
 /// here instead of running the script, at the top level and in the child scope alike. A special
 /// builtin and a regular one both win in the two engines, and a non-executable file is no command
 /// in either, so the row stays narrow.
 #[test]
-fn div_v64_executable_files_wait_for_l6a_3() {
+fn div_v71_executable_files_wait_for_l6a_3() {
     let files: [(&[u8], &[u8]); 2] = [
         (b"/work/echo", b"#!/bin/sh\nprintf 'ext-echo\\n'\n"),
         (b"/work/plain", b"plain\n"),

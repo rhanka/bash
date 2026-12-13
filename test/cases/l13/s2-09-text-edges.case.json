@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-09-text-edges",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed a a.txt"
+    },
+    {
+      "script": "sed 'a\\' a.txt"
+    },
+    {
+      "script": "sed -e 'a\\' -e xx a.txt"
+    },
+    {
+      "script": "sed '$a end;p' a.txt"
+    },
+    {
+      "script": "sed '1{a x;}' a.txt"
+    },
+    {
+      "script": "sed 'a\\tx' b.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "a with empty, backslash and escape texts"
+}

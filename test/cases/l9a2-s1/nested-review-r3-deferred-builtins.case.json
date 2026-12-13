@@ -3,7 +3,7 @@
     "TZ": "UTC"
   },
   "id": "l9a2-s1/nested-review-r3-deferred-builtins",
-  "divergence": "V65",
+  "divergence": "V72",
   "steps": [
     {
       "script": "( command echo hi ); echo \"st=$?\""
@@ -16,5 +16,5 @@
     "fiber",
     "scope"
   ],
-  "title": "V65: deferred command and read builtins"
+  "title": "V72: deferred command and read builtins"
 }

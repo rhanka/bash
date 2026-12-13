@@ -8,7 +8,7 @@
   },
   "id": "l9a2-s1/path-lookup-order",
   "title": "PATH hits and explicit executable files against the builtin set",
-  "divergence": "V64",
+  "divergence": "V71",
   "steps": [
     {
       "script": "chmod +x /work/echo; PATH=/work:/usr/bin:/bin; echo hi"
