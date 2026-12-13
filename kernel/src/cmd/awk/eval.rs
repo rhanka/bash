@@ -187,10 +187,9 @@ fn pop_v(vals: &mut KVec<Val>) -> Res<Val> {
     vals.pop().ok_or(Fail::Mem(MemError::Overflow))
 }
 
-struct State<'a> {
-    budget: &'a Budget,
-    prog: &'a Program,
-    vars: KVec<Val>,
+pub(crate) struct State {
+    budget: Budget,
+    pub(crate) vars: KVec<Val>,
     rec0: KBytes,
     fields: KVec<(u32, u32)>,
     lit_re: KVec<CompiledRegex>,
@@ -201,7 +200,8 @@ struct State<'a> {
     fs_re: KVec<CompiledRegex>,
     fs_pat: KBytes,
     fs_set: bool,
-    out: KBytes,
+    range_on: KVec<bool>,
+    pub(crate) out: KBytes,
     err_msg: KBytes,
     err_code: i32,
 }
@@ -229,25 +229,11 @@ fn push_span(fields: &mut KVec<(u32, u32)>, a: usize, b: usize) -> Res<()> {
     fields.try_push((a as u32, b as u32)).map_err(Fail::Mem)
 }
 
-impl<'a> State<'a> {
-    fn match_lit(&mut self, rid: u32, hay: Option<&[u8]>) -> Res<bool> {
-        let idx = rid as usize;
-        if self.lit_re_idx[idx] == u32::MAX {
-            if let Some(re) = regex::compile_awk(self.prog.regexes[idx].as_slice(), self.budget)? {
-                let pos = u32::try_from(self.lit_re.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                self.lit_re.try_push(re).map_err(Fail::Mem)?;
-                self.lit_re_idx[idx] = pos;
-            } else { self.lit_re_idx[idx] = u32::MAX - 1; }
-        }
-        let target = hay.unwrap_or(self.rec0.as_slice());
-        let mut noop = |_: u64| Ok(());
-        let ri = self.lit_re_idx[idx];
-        if ri < u32::MAX - 1 { regex::is_match(&mut self.lit_re[ri as usize], target, self.budget, &mut noop) } else { Ok(false) }
-    }
+impl State {
     fn match_dyn(&mut self, pat: &[u8], hay: &[u8]) -> Res<bool> {
-        let mut noop = |_: u64| Ok(());
-        match cached_regex(&mut self.dyn_re, &mut self.dyn_pat, &mut self.dyn_set, pat, self.budget)? {
-            Some(re) => regex::is_match(re, hay, self.budget, &mut noop),
+        let (mut noop, b) = (|_: u64| Ok(()), self.budget.clone());
+        match cached_regex(&mut self.dyn_re, &mut self.dyn_pat, &mut self.dyn_set, pat, &b)? {
+            Some(re) => regex::is_match(re, hay, &b, &mut noop),
             None => Ok(false),
         }
     }
@@ -263,8 +249,9 @@ impl<'a> State<'a> {
     }
     fn split_fields(&mut self) -> Res<()> {
         self.fields.clear();
+        let b = self.budget.clone();
         if !self.rec0.is_empty() {
-            let fs = to_bytes(&self.vars[VAR_FS], self.budget)?;
+            let fs = to_bytes(&self.vars[VAR_FS], &b)?;
             if fs.is_empty() { return self.set_oob_err(); }
             if fs.as_slice() == b" " {
                 let mut i = 0usize;
@@ -280,12 +267,12 @@ impl<'a> State<'a> {
                     }
                     push_span(&mut self.fields, start, i)?;
                 }
-            } else if let Some(re) = cached_regex(&mut self.fs_re, &mut self.fs_pat, &mut self.fs_set, fs.as_slice(), self.budget)? {
+            } else if let Some(re) = cached_regex(&mut self.fs_re, &mut self.fs_pat, &mut self.fs_set, fs.as_slice(), &b)? {
                 let (mut last_end, mut search_at, mut noop) = (0usize, 0usize, |_: u64| Ok(()));
                 loop {
                     let hay = self.rec0.as_slice();
                     if search_at > hay.len() { return self.set_oob_err(); }
-                    match re.find_at(hay, search_at, self.budget, &mut noop).map_err(|e| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Mem(MemError::Overflow) })? {
+                    match re.find_at(hay, search_at, &b, &mut noop).map_err(|e| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Mem(MemError::Overflow) })? {
                         None => { push_span(&mut self.fields, last_end, hay.len())?; break; }
                         Some(sp) => {
                             search_at = if sp.end > sp.start { sp.end }
@@ -310,9 +297,9 @@ impl<'a> State<'a> {
         Ok(())
     }
     fn rebuild_fields(&mut self, new_len: usize, replace: Option<(usize, &[u8])>) -> Res<()> {
-        let ofs = to_bytes(&self.vars[VAR_OFS], self.budget)?;
-        let mut new_rec = KBytes::new_in(self.budget);
-        let mut new_spans: KVec<(u32, u32)> = KVec::with_capacity_in(new_len, self.budget).map_err(Fail::Mem)?;
+        let ofs = to_bytes(&self.vars[VAR_OFS], &self.budget)?;
+        let mut new_rec = KBytes::new_in(&self.budget);
+        let mut new_spans: KVec<(u32, u32)> = KVec::with_capacity_in(new_len, &self.budget).map_err(Fail::Mem)?;
         for k in 0..new_len {
             if k > 0 { new_rec.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
             let s = u32::try_from(new_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
@@ -332,19 +319,19 @@ impl<'a> State<'a> {
     fn read_field(&self, idx: f64) -> Res<Val> {
         let t = f64_trunc(idx);
         if t.is_nan() || t < 0.0 { return Ok(Val::Uninit); }
-        if t == 0.0 { return Ok(Val::Str(bytes_in(self.rec0.as_slice(), self.budget).map_err(Fail::Mem)?)); }
+        if t == 0.0 { return Ok(Val::Str(bytes_in(self.rec0.as_slice(), &self.budget).map_err(Fail::Mem)?)); }
         if t > (usize::MAX as f64) { return Ok(Val::Uninit); }
         Ok(match self.fields.get((t as usize) - 1) {
-            Some(&(s, e)) => Val::Str(bytes_in(&self.rec0.as_slice()[s as usize..e as usize], self.budget).map_err(Fail::Mem)?),
+            Some(&(s, e)) => Val::Str(bytes_in(&self.rec0.as_slice()[s as usize..e as usize], &self.budget).map_err(Fail::Mem)?),
             None => Val::Uninit,
         })
     }
     fn write_field(&mut self, idx: f64, val: &Val) -> Res<()> {
         let t = f64_trunc(idx);
         if t.is_nan() || t < 0.0 { return Ok(()); }
-        if t == 0.0 { self.rec0 = to_bytes(val, self.budget)?; return self.split_fields(); }
+        if t == 0.0 { self.rec0 = to_bytes(val, &self.budget)?; return self.split_fields(); }
         if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
-        let (n, vb) = (t as usize, to_bytes(val, self.budget)?);
+        let (n, vb) = (t as usize, to_bytes(val, &self.budget)?);
         self.rebuild_fields(n.max(self.fields.len()), Some((n - 1, vb.as_slice())))?;
         self.vars[VAR_NF] = Val::Num(self.fields.len() as f64);
         Ok(())
@@ -365,9 +352,30 @@ impl<'a> State<'a> {
         Ok(())
     }
     fn print_rec0(&mut self) -> Res<()> {
-        let ors = to_bytes(&self.vars[VAR_ORS], self.budget)?;
+        let ors = to_bytes(&self.vars[VAR_ORS], &self.budget)?;
         self.out.try_extend_from_slice(self.rec0.as_slice()).map_err(Fail::Mem)?;
         self.out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)
+    }
+}
+
+struct Ctx<'a> { st: &'a mut State, prog: &'a Program, budget: &'a Budget }
+impl<'a> core::ops::Deref for Ctx<'a> { type Target = State; fn deref(&self) -> &State { self.st } }
+impl<'a> core::ops::DerefMut for Ctx<'a> { fn deref_mut(&mut self) -> &mut State { self.st } }
+
+impl<'a> Ctx<'a> {
+    fn match_lit(&mut self, rid: u32, hay: Option<&[u8]>) -> Res<bool> {
+        let idx = rid as usize;
+        if self.st.lit_re_idx[idx] == u32::MAX {
+            if let Some(re) = regex::compile_awk(self.prog.regexes[idx].as_slice(), self.budget)? {
+                let pos = u32::try_from(self.st.lit_re.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+                self.st.lit_re.try_push(re).map_err(Fail::Mem)?;
+                self.st.lit_re_idx[idx] = pos;
+            } else { self.st.lit_re_idx[idx] = u32::MAX - 1; }
+        }
+        let target = hay.unwrap_or(self.st.rec0.as_slice());
+        let mut noop = |_: u64| Ok(());
+        let ri = self.st.lit_re_idx[idx];
+        if ri < u32::MAX - 1 { regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, &mut noop) } else { Ok(false) }
     }
     fn run_block(&mut self, start: u32, count: u16) -> Res<()> {
         for i in 0..count as usize {
@@ -385,7 +393,7 @@ impl<'a> State<'a> {
                     let (ofs, ors, ofmt) = (to_bytes(&self.vars[VAR_OFS], self.budget)?, to_bytes(&self.vars[VAR_ORS], self.budget)?, to_bytes(&self.vars[VAR_OFMT], self.budget)?);
                     for (idx, v) in evaluated.iter().enumerate() {
                         if idx > 0 { self.out.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
-                        print_val(v, ofmt.as_slice(), &mut self.out, self.budget)?;
+                        print_val(v, ofmt.as_slice(), &mut self.st.out, self.budget)?;
                     }
                     self.out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)?;
                 }
@@ -393,18 +401,19 @@ impl<'a> State<'a> {
         }
         Ok(())
     }
-    fn run_record_rules(&mut self, range_on: &mut [bool]) -> Res<()> {
-        for (ri, &rule) in self.prog.rules.as_slice().iter().enumerate() {
+    fn run_record_rules(&mut self) -> Res<()> {
+        for ri in 0..self.prog.rules.len() {
+            let rule = self.prog.rules.as_slice()[ri];
             if self.err_code != 0 { return Ok(()); }
             let matched = match rule.pat {
                 Pat::All => true,
                 Pat::Expr(eid) => is_truthy(&eval_expr(self, eid)?),
-                Pat::Range(s_eid, e_eid) => if !range_on[ri] {
+                Pat::Range(s_eid, e_eid) => if !self.range_on[ri] {
                     let hit = is_truthy(&eval_expr(self, s_eid)?);
-                    if hit { range_on[ri] = !is_truthy(&eval_expr(self, e_eid)?); }
+                    if hit { self.range_on[ri] = !is_truthy(&eval_expr(self, e_eid)?); }
                     hit
                 } else {
-                    if is_truthy(&eval_expr(self, e_eid)?) { range_on[ri] = false; }
+                    if is_truthy(&eval_expr(self, e_eid)?) { self.range_on[ri] = false; }
                     true
                 },
             };
@@ -415,7 +424,7 @@ impl<'a> State<'a> {
     }
 }
 
-fn eval_expr(st: &mut State<'_>, root: u32) -> Res<Val> {
+fn eval_expr(st: &mut Ctx<'_>, root: u32) -> Res<Val> {
     let budget = st.budget;
     let (mut vals, mut tasks): (KVec<Val>, KVec<Task>) = (KVec::new_in(budget), KVec::new_in(budget));
     let push_t = |t: &mut KVec<Task>, v: Task| t.try_push(v).map_err(Fail::Mem);
@@ -556,11 +565,12 @@ fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, budget: &Budget) -> Res<()>
     }
 }
 
-fn run_blocks(st: &mut State<'_>, blocks: &[(u32, u16)], budget: &Budget) -> Res<Option<(i32, KBytes, KBytes)>> {
+fn run_blocks(st: &mut State, prog: &Program, blocks: &[(u32, u16)], budget: &Budget) -> Res<Option<(i32, KBytes, KBytes)>> {
+    let mut cx = Ctx { st, prog, budget };
     for &(s, c) in blocks {
-        st.run_block(s, c)?;
-        if st.err_code != 0 {
-            return Ok(Some((st.err_code, core::mem::replace(&mut st.out, KBytes::new_in(budget)), core::mem::replace(&mut st.err_msg, KBytes::new_in(budget)))));
+        cx.run_block(s, c)?;
+        if cx.err_code != 0 {
+            return Ok(Some((cx.err_code, core::mem::replace(&mut cx.out, KBytes::new_in(budget)), core::mem::replace(&mut cx.err_msg, KBytes::new_in(budget)))));
         }
     }
     Ok(None)
@@ -585,11 +595,11 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
     }
     let mut lit_re_idx = KVec::with_capacity_in(prog.regexes.len(), budget).map_err(Fail::Mem)?;
     for _ in 0..prog.regexes.len() { lit_re_idx.try_push(u32::MAX).map_err(Fail::Mem)?; }
-    let mut st = State { budget, prog, vars, rec0: KBytes::new_in(budget), fields: KVec::new_in(budget), lit_re: KVec::new_in(budget), lit_re_idx, dyn_re: KVec::new_in(budget), dyn_pat: KBytes::new_in(budget), dyn_set: false, fs_re: KVec::new_in(budget), fs_pat: KBytes::new_in(budget), fs_set: false, out: KBytes::new_in(budget), err_msg: KBytes::new_in(budget), err_code: 0 };
-    if let Some(r) = run_blocks(&mut st, prog.begins.as_slice(), budget)? { return Ok(r); }
+    let mut range_on: KVec<bool> = KVec::with_capacity_in(prog.rules.len(), budget).map_err(Fail::Mem)?;
+    for _ in 0..prog.rules.len() { range_on.try_push(false).map_err(Fail::Mem)?; }
+    let mut st = State { budget: budget.clone(), vars, rec0: KBytes::new_in(budget), fields: KVec::new_in(budget), lit_re: KVec::new_in(budget), lit_re_idx, dyn_re: KVec::new_in(budget), dyn_pat: KBytes::new_in(budget), dyn_set: false, fs_re: KVec::new_in(budget), fs_pat: KBytes::new_in(budget), fs_set: false, range_on, out: KBytes::new_in(budget), err_msg: KBytes::new_in(budget), err_code: 0 };
+    if let Some(r) = run_blocks(&mut st, prog, prog.begins.as_slice(), budget)? { return Ok(r); }
     if !prog.rules.is_empty() || !prog.ends.is_empty() {
-        let mut range_on: KVec<bool> = KVec::with_capacity_in(prog.rules.len(), budget).map_err(Fail::Mem)?;
-        for _ in 0..prog.rules.len() { range_on.try_push(false).map_err(Fail::Mem)?; }
         let empty_stdin: [(&[u8], &[u8]); 1] = [(b"", b"")];
         for &(name, raw) in if sources.is_empty() { empty_stdin.as_slice() } else { sources } {
             st.vars[VAR_FILENAME] = Val::Str(bytes_in(name, budget).map_err(Fail::Mem)?);
@@ -603,11 +613,11 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
                 st.vars[VAR_FNR] = Val::Num(to_num(&st.vars[VAR_FNR]) + 1.0);
                 st.split_fields()?;
                 if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
-                st.run_record_rules(range_on.as_mut_slice())?;
+                Ctx { st: &mut st, prog, budget }.run_record_rules()?;
                 if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
             }
         }
     }
-    if let Some(r) = run_blocks(&mut st, prog.ends.as_slice(), budget)? { return Ok(r); }
+    if let Some(r) = run_blocks(&mut st, prog, prog.ends.as_slice(), budget)? { return Ok(r); }
     Ok((0, st.out, KBytes::new_in(budget)))
 }
