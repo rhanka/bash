@@ -20,6 +20,7 @@ argv through the existing resolver/builtin/invoke paths and hands the wrapper ex
   - `kernel/src/fiber/vm.rs` — `Frame::Nested`, `Vm` nested state, the phase machine and unwind.
   - `kernel/src/fiber/{fdio,fd_sched,cond,test_builtin,testcmd}.rs` — the I/O bookkeeping that moves
     with the parked wrapper and the test-only `__nested`/`__nestede` requester.
+  - `kernel/src/fiber/{errexit,redir_3b,scope,unset}.rs` — nested child containment and stack boundaries.
   - `kernel/src/fiber/nested_tests.rs` — scoped VM/frame tests for this slice.
   - `test/cases/l9a2-s1/**`, `test/parity/l9a2-s1.test.mjs` — recorded oracle cases and runner.
   - `BRANCH.md`
