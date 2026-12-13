@@ -39,6 +39,16 @@ Register `bash` and `sh` (`flags: &["-c"]`) on the kernel command table and exec
 ## Feedback Loop
 - Spec §4.1 note vs oracle (`just-bash` 3.6.0): case 10 oracle snapshot confirms `bash`/`sh` inherits exported variables and scalar `READONLY` attributes only (neither unexported scalars nor arrays nor user FDs), resets `SHELLOPTS`/`BASHOPTS`, and sets scalar `$0` as exported in child env; kernel matches oracle strictly (0 exclusions, 0 divergence rows).
 
+- conductor/hydrogen: review `review-169-r1` filed three blocking findings, all real and fixed
+  forward. Finding 1: the `exit_fire_for` marker arm and the `N_END` trap site fired the caller's
+  `EXIT` action for a marker that never entered a child scope (a `bash FILE` open failure), so both
+  now require the scope (`env: Some(_)`); oracle case 11 pins the 127 status, the stderr line and the
+  caller continuing, test S2-17 pins the trap. Finding 2: `next_holder`/`peel` crossed the marker and
+  retired the caller's prefix temp-env entry or enclosing local; oracle case 12 and test S2-18 pin
+  `child:[]` with `parent:[orig]` and `after:[global]`. Finding 3: the `parent_in_loop` scans in
+  `vm.rs` and `fd_sched.rs` crossed the marker, so `(break; ...)` in a child subshell aborted; oracle
+  case 13 and test S2-19 pin the no-op. No divergence row, no exclusion row, no cap raised.
+
 - `L9a2S1-EX1` (conditional paths `DIVERGENCES.md` and `test/parity/exclusions.json`, review 163 R2
   finding 1, conductor instruction): reason — L9a-2 §1.4 needs a published divergence and parity
   exclusion for an observable difference this slice cannot close. Impact — one new `V64` row and one
@@ -78,6 +88,10 @@ Register `bash` and `sh` (`flags: &["-c"]`) on the kernel command table and exec
   - [x] Wire `$0` expansion, `call_stack` barrier, `DeferredSyntax` catch, and `prior_source_tail` cleanup.
 - [x] **Lot 2 — Unit tests, parity, registry & size gate**
   - [x] Zero-R4-delta unit tests in `nested_tests.rs`, parity suite, registry tests, merge `origin/main`, and `make size`.
+- [x] **Lot 3 — Review 169 R1 (blocking findings)**
+  - [x] Findings 1–3: the nested marker now bounds the child `EXIT` trap, the `unset` scans and the
+        loop-jump scan.
+  - [x] Recorded oracle cases 11–13 from `adapter-just-bash.mjs`; no exclusion, no divergence row.
 
 ### S1 slice (merged from `feat/l9a2-s1`)
 - [x] **Lot 0 — Baseline & constraints**
