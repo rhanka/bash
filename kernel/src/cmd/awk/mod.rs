@@ -637,6 +637,19 @@ mod tests {
         Caps::roomy()
     }
 
+    fn eq_src(src: &str, sources: &[(&[u8], &[u8])], want: (i32, &str, &str)) -> Result<(), String> {
+        let budget = Budget::root(LimitId::HEADROOM, 1 << 30).map_err(|e| format!("budget: {e:?}"))?;
+        let (code, out, err) = run_sources(src.as_bytes(), sources, &budget, &roomy());
+        let got = (code, String::from_utf8_lossy(out.as_slice()).into_owned(), String::from_utf8_lossy(err.as_slice()).into_owned());
+        let want = (want.0, want.1.to_owned(), want.2.to_owned());
+        if got == want { Ok(()) } else { Err(format!("{src:?}: got {got:?}, want {want:?}")) }
+    }
+
+    fn check_in(rows: &[(&str, &str, (i32, &str, &str))]) -> Result<(), String> {
+        for &(src, stdin, want) in rows { eq_src(src, &[(b"", stdin.as_bytes())], want)?; }
+        Ok(())
+    }
+
     #[test]
     fn empty_whitespace_and_comments() -> Result<(), String> {
         let caps = roomy();
@@ -763,6 +776,88 @@ mod tests {
         eq("BEGIN { print 1.5, 2, 1/3, 1234567, 1e-5, 0.0001, 123456.789 }", &c, (0, "1.5 2 0.333333 1234567 1e-5 0.0001 123457\n", ""))?;
         eq("BEGIN { OFMT=\"%.2f\"; print 1.5, 2, 1/3, -2.345, 0, -0 }", &c, (0, "1.50 2 0.33 -2.35 0 0\n", ""))?;
         eq("BEGIN { OFMT=\"%d\"; print 3.7, 4; CONVFMT=\"%.1f\"; print 1.25, 1.25 \"\" }", &c, (0, "3 4\n1 1.25\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s3_phases_rules_and_ranges() -> Result<(), String> {
+        check_in(&[
+            ("BEGIN{print \"b1\"}BEGIN{print \"b2\"}", "", (0, "b1\nb2\n", "")),
+            ("END{print \"e1\"}END{print \"e2\"}", "x\n", (0, "e1\ne2\n", "")),
+            ("BEGIN{print \"b1\"}{print \"r:\" $0}END{print \"e1\"}BEGIN{print \"b2\"}END{print \"e2\"}", "one\ntwo\n", (0, "b1\nb2\nr:one\nr:two\ne1\ne2\n", "")),
+            ("END{print \"e_empty\"}", "", (0, "e_empty\n", "")),
+            ("BEGIN\n{\nprint 1\n}\nEND\n{\nprint 2\n}", "", (0, "1\n2\n", "")),
+            ("BEGIN { print \"b\" }\n\n/x/\n{ print \"a:\" $0 }\n\nEND { print \"e\" }", "x\ny\n", (0, "b\na:x\ne\n", "")),
+            ("END", "", (0, "\n", "")),
+            ("1", "one\ntwo\n", (0, "one\ntwo\n", "")),
+            ("0", "one\ntwo\n", (0, "", "")),
+            ("/b/", "a\nb\ncb\n", (0, "b\ncb\n", "")),
+            ("1 { print \"one:\" $0 } /b/ { print \"two:\" $0 } 1", "a\nb\n", (0, "one:a\na\none:b\ntwo:b\nb\n", "")),
+            ("{}", "x\n", (0, "", "")),
+            ("/start/, /end/ { print FNR, $0 }", "before\nstart end\nafter\nstart\nmid\nend\nstart2\n", (0, "2 start end\n4 start\n5 mid\n6 end\n7 start2\n", "")),
+            ("/x/, /y/ { print \"r1:\" $0 } /a/, /b/ { print \"r2:\" $0 }", "x\na\ny\nb\n", (0, "r1:x\nr1:a\nr2:a\nr1:y\nr2:y\nr2:b\n", "")),
+        ])?;
+        eq_src("/02/, /end/ { print FILENAME, FNR, NR, $0 }", &[(b"a", b" a  02\tZ\nb:3\n"), (b"b", b"x,y\nend")], (0, "a 1 1  a  02\tZ\na 2 2 b:3\nb 1 3 x,y\nb 2 4 end\n", ""))?;
+        eq_src("{ print NR, \"[\" $0 \"]\" }", &[(b"f", b"\xef\xbb\xbfa\xffb\r\n\nc")], (0, "1 [a\u{fffd}b\r]\n2 []\n3 [c]\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s3_fields_and_fs() -> Result<(), String> {
+        check_in(&[
+            ("{ print NF \"|\" $1 \"|\" $2 \"|\" $3 \"|\" $10 \"|\" $(-1) }", "  a   02\tZ \n   \t  \n\n", (0, "3|a|02|Z||\n0|||||\n0|||||\n", "")),
+            ("{ print NF \"|\" $1 \"|\" $2 \"|\" $3 }", "p\u{a0}q\x0br\x0cs\r\n", (0, "4|p|q|r\n", "")),
+            ("{ print NF, \"[\" $0 \"]\", \"[\" $1 \"]\" }", " \t\x0b\x0c\u{a0} ", (0, "0 [ \t\x0b\x0c\u{a0} ] []\n", "")),
+            ("BEGIN { FS=\":\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\", \"[\" $4 \"]\" }", ":a::b:\n\n", (0, "5 [] [a] [] [b]\n0 [] [] [] []\n", "")),
+            ("BEGIN { FS=\"[:]+\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\" }", "a::b:c:\n", (0, "4 [a] [b] [c]\n", "")),
+            ("BEGIN { FS=\".\" } { print NF, $1, $2 }", "a.b\ncxd\n", (0, "4  \n4  \n", "")),
+            ("BEGIN { FS=\"[\" } { print NF, $1, $2 }", "a[b\n", (0, "2 a b\n", "")),
+            ("BEGIN { FS=\"[a\" } { print NF, $1, $2 }", "x[ay\n", (0, "2 x y\n", "")),
+            ("BEGIN { FS=\"(a|b)\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\" }", "xaybz\n", (0, "3 [x] [y] [z]\n", "")),
+            ("BEGIN { FS=\"^\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\" }", "ab\n", (0, "2 [] [ab]\n", "")),
+            ("BEGIN { FS=\"x*\" } { print NF, $1 }", "ab\n", (2, "", "awk: start index out of bounds: 3\n")),
+            ("BEGIN { FS=\"\" } { print NF, $1 }", "ab\n", (2, "", "awk: start index out of bounds: 3\n")),
+            ("BEGIN { FS=\"\" } { print NF }", "\n", (0, "0\n", "")),
+            ("{ $2 = \"X\"; print $0 \"|\" NF }", "a  b   c\n", (0, "a X c|3\n", "")),
+            ("{ $5 = \"end\"; print NF, \"[\" $0 \"]\", \"[\" $3 \"]\", \"[\" $5 \"]\" }", "a b\n", (0, "5 [a b   end] [] [end]\n", "")),
+            ("{ FS = \":\"; print NF, $1, $2; $0 = \"u:v\"; print NF, $1, $2 }", "a:b c\n", (0, "2 a:b c\n2 u v\n", "")),
+            ("{ $1.9 = \"z\"; print $1, $2.7, NF; NF = 2.9; print NF, \"[\" $0 \"]\" }", "a b c\n", (0, "z b 3\n2 [z b]\n", "")),
+            ("{ NF = 5; print NF, \"[\" $0 \"]\"; NF = 1; print NF, \"[\" $0 \"]\"; NF = 0; print NF, \"[\" $0 \"]\" }", "a b c\n", (0, "5 [a b c  ]\n1 [a]\n0 []\n", "")),
+            ("{ $(-1) = \"z\"; print NF, $0, $(-1); NF = -1; print NF, \"[\" $0 \"]\", \"[\" $1 \"]\"; NF = -2; print NF, \"[\" $0 \"]\" }", "a b c\n", (0, "3 a b c \n-1 [a b] [a]\n-2 []\n", "")),
+            ("{ $1 += 5; $2 *= 2; $3 -= 1; $4 /= 2; $5 %= 3; $6 ^= 2; print $0 }", "10 3 5 9 7 3\n", (0, "15 6 4 4.5 1 9\n", "")),
+            ("{ print ++$1, $1++, --$2, $2--, $0 }", "4 8\n", (0, "5 5 7 7 6 6\n", "")),
+            ("{ $(1+1) += 10; print $0 }", "1 2 3\n", (0, "1 12 3\n", "")),
+            ("{ $0 += 1; print $0, NF }", "5 6\n", (0, "6 1\n", "")),
+            ("BEGIN { $0 = \"hello world\"; print; print $1, $2 }", "", (0, "hello world\nhello world\n", "")),
+        ])
+    }
+
+    #[test]
+    fn s3_regex_unicode_and_counters() -> Result<(), String> {
+        check_in(&[
+            ("/a\\/b/ { print \"hit:\" $0 }", "a/b\na-b\n", (0, "hit:a/b\n", "")),
+            ("BEGIN { print (\"a/b\" ~ /a\\/b/), (\"a\\\\/b\" ~ /a\\\\\\/b/), (\"/tmp/x\" ~ /^\\/tmp\\/x$/) }", "", (0, "1 1 1\n", "")),
+            ("BEGIN { print (\"a/b\" ~ /[a\\/b]/), (\"/\" ~ /[/]/) }", "", (1, "", "awk: Expected RPAREN, got RBRACKET at line 1:45\n")),
+            ("BEGIN { x = /abc }", "", (1, "", "awk: Expected RBRACE, got EOF at line 1:19\n")),
+            ("/abc", "", (0, "", "")),
+            ("BEGIN { print @/re/ }", "", (1, "", "awk: Unexpected token: RBRACE at line 1:21\n")),
+            ("BEGIN { x = /a\nb/ }", "", (1, "", "awk: Unexpected token: RBRACE at line 2:4\n")),
+            ("BEGIN { r = @/foo/; print r }", "", (1, "", "awk: Unexpected token: SEMICOLON at line 1:19\n")),
+            ("{ a = 10 / 2; b = /foo/; c = 8; c /= 2; print a, b, c }", "foo\nbar\n", (0, "5 1 4\n5 0 4\n", "")),
+            ("{ print /a/, 6 / 2 }", "a\n", (0, "1 3\n", "")),
+            ("BEGIN { p = \"a[0-9]+\"; print (\"abc\" ~ /b/), (\"abc\" !~ /b/), (\"a12\" ~ p), (\"a12\" !~ p), (123 ~ 2), (\"123\" ~ 2) }", "", (0, "1 0 1 0 1 1\n", "")),
+            ("BEGIN { print (\"abc\" ~ \"[\"), (\"abc\" !~ \"[\"), (\"ab\" ~ /a(?=b)/), (\"aa\" ~ /(a)\\1/) }", "", (0, "0 1 0 0\n", "")),
+            ("BEGIN { print (\"a5\" ~ /[[:alpha:]][[:digit:]]/), (\"A\" ~ /[[:upper:]]/), (\"f\" ~ /[[:xdigit:]]/) }", "", (0, "1 1 1\n", "")),
+            ("BEGIN { print (\"α\" ~ /\\pL/), (\"α\" ~ /\\p{L}/), (\"5\" ~ /\\p{Nd}/), (\"é\" ~ /\\p{Latin}/), (\"a\" ~ /\\p{Letter}/), (\"😀\" ~ /\\p{Emoji}/) }", "", (0, "1 1 1 1 0 0\n", "")),
+            ("BEGIN { print (\"a1_ \" ~ /^\\w+\\s$/), (\"9\" ~ /\\d/), (\"x\" ~ /\\D/), (\"\\t\" ~ /\\s/), (\"x\" ~ /\\S/), (\"a\" ~ /\\W/) }", "", (0, "1 1 1 1 1 0\n", "")),
+            ("BEGIN { print (\"abab\" ~ /^(?:ab)+$/), (\"😀\" ~ /^.$/), (\"a\\rb\" ~ /^a.b$/), (\"a\\nb\" ~ /^a.b$/) }", "", (0, "1 1 1 0\n", "")),
+            ("BEGIN { print (\"ABC\" ~ /(?i)abc/), (\"ABC\" ~ /(?i:ab)c/), (\"foo bar\" ~ /\\bbar\\b/), (\"foobar\" ~ /\\bbar\\b/), (\"foobar\" ~ /\\Bbar\\b/), (\"a\\nb\" ~ /(?m)^b$/) }", "", (0, "1 0 1 0 1 1\n", "")),
+            ("BEGIN { print \"[\" FS \"]\", \"[\" OFS \"]\", (ORS == \"\\n\"), OFMT, (SUBSEP == \"\\x1c\"), RSTART, RLENGTH, \"[\" RS \"]\", \"[\" CONVFMT \"]\", \"[\" IGNORECASE \"]\", \"[\" RT \"]\", \"[\" ERRNO \"]\", ARGC, NR, FNR, NF, \"[\" FILENAME \"]\" }", "", (0, "[ ] [ ] 1 %.6g 1 0 -1 [] [] [] [] [] 1 0 0 0 []\n", "")),
+            ("BEGIN { RS = \":\"; IGNORECASE = 1; CONVFMT = \"%.1f\" } { print NR, $0, /abc/, (\"ABC\" ~ /abc/), 1.25 \"\" }", "a:b\nabc\nABC\n", (0, "1 a:b 0 0 1.25\n2 abc 1 0 1.25\n3 ABC 0 0 1.25\n", "")),
+            ("{ BEGINFILE = 1 } BEGINFILE { print \"hit:\", $0 } ENDFILE { print \"end:\", $0 }", "one\ntwo\n", (0, "hit: one\nhit: two\n", "")),
+        ])?;
+        eq_src("{ print FILENAME, FNR, NR, \"[\" $0 \"]\" } END { print \"END:\", FILENAME, FNR, NR, NF, \"[\" $0 \"]\", \"[\" $1 \"]\" }", &[(b"empty", b""), (b"a", b" a  02\tZ\nb:3\n"), (b"empty", b""), (b"b", b"x,y\nend"), (b"empty", b"")], (0, "a 1 1 [ a  02\tZ]\na 2 2 [b:3]\nb 1 3 [x,y]\nb 2 4 [end]\nEND: empty 0 4 1 [end] [end]\n", ""))?;
+        eq_src("NR == 1 { NR = 10; FNR = 5; FILENAME = \"custom\" } { print FILENAME, FNR, NR, $0 } END { print \"END:\", FILENAME, FNR, NR }", &[(b"a", b" a  02\tZ\nb:3\n"), (b"b", b"x,y\nend")], (0, "custom 5 10  a  02\tZ\ncustom 6 11 b:3\nb 1 12 x,y\nb 2 13 end\nEND: b 2 13\n", ""))?;
         Ok(())
     }
 }
