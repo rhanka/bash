@@ -293,6 +293,43 @@ export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = 
 
 const dist = (xs, gate) => ({ median: gate.median(xs), p95: gate.p95(xs), n: xs.length });
 
+/** Per-workload construct gate (owner decision 12/12: the CI timing gate compares @sentropic/bash
+ * with the pinned just-bash on the same runner, never with an absolute latency or a JavaScript
+ * calibration). PERF_ROUNDS interleaved rounds; every round runs one process per engine over all
+ * workloads, in a rotated order, so each engine keeps its own loop while the two share the
+ * machine's conditions round by round. The median over the pooled samples is each engine's value
+ * and the ratio to just-bash is judged against the workload ceiling (bench/workloads.mjs).
+ * Fails closed: a missing engine, a child that throws (which includes any oracle mismatch) or a
+ * workload without two medians fails the gate instead of passing it. */
+export function runWorkloadComparison({ oursUrl, refUrl, work, gate, prRoot, deps = {} } = {}) {
+  const runFn = deps.run ?? run;
+  if (!oursUrl || !refUrl) return { verdict: "fail", rows: [], error: "no engine staged" };
+  const labels = [["ours", oursUrl], ["ref", refUrl]];
+  const samples = Object.fromEntries(labels.map(([n]) => [n, {}]));
+  try {
+    for (let round = 0; round < work.PERF_ROUNDS; round++) {
+      const order = round % 2 === 1 ? [labels[1], labels[0]] : labels;
+      for (const [name, url] of order) {
+        // A loop, not a spread: the sample arrays are per workload.
+        for (const [id, xs] of Object.entries(JSON.parse(runFn(work.perfProgram(url), [], prRoot)))) {
+          for (const x of xs) (samples[name][id] ??= []).push(x);
+        }
+      }
+    }
+  } catch (e) {
+    return { verdict: "fail", rows: [], error: String(e?.message ?? e).slice(-300) };
+  }
+  const medians = Object.fromEntries(labels.map(([n]) => [n,
+    Object.fromEntries(work.PERF_WORKLOADS.map((w) => [w.id, gate.median(samples[n][w.id] ?? [])]))]));
+  const decided = gate.decideWorkloads(work.PERF_WORKLOADS.map((w) => ({ id: w.id, ours: medians.ours[w.id],
+    ref: medians.ref[w.id], ceiling: w.ceiling })));
+  const g = work.PERF_GROWTH;
+  const growth = { ...g, ...gate.decideGrowth({ small: medians.ours[g.small], large: medians.ours[g.large], cap: g.cap }) };
+  const verdict = decided.verdict === "pass" && growth.verdict === "pass" ? "pass" : "fail";
+  return { verdict, rows: decided.rows, failures: decided.failures, growth,
+    counts: Object.fromEntries(labels.map(([n]) => [n, samples[n][work.PERF_WORKLOADS[0].id]?.length ?? 0])) };
+}
+
 /** SZ-A9: the plain kernel entry (`SZ_NO_SNAPSHOT=1`, artefacts under
  * tmp/no-snapshot/), built once and reused across attempts. When the variant cannot
  * be produced it throws; the A9 block then reports `unavailable` with the reason,
@@ -387,6 +424,14 @@ async function main(argv = process.argv.slice(2)) {
       M1d: { verdict: "follow-up", reason: "monolith extra fetch is zero; split fetch from G-B1" },
     });
   } while (pass.decision.verdict === "void" && attempt < 3);
+  // The construct workloads (owner decision 12/12) are measured once, after the retry loop, so their
+  // timing cannot disturb the SZ-0b decision and a void retry does not re-time nine workloads.
+  const workloads = runWorkloadComparison({ oursUrl, refUrl, work, gate, prRoot, deps: { run } });
+  if (workloads.error) ownerNotices.push(`per-workload ratio gate could not measure: ${workloads.error}`);
+  // A void SZ-0b run stays void; anything else passes only when both the SZ-0b metrics and every
+  // construct workload stay under their ceiling.
+  const verdict = pass.decision.verdict === "void" ? "void"
+    : pass.decision.verdict === "pass" && workloads.verdict === "pass" ? "pass" : "fail";
   // SZ-A9 (OD12), info only: the plain kernel built once under tmp/no-snapshot/ is
   // measured against the snapshot kernel and the reference through the same
   // M1/M1c workloads. It runs after the gate so it cannot influence it, and every
@@ -412,9 +457,10 @@ async function main(argv = process.argv.slice(2)) {
     } catch (e) { names[name] = { via: null, names: null, note: String(e.message).slice(0, 160) }; }
   }
   const result = {
-    version: 1, slice: "SZ-0b", judgesFrom: from, attempt, verdict: pass.decision.verdict,
+    version: 1, slice: "SZ-0b", judgesFrom: from, attempt, verdict,
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
     metrics: pass, decision: pass.decision, baseline: g0BaselineProposal(pass),
+    workloads,
     snapshot,
     m2x,
     sizes: {
@@ -456,6 +502,19 @@ export function renderMarkdown(r, work) {
     `Snapshot comparison (SZ-A9, OD12, info only): M1 plain ${fmt(s.M1.plain, 1)} ms vs snapshot ${fmt(s.M1.snapshot, 1)} ms (ref ${fmt(s.M1.ref, 1)} ms), delta ${fmt(s.M1.deltaMs, 1)} ms, cap ${fmt(s.M1.cap, 1)} ms; M1c plain ${fmt(s.M1c?.plain)} ms vs snapshot ${fmt(s.M1c?.snapshot)} ms (ref ${fmt(s.M1c?.ref)} ms).`,
     `Plain kernel: ${s.plainOut ?? "?"}; snapshot kernel: ${s.snapshotOut ?? "?"}. Keep/drop per OD12.`,
   ] : [`Snapshot comparison unavailable: ${s.note ?? s.error ?? "no build"}.`];
+  // Construct workloads (owner decision 12/12): the table the check suites used to assert, now
+  // judged against the pinned just-bash on this runner. A missing block still prints one line.
+  const w = r.workloads ?? {};
+  const wlRows = Array.isArray(w.rows) ? w.rows : [];
+  const wlLines = wlRows.length === 0 ? [`Construct workloads vs just-bash unavailable: ${w.error ?? "no measurement"}.`] : [
+    "## Construct workloads vs just-bash 3.6.0",
+    `Gate: ${w.verdict} (${wlRows.filter((x) => x.verdict === "pass").length}/${wlRows.length} under their ceiling).`,
+    "",
+    "| Workload | Ours (median) | just-bash (median) | Ratio | Ceiling | Verdict |",
+    "|---|---|---|---|---|---|",
+    ...wlRows.map((x) => `| ${x.id} | ${fmt(x.ours)} ms | ${fmt(x.ref)} ms | ${fmt(x.ratio, 3)} | ${x.ceiling} | ${x.verdict} |`),
+    `Pattern strip/replace stays linear: 50 KiB is ${fmt(w.growth?.growth, 2)}x the 10 KiB median (cap ${w.growth?.cap ?? "?"}x, ${w.growth?.verdict ?? "?"}).`,
+  ];
   return ["## SZ-0b speed baseline (G-0)", ``,
     `Judges: ${r.judgesFrom}. Attempts: ${r.attempt}. Verdict: **${r.verdict}**.`,
     `G-0 baseline proposal (freeze RECORDED.M1c at OD14): M1c reference ${fmt(bl.ref)} ms, ours ${fmt(bl.ours)} ms, base ${fmt(bl.base)} ms.`,
@@ -467,6 +526,7 @@ export function renderMarkdown(r, work) {
     "| M1b | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |",
     "| M1d | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |", ``,
     ...snapLines, ...m2xLines, ``,
+    ...wlLines, ``,
     ...openLines, ``,
     `Reference just-bash@3.6.0: ${r.sizes.files} shipped files, total JS ${r.sizes.totalRaw} B raw / ${r.sizes.totalGzip} B gzip; browser entry ${r.sizes.browserEntry ?? "?"} (from package.json metadata only).`,
     `Command names: ours via ${r.names.ours?.via ?? "?"} (${r.names.ours?.count ?? "?"}), ref via ${r.names.ref?.via ?? "?"} (${r.names.ref?.count ?? "?"}).`,
