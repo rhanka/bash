@@ -293,14 +293,35 @@ export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = 
 
 const dist = (xs, gate) => ({ median: gate.median(xs), p95: gate.p95(xs), n: xs.length });
 
+/** One engine's round batch, as its child printed it: exactly PERF_SAMPLES finite, positive
+ * measurements for every workload of the table, and no id the table does not define. Pooling a
+ * short batch would judge three samples instead of fifteen, and a null or negative one would poison
+ * the median, so a batch that is not whole is rejected here and the gate fails closed. */
+export function assertRoundSamples(payload, work, name, round) {
+  const ids = work.PERF_WORKLOADS.map((w) => w.id);
+  const unknown = Object.keys(payload ?? {}).filter((id) => !ids.includes(id));
+  if (unknown.length) throw new Error(`incomplete measurement: ${name} round ${round + 1} returned unknown workload ${unknown[0]}`);
+  for (const id of ids) {
+    const xs = payload?.[id];
+    if (!Array.isArray(xs) || xs.length !== work.PERF_SAMPLES) {
+      throw new Error(`incomplete measurement: ${name} round ${round + 1} ${id}: ${Array.isArray(xs) ? xs.length : "no"} sample(s), expected ${work.PERF_SAMPLES}`);
+    }
+    for (const x of xs) {
+      if (!Number.isFinite(x) || x <= 0) throw new Error(`incomplete measurement: ${name} round ${round + 1} ${id}: ${JSON.stringify(x)} is not a finite positive duration`);
+    }
+  }
+  return payload;
+}
+
 /** Per-workload construct gate (owner decision 12/12: the CI timing gate compares @sentropic/bash
  * with the pinned just-bash on the same runner, never with an absolute latency or a JavaScript
  * calibration). PERF_ROUNDS interleaved rounds; every round runs one process per engine over all
  * workloads, in a rotated order, so each engine keeps its own loop while the two share the
  * machine's conditions round by round. The median over the pooled samples is each engine's value
  * and the ratio to just-bash is judged against the workload ceiling (bench/workloads.mjs).
- * Fails closed: a missing engine, a child that throws (which includes any oracle mismatch) or a
- * workload without two medians fails the gate instead of passing it. */
+ * Fails closed: a missing engine, a child that throws (which includes any oracle mismatch), a round
+ * batch that is not exactly PERF_SAMPLES finite positive samples per workload (assertRoundSamples) or
+ * a workload without two medians fails the gate instead of passing it. */
 export function runWorkloadComparison({ oursUrl, refUrl, work, gate, prRoot, deps = {} } = {}) {
   const runFn = deps.run ?? run;
   if (!oursUrl || !refUrl) return { verdict: "fail", rows: [], error: "no engine staged" };
@@ -311,7 +332,8 @@ export function runWorkloadComparison({ oursUrl, refUrl, work, gate, prRoot, dep
       const order = round % 2 === 1 ? [labels[1], labels[0]] : labels;
       for (const [name, url] of order) {
         // A loop, not a spread: the sample arrays are per workload.
-        for (const [id, xs] of Object.entries(JSON.parse(runFn(work.perfProgram(url), [], prRoot)))) {
+        const batch = assertRoundSamples(JSON.parse(runFn(work.perfProgram(url), [], prRoot)), work, name, round);
+        for (const [id, xs] of Object.entries(batch)) {
           for (const x of xs) (samples[name][id] ??= []).push(x);
         }
       }
@@ -327,7 +349,8 @@ export function runWorkloadComparison({ oursUrl, refUrl, work, gate, prRoot, dep
   const growth = { ...g, ...gate.decideGrowth({ small: medians.ours[g.small], large: medians.ours[g.large], cap: g.cap }) };
   const verdict = decided.verdict === "pass" && growth.verdict === "pass" ? "pass" : "fail";
   return { verdict, rows: decided.rows, failures: decided.failures, growth,
-    counts: Object.fromEntries(labels.map(([n]) => [n, samples[n][work.PERF_WORKLOADS[0].id]?.length ?? 0])) };
+    counts: Object.fromEntries(labels.map(([n]) => [n,
+      Object.fromEntries(work.PERF_WORKLOADS.map((w) => [w.id, samples[n][w.id]?.length ?? 0]))])) };
 }
 
 /** SZ-A9: the plain kernel entry (`SZ_NO_SNAPSHOT=1`, artefacts under

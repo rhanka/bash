@@ -90,12 +90,40 @@ test("the comparison interleaves one spawn per engine and round, and judges the 
     assert.ok(row.ratio < row.ceiling, row.id);
   }
   assert.equal(out.growth.growth, 1);
-  assert.equal(out.counts.ours, PERF_ROUNDS * PERF_SAMPLES);
+  for (const id of ids) assert.equal(out.counts.ours[id], PERF_ROUNDS * PERF_SAMPLES);
+  assert.deepEqual(Object.keys(out.counts.ours), ids);
+});
+
+test("an incomplete or unusable measurement is rejected instead of pooled", () => {
+  const batch = (ms) => Object.fromEntries(ids.map((id) => [id, Array(PERF_SAMPLES).fill(ms)]));
+  const good = batch(1), last = ids.at(-1);
+  const bad = {
+    short: { ...good, [ids[0]]: good[ids[0]].slice(1) },
+    missing: Object.fromEntries(ids.slice(1).map((id) => [id, good[id]])),
+    unknown: { ...good, "l4-imaginary": good[ids[0]] },
+    zero: { ...good, [last]: [0, ...good[last].slice(1)] },
+    nulled: { ...good, [last]: [null, ...good[last].slice(1)] },
+    negative: { ...good, [last]: [-1, ...good[last].slice(1)] },
+  };
+  for (const [label, payload] of Object.entries(bad)) {
+    const out = runWorkloadComparison({ oursUrl: `"${OURS}"`, refUrl: `"${REF}"`, work, gate, prRoot: "/x",
+      deps: { run: () => JSON.stringify(payload) } });
+    assert.equal(out.verdict, "fail", label);
+    assert.match(out.error, /incomplete measurement/, label);
+    assert.deepEqual(out.rows, [], label);
+  }
+  // A whole batch still passes: 0.1 ms against 10 ms is under every ceiling of the table.
+  const ok = runWorkloadComparison({ oursUrl: `"${OURS}"`, refUrl: `"${REF}"`, work, gate, prRoot: "/x",
+    deps: { run: (program) => JSON.stringify(batch(program.includes(REF) ? 10 : 0.1)) } });
+  assert.equal(ok.verdict, "pass");
+  assert.deepEqual(Object.keys(ok.counts.ref), ids);
+  for (const id of ids) assert.equal(ok.counts.ref[id], PERF_ROUNDS * PERF_SAMPLES);
 });
 
 test("a ceiling breach fails the gate, and a broken measurement fails instead of passing", () => {
   const tight = { ...work, PERF_WORKLOADS: PERF_WORKLOADS.map((w) => ({ ...w, ceiling: 0.001 })) };
-  const run = (program) => (program.includes(REF) ? table([10]) : table([1]));
+  const at = (ms) => table(Array(PERF_SAMPLES).fill(ms));
+  const run = (program) => (program.includes(REF) ? at(10) : at(1));
   const breach = runWorkloadComparison({ oursUrl: `"${OURS}"`, refUrl: `"${REF}"`, work: tight, gate, prRoot: "/x", deps: { run } });
   assert.equal(breach.verdict, "fail");
   assert.deepEqual(breach.failures, ids);
