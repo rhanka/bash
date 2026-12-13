@@ -584,6 +584,7 @@ impl Fiber {
                 Some(Frame::SubshellEnd(_) | Frame::BodyCatch) => true,
                 _ => false,
             },
+            Frame::Nested { phase: N_DISPATCH, .. } => true,
             _ => false,
         }
     }
@@ -2763,7 +2764,7 @@ impl Fiber {
             let code = if is_continue || args.len() > 1 { 1 } else { 128 };
             if args.len() == 1 { self.diag(&[name, &args[0], b": numeric argument required"], code)?; }
             else { self.diag(&[name, b"too many arguments"], code)?; }
-            if self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_))) {
+            if self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::Nested { .. })) {
                 return self.unwind_scope_exit();
             }
             self.vm.early_exit = true;
@@ -3587,6 +3588,76 @@ impl Fiber {
             Flow::Fail(fail) => Err(fail),
             Flow::Next | Flow::Exit => Ok(None),
         }
+    }
+
+    #[inline(never)]
+    fn enter_nested_script(
+        &mut self,
+        name: &[u8],
+        argv: KVec<KBytes>,
+    ) -> Result<Env, Fail> {
+        let mut cost = 1 + (name.len() / BYTE_CHUNK) as u64 + (self.cwd.len() / BYTE_CHUNK) as u64;
+        for (k, e) in self.env.iter() {
+            if e.exported {
+                cost = cost.wrapping_add(1 + ((k.bytes().len() + e.value.len()) / BYTE_CHUNK) as u64);
+            }
+        }
+        self.charge_work(cost)?;
+        let mut child = Env::new_in(&self.live);
+        for (k, e) in self.env.iter() {
+            if e.exported {
+                child.insert_shared(k, e.clone())?;
+            }
+        }
+        child.set(b"0", name, true)?;
+        let mut fresh_arrays = ArrayStore::new_in(&self.live);
+        for (k, v) in self.arrays.attrs.iter() {
+            if v.0 & VarAttrs::READONLY != 0 {
+                fresh_arrays.set_attr(k, VarAttrs::READONLY, &self.live)?;
+            }
+        }
+        let cwd = bytes_in(&self.cwd, &self.live)?;
+        let (s0, s1, s2) = (
+            self.fds.std[0].clone(),
+            self.fds.std[1].clone(),
+            self.fds.std[2].clone(),
+        );
+        self.vm.nested_state.try_reserve(1)?;
+        let mut fresh_fds = FdTable::new_in(&self.live);
+        fresh_fds.std[0] = s0;
+        fresh_fds.std[1] = s1;
+        fresh_fds.std[2] = s2;
+        let state = ShellState {
+            arrays: core::mem::replace(&mut self.arrays, fresh_arrays),
+            opts: core::mem::take(&mut self.opts),
+            shopt: core::mem::take(&mut self.shopt),
+            bash_pid: self.bash_pid,
+            params: core::mem::replace(&mut self.params, argv),
+            cwd,
+            dirs: core::mem::replace(&mut self.dirs, KVec::new_in(&self.live)),
+            functions: core::mem::replace(&mut self.vm.functions, KMap::new_in(&self.live)),
+            fds: core::mem::replace(&mut self.fds, fresh_fds),
+            traps: core::mem::replace(&mut self.traps, Traps::new_in(&self.live)),
+            last_arg: self.last_arg.take(),
+            cells: self.frame_cells(),
+            script_reset: true,
+            call_depth: core::mem::take(&mut self.vm.call_depth),
+            source_depth: core::mem::take(&mut self.vm.source_depth),
+            source_frames: core::mem::take(&mut self.vm.source_frames),
+            cur_source: self.vm.cur_source.take(),
+            source_tail: core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live)),
+            call_line: core::mem::take(&mut self.vm.call_line),
+            last_subst_exit: self.vm.last_subst_exit.take(),
+            errexit_safe: core::mem::take(&mut self.vm.opt.errexit_safe),
+        };
+        let _ = self.vm.nested_state.try_push(state);
+        self.bash_pid = self.next_virtual_pid;
+        self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
+        let prior = core::mem::replace(&mut self.env, child);
+        self.sync_shellopts()?;
+        self.sync_bashopts()?;
+        self.last_exit = 0;
+        Ok(prior)
     }
 
     /// One nested-command slice (§3.1): enter the child scope, look the command word up, run it and

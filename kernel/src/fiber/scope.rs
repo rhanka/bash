@@ -442,6 +442,7 @@ impl Fiber {
                     out.try_push(self.copy_charged(item)?)?;
                     prog = Some(&f.prior_prog);
                 }
+                Frame::Nested { script: 1.., .. } => break,
                 _ => {}
             }
         }
