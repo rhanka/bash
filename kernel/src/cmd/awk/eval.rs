@@ -1,9 +1,9 @@
 //! AWK scalar values, record state, FS splitting, regex ops, and rule execution.
 use super::regex;
 use super::{
-    push_u64, raw_limit, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program, Res, Stmt, UnOp,
-    VAR_ARGC, VAR_FILENAME, VAR_FNR, VAR_FS, VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS,
-    VAR_RLENGTH, VAR_RSTART,
+    pack_u64, push_u64, raw_limit, unpack_u64, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program,
+    Res, Stmt, UnOp, VAR_ARGC, VAR_FILENAME, VAR_FNR, VAR_FS, VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS,
+    VAR_ORS, VAR_RLENGTH, VAR_RSTART,
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
 use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_OUTPUT_SIZE, I_STRING_LENGTH};
@@ -200,7 +200,7 @@ pub(crate) struct State {
     budget: Budget,
     pub(crate) vars: KVec<Val>,
     rec0: KBytes,
-    fields: KVec<(u32, u32)>,
+    fields: KVec<u64>,
     lit_re: KVec<CompiledRegex>,
     lit_re_idx: KVec<u32>,
     dyn_re: KVec<CompiledRegex>,
@@ -209,14 +209,14 @@ pub(crate) struct State {
     fs_re: KVec<CompiledRegex>,
     fs_pat: KBytes,
     fs_set: bool,
-    range_on: KVec<bool>,
+    range_on: KBytes,
     vals: KVec<Val>,
     tasks: KVec<Task>,
     print_vals: KVec<Val>,
     str_pool: KVec<KBytes>,
     str_rc: KVec<u32>,
     str_free: KVec<u32>,
-    tmp_spans: KVec<(u32, u32)>,
+    tmp_spans: KVec<u64>,
     tmp_rec: KBytes,
     tmp_a: KBytes,
     tmp_b: KBytes,
@@ -247,11 +247,11 @@ fn cached_regex<'a>(
 }
 
 #[inline(never)]
-fn push_span(fields: &mut KVec<(u32, u32)>, a: usize, b: usize, max_e: u64, budget: &Budget) -> Res<()> {
+fn push_span(fields: &mut KVec<u64>, a: usize, b: usize, max_e: u64, budget: &Budget) -> Res<()> {
     if (fields.len() as u64) >= max_e {
         return Err(raw_limit(budget, b"awk: field element", max_e, false, "maxArrayElements"));
     }
-    fields.try_push((a as u32, b as u32)).map_err(Fail::Mem)
+    fields.try_push(pack_u64(a as u32, b as u32)).map_err(Fail::Mem)
 }
 
 fn push_out(out: &mut KBytes, s: &[u8], max_out: u64) -> Res<()> {
@@ -277,7 +277,7 @@ impl State {
             fields: KVec::new_in(budget), lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget),
             dyn_re: KVec::new_in(budget), dyn_pat: KBytes::new_in(budget), dyn_set: false,
             fs_re: KVec::new_in(budget), fs_pat: KBytes::new_in(budget), fs_set: false,
-            range_on: KVec::new_in(budget), vals: KVec::new_in(budget), tasks: KVec::new_in(budget), print_vals: KVec::new_in(budget),
+            range_on: KBytes::new_in(budget), vals: KVec::new_in(budget), tasks: KVec::new_in(budget), print_vals: KVec::new_in(budget),
             str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
             tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget), tmp_b: KBytes::new_in(budget),
             out: KBytes::new_in(budget),
@@ -288,13 +288,13 @@ impl State {
         self.vars.clear(); self.vars.shrink_to_fit();
         self.fields.clear(); self.fields.shrink_to_fit(); self.lit_re.clear(); self.lit_re.shrink_to_fit();
         self.lit_re_idx.clear(); self.lit_re_idx.shrink_to_fit(); self.dyn_re.clear(); self.dyn_re.shrink_to_fit();
-        self.fs_re.clear(); self.fs_re.shrink_to_fit(); self.range_on.clear(); self.range_on.shrink_to_fit();
+        self.fs_re.clear(); self.fs_re.shrink_to_fit();
         self.vals.clear(); self.vals.shrink_to_fit(); self.tasks.clear(); self.tasks.shrink_to_fit();
         self.print_vals.clear(); self.print_vals.shrink_to_fit();
         while let Some(mut s) = self.str_pool.pop() { rel_bytes(&mut s); core::mem::forget(s); }
         self.str_pool.shrink_to_fit(); self.str_rc.clear(); self.str_rc.shrink_to_fit(); self.str_free.clear(); self.str_free.shrink_to_fit();
         self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit();
-        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg] {
+        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg] {
             rel_bytes(b);
         }
     }
@@ -333,7 +333,7 @@ impl State {
             self.vars.try_push(v).map_err(Fail::Mem)?;
         }
         for _ in 0..prog.regexes.len() { self.lit_re_idx.try_push(u32::MAX).map_err(Fail::Mem)?; }
-        for _ in 0..prog.rules.len() { self.range_on.try_push(false).map_err(Fail::Mem)?; }
+        for _ in 0..prog.rules.len() { self.range_on.try_push(0).map_err(Fail::Mem)?; }
         Ok(())
     }
     fn retain_val(&mut self, v: Val) -> Res<Val> {
@@ -427,12 +427,13 @@ impl State {
             let s = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
             match replace_idx {
                 Some(idx) if k == idx => self.tmp_rec.try_extend_from_slice(self.tmp_a.as_slice()).map_err(Fail::Mem)?,
-                _ => if let Some(&(fs, fe)) = self.fields.get(k) {
+                _ => if let Some(&p) = self.fields.get(k) {
+                    let (fs, fe) = unpack_u64(p);
                     self.tmp_rec.try_extend_from_slice(&self.rec0.as_slice()[fs as usize..fe as usize]).map_err(Fail::Mem)?;
                 }
             }
             let e = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-            self.tmp_spans.try_push((s, e)).map_err(Fail::Mem)?;
+            self.tmp_spans.try_push(pack_u64(s, e)).map_err(Fail::Mem)?;
         }
         core::mem::swap(&mut self.rec0, &mut self.tmp_rec);
         core::mem::swap(&mut self.fields, &mut self.tmp_spans);
@@ -443,7 +444,7 @@ impl State {
         if t.is_nan() || t < 0.0 { return Val::Uninit; }
         if t == 0.0 { return Val::Rec(0, self.rec0.len() as u32); }
         if t > (usize::MAX as f64) { return Val::Uninit; }
-        match self.fields.get((t as usize) - 1) { Some(&(s, e)) => Val::Rec(s, e), None => Val::Uninit }
+        match self.fields.get((t as usize) - 1) { Some(&p) => { let (s, e) = unpack_u64(p); Val::Rec(s, e) } None => Val::Uninit }
     }
     fn write_field(&mut self, prog: &Program, idx: f64, val: Val, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let t = f64_trunc(idx);
@@ -499,11 +500,12 @@ type ERes<T> = Result<T, ()>;
 
 impl State {
     #[inline(never)]
-    pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[(u32, u16)], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+    pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[u64], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let (b, mut fail) = (self.budget.clone(), Fail::Output);
         let mut cx = Ctx { st: self, prog, budget: &b, work, fail: &mut fail };
-        for &(s, c) in blocks {
-            if cx.run_block(s, c).is_err() { return Err(fail); }
+        for &blk in blocks {
+            let (s, c) = unpack_u64(blk);
+            if cx.run_block(s, c as u16).is_err() { return Err(fail); }
             if cx.err_code != 0 { break; }
         }
         Ok(())
@@ -633,12 +635,12 @@ impl<'a> Ctx<'a> {
             let matched = match rule.pat {
                 Pat::All => true,
                 Pat::Expr(eid) => self.eval_cond(eid)?,
-                Pat::Range(s_eid, e_eid) => if !self.range_on[ri] {
+                Pat::Range(s_eid, e_eid) => if self.range_on[ri] == 0 {
                     let hit = self.eval_cond(s_eid)?;
-                    if hit { self.range_on[ri] = !self.eval_cond(e_eid)?; }
+                    if hit { self.range_on[ri] = u8::from(!self.eval_cond(e_eid)?); }
                     hit
                 } else {
-                    if self.eval_cond(e_eid)? { self.range_on[ri] = false; }
+                    if self.eval_cond(e_eid)? { self.range_on[ri] = 0; }
                     true
                 },
             };

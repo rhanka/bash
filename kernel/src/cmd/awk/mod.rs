@@ -116,10 +116,13 @@ pub(crate) struct Program {
     pub exprs: KVec<Expr>,
     pub print_args: KVec<u32>,
     pub stmts: KVec<Stmt>,
-    pub begins: KVec<(u32, u16)>,
+    pub begins: KVec<u64>,
     pub rules: KVec<Rule>,
-    pub ends: KVec<(u32, u16)>,
+    pub ends: KVec<u64>,
 }
+
+pub(crate) fn pack_u64(a: u32, b: u32) -> u64 { (u64::from(a) << 32) | u64::from(b) }
+pub(crate) fn unpack_u64(v: u64) -> (u32, u32) { ((v >> 32) as u32, v as u32) }
 
 impl Program {
     #[inline(never)]
@@ -251,7 +254,7 @@ impl<'a> Parser<'a> {
                 Begin => {
                     self.advance()?; self.op(1)?; self.skip_newlines()?;
                     let block = self.block()?;
-                    let r = self.prog.begins.try_push(block); self.mem(r)?;
+                    let r = self.prog.begins.try_push(pack_u64(block.0, u32::from(block.1))); self.mem(r)?;
                 }
                 End => {
                     self.advance()?; self.op(1)?; self.skip_newlines()?;
@@ -260,7 +263,7 @@ impl<'a> Parser<'a> {
                         let r = self.prog.stmts.try_push(Stmt::Print(0, 0)); self.mem(r)?;
                         (start, 1)
                     };
-                    let r = self.prog.ends.try_push(block); self.mem(r)?;
+                    let r = self.prog.ends.try_push(pack_u64(block.0, u32::from(block.1))); self.mem(r)?;
                 }
                 LBrace => {
                     let block = self.block()?;
