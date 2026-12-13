@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-19-unsupported-syntax",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n '1,~2p' a.txt"
+    },
+    {
+      "script": "sed -n '/O/Ip' a.txt"
+    },
+    {
+      "script": "sed -n '\\,two,p' a.txt"
+    },
+    {
+      "script": "sed 2q5 a.txt"
+    },
+    {
+      "script": "sed 's/a/b/m' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "unsupported syntax is a parse diagnostic"
+}
