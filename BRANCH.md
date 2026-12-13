@@ -83,10 +83,12 @@ engine and round, and a ceiling that is the rounded worst local ratio and nothin
   - [x] Core gzip 517 039 B and R4 3 474 panic sites, both unchanged (JS and test code only).
   - [x] The real gate passes 9/9 on the packed build; a 3x slower engine fails 9/9.
   - [x] Bundle `tmp/lane.bundle` verified; details in `tmp/REPORT-fix-r3.md`.
-- [ ] **Lot 5 — Review round 4: reject an incomplete measurement (B1)**
-  - [ ] `bench/run.mjs`: a round batch must hold exactly `PERF_SAMPLES` finite, positive samples for
+- [x] **Lot 5 — Review round 4: reject an incomplete measurement (B1)**
+  - [x] `bench/run.mjs`: a round batch must hold exactly `PERF_SAMPLES` finite, positive samples for
         every workload and no unknown id, or the gate fails; `counts` covers every workload.
-  - [ ] `bench/workloads.mjs`: `local:` becomes table data, `l4-parameter-ops` ceiling 0.434.
-  - [ ] `test/bench-workload-gate.test.mjs`: short, missing, unknown, zero, null and negative batches
+  - [x] `bench/workloads.mjs`: `local:` becomes table data, `l4-parameter-ops` ceiling 0.434.
+  - [x] `test/bench-workload-gate.test.mjs`: short, missing, unknown, zero, null and negative batches
         are rejected; every ceiling is the rounded worst local ratio.
-  - [ ] Final validation: build, scoped node tests, size/R4 delta, bundle, `tmp/REPORT-fix-r4.md`.
+  - [x] Final validation: release build exit 0, 96/96 node tests over the seven touched and related
+        files, core gzip 517 039 B and R4 3 474 panic sites unchanged, the real gate 9/9 with 15
+        samples per workload per engine. Details in `tmp/REPORT-fix-r4.md`.
