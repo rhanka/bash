@@ -1,0 +1,39 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s6/29-time-nested-io-and-lookup",
+  "steps": [
+    {
+      "script": "printf 'hi\\n' | \"time\" -f '%e' cat"
+    },
+    {
+      "script": "printf 'world\\n' | command time -p tr a-z A-Z"
+    },
+    {
+      "script": "env time -f '%C' echo hello"
+    },
+    {
+      "script": "\"time\" -f '%e' sh -c 'X=inner; cd /; echo \"$X:$PWD\"'; echo \"outer:$X:$PWD\""
+    },
+    {
+      "script": "\"time\" -f '%e' nosuch; echo \"n=$?\""
+    },
+    {
+      "script": "\"time\" -f '%e' ./run; echo \"p=$?\""
+    },
+    {
+      "script": "time_fn() { echo fn; }; \"time\" -f '%C' time_fn; echo \"fn=$?\""
+    }
+  ],
+  "tags": [
+    "s6",
+    "time"
+  ],
+  "title": "registered time nested stdin/stdout, command/env/quoted lookup, scope isolation and function bypass"
+}
