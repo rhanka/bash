@@ -919,6 +919,7 @@ fn awk_num(arg: Option<&AwkArg<'_>>, work: &mut dyn FnMut(u64) -> Result<(), ()>
     })
 }
 
+#[inline(never)]
 fn awk_str(
     arg: Option<&AwkArg<'_>>,
     precision: Option<usize>,
@@ -1039,6 +1040,55 @@ fn push_awk_bytes(
         slice = &slice[len..];
     }
     Ok(())
+}
+
+fn map_awk_float_err(e: FloatFmtError) -> FormatLimitKind {
+    match e {
+        FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
+        FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
+        FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
+    }
+}
+
+#[inline(never)]
+fn finish_awk_num(
+    out: &mut KVec<u8>, prefix: &'static [u8], prec: usize, digits: KVec<u8>, width: usize,
+    flag_minus: bool, zero_pad: bool, rem: usize, max_bytes: usize, work: &mut dyn FnMut(u64) -> Result<(), ()>,
+) -> Result<(), FormatLimitKind> {
+    push_padded_numeric(prefix, prec, digits, width, flag_minus, zero_pad, rem)
+        .map_err(|e| match e {
+            FormatLimitKind::FormattedValueSize { .. } => FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes },
+            other => other,
+        })?
+        .finish(out, work)
+}
+
+#[inline(never)]
+fn format_awk_float(
+    out: &mut KVec<u8>, spec: u8, arg: Option<&AwkArg<'_>>, width: usize, precision: Option<usize>,
+    flag_minus: bool, rem: usize, max_bytes: usize, b: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>,
+) -> Result<(), FormatLimitKind> {
+    let prec = precision.unwrap_or(6);
+    if prec > 100 { return Err(FormatLimitKind::AwkFloatPrecision); }
+    let raw_val = awk_num(arg, work, max_bytes)?;
+    let val = if raw_val.is_nan() || raw_val == 0.0 { 0.0 } else { raw_val };
+    let prefix: &'static [u8] = if val < 0.0 { b"-" } else { b"" };
+    let body = match spec {
+        b'f' => fmt_f64_fixed(val.abs(), prec, b).map_err(map_awk_float_err)?,
+        b'e' | b'E' => fmt_f64_exp(val.abs(), prec, spec == b'E', false, b).map_err(map_awk_float_err)?,
+        _ if val == 0.0 => KString::try_from_str_in("0", b)?,
+        _ => {
+            let p = prec.max(1);
+            let exp = exact_decimal_exp(val.abs());
+            let raw_s = if exp < -4 || exp >= p as i32 {
+                fmt_f64_exp(val.abs(), p - 1, spec == b'G', false, b)
+            } else {
+                fmt_f64_prec(val.abs(), p, spec == b'G', true, false, b)
+            }.map_err(map_awk_float_err)?;
+            strip_awk_g_zeros(raw_s.as_str(), b)?
+        }
+    };
+    finish_awk_num(out, prefix, 0, body.into_bytes(), width, flag_minus, false, rem, max_bytes, work)
 }
 
 pub fn format_awk_printf(
@@ -1248,20 +1298,7 @@ pub fn format_awk_printf(
                     b""
                 };
                 let abs_str = js_text(val.abs(), b)?;
-                push_padded_numeric(
-                    prefix,
-                    precision.unwrap_or(0),
-                    abs_str.into_bytes(),
-                    width,
-                    flag_minus,
-                    zero_eff,
-                    rem,
-                ).map_err(|e| match e {
-                    FormatLimitKind::FormattedValueSize { .. } => {
-                        FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes }
-                    }
-                    other => other,
-                })?.finish(&mut out, work)?;
+                finish_awk_num(&mut out, prefix, precision.unwrap_or(0), abs_str.into_bytes(), width, flag_minus, zero_eff, rem, max_bytes, work)?;
             }
             b'o' | b'x' | b'X' => {
                 let num = f64_floor(awk_num(arg, work, max_bytes)?);
@@ -1270,78 +1307,10 @@ pub fn format_awk_printf(
                 let mut digits = KString::new_in(b);
                 let radix = if spec == b'o' { 8 } else { 16 };
                 fmt_f64_abs_radix(val, radix, spec == b'X', &mut digits)?;
-                push_padded_numeric(
-                    prefix,
-                    precision.unwrap_or(0),
-                    digits.into_bytes(),
-                    width,
-                    flag_minus,
-                    zero_eff,
-                    rem,
-                ).map_err(|e| match e {
-                    FormatLimitKind::FormattedValueSize { .. } => {
-                        FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes }
-                    }
-                    other => other,
-                })?.finish(&mut out, work)?;
+                finish_awk_num(&mut out, prefix, precision.unwrap_or(0), digits.into_bytes(), width, flag_minus, zero_eff, rem, max_bytes, work)?;
             }
             b'f' | b'e' | b'E' | b'g' | b'G' => {
-                let prec = precision.unwrap_or(6);
-                if prec > 100 {
-                    return Err(FormatLimitKind::AwkFloatPrecision);
-                }
-                let raw_val = awk_num(arg, work, max_bytes)?;
-                let val = if raw_val.is_nan() || raw_val == 0.0 {
-                    0.0
-                } else {
-                    raw_val
-                };
-                let prefix: &[u8] = if val < 0.0 { b"-" } else { b"" };
-                let body = match spec {
-                    b'f' => fmt_f64_fixed(val.abs(), prec, b).map_err(|e| match e {
-                        FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
-                        FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
-                        FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
-                    })?,
-                    b'e' | b'E' => fmt_f64_exp(val.abs(), prec, spec == b'E', false, b).map_err(|e| match e {
-                        FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
-                        FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
-                        FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
-                    })?,
-                    _ => {
-                        if val == 0.0 {
-                            KString::try_from_str_in("0", b)?
-                        } else {
-                            let p = prec.max(1);
-                            let exp = exact_decimal_exp(val.abs());
-                            let raw_s = if exp < -4 || exp >= p as i32 {
-                                fmt_f64_exp(val.abs(), p - 1, spec == b'G', false, b)
-                            } else {
-                                fmt_f64_prec(val.abs(), p, spec == b'G', true, false, b)
-                            }
-                            .map_err(|e| match e {
-                                FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
-                                FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
-                                FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
-                            })?;
-                            strip_awk_g_zeros(raw_s.as_str(), b)?
-                        }
-                    }
-                };
-                push_padded_numeric(
-                    prefix,
-                    0,
-                    body.into_bytes(),
-                    width,
-                    flag_minus,
-                    false,
-                    rem,
-                ).map_err(|e| match e {
-                    FormatLimitKind::FormattedValueSize { .. } => {
-                        FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes }
-                    }
-                    other => other,
-                })?.finish(&mut out, work)?;
+                format_awk_float(&mut out, spec, arg, width, precision, flag_minus, rem, max_bytes, b, work)?;
             }
             _ => unreachable!(),
         }
