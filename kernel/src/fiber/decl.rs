@@ -431,6 +431,9 @@ impl Fiber {
             self.store_elem(target.as_slice(), self.arrays.is_assoc(target.as_slice()), None, 0, final_val.as_slice(), cap, 3)?;
         } else {
             self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
+            if local_eff {
+                self.mark_local_valued(target.as_slice());
+            }
         }
         self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
         Ok(false)
