@@ -47,6 +47,10 @@ argv through the existing resolver/builtin/invoke paths and hands the wrapper ex
 - conductor/owner: `clarification` on the core gzip delta: S1 costs +3.8 KiB against the base CI
   build, above the 1.5 KiB planning stop line and above the no-growth row. The PR rows pass under
   the existing caps; only the conductor can raise or re-scope.
+- conductor/carbon: review `review-163-r1-carbon` raised four blocking findings. Finding 1 was a
+  real defect (a suspended builtin left the marker on the next phase with an empty command word) and
+  is fixed forward; findings 2–4 describe behaviour this slice already had, now pinned by direct
+  tests and by the recorded child-scope case. No divergence row, no exclusion row, no size raise.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -70,3 +74,16 @@ argv through the existing resolver/builtin/invoke paths and hands the wrapper ex
   - [x] `cargo test -p sentropic-bash-kernel --lib --features test-commands` green (824 tests).
   - [x] `node tools/build.mjs`, `node test/parity/l9a2-s1.test.mjs`, `make size` (PR rows).
   - [ ] Full `make check` is CI's job; owner review and merge.
+- [x] **Lot 6 — Review 163 R1 (blocking findings)**
+  - [x] Finding 1: a builtin that suspended inside the child scope left the marker on the *next*
+        phase with an empty command word, so the resume answered `bash: : command not found` (127).
+        The marker now keeps the phase in flight and moves to `N_DISPATCH` once the builtin has
+        parked its own frame; test 06 runs both fuel budgets over a host mount.
+  - [x] Finding 2: the nested command word never consults `self.vm.functions` (test 11), and both
+        input policies leave the wrapper's redirection and its open-file position alone (test 07).
+  - [x] Finding 3: a nested command inside a pipeline stage and a child scope opening its own nested
+        scope resume through the same `step_command` path (test 08).
+  - [x] Finding 4: `return`, `exit` and loop jumps stop at the nested boundary; the child scope and
+        its `maxExecDepth` charge are restored (tests 09, 10).
+  - [x] Recorded case `test/cases/l9a2-s1/child-scope-return-and-state.*` pins the child-scope
+        return/exit/state semantics on the just-bash 3.6.0 oracle.
