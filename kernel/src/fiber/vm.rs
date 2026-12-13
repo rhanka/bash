@@ -143,7 +143,6 @@ pub(super) struct Vm {
     pub(super) source_frames: u32,
     pub(super) cur_source: Option<KRc<KBytes>>,
     pub(super) source_tail: KVec<KBytes>,
-    pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
     pub pipes: KVec<KChunks>,
@@ -193,7 +192,6 @@ impl Vm {
             source_frames: 0,
             cur_source: None,
             source_tail: KVec::new_in(live),
-            saved_source_tails: KVec::new_in(live),
             call_line: 0,
             pipes: KVec::new_in(live),
             redirect_reply: None,
@@ -416,6 +414,16 @@ struct ShellState {
     last_arg: Option<KRc<KBytes>>,
     /// Locals of the innermost function frame at entry (§4.2).
     cells: usize,
+    /// Script-level VM fields saved by `bash`/`sh` entry (`script_reset == true`).
+    script_reset: bool,
+    call_depth: u64,
+    source_depth: u64,
+    source_frames: u32,
+    cur_source: Option<KRc<KBytes>>,
+    source_tail: KVec<KBytes>,
+    call_line: u32,
+    last_subst_exit: Option<i32>,
+    errexit_safe: bool,
 }
 
 struct SubstEnd {
@@ -1599,6 +1607,15 @@ impl Fiber {
             traps: self.traps.enter_subshell(&self.live)?,
             last_arg: self.last_arg.clone(),
             cells: self.frame_cells(),
+            script_reset: false,
+            call_depth: 0,
+            source_depth: 0,
+            source_frames: 0,
+            cur_source: None,
+            source_tail: KVec::new_in(&self.live),
+            call_line: 0,
+            last_subst_exit: None,
+            errexit_safe: false,
         };
         self.bash_pid = self.next_virtual_pid;
         self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
@@ -1649,7 +1666,18 @@ impl Fiber {
         self.traps = s.traps;
         self.last_arg = s.last_arg;
         self.truncate_cells(s.cells);
-        self.vm.opt.errexit_safe = false;
+        if s.script_reset {
+            self.vm.call_depth = s.call_depth;
+            self.vm.source_depth = s.source_depth;
+            self.vm.source_frames = s.source_frames;
+            self.vm.cur_source = s.cur_source;
+            self.vm.source_tail = s.source_tail;
+            self.vm.call_line = s.call_line;
+            self.vm.last_subst_exit = s.last_subst_exit;
+            self.vm.opt.errexit_safe = s.errexit_safe;
+        } else {
+            self.vm.opt.errexit_safe = false;
+        }
     }
 
     fn hit(&mut self, feature: &str) -> Result<(), Fail> {
