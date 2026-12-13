@@ -70,5 +70,12 @@ cases and the M4 size gate on top of slice S2.
   - [x] Direct divergence assertions for the S3 rows of §8.1 and the S3 coverage ids.
   - [x] Native unit tests for the `-i` commit and the file commands.
 - [ ] **Lot 4 — Size gate and final validation (M4)**
-  - [ ] Merge `origin/main` into the branch and run `make size` under the existing caps.
-  - [ ] `tmp/REPORT.md` with cases passing, the measured core gzip delta and the open divergences.
+  - [x] Merge `origin/main` (`ba090cfa56`) into the branch in `tmp/lane-clone`.
+  - [ ] Pass `make size` under the existing caps: `r6 21/21` holds after the bodies that crossed
+    6000 B were split (`exec::run` delegated to four helpers, the `{`/`}` arms moved to
+    `Parser::group`), `r10 273/266` does not. The seven over are inherited from the S1 tip: S2 left
+    the same `273`, and reaching `266` needs type-level restructuring well past this slice or the
+    budget's raise mechanism, which this lane forbids. `size-budget.json` and `tools/size-gate.mjs`
+    are untouched; the measured core is `539181 B gz` against a cap of `548311 B`, `9130 B` under.
+    Measurement and the exact rows are in `tmp/REPORT.md`.
+  - [x] `tmp/REPORT.md` with cases passing, the measured core gzip delta and the open divergences.
