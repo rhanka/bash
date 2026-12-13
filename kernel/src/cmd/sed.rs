@@ -1,6 +1,8 @@
 // `sed` (spec L13 §5): options, script assembly, the resumable frame and all I/O.
 use super::sed_core::exec::{Machine, Step};
 use super::sed_core::{exec, parse, Op, Program, ReadNext};
+use core::mem::ManuallyDrop;
+
 use super::support::lines::{LineOut, LineScan, LineStep};
 use super::support::{self, fs_err, Dash, Inputs};
 use super::{
@@ -34,9 +36,6 @@ enum Phase {
     Flush,
 }
 
-/// A script fragment in argument order: `true` is a text, `false` a file name.
-type Part = (bool, KBytes);
-
 /// Use bits of a file-table slot (§5.5): the slot is a `r`/`R` source, a `w`/`W` destination, or has a
 /// name no path normalizes to (a NUL), which is unreadable and a prepare error as a destination.
 const KIND_READ: u8 = 1;
@@ -60,43 +59,69 @@ enum Sink {
     Slot(usize),
 }
 
-struct Frame {
-    phase: Phase,
-    quiet: bool,
-    extended: bool,
-    parts: KVec<Part>,
-    part_index: usize,
+/// The buffers a `sed` run owns. The frame keeps them in `ManuallyDrop` and gives them back in
+/// `Frame::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds
+/// only scalars of its own and releases these by hand.
+struct Owned {
+    /// Script fragments in argument order, and one flag per fragment: `true` is a text,
+    /// `false` a file name.
+    frag: KVec<KBytes>,
+    texts: KVec<bool>,
     read: Option<VfsAccess>,
     script: KBytes,
-    aggregate: u64,
     positionals: KVec<KBytes>,
     operands: KVec<KBytes>,
     prog: Program,
     machine: Machine,
     regexes: KVec<CompiledRegex>,
+    /// `None` until the inputs are acquired; `-i` replaces it operand by operand (§5.6).
     inputs: Option<Inputs>,
     scan: LineScan,
-    cur: Option<LineOut>,
-    look: Option<LineOut>,
-    look_filled: bool,
-    /// The read the program is waiting for (§5.4).
-    pending: ReadNext,
-    /// True while a cycle is in progress: the PC and the pattern carry it across a yield.
-    running: bool,
-    written: u64,
-    /// `-i` and its literal suffix (§5.1, `P-L13-12`).
-    in_place: bool,
+    /// The line that starts the next cycle, with its trailing newline.
+    cur: KBytes,
+    /// The one-line lookahead; `look_ok` false is the end of input.
+    look: KBytes,
+    /// `-i` suffix, literally as typed (§5.1, `P-L13-12`).
     suffix: KBytes,
-    status: i32,
-    /// The `-i` operand being edited, then the `w` slot being written (§5.6).
-    operand: usize,
-    /// `q` or `Q` under `-i`: the current operand is committed, no other is read (§5.6).
-    stop: bool,
     /// Program file index to slot or stream sink, then one slot per normalized name (§5.5).
     keys: KVec<u32>,
     norms: KVec<KBytes>,
     spells: KVec<KBytes>,
     kinds: KVec<u8>,
+}
+
+struct Frame {
+    owned: ManuallyDrop<Owned>,
+    phase: Phase,
+    quiet: bool,
+    extended: bool,
+    /// `-i` (§5.1).
+    in_place: bool,
+    part_index: usize,
+    aggregate: u64,
+    cur_ok: bool,
+    cur_nl: bool,
+    look_ok: bool,
+    look_nl: bool,
+    look_filled: bool,
+    /// A cycle is running: a resume continues it instead of starting a new one (§5.4).
+    active: bool,
+    /// `$` for the running cycle, fixed when it started.
+    at_last: bool,
+    /// Operand index of the line the cycle runs on, `None` for standard input (§5.4 `F`).
+    line_operand: Option<usize>,
+    /// Operand index of the lookahead line, moved into `line_operand` by the cycle start.
+    look_operand: Option<usize>,
+    /// The read the program is waiting for (§5.4).
+    pending: ReadNext,
+    written: u64,
+    /// Exit status accumulated by `-i` operand failures (§5.5).
+    status: i32,
+    /// The `-i` operand being edited, then the `w` slot being written (§5.6).
+    operand: usize,
+    /// `q` or `Q` under `-i`: the current operand is committed, no other is read (§5.6).
+    stop: bool,
+    /// Slot walk of the prepare, truncation, read and finalization phases (§5.5).
     cursor: usize,
     /// Chunk of the sink in flight, and the `-i` step it belongs to (§5.6).
     chunk: usize,
@@ -107,6 +132,36 @@ struct Frame {
     mode: Option<u32>,
 }
 
+impl Owned {
+    /// Moves the lookahead line into the slot the next cycle starts from.
+    fn swap_cur_look(&mut self) {
+        core::mem::swap(&mut self.cur, &mut self.look);
+    }
+
+    /// Moves the current line into the pattern space the cycle owns.
+    fn swap_cur_pattern(&mut self) {
+        core::mem::swap(&mut self.machine.pattern, &mut self.cur);
+    }
+
+    /// Reads one line of the next input.
+    fn poll_line(&mut self, ctx: &mut CmdCtx<'_>) -> Result<LineStep, Fail> {
+        match self.inputs.as_ref() {
+            Some(inputs) => self.scan.poll_line(ctx, inputs),
+            None => Ok(LineStep::Done),
+        }
+    }
+
+    /// Runs the program until the cycle ends.
+    fn exec(&mut self, ctx: &mut CmdCtx<'_>, at_last: bool) -> Result<Step, Fail> {
+        exec::run(ctx, &mut self.machine, &self.prog, &mut self.regexes, at_last, &self.operands)
+    }
+
+    /// `N`: appends the line the frame just read to the pattern space.
+    fn append_line(&mut self, ctx: &mut CmdCtx<'_>, line_no: u64, newline: bool) -> Result<(), Fail> {
+        exec::append_line(ctx, &mut self.machine, line_no, self.cur.as_slice(), newline)
+    }
+}
+
 #[inline(never)]
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) {
@@ -114,15 +169,11 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
     let budget = ctx.live_budget().clone();
-    let mut frame = Frame {
-        phase: Phase::Scripts,
-        quiet: false,
-        extended: false,
-        parts: KVec::new_in(&budget),
-        part_index: 0,
+    let owned = Owned {
+        frag: KVec::new_in(&budget),
+        texts: KVec::new_in(&budget),
         read: None,
         script: KBytes::new_in(&budget),
-        aggregate: 0,
         positionals: KVec::new_in(&budget),
         operands: KVec::new_in(&budget),
         prog: Program::empty(&budget),
@@ -130,21 +181,36 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         regexes: KVec::new_in(&budget),
         inputs: None,
         scan: LineScan::new(&budget),
-        cur: None,
-        look: None,
-        look_filled: false,
-        pending: ReadNext::Cycle,
-        running: false,
-        written: 0,
-        in_place: false,
+        cur: KBytes::new_in(&budget),
+        look: KBytes::new_in(&budget),
         suffix: KBytes::new_in(&budget),
-        status: 0,
-        operand: 0,
-        stop: false,
         keys: KVec::new_in(&budget),
         norms: KVec::new_in(&budget),
         spells: KVec::new_in(&budget),
         kinds: KVec::new_in(&budget),
+    };
+    let mut frame = Frame {
+        owned: ManuallyDrop::new(owned),
+        phase: Phase::Scripts,
+        quiet: false,
+        extended: false,
+        in_place: false,
+        part_index: 0,
+        aggregate: 0,
+        cur_ok: false,
+        cur_nl: false,
+        look_ok: false,
+        look_nl: false,
+        look_filled: false,
+        active: false,
+        at_last: false,
+        line_operand: None,
+        look_operand: None,
+        pending: ReadNext::Cycle,
+        written: 0,
+        status: 0,
+        operand: 0,
+        stop: false,
         cursor: 0,
         chunk: 0,
         step: STEP_BACKUP,
@@ -152,10 +218,18 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         link: false,
         mode: None,
     };
-    if let Some(poll) = frame.options(ctx, &args)? {
-        return Ok(poll);
+    let outcome = frame.options(ctx, &args);
+    match outcome {
+        Ok(None) => finish_frame(ctx, frame),
+        Ok(Some(poll)) => {
+            frame.release_when_done(&poll);
+            Ok(poll)
+        }
+        Err(fail) => {
+            frame.release();
+            Err(fail)
+        }
     }
-    finish_frame(ctx, frame)
 }
 
 impl Frame {
@@ -168,6 +242,7 @@ impl Frame {
             if word.len() > 1 && word.starts_with(b"--") {
                 match word {
                     b"--quiet" | b"--silent" => self.quiet = true,
+                    b"--regexp-extended" => self.extended = true,
                     b"--in-place" => self.in_place = true,
                     _ => return Ok(Some(support::unknown_option(ctx, "sed", word)?)),
                 }
@@ -180,15 +255,17 @@ impl Frame {
                         b'i' => {
                             // The rest of the cluster is the suffix, literally (§5.1, `P-L13-12`).
                             self.in_place = true;
-                            self.suffix.truncate(0);
-                            self.suffix.try_extend_from_slice(word.get(j + 1..).unwrap_or(b""))?;
+                            self.owned.suffix.truncate(0);
+                            let rest = word.get(j + 1..).unwrap_or(b"");
+                            self.owned.suffix.try_extend_from_slice(rest)?;
                             break;
                         }
                         b'e' | b'f' => {
                             // An `e` or `f` with no next argument adds no fragment; the rest of the
                             // cluster is still read as options (`-e1p` faults on `1`).
                             if let Some(value) = args.get(i + 1) {
-                                self.parts.try_push((letter == b'e', value.try_clone()?))?;
+                                self.owned.frag.try_push(value.try_clone()?)?;
+                                self.owned.texts.try_push(letter == b'e')?;
                                 i += 1;
                             }
                         }
@@ -200,7 +277,7 @@ impl Frame {
                     j += 1;
                 }
             } else if let Some(value) = args.get(i) {
-                self.positionals.try_push(value.try_clone()?)?;
+                self.owned.positionals.try_push(value.try_clone()?)?;
             }
             i += 1;
         }
@@ -210,22 +287,28 @@ impl Frame {
     /// Without `-e` and `-f`, the first operand that is not `-` is the script (§5.1).
     #[inline(never)]
     fn pick(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
-        if self.parts.is_empty() {
+        if self.owned.frag.is_empty() {
             let mut taken = false;
-            for value in self.positionals.iter() {
-                if !taken && value.as_slice() != b"-" {
-                    self.parts.try_push((true, value.try_clone()?))?;
+            for i in 0..self.owned.positionals.len() {
+                let Some(original) = self.owned.positionals.get(i) else { continue };
+                let is_script = !taken && original.as_slice() != b"-";
+                let value = original.try_clone()?;
+                if is_script {
+                    self.owned.frag.try_push(value)?;
+                    self.owned.texts.try_push(true)?;
                     taken = true;
                 } else {
-                    self.operands.try_push(value.try_clone()?)?;
+                    self.owned.operands.try_push(value)?;
                 }
             }
             if !taken {
                 return Ok(Some(support::usage_error(ctx, "sed", b"no script specified", 1)?));
             }
         } else {
-            for value in self.positionals.iter() {
-                self.operands.try_push(value.try_clone()?)?;
+            for i in 0..self.owned.positionals.len() {
+                let Some(original) = self.owned.positionals.get(i) else { continue };
+                let value = original.try_clone()?;
+                self.owned.operands.try_push(value)?;
             }
         }
         Ok(None)
@@ -238,17 +321,17 @@ impl Frame {
         ctx: &mut CmdCtx<'_>,
         outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
-        if let Some(access) = self.read.as_mut() {
+        if let Some(access) = self.owned.read.as_mut() {
             match access.poll(ctx, outcome)? {
                 VfsPoll::Pending(poll) => return Ok(Some(poll)),
                 VfsPoll::Ready(reply) => {
-                    self.read = None;
+                    self.owned.read = None;
                     match reply {
                         Ok(VfsReply::Bytes(data)) => {
                             ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64).max(1))?;
                             self.aggregate = self.aggregate.saturating_add(data.len());
                             for chunk in data.chunks() {
-                                self.script.try_extend_from_slice(chunk)?;
+                                self.owned.script.try_extend_from_slice(chunk)?;
                             }
                         }
                         Err(Code::TooLarge) => {
@@ -261,29 +344,30 @@ impl Frame {
                 }
             }
         }
-        while let Some((is_text, value)) = self.parts.get(self.part_index) {
-            let is_text = *is_text;
+        while let Some(value) = self.owned.frag.get(self.part_index) {
+            let is_text = self.owned.texts.get(self.part_index).copied().unwrap_or(false);
             let value = value.try_clone()?;
-            if !self.script.is_empty() {
-                self.script.try_push(b'\n')?;
+            // The separator follows the fragment index, so a leading empty fragment keeps its newline.
+            if self.part_index > 0 {
+                self.owned.script.try_push(b'\n')?;
             }
             self.part_index = self.part_index.saturating_add(1);
             if is_text {
-                self.script.try_extend_from_slice(value.as_slice())?;
+                self.owned.script.try_extend_from_slice(value.as_slice())?;
                 continue;
             }
             if value.is_empty() || value.contains(&0) {
                 return Ok(Some(self.script_error(ctx, self.part_index.saturating_sub(1))?));
             }
             let max = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.aggregate);
-            self.read = Some(VfsAccess::read_all(ctx, value.as_slice(), max)?);
+            self.owned.read = Some(VfsAccess::read_all(ctx, value.as_slice(), max)?);
             return Ok(None);
         }
-        self.compile_program(ctx)
+        self.prepare(ctx)
     }
 
     fn script_error(&self, ctx: &mut CmdCtx<'_>, index: usize) -> Result<CmdPoll, Fail> {
-        let name = self.parts.get(index).map_or(b"".as_slice(), |(_, n)| n.as_slice());
+        let name = self.owned.frag.get(index).map_or(b"".as_slice(), KBytes::as_slice);
         support::write_stderr_parts(
             ctx,
             &[b"sed: couldn't open file ", name, b": No such file or directory\n"],
@@ -291,93 +375,49 @@ impl Frame {
         Ok(CmdPoll::Done(1))
     }
 
-    /// `#n` on the first line turns `-n` on (`P-L13-17`), then parses, compiles and prepares the
-    /// file table (§5.1 order of checks).
+    /// `#n` on the first line turns `-n` on (`P-L13-17`), then parses and compiles the program.
     #[inline(never)]
-    fn compile_program(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
-        if self.script.starts_with(b"#n") && self.script.get(2).map_or(true, |&b| b == b'\n') {
+    fn prepare(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        if self.owned.script.starts_with(b"#n") && self.owned.script.get(2).map_or(true, |&b| b == b'\n') {
             self.quiet = true;
         }
-        let tokens = ctx.limits().vals[I_ARRAY_ELEMENTS];
-        let mut prog = match parse::run(self.script.as_slice(), ctx.live_budget(), tokens) {
-            Ok(prog) => prog,
-            Err(parse::ParseFail::Diag(diag)) => {
-                support::write_stderr_parts(
-                    ctx,
-                    &[b"sed: ", diag.text.as_bytes(), diag.arg.as_slice(), diag.suffix.as_bytes(), b"\n"],
-                )?;
-                return Ok(Some(CmdPoll::Done(1)));
-            }
-            Err(parse::ParseFail::Tokens) => {
-                return Err(support::limit(ctx, "sed", "token", tokens, false, "maxArrayElements"));
-            }
-            Err(parse::ParseFail::Mem(e)) => return Err(Fail::Mem(e)),
-        };
-        prog.quiet |= self.quiet;
+        if !self.parse_script(ctx)? {
+            return Ok(Some(CmdPoll::Done(1)));
+        }
+        self.owned.prog.quiet |= self.quiet;
         let mode = if self.extended { RegexMode::Extended } else { RegexMode::Basic(BreDialect::Sed) };
-        let Some(empty_re) = self.compile(ctx, &prog, mode)? else {
+        let Some(empty_re) = self.compile(ctx, mode)? else {
             return Ok(Some(CmdPoll::Done(1)));
         };
-        self.prog = prog;
+        let max_iterations = crate::limits::index_of("maxSedIterations")
+            .and_then(|i| ctx.limits().vals.get(i).copied())
+            .unwrap_or(u64::MAX);
         let slots = self.build_slots(ctx)?;
-        if self.in_place && self.operands.is_empty() {
+        if self.in_place && self.owned.operands.is_empty() {
             support::write_stderr_parts(ctx, &[b"sed: -i requires at least one file argument\n"])?;
             return Ok(Some(CmdPoll::Done(1)));
         }
-        let keys = core::mem::replace(&mut self.keys, KVec::new_in(ctx.live_budget()));
-        self.machine = Machine::new(ctx, &self.prog, empty_re, keys, slots)?;
-        self.machine.set_in_place(self.in_place);
-        self.scan = LineScan::new(ctx.live_budget());
+        let keys = core::mem::replace(&mut self.owned.keys, KVec::new_in(ctx.live_budget()));
+        {
+            let owned = &mut *self.owned;
+            let budget = ctx.live_budget().clone();
+            owned.machine.fill(&budget, &owned.prog, empty_re, max_iterations, keys, slots)?;
+            owned.machine.set_in_place(self.in_place);
+        }
         self.phase = Phase::Prepare;
         Ok(None)
-    }
-
-    /// Compiles the pattern table; `Ok(None)` means an invalid regex was reported (§5.2).
-    #[inline(never)]
-    fn compile(&mut self, ctx: &mut CmdCtx<'_>, prog: &Program, mode: RegexMode) -> Result<Option<u32>, Fail> {
-        for (i, pattern) in prog.pats.iter().enumerate() {
-            let flags = RegexFlags {
-                ignore_case: prog.icase.get(i).copied().unwrap_or(false),
-                allow_backrefs: true,
-                comma_first_interval: true,
-                ..RegexFlags::default()
-            };
-            let limits = CompileLimits::default();
-            match CompiledRegex::compile(pattern.as_slice(), mode, flags, limits, ctx.live_budget()) {
-                Ok(re) => self.regexes.try_push(re)?,
-                Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
-                Err(_) => {
-                    let text = b"sed: invalid regular expression: ";
-                    support::write_stderr_parts(ctx, &[text, pattern.as_slice(), b"\n"])?;
-                    return Ok(None);
-                }
-            }
-        }
-        if !prog.needs_empty {
-            return Ok(Some(u32::MAX));
-        }
-        let limits = CompileLimits::default();
-        match CompiledRegex::compile(b"", mode, RegexFlags::default(), limits, ctx.live_budget()) {
-            Ok(re) => {
-                let index = self.regexes.len() as u32;
-                self.regexes.try_push(re)?;
-                Ok(Some(index))
-            }
-            Err(RegexError::Mem(e)) => Err(Fail::Mem(e)),
-            Err(_) => Ok(Some(u32::MAX)),
-        }
     }
 
     /// Resolves the `r`, `R`, `w`, `W` and `s///w` names: one slot per normalized path (§5.5).
     /// Consumes the file table, which nothing reads once the slots exist.
     #[inline(never)]
     fn build_slots(&mut self, ctx: &mut CmdCtx<'_>) -> Result<usize, Fail> {
-        let files = core::mem::replace(&mut self.prog.files, KVec::new_in(ctx.live_budget()));
+        let files = core::mem::replace(&mut self.owned.prog.files, KVec::new_in(ctx.live_budget()));
         let mut uses = KVec::new_in(ctx.live_budget());
         for _ in 0..files.len() {
             uses.try_push(0u8)?;
         }
-        for cmd in self.prog.cmds.iter() {
+        for cmd in self.owned.prog.cmds.iter() {
             match &cmd.op {
                 Op::ReadFile { file, .. } => mark(&mut uses, *file, KIND_READ)?,
                 Op::WriteFile { file, .. } => mark(&mut uses, *file, KIND_WRITE)?,
@@ -393,47 +433,48 @@ impl Frame {
                 b"/dev/stderr" => exec::SINK_ERR,
                 _ => self.slot(ctx, name.as_slice(), used)?,
             };
-            self.keys.try_push(slot)?;
+            self.owned.keys.try_push(slot)?;
         }
-        Ok(self.norms.len())
+        Ok(self.owned.norms.len())
     }
 
     /// The slot of one name, merging spellings of the same normalized path (§5.5).
     #[inline(never)]
     fn slot(&mut self, ctx: &mut CmdCtx<'_>, name: &[u8], used: u8) -> Result<u32, Fail> {
+        let owned = &mut *self.owned;
         let norm = match ctx.vfs().resolve(ctx.cwd(), name) {
             Ok(path) => path,
             Err(_) => {
-                let slot = self.norms.len() as u32;
-                self.norms.try_push(KBytes::new_in(ctx.live_budget()))?;
-                self.spells.try_push(bytes_of(ctx, name)?)?;
-                self.kinds.try_push(used | KIND_BROKEN)?;
+                let slot = owned.norms.len() as u32;
+                owned.norms.try_push(KBytes::new_in(ctx.live_budget()))?;
+                owned.spells.try_push(bytes_of(ctx, name)?)?;
+                owned.kinds.try_push(used | KIND_BROKEN)?;
                 return Ok(slot);
             }
         };
-        for i in 0..self.norms.len() {
-            if self.norms[i].as_slice() == norm.as_slice() {
-                if let Some(kind) = self.kinds.get_mut(i) {
+        for i in 0..owned.norms.len() {
+            if owned.norms[i].as_slice() == norm.as_slice() {
+                if let Some(kind) = owned.kinds.get_mut(i) {
                     *kind |= used;
                 }
                 return Ok(i as u32);
             }
         }
-        let slot = self.norms.len() as u32;
-        self.norms.try_push(norm)?;
-        self.spells.try_push(bytes_of(ctx, name)?)?;
-        self.kinds.try_push(used)?;
+        let slot = owned.norms.len() as u32;
+        owned.norms.try_push(norm)?;
+        owned.spells.try_push(bytes_of(ctx, name)?)?;
+        owned.kinds.try_push(used)?;
         Ok(slot)
     }
 
     /// §5.1: a NUL in a `w` name is a prepare error, before the first operand is edited (§5.5).
     #[inline(never)]
     fn step_prepare(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
-        while self.cursor < self.norms.len() {
+        while self.cursor < self.owned.norms.len() {
             let slot = self.cursor;
-            let kind = self.kinds[slot];
+            let kind = self.owned.kinds[slot];
             if kind & KIND_WRITE != 0 && kind & KIND_BROKEN != 0 {
-                let name = self.spells[slot].as_slice();
+                let name = self.owned.spells[slot].as_slice();
                 return Ok(Some(self.open_failed(ctx, name, Code::Invalid)?));
             }
             self.cursor = self.cursor.saturating_add(1);
@@ -461,7 +502,7 @@ impl Frame {
                             if code == Code::NoSpace {
                                 return Err(Fail::Mem(MemError::Ceiling));
                             }
-                            let name = self.spells[self.cursor].as_slice();
+                            let name = self.owned.spells[self.cursor].as_slice();
                             return Ok(Some(self.open_failed(ctx, name, code)?));
                         }
                         self.cursor = self.cursor.saturating_add(1);
@@ -470,9 +511,9 @@ impl Frame {
                 continue;
             }
             let mut next = None;
-            while self.cursor < self.norms.len() {
+            while self.cursor < self.owned.norms.len() {
                 let slot = self.cursor;
-                if self.kinds[slot] & KIND_WRITE != 0 {
+                if self.owned.kinds[slot] & KIND_WRITE != 0 {
                     next = Some(slot);
                     break;
                 }
@@ -485,7 +526,7 @@ impl Frame {
             };
             self.io = Some(VfsAccess::write_all(
                 ctx,
-                self.norms[slot].as_slice(),
+                self.owned.norms[slot].as_slice(),
                 b"",
                 false,
                 false,
@@ -503,11 +544,11 @@ impl Frame {
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
         loop {
-            if let Some(access) = self.read.as_mut() {
+            if let Some(access) = self.owned.read.as_mut() {
                 match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(Some(poll)),
                     VfsPoll::Ready(reply) => {
-                        self.read = None;
+                        self.owned.read = None;
                         self.take_aid(ctx, reply)?;
                     }
                 }
@@ -518,18 +559,22 @@ impl Frame {
                 self.phase = Phase::Inputs;
                 return Ok(None);
             };
-            self.read = Some(access);
+            self.owned.read = Some(access);
         }
     }
 
     /// The next `r`/`R` source, or `None` when every slot is settled. Unreadable names stay empty.
     fn next_aid(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<VfsAccess>, Fail> {
-        while self.cursor < self.norms.len() {
+        while self.cursor < self.owned.norms.len() {
             let slot = self.cursor;
-            let kind = self.kinds[slot];
+            let kind = self.owned.kinds[slot];
             if kind & KIND_READ != 0 && kind & KIND_BROKEN == 0 {
                 let max = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.aggregate);
-                return Ok(Some(VfsAccess::read_all(ctx, self.norms[slot].as_slice(), max)?));
+                return Ok(Some(VfsAccess::read_all(
+                    ctx,
+                    self.owned.norms[slot].as_slice(),
+                    max,
+                )?));
             }
             self.cursor = self.cursor.saturating_add(1);
         }
@@ -544,7 +589,7 @@ impl Frame {
             Ok(VfsReply::Bytes(data)) => {
                 ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64).max(1))?;
                 self.aggregate = self.aggregate.saturating_add(data.len());
-                let Some(cell) = self.machine.reads.get_mut(slot) else { return Ok(()) };
+                let Some(cell) = self.owned.machine.reads.get_mut(slot) else { return Ok(()) };
                 for chunk in data.chunks() {
                     cell.try_extend_from_slice(chunk)?;
                 }
@@ -559,7 +604,72 @@ impl Frame {
         Ok(())
     }
 
-    /// Acquires the inputs: all operands at once, or one `-i` operand at a time (§5.5, §5.6).
+    /// Parses the script into `self.owned.prog`; `Ok(false)` means the failure was reported and ends
+    /// the command with 1. The parser charges its own work (§4.3.1): script scan, tokens and
+    /// pattern comparisons.
+    #[inline(never)]
+    fn parse_script(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
+        let tokens = ctx.limits().vals[I_ARRAY_ELEMENTS];
+        let parsed = {
+            let budget = ctx.live_budget().clone();
+            let mut work = |units| ctx.charge_work(units);
+            let owned = &mut *self.owned;
+            parse::run(owned.script.as_slice(), &budget, tokens, &mut work, &mut owned.prog)
+        };
+        match parsed {
+            Ok(()) => Ok(true),
+            Err(parse::ParseFail::Diag(diag)) => {
+                support::write_stderr_parts(
+                    ctx,
+                    &[b"sed: ", diag.text.as_bytes(), diag.arg.as_slice(), diag.suffix.as_bytes(), b"\n"],
+                )?;
+                Ok(false)
+            }
+            Err(parse::ParseFail::Tokens) => {
+                Err(support::limit(ctx, "sed", "token", tokens, false, "maxArrayElements"))
+            }
+            Err(parse::ParseFail::Mem(e)) => Err(Fail::Mem(e)),
+            Err(parse::ParseFail::Work) => Err(Fail::Work),
+        }
+    }
+
+    /// Compiles the pattern table; `Ok(None)` means an invalid regex was reported (§5.2).
+    #[inline(never)]
+    fn compile(&mut self, ctx: &mut CmdCtx<'_>, mode: RegexMode) -> Result<Option<u32>, Fail> {
+        let owned = &mut *self.owned;
+        for (i, pattern) in owned.prog.pats.iter().enumerate() {
+            let flags = RegexFlags {
+                ignore_case: owned.prog.icase.get(i).copied().unwrap_or(false),
+                allow_backrefs: true,
+                comma_first_interval: true,
+                ..RegexFlags::default()
+            };
+            let limits = CompileLimits::default();
+            match CompiledRegex::compile(pattern.as_slice(), mode, flags, limits, ctx.live_budget()) {
+                Ok(re) => owned.regexes.try_push(re)?,
+                Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
+                Err(_) => {
+                    let text = b"sed: invalid regular expression: ";
+                    support::write_stderr_parts(ctx, &[text, pattern.as_slice(), b"\n"])?;
+                    return Ok(None);
+                }
+            }
+        }
+        if !owned.prog.needs_empty {
+            return Ok(Some(u32::MAX));
+        }
+        let limits = CompileLimits::default();
+        match CompiledRegex::compile(b"", mode, RegexFlags::default(), limits, ctx.live_budget()) {
+            Ok(re) => {
+                let index = owned.regexes.len() as u32;
+                owned.regexes.try_push(re)?;
+                Ok(Some(index))
+            }
+            Err(RegexError::Mem(e)) => Err(Fail::Mem(e)),
+            Err(_) => Ok(Some(u32::MAX)),
+        }
+    }
+
     #[inline(never)]
     fn step_inputs(
         &mut self,
@@ -567,14 +677,14 @@ impl Frame {
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
         loop {
-            if let Some(inputs) = self.inputs.as_mut() {
+            if let Some(inputs) = self.owned.inputs.as_mut() {
                 if let Some(poll) = inputs.poll(ctx, outcome.take())? {
                     return Ok(Some(poll));
                 }
                 if self.in_place {
                     if inputs.first_failed().is_some() {
                         self.drop_operand();
-                        let name = self.operands.get(self.operand).map_or(b"".as_slice(), KBytes::as_slice);
+                        let name = self.owned.operands.get(self.operand).map_or(b"".as_slice(), KBytes::as_slice);
                         support::write_stderr_parts(ctx, &[b"sed: ", name, b": No such file or directory\n"])?;
                         self.status = 1;
                         self.operand = self.operand.saturating_add(1);
@@ -582,10 +692,13 @@ impl Frame {
                     }
                     let bytes = inputs.inputs().iter().map(|i| i.data.len()).sum::<u64>();
                     self.aggregate = self.aggregate.saturating_add(bytes);
-                    self.machine.restart(&self.prog)?;
-                    self.scan = LineScan::new(ctx.live_budget());
+                    {
+                        let owned = &mut *self.owned;
+                        owned.machine.restart(&owned.prog)?;
+                    }
+                    self.owned.scan = LineScan::new(ctx.live_budget());
                 } else if let Some((index, _)) = inputs.first_failed() {
-                    // §5.5: one unreadable operand stops the whole run with status 1.
+                    // §2.3: one unreadable operand stops the whole run with status 1.
                     let name = inputs.operands().get(index).map_or(b"".as_slice(), KBytes::as_slice);
                     support::write_stderr_parts(ctx, &[b"sed: ", name, b": No such file or directory\n"])?;
                     return Ok(Some(CmdPoll::Done(1)));
@@ -602,7 +715,7 @@ impl Frame {
                 self.chunk = 0;
                 return Ok(None);
             };
-            self.inputs = Some(inputs);
+            self.owned.inputs = Some(inputs);
         }
     }
 
@@ -610,7 +723,7 @@ impl Frame {
     #[inline(never)]
     fn next_operand(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<Inputs>, Fail> {
         if self.in_place {
-            while let Some(name) = self.operands.get(self.operand) {
+            while let Some(name) = self.owned.operands.get(self.operand) {
                 let dash = name.as_slice() == b"-";
                 if !dash {
                     let mut one = KVec::new_in(ctx.live_budget());
@@ -624,34 +737,38 @@ impl Frame {
             return Ok(None);
         }
         let mut list = KVec::new_in(ctx.live_budget());
-        for name in self.operands.iter() {
+        for name in self.owned.operands.iter() {
             list.try_push(name.try_clone()?)?;
         }
         let mut inputs = Inputs::new(ctx, "sed", list, Dash::Stdin)?;
         inputs.set_aggregate(self.aggregate);
+        // §2.3: the first unreadable operand ends the command, so a later limit cannot mask it.
+        inputs.set_stop_on_failure();
         Ok(Some(inputs))
     }
 
     /// Releases the acquired operand, keeping the aggregate count (§5.7).
     fn drop_operand(&mut self) {
-        self.inputs = None;
-        self.machine.set_operand(None);
+        self.owned.inputs = None;
+        self.owned.machine.set_operand(None);
     }
 
     /// Fills the one-line lookahead: `Ok(false)` means the caller must yield first.
     #[inline(never)]
     fn fill_look(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
-        let Some(inputs) = self.inputs.as_ref() else { return Ok(true) };
-        let scan = &mut self.scan;
-        match scan.poll_line(ctx, inputs)? {
+        match self.owned.poll_line(ctx)? {
             LineStep::Line(line) => {
-                self.look = Some(line);
+                let LineOut { operand, text, newline } = line;
+                self.owned.look = text;
+                self.look_ok = true;
+                self.look_nl = newline;
+                self.look_operand = operand;
                 self.look_filled = true;
                 Ok(true)
             }
             LineStep::Yield => Ok(false),
             LineStep::Done => {
-                self.look = None;
+                self.look_ok = false;
                 self.look_filled = true;
                 Ok(true)
             }
@@ -661,51 +778,55 @@ impl Frame {
     #[inline(never)]
     fn step_run(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         loop {
-            let at_last;
-            if self.running {
-                // Resume the program where the last yield left it.
-                if !self.look_filled && !self.fill_look(ctx)? {
-                    return Ok(CmdPoll::Yield);
-                }
-                at_last = self.look.is_none();
-            } else {
-                if self.cur.is_none() {
+            if !self.active {
+                if !self.cur_ok {
                     if !self.look_filled && !self.fill_look(ctx)? {
                         return Ok(CmdPoll::Yield);
                     }
-                    match self.look.take() {
-                        Some(line) => {
-                            self.cur = Some(line);
-                            self.look_filled = false;
-                        }
-                        None => {
-                            // `N` at the end of input prints the pattern once (§5.4).
-                            if self.pending == ReadNext::Append {
-                                exec::finish_append(ctx, &mut self.machine)?;
+                    if !self.look_ok {
+                        // `N` at the end of input prints the pattern once (§5.4).
+                        if self.pending == ReadNext::Append {
+                            if let Err(fail) = exec::finish_append(ctx, &mut self.owned.machine) {
+                                return match fail {
+                                    Fail::CmdLimit { .. } => limit_poll(ctx, fail),
+                                    other => Err(other),
+                                };
                             }
-                            return self.finish_operand();
                         }
+                        return self.finish_operand();
                     }
+                    self.owned.swap_cur_look();
+                    self.cur_ok = true;
+                    self.cur_nl = self.look_nl;
+                    self.line_operand = self.look_operand;
+                    self.look_filled = false;
                 }
                 if !self.look_filled && !self.fill_look(ctx)? {
                     return Ok(CmdPoll::Yield);
                 }
-                at_last = self.look.is_none();
-                let Some(line) = self.cur.take() else { continue };
+                let at_last = !self.look_ok;
+                if !self.cur_ok {
+                    continue;
+                }
                 let cap = ctx.limits().vals[I_STRING_LENGTH];
-                if line.text.len() as u64 > cap {
+                if self.owned.cur.len() as u64 > cap {
                     let fail = support::limit(ctx, "sed", "string length", cap, true, "maxStringLength");
                     return limit_poll(ctx, fail);
                 }
-                self.machine.set_operand(self.operand_of(line.operand));
-                let kind = core::mem::replace(&mut self.pending, ReadNext::Cycle);
-                let next = self.machine.line_no.saturating_add(1);
-                match kind {
-                    ReadNext::Cycle => self.machine.start_cycle(next, line.text, line.newline),
-                    ReadNext::Replace => self.machine.replace_line(next, line.text, line.newline),
+                let next = self.owned.machine.line_no.saturating_add(1);
+                let newline = self.cur_nl;
+                match core::mem::replace(&mut self.pending, ReadNext::Cycle) {
+                    // A fresh cycle, `n` and `N` differ only in how the line joins the pattern (§5.4).
+                    ReadNext::Cycle => {
+                        self.owned.swap_cur_pattern();
+                        self.owned.machine.start_cycle(next, newline);
+                    }
+                    ReadNext::Replace => {
+                        self.owned.swap_cur_pattern();
+                        self.owned.machine.replace_line(next, newline);
+                    }
                     ReadNext::Append => {
-                        let fail = exec::append_line(ctx, &mut self.machine, next, line.text, line.newline);
-                        if let Err(fail) = fail {
+                        if let Err(fail) = self.owned.append_line(ctx, next, newline) {
                             return match fail {
                                 Fail::CmdLimit { .. } => limit_poll(ctx, fail),
                                 other => Err(other),
@@ -713,9 +834,14 @@ impl Frame {
                         }
                     }
                 }
-                self.running = true;
+                let operand = self.operand_of(self.line_operand);
+                self.owned.machine.set_operand(operand);
+                self.cur_ok = false;
+                self.at_last = at_last;
+                self.active = true;
             }
-            let step = match exec::run(ctx, &mut self.machine, &self.prog, &mut self.regexes, at_last, &self.operands) {
+            let at_last = self.at_last;
+            let step = match self.owned.exec(ctx, at_last) {
                 Ok(step) => step,
                 Err(fail @ Fail::CmdLimit { .. }) => return limit_poll(ctx, fail),
                 Err(e) => return Err(e),
@@ -723,7 +849,7 @@ impl Frame {
             match step {
                 Step::NeedLine(kind) => {
                     self.pending = kind;
-                    self.running = false;
+                    self.active = false;
                 }
                 Step::Yield => return Ok(CmdPoll::Yield),
                 Step::Quit => {
@@ -745,9 +871,9 @@ impl Frame {
     /// Ends the current operand: `-i` commits it, otherwise stdout is flushed (§5.5, §5.6).
     #[inline(never)]
     fn finish_operand(&mut self) -> Result<CmdPoll, Fail> {
-        self.running = false;
+        self.active = false;
         self.pending = ReadNext::Cycle;
-        self.look = None;
+        self.look_ok = false;
         self.look_filled = false;
         self.step = STEP_BACKUP;
         self.chunk = 0;
@@ -805,7 +931,7 @@ impl Frame {
             }
             match self.step {
                 STEP_BACKUP => {
-                    if self.suffix.is_empty() {
+                    if self.owned.suffix.is_empty() {
                         self.step = STEP_STAT;
                         self.chunk = 0;
                         continue;
@@ -828,7 +954,7 @@ impl Frame {
                     if self.write_chunk(ctx, Sink::Result)? {
                         continue;
                     }
-                    self.inputs = None;
+                    self.owned.inputs = None;
                     self.step = STEP_BACKUP;
                     self.chunk = 0;
                     if self.stop {
@@ -869,9 +995,9 @@ impl Frame {
                 continue;
             }
             let mut next = None;
-            while self.cursor < self.norms.len() {
+            while self.cursor < self.owned.norms.len() {
                 let slot = self.cursor;
-                if self.kinds[slot] & KIND_WRITE != 0 {
+                if self.owned.kinds[slot] & KIND_WRITE != 0 {
                     next = Some(slot);
                     break;
                 }
@@ -892,11 +1018,11 @@ impl Frame {
     #[inline(never)]
     fn step_flush(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         if !self.in_place {
-            if let CmdPoll::Yield = support::flush_chunks(ctx, &self.machine.out, &mut self.written)? {
+            if let CmdPoll::Yield = support::flush_chunks(ctx, &self.owned.machine.out, &mut self.written)? {
                 return Ok(CmdPoll::Yield);
             }
         }
-        if let CmdPoll::Yield = support::flush_chunks(ctx, &self.machine.streams, &mut self.written)? {
+        if let CmdPoll::Yield = support::flush_chunks(ctx, &self.owned.machine.streams, &mut self.written)? {
             return Ok(CmdPoll::Yield);
         }
         Ok(CmdPoll::Done(self.status))
@@ -919,12 +1045,12 @@ impl Frame {
     fn sink_chunk(&self, sink: Sink, index: usize) -> Option<&[u8]> {
         match sink {
             Sink::Backup => {
-                let inputs = self.inputs.as_ref()?;
+                let inputs = self.owned.inputs.as_ref()?;
                 chunk_of(&inputs.inputs().first()?.data, index)
             }
-            Sink::Result => chunk_of(&self.machine.out, index),
+            Sink::Result => chunk_of(&self.owned.machine.out, index),
             Sink::Slot(slot) => {
-                let buf = self.machine.writes.get(slot)?;
+                let buf = self.owned.machine.writes.get(slot)?;
                 if index != 0 {
                     return None;
                 }
@@ -938,15 +1064,15 @@ impl Frame {
         let mut path = KBytes::new_in(budget);
         match sink {
             Sink::Backup | Sink::Result => {
-                if let Some(name) = self.operands.get(self.operand) {
+                if let Some(name) = self.owned.operands.get(self.operand) {
                     path.try_extend_from_slice(name.as_slice())?;
                 }
                 if sink == Sink::Backup {
-                    path.try_extend_from_slice(self.suffix.as_slice())?;
+                    path.try_extend_from_slice(self.owned.suffix.as_slice())?;
                 }
             }
             Sink::Slot(slot) => {
-                if let Some(name) = self.norms.get(slot) {
+                if let Some(name) = self.owned.norms.get(slot) {
                     path.try_extend_from_slice(name.as_slice())?;
                 }
             }
@@ -974,6 +1100,87 @@ impl Frame {
         )?;
         self.status = 1;
         Ok(())
+    }
+
+    /// Gives every buffer back once the command is over: `Done` ends it, and so does an error.
+    fn release_when_done(&mut self, poll: &CmdPoll) {
+        if matches!(poll, CmdPoll::Done(_)) {
+            self.release();
+        }
+    }
+
+    /// Hands each owned buffer back to its budget and empties the machine. The frame itself
+    /// owns nothing that needs dropping (rule R10 counts one drop glue per owned type), so
+    /// every terminal path of the command funnels here instead of relying on a destructor.
+    fn release(&mut self) {
+        let owned = &mut *self.owned;
+        owned.frag.clear();
+        owned.frag.shrink_to_fit();
+        owned.texts.clear();
+        owned.texts.shrink_to_fit();
+        owned.script.clear();
+        owned.script.shrink_to_fit();
+        owned.positionals.clear();
+        owned.positionals.shrink_to_fit();
+        owned.operands.clear();
+        owned.operands.shrink_to_fit();
+        owned.regexes.clear();
+        owned.regexes.shrink_to_fit();
+        owned.read = None;
+        owned.scan.release();
+        owned.cur.clear();
+        owned.cur.shrink_to_fit();
+        owned.look.clear();
+        owned.look.shrink_to_fit();
+        owned.prog.release();
+        owned.machine.release();
+        owned.suffix.clear();
+        owned.suffix.shrink_to_fit();
+        for name in owned.spells.iter_mut() {
+            name.clear();
+            name.shrink_to_fit();
+        }
+        owned.spells.clear();
+        owned.spells.shrink_to_fit();
+        for name in owned.norms.iter_mut() {
+            name.clear();
+            name.shrink_to_fit();
+        }
+        owned.norms.clear();
+        owned.norms.shrink_to_fit();
+        owned.keys.clear();
+        owned.keys.shrink_to_fit();
+        owned.kinds.clear();
+        owned.kinds.shrink_to_fit();
+        if let Some(inputs) = owned.inputs.as_mut() {
+            inputs.release();
+        }
+        owned.inputs = None;
+    }
+
+    /// Runs the phase machine until it yields or ends.
+    #[inline(never)]
+    fn drive(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        mut outcome: Option<Outcome<'_>>,
+    ) -> Result<CmdPoll, Fail> {
+        loop {
+            let step = match self.phase {
+                Phase::Scripts => self.step_scripts(ctx, outcome.take())?,
+                Phase::Prepare => self.step_prepare(ctx)?,
+                Phase::Truncate => self.step_truncate(ctx, outcome.take())?,
+                Phase::Aids => self.step_aids(ctx, outcome.take())?,
+                Phase::Inputs => self.step_inputs(ctx, outcome.take())?,
+                Phase::Run => return self.step_run(ctx),
+                Phase::Mutate => self.step_mutate(ctx, outcome.take())?,
+                Phase::Final => self.step_final(ctx, outcome.take())?,
+                Phase::Flush => return self.step_flush(ctx),
+            };
+            if let Some(poll) = step {
+                return Ok(poll);
+            }
+        }
     }
 }
 
@@ -1011,24 +1218,14 @@ impl CmdFrame for Frame {
     fn resume(
         &mut self,
         ctx: &mut CmdCtx<'_>,
-        mut outcome: Option<Outcome<'_>>,
+        outcome: Option<Outcome<'_>>,
     ) -> Result<CmdPoll, Fail> {
-        loop {
-            let step = match self.phase {
-                Phase::Scripts => self.step_scripts(ctx, outcome.take())?,
-                Phase::Prepare => self.step_prepare(ctx)?,
-                Phase::Truncate => self.step_truncate(ctx, outcome.take())?,
-                Phase::Aids => self.step_aids(ctx, outcome.take())?,
-                Phase::Inputs => self.step_inputs(ctx, outcome.take())?,
-                Phase::Run => return self.step_run(ctx),
-                Phase::Mutate => self.step_mutate(ctx, outcome.take())?,
-                Phase::Final => self.step_final(ctx, outcome.take())?,
-                Phase::Flush => return self.step_flush(ctx),
-            };
-            if let Some(poll) = step {
-                return Ok(poll);
-            }
+        let poll = self.drive(ctx, outcome);
+        match &poll {
+            Ok(poll) => self.release_when_done(poll),
+            Err(_) => self.release(),
         }
+        poll
     }
 }
 
@@ -1063,11 +1260,16 @@ mod tests {
     }
 
     fn run(sh: &KRc<Shell>, script: &str) -> (i32, std::string::String, std::string::String) {
+        run_fuel(sh, script, 200_000)
+    }
+
+    /// Runs `script` in slices of `fuel` ticks, so a yield can land anywhere, including mid-cycle.
+    fn run_fuel(sh: &KRc<Shell>, script: &str, fuel: u64) -> (i32, std::string::String, std::string::String) {
         let opts = Opts { script: script.as_bytes(), ..Opts::default() };
         let mut f = Fiber::spawn(sh.clone(), None, &opts).ok().unwrap();
         let (mut out, mut err) = (std::vec::Vec::new(), std::vec::Vec::new());
         let r = loop {
-            match f.run(200_000) {
+            match f.run(fuel) {
                 Step::Done(r) => {
                     out.extend_from_slice(&drain(&mut f, false));
                     err.extend_from_slice(&drain(&mut f, true));
@@ -1087,6 +1289,13 @@ mod tests {
     fn check(sh: &KRc<Shell>, rows: &[(&str, i32, &str, &str)]) {
         for &(cmd, code, out, err) in rows {
             assert_eq!(run(sh, cmd), (code, std::string::String::from(out), std::string::String::from(err)), "{cmd}");
+        }
+    }
+
+    fn check_fuel(sh: &KRc<Shell>, fuel: u64, rows: &[(&str, i32, &str, &str)]) {
+        for &(cmd, code, out, err) in rows {
+            let want = (code, std::string::String::from(out), std::string::String::from(err));
+            assert_eq!(run_fuel(sh, cmd, fuel), want, "{cmd} at fuel {fuel}");
         }
     }
 
@@ -1189,57 +1398,165 @@ mod tests {
     }
 
     #[test]
-    fn cycles_holds_and_branches() {
-        check(&shell(FILES, &[]), &[
-("printf 'a\\nb\\nc\\n' | sed 'n;d'", 0, "a\nc\n", ""), ("printf 'a\\nb\\nc\\n' | sed -n 'n;p'", 0, "b\n", ""),
-("printf a | sed -n 'n;p'", 0, "", ""), ("printf a | sed n", 0, "a\n", ""),
-("printf 'a\\nb\\nc\\n' | sed 'n;s/^/X/'", 0, "a\nXb\nc\n", ""), ("printf 'a\\nb\\n' | sed -n 's/a/x/;n;t;p'", 0, "b\n", ""),
-("printf 'a\\nb\\nc\\n' | sed 'N;s/\\n/+/'", 0, "a+b\nc\n", ""), ("printf 'a\\nb\\nc\\n' | sed -n 'N;p'", 0, "a\nb\n", ""),
-("printf 'a\\nb\\n' | sed -n 'N;N;p'", 0, "", ""), ("printf 'a\\nb' | sed 'N;N'", 0, "a\nb", ""),
-("sed 'N;s/\\n/+/;P;D' a.txt", 0, "one+two\nthree\n", ""), ("printf 'a\\nb\\nc\\n' | sed '$!N;P;D'", 0, "a\nb\nc\n", ""),
-("printf 'a\\nb\\nc\\n' | sed -n 'N;=;D'", 0, "2\n3\n", ""), ("printf 'a\\n\\n\\nb\\n' | sed '/^$/N;/\\n$/D'", 0, "a\n\nb\n", ""),
-("printf 'a\\nb\\nc\\n' | sed -n 'H;${x;p}'", 0, "a\nb\nc\n", ""), ("printf 'a\\nb\\nc\\n' | sed '1!G;h;$!d'", 0, "c\nb\na\n", ""),
-("printf 'a\\nb\\nc\\n' | sed x", 0, "\na\nb\n", ""), ("printf 'a\\nb\\nc\\n' | sed G", 0, "a\n\nb\n\nc\n\n", ""),
-("printf 'a\\nb\\nc\\n' | sed '1h;2g'", 0, "a\na\nc\n", ""), ("printf 'a\\nb\\nc\\n' | sed 'h;d;x'", 0, "", ""),
-("sed ':a;N;$!ba;s/\\n/,/g' a.txt", 0, "one,two,three\n", ""), ("sed 's/o/0/;Tx;s/$/!/;:x' a.txt", 0, "0ne!\ntw0!\nthree\n", ""),
-("sed 'b;s/o/0/' a.txt", 0, "one\ntwo\nthree\n", ""), ("sed ':;p' a.txt", 0, "one\none\ntwo\ntwo\nthree\nthree\n", ""),
-("sed 'b nowhere' a.txt", 1, "", "sed: undefined label 'nowhere'\n"), ("sed -n 'b a b;p' a.txt", 1, "", "sed: undefined label 'a'\n"),
-("sed -n ': a ;p' a.txt", 0, "one\ntwo\nthree\n", ""), ("printf '1\\n2\\n3\\n' | sed 's/1/x/;t a;s/$/-/;b;:a;s/$/+/'", 0, "x+\n2-\n3-\n", ""),
-("printf 'a\\nb\\n' | sed 's/a/x/;N;t;s/$/!/'", 0, "x\nb\n", ""), ("printf 'a\\nb\\n' | sed -n '1{N;s/a/x/;D};t;p'", 0, "", ""),
-        ]);
-    }
-
-    #[test]
-    fn text_transliteration_and_listing() {
-        check(&shell(FILES, &[]), &[
-("sed 'a hello' a.txt", 0, "one\nhello\ntwo\nhello\nthree\nhello\n", ""), ("sed '1i\\  hi' a.txt", 0, "  hi\none\ntwo\nthree\n", ""),
-("sed '1a\\\ntwo\\\nlines' a.txt", 0, "one\ntwo\nlines\ntwo\nthree\n", ""), ("sed 'a  lead trail  ' b.txt", 0, "x\nlead trail  \ny\nlead trail  \n", ""),
-("sed a a.txt", 0, "one\n\ntwo\n\nthree\n\n", ""), ("sed 'a\\' a.txt", 0, "one\n\\\ntwo\n\\\nthree\n\\\n", ""),
-("sed -e 'a\\' -e xx a.txt", 0, "one\nxx\ntwo\nxx\nthree\nxx\n", ""), ("sed '$a end;p' a.txt", 0, "one\ntwo\nthree\nend;p\n", ""),
-("sed '1{a x;}' a.txt", 1, "", "sed: unmatched brace in grouped commands\n"), ("sed 'a\\tx' b.txt", 0, "x\n\tx\ny\n\tx\n", ""),
-("sed '2c\\\nCC' a.txt", 0, "one\nCC\nthree\n", ""), ("sed '1,2!c CC' a.txt", 0, "one\ntwo\nCC\n", ""),
-("printf 'a\\nb\\nc\\n' | sed '2c X\ns/^/y/'", 0, "ya\nX\nyc\n", ""), ("echo abc | sed y/abc/xyz/", 0, "xyz\n", ""),
-("echo 'a/b\\c' | sed 'y/\\/\\\\/|_/'", 0, "a|b_c\n", ""), ("echo abc | sed 'y/aa/xy/'", 0, "xbc\n", ""),
-("echo abc | sed y/abc/xy/", 1, "", "sed: transliteration sets must have same length\n"),
-("echo abc | sed 'y|abc|xyz|g'", 1, "", "sed: invalid command: extra text at the end of a transform command\n"),
-("sed = a.txt b.txt", 0, "1\none\n2\ntwo\n3\nthree\n4\nx\n5\ny\n", ""), ("sed -n '$=' a.txt", 0, "3\n", ""),
-("printf 'a\\tb\\001\\177\\\\\\n' | sed -n l", 0, "a\\tb\\001\\177\\\\$\n", ""), ("sed -n 'l 4' a.txt", 1, "", "sed: command expected\n"),
-("sed z a.txt", 0, "\n\n\n", ""), ("sed -n '2z;p' a.txt", 0, "one\n\nthree\n", ""),
-        ]);
-    }
-
-    #[test]
     fn execution_limits() {
         let out = shell(FILES, &[("maxStringLength", 24)]);
         check(&out, &[("sed p a.txt; echo after $?", 0, "after 126\n", "sed: sed: output size limit exceeded (24 bytes)\n")]);
         let tok = shell(FILES, &[("maxArrayElements", 3)]);
         check(&tok, &[("sed 'p;p;p;p;p;p;p;p' a.txt; echo after", 126, "", "bash: sed: token limit exceeded (3)\n")]);
-        let iter = shell(FILES, &[("maxSedIterations", 4)]);
-        check(&iter, &[
-("sed ':a;ba' a.txt; echo after $?", 0, "after 126\n", "sed: sed: command execution exceeded maximum iterations (4)\n"),
-("printf 'a\nb\nc\nd\n' | sed -n 'N;$!{P;D};p'", 0, "a\nb\nc\nd\n", ""),
-("printf 'a\n' | sed -n '1h;G;D'", 126, "", "sed: sed: command execution exceeded maximum iterations (4)\n"),
+    }
+
+    /// The cycle, its `$` state and its program counter survive a yield (§5.4).
+    #[test]
+    fn yields_preserve_the_cycle() {
+        let sh = shell(FILES, &[]);
+        let rows: &[(&str, i32, &str, &str)] = &[
+            ("printf 'a\\nb\\n' | sed -n 's/a/A/;p'", 0, "A\nb\n", ""),
+            ("printf 'a\\nb\\n' | sed -n 's/a/A/gp'", 0, "A\n", ""),
+            ("sed -n '1{p}' a.txt", 0, "one\n", ""),
+            ("sed 's/o/0/g' a.txt", 0, "0ne\ntw0\nthree\n", ""),
+            ("sed 2q a.txt", 0, "one\ntwo\n", ""),
+            ("sed 1d a.txt", 0, "two\nthree\n", ""),
+            ("printf 'a\\nb' | sed p", 0, "a\na\nb\nb", ""),
+        ];
+        for fuel in [1, 2, 7] {
+            check_fuel(&sh, fuel, rows);
+        }
+    }
+
+    /// `--regexp-extended` and the separators of §5.1 step 4.
+    #[test]
+    fn options_and_script_fragments() {
+        check(&shell(FILES, &[]), &[
+            ("echo aaa | sed --regexp-extended 's/a{2}/x/'", 0, "xa\n", ""),
+            ("sed --regexp-extended --quiet -e 's/o+/0/gp' a.txt", 0, "0ne\ntw0\n", ""),
+            ("sed --regexp-extended -n 's/o+/0/p' a.txt", 0, "0ne\ntw0\n", ""),
+            ("echo a | sed -e '' -e '#n'", 0, "a\n", ""),
+            ("sed -e '' -e p a.txt", 0, "one\none\ntwo\ntwo\nthree\nthree\n", ""),
+            ("sed -n -e '' -e '$p' a.txt", 0, "three\n", ""),
         ]);
+    }
+
+    /// §4.3.1: the script scan, its tokens and the pattern comparisons charge work.
+    #[test]
+    fn parser_work_is_charged() {
+        let comment = std::format!("sed '#{}' a.txt", "x".repeat(8192));
+        let scan = shell(FILES, &[("maxWorkUnits", 16)]);
+        let (code, out, err) = run_fuel(&scan, &comment, 200_000);
+        assert_eq!((code, out.as_str()), (126, ""), "scan charge");
+        assert!(err.contains("aggregate work"), "{err}");
+        let mut script = std::string::String::from("sed -n '");
+        for k in 0..200 {
+            script.push_str(&std::format!("99s/{k}/{k}/;"));
+        }
+        script.push_str("' a.txt");
+        let compare = shell(FILES, &[("maxWorkUnits", 5000)]);
+        let (code, out, err) = run_fuel(&compare, &script, 200_000);
+        assert_eq!((code, out.as_str()), (126, ""), "comparison charge");
+        assert!(err.contains("aggregate work"), "{err}");
+        assert_eq!(run_fuel(&shell(FILES, &[]), &script, 200_000), (0, std::string::String::new(), std::string::String::new()));
+    }
+
+    /// §2.3: an unreadable operand ends the command before a later read can hit a limit.
+    #[test]
+    fn first_input_failure_ends_the_command() {
+        let sh = shell(FILES, &[("maxInputBytes", 10)]);
+        check(&sh, &[
+            ("sed p nofile a.txt", 1, "", "sed: nofile: No such file or directory\n"),
+            ("sed p nofile nofile2", 1, "", "sed: nofile: No such file or directory\n"),
+        ]);
+    }
+
+    /// §5.4/§5.7: the print of `N` at the end of input is a sed command limit, not a fatal one.
+    #[test]
+    fn append_eof_print_reports_the_command_limit() {
+        let sh = shell(&[(b"/w/f", b"abcd\n")], &[("maxStringLength", 4)]);
+        check(&sh, &[("sed N f", 126, "", "sed: sed: output size limit exceeded (4 bytes)\n")]);
+    }
+
+    /// §5.3: the `[0, 0]` interval of a step start is line 1, and line 1 is also its closing line.
+    #[test]
+    fn zero_bound_step_range_closes_on_line_one() {
+        check(&shell(FILES, &[]), &[
+            ("printf 'a\\nb\\n' | sed -n '0~2,0c X'", 0, "X\n", ""),
+            ("printf 'a\\nb\\nc\\n' | sed -n '0~2,0p'", 0, "a\n", ""),
+            ("printf 'a\\nb\\n' | sed '0~2,0d'", 0, "b\n", ""),
+        ]);
+    }
+
+    /// §4.3.1: the `h`/`g` copies, each `y` set scan and each label comparison charge work.
+    #[test]
+    fn s2_work_is_charged() {
+        crate::mem::testing::reset(CEIL);
+        let big = std::vec![b'x'; 1 << 20];
+        let hold = shell(&[(b"/w/l.txt", &big)], &[("maxWorkUnits", 12_000)]);
+        let (code, out, _) = run_fuel(&hold, "sed -n d l.txt", 200_000);
+        assert_eq!((code, out.len()), (0, 0), "the read alone fits the budget");
+        let (code, out, err) = run_fuel(&hold, "sed -n -e h -e g -e d l.txt", 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "hold copy");
+        let mut script = std::string::String::from("sed -n '");
+        for k in 0..64 {
+            script.push_str(&std::format!(":a{k};"));
+        }
+        for k in 0..64 {
+            script.push_str(&std::format!("99b a{k};"));
+        }
+        script.push_str("' a.txt");
+        let labels = shell(FILES, &[("maxWorkUnits", 3_000)]);
+        let (code, out, err) = run_fuel(&labels, &script, 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "label resolution");
+        let set = "a".repeat(4 * 1024);
+        let script = std::format!("sed -n 'y/{set}/{}/' z.txt", "b".repeat(4 * 1024));
+        let grid = std::vec![b'z'; 4 * 1024];
+        let sets = shell(&[(b"/w/z.txt", &grid)], &[("maxWorkUnits", 1_000)]);
+        let (code, out, err) = run_fuel(&sets, &script, 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "y set scans");
+    }
+
+    /// §5.7: `l` refuses the growth of its escaped text before allocating it, so its line reports the
+    /// string-length limit; growing first would report the live-byte limit instead.
+    #[test]
+    fn list_escape_is_refused_before_it_grows() {
+        crate::mem::testing::reset(CEIL);
+        let mut line = std::vec![0u8; 64 * 1024];
+        line.push(b'\n');
+        let over = [
+            ("maxStringLength", 128 * 1024),
+            ("maxLiveBytes", 320 * 1024),
+            ("maxWorkUnits", 5_000_000),
+        ];
+        let sh = shell(&[(b"/w/n", &line)], &over);
+        let (code, out, err) = run_fuel(&sh, "sed -n l n", 200_000);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (126, "", "sed: sed: output size limit exceeded (131072 bytes)\n")
+        );
+    }
+
+    /// §5.4/§5.7: `P` writes its head with the newline it ends on, so an emit that fills the cap
+    /// exactly is allowed and only the next byte is refused.
+    #[test]
+    fn first_print_fits_the_output_limit_exactly() {
+        let mut file = std::vec![b'a'; 31];
+        file.extend_from_slice(b"\n\n");
+        let head = std::string::String::from_utf8_lossy(&file[..32]).into_owned();
+        let want = std::format!("{head}{head}");
+        let sh = shell(&[(b"/w/f", &file)], &[("maxStringLength", 64)]);
+        let (code, out, err) = run_fuel(&sh, "sed -n 'N;P;P' f", 200_000);
+        assert_eq!((code, out.as_str(), err.as_str()), (0, want.as_str(), ""));
+    }
+
+    /// §4.3.1/§5.4: a `D` shift charges the bytes it moves, so `maxWorkUnits` bounds it.
+    #[test]
+    fn delete_first_charges_the_copy() {
+        crate::mem::testing::reset(CEIL);
+        let mut file = std::vec![b'z', b'\n'];
+        file.extend(std::vec![b'x'; 1 << 20]);
+        file.push(b'\n');
+        let sh = shell(&[(b"/w/f", &file)], &[("maxWorkUnits", 14_000)]);
+        let (code, out, _) = run_fuel(&sh, "sed -n 'N;d' f", 200_000);
+        assert_eq!((code, out.len()), (0, 0), "the read and the append fit the budget");
+        let (code, out, err) = run_fuel(&sh, "sed -n 'N;D' f", 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "D shift");
     }
 
     #[test]

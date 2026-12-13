@@ -1,0 +1,7 @@
+{ "id": "l16a2/12-alignment", "title": "repeated-line alignment, tie choice and no forced suffix", "tags": ["l16a2","diff","alignment"], "cwd": "/"
+, "files": {"/f00":"0\n0\n","/f10":"1\n0\n","/f01":"0\n1\n","/f0":"0\n","/f100":"1\n0\n0\n"}
+, "steps": [
+  {"script":"diff f00 f10"},
+  {"script":"diff f01 f10"},
+  {"script":"diff f0 f100"}
+]}

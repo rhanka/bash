@@ -20,10 +20,12 @@ pub(crate) struct Addr {
     pub(crate) second: Point,
 }
 
-/// One substitution: pattern index, replacement bytes and flags.
+/// One substitution: pattern index, replacement range and flags.
+#[derive(Clone, Copy)]
 pub(crate) struct Sub {
     pub(crate) re: u32,
-    pub(crate) rep: KBytes,
+    /// Half-open range of the replacement text in `Program::reps`.
+    pub(crate) rep: (u32, u32),
     pub(crate) global: bool,
     pub(crate) nth: Option<u64>,
     pub(crate) print: bool,
@@ -31,13 +33,15 @@ pub(crate) struct Sub {
     pub(crate) write: u32,
 }
 
-/// The two sets of a `y` command, as written (§5.2).
+/// The two sets of a `y` command, as ranges in the program arena (§5.2).
+#[derive(Clone, Copy)]
 pub(crate) struct Translit {
-    pub(crate) from: KBytes,
-    pub(crate) to: KBytes,
+    pub(crate) from: (u32, u32),
+    pub(crate) to: (u32, u32),
 }
 
 /// What a command does once its address matched.
+#[derive(Clone, Copy)]
 pub(crate) enum Op {
     Sub(Sub),
     Print,
@@ -62,9 +66,10 @@ pub(crate) enum Op {
     BranchNoSubst { target: usize },
     Label,
     Zap,
-    Append(KBytes),
-    Insert(KBytes),
-    Change(KBytes),
+    /// `a`, `i` and `c` text: a range in the program arena, written where §5.4 says.
+    Append((u32, u32)),
+    Insert((u32, u32)),
+    Change((u32, u32)),
     Translit(Translit),
     Number,
     List,
@@ -78,6 +83,7 @@ pub(crate) enum Op {
     Version,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Cmd {
     pub(crate) addr: Addr,
     pub(crate) negate: bool,
@@ -90,6 +96,10 @@ pub(crate) struct Program {
     pub(crate) cmds: KVec<Cmd>,
     /// Pattern texts in compilation order, with their ignore-case flag.
     pub(crate) pats: KVec<KBytes>,
+    /// The bytes a command keeps outside its text: the replacement of every `s` command, the
+    /// text of `a`, `i` and `c`, the two sets of `y` and the label names, appended in parse
+    /// order. Commands hold ranges into it, so `Op` stays a plain `Copy` value.
+    pub(crate) text: KBytes,
     pub(crate) icase: KVec<bool>,
     /// The `r`, `R`, `w`, `W` and `s///w` names, deduplicated in parse order (§4.2).
     pub(crate) files: KVec<KBytes>,
@@ -103,14 +113,34 @@ impl Program {
     /// An empty program, replaced by the parser before the first cycle.
     pub(crate) fn empty(b: &Budget) -> Self {
         Self {
-            cmds: KVec::new_in(b),
-            pats: KVec::new_in(b),
-            icase: KVec::new_in(b),
-            files: KVec::new_in(b),
-            slots: 0,
-            needs_empty: false,
+            cmds: KVec::new_in(b), pats: KVec::new_in(b), text: KBytes::new_in(b),
+            icase: KVec::new_in(b), files: KVec::new_in(b), slots: 0, needs_empty: false,
             quiet: false,
         }
+    }
+
+    /// The bytes of `range` in the arena, empty when the range is outside it.
+    pub(crate) fn slice(&self, range: (u32, u32)) -> &[u8] {
+        let start = range.0 as usize;
+        self.text.get(start..start.saturating_add(range.1 as usize)).unwrap_or(b"")
+    }
+
+    /// Gives every owned buffer back (rule R10: the frame releases its state by hand).
+    pub(crate) fn release(&mut self) {
+        self.cmds.clear();
+        self.cmds.shrink_to_fit();
+        self.pats.clear();
+        self.pats.shrink_to_fit();
+        self.text.clear();
+        self.text.shrink_to_fit();
+        self.icase.clear();
+        self.icase.shrink_to_fit();
+        for name in self.files.iter_mut() {
+            name.clear();
+            name.shrink_to_fit();
+        }
+        self.files.clear();
+        self.files.shrink_to_fit();
     }
 }
 

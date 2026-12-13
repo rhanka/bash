@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-f3-regexp-extended",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo aaa | sed --regexp-extended 's/a{2}/x/'"
+    },
+    {
+      "script": "sed --regexp-extended --quiet -e 's/o+/0/gp' a.txt"
+    },
+    {
+      "script": "sed --regexp-extended -n 's/o+/0/p' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "the --regexp-extended long option of -E"
+}

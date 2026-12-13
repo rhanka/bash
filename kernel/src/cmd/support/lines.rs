@@ -44,6 +44,12 @@ impl LineScan {
         Self { idx: 0, chunk: 0, off: 0, line: KBytes::new_in(budget) }
     }
 
+    /// Gives the line buffer back (rule R10: `sed` releases its state by hand).
+    pub(crate) fn release(&mut self) {
+        self.line.clear();
+        self.line.shrink_to_fit();
+    }
+
     fn take_line(&mut self, ctx: &CmdCtx<'_>, operand: Option<usize>, newline: bool) -> LineOut {
         let text = core::mem::replace(&mut self.line, KBytes::new_in(ctx.live_budget()));
         LineOut { operand, text, newline }

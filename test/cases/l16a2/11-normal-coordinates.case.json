@@ -1,0 +1,8 @@
+{ "id": "l16a2/11-normal-coordinates", "title": "normal zero anchor, singleton and multi-line ranges, separator", "tags": ["l16a2","diff","normal"], "cwd": "/"
+, "files": {"/empty":"","/two":"one\ntwo\n","/a":"h\nx\nt\n","/b":"h\ny1\ny2\nt\n"}
+, "steps": [
+  {"script":"diff empty two"},
+  {"script":"diff two empty"},
+  {"script":"diff a b"},
+  {"script":"diff b a"}
+]}

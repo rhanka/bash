@@ -1,0 +1,8 @@
+{ "id": "l16a2/06-folding", "title": "case-only inputs, ignore-case suffix and clustered bundle", "tags": ["l16a2","diff","fold","-i","--ignore-case"], "cwd": "/"
+, "files": {"/a":"Alpha\nBETA\nGamma\n","/b":"alpha\nbeta\ngamma\n"}
+, "steps": [
+  {"script":"diff -i a b"},
+  {"script":"diff --ignore-case=x a b"},
+  {"script":"diff --ignore-case a b"},
+  {"script":"diff -qsi a b"}
+]}

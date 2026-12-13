@@ -1,5 +1,6 @@
 //! Small helpers over `kernel::mem`: byte copies, the environment table and message formatting.
 use crate::mem::{Budget, KBytes, KMap, KRc, KString, KVec, MemError, MemResult, TryClone};
+use core::cell::Cell;
 use core::fmt::Write;
 
 /// A copy of `s` with exactly its length reserved.
@@ -187,6 +188,9 @@ impl<V: Clone> TryClone for OrderedNames<V> {
 pub struct EnvValue {
     pub value: KRc<KBytes>,
     pub exported: bool,
+    /// A parameter expansion read this binding after it was written (L6a §4.1). `local` copies the
+    /// marker into its cell, where a same-frame `unset` keys the prefix temp-env reveal on it.
+    pub materialized: Cell<bool>,
 }
 
 pub type Env = OrderedNames<EnvValue>;
@@ -211,7 +215,7 @@ impl Env {
 
     pub(crate) fn own_value(&self, value: KBytes, exported: bool) -> MemResult<EnvValue> {
         let value = KRc::try_new_in(value, self.budget()).map_err(|(_, e)| e)?;
-        Ok(EnvValue { value, exported })
+        Ok(EnvValue { value, exported, materialized: Cell::new(false) })
     }
 
     pub(crate) fn replace_shared(&mut self, name: &[u8], value: EnvValue) -> MemResult<()> {

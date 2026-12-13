@@ -28,6 +28,8 @@ pub(crate) struct Inputs {
     repeat_stdin: bool,
     /// `BR13-EX2`: count and bound drained standard input too.
     counting: bool,
+    /// `BR13-EX2`: stop at the first unreadable operand instead of reading the rest.
+    stop_on_failure: bool,
     stdin_cache: Option<KChunks>,
 }
 
@@ -38,7 +40,7 @@ impl Inputs {
         Ok(Self {
             cmd, operands, dash, cursor: 0, in_flight: None, aggregate: 0,
             inputs: KVec::new_in(budget), failed: KVec::new_in(budget), stdin_done: false,
-            repeat_stdin: false, stdin_cache: None, counting: false,
+            repeat_stdin: false, stdin_cache: None, counting: false, stop_on_failure: false,
         })
     }
 
@@ -51,6 +53,22 @@ impl Inputs {
     pub(crate) fn set_aggregate(&mut self, seeded: u64) {
         self.aggregate = seeded;
         self.counting = true;
+    }
+
+    /// Opt-in (`BR13-EX2`): the first unreadable operand ends acquisition, so a later read cannot
+    /// mask its diagnostic with a limit failure.
+    pub(crate) fn set_stop_on_failure(&mut self) { self.stop_on_failure = true; }
+
+    /// Gives every buffer back, for a caller that releases its state by hand (rule R10).
+    pub(crate) fn release(&mut self) {
+        self.operands.clear();
+        self.operands.shrink_to_fit();
+        self.inputs.clear();
+        self.inputs.shrink_to_fit();
+        self.failed.clear();
+        self.failed.shrink_to_fit();
+        self.in_flight = None;
+        self.stdin_cache = None;
     }
 
     fn take_stdin(&mut self, ctx: &mut CmdCtx<'_>, operand: Option<usize>) -> Result<(), Fail> {
@@ -91,6 +109,9 @@ impl Inputs {
             return Ok(None);
         }
         while self.cursor < self.operands.len() {
+            if self.stop_on_failure && !self.failed.is_empty() {
+                return Ok(None);
+            }
             if let Some(vfs) = self.in_flight.as_mut() {
                 match vfs.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(Some(poll)),

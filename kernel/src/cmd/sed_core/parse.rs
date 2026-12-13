@@ -1,6 +1,7 @@
 //! `sed` script parser (spec L13 §5.2): commands, addresses, ranges and substitutions.
 use super::{Addr, Cmd, Op, Point, Program, Sub, Translit};
 use crate::cmd::support::utf8::next_char_len;
+use crate::fiber::{Fail, BYTE_CHUNK};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 
 const COMMAND_EXPECTED: &str = "command expected";
@@ -28,53 +29,58 @@ pub(crate) enum ParseFail {
     /// More script tokens than `maxArrayElements` allows; the caller makes it fatal.
     Tokens,
     Mem(MemError),
+    /// The script scan, its tokens or a pattern comparison ran out of work (§4.3.1).
+    Work,
 }
 
-/// Parses one script. `max_tokens` bounds commands, addresses, `{`, `}` and separators.
-pub(crate) fn run(s: &[u8], b: &Budget, max_tokens: u64) -> Result<Program, ParseFail> {
+/// Parses one script into `prog`. `max_tokens` bounds commands, addresses, `{`, `}` and separators.
+pub(crate) fn run(
+    s: &[u8],
+    b: &Budget,
+    max_tokens: u64,
+    work: &mut impl FnMut(u64) -> Result<(), Fail>,
+    prog: &mut Program,
+) -> Result<(), ParseFail> {
     let parser = Parser {
         s,
         pos: 0,
         b,
+        work,
         tokens: 0,
         max: max_tokens,
         open: KVec::new_in(b),
         labels: KVec::new_in(b),
         branch_at: KVec::new_in(b),
         branch_label: KVec::new_in(b),
-        prog: Program {
-            cmds: KVec::new_in(b),
-            pats: KVec::new_in(b),
-            icase: KVec::new_in(b),
-            files: KVec::new_in(b),
-            slots: 0,
-            needs_empty: false,
-            quiet: false,
-        },
+        prog,
     };
     parser.run()
 }
 
-struct Parser<'a> {
+struct Parser<'a, W: FnMut(u64) -> Result<(), Fail>> {
     s: &'a [u8],
     pos: usize,
     b: &'a Budget,
+    work: &'a mut W,
     tokens: u64,
     max: u64,
     /// Indices of the open `{` commands.
     open: KVec<u32>,
-    /// `:label` definitions in script order; the first one wins (§5.2).
-    labels: KVec<(KBytes, usize)>,
-    /// `b`, `t` and `T` waiting for label resolution: their command index, then their label name.
+    /// `:label` definitions in script order; the first one wins (§5.2). Each entry is the range
+    /// of the name in the program arena, then the command index it starts at.
+    labels: KVec<(u32, u32, u32)>,
+    /// `b`, `t` and `T` waiting for label resolution: their command index, then the range of
+    /// their label name (empty for the end of the script).
     branch_at: KVec<u32>,
-    branch_label: KVec<KBytes>,
-    prog: Program,
+    branch_label: KVec<(u32, u32)>,
+    prog: &'a mut Program,
 }
 
-impl Parser<'_> {
+impl<W: FnMut(u64) -> Result<(), Fail>> Parser<'_, W> {
     /// The command loop: it stays out of its caller so the parser is not inlined whole (`R6`).
-    #[inline(never)]
-    fn run(mut self) -> Result<Program, ParseFail> {
+    fn run(mut self) -> Result<(), ParseFail> {
+        // One work unit per scanned byte chunk, charged once for the whole script (§4.3.1).
+        self.charge((self.s.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
         loop {
             self.blanks();
             let Some(&c) = self.s.get(self.pos) else { break };
@@ -113,7 +119,7 @@ impl Parser<'_> {
             return Err(self.diag(UNMATCHED_BRACE, b""));
         }
         self.resolve()?;
-        Ok(self.prog)
+        Ok(())
     }
 
     fn blanks(&mut self) {
@@ -127,7 +133,13 @@ impl Parser<'_> {
         if self.tokens > self.max {
             return Err(ParseFail::Tokens);
         }
-        Ok(())
+        self.charge(1)
+    }
+
+    /// One unit of parser work reached the work budget (§4.3.1).
+    fn charge(&mut self, units: u64) -> Result<(), ParseFail> {
+        let work = &mut *self.work;
+        work(units).map_err(|_| ParseFail::Work)
     }
 
     fn diag(&self, text: &'static str, arg: &[u8]) -> ParseFail {
@@ -310,7 +322,7 @@ impl Parser<'_> {
             }
             b'/' => {
                 self.pos += 1;
-                let Some(pat) = self.until(b'/', true) else {
+                let Some(pat) = self.until(b'/', true)? else {
                     return Ok(Some(Point::Re(u32::MAX)));
                 };
                 Ok(Some(Point::Re(self.pattern(pat, false)?)))
@@ -340,26 +352,27 @@ impl Parser<'_> {
 
     /// Bytes up to the first unescaped `delim`, `None` when the script ends first. `\<delim>` is a
     /// literal `delim`, and with `brackets` a `delim` inside a bracket expression is not a delimiter.
-    fn until(&mut self, delim: u8, brackets: bool) -> Option<KBytes> {
+    /// A failed allocation is `Mem`, never a missing delimiter.
+    fn until(&mut self, delim: u8, brackets: bool) -> Result<Option<KBytes>, ParseFail> {
         let mut out = KBytes::new_in(self.b);
         let mut class = false;
         let mut leading = false;
         loop {
-            let c = *self.s.get(self.pos)?;
+            let Some(&c) = self.s.get(self.pos) else { return Ok(None) };
             self.pos += 1;
             if c == b'\\' {
-                let next = *self.s.get(self.pos)?;
+                let Some(&next) = self.s.get(self.pos) else { return Ok(None) };
                 self.pos += 1;
                 if next == delim && !class {
-                    out.try_push(delim).ok()?;
+                    out.try_push(delim).map_err(ParseFail::Mem)?;
                 } else {
-                    out.try_push(b'\\').ok()?;
-                    out.try_push(next).ok()?;
+                    out.try_push(b'\\').map_err(ParseFail::Mem)?;
+                    out.try_push(next).map_err(ParseFail::Mem)?;
                 }
                 continue;
             }
             if c == delim && !class {
-                return Some(out);
+                return Ok(Some(out));
             }
             if brackets {
                 if class {
@@ -372,30 +385,43 @@ impl Parser<'_> {
                     leading = true;
                 }
             }
-            out.try_push(c).ok()?;
+            out.try_push(c).map_err(ParseFail::Mem)?;
         }
     }
 
     /// A replacement: `\\` collapses to `\` before the escapes of §5.2 are expanded, so `\\n` is a
-    /// backslash then `n` while `\n` is a newline.
-    fn replacement(&mut self, delim: u8) -> Option<KBytes> {
-        let rep = self.until(delim, false)?;
-        let mut out = KBytes::new_in(self.b);
+    /// backslash then `n` while `\n` is a newline. The bytes land in the program arena and the
+    /// returned range is what the command keeps.
+    fn replacement(&mut self, delim: u8) -> Result<Option<(u32, u32)>, ParseFail> {
+        let Some(rep) = self.until(delim, false)? else { return Ok(None) };
+        let start = self.mark();
         let mut i = 0;
         while let Some(&c) = rep.get(i) {
-            out.try_push(c).ok()?;
+            self.prog.text.try_push(c).map_err(ParseFail::Mem)?;
             i += if c == b'\\' && rep.get(i + 1) == Some(&b'\\') { 2 } else { 1 };
         }
-        Some(out)
+        Ok(Some(self.done(start)))
     }
 
-    /// Index of `pat` in the pattern table, deduplicated, `u32::MAX` for the empty regex.
+    /// The position the next arena bytes land at, and the range they form once written.
+    fn mark(&self) -> u32 {
+        self.prog.text.len() as u32
+    }
+
+    fn done(&self, start: u32) -> (u32, u32) {
+        (start, (self.prog.text.len() as u32).saturating_sub(start))
+    }
+
+    /// Index of `pat` in the pattern table, deduplicated, `u32::MAX` for the empty regex. Each
+    /// comparison is parser work (§4.3.1).
     fn pattern(&mut self, pat: KBytes, icase: bool) -> Result<u32, ParseFail> {
         if pat.is_empty() {
             self.prog.needs_empty = true;
             return Ok(u32::MAX);
         }
+        let work = &mut *self.work;
         for (i, known) in self.prog.pats.iter().enumerate() {
+            work(1).map_err(|_| ParseFail::Work)?;
             let known_icase = self.prog.icase.get(i).copied().unwrap_or(false);
             if known.as_slice() == pat.as_slice() && known_icase == icase {
                 return Ok(i as u32);
@@ -407,6 +433,7 @@ impl Parser<'_> {
         Ok(index)
     }
 
+    #[inline(never)]
     fn subst(&mut self, addr: Addr, negate: bool) -> Result<(), ParseFail> {
         self.pos += 1;
         let Some(&delim) = self.s.get(self.pos) else {
@@ -416,10 +443,10 @@ impl Parser<'_> {
             return Err(self.diag(INVALID_COMMAND, b"s"));
         }
         self.pos += 1;
-        let Some(pat) = self.until(delim, true) else {
+        let Some(pat) = self.until(delim, true)? else {
             return Err(self.diag(UNTERMINATED, b""));
         };
-        let Some(rep) = self.replacement(delim) else {
+        let Some(rep) = self.replacement(delim)? else {
             return Err(self.diag(UNTERMINATED, b""));
         };
         let (mut global, mut print, mut nth, mut icase, mut write) = (false, false, None, false, u32::MAX);
@@ -451,6 +478,7 @@ impl Parser<'_> {
     }
 
     /// `y`: both sets are read with the escapes of §5.2, then compared as character counts.
+    #[inline(never)]
     fn translit(&mut self, addr: Addr, negate: bool) -> Result<(), ParseFail> {
         self.pos += 1;
         let Some(&delim) = self.s.get(self.pos) else {
@@ -460,10 +488,10 @@ impl Parser<'_> {
             return Err(self.diag(INVALID_COMMAND, b"y"));
         }
         self.pos += 1;
-        let Some(from) = self.escaped(delim) else {
+        let Some(from) = self.escaped(delim)? else {
             return Err(self.diag(UNTERMINATED_SET, b"source"));
         };
-        let Some(to) = self.escaped(delim) else {
+        let Some(to) = self.escaped(delim)? else {
             return Err(self.diag(UNTERMINATED_SET, b"dest"));
         };
         if let Some(&next) = self.s.get(self.pos) {
@@ -471,7 +499,7 @@ impl Parser<'_> {
                 return Err(self.diag(EXTRA_TRANSFORM, b""));
             }
         }
-        if chars(&from) != chars(&to) {
+        if chars(self.prog.slice(from)) != chars(self.prog.slice(to)) {
             return Err(self.diag(UNEQUAL_SETS, b""));
         }
         self.token()?;
@@ -479,30 +507,32 @@ impl Parser<'_> {
     }
 
     /// One `y` set: `\\`, `\n`, `\t` and `\<delim>` are escapes, anything else is literal.
-    fn escaped(&mut self, delim: u8) -> Option<KBytes> {
-        let mut out = KBytes::new_in(self.b);
+    /// A failed allocation is `Mem`, never a missing delimiter.
+    fn escaped(&mut self, delim: u8) -> Result<Option<(u32, u32)>, ParseFail> {
+        let start = self.mark();
         loop {
-            let c = *self.s.get(self.pos)?;
+            let Some(&c) = self.s.get(self.pos) else { return Ok(None) };
             self.pos += 1;
             if c == b'\\' {
-                let next = *self.s.get(self.pos)?;
+                let Some(&next) = self.s.get(self.pos) else { return Ok(None) };
                 self.pos += 1;
                 let byte = match next {
                     b'n' => b'\n',
                     b't' => b'\t',
                     other => other,
                 };
-                out.try_push(byte).ok()?;
+                self.prog.text.try_push(byte).map_err(ParseFail::Mem)?;
                 continue;
             }
             if c == delim {
-                return Some(out);
+                return Ok(Some(self.done(start)));
             }
-            out.try_push(c).ok()?;
+            self.prog.text.try_push(c).map_err(ParseFail::Mem)?;
         }
     }
 
     /// `a`, `i`, `c`: the three text forms of §5.2, with the escapes of the text applied here.
+    #[inline(never)]
     fn text(&mut self, addr: Addr, negate: bool, letter: u8) -> Result<(), ParseFail> {
         self.pos += 1;
         self.token()?;
@@ -518,18 +548,19 @@ impl Parser<'_> {
         } else {
             self.blanks();
         }
-        let text = self.text_body()?;
+        let range = self.text_body()?;
         let op = match letter {
-            b'a' => Op::Append(text),
-            b'i' => Op::Insert(text),
-            _ => Op::Change(text),
+            b'a' => Op::Append(range),
+            b'i' => Op::Insert(range),
+            _ => Op::Change(range),
         };
         self.push(addr, negate, op)
     }
 
     /// Text up to a newline not escaped by `\`; `;` and `}` are text (§5.2).
-    fn text_body(&mut self) -> Result<KBytes, ParseFail> {
-        let mut out = KBytes::new_in(self.b);
+    #[inline(never)]
+    fn text_body(&mut self) -> Result<(u32, u32), ParseFail> {
+        let start = self.mark();
         loop {
             let Some(&c) = self.s.get(self.pos) else { break };
             self.pos += 1;
@@ -537,48 +568,52 @@ impl Parser<'_> {
                 break;
             }
             if c != b'\\' {
-                out.try_push(c).map_err(ParseFail::Mem)?;
+                self.prog.text.try_push(c).map_err(ParseFail::Mem)?;
                 continue;
             }
             let Some(&next) = self.s.get(self.pos) else {
-                out.try_push(b'\\').map_err(ParseFail::Mem)?;
+                self.prog.text.try_push(b'\\').map_err(ParseFail::Mem)?;
                 break;
             };
             self.pos += 1;
             match next {
-                b'\n' | b'n' => out.try_push(b'\n').map_err(ParseFail::Mem)?,
-                b't' => out.try_push(b'\t').map_err(ParseFail::Mem)?,
+                b'\n' | b'n' => self.prog.text.try_push(b'\n').map_err(ParseFail::Mem)?,
+                b't' => self.prog.text.try_push(b'\t').map_err(ParseFail::Mem)?,
                 // `\\` is one backslash (`P-L13-8`); any other escape stays as written.
-                b'\\' => out.try_push(b'\\').map_err(ParseFail::Mem)?,
+                b'\\' => self.prog.text.try_push(b'\\').map_err(ParseFail::Mem)?,
                 other => {
-                    out.try_push(b'\\').map_err(ParseFail::Mem)?;
-                    out.try_push(other).map_err(ParseFail::Mem)?;
+                    self.prog.text.try_push(b'\\').map_err(ParseFail::Mem)?;
+                    self.prog.text.try_push(other).map_err(ParseFail::Mem)?;
                 }
             }
         }
-        Ok(out)
+        Ok(self.done(start))
     }
 
     /// `:label`: registered on first definition, the label ends at a blank, `;`, `}` or newline.
+    #[inline(never)]
     fn label(&mut self, addr: Addr, negate: bool) -> Result<(), ParseFail> {
         self.pos += 1;
         self.token()?;
-        let name = self.label_name()?;
-        let index = self.prog.cmds.len();
+        let (at, len) = self.label_name()?;
+        let index = self.prog.cmds.len() as u32;
         let mut known = false;
-        for (seen, _) in self.labels.iter() {
-            if seen.as_slice() == name.as_slice() {
+        for k in 0..self.labels.len() {
+            self.charge(1)?;
+            let Some(&(known_at, known_len, _)) = self.labels.get(k) else { break };
+            if self.prog.slice((known_at, known_len)) == self.prog.slice((at, len)) {
                 known = true;
                 break;
             }
         }
         if !known {
-            self.labels.try_push((name, index)).map_err(ParseFail::Mem)?;
+            self.labels.try_push((at, len, index)).map_err(ParseFail::Mem)?;
         }
         self.push(addr, negate, Op::Label)
     }
 
     /// `b`, `t`, `T`: the target is resolved once every label is known (§4.2).
+    #[inline(never)]
     fn branch(&mut self, addr: Addr, negate: bool, letter: u8) -> Result<(), ParseFail> {
         self.pos += 1;
         self.token()?;
@@ -594,17 +629,17 @@ impl Parser<'_> {
         self.branch_label.try_push(name).map_err(ParseFail::Mem)
     }
 
-    fn label_name(&mut self) -> Result<KBytes, ParseFail> {
+    fn label_name(&mut self) -> Result<(u32, u32), ParseFail> {
         self.blanks();
-        let mut out = KBytes::new_in(self.b);
+        let start = self.mark();
         while let Some(&c) = self.s.get(self.pos) {
             if matches!(c, b' ' | b'\t' | b';' | b'\n' | b'}') {
                 break;
             }
-            out.try_push(c).map_err(ParseFail::Mem)?;
+            self.prog.text.try_push(c).map_err(ParseFail::Mem)?;
             self.pos += 1;
         }
-        Ok(out)
+        Ok(self.done(start))
     }
 
     /// Fills the target of each branch: a label, or the end of the script when there is none.
@@ -613,21 +648,23 @@ impl Parser<'_> {
         let mut i = 0;
         while i < self.branch_at.len() {
             let Some(&index) = self.branch_at.get(i) else { break };
-            let Some(name) = self.branch_label.get(i) else { break };
+            let Some(&name) = self.branch_label.get(i) else { break };
             i += 1;
-            let target = if name.is_empty() {
+            let target = if name.1 == 0 {
                 end
             } else {
                 let mut found = None;
-                for (known, at) in self.labels.iter() {
-                    if known.as_slice() == name.as_slice() {
-                        found = Some(*at);
+                for k in 0..self.labels.len() {
+                    self.charge(1)?;
+                    let Some(&(at, len, known)) = self.labels.get(k) else { break };
+                    if self.prog.slice((at, len)) == self.prog.slice(name) {
+                        found = Some(known as usize);
                         break;
                     }
                 }
                 match found {
                     Some(at) => at,
-                    None => return Err(self.diag_quoted(UNDEFINED_LABEL, name.as_slice(), "'")),
+                    None => return Err(self.diag_quoted(UNDEFINED_LABEL, self.prog.slice(name), "'")),
                 }
             };
             if let Some(cmd) = self.prog.cmds.get_mut(index as usize) {
@@ -661,4 +698,24 @@ fn stateful(addr: Addr) -> bool {
         (addr.first, addr.second),
         (Point::None, _) | (_, Point::None) | (Point::Line(_) | Point::Step(_, _), Point::Line(_))
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::LimitId;
+
+    /// A failed allocation is `Mem`, never the unterminated-pattern diagnostic of §5.2.
+    /// The ceiling stays at the suite-wide 1 GiB: it is global, so a small one aborts a parallel run.
+    #[test]
+    fn allocation_failure_is_memory() {
+        crate::mem::testing::reset(1 << 30);
+        let mut work = |_: u64| -> Result<(), Fail> { Ok(()) };
+        let roomy = Budget::root(LimitId::HEADROOM, 1 << 16).ok().unwrap();
+        let mut prog = Program::empty(&roomy);
+        assert!(matches!(run(b"s/a/b/", &roomy, 64, &mut work, &mut prog), Ok(_)));
+        let cramped = Budget::root(LimitId::HEADROOM, 0).ok().unwrap();
+        let mut prog = Program::empty(&cramped);
+        assert!(matches!(run(b"s/a/b/", &cramped, 64, &mut work, &mut prog), Err(ParseFail::Mem(_))));
+    }
 }

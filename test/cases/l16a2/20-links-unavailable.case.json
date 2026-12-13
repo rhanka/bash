@@ -1,0 +1,8 @@
+{ "id": "l16a2/20-links-unavailable", "title": "symlinks followed, dangling link error and unsupported -r/-U0 options", "tags": ["l16a2","diff","symlink","option"], "cwd": "/"
+, "files": {"/target":"same\n","/a":"a\n","/b":"b\n","/dir/f":"x\n"}
+, "steps": [
+  {"script":"ln -s target link && diff -s link target"},
+  {"script":"ln -s nope dangling && diff dangling target"},
+  {"script":"diff -r dir dir"},
+  {"script":"diff -U0 a b"}
+]}
