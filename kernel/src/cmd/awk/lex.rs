@@ -1,17 +1,26 @@
 //! AWK lexer (spec L14a section 5.2): tokens with one-based line and column.
 //! Comments produce no token; an unescaped LF is a token; a backslash-LF is a
 //! continuation. String escapes decode in `string` below.
+use super::super::support::push_cp_utf8;
 use crate::mem::{KBytes, MemError};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum Kind {
-    Eof, Newline, Semicolon, LBrace, RBrace, LParen, RParen, LBracket, RBracket, Comma,
-    Begin, End, Print, Printf, Name, Number, Str, Regex, Other,
-    Dollar, Match, NotMatch,
-    Plus, Minus, Star, Slash, Percent, Caret, StarStar,
-    Inc, Dec, Assign, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, CaretEq,
-    Lt, Le, Eq, Ne, Ge, Gt, And, Or, Not, Question, Colon,
+    Eof = 0, RParen, RBracket, Begin, End, Name, Number, Str, Regex, Other, Inc, Dec,
+    Newline, Semicolon, LBrace, RBrace, LParen, LBracket, Comma, Print, Printf, Dollar, Question, Colon, Not,
+    Assign, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, CaretEq,
+    Caret, StarStar, Star, Slash, Percent, Plus, Minus, Lt, Le, Eq, Ne, Ge, Gt, Match, NotMatch, And, Or,
 }
+
+const KINDS: [Kind; 49] = [
+    Kind::Eof, Kind::RParen, Kind::RBracket, Kind::Begin, Kind::End, Kind::Name, Kind::Number, Kind::Str, Kind::Regex, Kind::Other, Kind::Inc, Kind::Dec,
+    Kind::Newline, Kind::Semicolon, Kind::LBrace, Kind::RBrace, Kind::LParen, Kind::LBracket, Kind::Comma, Kind::Print, Kind::Printf, Kind::Dollar, Kind::Question, Kind::Colon, Kind::Not,
+    Kind::Assign, Kind::PlusEq, Kind::MinusEq, Kind::StarEq, Kind::SlashEq, Kind::PercentEq, Kind::CaretEq,
+    Kind::Caret, Kind::StarStar, Kind::Star, Kind::Slash, Kind::Percent, Kind::Plus, Kind::Minus, Kind::Lt, Kind::Le, Kind::Eq, Kind::Ne, Kind::Ge, Kind::Gt, Kind::Match, Kind::NotMatch, Kind::And, Kind::Or,
+];
+
+pub(crate) fn kind_from_u8(v: u8) -> Kind { KINDS[v as usize] }
 
 /// One token. `span` is the source range for names and numbers; string and regex
 /// bytes are written into the caller's reusable `text` buffer.
@@ -67,6 +76,7 @@ impl<'a> Lexer<'a> {
         Token { kind, line: self.line, col: self.col, span: (self.pos, self.pos) }
     }
     /// Skips blanks, comments and line continuations before the next token.
+    #[inline(never)]
     fn skip_trivia(&mut self) {
         loop {
             match self.peek() {
@@ -88,17 +98,7 @@ impl<'a> Lexer<'a> {
     }
     pub(crate) fn next_token(&mut self, text: &mut KBytes) -> Result<Token, MemError> {
         let tok = self.raw_token(text)?;
-        self.can_regex = matches!(
-            tok.kind,
-            Kind::Newline | Kind::Semicolon | Kind::LBrace | Kind::RBrace
-                | Kind::LParen | Kind::LBracket | Kind::Comma
-                | Kind::Print | Kind::Printf | Kind::Dollar | Kind::Question | Kind::Colon
-                | Kind::Plus | Kind::Minus | Kind::Star | Kind::Slash | Kind::Percent
-                | Kind::Caret | Kind::StarStar | Kind::Assign | Kind::PlusEq | Kind::MinusEq
-                | Kind::StarEq | Kind::SlashEq | Kind::PercentEq | Kind::CaretEq
-                | Kind::Lt | Kind::Le | Kind::Eq | Kind::Ne | Kind::Ge | Kind::Gt
-                | Kind::And | Kind::Or | Kind::Not | Kind::Match | Kind::NotMatch
-        );
+        self.can_regex = (tok.kind as u8) >= Kind::Newline as u8;
         Ok(tok)
     }
     fn raw_token(&mut self, text: &mut KBytes) -> Result<Token, MemError> {
@@ -155,6 +155,7 @@ impl<'a> Lexer<'a> {
         }
     }
     /// Scans the rest of a decimal number after its first digit or dot.
+    #[inline(never)]
     fn number(&mut self) {
         while matches!(self.peek(), Some(b) if b.is_ascii_digit()) {
             self.bump();
@@ -181,6 +182,7 @@ impl<'a> Lexer<'a> {
         }
     }
     /// Reads a regex literal after the opening `/`, stopping at unescaped `/` or LF/EOF.
+    #[inline(never)]
     fn regex(&mut self, start: usize, line: u32, col: u32, out: &mut KBytes) -> Result<Token, MemError> {
         out.clear();
         loop {
@@ -212,6 +214,7 @@ impl<'a> Lexer<'a> {
         Ok(Token { kind: Kind::Regex, line, col, span: (start, self.pos) })
     }
     /// Reads a string token after the opening quote; decoding lands in `escape`.
+    #[inline(never)]
     fn string(&mut self, start: usize, line: u32, col: u32, out: &mut KBytes) -> Result<Token, MemError> {
         out.clear();
         loop {
@@ -228,13 +231,8 @@ impl<'a> Lexer<'a> {
     /// the backslash. Values are Unicode scalars encoded as UTF-8.
     fn escape(&mut self, out: &mut KBytes) -> Result<(), MemError> {
         let Some(b) = self.bump() else { return Ok(()) };
-        let simple = match b {
-            b'a' => Some(7u32), b'b' => Some(8), b'f' => Some(12), b'n' => Some(10),
-            b'r' => Some(13), b't' => Some(9), b'v' => Some(11), b'\\' => Some(92), b'"' => Some(34),
-            _ => None,
-        };
-        if let Some(v) = simple {
-            return push_cp(out, v);
+        for pair in b"a\x07b\x08f\x0cn\nr\rt\tv\x0b\\\\\"\"".chunks_exact(2) {
+            if pair[0] == b { return push_cp_utf8(out, u32::from(pair[1])); }
         }
         if b == b'x' {
             return self.hex_escape(out);
@@ -242,42 +240,28 @@ impl<'a> Lexer<'a> {
         if (b'0'..=b'7').contains(&b) {
             let mut v = u32::from(b - b'0');
             for _ in 0..2 {
-                match self.peek() {
-                    Some(d @ b'0'..=b'7') => {
-                        self.bump();
-                        v = v * 8 + u32::from(d - b'0');
-                    }
-                    _ => break,
-                }
+                let Some(d @ b'0'..=b'7') = self.peek() else { break };
+                self.bump();
+                v = v * 8 + u32::from(d - b'0');
             }
-            return push_cp(out, v);
+            return push_cp_utf8(out, v);
         }
         out.try_push(b)
     }
     fn hex_escape(&mut self, out: &mut KBytes) -> Result<(), MemError> {
         // One or two hex digits; with none the backslash drops and `x` stays literal.
-        let mut v: u32 = 0;
-        let mut n = 0;
+        let (mut v, mut n) = (0u32, 0u8);
         while n < 2 {
             let d = match self.peek() {
-                Some(b'0'..=b'9') => u32::from(self.bump().unwrap_or(b'0') - b'0'),
-                Some(b'a'..=b'f') => u32::from(self.bump().unwrap_or(b'a') - b'a' + 10),
-                Some(b'A'..=b'F') => u32::from(self.bump().unwrap_or(b'A') - b'A' + 10),
+                Some(b @ b'0'..=b'9') => b - b'0',
+                Some(b @ b'a'..=b'f') => b - b'a' + 10,
+                Some(b @ b'A'..=b'F') => b - b'A' + 10,
                 _ => break,
             };
-            v = v * 16 + d;
+            self.bump();
+            v = v * 16 + u32::from(d);
             n += 1;
         }
-        if n == 0 {
-            out.try_push(b'x')
-        } else {
-            push_cp(out, v)
-        }
+        if n == 0 { out.try_push(b'x') } else { push_cp_utf8(out, v) }
     }
-}
-
-fn push_cp(out: &mut KBytes, v: u32) -> Result<(), MemError> {
-    let mut buf = [0u8; 4];
-    let ch = char::from_u32(v).unwrap_or('\u{fffd}');
-    out.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())
 }
