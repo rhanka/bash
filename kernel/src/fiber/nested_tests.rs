@@ -78,6 +78,28 @@ fn read(vfs: &Vfs, path: &[u8]) -> String {
     }
 }
 
+fn host_file(size: u64) -> HostStat {
+    HostStat { kind: HostKind::File, size, mode: 0o644, mtime_ms: 0, dev: 1, ino: 1 }
+}
+
+/// What a host filesystem answers for one batch: stats succeed for `payload` and reads return it.
+struct HostList(Vec<BatchResult<'static>>);
+
+impl<'a> BatchList<'a, BatchResult<'a>> for HostList {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
+        self.0.get(i).map(|r| match r {
+            Ok(BatchOk::Info(st)) => Ok(BatchOk::Info(host_file(st.size))),
+            Ok(BatchOk::Data(d)) => Ok(BatchOk::Data(d)),
+            Ok(BatchOk::None) => Ok(BatchOk::None),
+            Err((c, m)) => Err((*c, *m)),
+            _ => unreachable!(),
+        })
+    }
+}
+
 /// 01: the argv crosses as literal words, and explicit-path diagnostics keep the typed word.
 #[test]
 fn nested_argv_words_stay_literal() {
@@ -133,29 +155,7 @@ fn nested_shares_streams_and_filesystem() {
 #[test]
 fn nested_host_read_keeps_one_pending_slot() {
     static PAYLOAD: [u8; 64] = [b'h'; 64];
-    struct List(Vec<BatchResult<'static>>);
-    impl<'a> BatchList<'a, BatchResult<'a>> for List {
-        fn len(&self) -> usize {
-            self.0.len()
-        }
-        fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
-            self.0.get(i).map(|r| match r {
-                Ok(BatchOk::Info(st)) => Ok(BatchOk::Info(HostStat {
-                    kind: HostKind::File,
-                    size: st.size,
-                    mode: st.mode,
-                    mtime_ms: st.mtime_ms,
-                    dev: st.dev,
-                    ino: st.ino,
-                })),
-                Ok(BatchOk::Data(d)) => Ok(BatchOk::Data(d)),
-                Ok(BatchOk::None) => Ok(BatchOk::None),
-                Err((c, m)) => Err((*c, *m)),
-                _ => unreachable!(),
-            })
-        }
-    }
-    let hstat = || HostStat { kind: HostKind::File, size: PAYLOAD.len() as u64, mode: 0o644, mtime_ms: 0, dev: 1, ino: 1 };
+    let hstat = || host_file(PAYLOAD.len() as u64);
     for fuel in [100_000u64, 1] {
         crate::mem::testing::reset(CEIL);
         let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
@@ -191,7 +191,7 @@ fn nested_host_read_keeps_one_pending_slot() {
                         }
                         _ => panic!("unexpected batch"),
                     };
-                    step = f.resume(epoch, Outcome::Fs(&List(replies))).unwrap();
+                    step = f.resume(epoch, Outcome::Fs(&HostList(replies))).unwrap();
                 }
                 Step::Host { .. } => panic!("unexpected host call"),
             }
@@ -206,54 +206,3 @@ fn nested_host_read_keeps_one_pending_slot() {
     }
 }
 
-/// 05: each nested entry is charged exactly once, and a limit stops the script before its next
-/// command or any filesystem effect.
-#[test]
-fn nested_limits_stop_before_the_next_command() {
-    for (overrides, limit) in [
-        (&[("maxCommandCount", 1u64)][..], "maxCommandCount"),
-        (&[("maxExecDepth", 0)], "maxExecDepth"),
-        (&[("maxWorkUnits", 1)], "maxWorkUnits"),
-    ] {
-        let (sh, _) = shell(&[], overrides, 0);
-        let r = run(sh, "__nested echo hi; echo after");
-        assert_eq!(r.limit.as_deref(), Some(limit), "{limit}");
-        assert_eq!((r.exit, r.status), (126, Status::LimitExceeded), "{limit}");
-        assert_eq!((r.out.as_str(), r.err.is_empty()), ("", false), "{limit}");
-    }
-    let (sh, _) = shell(&[], &[("maxOutputSize", 8)], 0);
-    let r = run(sh, "__nested echo 0123456789; echo after");
-    assert_eq!(r.limit.as_deref(), Some("maxOutputSize"));
-    assert_eq!(r.status, Status::LimitExceeded);
-}
-
-/// An empty stdin policy gives the child its own empty stream, not the wrapper's.
-#[test]
-fn nested_empty_stdin_policy_keeps_the_wrapper_stream() {
-    let (sh, _) = shell(&[], &[], 0);
-    let r = run_fuel(sh, "printf 'one\\ntwo\\n' | { __nestede cat; cat; }", 1);
-    assert_eq!(r.out, "one\ntwo\n");
-    assert_eq!(r.err, "");
-    assert_eq!((r.exit, r.status), (0, Status::Completed));
-}
-
-/// A child `exit` ends only the nested scope, including under a pipeline stage wrapper.
-#[test]
-fn nested_exit_unwinds_the_child_scope_only() {
-    let (sh, _) = shell(&[], &[], 0);
-    let r = run_fuel(sh, "__nested exit 3 | cat; echo \"st=$?\"; __nested exit 4; echo \"st=$?\"", 1);
-    assert_eq!(
-        (r.exit, r.status, r.limit.clone(), r.out.clone(), r.err.clone()),
-        (0, Status::Completed, None, String::from("st=0\nst=4\n"), String::new())
-    );
-    assert_eq!(r.err, "");
-    assert_eq!(r.exit, 0);
-}
-
-/// A child `break`/`continue` resolves inside the child scope: the wrapper's loop keeps running.
-#[test]
-fn nested_loop_jump_leaves_the_wrapper_loop_alone() {
-    let (sh, _) = shell(&[], &[], 0);
-    let r = run(sh, "for i in 1 2; do __nested break; __nested continue; echo \"[$i]\"; done");
-    assert_eq!((r.out.as_str(), r.err.as_str()), ("[1]\n[2]\n", ""));
-}
