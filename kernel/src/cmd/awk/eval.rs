@@ -1,8 +1,14 @@
-//! AWK scalar values, coercions, operators, and iterative expression evaluator.
-use super::{AssignOp, BinOp, Expr, Fail, Program, Res, Stmt, UnOp};
+//! AWK scalar values, record state, FS splitting, regex ops, and rule execution.
+use super::regex;
+use super::{
+    push_u64, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program, Res, Stmt, UnOp,
+    VAR_ARGC, VAR_FILENAME, VAR_FNR, VAR_FS, VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS,
+    VAR_RLENGTH, VAR_RSTART, VAR_SUBSEP,
+};
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
+use crate::regex::{CompiledRegex, MatchError};
 use crate::util::bytes_in;
 use core::cmp::Ordering;
 
@@ -49,11 +55,15 @@ fn is_truthy(v: &Val) -> bool {
     }
 }
 
+fn is_js_space(cp: u32) -> bool {
+    matches!(cp, 0x09..=0x0d | 0x20 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff)
+}
+
 fn is_numeric_text(s: &[u8]) -> bool {
     let mut i = 0;
     while i < s.len() {
         let (cp, len) = next_utf8_recovery(&s[i..]);
-        if !matches!(cp, 0x09..=0x0d | 0x20 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff) {
+        if !is_js_space(cp) {
             return parse_f64_strict(s).is_some();
         }
         i += len;
@@ -173,6 +183,115 @@ enum Task {
 
 fn pop_v(vals: &mut KVec<Val>) -> Res<Val> {
     vals.pop().ok_or(Fail::Mem(MemError::Overflow))
+}
+
+struct State<'a> {
+    budget: &'a Budget,
+    prog: &'a Program,
+    vars: KVec<Val>,
+    rec0: KBytes,
+    fields: KVec<(u32, u32)>,
+    lit_re: KVec<Option<Option<CompiledRegex>>>,
+    dyn_re: Option<(KBytes, Option<CompiledRegex>)>,
+    fs_re: Option<(KBytes, Option<CompiledRegex>)>,
+    out: KBytes,
+    err: Option<(i32, KBytes)>,
+}
+
+fn cached_regex<'a>(
+    slot: &'a mut Option<(KBytes, Option<CompiledRegex>)>,
+    pat: &[u8],
+    budget: &Budget,
+) -> Res<&'a mut Option<CompiledRegex>> {
+    if slot.as_ref().map_or(true, |(k, _)| k.as_slice() != pat) {
+        let re = regex::compile_awk(pat, budget)?;
+        *slot = Some((bytes_in(pat, budget).map_err(Fail::Mem)?, re));
+    }
+    match slot {
+        Some((_, re)) => Ok(re),
+        None => Err(Fail::Mem(MemError::Overflow)),
+    }
+}
+
+fn push_span(fields: &mut KVec<(u32, u32)>, a: usize, b: usize) -> Res<()> {
+    fields.try_push((a as u32, b as u32)).map_err(Fail::Mem)
+}
+
+impl<'a> State<'a> {
+    fn match_lit(&mut self, rid: u32, hay: Option<&[u8]>) -> Res<bool> {
+        let idx = rid as usize;
+        if self.lit_re[idx].is_none() {
+            self.lit_re[idx] = Some(regex::compile_awk(self.prog.regexes[idx].as_slice(), self.budget)?);
+        }
+        let target = hay.unwrap_or(self.rec0.as_slice());
+        match &mut self.lit_re[idx] {
+            Some(Some(re)) => regex::is_match(re, target, self.budget),
+            _ => Ok(false),
+        }
+    }
+    fn match_dyn(&mut self, pat: &[u8], hay: &[u8]) -> Res<bool> {
+        match cached_regex(&mut self.dyn_re, pat, self.budget)? {
+            Some(re) => regex::is_match(re, hay, self.budget),
+            None => Ok(false),
+        }
+    }
+    fn set_oob_err(&mut self) -> Res<()> {
+        let (mut count, mut i, s) = (1u64, 0usize, self.rec0.as_slice());
+        while i < s.len() { let (cp, len) = next_utf8_recovery(&s[i..]); count += if cp > 0xffff { 2 } else { 1 }; i += len; }
+        let mut msg = bytes_in(b"awk: start index out of bounds: ", self.budget).map_err(Fail::Mem)?;
+        push_u64(&mut msg, count)?;
+        msg.try_push(b'\n').map_err(Fail::Mem)?;
+        self.err = Some((2, msg));
+        Ok(())
+    }
+    fn split_fields(&mut self) -> Res<()> {
+        self.fields.clear();
+        if !self.rec0.is_empty() {
+            let fs = to_bytes(&self.vars[VAR_FS], self.budget)?;
+            if fs.is_empty() { return self.set_oob_err(); }
+            if fs.as_slice() == b" " {
+                let mut i = 0usize;
+                while i < self.rec0.len() {
+                    let (cp, len) = next_utf8_recovery(&self.rec0.as_slice()[i..]);
+                    if is_js_space(cp) { i += len; continue; }
+                    let start = i;
+                    i += len;
+                    while i < self.rec0.len() {
+                        let (cp2, len2) = next_utf8_recovery(&self.rec0.as_slice()[i..]);
+                        if is_js_space(cp2) { break; }
+                        i += len2;
+                    }
+                    push_span(&mut self.fields, start, i)?;
+                }
+            } else if let Some(re) = cached_regex(&mut self.fs_re, fs.as_slice(), self.budget)? {
+                let (mut last_end, mut search_at, mut noop) = (0usize, 0usize, |_: u64| Ok(()));
+                loop {
+                    let hay = self.rec0.as_slice();
+                    if search_at > hay.len() { return self.set_oob_err(); }
+                    match re.find_at(hay, search_at, self.budget, &mut noop).map_err(|e| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Mem(MemError::Overflow) })? {
+                        None => { push_span(&mut self.fields, last_end, hay.len())?; break; }
+                        Some(sp) => {
+                            search_at = if sp.end > sp.start { sp.end }
+                                else if search_at == hay.len() { hay.len() + 1 }
+                                else { search_at + next_utf8_recovery(&hay[search_at..]).1 };
+                            push_span(&mut self.fields, last_end, sp.start)?;
+                            last_end = sp.end;
+                        }
+                    }
+                }
+            } else {
+                let sep = fs.as_slice();
+                let mut start = 0usize;
+                while let Some(pos) = self.rec0.as_slice()[start..].windows(sep.len()).position(|w| w == sep) {
+                    push_span(&mut self.fields, start, start + pos)?;
+                    start += pos + sep.len();
+                }
+                push_span(&mut self.fields, start, self.rec0.len())?;
+            }
+        }
+        self.vars[VAR_NF] = Val::Num(self.fields.len() as f64);
+        Ok(())
+    }
 }
 
 fn eval_expr(budget: &Budget, prog: &Program, vars: &mut [Val], root: u32) -> Res<Val> {
