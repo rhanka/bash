@@ -377,54 +377,44 @@ impl State {
         self.fields.clear();
         let (b, max_e) = (self.budget.clone(), self.limits.max_elems);
         if !self.rec0.is_empty() {
-            let mut fs_buf = core::mem::replace(&mut self.tmp_a, KBytes::new_in(&b));
-            let r = (|| -> Res<()> {
-                let fs = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &b, self.vars[VAR_FS], &mut fs_buf)?;
-                if fs.is_empty() { return self.set_oob_err(); }
-                if fs == b" " {
-                    let s = self.rec0.as_slice();
-                    let mut i = 0usize;
-                    while i < s.len() {
-                        let (cp, len) = if s[i] < 0x80 { (s[i] as u32, 1) } else { next_utf8_recovery(&s[i..]) };
-                        if is_js_space(cp) { i += len; continue; }
-                        let start = i; i += len;
-                        while i < s.len() {
-                            let (cp2, len2) = if s[i] < 0x80 { (s[i] as u32, 1) } else { next_utf8_recovery(&s[i..]) };
-                            if is_js_space(cp2) { break; }
-                            i += len2;
-                        }
-                        push_span(&mut self.fields, start, i, max_e, &b)?;
-                    }
-                } else if let Some(re) = cached_regex(&mut self.fs_re, &mut self.fs_pat, &mut self.fs_set, fs, &b)? {
-                    let (mut last_end, mut search_at, mut werr) = (0usize, 0usize, None);
-                    let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
-                    loop {
-                        let hay = self.rec0.as_slice();
-                        if search_at > hay.len() { return self.set_oob_err(); }
-                        match re.find_at(hay, search_at, &b, &mut fwork) {
-                            Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
-                            Ok(None) => { push_span(&mut self.fields, last_end, hay.len(), max_e, &b)?; break; }
-                            Ok(Some(sp)) => {
-                                search_at = if sp.end > sp.start { sp.end }
-                                    else if search_at == hay.len() { hay.len() + 1 }
-                                    else { search_at + next_utf8_recovery(&hay[search_at..]).1 };
-                                push_span(&mut self.fields, last_end, sp.start, max_e, &b)?;
-                                last_end = sp.end;
-                            }
-                        }
-                    }
-                } else {
-                    let mut start = 0usize;
-                    while let Some(pos) = self.rec0.as_slice()[start..].windows(fs.len()).position(|w| w == fs) {
-                        push_span(&mut self.fields, start, start + pos, max_e, &b)?;
-                        start += pos + fs.len();
-                    }
-                    push_span(&mut self.fields, start, self.rec0.len(), max_e, &b)?;
+            let fs = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &b, self.vars[VAR_FS], &mut self.tmp_a)?;
+            if fs.is_empty() { return self.set_oob_err(); }
+            if fs == b" " {
+                let (s, mut i, mut in_w, mut start) = (self.rec0.as_slice(), 0usize, false, 0usize);
+                while i < s.len() {
+                    let (cp, len) = if s[i] < 0x80 { (s[i] as u32, 1) } else { next_utf8_recovery(&s[i..]) };
+                    if is_js_space(cp) {
+                        if in_w { push_span(&mut self.fields, start, i, max_e, &b)?; in_w = false; }
+                    } else if !in_w { start = i; in_w = true; }
+                    i += len;
                 }
-                Ok(())
-            })();
-            fs_buf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, fs_buf));
-            r?;
+                if in_w { push_span(&mut self.fields, start, s.len(), max_e, &b)?; }
+            } else if let Some(re) = cached_regex(&mut self.fs_re, &mut self.fs_pat, &mut self.fs_set, fs, &b)? {
+                let (mut last_end, mut search_at, mut werr) = (0usize, 0usize, None);
+                let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+                loop {
+                    let hay = self.rec0.as_slice();
+                    if search_at > hay.len() { return self.set_oob_err(); }
+                    match re.find_at(hay, search_at, &b, &mut fwork) {
+                        Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                        Ok(None) => { push_span(&mut self.fields, last_end, hay.len(), max_e, &b)?; break; }
+                        Ok(Some(sp)) => {
+                            search_at = if sp.end > sp.start { sp.end }
+                                else if search_at == hay.len() { hay.len() + 1 }
+                                else { search_at + next_utf8_recovery(&hay[search_at..]).1 };
+                            push_span(&mut self.fields, last_end, sp.start, max_e, &b)?;
+                            last_end = sp.end;
+                        }
+                    }
+                }
+            } else {
+                let mut start = 0usize;
+                while let Some(pos) = self.rec0.as_slice()[start..].windows(fs.len()).position(|w| w == fs) {
+                    push_span(&mut self.fields, start, start + pos, max_e, &b)?;
+                    start += pos + fs.len();
+                }
+                push_span(&mut self.fields, start, self.rec0.len(), max_e, &b)?;
+            }
         }
         let old = self.vars[VAR_NF]; self.vars[VAR_NF] = Val::Num(self.fields.len() as f64); self.drop_val(old);
         Ok(())
