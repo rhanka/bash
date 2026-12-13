@@ -245,4 +245,83 @@ impl DiffRender {
         }
         Ok(true)
     }
+
+    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], changes: &KVec<u64>) -> Result<CmdPoll, Fail> {
+        if self.phase == 0 && self.opts.equal && !self.opts.report_identical { self.phase = 4; }
+        let banner = self.opts.equal || self.opts.brief;
+        while self.phase == 0 {
+            match self.lbl_slot {
+                0 => {
+                    let s = if banner { b"Files ".as_slice() } else if self.opts.style == Style::Unified { b"--- ".as_slice() } else if self.opts.style == Style::Context { b"*** ".as_slice() } else { self.phase = 1; break; };
+                    append_out(ctx, &mut self.out, s)?;
+                    self.lbl_slot = 1;
+                }
+                1 | 3 => {
+                    let slot = usize::from(self.lbl_slot == 3);
+                    if !emit_label_step(ctx, &mut self.out, sides[slot].operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_quoted)? { return Ok(CmdPoll::Yield); }
+                    self.lbl_pos = 0; self.lbl_quoted = None; self.lbl_slot += 1;
+                }
+                2 => {
+                    let s = if banner { b" and ".as_slice() } else if self.opts.style == Style::Unified { b"\n+++ ".as_slice() } else { b"\n--- ".as_slice() };
+                    append_out(ctx, &mut self.out, s)?;
+                    self.lbl_slot = 3;
+                }
+                _ => {
+                    let s = if self.opts.equal { b" are identical\n".as_slice() } else if self.opts.brief { b" differ\n".as_slice() } else { b"\n".as_slice() };
+                    append_out(ctx, &mut self.out, s)?;
+                    self.phase = if banner { 3 } else { 1 };
+                }
+            }
+        }
+        while self.phase == 1 || self.phase == 2 {
+            if self.phase == 1 {
+                if self.start_hunk(ctx, sides, changes)? { return Ok(CmdPoll::Yield); }
+                continue;
+            }
+            match self.opts.style {
+                Style::Normal => if self.sec == 0 {
+                    if !self.emit_lines(ctx, &sides[0], self.old_hi, b"< ")? { return Ok(CmdPoll::Yield); }
+                    if self.new_lo < self.new_hi { append_out(ctx, &mut self.out, b"---\n")?; self.cur_line = self.new_lo; self.sec = 2; }
+                    else { self.chg_i += 1; self.phase = 1; }
+                } else {
+                    if !self.emit_lines(ctx, &sides[1], self.new_hi, b"> ")? { return Ok(CmdPoll::Yield); }
+                    self.chg_i += 1; self.phase = 1;
+                },
+                Style::Unified => match self.sec {
+                    0 => {
+                        let target = chg_at(changes, self.sub_ci).filter(|_| self.sub_ci <= self.hunk_end).map_or(self.old_hi, |c| c.old_start);
+                        if !self.emit_lines(ctx, &sides[0], target, b" ")? { return Ok(CmdPoll::Yield); }
+                        if self.sub_ci <= self.hunk_end { self.sec = 1; } else { self.chg_i = self.hunk_end + 1; self.phase = 1; }
+                    }
+                    1 => {
+                        let Some(c) = chg_at(changes, self.sub_ci) else { self.phase = 1; continue; };
+                        if !self.emit_lines(ctx, &sides[0], c.old_end, b"-")? { return Ok(CmdPoll::Yield); }
+                        self.cur_line = c.new_start; self.sec = 2;
+                    }
+                    _ => {
+                        let Some(c) = chg_at(changes, self.sub_ci) else { self.phase = 1; continue; };
+                        if !self.emit_lines(ctx, &sides[1], c.new_end, b"+")? { return Ok(CmdPoll::Yield); }
+                        self.cur_line = c.old_end; self.sub_ci += 1; self.sec = 0;
+                    }
+                },
+                Style::Context => if self.sec == 2 {
+                    let (mut b, mut p) = ([0u8; 96], 0usize);
+                    push_bytes(&mut b, &mut p, b"--- ");
+                    push_range(&mut b, &mut p, self.new_lo, self.new_hi, false, true);
+                    push_bytes(&mut b, &mut p, b" ----\n");
+                    append_out(ctx, &mut self.out, &b[..p])?;
+                    if has_edits(changes, self.chg_i, self.hunk_end, true) { self.sub_ci = self.chg_i; self.cur_line = self.new_lo; self.sec = 3; }
+                    else { self.chg_i = self.hunk_end + 1; self.phase = 1; }
+                } else if !self.context_side_step(ctx, sides, changes, self.sec >= 3)? {
+                    return Ok(CmdPoll::Yield);
+                },
+            }
+        }
+        if self.phase == 3 {
+            support::check_out_len(ctx, "diff", self.out.len())?;
+            self.phase = 4;
+        }
+        if matches!(support::flush_chunks(ctx, &self.out, &mut self.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
+        Ok(CmdPoll::Done(i32::from(!self.opts.equal)))
+    }
 }
