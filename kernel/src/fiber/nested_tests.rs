@@ -306,3 +306,20 @@ fn nested_builtin_suspension_keeps_the_command_word() {
         assert!(hosts > 0, "the child must suspend on the host");
     }
 }
+
+/// 07: both input policies leave the wrapper's redirected stdin where the wrapper left it: an empty
+/// child stream consumes nothing, a forwarding child continues at the position it reached, and a
+/// child-local redirection never leaks back.
+#[test]
+fn nested_stdin_policies_keep_the_wrapper_redirection() {
+    for (script, want) in [
+        ("{ __nestede cat; cat; } < f", "a\nb\n"),
+        ("{ __nested cat; cat; } < f", "a\nb\n"),
+        ("{ __nested cat < g; cat; } < f", "z\na\nb\n"),
+        ("{ __nested cat; } < f; cat < f", "a\nb\na\nb\n"),
+    ] {
+        let (sh, _) = shell(&[(b"/f", b"a\nb\n"), (b"/g", b"z\n")], &[], 0);
+        let r = run_fuel(sh, script, 1);
+        assert_eq!((r.out.as_str(), r.err.as_str(), r.exit), (want, "", 0), "{script}");
+    }
+}
