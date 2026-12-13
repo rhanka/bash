@@ -87,7 +87,16 @@ export async function breachOf(ad, obj, snap, stage) {
   if (prior.stderr !== "") bad.push(`standard error ${JSON.stringify(prior.stderr)} from the statements before the boundary`);
   if (prior.stdout !== stdout) bad.push(`standard output ${JSON.stringify(stdout)} where the statements before the boundary print ${JSON.stringify(prior.stdout)}`);
   const parts = ["fs", ...["trace", "coverage"].filter((k) => Object.hasOwn(snap, k))].filter((k) => Object.hasOwn(exp, k));
-  const act = { fs: diff, trace: ad.trace, coverage: ad.coverage };
+  // The build's buffer holds the events as the kernel emitted them and the expectation holds them masked,
+  // so the comparison masks them here, once. An event the harness refuses is the build's own: a reading of
+  // the build never throws out of a classification.
+  let trace;
+  try {
+    trace = (ad.trace ?? []).map(filterTraceEvent);
+  } catch (e) {
+    return `the rejection of 3.6 came with a trace the harness refuses: ${e.message}`;
+  }
+  const act = { fs: diff, trace, coverage: ad.coverage };
   const diffs = compare(Object.fromEntries(parts.map((k) => [k, exp[k]])), Object.fromEntries(parts.map((k) => [k, act[k]])));
   if ((prior.stdoutKind ?? "text") !== (kind ?? "text")) bad.push(`standard output kind ${kind ?? "text"} where the statements before the boundary write ${prior.stdoutKind ?? "text"}`);
   if (diffs.length) bad.push(formatDiffs(diffs));
@@ -232,7 +241,10 @@ export function adapter({ engine = "cur", kernel } = {}) {
     reject: null,
     /** The steps that did complete, as `runCase` records them: their observable is not the rejection's. */
     done: [],
-    /** Their trace and coverage, with what the reached statements of the rejected step produced. */
+    /**
+     * Their trace, raw as the kernel emits it, and their coverage, with what the reached statements of the
+     * rejected step produced: `runCase` masks the events it drains and `breachOf` the ones it compares.
+     */
     trace: [],
     coverage: [],
     async create(init) {
@@ -264,8 +276,9 @@ export function adapter({ engine = "cur", kernel } = {}) {
         async exec(step) {
           if (engine === "cur") return session.exec(step);
           const r = await session.exec({ ...step, env: { ...step.env, SENTROPIC_INTERP: engine } });
-          // The events of this step belong to whatever it reached, before a rejection as after it.
-          if (init.capture?.trace) build.trace.push(...session.takeTrace().map(filterTraceEvent));
+          // The events of this step belong to whatever it reached, before a rejection as after it, and
+          // they stay raw: an event masked here would fail the masking `runCase` applies in turn.
+          if (init.capture?.trace) build.trace.push(...session.takeTrace());
           if (init.capture?.coverage) build.coverage.push(...session.takeCoverage());
           // A build that does not implement the construct ends the exec with the contract of 3.6: the
           // step is recorded before it throws, so the run stays a classification and never a defect.

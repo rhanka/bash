@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { adapter, boundaryOf, breachOf, classify, frozen, replayIds, statements, tally } from "../tools/frozen.mjs";
-import { runCase as parityCase } from "../../../harness/parity/run.mjs";
+import { filterTraceEvent, runCase as parityCase } from "../../../harness/parity/run.mjs";
 import { kernelOf, runCase } from "../tools/run.mjs";
 
 const KERNEL_TEST = fileURLToPath(new URL("../../../dist/test/js/kernel-test/kernel-test.core.wasm", import.meta.url));
@@ -133,9 +133,34 @@ test("a build hands its trace and its coverage to the harness once per step", as
   assert.deepEqual(r.result.coverage, ad.coverage);
   assert.ok(ad.coverage.length > 3, `${ad.coverage.length} coverage ids`);
   if (kernel === undefined) return t.diagnostic("dist/test/js/kernel-test is not built: no trace event to deal");
-  // `runCase` normalizes its result through JSON, so the two are compared as JSON values.
-  assert.equal(JSON.stringify(r.result.trace), JSON.stringify(ad.trace));
+  // The build deals the events raw and `runCase` masks what it drains, once: the result is the masked
+  // buffer, and a second masking of an already masked event would find no finite time key.
+  assert.equal(JSON.stringify(r.result.trace), JSON.stringify(ad.trace.map(filterTraceEvent)));
   assert.equal(ad.trace.length, 3);
+});
+
+test("a time-bearing trace event is masked once, and an unreadable one is no crash", async (t) => {
+  // The summary of `__trace find` carries numeric `readdirTimeMs`, `statTimeMs`, `evalTimeMs`,
+  // `batchTimeMs` and `otherTimeMs` (`kernel/src/fiber.rs`): a build that handed the harness an event it
+  // had already masked would fail that masking, and the case would read as a defect instead of a result.
+  if (!existsSync(KERNEL_TEST)) return t.skip("dist/test/js/kernel-test is not built");
+  const kernel = await kernelOf(KERNEL_TEST);
+  const find = "__trace find /dir/ 4 2 1 3 5 1 0";
+  const ad = adapter({ engine: "sh2", kernel });
+  const r = await parityCase(ad, { capture: { trace: true }, steps: [{ script: find }] });
+  assert.equal(r.outcome, "ok");
+  const times = ["readdirTimeMs", "statTimeMs", "evalTimeMs", "batchTimeMs", "otherTimeMs"];
+  assert.deepEqual(ad.trace.map((ev) => [ev.category, ev.name]), [["find", "summary"], ["find", "searchPath"]]);
+  for (const k of times) assert.ok(Number.isFinite(ad.trace[0].details[k]), k); // raw, as the kernel emits it
+  const masked = r.result.trace[0].details;
+  for (const k of times) assert.equal(masked[k], null, k);
+  assert.deepEqual([masked.readdirCalls, masked.statCalls, masked.evalCalls, masked.nodeCount], [2, 1, 3, 5]);
+  assert.deepEqual({ ...r.result.trace[1].details }, { path: "/dir", resultsFound: 4 });
+  // A time key the harness cannot read is a breach of the build, never a throw out of a classification.
+  const obj = { capture: { trace: true }, steps: [{ script: "echo hi >&2; echo 'sh2: unsupported' >&2; exit 2" }] };
+  const raw = { category: "find", name: "summary", details: { evalTimeMs: "fast" } };
+  const why = await breachOf({ ...ended({ at: 0, stdout: "", diff: {} }), trace: [raw] }, obj, { steps: [{ stdout: "" }], trace: [] }, "A");
+  assert.match(why, /^the rejection of 3\.6 came with a trace the harness refuses: trace detail "evalTimeMs"/);
 });
 
 test("the steps that completed before a rejection answer to their committed expectation", async () => {
