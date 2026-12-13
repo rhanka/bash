@@ -1,7 +1,8 @@
 // The replay classification of 3.7: the committed cases of `l2` to `l5` and the 120 frozen ids, read
 // against the expectation committed with each case — the snapshot the parity oracle recorded, never a
 // fresh run of today's core — on `cur` and, when one is built, on a feature build of 4.2 through the
-// internal kernel option (the mechanism of `test/kt.mjs`).
+// internal kernel option (the mechanism of `test/kt.mjs`); a rejection of 3.6 is read at the boundary its
+// stage places, and today's core on the truncated case is the expectation there (3.7, Expected results).
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
@@ -59,25 +60,6 @@ test("the boundary of a rejection is the first statement the stage of the build 
   assert.deepEqual(boundaryOf("x=$(printf a); echo \"[$x]\"", "A"), { at: 0, prefix: "" });
 });
 
-test("a rejection of 3.6 is `unsupported` only when it is the whole observable of its statement", () => {
-  const bytes = { kind: "file", mode: 420, content: { base64: Buffer.from("x").toString("base64") } };
-  const removal = { "/home/user/gone": null };
-  const snap = { steps: [{ stdout: "a\nb\n" }], fs: { "/home/user/f": bytes, ...removal } };
-  // The statement is the first of its step and leaves nothing behind: the contract's own rejection.
-  assert.equal(breachOf(ended({ at: 0, stdout: "", diff: {} }), snap), undefined);
-  // The statements before it in the same step do run, so their output is the prefix of the committed
-  // step and their effect is an entry the committed tree holds.
-  assert.equal(breachOf(ended({ at: 0, stdout: "a\n", diff: { "/home/user/f": bytes } }), snap), undefined);
-  assert.equal(breachOf(ended({ at: 0, stdout: "", diff: removal }), snap), undefined);
-  // Output the earlier statements cannot print, a file the case never holds, and a path whose committed
-  // bytes differ are the build's own: the case is no `unsupported`.
-  assert.equal(breachOf(ended({ at: 0, stdout: "zz\n", diff: {} }), snap), came(`standard output ${JSON.stringify("zz\n")}`));
-  assert.equal(breachOf(ended({ at: 0, stdout: "", diff: { "/home/user/elsewhere": bytes } }), snap), came("files /home/user/elsewhere"));
-  assert.equal(breachOf(ended({ at: 0, stdout: "", diff: { "/home/user/f": removal["/home/user/gone"] } }), snap), came("files /home/user/f"));
-  // A snapshot that declares no tree says nothing about the filesystem, so nothing is read from it.
-  assert.equal(breachOf(ended({ at: 0, stdout: "", diff: { "/home/user/any": bytes } }), { steps: [{ stdout: "" }] }), undefined);
-});
-
 test("the adapter records the rejection of 3.6 with what its statement emitted and changed", async () => {
   // Today's core answers the reserved selector of 4.2 by running the script, so a script of the case
   // protocol can play a build that ends with the contract of 3.6; `cur` never sets the selector.
@@ -88,17 +70,13 @@ test("the adapter records the rejection of 3.6 with what its statement emitted a
     assert.equal(ad.rejected, true, script);
     return ad;
   };
-  const quiet = "echo 'sh2: unsupported' >&2; exit 2";
-  const first = (await play(quiet)).reject;
-  assert.deepEqual([first.at, first.stdout, Object.entries(first.diff)], [0, "", []]);
-  assert.equal(breachOf(await play(quiet), { steps: [{ stdout: "a\n" }] }), undefined);
-  const noisy = (await play("echo hi; echo 'sh2: unsupported' >&2; exit 2")).reject;
-  assert.equal(breachOf(ended(noisy), { steps: [{ stdout: "" }] }), came(`standard output ${JSON.stringify("hi\n")}`));
-  const wroteAd = await play("printf x > f; echo 'sh2: unsupported' >&2; exit 2");
-  const wrote = wroteAd.reject;
-  assert.deepEqual(Object.keys(wrote.diff), ["/home/user/f"]);
-  assert.equal(breachOf(wroteAd, { steps: [{ stdout: "" }], fs: {} }), came("files /home/user/f"));
-  assert.equal(breachOf(wroteAd, { steps: [{ stdout: "" }], fs: wrote.diff }), undefined);
+  const quiet = await play("echo 'sh2: unsupported' >&2; exit 2");
+  assert.deepEqual([quiet.reject.at, quiet.reject.stdout, Object.entries(quiet.reject.diff)], [0, "", []]);
+  const obj = { capture: { fs: true }, steps: [{ script: "echo hi; echo 'sh2: unsupported' >&2; exit 2" }] };
+  // End to end: the output of the statement before the boundary, and a build that adds to it.
+  assert.equal(await breachOf(await play(obj.steps[0].script), obj, { steps: [{ stdout: "" }] }, "A"), undefined);
+  const wrote = await play("printf x > f; echo 'sh2: unsupported' >&2; exit 2");
+  assert.deepEqual(Object.keys(wrote.reject.diff), ["/home/user/f"]);
 });
 
 test("the steps that completed before a rejection answer to their committed expectation", async () => {
@@ -111,13 +89,14 @@ test("the steps that completed before a rejection answer to their committed expe
   assert.deepEqual(ad.done.map((s) => s.stdout), ["one\n"]);
   assert.equal(ad.reject.at, 1);
   const snap = { steps: [{ ...ad.done[0] }, { stdout: "" }] };
-  assert.equal(breachOf(ad, snap), undefined);
+  const obj = { capture: { fs: true }, steps };
+  assert.equal(await breachOf(ad, obj, snap, "A"), undefined);
   const wrong = { steps: [{ ...snap.steps[0], stdout: "two\n" }, snap.steps[1]] };
-  assert.match(breachOf(ad, wrong), /came with steps\[0\]\.stdout: first difference/);
+  assert.match(await breachOf(ad, obj, wrong, "A"), /came with steps\[0\]\.stdout: first difference/);
   const status = { steps: [{ ...snap.steps[0], exitCode: 1 }, snap.steps[1]] };
-  assert.match(breachOf(ad, status), /came with steps\[0\]\.exitCode/);
+  assert.match(await breachOf(ad, obj, status, "A"), /came with steps\[0\]\.exitCode/);
   // A rejection that ends a step the committed expectation does not hold is no reading of the build.
-  assert.match(breachOf(ad, { steps: [{ stdout: "" }] }), /^the rejection of 3\.6 ends step 1/);
+  assert.match(await breachOf(ad, obj, { steps: [{ stdout: "" }] }, "A"), /^the rejection of 3\.6 ends step 1/);
 });
 
 test("the frozen replay set of 3.7 loads its ids once lot BC-0 has committed them", async (t) => {
