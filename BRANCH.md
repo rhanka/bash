@@ -50,7 +50,7 @@ the thresholds file and the track file are committed. The shipped default build 
 | P | `wc` and `cut` as programs on the loop (§3.4) — later lot | `sh2-p`, `sh2-p-wc`, `sh2-p-cut` |
 | — | the paired heap sampler of §5.7 — later lot | `sh2-mem` |
 
-Stage builds are cumulative; stage B implies `sh2`; a reserved environment entry selects `sh2` (§4.2).
+Stage builds are cumulative and stage B implies `sh2`. Lot BC-4a adds the selector in §4.2.
 
 ## Reducer areas (§5.2)
 
@@ -72,6 +72,12 @@ implementing type's path. A trailing `*` includes suffixed names and descendants
 - [x] **Lot 1 — Features, retention flag**: `[features]` table, `cfg(feature = "sh2")` module, flag removed.
 - [x] **Lot 2 — Stage B behind `sh2-b`**: opcodes and handlers, emitter, `echo` options, stage-A rejection.
 - [x] **Lot 3 — Frozen artefacts**: the 120 replay ids, the thresholds file, the track file with the plan.
-- [x] **Lot gate**: `K0` byte-identical to the base (`f99d8764…`, 1,290,318 B raw, 517,039 B gzip); the four
-  unit tests pass under `sh2` and under `sh2-b`; the PR #95 file delta re-measured at the new base is 0 B in a
-  feature build, and +19,219 raw / +8,133 gzip for the retention build (the spike code as C0 shipped it).
+- [ ] **Lot gate**: round 1 rechecks `K0` and both sets of four unit tests after the merge of `origin/main`.
+  The named feature-build gate with the interpreter retained is pending the BC-4a driver.
+
+## BC-0 size summary
+
+The prior lane's optimized whole-file deltas were +32 B raw / −39 B gzip for `sh2` and
++32 B raw / +26 B gzip for `sh2-b`. Both builds dropped the feature code at link time. The historical
+C0 retention experiment measured +19,219 B raw / +8,133 B gzip. BC-4a supplies the driver needed
+for rule counts and file deltas with the revised interpreter retained.
