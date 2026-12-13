@@ -3660,6 +3660,84 @@ impl Fiber {
         Ok(prior)
     }
 
+    #[inline(never)]
+    fn nested_init(&mut self, mut frame_in: Frame) -> Result<Option<Step>, Fail> {
+        let Frame::Nested {
+            frame,
+            mut argv,
+            mut name,
+            mut source,
+            search,
+            mut env,
+            mut stdin,
+            io,
+            code,
+            empty,
+            mut depth,
+            script,
+            phase: _,
+        } = frame_in
+        else {
+            return Err(Fail::Unsupported("nested: boundary lost"));
+        };
+        let lim = self.shell.lim.vals;
+        if !depth {
+            if script == 0 {
+                let cmds = self.work.cmds.get();
+                if cmds >= lim[I_COMMAND_COUNT] {
+                    return Err(Fail::CommandCount);
+                }
+                self.work.cmds.set(cmds.saturating_add(1));
+            }
+            if self.exec_depth.saturating_add(1) > lim[I_EXEC_DEPTH] {
+                return Err(Fail::ExecDepth);
+            }
+            self.exec_depth = self.exec_depth.saturating_add(1);
+            depth = true;
+            for arg in argv.iter() {
+                self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
+            }
+        }
+        if script != 0 {
+            let Some(src) = source.take() else {
+                let file = bytes_in(&name, &self.scratch)?;
+                self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, N_INIT)?;
+                self.push_script_load(&file, script)?;
+                return Ok(None);
+            };
+            let cap = lim[I_SOURCE_BYTES];
+            if src.len() as u64 > cap || utf16_len(&src) > cap {
+                return Err(Fail::SourceBytes(cap));
+            }
+            let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
+            env = Some(self.enter_nested_script(&name, args)?);
+            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, N_DISPATCH)?;
+            self.parse_and_enter_kind(src, b"syntax error", None, None, u8::MAX, 0)?;
+            return Ok(None);
+        }
+        let child = self.env.try_clone()?;
+        env = Some(core::mem::replace(&mut self.env, child));
+        let saved = self.save_state()?;
+        self.vm.nested_state.try_push(saved)?;
+        if empty {
+            let none = KChunks::new_in(&self.live);
+            stdin = Some(core::mem::replace(&mut self.stdin, none));
+            self.fds.std[0] = FdEntry::Stdin;
+        }
+        let phase = if argv.is_empty() {
+            self.last_exit = 0;
+            N_END
+        } else {
+            self.hit("bash:cmd:SimpleCommand")?;
+            name = argv.remove(0);
+            N_PRE
+        };
+        frame_in = Frame::Nested {
+            frame, argv, name, source, search, env, stdin, io, code, empty, depth, script, phase,
+        };
+        self.step_nested(frame_in)
+    }
+
     /// One nested-command slice (§3.1): enter the child scope, look the command word up, run it and
     /// hand the wrapper exactly one status. The continuation rides on the frame itself, so a nested
     /// command needs no state table: parking it is a frame push and resuming it a frame pop.
