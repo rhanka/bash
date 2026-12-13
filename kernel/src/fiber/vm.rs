@@ -799,6 +799,11 @@ impl Fiber {
                         return Ok(Some(step));
                     }
                 }
+                frame @ Frame::Nested { .. } => {
+                    if let Some(step) = self.step_nested(frame)? {
+                        return Ok(Some(step));
+                    }
+                }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
                 frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
                 | Frame::ShorthandRead | Frame::Define { .. }) => {
@@ -2795,7 +2800,7 @@ impl Fiber {
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             let stop = match &frame {
-                Frame::Func(_) | Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+                Frame::Func(_) | Frame::Nested { .. } | Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
                 Frame::ProgEnd(pe) => matches!(pe.kind, program::ProgKind::Source { .. }),
                 _ => false,
             };
@@ -2850,7 +2855,7 @@ impl Fiber {
                     trap_exec::mark_trap_unwind(&mut frame);
                     undo.try_push(frame)?;
                 }
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
+                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::Nested { .. } => {
                     self.vm.frames.try_push(frame)?;
                     flow = Flow::Next;
                     break;
