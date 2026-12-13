@@ -94,12 +94,14 @@ the existing `no_std` kernel, based on `origin/main`.
   - [x] Comment fix: the temp-env reveal condition references Case `61`, not Case `58`.
 - [x] **Lot 5 — Review fix round 3 (`review-143-r3`)**
   - [x] `B6` a valued `local` that was read or written since reveals the pre-call binding once,
-    keeping the prefix entry for the return (§5.5.1 item 3, Case `64` steps 1-3).
+    keeping the prefix entry for the return (§5.5.1 item 3, Case `64` steps 1-2, contrasts 4-5).
     The reviewer's expected/actual were swapped: the oracle is `in:[G]`, HEAD gave `in:[u]`.
   - [x] `B7` a retired (tombstone) cell stops the holder search, so a repeated `unset` removes the
-    revealed value instead of peeling the prefix again (Case `64` steps 4-5).
+    revealed value instead of peeling the prefix again (Case `64` step 3).
   - [x] Budget: the retire+reveal pair is one pre-charge, covered natively by `u64::MAX` (overflow)
     and `0` (Case `64` step 1).
+  - [x] `R10`: the kept-entry reveal shares the peel loop, so the drop glue of the saved binding
+    stays inlined and `drop_in_place` stays at the ceiling of 266.
 - [ ] **Lot N — Final validation**
   - [ ] Merge `origin/main`; size gate as CI does; release build green.
   - [ ] Gzip and R4 delta recorded in `tmp/REPORT.md`; bundle written to `tmp/lane.bundle`.

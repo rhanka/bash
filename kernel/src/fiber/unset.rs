@@ -81,32 +81,18 @@ impl Fiber {
         err.map_or(Ok(()), |e| Err(Fail::Mem(e)))
     }
 
-    /// Peels the innermost prefix temp-env entry of `t`, revealing the binding it saved (§5.5.1
-    /// item 3). The caller charges `holder_work` first.
-    fn peel(&mut self, t: &[u8]) -> Result<(), Fail> {
+    /// Reveals the innermost prefix temp-env binding of `t` (§5.5.1 item 3). A peeled entry
+    /// (`keep` false) is consumed; a kept one is written back while the `Frame::Restore` entry stays
+    /// in place, so the frame still restores the pre-call binding when it finishes. The caller
+    /// charges `holder_work` first.
+    fn peel(&mut self, t: &[u8], keep: bool) -> Result<(), Fail> {
         let mut hit = None;
         for f in self.vm.frames.iter_mut().rev() {
             match f {
-                Frame::Restore { undo, .. } => if let Some(p) = undo.position(t) { hit = Some(undo.remove_at(p)); break; },
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => break,
-                _ => {}
-            }
-        }
-        let mut err = None;
-        if let Some((n, prev)) = hit {
-            self.restore_env_slot(&n, prev, &mut err);
-        }
-        err.map_or(Ok(()), |e| Err(Fail::Mem(e)))
-    }
-
-    /// Writes the innermost prefix temp-env binding of `t` back to `env` while its `Frame::Restore`
-    /// entry stays in place, so the frame still restores the pre-call binding when it finishes.
-    /// The caller charges `holder_work` first.
-    fn reveal_frame_slot(&mut self, t: &[u8]) -> Result<(), Fail> {
-        let mut hit = None;
-        for f in self.vm.frames.iter().rev() {
-            match f {
-                Frame::Restore { undo, .. } => if let Some(p) = undo.position(t) { hit = undo.entry(p).map(|(n, v)| (n.clone(), v.clone())); break; },
+                Frame::Restore { undo, .. } => if let Some(p) = undo.position(t) {
+                    hit = if keep { undo.entry(p).map(|(n, v)| (n.clone(), v.clone())) } else { Some(undo.remove_at(p)) };
+                    break;
+                },
                 Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => break,
                 _ => {}
             }
@@ -150,7 +136,7 @@ impl Fiber {
             }
             Some(Holder::Undo(_)) => {
                 self.charge_work(unit)?;
-                self.peel(t)
+                self.peel(t, false)
             }
             // A retired cell keeps shadowing the frames beneath it: a repeated `unset` removes the
             // binding the retire revealed instead of peeling the call prefix again (Case 64).
@@ -178,7 +164,7 @@ impl Fiber {
             if self.cell_reveals_prefix(i, t) {
                 self.charge_work(unit * 2)?;
                 self.retire(i, t)?;
-                return self.reveal_frame_slot(t);
+                return self.peel(t, true);
             }
             self.wipe(t, false);
             return Ok(());
@@ -186,7 +172,7 @@ impl Fiber {
         let peel = matches!(self.next_holder(t, Some(i)), Some(Holder::Undo(_)));
         self.charge_work(if peel { unit * 2 } else { unit })?;
         self.retire(i, t)?;
-        if peel { self.peel(t)?; }
+        if peel { self.peel(t, false)?; }
         Ok(())
     }
 
