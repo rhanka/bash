@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-13-coverage-s3",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n -i -e 'r b.txt' -e 'R b.txt' -e 'w o' -e 'W o' -e v -e F -e p a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "coverage of the S3 flags and commands",
+  "capture": {
+    "coverage": true
+  }
+}
