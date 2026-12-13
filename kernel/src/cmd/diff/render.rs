@@ -237,49 +237,28 @@ impl DiffRender {
     }
 
     #[inline(never)]
-    fn context_side_step(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], changes: &KVec<u64>, is_new: bool) -> Result<bool, Fail> {
-        let (hi, side) = if is_new { (self.new_hi, &sides[1]) } else { (self.old_hi, &sides[0]) };
-        if self.sec & 1 == 0 {
-            let target = chg_at(changes, self.sub_ci).filter(|_| self.sub_ci <= self.hunk_end).map_or(hi, |c| if is_new { c.new_start } else { c.old_start });
-            if !self.emit_lines(ctx, side, target, b"  ")? { return Ok(false); }
-            if self.sub_ci <= self.hunk_end { self.sec += 1; } else if !is_new { self.sec = 2; } else { self.chg_i = self.hunk_end + 1; self.phase = 1; }
-        } else {
-            let Some(c) = chg_at(changes, self.sub_ci) else { self.phase = 1; return Ok(true); };
-            let (end, pfx) = if is_new { (c.new_end, if c.old_end > c.old_start { b"! ".as_slice() } else { b"+ ".as_slice() }) }
-                else { (c.old_end, if c.new_end > c.new_start { b"! ".as_slice() } else { b"- ".as_slice() }) };
-            if !self.emit_lines(ctx, side, end, pfx)? { return Ok(false); }
-            self.sub_ci += 1;
-            self.sec -= 1;
-        }
-        Ok(true)
-    }
-
-    #[inline(never)]
     pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], changes: &KVec<u64>) -> Result<CmdPoll, Fail> {
         if self.phase == 0 && self.opts.equal && !self.opts.report_identical { self.phase = 4; }
         let banner = self.opts.equal || self.opts.brief;
+        if self.phase == 0 && !banner && self.opts.style == Style::Normal { self.phase = 1; }
+        let hdr: [&[u8]; 3] = if banner {
+            [b"Files ", b" and ", if self.opts.equal { b" are identical\n" } else { b" differ\n" }]
+        } else if self.opts.style == Style::Unified {
+            [b"--- ", b"\n+++ ", b"\n"]
+        } else {
+            [b"*** ", b"\n--- ", b"\n"]
+        };
         while self.phase == 0 {
-            match self.lbl_slot {
-                0 => {
-                    let s = if banner { b"Files ".as_slice() } else if self.opts.style == Style::Unified { b"--- ".as_slice() } else if self.opts.style == Style::Context { b"*** ".as_slice() } else { self.phase = 1; break; };
-                    append_out(ctx, &mut self.out, s)?;
-                    self.lbl_slot = 1;
+            if self.lbl_slot & 1 == 0 {
+                append_out(ctx, &mut self.out, hdr[(self.lbl_slot >> 1) as usize])?;
+                if self.lbl_slot == 4 { self.phase = if banner { 3 } else { 1 }; }
+                self.lbl_slot += 1;
+            } else {
+                let slot = usize::from(self.lbl_slot == 3);
+                if !emit_label_step(ctx, &mut self.out, sides[slot].operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_quoted)? {
+                    return Ok(CmdPoll::Yield);
                 }
-                1 | 3 => {
-                    let slot = usize::from(self.lbl_slot == 3);
-                    if !emit_label_step(ctx, &mut self.out, sides[slot].operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_quoted)? { return Ok(CmdPoll::Yield); }
-                    self.lbl_pos = 0; self.lbl_quoted = None; self.lbl_slot += 1;
-                }
-                2 => {
-                    let s = if banner { b" and ".as_slice() } else if self.opts.style == Style::Unified { b"\n+++ ".as_slice() } else { b"\n--- ".as_slice() };
-                    append_out(ctx, &mut self.out, s)?;
-                    self.lbl_slot = 3;
-                }
-                _ => {
-                    let s = if self.opts.equal { b" are identical\n".as_slice() } else if self.opts.brief { b" differ\n".as_slice() } else { b"\n".as_slice() };
-                    append_out(ctx, &mut self.out, s)?;
-                    self.phase = if banner { 3 } else { 1 };
-                }
+                self.lbl_pos = 0; self.lbl_quoted = None; self.lbl_slot += 1;
             }
         }
         while self.phase == 1 || self.phase == 2 {
@@ -287,43 +266,52 @@ impl DiffRender {
                 if self.start_hunk(ctx, sides, changes)? { return Ok(CmdPoll::Yield); }
                 continue;
             }
-            match self.opts.style {
-                Style::Normal => if self.sec == 0 {
-                    if !self.emit_lines(ctx, &sides[0], self.old_hi, b"< ")? { return Ok(CmdPoll::Yield); }
-                    if self.new_lo < self.new_hi { append_out(ctx, &mut self.out, b"---\n")?; self.cur_line = self.new_lo; self.sec = 2; }
-                    else { self.chg_i += 1; self.phase = 1; }
-                } else {
-                    if !self.emit_lines(ctx, &sides[1], self.new_hi, b"> ")? { return Ok(CmdPoll::Yield); }
-                    self.chg_i += 1; self.phase = 1;
-                },
+            if self.opts.style == Style::Context && self.sec == 2 {
+                let (mut b, mut p) = ([0u8; 96], 0usize);
+                push_ctx_hdr(&mut b, &mut p, b"--- ", self.new_lo, self.new_hi, b" ----\n");
+                append_out(ctx, &mut self.out, &b[..p])?;
+                if has_edits(changes, self.chg_i, self.hunk_end, true) { self.sub_ci = self.chg_i; self.cur_line = self.new_lo; self.sec = 4; }
+                else { self.chg_i = self.hunk_end + 1; self.phase = 1; }
+                continue;
+            }
+            let cur_c = if self.sub_ci <= self.hunk_end { chg_at(changes, self.sub_ci) } else { None };
+            let (side_idx, target, pfx): (usize, u64, &[u8]) = match self.opts.style {
+                Style::Normal => if self.sec == 0 { (0, self.old_hi, b"< ") } else { (1, self.new_hi, b"> ") },
                 Style::Unified => match self.sec {
-                    0 => {
-                        let target = chg_at(changes, self.sub_ci).filter(|_| self.sub_ci <= self.hunk_end).map_or(self.old_hi, |c| c.old_start);
-                        if !self.emit_lines(ctx, &sides[0], target, b" ")? { return Ok(CmdPoll::Yield); }
-                        if self.sub_ci <= self.hunk_end { self.sec = 1; } else { self.chg_i = self.hunk_end + 1; self.phase = 1; }
-                    }
-                    1 => {
-                        let Some(c) = chg_at(changes, self.sub_ci) else { self.phase = 1; continue; };
-                        if !self.emit_lines(ctx, &sides[0], c.old_end, b"-")? { return Ok(CmdPoll::Yield); }
-                        self.cur_line = c.new_start; self.sec = 2;
-                    }
-                    _ => {
-                        let Some(c) = chg_at(changes, self.sub_ci) else { self.phase = 1; continue; };
-                        if !self.emit_lines(ctx, &sides[1], c.new_end, b"+")? { return Ok(CmdPoll::Yield); }
-                        self.cur_line = c.old_end; self.sub_ci += 1; self.sec = 0;
-                    }
+                    0 => (0, cur_c.map_or(self.old_hi, |c| c.old_start), b" "),
+                    1 => { let Some(c) = cur_c else { self.phase = 1; continue; }; (0, c.old_end, b"-") }
+                    _ => { let Some(c) = cur_c else { self.phase = 1; continue; }; (1, c.new_end, b"+") }
                 },
-                Style::Context => if self.sec == 2 {
-                    let (mut b, mut p) = ([0u8; 96], 0usize);
-                    push_bytes(&mut b, &mut p, b"--- ");
-                    push_range(&mut b, &mut p, self.new_lo, self.new_hi, false, true);
-                    push_bytes(&mut b, &mut p, b" ----\n");
-                    append_out(ctx, &mut self.out, &b[..p])?;
-                    if has_edits(changes, self.chg_i, self.hunk_end, true) { self.sub_ci = self.chg_i; self.cur_line = self.new_lo; self.sec = 4; }
+                Style::Context => {
+                    let is_new = self.sec >= 4;
+                    if self.sec & 1 == 0 {
+                        let hi = if is_new { self.new_hi } else { self.old_hi };
+                        (usize::from(is_new), cur_c.map_or(hi, |c| if is_new { c.new_start } else { c.old_start }), b"  ")
+                    } else {
+                        let Some(c) = cur_c else { self.phase = 1; continue; };
+                        let p = if is_new {
+                            if c.old_end > c.old_start { b"! ".as_slice() } else { b"+ ".as_slice() }
+                        } else if c.new_end > c.new_start { b"! ".as_slice() } else { b"- ".as_slice() };
+                        (usize::from(is_new), if is_new { c.new_end } else { c.old_end }, p)
+                    }
+                }
+            };
+            if !self.emit_lines(ctx, &sides[side_idx], target, pfx)? { return Ok(CmdPoll::Yield); }
+            match self.opts.style {
+                Style::Normal => if self.sec == 0 && self.new_lo < self.new_hi {
+                    append_out(ctx, &mut self.out, b"---\n")?; self.cur_line = self.new_lo; self.sec = 2;
+                } else { self.chg_i += 1; self.phase = 1; },
+                Style::Unified => match self.sec {
+                    0 if self.sub_ci <= self.hunk_end => self.sec = 1,
+                    1 => { if let Some(c) = cur_c { self.cur_line = c.new_start; } self.sec = 2; }
+                    2 => { if let Some(c) = cur_c { self.cur_line = c.old_end; } self.sub_ci += 1; self.sec = 0; }
+                    _ => { self.chg_i = self.hunk_end + 1; self.phase = 1; }
+                },
+                Style::Context => if self.sec & 1 == 0 {
+                    if self.sub_ci <= self.hunk_end { self.sec += 1; }
+                    else if self.sec < 4 { self.sec = 2; }
                     else { self.chg_i = self.hunk_end + 1; self.phase = 1; }
-                } else if !self.context_side_step(ctx, sides, changes, self.sec >= 4)? {
-                    return Ok(CmdPoll::Yield);
-                },
+                } else { self.sub_ci += 1; self.sec -= 1; },
             }
         }
         if self.phase == 3 {
