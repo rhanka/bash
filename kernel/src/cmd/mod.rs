@@ -13,6 +13,7 @@ pub(crate) mod support;
 mod diff {
     pub(crate) mod edit;
     pub(crate) mod input;
+    pub(crate) mod render;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
