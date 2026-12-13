@@ -1,5 +1,5 @@
 // L6b-1 slice S2 parity replay (let, getopts) + direct Group D assertions
-// (V48-V50), V51/V52 partial-case assertions, and the getopts caps.
+// (V48-V50), the V51 partial-case assertion, and the getopts caps.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -78,13 +78,6 @@ test("l6b1/let-state (V51): nameref assignment removes the binding; all other st
   assert.deepEqual([results[0].stdout, results[0].stderr, results[0].exitCode], [want, snapObj.steps[0].stderr, snapObj.steps[0].exitCode]);
   assert.equal(results[0].env.tgt, snapObj.steps[0].env.tgt);
   assert.equal(results[0].env.ref, snapObj.steps[0].env.ref);
-});
-
-test("l6b1/getopts-badname (V52): $arr prefers the array element; every other line matches the snapshot", async () => {
-  const { snapObj, results } = await runCaseSteps("getopts-badname");
-  const want = snapObj.steps[0].stdout.replace("ar:0:a:x:y:2\n", "ar:0:x:x:y:2\n");
-  assert.deepEqual([results[0].stdout, results[0].stderr, results[0].exitCode], [want, snapObj.steps[0].stderr, snapObj.steps[0].exitCode]);
-  assert.equal(results[0].env.arr, snapObj.steps[0].env.arr);
 });
 
 test("l6b1/let-quote-adjacency (V53): a closed quote after an operand is a syntax error here", async () => {

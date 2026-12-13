@@ -24,7 +24,6 @@
     "l6b1/div-let-divzero": "V49",
     "l6b1/div-getopts-opterr": "V50",
     "l6b1/let-state": "V51",
-    "l6b1/getopts-badname": "V52",
     "l6b1/getopts-basic-loop": "pending-l6b2: shift coverage ids",
     "l6b1/let-quote-adjacency": "V53"
   },
@@ -68,7 +67,6 @@
     "V49": "upstream-defect",
     "V50": "upstream-defect",
     "V51": "kernel-divergence",
-    "V52": "kernel-divergence",
     "V53": "kernel-divergence"
   }
 }
