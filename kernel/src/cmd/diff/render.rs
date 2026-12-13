@@ -310,9 +310,9 @@ impl DiffRender {
                     push_range(&mut b, &mut p, self.new_lo, self.new_hi, false, true);
                     push_bytes(&mut b, &mut p, b" ----\n");
                     append_out(ctx, &mut self.out, &b[..p])?;
-                    if has_edits(changes, self.chg_i, self.hunk_end, true) { self.sub_ci = self.chg_i; self.cur_line = self.new_lo; self.sec = 3; }
+                    if has_edits(changes, self.chg_i, self.hunk_end, true) { self.sub_ci = self.chg_i; self.cur_line = self.new_lo; self.sec = 4; }
                     else { self.chg_i = self.hunk_end + 1; self.phase = 1; }
-                } else if !self.context_side_step(ctx, sides, changes, self.sec >= 3)? {
+                } else if !self.context_side_step(ctx, sides, changes, self.sec >= 4)? {
                     return Ok(CmdPoll::Yield);
                 },
             }
@@ -323,5 +323,103 @@ impl DiffRender {
         }
         if matches!(support::flush_chunks(ctx, &self.out, &mut self.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
         Ok(CmdPoll::Done(i32::from(!self.opts.equal)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::super::CmdFrame;
+    use super::super::edit::DiffEdit;
+    use super::super::input::{tests::{chk, fiber_with, run_frame, side, TRes}, DiffPrep, DiffStreamEq};
+    use crate::fiber::{Outcome, Status};
+    use std::vec::Vec;
+
+    struct RenderRun(Option<[DiffSide; 2]>, DiffPrep, DiffStreamEq, DiffEdit, DiffRender, bool, bool, u8);
+    impl CmdFrame for RenderRun {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let s = self.0.as_mut().ok_or(Fail::Output)?;
+            if self.7 == 0 {
+                if let Some(p) = self.1.poll(ctx, s, self.5)? { return Ok(p); }
+                self.7 = 1;
+            }
+            if self.7 == 1 {
+                if self.6 {
+                    let Some(eq) = self.2.poll(ctx, s, false, self.5)? else { return Ok(CmdPoll::Yield); };
+                    self.4.opts.equal = eq;
+                    self.7 = 3;
+                } else {
+                    if let Some(p) = self.3.poll(ctx, s, self.5)? { return Ok(p); }
+                    self.4.opts.equal = chg_count(&self.3.changes) == 0;
+                    self.7 = 3;
+                }
+            }
+            self.4.poll(ctx, s, &self.3.changes)
+        }
+    }
+
+    fn run_render(
+        la: &[u8], a: &[u8], lb: &[u8], b: &[u8], style: Style, brief: bool, rep_id: bool, fold: bool, ov: &[(&str, u64)], fuel: u64,
+    ) -> Result<(Vec<u8>, i32, Status, Option<std::string::String>, usize), std::string::String> {
+        let mut f = fiber_with(0, ov, |_| Ok(()))?;
+        let mut s = [side(&f, la)?, side(&f, lb)?];
+        if !a.is_empty() { s[0].data.try_append(a).map_err(|e| std::format!("{e:?}"))?; }
+        if !b.is_empty() { s[1].data.try_append(b).map_err(|e| std::format!("{e:?}"))?; }
+        let opts = RenderOpts { style, brief, report_identical: rep_id, equal: false };
+        let frame = RenderRun(
+            Some(s), DiffPrep::new(f.live_budget()), DiffStreamEq::new(), DiffEdit::new(f.live_budget()),
+            DiffRender::new(f.live_budget(), opts), fold, brief, 0,
+        );
+        let (exit, st, lim, yields) = run_frame(&mut f, frame, fuel)?;
+        let mut out = Vec::new();
+        f.drain_output(false, 65_536, |c| out.extend_from_slice(c));
+        Ok((out, exit, st, lim, yields))
+    }
+
+    #[test]
+    fn render_normal_markers_cr_nul_and_brief() -> TRes {
+        for (a, b, style, want) in [
+            (&b""[..], &b"one\ntwo\n"[..], Style::Normal, &b"0a1,2\n> one\n> two\n"[..]),
+            (b"one\ntwo\n", b"", Style::Normal, b"1,2d0\n< one\n< two\n"),
+            (b"top\nx\n", b"top\ny1\ny2\n", Style::Normal, b"2c2,3\n< x\n---\n> y1\n> y2\n"),
+            (b"top\ny1\ny2\n", b"top\nx\n", Style::Normal, b"2,3c2\n< y1\n< y2\n---\n> x\n"),
+            (b"a", b"a\n", Style::Normal, b"1c1\n< a\n\\ No newline at end of file\n---\n> a\n"),
+            (b"a", b"a\n", Style::Unified, b"--- ano\n+++ anl\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n"),
+            (b"a", b"a\n", Style::Context, b"*** ano\n--- anl\n***************\n*** 1 ****\n! a\n\\ No newline at end of file\n--- 1 ----\n! a\n"),
+            (b"a", b"b", Style::Normal, b"1c1\n< a\n\\ No newline at end of file\n---\n> b\n\\ No newline at end of file\n"),
+            (b"a\r\nb\r\n", b"a\nb\n", Style::Normal, b"1,2c1,2\n< a\r\n< b\r\n---\n> a\n> b\n"),
+            (b"a\r\nb\r\n", b"a\nb\n", Style::Unified, b"--- ano\n+++ anl\n@@ -1,2 +1,2 @@\n-a\r\n-b\r\n+a\n+b\n"),
+            (b"a\0b\n", b"a\0c\n", Style::Normal, b"1c1\n< a\0b\n---\n> a\0c\n"),
+            (b"a\0b\n", b"a\0c\n", Style::Unified, b"--- ano\n+++ anl\n@@ -1 +1 @@\n-a\0b\n+a\0c\n"),
+        ] {
+            let (out, ex, st, _, _) = run_render(b"ano", a, b"anl", b, style, false, false, false, &[], 10_000)?;
+            chk(st == Status::Completed && ex == 1 && out == want, &std::format!("st={st:?} ex={ex} got={out:?} want={want:?}"))?;
+        }
+        let (out_eq, ex_eq, _, _, _) = run_render(b"a", b"x\n", b"b", b"x\n", Style::Unified, false, false, false, &[], 10_000)?;
+        chk(ex_eq == 0 && out_eq.is_empty(), "equal silent")?;
+        let (out_s, ex_s, _, _, _) = run_render(b"a b", b"x\n", b"c\"d", b"x\n", Style::Unified, true, true, false, &[], 10_000)?;
+        chk(ex_s == 0 && out_s == b"Files a b and c\"d are identical\n", "-qs equal")?;
+        let (out_q, ex_q, _, _, _) = run_render(b"a b", b"x\n", b"target", b"y\n", Style::Normal, true, true, false, &[], 10_000)?;
+        chk(ex_q == 1 && out_q == b"Files a b and target differ\n", "-qs differ")
+    }
+
+    #[test]
+    fn render_label_quoting_all_categories() -> TRes {
+        for (la, lb, want_hdr) in [
+            (&b"a b"[..], &b"c\"d\te"[..], &b"--- \"a b\"\n+++ \"c\\\"d\\te\"\n"[..]),
+            (b"x\ny", b"target", b"--- \"x\\ny\"\n+++ target\n"),
+            (b"back\\slash", "u\u{00A0}s".as_bytes(), "--- back\\slash\n+++ \"u\u{00A0}s\"\n".as_bytes()),
+            (b"a'b", "é\u{0085}".as_bytes(), "--- a'b\n+++ é\u{0085}\n".as_bytes()),
+            (&[0xff, 0xfe], &[b'a', b' ', 0xff], &[b"--- ".as_slice(), &[0xff, 0xfe], b"\n+++ \"a ", &[0xff], b"\"\n"].concat()),
+            (&b"\0\x0b\x0c\r\x1b\x7f"[..], &b"a\\b\"c"[..], &b"--- \"\\000\\013\\014\\r\\033\\177\"\n+++ \"a\\\\b\\\"c\"\n"[..]),
+        ] {
+            let (out, ex, _, _, _) = run_render(la, b"1\n", lb, b"2\n", Style::Unified, false, false, false, &[], 10_000)?;
+            chk(ex == 1 && out.starts_with(want_hdr), "quoting header")?;
+        }
+        chk(needs_quote(b"\"x") && needs_quote(b"a\\b\"") && !needs_quote(b"a\\b'c"), "needs_quote edge")?;
+        for ws in ["\u{00A0}", "\u{1680}", "\u{2000}", "\u{200A}", "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}", "\u{3000}", "\u{FEFF}"] {
+            chk(needs_quote(ws.as_bytes()), ws)?;
+        }
+        Ok(())
     }
 }
