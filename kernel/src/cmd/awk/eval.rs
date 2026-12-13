@@ -237,8 +237,23 @@ fn cached_regex<'a>(
     Ok(re_slot.get_mut(0))
 }
 
-fn push_span(fields: &mut KVec<(u32, u32)>, a: usize, b: usize) -> Res<()> {
+fn push_span(fields: &mut KVec<(u32, u32)>, a: usize, b: usize, max_e: u64, budget: &Budget) -> Res<()> {
+    if (fields.len() as u64) >= max_e {
+        return Err(raw_limit(budget, b"awk: field element", max_e, false, "maxArrayElements"));
+    }
     fields.try_push((a as u32, b as u32)).map_err(Fail::Mem)
+}
+
+fn push_out(out: &mut KBytes, s: &[u8], max_out: u64) -> Res<()> {
+    if (out.len() as u64).saturating_add(s.len() as u64) > max_out { return Err(Fail::Output); }
+    out.try_extend_from_slice(s).map_err(Fail::Mem)
+}
+
+fn check_str(len: usize, max_str: u64, budget: &Budget) -> Res<()> {
+    if (len as u64) > max_str {
+        return Err(raw_limit(budget, b"awk: string concatenation size", max_str, true, "maxStringLength"));
+    }
+    Ok(())
 }
 
 impl State {
@@ -288,13 +303,6 @@ impl State {
         self.vars[VAR_FNR] = Val::Num(0.0);
         Ok(())
     }
-    fn match_dyn(&mut self, pat: &[u8], hay: &[u8]) -> Res<bool> {
-        let (mut noop, b) = (|_: u64| Ok(()), self.budget.clone());
-        match cached_regex(&mut self.dyn_re, &mut self.dyn_pat, &mut self.dyn_set, pat, &b)? {
-            Some(re) => regex::is_match(re, hay, &b, &mut noop),
-            None => Ok(false),
-        }
-    }
     fn set_oob_err(&mut self) -> Res<()> {
         let (mut count, mut i, s) = (1u64, 0usize, self.rec0.as_slice());
         while i < s.len() { let (cp, len) = next_utf8_recovery(&s[i..]); count += if cp > 0xffff { 2 } else { 1 }; i += len; }
@@ -305,9 +313,9 @@ impl State {
         self.err_code = 2;
         Ok(())
     }
-    fn split_fields(&mut self) -> Res<()> {
+    fn split_fields(&mut self, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         self.fields.clear();
-        let b = self.budget.clone();
+        let (b, max_e) = (self.budget.clone(), self.limits.max_elems);
         if !self.rec0.is_empty() {
             let fs = to_bytes(&self.vars[VAR_FS], &b)?;
             if fs.is_empty() { return self.set_oob_err(); }
@@ -323,20 +331,22 @@ impl State {
                         if is_js_space(cp2) { break; }
                         i += len2;
                     }
-                    push_span(&mut self.fields, start, i)?;
+                    push_span(&mut self.fields, start, i, max_e, &b)?;
                 }
             } else if let Some(re) = cached_regex(&mut self.fs_re, &mut self.fs_pat, &mut self.fs_set, fs.as_slice(), &b)? {
-                let (mut last_end, mut search_at, mut noop) = (0usize, 0usize, |_: u64| Ok(()));
+                let (mut last_end, mut search_at, mut werr) = (0usize, 0usize, None);
+                let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
                 loop {
                     let hay = self.rec0.as_slice();
                     if search_at > hay.len() { return self.set_oob_err(); }
-                    match re.find_at(hay, search_at, &b, &mut noop).map_err(|e| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Mem(MemError::Overflow) })? {
-                        None => { push_span(&mut self.fields, last_end, hay.len())?; break; }
-                        Some(sp) => {
+                    match re.find_at(hay, search_at, &b, &mut fwork) {
+                        Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                        Ok(None) => { push_span(&mut self.fields, last_end, hay.len(), max_e, &b)?; break; }
+                        Ok(Some(sp)) => {
                             search_at = if sp.end > sp.start { sp.end }
                                 else if search_at == hay.len() { hay.len() + 1 }
                                 else { search_at + next_utf8_recovery(&hay[search_at..]).1 };
-                            push_span(&mut self.fields, last_end, sp.start)?;
+                            push_span(&mut self.fields, last_end, sp.start, max_e, &b)?;
                             last_end = sp.end;
                         }
                     }
@@ -345,10 +355,10 @@ impl State {
                 let sep = fs.as_slice();
                 let mut start = 0usize;
                 while let Some(pos) = self.rec0.as_slice()[start..].windows(sep.len()).position(|w| w == sep) {
-                    push_span(&mut self.fields, start, start + pos)?;
+                    push_span(&mut self.fields, start, start + pos, max_e, &b)?;
                     start += pos + sep.len();
                 }
-                push_span(&mut self.fields, start, self.rec0.len())?;
+                push_span(&mut self.fields, start, self.rec0.len(), max_e, &b)?;
             }
         }
         self.vars[VAR_NF] = Val::Num(self.fields.len() as f64);
@@ -384,13 +394,17 @@ impl State {
             None => Val::Uninit,
         })
     }
-    fn write_field(&mut self, idx: f64, val: &Val) -> Res<()> {
+    fn write_field(&mut self, idx: f64, val: &Val, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let t = f64_trunc(idx);
         if t.is_nan() || t < 0.0 { return Ok(()); }
-        if t == 0.0 { self.rec0 = to_bytes(val, &self.budget)?; return self.split_fields(); }
+        if t == 0.0 { self.rec0 = to_bytes(val, &self.budget)?; return self.split_fields(work); }
         if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
-        let (n, vb) = (t as usize, to_bytes(val, &self.budget)?);
-        self.rebuild_fields(n.max(self.fields.len()), Some((n - 1, vb.as_slice())))?;
+        let (n, new_len) = (t as usize, (t as usize).max(self.fields.len()));
+        if (new_len as u64) > self.limits.max_elems {
+            return Err(raw_limit(&self.budget, b"awk: field element", self.limits.max_elems, false, "maxArrayElements"));
+        }
+        let vb = to_bytes(val, &self.budget)?;
+        self.rebuild_fields(new_len, Some((n - 1, vb.as_slice())))?;
         self.vars[VAR_NF] = Val::Num(self.fields.len() as f64);
         Ok(())
     }
@@ -405,14 +419,17 @@ impl State {
             if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
             (t as usize, (t as usize) as f64)
         };
+        if (keep as u64) > self.limits.max_elems {
+            return Err(raw_limit(&self.budget, b"awk: field element", self.limits.max_elems, false, "maxArrayElements"));
+        }
         self.rebuild_fields(keep, None)?;
         self.vars[VAR_NF] = Val::Num(nf_out);
         Ok(())
     }
     fn print_rec0(&mut self) -> Res<()> {
         let ors = to_bytes(&self.vars[VAR_ORS], &self.budget)?;
-        self.out.try_extend_from_slice(self.rec0.as_slice()).map_err(Fail::Mem)?;
-        self.out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)
+        push_out(&mut self.out, self.rec0.as_slice(), self.limits.max_out)?;
+        push_out(&mut self.out, ors.as_slice(), self.limits.max_out)
     }
     pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[(u32, u16)], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let b = self.budget.clone();
@@ -427,9 +444,10 @@ impl State {
         self.recs += 1;
         let b = self.budget.clone();
         self.rec0 = decode_line(raw_rec, &b)?;
+        check_str(self.rec0.len(), self.limits.max_str, &b)?;
         self.vars[VAR_NR] = Val::Num(to_num(&self.vars[VAR_NR]) + 1.0);
         self.vars[VAR_FNR] = Val::Num(to_num(&self.vars[VAR_FNR]) + 1.0);
-        self.split_fields()?;
+        self.split_fields(work)?;
         if self.err_code != 0 { return Ok(()); }
         Ctx { st: self, prog, budget: &b, work }.run_record_rules()
     }
@@ -453,6 +471,13 @@ impl<'a> Ctx<'a> {
         let ri = self.st.lit_re_idx[idx];
         if ri < u32::MAX - 1 { regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, self.work) } else { Ok(false) }
     }
+    fn match_dyn(&mut self, pat: &[u8], hay: &[u8]) -> Res<bool> {
+        match cached_regex(&mut self.st.dyn_re, &mut self.st.dyn_pat, &mut self.st.dyn_set, pat, self.budget)? {
+            Some(re) => regex::is_match(re, hay, self.budget, self.work),
+            None => Ok(false),
+        }
+    }
+    fn write_field_val(&mut self, idx: f64, val: &Val) -> Res<()> { self.st.write_field(idx, val, self.work) }
     fn run_block(&mut self, start: u32, count: u16) -> Res<()> {
         for i in 0..count as usize {
             if self.err_code != 0 { return Ok(()); }
@@ -468,10 +493,10 @@ impl<'a> Ctx<'a> {
                     }
                     let (ofs, ors, ofmt) = (to_bytes(&self.vars[VAR_OFS], self.budget)?, to_bytes(&self.vars[VAR_ORS], self.budget)?, to_bytes(&self.vars[VAR_OFMT], self.budget)?);
                     for (idx, v) in evaluated.iter().enumerate() {
-                        if idx > 0 { self.out.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
-                        print_val(v, ofmt.as_slice(), &mut self.st.out, self.budget)?;
+                        if idx > 0 { push_out(&mut self.st.out, ofs.as_slice(), self.st.limits.max_out)?; }
+                        print_val(v, ofmt.as_slice(), &mut self.st.out, self.st.limits, self.budget, self.work)?;
                     }
-                    self.out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)?;
+                    push_out(&mut self.st.out, ors.as_slice(), self.st.limits.max_out)?;
                 }
             }
         }
@@ -507,6 +532,7 @@ fn eval_expr(st: &mut Ctx<'_>, root: u32) -> Res<Val> {
     let push_v = |s: &mut KVec<Val>, v: Val| s.try_push(v).map_err(Fail::Mem);
     push_t(&mut tasks, Task::Eval(root))?;
     while let Some(task) = tasks.pop() {
+        (st.work)(1)?;
         if st.err_code != 0 { return Ok(Val::Uninit); }
         match task {
             Task::Eval(id) => match st.prog.exprs[id as usize] {
@@ -559,6 +585,7 @@ fn eval_expr(st: &mut Ctx<'_>, root: u32) -> Res<Val> {
                 let out = match op {
                     BinOp::Concat => {
                         let (mut a, b) = (to_bytes(&lhs, budget)?, to_bytes(&rhs, budget)?);
+                        check_str(a.len().saturating_add(b.len()), st.limits.max_str, budget)?;
                         a.try_extend_from_slice(b.as_slice()).map_err(Fail::Mem)?;
                         Val::Str(a)
                     }
@@ -585,8 +612,8 @@ fn eval_expr(st: &mut Ctx<'_>, root: u32) -> Res<Val> {
             Task::AssignFieldVal(op, idx) => {
                 let rhs = pop_v(&mut vals)?;
                 let out = match op {
-                    AssignOp::Eq => { st.write_field(idx, &rhs)?; rhs }
-                    AssignOp::Bin(bop) => { let v = Val::Num(apply_arith(bop, to_num(&st.read_field(idx)?), to_num(&rhs))); st.write_field(idx, &v)?; v }
+                    AssignOp::Eq => { st.write_field_val(idx, &rhs)?; rhs }
+                    AssignOp::Bin(bop) => { let v = Val::Num(apply_arith(bop, to_num(&st.read_field(idx)?), to_num(&rhs))); st.write_field_val(idx, &v)?; v }
                 };
                 push_v(&mut vals, out)?;
             }
@@ -594,7 +621,7 @@ fn eval_expr(st: &mut Ctx<'_>, root: u32) -> Res<Val> {
                 let idx = to_num(&pop_v(&mut vals)?);
                 let old = to_num(&st.read_field(idx)?);
                 let new = if is_inc { old + 1.0 } else { old - 1.0 };
-                st.write_field(idx, &Val::Num(new))?;
+                st.write_field_val(idx, &Val::Num(new))?;
                 push_v(&mut vals, Val::Num(if is_post { old } else { new }))?;
             }
             Task::CommaNext(r) => { let _ = vals.pop(); push_t(&mut tasks, Task::Eval(r))?; }
@@ -618,25 +645,32 @@ fn decode_line(mut raw: &[u8], budget: &Budget) -> Res<KBytes> {
     Ok(out)
 }
 
-fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, budget: &Budget) -> Res<()> {
+fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, lim: RunLimits, budget: &Budget, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
     match v {
         Val::Uninit => Ok(()),
-        Val::Str(s) => out.try_extend_from_slice(s.as_slice()).map_err(Fail::Mem),
+        Val::Str(s) => push_out(out, s.as_slice(), lim.max_out),
         Val::Num(n) => {
-            if n.is_nan() { return out.try_push(b'0').map_err(Fail::Mem); }
+            if n.is_nan() { return push_out(out, b"0", lim.max_out); }
             if n.is_infinite() {
-                return out.try_extend_from_slice(if *n > 0.0 { b"Infinity" } else { b"-Infinity" }).map_err(Fail::Mem);
+                return push_out(out, if *n > 0.0 { b"Infinity" } else { b"-Infinity" }, lim.max_out);
             }
             if *n == f64_trunc(*n) && n.abs() < 1e16 {
                 let s = f64_to_js_text(if *n == 0.0 { 0.0 } else { *n }, budget).map_err(Fail::Mem)?;
-                return out.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem);
+                return push_out(out, s.as_bytes(), lim.max_out);
             }
-            let mut noop = |_: u64| Ok(());
-            let formatted = format_awk_printf(ofmt, &[AwkArg::Num(*n)], 16 << 20, budget, &mut noop).map_err(|e| match e {
+            let cap = lim.max_str.min(lim.max_out).min(usize::MAX as u64) as usize;
+            let fmt_lim = if lim.max_str <= lim.max_out { "maxStringLength" } else { "maxOutputSize" };
+            let mut werr = None;
+            let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+            let formatted = format_awk_printf(ofmt, &[AwkArg::Num(*n)], cap, budget, &mut fwork).map_err(|e| werr.take().unwrap_or_else(|| match e {
                 FormatLimitKind::Mem(m) => Fail::Mem(m),
-                _ => Fail::Mem(MemError::Overflow),
-            })?;
-            out.try_extend_from_slice(formatted.as_slice()).map_err(Fail::Mem)
+                FormatLimitKind::Width { limit_bytes } => raw_limit(budget, b"awk: printf width", limit_bytes as u64, true, fmt_lim),
+                FormatLimitKind::Precision { limit_bytes } => raw_limit(budget, b"awk: printf precision", limit_bytes as u64, true, fmt_lim),
+                FormatLimitKind::FormattedValueSize { limit_bytes } => raw_limit(budget, b"awk: formatted string size", limit_bytes as u64, true, fmt_lim),
+                FormatLimitKind::AwkFloatPrecision => raw_limit(budget, b"awk: printf floating-point precision", 100, false, fmt_lim),
+                _ => Fail::Output,
+            }))?;
+            push_out(out, formatted.as_slice(), lim.max_out)
         }
     }
 }
