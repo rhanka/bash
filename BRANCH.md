@@ -50,13 +50,14 @@ recorded black-box from `just-bash@3.6.0`. No kernel source changes: S1–S3 are
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Confirm worktree `tmp/l16a2-s3`, branch `feat/l16a2-s3`, baseline `533,288` B `gzip -9c` / `1,330,629` B raw.
   - [x] Declare S3 scope and allowed/forbidden paths in `BRANCH.md`.
-- [ ] **Lot 1 — Strict cases 17–20 case/snapshot pairs**
-  - [ ] Record `17-unicode`, `18-cr-nul`, `19-read-errors`, `20-links-unavailable` via black-box oracle.
-- [ ] **Lot 2 — Group D cases 21–23 and 26 case/snapshot pairs**
-  - [ ] Record `21-bom`, `22-invalid-utf8`, `23-sigma-boundary`, `26-astral-option` via oracle.
-- [ ] **Lot 3 — Final validation**
-  - [ ] `parity-record --check`: all S1–S3 cases `unchanged`; `loadCases`: 24 valid, 0 invalid.
-  - [ ] Merge `origin/main`, run `make size`, check attribution/python/deps, write bundle and report.
+- [x] **Lot 1 — Strict cases 17–20 case/snapshot pairs**
+  - [x] Record `17-unicode`, `18-cr-nul`, `19-read-errors`, `20-links-unavailable` via black-box oracle.
+- [x] **Lot 2 — Group D cases 21–23 and 26 case/snapshot pairs**
+  - [x] Record `21-bom`, `22-invalid-utf8`, `23-sigma-boundary`, `26-astral-option` via oracle.
+- [x] **Lot 3 — Final validation**
+  - [x] `parity-record --check`: 24 `unchanged`; `loadCases`: 24 valid, 0 invalid.
+  - [x] `origin/main` merged (`b2ef553b1e`, already up-to-date via S2); `make size` OK: core 0 B delta (`532,446` B gz via gate / `533,288` B `gzip -9c`, `1,330,629` B raw), R4 `3,511/3,599` (0 delta), R1 `42/49`, R3 `41/61`, R5 `0/6`, R6 `21/21`, R10 `266/266`.
+  - [x] `tools/check-attribution.sh`, `check-no-python`, `check-no-deps` clean; bundle `tmp/lane.bundle` and `tmp/REPORT.md` written.
 
 ## Divergences
 - `V-L16a2-1` (`21-bom`, `22-invalid-utf8`): byte preservation vs BOM strip / U+FFFD replacement.
