@@ -1,6 +1,8 @@
 // `sed` (spec L13 §5): options, script assembly, the resumable frame and all I/O.
 use super::sed_core::exec::{Machine, Step};
 use super::sed_core::{exec, parse, Program};
+use core::mem::ManuallyDrop;
+
 use super::support::lines::{LineOut, LineScan, LineStep};
 use super::support::{self, Dash, Inputs};
 use super::{
@@ -29,7 +31,9 @@ enum Phase {
     Flush,
 }
 
-/// The buffers a `sed` run owns, kept apart from the scalars the phase machine reads.
+/// The buffers a `sed` run owns. The frame keeps them in `ManuallyDrop` and gives them back in
+/// `Frame::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds
+/// only scalars of its own and releases these by hand.
 struct Owned {
     /// Script fragments in argument order, and one flag per fragment: `true` is a text,
     /// `false` a file name.
@@ -51,7 +55,7 @@ struct Owned {
 }
 
 struct Frame {
-    owned: Owned,
+    owned: ManuallyDrop<Owned>,
     phase: Phase,
     quiet: bool,
     extended: bool,
@@ -67,6 +71,28 @@ struct Frame {
     /// `$` for the running cycle, fixed when it started.
     at_last: bool,
     written: u64,
+}
+
+impl Owned {
+    /// Moves the lookahead line into the slot the next cycle starts from.
+    fn swap_cur_look(&mut self) {
+        core::mem::swap(&mut self.cur, &mut self.look);
+    }
+
+    /// Moves the current line into the pattern space the cycle owns.
+    fn swap_cur_pattern(&mut self) {
+        core::mem::swap(&mut self.machine.pattern, &mut self.cur);
+    }
+
+    /// Reads one line of the next input.
+    fn poll_line(&mut self, ctx: &mut CmdCtx<'_>) -> Result<LineStep, Fail> {
+        self.scan.poll_line(ctx, &self.inputs)
+    }
+
+    /// Runs the program until the cycle ends.
+    fn exec(&mut self, ctx: &mut CmdCtx<'_>, at_last: bool) -> Result<Step, Fail> {
+        exec::run(ctx, &mut self.machine, &self.prog, &mut self.regexes, at_last)
+    }
 }
 
 #[inline(never)]
@@ -92,7 +118,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         look: KBytes::new_in(&budget),
     };
     let mut frame = Frame {
-        owned,
+        owned: ManuallyDrop::new(owned),
         phase: Phase::Scripts,
         quiet: false,
         extended: false,
@@ -110,8 +136,14 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let outcome = frame.options(ctx, &args);
     match outcome {
         Ok(None) => finish_frame(ctx, frame),
-        Ok(Some(poll)) => Ok(poll),
-        Err(fail) => Err(fail),
+        Ok(Some(poll)) => {
+            frame.release_when_done(&poll);
+            Ok(poll)
+        }
+        Err(fail) => {
+            frame.release();
+            Err(fail)
+        }
     }
 }
 
@@ -264,7 +296,7 @@ impl Frame {
             return Ok(Some(CmdPoll::Done(1)));
         };
         {
-            let owned = &mut self.owned;
+            let owned = &mut *self.owned;
             owned.machine.fill(&owned.prog, empty_re)?;
         }
         let operands = core::mem::replace(&mut self.owned.operands, KVec::new_in(ctx.live_budget()));
@@ -286,7 +318,7 @@ impl Frame {
         let parsed = {
             let budget = ctx.live_budget().clone();
             let mut work = |units| ctx.charge_work(units);
-            let owned = &mut self.owned;
+            let owned = &mut *self.owned;
             parse::run(owned.script.as_slice(), &budget, tokens, &mut work, &mut owned.prog)
         };
         match parsed {
@@ -306,7 +338,7 @@ impl Frame {
     /// Compiles the pattern table; `Ok(None)` means an invalid regex was reported (§5.2).
     #[inline(never)]
     fn compile(&mut self, ctx: &mut CmdCtx<'_>, mode: RegexMode) -> Result<Option<u32>, Fail> {
-        let owned = &mut self.owned;
+        let owned = &mut *self.owned;
         for (i, pattern) in owned.prog.pats.iter().enumerate() {
             let flags = RegexFlags {
                 ignore_case: owned.prog.icase.get(i).copied().unwrap_or(false),
@@ -363,9 +395,7 @@ impl Frame {
     /// Fills the one-line lookahead: `Ok(false)` means the caller must yield first.
     #[inline(never)]
     fn fill_look(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
-        let inputs = &self.owned.inputs;
-        let scan = &mut self.owned.scan;
-        match scan.poll_line(ctx, inputs)? {
+        match self.owned.poll_line(ctx)? {
             LineStep::Line(line) => {
                 let LineOut { text, newline, .. } = line;
                 self.owned.look = text;
@@ -395,7 +425,7 @@ impl Frame {
                         self.phase = Phase::Flush;
                         return self.step_flush(ctx);
                     }
-                    core::mem::swap(&mut self.owned.cur, &mut self.owned.look);
+                    self.owned.swap_cur_look();
                     self.cur_ok = true;
                     self.cur_nl = self.look_nl;
                     self.look_filled = false;
@@ -414,15 +444,14 @@ impl Frame {
                 }
                 let next = self.owned.machine.line_no.saturating_add(1);
                 let newline = self.cur_nl;
-                core::mem::swap(&mut self.owned.machine.pattern, &mut self.owned.cur);
+                self.owned.swap_cur_pattern();
                 self.cur_ok = false;
                 self.owned.machine.start_cycle(next, newline);
                 self.at_last = at_last;
                 self.active = true;
             }
             let at_last = self.at_last;
-            let owned = &mut self.owned;
-            let step = match exec::run(ctx, &mut owned.machine, &owned.prog, &mut owned.regexes, at_last) {
+            let step = match self.owned.exec(ctx, at_last) {
                 Ok(step) => step,
                 Err(fail @ Fail::CmdLimit { .. }) => return limit_poll(ctx, fail),
                 Err(e) => return Err(e),
@@ -443,17 +472,43 @@ impl Frame {
     fn step_flush(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         support::flush_chunks(ctx, &self.owned.machine.out, &mut self.written)
     }
-}
 
-/// A command limit of §5.7: its line on stderr, no stdout, status 126.
-fn limit_poll(ctx: &mut CmdCtx<'_>, fail: Fail) -> Result<CmdPoll, Fail> {
-    let Fail::CmdLimit { text, .. } = fail else { return Err(fail) };
-    support::write_stderr_parts(ctx, &[b"sed: ", text.as_slice(), b"\n"])?;
-    Ok(CmdPoll::Done(126))
-}
+    /// Gives every buffer back once the command is over: `Done` ends it, and so does an error.
+    fn release_when_done(&mut self, poll: &CmdPoll) {
+        if matches!(poll, CmdPoll::Done(_)) {
+            self.release();
+        }
+    }
 
-impl CmdFrame for Frame {
-    fn resume(
+    /// Hands each owned buffer back to its budget and empties the machine. The frame itself
+    /// owns nothing that needs dropping (rule R10 counts one drop glue per owned type), so
+    /// every terminal path of the command funnels here instead of relying on a destructor.
+    fn release(&mut self) {
+        let owned = &mut *self.owned;
+        owned.frag.clear();
+        owned.frag.shrink_to_fit();
+        owned.texts.clear();
+        owned.texts.shrink_to_fit();
+        owned.script.clear();
+        owned.script.shrink_to_fit();
+        owned.positionals.clear();
+        owned.positionals.shrink_to_fit();
+        owned.operands.clear();
+        owned.operands.shrink_to_fit();
+        owned.regexes.clear();
+        owned.regexes.shrink_to_fit();
+        owned.read = None;
+        owned.cur.clear();
+        owned.cur.shrink_to_fit();
+        owned.look.clear();
+        owned.look.shrink_to_fit();
+        owned.prog.release();
+        owned.machine.release();
+    }
+
+    /// Runs the phase machine until it yields or ends.
+    #[inline(never)]
+    fn drive(
         &mut self,
         ctx: &mut CmdCtx<'_>,
         mut outcome: Option<Outcome<'_>>,
@@ -469,6 +524,28 @@ impl CmdFrame for Frame {
                 return Ok(poll);
             }
         }
+    }
+}
+
+/// A command limit of §5.7: its line on stderr, no stdout, status 126.
+fn limit_poll(ctx: &mut CmdCtx<'_>, fail: Fail) -> Result<CmdPoll, Fail> {
+    let Fail::CmdLimit { text, .. } = fail else { return Err(fail) };
+    support::write_stderr_parts(ctx, &[b"sed: ", text.as_slice(), b"\n"])?;
+    Ok(CmdPoll::Done(126))
+}
+
+impl CmdFrame for Frame {
+    fn resume(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        outcome: Option<Outcome<'_>>,
+    ) -> Result<CmdPoll, Fail> {
+        let poll = self.drive(ctx, outcome);
+        match &poll {
+            Ok(poll) => self.release_when_done(poll),
+            Err(_) => self.release(),
+        }
+        poll
     }
 }
 

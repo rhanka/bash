@@ -79,6 +79,18 @@ impl Program {
         let start = range.0 as usize;
         self.reps.get(start..start.saturating_add(range.1 as usize)).unwrap_or(b"")
     }
+
+    /// Gives every owned buffer back (rule R10: the frame releases its state by hand).
+    pub(crate) fn release(&mut self) {
+        self.cmds.clear();
+        self.cmds.shrink_to_fit();
+        self.pats.clear();
+        self.pats.shrink_to_fit();
+        self.reps.clear();
+        self.reps.shrink_to_fit();
+        self.icase.clear();
+        self.icase.shrink_to_fit();
+    }
 }
 
 /// Endpoint state of a stateful range (§5.3).

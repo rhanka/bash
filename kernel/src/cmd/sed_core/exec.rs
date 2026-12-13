@@ -60,6 +60,17 @@ impl Machine {
         Ok(())
     }
 
+    /// Gives every buffer back; the machine itself is never dropped.
+    pub(crate) fn release(&mut self) {
+        self.pattern.clear();
+        self.pattern.shrink_to_fit();
+        self.hold.clear();
+        self.hold.shrink_to_fit();
+        self.out.clear();
+        self.ranges.clear();
+        self.ranges.shrink_to_fit();
+    }
+
     /// Starts a cycle on the pattern space the caller already swapped in.
     pub(crate) fn start_cycle(&mut self, line_no: u64, newline: bool) {
         self.line_no = line_no;
