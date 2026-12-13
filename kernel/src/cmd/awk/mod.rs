@@ -3,6 +3,10 @@
 use crate::limits::Resolved;
 use crate::mem::{Budget, KBytes, MemError};
 
+pub(crate) mod lex;
+
+use lex::Token;
+
 /// Parser budgets of section 5.8, read from the limit table by index:
 /// 14 `maxAwkParserTokens`, 15 `maxAwkParserDepth`, 16 `maxAwkParserOperations`.
 #[derive(Clone, Copy)]
