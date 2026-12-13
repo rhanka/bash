@@ -9,6 +9,10 @@ use crate::util::Env;
 
 pub(crate) mod sed_core;
 pub(crate) mod support;
+#[cfg(test)]
+mod diff {
+    pub(crate) mod input;
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CommandKind {
