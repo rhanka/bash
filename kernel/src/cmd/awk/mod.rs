@@ -9,7 +9,7 @@ use lex::Token;
 
 /// Parser budgets of section 5.8, read from the limit table by index:
 /// 14 `maxAwkParserTokens`, 15 `maxAwkParserDepth`, 16 `maxAwkParserOperations`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Caps {
     pub tokens: u64,
     pub depth: u64,
@@ -454,5 +454,100 @@ pub(crate) fn run_begin(src: &[u8], budget: &Budget, caps: &Caps) -> (i32, KByte
                 Err(_) => (code, KBytes::new_in(budget), KBytes::new_in(budget)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::LimitId;
+
+    fn run(src: &str, caps: &Caps) -> Result<(i32, String, String), String> {
+        let budget = Budget::root(LimitId::HEADROOM, 1 << 30).map_err(|e| format!("budget: {e:?}"))?;
+        let (code, out, err) = run_begin(src.as_bytes(), &budget, caps);
+        Ok((code, String::from_utf8_lossy(out.as_slice()).into_owned(), String::from_utf8_lossy(err.as_slice()).into_owned()))
+    }
+
+    fn eq(src: &str, caps: &Caps, want: (i32, &str, &str)) -> Result<(), String> {
+        let got = run(src, caps)?;
+        let want = (want.0, want.1.to_owned(), want.2.to_owned());
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!("{src:?} caps {caps:?}: got {got:?}, want {want:?}"))
+        }
+    }
+
+    fn roomy() -> Caps {
+        Caps::roomy()
+    }
+
+    #[test]
+    fn empty_whitespace_and_comments() -> Result<(), String> {
+        let caps = roomy();
+        eq("", &caps, (0, "", ""))?;
+        eq(" ", &caps, (0, "", ""))?;
+        eq("# comment only", &caps, (0, "", ""))?;
+        eq("BEGIN { # inline\nprint \"x\" }", &caps, (0, "x\n", ""))?;
+        eq("BEGIN {print \"a\"} BEGIN {print \"b\"}", &caps, (0, "a\nb\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn newlines_around_begin_and_groups() -> Result<(), String> {
+        let caps = roomy();
+        eq("BEGIN\n{print \"x\"}", &caps, (0, "x\n", ""))?;
+        eq("BEGIN {\nprint \"x\"\n}", &caps, (0, "x\n", ""))?;
+        eq("BEGIN { print (\n\"x\"\n) }", &caps, (1, "", "awk: Unexpected token: NEWLINE at line 1:16\n"))?;
+        eq("BEGIN{print \"x\"}\nBEGIN{print \"y\"}", &caps, (0, "x\ny\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn string_escapes() -> Result<(), String> {
+        let caps = roomy();
+        eq(r#"BEGIN{print "a\tb\nc\rd\be\ff\vg\ah\\i\"j"}"#, &caps, (0, "a\tb\nc\rd\u{8}e\u{c}f\u{b}g\u{7}h\\i\"j\n", ""))?;
+        eq(r#"BEGIN{print "\101\x42\q\x\xZ\x4\x414\777\0Z"}"#, &caps, (0, "ABqxxZ\u{4}A4\u{1ff}\u{0}Z\n", ""))?;
+        eq("BEGIN{print \"café ☃\"}", &caps, (0, "café ☃\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostics() -> Result<(), String> {
+        let caps = roomy();
+        eq("BEGIN {print 1", &caps, (1, "", "awk: Expected RBRACE, got EOF at line 1:15\n"))?;
+        eq("BEGIN { print \"abc }", &caps, (1, "", "awk: Expected RBRACE, got EOF at line 1:21\n"))?;
+        eq("BEGIN { print (\"x\" }", &caps, (1, "", "awk: Expected RPAREN, got RBRACE at line 1:20\n"))?;
+        eq("BEGIN { print @ }", &caps, (0, "\n", ""))?;
+        eq("BEGIN { print() }", &caps, (1, "", "awk: Unexpected token: RPAREN at line 1:15\n"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn parser_budgets() -> Result<(), String> {
+        let toks = Caps { tokens: 5, depth: u64::MAX, ops: u64::MAX };
+        eq("", &toks, (0, "", ""))?;
+        eq("\n", &toks, (0, "", ""))?;
+        eq("# c", &toks, (0, "", ""))?;
+        eq("BEGIN{print \"x\"}", &toks, (126, "", "bash: awk: token limit exceeded (5)\n"))?;
+        let ops = Caps { tokens: u64::MAX, depth: u64::MAX, ops: 12 };
+        eq("", &ops, (0, "", ""))?;
+        eq("\n", &ops, (0, "", ""))?;
+        eq("# c", &ops, (0, "", ""))?;
+        eq("BEGIN{print \"x\"}", &ops, (126, "", "bash: awk: parser operation limit exceeded (12)\n"))?;
+        let dep0 = Caps { tokens: u64::MAX, depth: 0, ops: u64::MAX };
+        eq("", &dep0, (0, "", ""))?;
+        eq("\n", &dep0, (0, "", ""))?;
+        eq("BEGIN{print \"x\"}", &dep0, (126, "", "bash: awk: parser depth limit exceeded (0)\n"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn deep_parser_then_fresh_run() -> Result<(), String> {
+        let dep3 = Caps { tokens: u64::MAX, depth: 3, ops: u64::MAX };
+        eq("BEGIN{print(((\"x\")))}", &dep3, (126, "", "bash: awk: parser depth limit exceeded (3)\n"))?;
+        eq("BEGIN{print(\"x\")}", &dep3, (0, "x\n", ""))?;
+        eq("BEGIN{print \"again\"}", &roomy(), (0, "again\n", ""))?;
+        Ok(())
     }
 }
