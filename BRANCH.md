@@ -35,9 +35,9 @@ Complete the `env [OPTION]... [NAME=VALUE]... [COMMAND [ARG]...]` command form o
 - `P-L9b1-2` and `P-L9b1-16` case 17 is recorded against `just-bash` 3.6.0, excluded locally in `test/parity/l9a2-s3.test.mjs` (keeping `test/parity/exclusions.json` untouched), and asserted directly for stdout, stderr, exitCode, env, and coverage.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & oracle cases**
-  - [ ] Record `test/cases/l9a2-s3/16..18` with black-box `adapter-just-bash.mjs`.
-- [ ] **Lot 1 — `env COMMAND` kernel implementation**
-  - [ ] Wire `env_poll`, replacement `Env` handoff, `bash:builtin:command` and `EXT` builtin coverage hits, and pre-scan `--help`.
-- [ ] **Lot 2 — Unit tests, parity, L9b-1 S4 & size gate**
-  - [ ] Add `nested_tests.rs` unit tests, `test/parity/l9a2-s3.test.mjs`, update `test/l9b1-{env,coverage}.test.mjs`, verify `make size` and merge `origin/main`.
+- [x] **Lot 0 — Baseline & oracle cases**
+  - [x] Record `test/cases/l9a2-s3/16..18` with black-box `adapter-just-bash.mjs`.
+- [x] **Lot 1 — `env COMMAND` kernel implementation**
+  - [x] Wire `env_poll`, replacement `Env` handoff, `bash:builtin:command` and `EXT` builtin coverage hits, and pre-scan `--help`.
+- [x] **Lot 2 — Unit tests, parity, L9b-1 S4 & size gate**
+  - [x] Add `nested_tests.rs` unit tests, `test/parity/l9a2-s3.test.mjs`, update `test/l9b1-{env,coverage}.test.mjs`, verify `size-gate.mjs` (`+178 B` gzip, `R4=3573/3599`, `R6=21/21`, `R10=265/266`), and verify `origin/main` already merged.
