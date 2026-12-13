@@ -1,0 +1,16 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s1/nested-review-r3-lexer",
+  "steps": [
+    {
+      "script": "( eval 'echo \"unterminated' ); echo \"wrapper:$?\""
+    }
+  ],
+  "tags": [
+    "fiber",
+    "scope"
+  ],
+  "title": "V66: fatal eval lexer diagnostic and status"
+}

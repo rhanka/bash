@@ -1,0 +1,19 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s1/nested-review-r3-deferred-builtins",
+  "steps": [
+    {
+      "script": "( command echo hi ); echo \"st=$?\""
+    },
+    {
+      "script": "( read R ); echo \"st=$?\""
+    }
+  ],
+  "tags": [
+    "fiber",
+    "scope"
+  ],
+  "title": "V65: deferred command and read builtins"
+}
