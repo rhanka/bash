@@ -1177,3 +1177,97 @@ mod tests {
         fiber.drain_output(true, 1 << 20, |c| err.extend_from_slice(c));
         Ok((result.exit, out, err))
     }
+
+    #[test]
+    fn find_display_paths_and_names() -> Res {
+        eq(display_of(b"dir/"), &b"dir"[..], "one trailing slash")?;
+        eq(display_of(b"dir//"), &b"dir/"[..], "exactly one slash")?;
+        eq(display_of(b"/"), &b"/"[..], "root")?;
+        eq(display_of(b""), &b""[..], "empty")?;
+        eq(display_of(b"."), &b"."[..], "dot")?;
+        eq(basename(b"dir//c.txt"), &b"c.txt"[..], "last component")?;
+        eq(basename(b"dir/"), &b"dir/"[..], "trailing slash is the whole name")?;
+        eq(basename(b""), &b""[..], "empty name")?;
+        crate::mem::testing::reset(CEIL);
+        let budget = Budget::root(LimitId::HEADROOM, 1 << 20).map_err(|e| msg("budget", e))?;
+        eq(child_display(b"dir/", b"c.txt", &budget).map_err(|e| msg("child", e))?.as_slice(), &
+            b"dir//c.txt"[..], "child of a slash display")?;
+        eq(child_display(b"", b"x", &budget).map_err(|e| msg("child", e))?.as_slice(), &b"/x"[..],
+            "child of the empty display")
+    }
+
+    #[test]
+    fn find_tags_and_depth_values() -> Res {
+        let tag = node_tag(3, Kind::Dir, true, true);
+        eq((tag_depth(tag), tag_kind(tag), tag_empty(tag), tag_post(tag)), (3, Kind::Dir, true, true), "tag roundtrip")?;
+        let file = node_tag(0, Kind::File, false, false);
+        eq((tag_depth(file), tag_kind(file), tag_empty(file), tag_post(file)), (0, Kind::File, false, false), "file tag")?;
+        eq(tag_kind(node_tag(0, Kind::Symlink, false, false)), Kind::Symlink, "symlink tag")?;
+        eq(depth_value(b"0"), Some(0), "zero depth")?;
+        eq(depth_value(b"12"), Some(12), "two digits")?;
+        eq(depth_value(b""), None, "no digits")?;
+        eq(depth_value(b"1x"), None, "trailing letter")?;
+        eq(depth_value(b"-1"), None, "sign")?;
+        eq(depth_value(b"99999999999"), None, "overflow")?;
+        eq((op_of(word(OP_NAME, 7)), aux_of(word(OP_NAME, 7))), (OP_NAME, 7), "instruction word")?;
+        eq(is_op(b"-o"), true, "operator word")?;
+        eq(is_op(b"-name"), false, "predicate word")
+    }
+
+    #[test]
+    fn find_sort_entries_utf16_order() -> Res {
+        crate::mem::testing::reset(CEIL);
+        let budget = Budget::root(LimitId::HEADROOM, 1 << 20).map_err(|e| msg("budget", e))?;
+        let mut entries = Vec::new();
+        for name in [b"\xf0\x90\x80\x80".as_slice(), b"a", b"B", b"\xef\xbf\xbf", b"."] {
+            entries.push((bytes_in(name, &budget).map_err(|e| msg("name", e))?, Kind::File));
+        }
+        sort_entries(&mut entries);
+        let names: Vec<&[u8]> = entries.iter().map(|e| e.0.as_slice()).collect();
+        let want: Vec<&[u8]> = std::vec![
+            b".".as_slice(),
+            b"B".as_slice(),
+            b"a".as_slice(),
+            b"\xf0\x90\x80\x80".as_slice(),
+            b"\xef\xbf\xbf".as_slice(),
+        ];
+        eq(names, want, "utf-16 code units put U+FFFF after the non-BMP name")
+    }
+
+    #[test]
+    fn find_walk_order_prints_and_limits() -> Res {
+        let (code, out, err) = run("find")?;
+        eq((code, err.as_slice()), (0, b"".as_slice()), "plain find")?;
+        eq(out, Vec::from(&b".\n./a\n./dir\n./dir/c.txt\n./dir/sub\n./dir/sub/z\n"[..]), "plain order")?;
+        let (_, depth, _) = run("find . -depth")?;
+        eq(depth, Vec::from(&b"./a\n./dir/c.txt\n./dir/sub/z\n./dir/sub\n./dir\n.\n"[..]), "depth order")?;
+        let (_, nul, _) = run("find . -maxdepth 1 -print0 -print")?;
+        eq(nul, Vec::from(&b".\0.\n./a\0./a\n./dir\0./dir\n"[..]), "explicit print then print0")?;
+        let (_, window, _) = run("find . -mindepth 2 -maxdepth 2")?;
+        eq(window, Vec::from(&b"./dir/c.txt\n./dir/sub\n"[..]), "depth window")?;
+        let (_, empty, _) = run("find . -empty")?;
+        eq(empty, Vec::from(&b"./dir/sub/z\n"[..]), "empty predicate is stat-gated")?;
+        let (_, shallow, _) = run("find . -maxdepth 1 -empty")?;
+        eq(shallow, Vec::new(), "no empty entry at depth one")?;
+        let (_, named, _) = run("find . -type f -name '*.txt'")?;
+        eq(named, Vec::from(&b"./dir/c.txt\n"[..]), "type and glob")
+    }
+
+    #[test]
+    fn find_expression_diagnostics() -> Res {
+        let (code, out, err) = run("find . -unknown; echo \"s=$?\"")?;
+        eq((code, out), (0, Vec::from(&b"s=1\n"[..])), "unknown predicate status")?;
+        eq(err, Vec::from(&b"find: unknown predicate '-unknown'\n"[..]), "unknown predicate words")?;
+        let (_, _, stray) = run("find . -name b dir")?;
+        eq(stray, Vec::from(&b"find: paths must precede expression: `dir'\n"[..]), "late path")?;
+        let (_, _, trailing) = run("find . -name a -a")?;
+        eq(trailing, Vec::from(&b"find: expected an expression after `-a'\n"[..]), "dangling operator")?;
+        let (_, _, bad) = run("find . \\( -name a")?;
+        eq(bad, Vec::from(&b"find: missing closing `)'\n"[..]), "unclosed group")?;
+        let (_, _, globals) = run("find . -maxdepth x -name")?;
+        eq(globals, Vec::from(&b"find: invalid argument `x' to `-maxdepth'\n"[..]), "global pre-pass wins")?;
+        let (code, out, file) = run("find nope dir; echo \"m=$?\"")?;
+        eq((code, out), (0, Vec::from(&b"dir\ndir/c.txt\ndir/sub\ndir/sub/z\nm=1\n"[..])), "missing root keeps walking")?;
+        eq(file, Vec::from(&b"find: nope: No such file or directory\n"[..]), "missing root diagnostic")
+    }
+}
