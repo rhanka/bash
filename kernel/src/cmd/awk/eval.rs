@@ -53,17 +53,6 @@ fn to_num(v: &Val) -> f64 {
     }
 }
 
-fn to_bytes(v: &Val, budget: &Budget) -> Res<KBytes> {
-    match v {
-        Val::Uninit => Ok(KBytes::new_in(budget)),
-        Val::Str(s) => bytes_in(s.as_slice(), budget).map_err(Fail::Mem),
-        Val::Num(n) => {
-            let s = f64_to_js_text(*n, budget).map_err(Fail::Mem)?;
-            bytes_in(s.as_bytes(), budget).map_err(Fail::Mem)
-        }
-    }
-}
-
 fn is_truthy(v: &Val) -> bool {
     match v {
         Val::Uninit => false,
@@ -125,8 +114,12 @@ fn cmp_vals(op: BinOp, a: &Val, b: &Val, budget: &Budget) -> Res<bool> {
             BinOp::Ne => na != nb, BinOp::Ge => na >= nb, _ => na > nb,
         });
     }
-    let (sa, sb) = (to_bytes(a, budget)?, to_bytes(b, budget)?);
-    let ord = cmp_utf16(sa.as_slice(), sb.as_slice());
+    let (mut sa, mut sb) = (KBytes::new_in(budget), KBytes::new_in(budget));
+    let ord = {
+        let xa = val_slice(&[], b"", &[], budget, a, &mut sa)?;
+        let xb = val_slice(&[], b"", &[], budget, b, &mut sb)?;
+        cmp_utf16(xa, xb)
+    };
     Ok(match op {
         BinOp::Lt => ord == Ordering::Less, BinOp::Le => ord != Ordering::Greater,
         BinOp::Eq => ord == Ordering::Equal, BinOp::Ne => ord != Ordering::Equal,
@@ -464,19 +457,32 @@ impl State {
     fn write_field(&mut self, prog: &Program, idx: f64, val: &Val, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let t = f64_trunc(idx);
         if t.is_nan() || t < 0.0 { return Ok(()); }
-        if t == 0.0 { self.rec0 = to_bytes(val, &self.budget)?; return self.split_fields(prog, work); }
-        if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
-        let (n, new_len) = (t as usize, (t as usize).max(self.fields.len()));
-        if (new_len as u64) > self.limits.max_elems {
-            return Err(raw_limit(&self.budget, b"awk: field element", self.limits.max_elems, false, "maxArrayElements"));
-        }
-        let vb = to_bytes(val, &self.budget)?;
-        self.rebuild_fields(prog, new_len, Some((n - 1, vb.as_slice())))?;
-        self.vars[VAR_NF] = Val::Num(self.fields.len() as f64);
-        Ok(())
+        let mut vbuf = core::mem::replace(&mut self.tmp_a, KBytes::new_in(&self.budget));
+        let ok = (|| -> Res<()> {
+            let s = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, val, &mut vbuf)?;
+            if let Some(xs) = raw_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), val) {
+                vbuf.clear(); vbuf.try_extend_from_slice(xs).map_err(Fail::Mem)?;
+            } else { let _ = s; }
+            Ok(())
+        })();
+        let r = match ok {
+            Err(e) => Err(e),
+            Ok(()) if t == 0.0 => { core::mem::swap(&mut self.rec0, &mut vbuf); vbuf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, vbuf)); return self.split_fields(prog, work); }
+            Ok(()) if t > (usize::MAX as f64) => Err(Fail::Mem(MemError::Overflow)),
+            Ok(()) => {
+                let (n, new_len) = (t as usize, (t as usize).max(self.fields.len()));
+                if (new_len as u64) > self.limits.max_elems { Err(raw_limit(&self.budget, b"awk: field element", self.limits.max_elems, false, "maxArrayElements")) }
+                else { self.rebuild_fields(prog, new_len, Some((n - 1, vbuf.as_slice())))?; let old = core::mem::replace(&mut self.vars[VAR_NF], Val::Num(self.fields.len() as f64)); self.drop_val(old); Ok(()) }
+            }
+        };
+        vbuf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, vbuf));
+        r
     }
     fn write_var(&mut self, prog: &Program, vid: usize, val: Val) -> Res<()> {
-        if vid != VAR_NF { self.vars[vid] = val; return Ok(()); }
+        if vid != VAR_NF {
+            let old = core::mem::replace(&mut self.vars[vid], val);
+            self.drop_val(old); return Ok(());
+        }
         let t = f64_trunc(to_num(&val));
         let t = if t.is_nan() { 0.0 } else { t };
         let (keep, nf_out) = if t < 0.0 {
@@ -490,14 +496,19 @@ impl State {
             return Err(raw_limit(&self.budget, b"awk: field element", self.limits.max_elems, false, "maxArrayElements"));
         }
         self.rebuild_fields(prog, keep, None)?;
-        self.vars[VAR_NF] = Val::Num(nf_out);
+        let old = core::mem::replace(&mut self.vars[VAR_NF], Val::Num(nf_out));
+        self.drop_val(old);
         Ok(())
     }
     fn print_rec0(&mut self, prog: &Program) -> Res<()> {
-        let ors = to_bytes(&self.vars[VAR_ORS], &self.budget)?;
-        let _ = prog;
-        push_out(&mut self.out, self.rec0.as_slice(), self.limits.max_out)?;
-        push_out(&mut self.out, ors.as_slice(), self.limits.max_out)
+        let mut buf = core::mem::replace(&mut self.tmp_a, KBytes::new_in(&self.budget));
+        let r = (|| -> Res<()> {
+            let ors = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, &self.vars[VAR_ORS], &mut buf)?;
+            push_out(&mut self.out, self.rec0.as_slice(), self.limits.max_out)?;
+            push_out(&mut self.out, ors, self.limits.max_out)
+        })();
+        buf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, buf));
+        r
     }
     pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[(u32, u16)], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let b = self.budget.clone();
