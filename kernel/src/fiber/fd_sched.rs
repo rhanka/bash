@@ -96,11 +96,7 @@ impl Fiber {
             CmdPoll::Yield => Ok(Flow::Yield),
             CmdPoll::Host(req) => Ok(Flow::Host(Pending::Kernel, req)),
             CmdPoll::Request { argv, stdin } => {
-                // `finish_frame` already suspended the command; the VM runs its argv next.
-                let Some(frame) = self.active.take() else {
-                    return Err(Fail::Unsupported("nested: no frame"));
-                };
-                self.park_nested(frame, argv, stdin)?;
+                self.park_request(None, argv, stdin)?;
                 Ok(Flow::Next)
             }
         }
