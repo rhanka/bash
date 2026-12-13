@@ -458,3 +458,68 @@ fn bash_trap_and_call_stack_isolation() -> Result<(), String> {
         "trap & stack out",
     )
 }
+
+/// S2-14: `bash`/`sh` enforces `maxSourceBytes` (including UTF-16), `maxInputBytes` and `maxExecDepth`.
+#[test]
+fn bash_limits_source_input_and_exec_depth() -> Result<(), String> {
+    let (sh, _) = shell(&[(b"/work/big.sh", b"echo 12345")], &[("maxSourceBytes", 8)], 0);
+    let r = run(sh, "bash -c 'echo 12345'; echo after");
+    eq_or((r.status, r.exit, r.limit.as_deref()), (Status::LimitExceeded, 126, Some("maxSourceBytes")), "-c cap")?;
+    eq_or(r.out.as_str(), "", "-c cap out")?;
+
+    let (sh, _) = shell(&[(b"/work/big.sh", b"echo 123456")], &[("maxSourceBytes", 8)], 0);
+    let r = run(sh, "bash /work/big.sh");
+    eq_or((r.status, r.exit, r.limit.as_deref()), (Status::LimitExceeded, 126, Some("maxSourceBytes")), "file cap")?;
+
+    let (sh, _) = shell(&[], &[("maxSourceBytes", 3)], 0);
+    let r = run(sh, "bash -c '😀😀'");
+    eq_or((r.status, r.limit.as_deref()), (Status::LimitExceeded, Some("maxSourceBytes")), "utf16 cap")?;
+
+    let (sh, _) = shell(&[], &[("maxInputBytes", 8)], 0);
+    let r = run(sh, "printf 'echo 123456' | bash");
+    eq_or((r.status, r.limit.as_deref()), (Status::LimitExceeded, Some("maxInputBytes")), "stdin cap")?;
+
+    let (sh, _) = shell(&[], &[("maxExecDepth", 1)], 0);
+    let r = run(sh, "bash -c 'bash -c \"echo no\"'; echo no2");
+    eq_or((r.status, r.exit, r.limit.as_deref()), (Status::LimitExceeded, 126, Some("maxExecDepth")), "depth cap")?;
+    eq_or(r.out.as_str(), "", "depth cap out")
+}
+
+/// S2-15: child failures (`set -e`, `set -u`, `readonly`, lexer & deferred syntax) remain contained.
+#[test]
+fn bash_contains_child_errors_and_keeps_parent_state() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run_fuel(
+        sh,
+        "readonly RO=keep; export E=1; f() { echo p; }; \
+         bash -c 'set -eu; echo $MISS; echo bad'; echo a=$?; \
+         bash -c 'RO=2; echo bad'; echo b=$?; \
+         bash -c \"'unclosed\"; echo c=$?; \
+         bash -c 'echo $( ( )'; echo d=$?; \
+         bash -c 'f'; echo e=$?; \
+         echo \"E=$E RO=$RO\"; f",
+        1,
+    );
+    eq_or(r.exit, 0, "contained exit")?;
+    eq_or(
+        r.out.as_str(),
+        "a=1\nb=1\nc=2\nd=2\ne=127\nE=1 RO=keep\np\n",
+        "contained out",
+    )
+}
+
+/// S2-16: `bash`/`sh` in pipelines, stdin script forwarding, and shared `< /f` cursor (§3.2, §4).
+#[test]
+fn bash_stream_forwarding_and_shared_cursor() -> Result<(), String> {
+    let (sh, _) = shell(&[(b"/f", b"line1\nline2\n")], &[], 0);
+    let r = run_fuel(
+        sh,
+        "printf 'hello\\n' | bash -c 'cat' | tr a-z A-Z; \
+         sh -c 'echo sh:$1' _ ok; \
+         printf 'cat\\necho sub\\n' | bash; \
+         { bash -c 'cat'; cat; } < /f",
+        1,
+    );
+    eq_or(r.out.as_str(), "HELLO\nsh:ok\ncat\necho sub\nsub\nline1\nline2\n", "stream out")?;
+    eq_or(r.err.as_str(), "", "stream err")
+}
