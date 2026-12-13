@@ -3,6 +3,7 @@
     "TZ": "UTC"
   },
   "id": "l9a2-s1/nested-review-r3-deferred-builtins",
+  "divergence": "V65",
   "steps": [
     {
       "script": "( command echo hi ); echo \"st=$?\""

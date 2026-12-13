@@ -26,10 +26,7 @@
     "l6b1/div-getopts-opterr": "V50",
     "l6b1/let-state": "V51",
     "l6b1/getopts-basic-loop": "pending-l6b2: shift coverage ids",
-    "l6b1/let-quote-adjacency": "V53",
-    "l9a2-s1/nested-review-r3-trap": "V29",
-    "l9a2-s1/nested-review-r3-deferred-builtins": "V65",
-    "l9a2-s1/nested-review-r3-lexer": "V66"
+    "l6b1/let-quote-adjacency": "V53"
   },
   "divergences": {
     "V11": "sandbox",
