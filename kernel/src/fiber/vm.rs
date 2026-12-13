@@ -3812,7 +3812,7 @@ impl Fiber {
             frame,
             mut argv,
             mut name,
-            mut source,
+            source,
             mut search,
             mut env,
             mut stdin,

@@ -225,3 +225,103 @@ impl CmdFrame for TimeFrame {
         Ok(CmdPoll::Done(code))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::push_pipeline_report;
+    use crate::fiber::{Fiber, Opts, Status, Step};
+    use crate::fs::{Op, Vfs};
+    use crate::mem::{Budget, KBytes, KRc, LimitId};
+    use crate::shell::{Config, Shell};
+    use std::{string::String, vec::Vec};
+
+    const CEIL: u64 = 1 << 30;
+    type Res = Result<(), String>;
+
+    fn eq<T: PartialEq + core::fmt::Debug>(got: T, want: T, tag: &str) -> Res {
+        if got == want { Ok(()) } else { Err(std::format!("{tag}: got {got:?}, want {want:?}")) }
+    }
+
+    fn run_script(script: &str, overrides: &[(&str, u64)], fuel: u64) -> Result<(i32, Status, Option<String>, String, String, KRc<Vfs>), String> {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+        let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?, &meta)
+            .map_err(|_| String::from("vfs"))?;
+        let cfg = Config { profile: 1, overrides, env: &[(b"PATH", b"/usr/bin:/bin", true)], ..Config::default() };
+        let sh = KRc::try_new_in(Shell::create(vfs.clone(), &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?, &meta)
+            .map_err(|_| String::from("shell"))?;
+        let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() })
+            .map_err(|e| std::format!("{e:?}"))?;
+        let res = loop {
+            match f.run(fuel) {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => {}
+                Step::Host { .. } => return Err(String::from("unexpected host call")),
+            }
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        f.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
+        f.drain_output(true, 1 << 20, |c| err.extend_from_slice(c));
+        Ok((
+            res.exit,
+            res.status,
+            res.limit_name.map(|s| String::from(s.as_str())),
+            String::from_utf8_lossy(&out).into_owned(),
+            String::from_utf8_lossy(&err).into_owned(),
+            vfs,
+        ))
+    }
+
+    #[test]
+    fn pipeline_report_formatting() -> Res {
+        crate::mem::testing::reset(CEIL);
+        let b = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+        for (ms, posix, want) in [
+            (0u64, true, "real 0.00\nuser 0.00\nsys 0.00\n"),
+            (50, true, "real 0.05\nuser 0.00\nsys 0.00\n"),
+            (65_500, true, "real 65.50\nuser 0.00\nsys 0.00\n"),
+            (0, false, "\nreal\t0m0.000s\nuser\t0m0.000s\nsys\t0m0.000s\n"),
+            (50, false, "\nreal\t0m0.050s\nuser\t0m0.000s\nsys\t0m0.000s\n"),
+            (65_005, false, "\nreal\t1m5.005s\nuser\t0m0.000s\nsys\t0m0.000s\n"),
+        ] {
+            let mut buf = KBytes::new_in(&b);
+            push_pipeline_report(ms, posix, &mut buf).map_err(|e| std::format!("{e:?}"))?;
+            eq(String::from_utf8_lossy(&buf).as_ref(), want, "report")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn virtual_delays_nested_time_and_timeout() -> Res {
+        let (c, st, _, _, err, _) = run_script("time sleep 65.5", &[], 1)?;
+        eq((c, st, err.as_str()), (0, Status::Completed, "\nreal\t1m5.500s\nuser\t0m0.000s\nsys\t0m0.000s\n"), "kw")?;
+        let (c, st, _, _, err, _) = run_script("\"time\" -f '%e|%E' sleep 65.5", &[], 1)?;
+        eq((c, st, err.as_str()), (0, Status::Completed, "65.50|1:05.50\n"), "fmt")?;
+        let (c, st, _, _, err, _) = run_script("\"time\" -f '%e' timeout 0.05 sleep 1", &[], 1)?;
+        eq((c, st, err.as_str()), (124, Status::Completed, "0.05\n"), "outer time")?;
+        let (c, st, _, _, err, vfs) = run_script("timeout 0.05 \"time\" -o /no.txt sleep 1", &[], 1)?;
+        eq((c, st, err.as_str()), (124, Status::Completed, ""), "inner unwound")?;
+        let exists = matches!(vfs.op(Op::Exists(b"/no.txt")), Ok(crate::fs::Ok_::Flag(true)));
+        eq(exists, false, "no.txt")?;
+        let (c, st, _, _, err, vfs) = run_script("\"time\" -o /a.txt -f '%C:%e' \"time\" -o /b.txt -f '%C:%e' sleep 0.05", &[], 1)?;
+        eq((c, st, err.as_str()), (0, Status::Completed, ""), "nested")?;
+        for (p, want) in [(b"/a.txt".as_slice(), "time -o /b.txt -f %C:%e sleep 0.05:0.05\n"), (b"/b.txt", "sleep 0.05:0.05\n")] {
+            let Ok(crate::fs::Ok_::Data(d)) = vfs.op(Op::ReadFile { path: p, offset: 0, len: 256 }) else {
+                return Err(String::from("missing out"));
+            };
+            eq(String::from_utf8_lossy(&d).as_ref(), want, "nested file")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn time_limits_and_silent_write_failure() -> Res {
+        let (_, st, lim, _, _, _) = run_script("\"time\" -f '%C' echo 1234567890", &[("maxStringLength", 12)], 100)?;
+        eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxStringLength")), "str cap")?;
+        let (_, st, lim, _, _, _) = run_script("\"time\" -p true", &[("maxOutputSize", 10)], 100)?;
+        eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxOutputSize")), "out cap")?;
+        let (c, st, _, _, err, _) = run_script("\"time\" -o /bin -f '%C' sh -c 'exit 7'", &[], 100)?;
+        eq((c, st, err.as_str()), (7, Status::Completed, ""), "dir write fail")?;
+        Ok(())
+    }
+}
