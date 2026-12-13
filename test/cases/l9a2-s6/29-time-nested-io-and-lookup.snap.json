@@ -1,6 +1,6 @@
 {
   "case": "l9a2-s6/29-time-nested-io-and-lookup",
-  "caseHash": "efbb3a7bdcb23576cca902cfde03bd49e39420b78e4ecc901574c802163fe399",
+  "caseHash": "4002c98da0a6409206ecf8cc596d72c122f13abedcb3823797348002f17da1d6",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -93,7 +93,29 @@
         "X": "outer"
       },
       "exitCode": 0,
-      "stderr": "0.00\n",
+      "stderr": "echo bin\n",
+      "stdout": "bin\n/usr/bin/time\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "0\n",
       "stdout": "inner:/\nouter:outer:/work\n"
     },
     {
