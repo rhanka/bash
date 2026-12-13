@@ -432,6 +432,11 @@ fn nested_review_r3_returns_the_child_status() -> Result<(), String> {
             "wrapper:128\n",
             "bash: break: bad: numeric argument required\n",
         ),
+        (
+            r#"__nested eval 'echo "unterminated'; echo wrapper:$?"#,
+            "wrapper:2\n",
+            "bash: line 1: unexpected EOF while looking for matching `\"'\n",
+        ),
         ("__nested eval 'readonly R=1; : {R}>/out'; echo wrapper:$?", "wrapper:1\n", "bash: R: readonly variable\n"),
         (
             "set -o posix; __nested set -o badopt; echo st=$?",
@@ -479,4 +484,27 @@ fn nested_review_r3_preserves_the_wrapper_frames() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn fatal_unwind_restores_parked_nested_scopes() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], 0);
+    let mut fiber = Fiber::spawn(sh, None, &Opts {
+        script: b"X=outer; __nested eval 'X=middle; __nested eval \"X=inner; echo inner\"'",
+        ..Opts::default()
+    }).map_err(|_| String::from("failed to spawn test fiber"))?;
+    for _ in 0..100 {
+        if !matches!(fiber.run(1), Step::OutOfFuel) {
+            break;
+        }
+        if fiber.exec_depth == 2 && fiber.env.get(b"X").is_some_and(|e| e.value.as_slice() == b"inner") {
+            fiber.unwind_scopes(7);
+            let x = fiber.env.get(b"X").map(|e| e.value.as_slice());
+            if x == Some(b"outer") && fiber.exec_depth == 0 && fiber.last_exit == 7 {
+                return Ok(());
+            }
+            return Err(format!("unwound X={x:?}, depth={}, exit={}", fiber.exec_depth, fiber.last_exit));
+        }
+    }
+    Err(String::from("test did not suspend inside the two nested scopes"))
 }
