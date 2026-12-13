@@ -888,10 +888,116 @@ impl Frame {
         }
     }
 
+    /// Flushes stdout, then whatever `/dev/stdout` received while `-i` held the file buffer (§5.5).
     #[inline(never)]
     fn step_flush(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
-        support::flush_chunks(ctx, &self.machine.out, &mut self.written)
+        if !self.in_place {
+            if let CmdPoll::Yield = support::flush_chunks(ctx, &self.machine.out, &mut self.written)? {
+                return Ok(CmdPoll::Yield);
+            }
+        }
+        if let CmdPoll::Yield = support::flush_chunks(ctx, &self.machine.streams, &mut self.written)? {
+            return Ok(CmdPoll::Yield);
+        }
+        Ok(CmdPoll::Done(self.status))
     }
+
+    /// Writes chunk `self.chunk` of `sink`: `Ok(false)` when the sink has no more bytes (§5.6).
+    #[inline(never)]
+    fn write_chunk(&mut self, ctx: &mut CmdCtx<'_>, sink: Sink) -> Result<bool, Fail> {
+        let Some(data) = self.sink_chunk(sink, self.chunk) else { return Ok(false) };
+        let mut buf = KBytes::new_in(ctx.live_budget());
+        buf.try_extend_from_slice(data)?;
+        let path = self.sink_path(ctx.live_budget(), sink)?;
+        let append = self.chunk > 0;
+        let mode = if sink == Sink::Result && !append { self.mode } else { None };
+        self.io = Some(VfsAccess::write_all(ctx, path.as_slice(), buf.as_slice(), append, false, mode, None)?);
+        Ok(true)
+    }
+
+    /// The `index`-th 64 KiB slice of a sink; an empty file still has one empty slice.
+    fn sink_chunk(&self, sink: Sink, index: usize) -> Option<&[u8]> {
+        match sink {
+            Sink::Backup => {
+                let inputs = self.inputs.as_ref()?;
+                chunk_of(&inputs.inputs().first()?.data, index)
+            }
+            Sink::Result => chunk_of(&self.machine.out, index),
+            Sink::Slot(slot) => {
+                let buf = self.machine.writes.get(slot)?;
+                if index != 0 {
+                    return None;
+                }
+                Some(buf.as_slice())
+            }
+        }
+    }
+
+    /// The path of a sink, as written and as reported (§5.5, `P-L13-12`).
+    fn sink_path(&self, budget: &Budget, sink: Sink) -> Result<KBytes, Fail> {
+        let mut path = KBytes::new_in(budget);
+        match sink {
+            Sink::Backup | Sink::Result => {
+                if let Some(name) = self.operands.get(self.operand) {
+                    path.try_extend_from_slice(name.as_slice())?;
+                }
+                if sink == Sink::Backup {
+                    path.try_extend_from_slice(self.suffix.as_slice())?;
+                }
+            }
+            Sink::Slot(slot) => {
+                if let Some(name) = self.norms.get(slot) {
+                    path.try_extend_from_slice(name.as_slice())?;
+                }
+            }
+        }
+        Ok(path)
+    }
+
+    /// `sed: couldn't open file <F>: <reason>`, status 1 (§5.5).
+    fn open_failed(&self, ctx: &mut CmdCtx<'_>, name: &[u8], code: Code) -> Result<CmdPoll, Fail> {
+        support::write_stderr_parts(
+            ctx,
+            &[b"sed: couldn't open file ", name, b": ", fs_err::reason(code).as_bytes(), b"\n"],
+        )?;
+        Ok(CmdPoll::Done(1))
+    }
+
+    /// `sed: couldn't write <F>: <reason>`, status 1, no further write (§5.5, §5.6).
+    fn write_failed(&mut self, ctx: &mut CmdCtx<'_>, path: &[u8], code: Code) -> Result<(), Fail> {
+        if code == Code::NoSpace {
+            return Err(Fail::Mem(MemError::Ceiling));
+        }
+        support::write_stderr_parts(
+            ctx,
+            &[b"sed: couldn't write ", path, b": ", fs_err::reason(code).as_bytes(), b"\n"],
+        )?;
+        self.status = 1;
+        Ok(())
+    }
+}
+
+/// The `index`-th 64 KiB slice of a chunked buffer; an empty buffer has one empty slice.
+fn chunk_of(data: &KChunks, index: usize) -> Option<&[u8]> {
+    if data.is_empty() {
+        return if index == 0 { Some(b"") } else { None };
+    }
+    data.chunks().nth(index)
+}
+
+/// One file-table use, or nothing for a missing name (a no-op command).
+fn mark(uses: &mut KVec<u8>, file: u32, kind: u8) -> Result<(), Fail> {
+    if let Some(cell) = uses.get_mut(file as usize) {
+        *cell |= kind;
+    }
+    Ok(())
+}
+
+/// A copy of `name` in the live budget.
+fn bytes_of(ctx: &CmdCtx<'_>, name: &[u8]) -> Result<KBytes, Fail> {
+    let mut out = KBytes::new_in(ctx.live_budget());
+    out.try_extend_from_slice(name)?;
+    Ok(out)
 }
 
 /// A command limit of §5.7: its line on stderr, no stdout, status 126.
@@ -910,8 +1016,13 @@ impl CmdFrame for Frame {
         loop {
             let step = match self.phase {
                 Phase::Scripts => self.step_scripts(ctx, outcome.take())?,
+                Phase::Prepare => self.step_prepare(ctx)?,
+                Phase::Truncate => self.step_truncate(ctx, outcome.take())?,
+                Phase::Aids => self.step_aids(ctx, outcome.take())?,
                 Phase::Inputs => self.step_inputs(ctx, outcome.take())?,
                 Phase::Run => return self.step_run(ctx),
+                Phase::Mutate => self.step_mutate(ctx, outcome.take())?,
+                Phase::Final => self.step_final(ctx, outcome.take())?,
                 Phase::Flush => return self.step_flush(ctx),
             };
             if let Some(poll) = step {
