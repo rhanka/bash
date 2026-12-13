@@ -901,6 +901,7 @@ pub(crate) fn resume_printf(
     }))
 }
 
+#[inline(never)]
 fn awk_num(arg: Option<&AwkArg<'_>>, work: &mut dyn FnMut(u64) -> Result<(), ()>, cap: usize) -> Result<f64, FormatLimitKind> {
     Ok(match arg {
         Some(AwkArg::Num(n)) => {
@@ -988,6 +989,7 @@ fn strip_awk_g_zeros(s: &str, b: &Budget) -> Result<KString, FormatLimitKind> {
     Ok(out)
 }
 
+#[inline(never)]
 fn awk_step(steps: &mut usize, work: &mut dyn FnMut(u64) -> Result<(), ()>, max_bytes: usize) -> Result<(), FormatLimitKind> {
     if *steps % 64 == 0 && work(1).is_err() {
         return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
@@ -1274,28 +1276,19 @@ pub fn format_awk_printf(
                 let units = utf16_units_len(&tmp);
                 push_padded_utf16(tmp, units, width, flag_minus, rem)?.finish(&mut out, work)?;
             }
-            b'd' | b'i' => {
+            b'd' | b'i' | b'o' | b'x' | b'X' => {
                 let num = f64_floor(awk_num(arg, work, max_bytes)?);
                 let val = if num == 0.0 { 0.0 } else { num };
-                let prefix: &[u8] = if val < 0.0 {
-                    b"-"
-                } else if flag_plus {
-                    b"+"
-                } else if flag_space {
-                    b" "
-                } else {
-                    b""
+                let is_dec = spec == b'd' || spec == b'i';
+                let prefix: &[u8] = if val < 0.0 { b"-" }
+                    else if is_dec && flag_plus { b"+" }
+                    else if is_dec && flag_space { b" " }
+                    else { b"" };
+                let digits = if is_dec { js_text(val.abs(), b)? } else {
+                    let mut d = KString::new_in(b);
+                    fmt_f64_abs_radix(val, if spec == b'o' { 8 } else { 16 }, spec == b'X', &mut d)?;
+                    d
                 };
-                let abs_str = js_text(val.abs(), b)?;
-                finish_awk_num(&mut out, prefix, precision.unwrap_or(0), abs_str.into_bytes(), width, flag_minus, zero_eff, rem, max_bytes, work)?;
-            }
-            b'o' | b'x' | b'X' => {
-                let num = f64_floor(awk_num(arg, work, max_bytes)?);
-                let val = if num == 0.0 { 0.0 } else { num };
-                let prefix: &[u8] = if val < 0.0 { b"-" } else { b"" };
-                let mut digits = KString::new_in(b);
-                let radix = if spec == b'o' { 8 } else { 16 };
-                fmt_f64_abs_radix(val, radix, spec == b'X', &mut digits)?;
                 finish_awk_num(&mut out, prefix, precision.unwrap_or(0), digits.into_bytes(), width, flag_minus, zero_eff, rem, max_bytes, work)?;
             }
             b'f' | b'e' | b'E' | b'g' | b'G' => {

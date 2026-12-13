@@ -236,6 +236,7 @@ impl<'a> Parser<'a> {
             _ => None,
         }
     }
+    #[inline(never)]
     fn skip_newlines(&mut self) -> PRes<()> {
         while self.cur.is(lex::Kind::Newline) {
             self.advance()?;

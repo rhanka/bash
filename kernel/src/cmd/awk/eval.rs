@@ -30,6 +30,7 @@ fn raw_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], v: Val)
     }
 }
 
+#[inline(never)]
 fn val_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], budget: &Budget, v: Val, buf: &'a mut KBytes) -> Res<&'a [u8]> {
     if let Some(s) = raw_slice(pool, rec0, strs, v) { return Ok(s); }
     match v {
@@ -43,11 +44,16 @@ fn val_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], budget:
     }
 }
 
+#[inline(never)]
+fn to_num_slow(st: &State, prog: &Program, v: Val) -> f64 {
+    raw_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), v).and_then(parse_f64_prefix).unwrap_or(0.0)
+}
+
 fn to_num(st: &State, prog: &Program, v: Val) -> f64 {
     match v {
         Val::Uninit => 0.0,
         Val::Num(n) => n,
-        _ => raw_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), v).and_then(parse_f64_prefix).unwrap_or(0.0),
+        _ => to_num_slow(st, prog, v),
     }
 }
 
@@ -310,6 +316,7 @@ impl State {
         self.str_rc[id as usize] = 1;
         Ok(id)
     }
+    #[inline(never)]
     fn free_slot(&mut self, id: u32) {
         let rc = &mut self.str_rc[id as usize];
         if *rc > 1 { *rc -= 1; } else if *rc == 1 { *rc = 0; self.str_pool[id as usize].clear(); let _ = self.str_free.try_push(id); }
@@ -336,6 +343,7 @@ impl State {
         for _ in 0..prog.rules.len() { self.range_on.try_push(0).map_err(Fail::Mem)?; }
         Ok(())
     }
+    #[inline(never)]
     fn retain_val(&mut self, v: Val) -> Res<Val> {
         match v {
             Val::Str(id) => { self.str_rc[id as usize] += 1; Ok(v) }
@@ -616,6 +624,7 @@ impl<'a> Ctx<'a> {
         core::mem::forget(core::mem::replace(&mut self.st.print_vals, evaluated));
         r
     }
+    #[inline(never)]
     fn run_block(&mut self, start: u32, count: u16) -> ERes<()> {
         for i in 0..count as usize {
             if self.err_code != 0 { return Ok(()); }
@@ -626,6 +635,7 @@ impl<'a> Ctx<'a> {
         }
         Ok(())
     }
+    #[inline(never)]
     fn eval_cond(&mut self, e: u32) -> ERes<bool> {
         let v = eval_expr(self, e)?; let b = is_truthy(&self.st, self.prog, v); self.st.drop_val(v); Ok(b)
     }
