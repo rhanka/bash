@@ -267,10 +267,12 @@ enum Frame {
     Nested {
         /// The requesting frame, resumed with `Outcome::CommandExit`.
         frame: Option<KBox<dyn CmdFrame>>,
-        /// Owned expanded argv; `argv[0]` is the command word until the child scope takes it.
+        /// Owned expanded argv (or script positional args when `script` is non-zero).
         argv: KVec<KBytes>,
-        /// The command word, kept for its diagnostics.
+        /// The command word (or script `$0`), kept for its diagnostics.
         name: KBytes,
+        /// Owned script source until `N_INIT` parses it (`None` for argv requests).
+        source: Option<KBytes>,
         /// The command-word search, resumed across slices while a host resolve answers.
         search: PathSearch,
         /// The wrapper's environment, restored on return.
@@ -285,6 +287,8 @@ enum Frame {
         empty: bool,
         /// `true` once this scope charged `maxExecDepth`.
         depth: bool,
+        /// `0` for nested commands, `1` for `bash`, `2` for `sh` script entry.
+        script: u8,
         phase: u8,
     },
     ExecCmd {
@@ -441,8 +445,8 @@ const N_PRE: u8 = 1;
 const N_LOOK: u8 = 2;
 /// Builtins bash runs after the failed `PATH` search.
 const N_POST: u8 = 3;
-/// A command is running; its one status is read back on return.
-const N_DISPATCH: u8 = 4;
+/// Command is running; its one status is read back on return.
+pub(super) const N_DISPATCH: u8 = 4;
 /// Restore the wrapper's state and resume it.
 const N_END: u8 = 5;
 
@@ -3445,6 +3449,40 @@ impl Fiber {
         argv: KVec<KBytes>,
         stdin: NestedStdin,
     ) -> Result<(), Fail> {
+        self.park_nested_inner(Some(frame), None, argv, KBytes::new_in(&self.live), stdin, 0)
+    }
+
+    /// Parks either a `CmdFrame` or a `bash`/`sh` script continuation (§3.1, §4.1).
+    #[inline(never)]
+    pub(in crate::fiber) fn park_request(
+        &mut self,
+        frame: Option<KBox<dyn CmdFrame>>,
+        mut argv: KVec<KBytes>,
+        stdin: NestedStdin,
+    ) -> Result<(), Fail> {
+        let script = core::mem::take(&mut self.script_mode);
+        if script != 0 {
+            let source = self.script.take();
+            let name = if argv.is_empty() { KBytes::new_in(&self.live) } else { argv.remove(0) };
+            self.park_nested_inner(None, source, argv, name, NestedStdin::Forward, script)
+        } else {
+            let frame = match frame {
+                Some(frame) => frame,
+                None => self.active.take().ok_or(Fail::Unsupported("nested: no frame"))?,
+            };
+            self.park_nested_inner(Some(frame), None, argv, KBytes::new_in(&self.live), stdin, 0)
+        }
+    }
+
+    fn park_nested_inner(
+        &mut self,
+        frame: Option<KBox<dyn CmdFrame>>,
+        source: Option<KBytes>,
+        argv: KVec<KBytes>,
+        name: KBytes,
+        stdin: NestedStdin,
+        script: u8,
+    ) -> Result<(), Fail> {
         // Settle the wrapper's lease here: the nested scope continues the same stream from the
         // position the wrapper reached, so neither side releases it twice.
         if self.vm.io.stdin_lease.is_some() {
@@ -3452,9 +3490,10 @@ impl Fiber {
         }
         let io = self.vm.io.park();
         self.vm.frames.try_push(Frame::Nested {
-            frame: Some(frame),
+            frame,
             argv,
-            name: KBytes::new_in(&self.live),
+            name,
+            source,
             search: PathSearch::default(),
             env: None,
             stdin: None,
@@ -3462,6 +3501,7 @@ impl Fiber {
             code: 0,
             empty: matches!(stdin, NestedStdin::Empty),
             depth: false,
+            script,
             phase: N_INIT,
         })?;
         Ok(())
@@ -3469,7 +3509,7 @@ impl Fiber {
 
     /// Points the innermost nested marker at the status its dispatch leaves (`§3.1`): the frames
     /// the builtin pushed run first, then the marker finishes the child scope.
-    fn retarget_marker(&mut self, phase: u8) -> Result<(), Fail> {
+    pub(super) fn retarget_marker(&mut self, phase: u8) -> Result<(), Fail> {
         for frame in self.vm.frames.as_mut_slice().iter_mut().rev() {
             if let Frame::Nested { phase: p, .. } = frame {
                 *p = phase;
@@ -3480,12 +3520,14 @@ impl Fiber {
     }
 
     /// Parks the nested continuation on its return marker for the next slice (`§3.1`).
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn park_marker(
         &mut self,
         frame: Option<KBox<dyn CmdFrame>>,
         argv: KVec<KBytes>,
         name: KBytes,
+        source: Option<KBytes>,
         search: PathSearch,
         env: Option<Env>,
         stdin: Option<KChunks>,
@@ -3493,9 +3535,12 @@ impl Fiber {
         code: i32,
         empty: bool,
         depth: bool,
+        script: u8,
         phase: u8,
     ) -> Result<(), Fail> {
-        self.vm.frames.try_push(Frame::Nested { frame, argv, name, search, env, stdin, io, code, empty, depth, phase })?;
+        self.vm.frames.try_push(Frame::Nested {
+            frame, argv, name, source, search, env, stdin, io, code, empty, depth, script, phase,
+        })?;
         Ok(())
     }
 
@@ -3552,6 +3597,7 @@ impl Fiber {
             mut frame,
             mut argv,
             mut name,
+            source: _,
             mut search,
             mut env,
             mut stdin,
@@ -3559,6 +3605,7 @@ impl Fiber {
             mut code,
             empty,
             mut depth,
+            script,
             mut phase,
         } = frame
         else {
@@ -3621,7 +3668,7 @@ impl Fiber {
                     // next one, so a suspended builtin never resumes with an empty command word.
                     let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                     let mut args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                    self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                    self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, phase)?;
                     let mut last = KBytes::new_in(&self.live);
                     let flow = self.dispatch_builtin(id, &word, &mut args, &mut last)?;
                     // A builtin that suspends parks its own frame, so it runs to completion before
@@ -3642,20 +3689,20 @@ impl Fiber {
                             let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                             let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
                             phase = N_DISPATCH;
-                            self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, phase)?;
                             let flow = self.invoke(command, &word, args)?;
                             return self.nested_result_after(flow);
                         }
                         NLook::Suspend(path) => {
                             self.vm.nested_resolve = true;
-                            self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, phase)?;
                             return match self.emit_resolve(path)? {
                                 Some(Flow::Host(pending, req)) => Ok(Some(self.host(pending, req))),
                                 _ => Ok(Some(Step::OutOfFuel)),
                             };
                         }
                         NLook::OutOfFuel => {
-                            self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, script, phase)?;
                             return Ok(Some(Step::OutOfFuel));
                         }
                         NLook::Failed => {
