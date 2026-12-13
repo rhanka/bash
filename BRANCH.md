@@ -39,20 +39,23 @@ core size raise that the `unset` slice needs and re-validate the branch.
 - None open: the merge resolution and the size raise are both owner-authorized by the lane brief.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Confirm the branch, the merge base and the shared cargo target.
-  - [ ] Record the pre-merge core gzip and the R4 panic-site count.
-- [ ] **Lot 1 — Merge `origin/main`**
-  - [ ] Resolve `kernel/src/fiber/vars.rs` keeping the `unset` reveal marker and main's `let` edits.
-  - [ ] Renumber our divergence rows to `V54`-`V57` (main owns `V48`-`V53`) and follow the ids into
-    the case files, their snapshots, the exclusions and the parity titles.
-  - [ ] Keep both exclusion sets in `test/parity/exclusions.json`.
-- [ ] **Lot 2 — Size budget raise**
-  - [ ] `core`, `p-total`, `p-cold` caps = main caps + 4096; append the raise record and its id.
-  - [ ] `node --test test/size-gate.test.mjs`.
-- [ ] **Lot 3 — Validation**
-  - [ ] `node tools/build.mjs`, kernel cargo tests, L6a and L6b-1 parity suites.
-  - [ ] Gzip and R4 deltas recorded in the lane report.
-- [ ] **Lot N — Final validation**
-  - [ ] Release build green; bundle written to `tmp/lane.bundle`.
-  - [ ] Remove `BRANCH.md` in the last commit before merge.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Branch `feat/l6a-2`, merge base `ba090cfa56`, shared cargo target through `dist/target`.
+  - [x] Pre-merge core gzip 519,672; gate R4 count 3489/3599.
+- [x] **Lot 1 — Merge `origin/main`**
+  - [x] `kernel/src/fiber/vars.rs`: main's comment plus the `seen_env` funnel, so the reveal marker stays.
+  - [x] Rows moved to `V54`-`V57` and followed into the case files, their four re-recorded snapshots,
+    the exclusions and the parity titles.
+  - [x] `test/parity/exclusions.json`: main's rows and categories kept beside ours.
+- [x] **Lot 2 — Size budget raise**
+  - [x] core 552407 -> 556503, p-total 664682 -> 668778, p-cold 575652 -> 579748; record and id appended.
+  - [x] `node --test test/size-gate.test.mjs`: 71/71.
+- [x] **Lot 3 — Validation**
+  - [x] Build green; core gzip 521,423 of the 556,503 cap; eager 22,403, lazy 9,517, p-cold 543,826,
+    p-total 632,843.
+  - [x] `cargo test --workspace` 891 passed; `--features test-commands` 884 passed; no failure.
+  - [x] `l6a` parity 30 passed / 9 excluded; `l6b1-s1,s2,s4,s6` 121 passed / 45 excluded; no failure.
+  - [x] R4 merge delta 0: the gate count is 3489/3599 on both sides of the merge.
+- [x] **Lot N — Final validation**
+  - [x] Bundle written to `tmp/lane.bundle`.
+  - [x] `BRANCH.md` removed in the last commit before merge.
