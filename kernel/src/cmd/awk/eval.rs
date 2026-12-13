@@ -292,6 +292,110 @@ impl<'a> State<'a> {
         self.vars[VAR_NF] = Val::Num(self.fields.len() as f64);
         Ok(())
     }
+    fn rebuild_fields(&mut self, new_len: usize, replace: Option<(usize, &[u8])>) -> Res<()> {
+        let ofs = to_bytes(&self.vars[VAR_OFS], self.budget)?;
+        let mut new_rec = KBytes::new_in(self.budget);
+        let mut new_spans: KVec<(u32, u32)> = KVec::with_capacity_in(new_len, self.budget).map_err(Fail::Mem)?;
+        for k in 0..new_len {
+            if k > 0 { new_rec.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
+            let s = u32::try_from(new_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+            match replace {
+                Some((idx, bytes)) if k == idx => new_rec.try_extend_from_slice(bytes).map_err(Fail::Mem)?,
+                _ => if let Some(&(fs, fe)) = self.fields.get(k) {
+                    new_rec.try_extend_from_slice(&self.rec0.as_slice()[fs as usize..fe as usize]).map_err(Fail::Mem)?;
+                }
+            }
+            let e = u32::try_from(new_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+            new_spans.try_push((s, e)).map_err(Fail::Mem)?;
+        }
+        self.rec0 = new_rec;
+        self.fields = new_spans;
+        Ok(())
+    }
+    fn read_field(&self, idx: f64) -> Res<Val> {
+        let t = f64_trunc(idx);
+        if t.is_nan() || t < 0.0 { return Ok(Val::Uninit); }
+        if t == 0.0 { return Ok(Val::Str(bytes_in(self.rec0.as_slice(), self.budget).map_err(Fail::Mem)?)); }
+        if t > (usize::MAX as f64) { return Ok(Val::Uninit); }
+        Ok(match self.fields.get((t as usize) - 1) {
+            Some(&(s, e)) => Val::Str(bytes_in(&self.rec0.as_slice()[s as usize..e as usize], self.budget).map_err(Fail::Mem)?),
+            None => Val::Uninit,
+        })
+    }
+    fn write_field(&mut self, idx: f64, val: &Val) -> Res<()> {
+        let t = f64_trunc(idx);
+        if t.is_nan() || t < 0.0 { return Ok(()); }
+        if t == 0.0 { self.rec0 = to_bytes(val, self.budget)?; return self.split_fields(); }
+        if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
+        let (n, vb) = (t as usize, to_bytes(val, self.budget)?);
+        self.rebuild_fields(n.max(self.fields.len()), Some((n - 1, vb.as_slice())))?;
+        self.vars[VAR_NF] = Val::Num(self.fields.len() as f64);
+        Ok(())
+    }
+    fn write_var(&mut self, vid: usize, val: Val) -> Res<()> {
+        if vid != VAR_NF { self.vars[vid] = val; return Ok(()); }
+        let t = f64_trunc(to_num(&val));
+        let t = if t.is_nan() { 0.0 } else { t };
+        let (keep, nf_out) = if t < 0.0 {
+            let drop_n = if -t >= self.fields.len() as f64 { self.fields.len() } else { (-t) as usize };
+            (self.fields.len() - drop_n, t)
+        } else {
+            if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
+            (t as usize, (t as usize) as f64)
+        };
+        self.rebuild_fields(keep, None)?;
+        self.vars[VAR_NF] = Val::Num(nf_out);
+        Ok(())
+    }
+    fn print_rec0(&mut self) -> Res<()> {
+        let ors = to_bytes(&self.vars[VAR_ORS], self.budget)?;
+        self.out.try_extend_from_slice(self.rec0.as_slice()).map_err(Fail::Mem)?;
+        self.out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)
+    }
+    fn run_block(&mut self, start: u32, count: u16) -> Res<()> {
+        for i in 0..count as usize {
+            if self.err.is_some() { return Ok(()); }
+            match self.prog.stmts.as_slice()[start as usize + i] {
+                Stmt::Expr(eid) => { let _ = eval_expr(self, eid)?; }
+                Stmt::Print(pstart, pcount) => {
+                    if pcount == 0 { self.print_rec0()?; continue; }
+                    let mut evaluated: KVec<Val> = KVec::with_capacity_in(pcount as usize, self.budget).map_err(Fail::Mem)?;
+                    for j in 0..pcount as usize {
+                        let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
+                        if self.err.is_some() { return Ok(()); }
+                        evaluated.try_push(v).map_err(Fail::Mem)?;
+                    }
+                    let (ofs, ors, ofmt) = (to_bytes(&self.vars[VAR_OFS], self.budget)?, to_bytes(&self.vars[VAR_ORS], self.budget)?, to_bytes(&self.vars[VAR_OFMT], self.budget)?);
+                    for (idx, v) in evaluated.iter().enumerate() {
+                        if idx > 0 { self.out.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
+                        print_val(v, ofmt.as_slice(), &mut self.out, self.budget)?;
+                    }
+                    self.out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn run_record_rules(&mut self, range_on: &mut [bool]) -> Res<()> {
+        for (ri, &rule) in self.prog.rules.as_slice().iter().enumerate() {
+            if self.err.is_some() { return Ok(()); }
+            let matched = match rule.pat {
+                Pat::All => true,
+                Pat::Expr(eid) => is_truthy(&eval_expr(self, eid)?),
+                Pat::Range(s_eid, e_eid) => if !range_on[ri] {
+                    let hit = is_truthy(&eval_expr(self, s_eid)?);
+                    if hit { range_on[ri] = !is_truthy(&eval_expr(self, e_eid)?); }
+                    hit
+                } else {
+                    if is_truthy(&eval_expr(self, e_eid)?) { range_on[ri] = false; }
+                    true
+                },
+            };
+            if self.err.is_some() { return Ok(()); }
+            if matched { match rule.action { Some((s, c)) => self.run_block(s, c)?, None => self.print_rec0()? } }
+        }
+        Ok(())
+    }
 }
 
 fn eval_expr(budget: &Budget, prog: &Program, vars: &mut [Val], root: u32) -> Res<Val> {
