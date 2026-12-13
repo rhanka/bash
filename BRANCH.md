@@ -42,6 +42,9 @@ argv through the existing resolver/builtin/invoke paths and hands the wrapper ex
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+- `L9a2S1-EX2` (conditional paths `DIVERGENCES.md` and `test/parity/exclusions.json`, R3 brief):
+  record the existing oracle differences surfaced by the R3 probes. Impact is limited to the
+  matching parity cases and their exclusions. Roll back with those cases and exclusions together.
 - `L9a2S1-EX1` (conditional paths `DIVERGENCES.md` and `test/parity/exclusions.json`, review 163 R2
   finding 1, conductor instruction): reason — L9a-2 §1.4 needs a published divergence and parity
   exclusion for an observable difference this slice cannot close. Impact — one new `V64` row and one
