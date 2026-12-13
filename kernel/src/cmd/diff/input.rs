@@ -3,7 +3,7 @@ use super::super::support::{self, lines::{ix_at, ix_count, LineIx}};
 use super::super::{CmdCtx, CmdPoll, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::Code;
-use crate::limits::I_INPUT_BYTES;
+use crate::limits::{I_ARRAY_ELEMENTS, I_INPUT_BYTES};
 use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
 
 pub(crate) const STEP_BYTES: usize = 16_384;
@@ -42,6 +42,23 @@ impl DiffSide {
 
     pub(crate) fn line_count(&self) -> usize { ix_count(&self.lines) }
     pub(crate) fn line_ix(&self, i: usize) -> Option<LineIx> { ix_at(&self.lines, i) }
+
+    pub(crate) fn key_span(&self, i: usize, fold: bool) -> Option<(u64, u64, bool)> {
+        let ix = self.line_ix(i)?;
+        if !fold { return Some((ix.start, ix.end, ix.had_nl)); }
+        let start = i.checked_sub(1).and_then(|p| self.key_ends.get(p).copied()).unwrap_or(0);
+        Some((start, self.key_ends.get(i).copied()?, ix.had_nl))
+    }
+
+    pub(crate) fn key_chunks(&self, fold: bool) -> &KChunks { if fold { &self.keys } else { &self.data } }
+
+    pub(crate) fn release_keys(&mut self) {
+        self.keys = KChunks::new_in(self.keys.budget());
+        self.key_ends.clear();
+        self.key_ends.shrink_to_fit();
+        self.hashes.clear();
+        self.hashes.shrink_to_fit();
+    }
 }
 
 /// Resumable left-to-right two-operand acquisition using bounded `VfsAccess::read_chunk` reads.
@@ -121,5 +138,67 @@ impl DiffAcquire {
         let op = sides[slot as usize].operand.as_slice();
         support::write_stderr_parts(ctx, &[b"diff: ", op, b": No such file or directory\n"])?;
         Ok(true)
+    }
+}
+
+/// Resumable line indexer and per-line hash builder.
+pub(crate) struct DiffPrep {
+    phase: u8,
+    side: usize,
+    pos: u64,
+    line_start: u64,
+    line_hash: u64,
+    total_lines: u64,
+}
+
+impl DiffPrep {
+    pub(crate) fn new(_budget: &Budget) -> Self {
+        Self { phase: 0, side: 0, pos: 0, line_start: 0, line_hash: FNV_OFF, total_lines: 0 }
+    }
+
+    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, sides: &mut [DiffSide; 2], fold: bool) -> Result<Option<CmdPoll>, Fail> {
+        let max_arr = ctx.limits().vals[I_ARRAY_ELEMENTS];
+        let mut buf = [0u8; STEP_BYTES];
+        if self.phase == 0 {
+            while self.side < 2 {
+                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+                let s = &mut sides[self.side];
+                let n = s.data.read_at(self.pos, &mut buf);
+                if n == 0 {
+                    if self.line_start < s.data.len() {
+                        if self.total_lines >= max_arr {
+                            return Err(support::limit(ctx, "diff", "line count", max_arr, false, "maxArrayElements"));
+                        }
+                        s.lines.try_extend_from_slice(&[self.line_start, s.data.len(), 0])?;
+                        if !fold { s.hashes.try_push(self.line_hash)?; }
+                        self.total_lines += 1;
+                    }
+                    self.side += 1;
+                    self.pos = 0;
+                    self.line_start = 0;
+                    self.line_hash = FNV_OFF;
+                    continue;
+                }
+                ctx.charge_work((n as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                let mut scan = 0usize;
+                while let Some(rel) = buf.get(scan..n).and_then(|w| w.iter().position(|&b| b == b'\n')) {
+                    let end = scan + rel;
+                    if !fold { self.line_hash = hash_step(self.line_hash, &buf[scan..end]); }
+                    if self.total_lines >= max_arr {
+                        return Err(support::limit(ctx, "diff", "line count", max_arr, false, "maxArrayElements"));
+                    }
+                    let nl = self.pos + end as u64;
+                    s.lines.try_extend_from_slice(&[self.line_start, nl, 1])?;
+                    if !fold { s.hashes.try_push(self.line_hash)?; self.line_hash = FNV_OFF; }
+                    self.total_lines += 1;
+                    self.line_start = nl + 1;
+                    scan = end + 1;
+                }
+                if !fold && scan < n { self.line_hash = hash_step(self.line_hash, &buf[scan..n]); }
+                self.pos += n as u64;
+            }
+            self.phase = 1;
+        }
+        Ok(None)
     }
 }
