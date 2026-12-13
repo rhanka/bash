@@ -51,14 +51,14 @@ from `just-bash@3.6.0`. No kernel source changes: S1–S3 are entry evidence onl
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Confirm worktree `tmp/l16a2-s2`, branch `feat/l16a2-s2`, baseline build `517,039` B gzip / `1,290,318` B raw.
   - [x] Declare S2 scope and allowed/forbidden paths in `BRANCH.md`.
-- [ ] **Lot 1 — Cases 09–12 case/snapshot pairs**
-  - [ ] Record `09-delimiter`, `10-stdin`, `11-normal-coordinates`, `12-alignment` via black-box oracle.
-- [ ] **Lot 2 — Cases 13–16 case/snapshot pairs**
-  - [ ] Record `13-newline-markers`, `14-context-pure-edits`, `15-context-windows`, `16-quoting` via oracle.
-- [ ] **Lot 3 — Final validation**
-  - [ ] `parity-record --check` unchanged on all 16 cases; `loadCases`/`validateCase` clean.
-  - [ ] Merge `origin/main` in `tmp/lane-clone`, run `node tools/build.mjs` and `make size` (0 B delta, R6<=21, R10<=266).
-  - [ ] `tools/check-attribution.sh` clean; bundle `tmp/lane.bundle`; write `tmp/REPORT.md`.
+- [x] **Lot 1 — Cases 09–12 case/snapshot pairs**
+  - [x] Record `09-delimiter`, `10-stdin`, `11-normal-coordinates`, `12-alignment` via black-box oracle.
+- [x] **Lot 2 — Cases 13–16 case/snapshot pairs**
+  - [x] Record `13-newline-markers`, `14-context-pure-edits`, `15-context-windows`, `16-quoting` via oracle.
+- [x] **Lot 3 — Final validation**
+  - [x] `parity-record --check`: 16 `unchanged`; `loadCases`: 16 valid, 0 invalid.
+  - [x] `origin/main` merged (`ba45a32949`); `make size` OK: core 0 B delta (`532,446` B gz via gate / `533,288` B `gzip -9c`, `1,330,629` B raw), R4 `3,511/3,599` (0 delta), R6 `21/21`, R10 `266/266`.
+  - [x] `tools/check-attribution.sh`, `check-no-python`, `check-no-deps` clean; bundle `tmp/lane.bundle` and `tmp/REPORT.md` written.
 
 ## Divergences
 None. All eight S2 cases (09–16) are strict: the recorded reference output is the lot contract.
