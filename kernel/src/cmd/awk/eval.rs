@@ -317,23 +317,29 @@ impl State {
         self.fields.clear();
         let (b, max_e) = (self.budget.clone(), self.limits.max_elems);
         if !self.rec0.is_empty() {
-            let fs = to_bytes(&self.vars[VAR_FS], &b)?;
+            let fs_scratch;
+            let fs: &[u8] = match &self.vars[VAR_FS] {
+                Val::Str(s) => s.as_slice(),
+                v => { fs_scratch = to_bytes(v, &b)?; fs_scratch.as_slice() }
+            };
             if fs.is_empty() { return self.set_oob_err(); }
-            if fs.as_slice() == b" " {
+            if fs == b" " {
                 let mut i = 0usize;
                 while i < self.rec0.len() {
-                    let (cp, len) = next_utf8_recovery(&self.rec0.as_slice()[i..]);
+                    let s = self.rec0.as_slice();
+                    let (cp, len) = if s[i] < 0x80 { (s[i] as u32, 1) } else { next_utf8_recovery(&s[i..]) };
                     if is_js_space(cp) { i += len; continue; }
                     let start = i;
                     i += len;
                     while i < self.rec0.len() {
-                        let (cp2, len2) = next_utf8_recovery(&self.rec0.as_slice()[i..]);
+                        let s2 = self.rec0.as_slice();
+                        let (cp2, len2) = if s2[i] < 0x80 { (s2[i] as u32, 1) } else { next_utf8_recovery(&s2[i..]) };
                         if is_js_space(cp2) { break; }
                         i += len2;
                     }
                     push_span(&mut self.fields, start, i, max_e, &b)?;
                 }
-            } else if let Some(re) = cached_regex(&mut self.fs_re, &mut self.fs_pat, &mut self.fs_set, fs.as_slice(), &b)? {
+            } else if let Some(re) = cached_regex(&mut self.fs_re, &mut self.fs_pat, &mut self.fs_set, fs, &b)? {
                 let (mut last_end, mut search_at, mut werr) = (0usize, 0usize, None);
                 let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
                 loop {
@@ -352,7 +358,7 @@ impl State {
                     }
                 }
             } else {
-                let sep = fs.as_slice();
+                let sep = fs;
                 let mut start = 0usize;
                 while let Some(pos) = self.rec0.as_slice()[start..].windows(sep.len()).position(|w| w == sep) {
                     push_span(&mut self.fields, start, start + pos, max_e, &b)?;
@@ -443,7 +449,7 @@ impl State {
         }
         self.recs += 1;
         let b = self.budget.clone();
-        self.rec0 = decode_line(raw_rec, &b)?;
+        decode_into(&mut self.rec0, raw_rec)?;
         check_str(self.rec0.len(), self.limits.max_str, &b)?;
         self.vars[VAR_NR] = Val::Num(to_num(&self.vars[VAR_NR]) + 1.0);
         self.vars[VAR_FNR] = Val::Num(to_num(&self.vars[VAR_FNR]) + 1.0);
@@ -525,42 +531,72 @@ impl<'a> Ctx<'a> {
     }
 }
 
+#[inline(never)]
+fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id: u32) -> Res<()> {
+    let budget = st.budget;
+    let push_t = |t: &mut KVec<Task>, v: Task| t.try_push(v).map_err(Fail::Mem);
+    let push_v = |s: &mut KVec<Val>, v: Val| s.try_push(v).map_err(Fail::Mem);
+    match st.prog.exprs[id as usize] {
+        Expr::Uninit => push_v(vals, Val::Uninit),
+        Expr::Num(n) => push_v(vals, Val::Num(n)),
+        Expr::Str(sid) => push_v(vals, Val::Str(bytes_in(st.prog.strs[sid as usize].as_slice(), budget).map_err(Fail::Mem)?)),
+        Expr::Regex(rid) => { let m = st.match_lit(rid, None)?; push_v(vals, Val::Num(m as u8 as f64)) }
+        Expr::Var(vid) => push_v(vals, st.vars[vid as usize].try_clone(budget)?),
+        Expr::Field(inner) => { push_t(tasks, Task::FieldRead)?; push_t(tasks, Task::Eval(inner)) }
+        Expr::Unary(op, inner) => { push_t(tasks, Task::Unary(op))?; push_t(tasks, Task::Eval(inner)) }
+        Expr::Binary(op @ (BinOp::Match | BinOp::NotMatch), l, r) => {
+            if let Expr::Regex(rid) = st.prog.exprs[r as usize] { push_t(tasks, Task::MatchLit(op, rid))?; }
+            else { push_t(tasks, Task::BinaryRhs(op, r))?; }
+            push_t(tasks, Task::Eval(l))
+        }
+        Expr::Binary(op, l, r) => { push_t(tasks, Task::BinaryRhs(op, r))?; push_t(tasks, Task::Eval(l)) }
+        Expr::Ternary(c, t, e) => { push_t(tasks, Task::TernaryBranch(t, e))?; push_t(tasks, Task::Eval(c)) }
+        Expr::Assign(op, LValue::Var(vid), rhs) => { push_t(tasks, Task::AssignVar(op, vid))?; push_t(tasks, Task::Eval(rhs)) }
+        Expr::Assign(op, LValue::Field(idx_e), rhs) => { push_t(tasks, Task::AssignFieldIdx(op, rhs))?; push_t(tasks, Task::Eval(idx_e)) }
+        Expr::Inc(LValue::Var(vid), is_inc, is_post) => {
+            let old = to_num(&st.vars[vid as usize]);
+            let new = if is_inc { old + 1.0 } else { old - 1.0 };
+            st.write_var(vid as usize, Val::Num(new))?;
+            push_v(vals, Val::Num(if is_post { old } else { new }))
+        }
+        Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { push_t(tasks, Task::IncField(is_inc, is_post))?; push_t(tasks, Task::Eval(idx_e)) }
+        Expr::Comma(l, r) => { push_t(tasks, Task::CommaNext(r))?; push_t(tasks, Task::Eval(l)) }
+    }
+}
+
+#[inline(never)]
+fn eval_binary(st: &mut Ctx<'_>, op: BinOp, lhs: Val, rhs: Val) -> Res<Val> {
+    let budget = st.budget;
+    Ok(match op {
+        BinOp::Concat => {
+            let (mut a, b) = (to_bytes(&lhs, budget)?, to_bytes(&rhs, budget)?);
+            check_str(a.len().saturating_add(b.len()), st.limits.max_str, budget)?;
+            a.try_extend_from_slice(b.as_slice()).map_err(Fail::Mem)?;
+            Val::Str(a)
+        }
+        BinOp::Match | BinOp::NotMatch => {
+            let (hay, pat) = (to_bytes(&lhs, budget)?, to_bytes(&rhs, budget)?);
+            let hit = st.match_dyn(pat.as_slice(), hay.as_slice())?;
+            Val::Num((if matches!(op, BinOp::NotMatch) { !hit } else { hit }) as u8 as f64)
+        }
+        BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne | BinOp::Ge | BinOp::Gt => Val::Num(cmp_vals(op, &lhs, &rhs, budget)? as u8 as f64),
+        _ => Val::Num(apply_arith(op, to_num(&lhs), to_num(&rhs))),
+    })
+}
+
+#[inline(never)]
 fn eval_expr(st: &mut Ctx<'_>, root: u32) -> Res<Val> {
     let budget = st.budget;
-    let (mut vals, mut tasks): (KVec<Val>, KVec<Task>) = (KVec::new_in(budget), KVec::new_in(budget));
+    let (mut vals, mut tasks, mut ticks): (KVec<Val>, KVec<Task>, u64) = (KVec::new_in(budget), KVec::new_in(budget), 0);
     let push_t = |t: &mut KVec<Task>, v: Task| t.try_push(v).map_err(Fail::Mem);
     let push_v = |s: &mut KVec<Val>, v: Val| s.try_push(v).map_err(Fail::Mem);
     push_t(&mut tasks, Task::Eval(root))?;
     while let Some(task) = tasks.pop() {
-        (st.work)(1)?;
+        ticks += 1;
+        if ticks == 64 { (st.work)(64)?; ticks = 0; }
         if st.err_code != 0 { return Ok(Val::Uninit); }
         match task {
-            Task::Eval(id) => match st.prog.exprs[id as usize] {
-                Expr::Uninit => push_v(&mut vals, Val::Uninit)?,
-                Expr::Num(n) => push_v(&mut vals, Val::Num(n))?,
-                Expr::Str(sid) => push_v(&mut vals, Val::Str(bytes_in(st.prog.strs[sid as usize].as_slice(), budget).map_err(Fail::Mem)?))?,
-                Expr::Regex(rid) => { let m = st.match_lit(rid, None)?; push_v(&mut vals, Val::Num(m as u8 as f64))?; }
-                Expr::Var(vid) => push_v(&mut vals, st.vars[vid as usize].try_clone(budget)?)?,
-                Expr::Field(inner) => { push_t(&mut tasks, Task::FieldRead)?; push_t(&mut tasks, Task::Eval(inner))?; }
-                Expr::Unary(op, inner) => { push_t(&mut tasks, Task::Unary(op))?; push_t(&mut tasks, Task::Eval(inner))?; }
-                Expr::Binary(op @ (BinOp::Match | BinOp::NotMatch), l, r) => {
-                    if let Expr::Regex(rid) = st.prog.exprs[r as usize] { push_t(&mut tasks, Task::MatchLit(op, rid))?; }
-                    else { push_t(&mut tasks, Task::BinaryRhs(op, r))?; }
-                    push_t(&mut tasks, Task::Eval(l))?;
-                }
-                Expr::Binary(op, l, r) => { push_t(&mut tasks, Task::BinaryRhs(op, r))?; push_t(&mut tasks, Task::Eval(l))?; }
-                Expr::Ternary(c, t, e) => { push_t(&mut tasks, Task::TernaryBranch(t, e))?; push_t(&mut tasks, Task::Eval(c))?; }
-                Expr::Assign(op, LValue::Var(vid), rhs) => { push_t(&mut tasks, Task::AssignVar(op, vid))?; push_t(&mut tasks, Task::Eval(rhs))?; }
-                Expr::Assign(op, LValue::Field(idx_e), rhs) => { push_t(&mut tasks, Task::AssignFieldIdx(op, rhs))?; push_t(&mut tasks, Task::Eval(idx_e))?; }
-                Expr::Inc(LValue::Var(vid), is_inc, is_post) => {
-                    let old = to_num(&st.vars[vid as usize]);
-                    let new = if is_inc { old + 1.0 } else { old - 1.0 };
-                    st.write_var(vid as usize, Val::Num(new))?;
-                    push_v(&mut vals, Val::Num(if is_post { old } else { new }))?;
-                }
-                Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { push_t(&mut tasks, Task::IncField(is_inc, is_post))?; push_t(&mut tasks, Task::Eval(idx_e))?; }
-                Expr::Comma(l, r) => { push_t(&mut tasks, Task::CommaNext(r))?; push_t(&mut tasks, Task::Eval(l))?; }
-            },
+            Task::Eval(id) => eval_push(st, &mut vals, &mut tasks, id)?,
             Task::FieldRead => { let idx = pop_v(&mut vals)?; let v = st.read_field(to_num(&idx))?; push_v(&mut vals, v)?; }
             Task::Unary(op) => {
                 let v = pop_v(&mut vals)?;
@@ -582,21 +618,7 @@ fn eval_expr(st: &mut Ctx<'_>, root: u32) -> Res<Val> {
             }
             Task::BinaryApply(op) => {
                 let (rhs, lhs) = (pop_v(&mut vals)?, pop_v(&mut vals)?);
-                let out = match op {
-                    BinOp::Concat => {
-                        let (mut a, b) = (to_bytes(&lhs, budget)?, to_bytes(&rhs, budget)?);
-                        check_str(a.len().saturating_add(b.len()), st.limits.max_str, budget)?;
-                        a.try_extend_from_slice(b.as_slice()).map_err(Fail::Mem)?;
-                        Val::Str(a)
-                    }
-                    BinOp::Match | BinOp::NotMatch => {
-                        let (hay, pat) = (to_bytes(&lhs, budget)?, to_bytes(&rhs, budget)?);
-                        let hit = st.match_dyn(pat.as_slice(), hay.as_slice())?;
-                        Val::Num((if matches!(op, BinOp::NotMatch) { !hit } else { hit }) as u8 as f64)
-                    }
-                    BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne | BinOp::Ge | BinOp::Gt => Val::Num(cmp_vals(op, &lhs, &rhs, budget)? as u8 as f64),
-                    _ => Val::Num(apply_arith(op, to_num(&lhs), to_num(&rhs))),
-                };
+                let out = eval_binary(st, op, lhs, rhs)?;
                 push_v(&mut vals, out)?;
             }
             Task::TernaryBranch(t, e) => { let c = pop_v(&mut vals)?; push_t(&mut tasks, Task::Eval(if is_truthy(&c) { t } else { e }))?; }
@@ -627,11 +649,13 @@ fn eval_expr(st: &mut Ctx<'_>, root: u32) -> Res<Val> {
             Task::CommaNext(r) => { let _ = vals.pop(); push_t(&mut tasks, Task::Eval(r))?; }
         }
     }
+    if ticks > 0 { (st.work)(ticks)?; }
     pop_v(&mut vals)
 }
 
-fn decode_line(mut raw: &[u8], budget: &Budget) -> Res<KBytes> {
-    let mut out = KBytes::new_in(budget);
+fn decode_into(out: &mut KBytes, mut raw: &[u8]) -> Res<()> {
+    out.clear();
+    if core::str::from_utf8(raw).is_ok() { return out.try_extend_from_slice(raw).map_err(Fail::Mem); }
     while !raw.is_empty() {
         match core::str::from_utf8(raw) {
             Ok(s) => { out.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem)?; break; }
@@ -642,7 +666,7 @@ fn decode_line(mut raw: &[u8], budget: &Budget) -> Res<KBytes> {
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, lim: RunLimits, budget: &Budget, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
