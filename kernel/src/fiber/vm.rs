@@ -3889,37 +3889,47 @@ impl Fiber {
                         }
                         NLook::Failed => {
                             code = self.last_exit;
-                            phase = N_END;
+                            phase = if capture { N_FLUSH } else { N_END };
                         }
                         NLook::Missing => {
                             self.command_error(&name, b"command not found", 127)?;
                             code = self.last_exit;
-                            phase = N_END;
+                            phase = if capture { N_FLUSH } else { N_END };
                         }
                     }
                 }
                 N_DISPATCH => {
                     code = self.last_exit;
-                    phase = N_END;
+                    phase = if capture { N_FLUSH } else { N_END };
+                }
+                N_FLUSH => {
+                    self.restore_nested_scope(&mut depth, &mut env, &mut stdin, io);
+                    deadline = None;
+                    if let Some(step) = self.flush_timeout_pipes()? {
+                        let io = self.vm.io.park();
+                        self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, N_FLUSH, deadline, capture)?;
+                        return Ok(Some(step));
+                    }
+                    capture = false;
+                    let _ = capture;
+                    return self.finish_nested_frame(frame, code);
                 }
                 _ => {
-                    return self.finish_nested(depth, env, stdin, io, frame, code);
+                    self.restore_nested_scope(&mut depth, &mut env, &mut stdin, io);
+                    return self.finish_nested_frame(frame, code);
                 }
             }
         }
     }
 
-    #[inline(never)]
-    fn finish_nested(
+    fn restore_nested_scope(
         &mut self,
-        depth: bool,
-        mut env: Option<Env>,
-        mut stdin: Option<KChunks>,
+        depth: &mut bool,
+        env: &mut Option<Env>,
+        stdin: &mut Option<KChunks>,
         io: fdio::ParkedIo,
-        mut frame: Option<KBox<dyn CmdFrame>>,
-        code: i32,
-    ) -> Result<Option<Step>, Fail> {
-        if depth {
+    ) {
+        if core::mem::take(depth) {
             self.exec_depth = self.exec_depth.saturating_sub(1);
         }
         if let Some(vars) = env.take() {
@@ -3932,6 +3942,14 @@ impl Fiber {
             self.stdin = held;
         }
         self.vm.io.unpark(io);
+    }
+
+    #[inline(never)]
+    fn finish_nested_frame(
+        &mut self,
+        mut frame: Option<KBox<dyn CmdFrame>>,
+        code: i32,
+    ) -> Result<Option<Step>, Fail> {
         match frame.take() {
             Some(frame) => self.step_command(frame, Some(Outcome::CommandExit(code))),
             None => {
@@ -3942,6 +3960,46 @@ impl Fiber {
                 Ok(None)
             }
         }
+    }
+
+    #[inline(never)]
+    fn flush_timeout_pipes(&mut self) -> Result<Option<Step>, Fail> {
+        let len = self.vm.pipes.len();
+        if len < 2 {
+            return Ok(None);
+        }
+        let (out_idx, err_idx) = (len - 2, len - 1);
+        for (idx, chan) in [(out_idx, Chan::Stdout), (err_idx, Chan::Stderr)] {
+            while !self.vm.pipes[idx].is_empty() {
+                if self.vm.io.has_pending_writes() {
+                    if let Some(step) = self.flush_host_writes()? {
+                        return Ok(Some(step));
+                    }
+                }
+                if !self.tick() {
+                    return Ok(Some(Step::OutOfFuel));
+                }
+                let mut buf = [0u8; BYTE_CHUNK];
+                let n = self.vm.pipes[idx].read_at(0, &mut buf);
+                if n == 0 {
+                    break;
+                }
+                self.vm.pipes[idx].drain_front(n, |_| {});
+                if let Some(chunk) = buf.get(..n) {
+                    let k = n as u64;
+                    let before = self.out_total;
+                    self.out_total = self.out_total.saturating_sub(k);
+                    let res = self.write_out(chan, chunk);
+                    if self.out_total < before && res.is_ok() {
+                        self.out_total = before;
+                    }
+                    res?;
+                }
+            }
+        }
+        self.vm.pipes.pop();
+        self.vm.pipes.pop();
+        Ok(None)
     }
 
     pub(crate) fn earliest_timeout(&self) -> Option<(usize, u64)> {
