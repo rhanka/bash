@@ -14,6 +14,17 @@ pub(crate) const STEP_BYTES: usize = 16_384;
 pub(crate) const FNV_OFF: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 
+#[inline(never)]
+pub(crate) fn arr_limit(ctx: &CmdCtx<'_>, what: &str, max: u64) -> Fail {
+    support::limit(ctx, "diff", what, max, false, "maxArrayElements")
+}
+
+#[inline(never)]
+fn in_limit(ctx: &CmdCtx<'_>, max: u64) -> Fail {
+    support::limit(ctx, "diff", "aggregate input size", max, true, "maxInputBytes")
+}
+
+#[inline(never)]
 pub(crate) fn charge_bytes(ctx: &mut CmdCtx<'_>, bytes: usize) -> Result<(), Fail> {
     let u = (bytes as u64).div_ceil(BYTE_CHUNK as u64).max(1);
     ctx.charge_work(u)?;
@@ -57,7 +68,7 @@ impl DiffSide {
     pub(crate) fn key_span(&self, i: usize, fold: bool) -> Option<(u64, u64, bool)> {
         let ix = self.line_ix(i)?;
         if !fold { return Some((ix.start, ix.end, ix.had_nl)); }
-        let start = i.checked_sub(1).and_then(|p| self.key_ends.get(p).copied()).unwrap_or(0);
+        let start = if i > 0 { self.key_ends.get(i - 1).copied()? } else { 0 };
         Some((start, self.key_ends.get(i).copied()?, ix.had_nl))
     }
 
@@ -110,21 +121,21 @@ impl DiffAcquire {
                 if outcome.is_none() && ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
                 match vfs.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(Some(poll)),
-                    VfsPoll::Ready(reply) => match reply {
-                        Ok(VfsReply::Chunk(chunk, eof)) => {
-                            charge_bytes(ctx, chunk.len())?;
-                            self.aggregate = self.aggregate.saturating_add(chunk.len() as u64);
-                            if !chunk.is_empty() { sides[self.slot as usize].data.try_append(&chunk)?; }
-                            if eof { self.in_flight = None; self.slot += 1; }
+                    VfsPoll::Ready(reply) => {
+                        if !matches!(reply, Ok(VfsReply::Chunk(_, false))) { self.in_flight = None; }
+                        match reply {
+                            Ok(VfsReply::Chunk(chunk, eof)) => {
+                                charge_bytes(ctx, chunk.len())?;
+                                self.aggregate = self.aggregate.saturating_add(chunk.len() as u64);
+                                if !chunk.is_empty() { sides[self.slot as usize].data.try_append(&chunk)?; }
+                                if eof { self.slot += 1; }
+                            }
+                            Ok(_) => self.failed = Some((self.slot, Code::Io)),
+                            Err(Code::TooLarge) => return Err(in_limit(ctx, max_in)),
+                            Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
+                            Err(code) => self.failed = Some((self.slot, code)),
                         }
-                        Ok(_) => { self.in_flight = None; self.failed = Some((self.slot, Code::Io)); }
-                        Err(Code::TooLarge) => {
-                            self.in_flight = None;
-                            return Err(support::limit(ctx, "diff", "aggregate input size", max_in, true, "maxInputBytes"));
-                        }
-                        Err(Code::NoSpace) => { self.in_flight = None; return Err(Fail::Mem(MemError::Ceiling)); }
-                        Err(code) => { self.in_flight = None; self.failed = Some((self.slot, code)); }
-                    },
+                    }
                 }
                 continue;
             }
@@ -137,14 +148,11 @@ impl DiffAcquire {
                     self.slot = 2;
                     break;
                 }
-                let budget = ctx.live_budget().clone();
-                let data = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
-                if data.len() > max_in.saturating_sub(self.aggregate) {
-                    return Err(support::limit(ctx, "diff", "aggregate input size", max_in, true, "maxInputBytes"));
-                }
-                self.aggregate = self.aggregate.saturating_add(data.len());
-                charge_bytes(ctx, data.len() as usize)?;
-                sides[self.slot as usize].data = data;
+                let n = ctx.stdin().len();
+                if n > max_in.saturating_sub(self.aggregate) { return Err(in_limit(ctx, max_in)); }
+                self.aggregate = self.aggregate.saturating_add(n);
+                charge_bytes(ctx, n as usize)?;
+                core::mem::swap(ctx.stdin(), &mut sides[self.slot as usize].data);
                 self.slot += 1;
             } else if op.is_empty() || op.contains(&0) {
                 self.failed = Some((self.slot, Code::NotFound));
@@ -174,15 +182,26 @@ pub(crate) struct DiffPrep {
     total_lines: u64,
     line_idx: usize,
     preceded_cased: bool,
-    pending_sigma: Option<usize>,
+    pending_sigma: usize,
     line_buf: KBytes,
+}
+
+fn push_line(
+    ctx: &CmdCtx<'_>, s: &mut DiffSide, total: &mut u64, max_arr: u64,
+    start: u64, end: u64, nl: u64, fold: bool, hash: u64,
+) -> Result<(), Fail> {
+    if *total >= max_arr { return Err(arr_limit(ctx, "line count", max_arr)); }
+    s.lines.try_extend_from_slice(&[start, end, nl])?;
+    if !fold { s.hashes.try_push(hash)?; }
+    *total += 1;
+    Ok(())
 }
 
 impl DiffPrep {
     pub(crate) fn new(budget: &Budget) -> Self {
         Self {
             phase: 0, side: 0, pos: 0, line_start: 0, line_hash: FNV_OFF, total_lines: 0,
-            line_idx: 0, preceded_cased: false, pending_sigma: None, line_buf: KBytes::new_in(budget),
+            line_idx: 0, preceded_cased: false, pending_sigma: usize::MAX, line_buf: KBytes::new_in(budget),
         }
     }
 
@@ -202,12 +221,7 @@ impl DiffPrep {
                 let n = s.data.read_at(self.pos, &mut buf);
                 if n == 0 {
                     if self.line_start < s.data.len() {
-                        if self.total_lines >= max_arr {
-                            return Err(support::limit(ctx, "diff", "line count", max_arr, false, "maxArrayElements"));
-                        }
-                        s.lines.try_extend_from_slice(&[self.line_start, s.data.len(), 0])?;
-                        if !fold { s.hashes.try_push(self.line_hash)?; }
-                        self.total_lines += 1;
+                        push_line(ctx, s, &mut self.total_lines, max_arr, self.line_start, s.data.len(), 0, fold, self.line_hash)?;
                     }
                     self.side += 1;
                     self.pos = 0;
@@ -216,26 +230,23 @@ impl DiffPrep {
                     continue;
                 }
                 charge_bytes(ctx, n)?;
+                let chunk = &buf[..n];
                 let mut scan = 0usize;
-                while let Some(rel) = buf.get(scan..n).and_then(|w| w.iter().position(|&b| b == b'\n')) {
+                while let Some(rel) = chunk[scan..].iter().position(|&b| b == b'\n') {
                     let end = scan + rel;
-                    if !fold { self.line_hash = hash_step(self.line_hash, &buf[scan..end]); }
-                    if self.total_lines >= max_arr {
-                        return Err(support::limit(ctx, "diff", "line count", max_arr, false, "maxArrayElements"));
-                    }
+                    if !fold { self.line_hash = hash_step(self.line_hash, &chunk[scan..end]); }
                     let nl = self.pos + end as u64;
-                    s.lines.try_extend_from_slice(&[self.line_start, nl, 1])?;
-                    if !fold { s.hashes.try_push(self.line_hash)?; self.line_hash = FNV_OFF; }
-                    self.total_lines += 1;
+                    push_line(ctx, s, &mut self.total_lines, max_arr, self.line_start, nl, 1, fold, self.line_hash)?;
+                    if !fold { self.line_hash = FNV_OFF; }
                     self.line_start = nl + 1;
                     scan = end + 1;
                 }
-                if !fold && scan < n { self.line_hash = hash_step(self.line_hash, &buf[scan..n]); }
+                if !fold && scan < n { self.line_hash = hash_step(self.line_hash, &chunk[scan..]); }
                 self.pos += n as u64;
             }
             self.side = 0;
             self.line_idx = 0;
-            self.pos = sides[0].line_ix(0).map_or(0, |ix| ix.start);
+            self.pos = 0;
             self.phase = if fold { 1 } else { 2 };
         }
         if self.phase == 1 {
@@ -245,14 +256,15 @@ impl DiffPrep {
                 let Some(ix) = s.line_ix(self.line_idx) else {
                     self.side += 1;
                     self.line_idx = 0;
-                    self.pos = sides.get(self.side).and_then(|x| x.line_ix(0)).map_or(0, |x| x.start);
+                    self.pos = 0;
                     continue;
                 };
                 if ops >= 256 || ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
-                let rem = ix.end.saturating_sub(self.pos);
+                let len = ix.end.saturating_sub(ix.start);
+                let rem = len.saturating_sub(self.pos);
                 if rem > 0 {
-                    let n = s.data.read_at(self.pos, &mut buf[..rem.min(STEP_BYTES as u64) as usize]);
-                    let k = if self.pos + (n as u64) < ix.end { complete_utf8_prefix_len(&buf[..n]) } else { n };
+                    let n = s.data.read_at(ix.start + self.pos, &mut buf[..rem.min(STEP_BYTES as u64) as usize]);
+                    let k = if self.pos + (n as u64) < len { complete_utf8_prefix_len(&buf[..n]) } else { n };
                     charge_bytes(ctx, k)?;
                     normalize_slice(&buf[..k], &mut self.line_buf, &mut self.preceded_cased, &mut self.pending_sigma)?;
                     self.pos += k as u64;
@@ -260,7 +272,7 @@ impl DiffPrep {
                     ctx.charge_work(1)?;
                 }
                 ops += 1;
-                if self.pos >= ix.end {
+                if self.pos >= len {
                     resolve_sigma(&mut self.line_buf, &mut self.pending_sigma, false);
                     let h = hash_step(FNV_OFF, &self.line_buf);
                     if !self.line_buf.is_empty() { s.keys.try_append(&self.line_buf)?; }
@@ -269,7 +281,7 @@ impl DiffPrep {
                     self.line_buf.clear();
                     self.preceded_cased = false;
                     self.line_idx += 1;
-                    self.pos = s.line_ix(self.line_idx).map_or(0, |x| x.start);
+                    self.pos = 0;
                 }
             }
             self.line_buf.shrink_to_fit();
@@ -282,30 +294,31 @@ impl DiffPrep {
 fn complete_utf8_prefix_len(s: &[u8]) -> usize {
     let mut back = 0usize;
     while back < 3 && back < s.len() && (s[s.len() - 1 - back] & 0xC0) == 0x80 { back += 1; }
-    let lead = s.len().saturating_sub(back + 1);
     if back < s.len() {
+        let lead = s.len() - 1 - back;
         let need = match s[lead] { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => 1 };
         if s.len() - lead < need { return lead; }
     }
     s.len()
 }
 
-fn resolve_sigma(out: &mut KBytes, pending: &mut Option<usize>, followed_cased: bool) {
-    if let Some(off) = pending.take() {
+fn resolve_sigma(out: &mut KBytes, pending: &mut usize, followed_cased: bool) {
+    if *pending != usize::MAX {
         if !followed_cased {
-            if let Some(slot) = out.get_mut(off + 1) { *slot = 0x82; }
+            if let Some(slot) = out.get_mut(*pending + 1) { *slot = 0x82; }
         }
+        *pending = usize::MAX;
     }
 }
 
-fn normalize_slice(slice: &[u8], out: &mut KBytes, preceded_cased: &mut bool, pending_sigma: &mut Option<usize>) -> Result<(), Fail> {
+fn normalize_slice(slice: &[u8], out: &mut KBytes, preceded_cased: &mut bool, pending_sigma: &mut usize) -> Result<(), Fail> {
     let mut enc = [0u8; 4];
     for chunk in slice.utf8_chunks() {
         for c in chunk.valid().chars() {
             if c == '\u{03A3}' {
                 resolve_sigma(out, pending_sigma, true);
-                if *preceded_cased { *pending_sigma = Some(out.len()); }
-                out.try_extend_from_slice("\u{03C3}".as_bytes())?;
+                if *preceded_cased { *pending_sigma = out.len(); }
+                out.try_extend_from_slice(&[0xCF, 0x83])?;
                 *preceded_cased = true;
             } else {
                 if !is_case_ignorable(c) {
@@ -345,6 +358,19 @@ pub(crate) fn cmp_chunks_step(
     Ok(Some(true))
 }
 
+#[inline(never)]
+pub(crate) fn lines_eq_step(
+    ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], fold: bool, x: usize, y: usize, cmp_pos: &mut u64,
+) -> Result<Option<bool>, Fail> {
+    let (Some((s0, e0, nl0)), Some((s1, e1, nl1))) = (sides[0].key_span(x, fold), sides[1].key_span(y, fold)) else {
+        return Ok(Some(false));
+    };
+    if nl0 != nl1 || e0 - s0 != e1 - s1 || sides[0].hashes.get(x) != sides[1].hashes.get(y) {
+        return Ok(Some(false));
+    }
+    cmp_chunks_step(sides[0].key_chunks(fold), s0, sides[1].key_chunks(fold), s1, e0 - s0, cmp_pos, ctx)
+}
+
 /// Aligned streaming equality check (raw bytes without `-i`, normalized lines with `-i`).
 pub(crate) struct DiffStreamEq { line: usize, pos: u64 }
 
@@ -363,16 +389,9 @@ impl DiffStreamEq {
         let mut ops = 0u16;
         while self.line < n {
             if ops >= 256 || ctx.should_yield() { return Ok(None); }
-            let (Some((s0, e0, nl0)), Some((s1, e1, nl1))) = (sides[0].key_span(self.line, true), sides[1].key_span(self.line, true)) else {
-                return Ok(Some(false));
-            };
-            if nl0 != nl1 || e0 - s0 != e1 - s1 || sides[0].hashes.get(self.line) != sides[1].hashes.get(self.line) {
-                return Ok(Some(false));
-            }
-            match cmp_chunks_step(&sides[0].keys, s0, &sides[1].keys, s1, e0 - s0, &mut self.pos, ctx)? {
-                None => return Ok(None),
-                Some(false) => return Ok(Some(false)),
+            match lines_eq_step(ctx, sides, true, self.line, self.line, &mut self.pos)? {
                 Some(true) => { self.line += 1; self.pos = 0; ops += 1; ctx.charge_work(1)?; }
+                other => return Ok(other),
             }
         }
         Ok(Some(true))
