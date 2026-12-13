@@ -1,14 +1,21 @@
-//! AWK core (spec L14a): lexer, parser and BEGIN-phase execution.
-//! S1 is test-only native entry; the command registers in `awk.rs` at S4.
+//! AWK core (spec L14a): lexer, parser, rule phases, fields and regex.
+//! S1-S3 are test-only native entries; the command registers in `awk.rs` at S4.
 use crate::limits::Resolved;
 use crate::mem::{Budget, KBytes, KVec, MemError};
 
 pub(crate) mod eval;
 pub(crate) mod lex;
+mod regex;
+mod regex_tbl;
 
 use crate::num::parse_f64_prefix;
 use crate::util::bytes_in;
 use lex::Token;
+
+pub(crate) const VAR_OFS: usize = 0; pub(crate) const VAR_ORS: usize = 1; pub(crate) const VAR_OFMT: usize = 2;
+pub(crate) const VAR_FS: usize = 3; pub(crate) const VAR_SUBSEP: usize = 4; pub(crate) const VAR_RSTART: usize = 5;
+pub(crate) const VAR_RLENGTH: usize = 6; pub(crate) const VAR_ARGC: usize = 7; pub(crate) const VAR_NR: usize = 8;
+pub(crate) const VAR_FNR: usize = 9; pub(crate) const VAR_NF: usize = 10; pub(crate) const VAR_FILENAME: usize = 11;
 
 /// Parser budgets of section 5.8, read from the limit table by index:
 /// 14 `maxAwkParserTokens`, 15 `maxAwkParserDepth`, 16 `maxAwkParserOperations`.
@@ -94,9 +101,11 @@ pub(crate) fn token_name(tok: &Token) -> &str {
     use lex::Kind::*;
     match tok.kind {
         Eof => "EOF", Newline => "NEWLINE", Semicolon => "SEMICOLON", LBrace => "LBRACE",
-        RBrace => "RBRACE", LParen => "LPAREN", RParen => "RPAREN", Comma => "COMMA",
+        RBrace => "RBRACE", LParen => "LPAREN", RParen => "RPAREN", LBracket => "LBRACKET",
+        RBracket => "RBRACKET", Comma => "COMMA",
         Begin => "BEGIN", End => "END", Print => "PRINT", Printf => "PRINTF",
-        Name => "NAME", Number => "NUMBER", Str => "STRING", Other => "OTHER",
+        Name => "NAME", Number => "NUMBER", Str => "STRING", Regex => "REGEX", Other => "OTHER",
+        Dollar => "DOLLAR", Match => "MATCH", NotMatch => "NOT_MATCH",
         Plus => "PLUS", Minus => "MINUS", Star => "MULTIPLY", Slash => "DIVIDE",
         Percent => "MODULO", Caret | StarStar => "POWER", Inc => "INCREMENT", Dec => "DECREMENT",
         Assign => "ASSIGN", PlusEq => "PLUS_ASSIGN", MinusEq => "MINUS_ASSIGN",
@@ -117,22 +126,28 @@ pub(crate) enum UnOp { Plus, Neg, Not }
 #[derive(Clone, Copy)]
 pub(crate) enum BinOp {
     Add, Sub, Mul, Div, Mod, Pow, Concat,
-    Lt, Le, Eq, Ne, Ge, Gt, And, Or,
+    Lt, Le, Eq, Ne, Ge, Gt, Match, NotMatch, And, Or,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum AssignOp { Eq, Bin(BinOp) }
 
 #[derive(Clone, Copy)]
+pub(crate) enum LValue { Var(u32), Field(u32) }
+
+#[derive(Clone, Copy)]
 pub(crate) enum Expr {
+    Uninit,
     Num(f64),
     Str(u32),
+    Regex(u32),
     Var(u32),
+    Field(u32),
     Unary(UnOp, u32),
     Binary(BinOp, u32, u32),
     Ternary(u32, u32, u32),
-    Assign(AssignOp, u32, u32),
-    Inc(u32, bool, bool),
+    Assign(AssignOp, LValue, u32),
+    Inc(LValue, bool, bool),
     Comma(u32, u32),
 }
 
@@ -142,13 +157,22 @@ pub(crate) enum Stmt {
     Print(u32, u16),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Pat { All, Expr(u32), Range(u32, u32) }
+
+#[derive(Clone, Copy)]
+pub(crate) struct Rule { pub pat: Pat, pub action: Option<(u32, u16)> }
+
 pub(crate) struct Program {
     pub vars: KVec<KBytes>,
     pub strs: KVec<KBytes>,
+    pub regexes: KVec<KBytes>,
     pub exprs: KVec<Expr>,
     pub print_args: KVec<u32>,
     pub stmts: KVec<Stmt>,
     pub begins: KVec<(u32, u16)>,
+    pub rules: KVec<Rule>,
+    pub ends: KVec<(u32, u16)>,
 }
 
 struct Parser<'a> {
@@ -169,16 +193,24 @@ impl<'a> Parser<'a> {
         let mut lex = lex::Lexer::new(src, budget);
         let cur = lex.next_token().map_err(Fail::Mem)?;
         let mut vars = KVec::new_in(budget);
-        for name in [b"OFS".as_slice(), b"ORS", b"OFMT", b"CONVFMT"] {
+        for name in [
+            b"OFS".as_slice(), b"ORS".as_slice(), b"OFMT".as_slice(), b"FS".as_slice(),
+            b"SUBSEP".as_slice(), b"RSTART".as_slice(), b"RLENGTH".as_slice(),
+            b"ARGC".as_slice(), b"NR".as_slice(), b"FNR".as_slice(), b"NF".as_slice(),
+            b"FILENAME".as_slice(),
+        ] {
             vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
         }
         let prog = Program {
             vars,
             strs: KVec::new_in(budget),
+            regexes: KVec::new_in(budget),
             exprs: KVec::new_in(budget),
             print_args: KVec::new_in(budget),
             stmts: KVec::new_in(budget),
             begins: KVec::new_in(budget),
+            rules: KVec::new_in(budget),
+            ends: KVec::new_in(budget),
         };
         Ok(Self { lex, src, budget, caps, cur, tokens: 0, ops: 0, depth: 0, rec: 0, prog })
     }
@@ -274,39 +306,38 @@ impl<'a> Parser<'a> {
         }
         Ok(())
     }
-    /// A whole program: BEGIN rules keep their blocks; END and bare blocks are
-    /// parsed and discarded until their owning slices (S3) execute them.
+    /// Parses a whole AWK program: BEGIN rules, pattern/action rules, and END rules.
     fn program(&mut self) -> Res<()> {
         use lex::Kind::*;
         loop {
+            while matches!(self.cur.kind, Newline | Semicolon) { self.advance()?; self.op(1)?; }
             match self.cur.kind {
-                Eof => {
-                    self.advance()?;
-                    return Ok(());
-                }
-                Newline => {
-                    self.advance()?;
-                    self.op(1)?;
-                }
+                Eof => { self.advance()?; return Ok(()); }
                 Begin => {
-                    self.advance()?;
-                    self.op(1)?;
-                    self.skip_newlines()?;
+                    self.advance()?; self.op(1)?; self.skip_newlines()?;
                     let block = self.block()?;
                     self.prog.begins.try_push(block).map_err(Fail::Mem)?;
                 }
                 End => {
-                    self.advance()?;
-                    self.op(1)?;
-                    self.skip_newlines()?;
-                    let (start, _) = self.block()?;
-                    self.prog.stmts.truncate(start as usize);
+                    self.advance()?; self.op(1)?; self.skip_newlines()?;
+                    let block = if self.cur.is(LBrace) { self.block()? } else {
+                        let start = u32::try_from(self.prog.stmts.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+                        self.prog.stmts.try_push(Stmt::Print(0, 0)).map_err(Fail::Mem)?;
+                        (start, 1)
+                    };
+                    self.prog.ends.try_push(block).map_err(Fail::Mem)?;
                 }
                 LBrace => {
-                    let (start, _) = self.block()?;
-                    self.prog.stmts.truncate(start as usize);
+                    let block = self.block()?;
+                    self.prog.rules.try_push(Rule { pat: Pat::All, action: Some(block) }).map_err(Fail::Mem)?;
                 }
-                _ => return Err(self.unexpected(&self.cur)),
+                _ => {
+                    let p1 = self.parse_expr(0, false)?;
+                    let pat = if self.cur.is(Comma) { self.advance()?; self.skip_newlines()?; Pat::Range(p1, self.parse_expr(0, false)?) } else { Pat::Expr(p1) };
+                    self.skip_newlines()?;
+                    let action = if self.cur.is(LBrace) { Some(self.block()?) } else { None };
+                    self.prog.rules.try_push(Rule { pat, action }).map_err(Fail::Mem)?;
+                }
             }
         }
     }
