@@ -1,0 +1,10 @@
+{
+  "cwd": "/w",
+  "engine": { "executionLimitProfile": "normal", "executionLimits": { "maxStringLength": 64 } },
+  "files": { "/w/f": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\n" },
+  "id": "l13/s2-21-p-first-limit",
+  "profile": "normal",
+  "steps": [{ "script": "sed -n 'N;P;P' f" }],
+  "tags": ["l13", "s2", "sed"],
+  "title": "P writes its head up to the output limit and only the next byte is refused"
+}

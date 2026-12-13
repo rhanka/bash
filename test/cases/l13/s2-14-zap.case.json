@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-14-zap",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed z a.txt"
+    },
+    {
+      "script": "sed -n '2z;p' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "z empties the pattern space"
+}
