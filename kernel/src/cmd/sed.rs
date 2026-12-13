@@ -451,15 +451,87 @@ impl Frame {
         ctx: &mut CmdCtx<'_>,
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
-        let Some(inputs) = self.inputs.as_mut() else { return Ok(None) };
-        while let Some(poll) = inputs.poll(ctx, outcome.take())? {
-            return Ok(Some(poll));
+        loop {
+            if let Some(access) = self.io.as_mut() {
+                match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(Some(poll)),
+                    VfsPoll::Ready(reply) => {
+                        self.io = None;
+                        if let Err(code) = reply {
+                            if code == Code::NoSpace {
+                                return Err(Fail::Mem(MemError::Ceiling));
+                            }
+                            let name = self.spells[self.cursor].as_slice();
+                            return Ok(Some(self.open_failed(ctx, name, code)?));
+                        }
+                        self.cursor = self.cursor.saturating_add(1);
+                    }
+                }
+                continue;
+            }
+            let mut next = None;
+            while self.cursor < self.norms.len() {
+                let slot = self.cursor;
+                if self.kinds[slot] & KIND_WRITE != 0 {
+                    next = Some(slot);
+                    break;
+                }
+                self.cursor = self.cursor.saturating_add(1);
+            }
+            let Some(slot) = next else {
+                self.cursor = 0;
+                self.phase = Phase::Run;
+                return Ok(None);
+            };
+            self.io = Some(VfsAccess::write_all(
+                ctx,
+                self.norms[slot].as_slice(),
+                b"",
+                false,
+                false,
+                None,
+                None,
+            )?);
         }
-        let failed = inputs.first_failed();
-        if let Some((index, _)) = failed {
-            let name = inputs.operands().get(index).map_or(b"".as_slice(), KBytes::as_slice);
-            support::write_stderr_parts(ctx, &[b"sed: ", name, b": No such file or directory\n"])?;
-            return Ok(Some(CmdPoll::Done(1)));
+    }
+
+    /// Reads every `r`/`R` source once, before any `w` output (`P-L13-7`, §5.5).
+    #[inline(never)]
+    fn step_aids(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        mut outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if let Some(access) = self.read.as_mut() {
+                match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(Some(poll)),
+                    VfsPoll::Ready(reply) => {
+                        self.read = None;
+                        self.take_aid(ctx, reply)?;
+                    }
+                }
+                continue;
+            }
+            let Some(access) = self.next_aid(ctx)? else {
+                self.cursor = 0;
+                self.phase = Phase::Inputs;
+                return Ok(None);
+            };
+            self.read = Some(access);
+        }
+    }
+
+    /// The next `r`/`R` source, or `None` when every slot is settled. Unreadable names stay empty.
+    fn next_aid(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<VfsAccess>, Fail> {
+        while self.cursor < self.norms.len() {
+            let slot = self.cursor;
+            let kind = self.kinds[slot];
+            if kind & KIND_READ != 0 && kind & KIND_BROKEN == 0 {
+                let max = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.aggregate);
+                return Ok(Some(VfsAccess::read_all(ctx, self.norms[slot].as_slice(), max)?));
+            }
+            self.cursor = self.cursor.saturating_add(1);
         }
         self.phase = Phase::Run;
         Ok(None)
