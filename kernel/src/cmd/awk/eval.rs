@@ -214,6 +214,13 @@ pub(crate) struct State {
     vals: KVec<Val>,
     tasks: KVec<Task>,
     print_vals: KVec<Val>,
+    str_pool: KVec<KBytes>,
+    str_rc: KVec<u32>,
+    str_free: KVec<u32>,
+    tmp_spans: KVec<(u32, u32)>,
+    tmp_rec: KBytes,
+    tmp_a: KBytes,
+    tmp_b: KBytes,
     pub(crate) out: KBytes,
     pub(crate) err_msg: KBytes,
     pub(crate) err_code: i32,
@@ -266,7 +273,10 @@ impl State {
             fields: KVec::new_in(budget), lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget),
             dyn_re: KVec::new_in(budget), dyn_pat: KBytes::new_in(budget), dyn_set: false,
             fs_re: KVec::new_in(budget), fs_pat: KBytes::new_in(budget), fs_set: false,
-            range_on: KVec::new_in(budget), vals: KVec::new_in(budget), tasks: KVec::new_in(budget), print_vals: KVec::new_in(budget), out: KBytes::new_in(budget),
+            range_on: KVec::new_in(budget), vals: KVec::new_in(budget), tasks: KVec::new_in(budget), print_vals: KVec::new_in(budget),
+            str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
+            tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget), tmp_b: KBytes::new_in(budget),
+            out: KBytes::new_in(budget),
             err_msg: KBytes::new_in(budget), err_code: 0, limits: RunLimits::default(), recs: 0,
         }
     }
@@ -278,7 +288,27 @@ impl State {
         self.fs_pat.clear(); self.fs_pat.shrink_to_fit(); self.range_on.clear(); self.range_on.shrink_to_fit();
         self.vals.clear(); self.vals.shrink_to_fit(); self.tasks.clear(); self.tasks.shrink_to_fit();
         self.print_vals.clear(); self.print_vals.shrink_to_fit();
+        while let Some(mut s) = self.str_pool.pop() { s.clear(); s.shrink_to_fit(); core::mem::forget(s); }
+        self.str_pool.shrink_to_fit(); self.str_rc.clear(); self.str_rc.shrink_to_fit(); self.str_free.clear(); self.str_free.shrink_to_fit();
+        self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit(); self.tmp_rec.clear(); self.tmp_rec.shrink_to_fit();
+        self.tmp_a.clear(); self.tmp_a.shrink_to_fit(); self.tmp_b.clear(); self.tmp_b.shrink_to_fit();
         self.out.clear(); self.out.shrink_to_fit(); self.err_msg.clear(); self.err_msg.shrink_to_fit();
+    }
+    fn alloc_slot(&mut self, bytes: &[u8]) -> Res<u32> {
+        let id = if let Some(ix) = self.str_free.pop() { ix } else {
+            let ix = u32::try_from(self.str_pool.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+            self.str_pool.try_push(KBytes::new_in(&self.budget)).map_err(Fail::Mem)?;
+            self.str_rc.try_push(0).map_err(Fail::Mem)?;
+            ix
+        };
+        let slot = &mut self.str_pool[id as usize];
+        slot.clear(); slot.try_extend_from_slice(bytes).map_err(Fail::Mem)?;
+        self.str_rc[id as usize] = 1;
+        Ok(id)
+    }
+    fn free_slot(&mut self, id: u32) {
+        let rc = &mut self.str_rc[id as usize];
+        if *rc > 1 { *rc -= 1; } else if *rc == 1 { *rc = 0; self.str_pool[id as usize].clear(); let _ = self.str_free.try_push(id); }
     }
     pub(crate) fn init(&mut self, prog: &Program, argc: f64, limits: RunLimits) -> Res<()> {
         let b = self.budget.clone();
@@ -377,22 +407,21 @@ impl State {
     }
     fn rebuild_fields(&mut self, new_len: usize, replace: Option<(usize, &[u8])>) -> Res<()> {
         let ofs = to_bytes(&self.vars[VAR_OFS], &self.budget)?;
-        let mut new_rec = KBytes::new_in(&self.budget);
-        let mut new_spans: KVec<(u32, u32)> = KVec::with_capacity_in(new_len, &self.budget).map_err(Fail::Mem)?;
+        self.tmp_rec.clear(); self.tmp_spans.clear();
         for k in 0..new_len {
-            if k > 0 { new_rec.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
-            let s = u32::try_from(new_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+            if k > 0 { self.tmp_rec.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
+            let s = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
             match replace {
-                Some((idx, bytes)) if k == idx => new_rec.try_extend_from_slice(bytes).map_err(Fail::Mem)?,
+                Some((idx, bytes)) if k == idx => self.tmp_rec.try_extend_from_slice(bytes).map_err(Fail::Mem)?,
                 _ => if let Some(&(fs, fe)) = self.fields.get(k) {
-                    new_rec.try_extend_from_slice(&self.rec0.as_slice()[fs as usize..fe as usize]).map_err(Fail::Mem)?;
+                    self.tmp_rec.try_extend_from_slice(&self.rec0.as_slice()[fs as usize..fe as usize]).map_err(Fail::Mem)?;
                 }
             }
-            let e = u32::try_from(new_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-            new_spans.try_push((s, e)).map_err(Fail::Mem)?;
+            let e = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+            self.tmp_spans.try_push((s, e)).map_err(Fail::Mem)?;
         }
-        self.rec0 = new_rec;
-        self.fields = new_spans;
+        core::mem::swap(&mut self.rec0, &mut self.tmp_rec);
+        core::mem::swap(&mut self.fields, &mut self.tmp_spans);
         Ok(())
     }
     fn read_field(&self, idx: f64) -> Res<Val> {
