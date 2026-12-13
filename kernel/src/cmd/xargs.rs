@@ -36,6 +36,26 @@ fn parse_u_digits(s: &[u8], min_one: bool) -> Option<usize> {
     (!min_one || val != 0).then_some(val)
 }
 
+fn char_step(s: &[u8]) -> (bool, usize) {
+    let Some(&b0) = s.first() else { return (false, 0); };
+    if b0 < 0x80 { return (matches!(b0, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c), 1); }
+    let (cp, len) = next_utf8_recovery(s);
+    let ws = len >= 2 && matches!(cp, 0x00a0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff);
+    (ws, len)
+}
+
+fn push_bounded(ctx: &CmdCtx<'_>, out: &mut KBytes, src: &[u8], max_str: u64) -> Result<(), Fail> {
+    if (out.len() as u64).saturating_add(src.len() as u64) > max_str {
+        return Err(support::limit(ctx, "xargs", "string length", max_str, true, "maxStringLength"));
+    }
+    out.try_extend_from_slice(src)?;
+    Ok(())
+}
+
+fn limit_arr(ctx: &CmdCtx<'_>, cap: u64) -> Fail {
+    support::limit(ctx, "xargs", "array elements", cap, false, "maxArrayElements")
+}
+
 fn decode_delim(s: &[u8]) -> &[u8] {
     match s { b"\\n" => b"\n", b"\\t" => b"\t", b"\\r" => b"\r", b"\\0" => b"\0", _ => s }
 }
@@ -129,8 +149,114 @@ struct XargsFrame {
     max_args: usize, items_seen: u64, last_nonzero: i32,
 }
 
+fn match_delim_at(input: &KChunks, pos: u64, delim: &[u8]) -> bool {
+    if pos.checked_add(delim.len() as u64).is_none_or(|e| e > input.len()) { return false; }
+    let (mut off, mut buf) = (0usize, [0u8; 64]);
+    while off < delim.len() {
+        let take = (delim.len() - off).min(buf.len());
+        let Some(dst) = buf.get_mut(..take) else { return false; };
+        let Some(exp) = delim.get(off..off + take) else { return false; };
+        if input.read_at(pos + off as u64, dst) != take || dst != exp { return false; }
+        off += take;
+    }
+    true
+}
+
+fn scan_ws_chunk(slice: &[u8], mut i: usize, more: bool, want_ws: bool) -> (usize, usize, bool) {
+    while let Some(rest) = slice.get(i..).filter(|r| !r.is_empty()) {
+        if rest[0] >= 0x80 && rest.len() < 4 && more { return (i, 0, true); }
+        let (ws, len) = char_step(rest);
+        if ws != want_ws { return (i, if want_ws { 0 } else { len }, false); }
+        i += len;
+    }
+    (i, 0, false)
+}
+
+impl XargsFrame {
+    fn next_item(&mut self, ctx: &mut CmdCtx<'_>) -> Result<u8, Fail> {
+        let (max_str, total_len, mut buf) = (ctx.limits().vals[I_STRING_LENGTH], self.input.len(), [0u8; 512]);
+        loop {
+            if self.pos >= total_len { return Ok(if self.item_buf.is_empty() { 2 } else { 0 }); }
+            if ctx.should_yield() { return Ok(1); }
+            let n = self.input.read_at(self.pos, &mut buf);
+            let Some(slice) = buf.get(..n).filter(|s| !s.is_empty()) else {
+                return Ok(if self.item_buf.is_empty() { 2 } else { 0 });
+            };
+            if self.has_delim {
+                let d0 = self.delim.first().copied().unwrap_or(0);
+                if let Some(p) = slice.iter().position(|&b| b == d0) {
+                    if p > 0 { push_bounded(ctx, &mut self.item_buf, slice.get(..p).unwrap_or(b""), max_str)?; self.pos += p as u64; }
+                    let dlen = self.delim.len();
+                    if dlen == 1 || match_delim_at(&self.input, self.pos, self.delim.as_slice()) {
+                        self.pos += dlen as u64;
+                        ctx.charge_work(((p + dlen) as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                        if !self.item_buf.is_empty() { return Ok(0); }
+                    } else {
+                        push_bounded(ctx, &mut self.item_buf, &[d0], max_str)?;
+                        self.pos += 1;
+                        ctx.charge_work(((p + 1) as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                    }
+                } else {
+                    push_bounded(ctx, &mut self.item_buf, slice, max_str)?;
+                    self.pos += n as u64;
+                    ctx.charge_work((n as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                }
+            } else {
+                let (more, mut start) = (self.pos + (n as u64) < total_len, 0usize);
+                if self.item_buf.is_empty() {
+                    let (i, _, split) = scan_ws_chunk(slice, 0, more, true);
+                    if i > 0 { self.pos += i as u64; ctx.charge_work((i as u64).div_ceil(BYTE_CHUNK as u64).max(1))?; }
+                    if split || i >= slice.len() { continue; }
+                    start = i;
+                }
+                let (end, hit_ws, _) = scan_ws_chunk(slice, start, more, false);
+                if end > start { push_bounded(ctx, &mut self.item_buf, slice.get(start..end).unwrap_or(b""), max_str)?; }
+                let adv = (end - start) + hit_ws;
+                self.pos += adv as u64;
+                ctx.charge_work((adv as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                if hit_ws > 0 { return Ok(0); }
+            }
+        }
+    }
+
+    fn dispatch(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        let argv = core::mem::replace(&mut self.batch, KVec::new_in(ctx.live_budget()));
+        self.in_child = true;
+        Ok(CmdPoll::Request { argv, stdin: NestedStdin::Empty })
+    }
+}
+
 impl CmdFrame for XargsFrame {
-    fn resume(&mut self, _: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        Ok(CmdPoll::Done(0))
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if self.in_child {
+            self.in_child = false;
+            if let Some(Outcome::CommandExit(code)) = outcome { if code != 0 { self.last_nonzero = code; } }
+        }
+        if self.eof { return Ok(CmdPoll::Done(self.last_nonzero)); }
+        let (budget, max_arr) = (ctx.live_budget().clone(), ctx.limits().vals[I_ARRAY_ELEMENTS]);
+        loop {
+            match self.next_item(ctx)? {
+                0 => {
+                    if self.items_seen >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+                    self.items_seen = self.items_seen.saturating_add(1);
+                    let item = core::mem::replace(&mut self.item_buf, KBytes::new_in(&budget));
+                    if self.batch.is_empty() {
+                        if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
+                        for w in self.cmd.iter() { self.batch.try_push(bytes_in(w.as_slice(), &budget)?)?; }
+                    }
+                    if (self.batch.len() as u64) >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+                    self.batch.try_push(item)?;
+                    if self.max_args != 0 && self.batch.len().saturating_sub(self.cmd.len()) >= self.max_args {
+                        return self.dispatch(ctx);
+                    }
+                }
+                1 => return Ok(CmdPoll::Yield),
+                _ => {
+                    self.eof = true;
+                    if !self.batch.is_empty() { return self.dispatch(ctx); }
+                    return Ok(CmdPoll::Done(self.last_nonzero));
+                }
+            }
+        }
     }
 }
