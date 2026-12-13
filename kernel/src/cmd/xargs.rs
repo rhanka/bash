@@ -333,3 +333,139 @@ impl CmdFrame for XargsFrame {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::fiber::{Fiber, HostReq, Opts, Outcome, Status, Step};
+    use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, Code, HostKind, HostStat, Op, Vfs};
+    use crate::mem::{Budget, KRc, LimitId};
+    use crate::shell::{Config, Shell, G_HOST_FS};
+    use std::{string::String, vec::Vec};
+
+    const CEIL: u64 = 1 << 30;
+    type Res = Result<(), String>;
+
+    fn eq<T: PartialEq + core::fmt::Debug>(got: T, want: T, tag: &str) -> Res {
+        if got == want { Ok(()) } else { Err(std::format!("{tag}: got {got:?}, want {want:?}")) }
+    }
+
+    fn run_raw(cmd: &str, stdin: &[u8], overrides: &[(&str, u64)], fuel: u64) -> Result<(i32, Status, Option<String>, Vec<u8>, Vec<u8>), String> {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+        let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?, &meta).map_err(|_| String::from("vfs"))?;
+        vfs.op(Op::WriteFile { path: b"/in", data: stdin, offset: None, truncate: true, mode: None, mtime_ms: None }).map_err(|e| std::format!("{e:?}"))?;
+        let cfg = Config { profile: 1, overrides, env: &[(b"PATH", b"/usr/bin:/bin", true)], ..Config::default() };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?, &meta).map_err(|_| String::from("shell"))?;
+        let script = if stdin.is_empty() { String::from(cmd) } else { std::format!("{cmd} </in") };
+        let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).map_err(|e| std::format!("{e:?}"))?;
+        let res = loop {
+            match f.run(fuel) {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => {}
+                Step::Host { .. } => return Err(String::from("unexpected host call")),
+            }
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        f.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
+        f.drain_output(true, 1 << 20, |c| err.extend_from_slice(c));
+        Ok((res.exit, res.status, res.limit_name.map(|s| String::from(s.as_str())), out, err))
+    }
+
+    struct HostBatch(Vec<(u8, &'static [u8])>);
+    impl<'a> BatchList<'a, BatchResult<'a>> for HostBatch {
+        fn len(&self) -> usize { self.0.len() }
+        fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
+            self.0.get(i).map(|&(kind, d)| match kind {
+                0 => Ok(BatchOk::Info(HostStat { kind: HostKind::File, size: 2, mode: 0o644, mtime_ms: 0, dev: 1, ino: 1 })),
+                1 => Ok(BatchOk::Data(d)),
+                _ => Err((Code::Unsupported, b"".as_slice())),
+            })
+        }
+    }
+
+    #[test]
+    fn xargs_binary_non_utf8_and_buffer_boundaries() -> Res {
+        let mut input = Vec::from(&b"raw\xa0byte\xff\xc2A"[..]);
+        input.extend_from_slice(b"\xc2\xa0split");
+        let (c, st, _, out, err) = run_raw("xargs -n 1 echo", &input, &[], 100_000)?;
+        eq((c, st, err.as_slice()), (0, Status::Completed, b"".as_slice()), "non-utf8 status")?;
+        eq(out, Vec::from(&b"raw\xa0byte\xff\xc2A\nsplit\n"[..]), "non-utf8 split")?;
+
+        let mut split_ws = vec![b'x'; 511];
+        split_ws.extend_from_slice(b"\xc2\xa0tail");
+        let (_, _, _, o1, _) = run_raw("xargs -n 1 echo", &split_ws, &[], 1)?;
+        let mut want = vec![b'x'; 511];
+        want.extend_from_slice(b"\ntail\n");
+        eq(o1, want, "utf8 ws straddling 512")?;
+
+        let mut split_d = vec![b'a'; 510];
+        split_d.extend_from_slice(b":::b:c");
+        let (_, _, _, o2, _) = run_raw("xargs -d ::: -n 1 echo", &split_d, &[], 1)?;
+        let mut wd = vec![b'a'; 510];
+        wd.extend_from_slice(b"\nb:c\n");
+        eq(o2, wd, "multi-byte delim straddling 512")
+    }
+
+    #[test]
+    fn xargs_limits_input_string_array_cmd_depth_work_output() -> Res {
+        let (_, st, lim, _, err) = run_raw("printf 01234567890 | xargs echo", b"", &[("maxInputBytes", 8)], 100_000)?;
+        eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxInputBytes")), "maxInputBytes")?;
+        if !err.starts_with(b"bash: xargs: input size limit exceeded") { return Err(String::from("bad maxInputBytes msg")); }
+        for (cmd, stdin, ov, want) in [
+            ("xargs echo", b"01234567890".as_slice(), ("maxStringLength", 8u64), "maxStringLength"),
+            ("xargs -I {} echo pre-{}-post", b"12345".as_slice(), ("maxStringLength", 8), "maxStringLength"),
+            ("xargs -n 1 echo", b"a b c".as_slice(), ("maxArrayElements", 2), "maxArrayElements"),
+            ("xargs echo", b"a".as_slice(), ("maxExecDepth", 0), "maxExecDepth"),
+            ("xargs -t echo", b"0123456789".as_slice(), ("maxOutputSize", 8), "maxOutputSize"),
+            ("xargs echo", b"a b c d e".as_slice(), ("maxWorkUnits", 3), "maxWorkUnits"),
+        ] {
+            let (_, st, lim, _, _) = run_raw(cmd, stdin, &[ov], 100_000)?;
+            eq((st, lim.as_deref()), (Status::LimitExceeded, Some(want)), want)?;
+        }
+        let (_, st, lim, out, _) = run_raw("xargs -n 1 echo", b"1 2 3", &[("maxCommandCount", 3)], 100_000)?;
+        eq((st, lim.as_deref(), out.as_slice()), (Status::LimitExceeded, Some("maxCommandCount"), b"1\n2\n".as_slice()), "maxCommandCount")
+    }
+
+    #[test]
+    fn xargs_parallel_sequential_host_and_discovery() -> Res {
+        let (c, st, _, out, err) = run_raw("which xargs; xargs -n 1 -r echo", b"hi\n", &[], 100_000)?;
+        eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, b"/usr/bin/xargs\nhi\n".as_slice(), b"".as_slice()), "which")?;
+        for fuel in [100_000u64, 1] {
+            crate::mem::testing::reset(CEIL);
+            let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+            let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?, &meta).map_err(|_| String::from("vfs"))?;
+            vfs.mount_host(b"/m", 1).map_err(|e| std::format!("{e:?}"))?;
+            let cfg = Config { profile: 1, grants: G_HOST_FS, env: &[(b"PATH", b"/usr/bin:/bin", true)], ..Config::default() };
+            let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?, &meta).map_err(|_| String::from("shell"))?;
+            let mut f = Fiber::spawn(sh, None, &Opts { script: b"printf 'a\\nb\\n' | xargs -P 2 -n 1 cat", cwd: Some(b"/m"), ..Opts::default() }).map_err(|e| std::format!("{e:?}"))?;
+            let (mut epochs, mut step) = (Vec::new(), f.run(fuel));
+            let res = loop {
+                match step {
+                    Step::Done(r) => break r,
+                    Step::OutOfFuel => step = f.run(fuel),
+                    Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                        epochs.push(epoch);
+                        let mut replies = Vec::new();
+                        for op in ops.as_slice() {
+                            match op {
+                                BatchOp::Stat(_) => replies.push((0u8, b"".as_slice())),
+                                BatchOp::ReadFile { offset: 0, .. } => replies.push((1u8, b"ok".as_slice())),
+                                BatchOp::ReadFile { .. } => replies.push((1u8, b"".as_slice())),
+                                _ => return Err(String::from("unexpected batch op")),
+                            }
+                        }
+                        step = f.resume(epoch, Outcome::Fs(&HostBatch(replies))).map_err(|e| std::format!("{e:?}"))?;
+                    }
+                    Step::Host { .. } => return Err(String::from("unexpected host call")),
+                }
+            };
+            let mut o = Vec::new();
+            f.drain_output(false, 1 << 20, |c| o.extend_from_slice(c));
+            eq((res.exit, res.status, o.as_slice()), (0, Status::Completed, b"okok".as_slice()), "host -P 2")?;
+            let mut sorted = epochs.clone();
+            sorted.sort_unstable();
+            eq(epochs, sorted, "monotonic epochs")?;
+        }
+        Ok(())
+    }
+}
