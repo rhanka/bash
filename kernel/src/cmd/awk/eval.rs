@@ -100,6 +100,7 @@ fn cmp_utf16(a: &[u8], b: &[u8]) -> Ordering {
     }
 }
 
+#[inline(never)]
 fn cmp_vals(op: BinOp, st: &mut State, prog: &Program, a: Val, b: Val) -> Res<bool> {
     let as_num = |v: Val| match v {
         Val::Num(n) => Some(n),
@@ -112,17 +113,12 @@ fn cmp_vals(op: BinOp, st: &mut State, prog: &Program, a: Val, b: Val) -> Res<bo
             BinOp::Ne => na != nb, BinOp::Ge => na >= nb, _ => na > nb,
         });
     }
-    let (mut sa, mut sb) = (KBytes::new_in(&st.budget), KBytes::new_in(&st.budget));
-    let ord = {
-        let xa = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, a, &mut sa)?;
-        let xb = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, b, &mut sb)?;
-        cmp_utf16(xa, xb)
-    };
-    Ok(match op {
-        BinOp::Lt => ord == Ordering::Less, BinOp::Le => ord != Ordering::Greater,
-        BinOp::Eq => ord == Ordering::Equal, BinOp::Ne => ord != Ordering::Equal,
-        BinOp::Ge => ord != Ordering::Less, _ => ord == Ordering::Greater,
-    })
+    let xa = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, a, &mut st.tmp_a)?;
+    let xb = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, b, &mut st.tmp_b)?;
+    let ord = cmp_utf16(xa, xb);
+    let mask = match op { BinOp::Lt => 1u8, BinOp::Eq => 2, BinOp::Le => 3, BinOp::Gt => 4, BinOp::Ne => 5, _ => 6 };
+    let bit = match ord { Ordering::Less => 1u8, Ordering::Equal => 2, Ordering::Greater => 4 };
+    Ok((mask & bit) != 0)
 }
 
 const LN2_HI: f64 = 0.6931471803691238;
@@ -558,12 +554,6 @@ impl<'a> Ctx<'a> {
         let ri = self.st.lit_re_idx[idx];
         if ri < u32::MAX - 1 { regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, self.work) } else { Ok(false) }
     }
-    fn match_dyn(&mut self, pat: &[u8], hay: &[u8]) -> Res<bool> {
-        match cached_regex(&mut self.st.dyn_re, &mut self.st.dyn_pat, &mut self.st.dyn_set, pat, self.budget)? {
-            Some(re) => regex::is_match(re, hay, self.budget, self.work),
-            None => Ok(false),
-        }
-    }
     fn write_field_val(&mut self, idx: f64, val: Val) -> Res<()> { self.st.write_field(self.prog, idx, val, self.work) }
     #[inline(never)]
     fn run_print(&mut self, pstart: u32, pcount: u16) -> Res<()> {
@@ -663,28 +653,37 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
 }
 
 #[inline(never)]
+fn eval_concat(st: &mut State, prog: &Program, lhs: Val, rhs: Val) -> Res<Val> {
+    let a = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, lhs, &mut st.tmp_a)?;
+    let b = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, rhs, &mut st.tmp_b)?;
+    check_str(a.len().saturating_add(b.len()), st.limits.max_str, &st.budget)?;
+    st.tmp_rec.clear();
+    st.tmp_rec.try_extend_from_slice(a).map_err(Fail::Mem)?;
+    st.tmp_rec.try_extend_from_slice(b).map_err(Fail::Mem)?;
+    let id = st.alloc_slot(b"")?;
+    core::mem::swap(&mut st.str_pool[id as usize], &mut st.tmp_rec);
+    Ok(Val::Str(id))
+}
+
+#[inline(never)]
+fn eval_match_dyn(st: &mut Ctx<'_>, lhs: Val, rhs: Val, neg: bool) -> Res<Val> {
+    let (s, strs, budget) = (&mut *st.st, st.prog.strs.as_slice(), st.budget);
+    let hay = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, lhs, &mut s.tmp_a)?;
+    s.tmp_rec.clear();
+    s.tmp_rec.try_extend_from_slice(hay).map_err(Fail::Mem)?;
+    let pat = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, rhs, &mut s.tmp_b)?;
+    let hit = match cached_regex(&mut s.dyn_re, &mut s.dyn_pat, &mut s.dyn_set, pat, budget)? {
+        Some(re) => regex::is_match(re, s.tmp_rec.as_slice(), budget, st.work)?,
+        None => false,
+    };
+    Ok(Val::Num((if neg { !hit } else { hit }) as u8 as f64))
+}
+
+#[inline(never)]
 fn eval_binary(st: &mut Ctx<'_>, op: BinOp, lhs: Val, rhs: Val) -> Res<Val> {
-    let budget = st.budget;
     let out = match op {
-        BinOp::Concat => {
-            let (mut ba, mut bb) = (KBytes::new_in(budget), KBytes::new_in(budget));
-            let a = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), st.prog.strs.as_slice(), budget, lhs, &mut ba)?;
-            let b = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), st.prog.strs.as_slice(), budget, rhs, &mut bb)?;
-            check_str(a.len().saturating_add(b.len()), st.limits.max_str, budget)?;
-            let mut joined = KBytes::with_capacity_in(a.len() + b.len(), budget).map_err(Fail::Mem)?;
-            joined.try_extend_from_slice(a).map_err(Fail::Mem)?;
-            joined.try_extend_from_slice(b).map_err(Fail::Mem)?;
-            Val::Str(st.st.alloc_slot(joined.as_slice())?)
-        }
-        BinOp::Match | BinOp::NotMatch => {
-            let (mut bh, mut bp) = (KBytes::new_in(budget), KBytes::new_in(budget));
-            let hay = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), st.prog.strs.as_slice(), budget, lhs, &mut bh)?;
-            let pat = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), st.prog.strs.as_slice(), budget, rhs, &mut bp)?;
-            let mut pbuf = KBytes::new_in(budget); pbuf.try_extend_from_slice(pat).map_err(Fail::Mem)?;
-            let mut hbuf = KBytes::new_in(budget); hbuf.try_extend_from_slice(hay).map_err(Fail::Mem)?;
-            let hit = st.match_dyn(pbuf.as_slice(), hbuf.as_slice())?;
-            Val::Num((if matches!(op, BinOp::NotMatch) { !hit } else { hit }) as u8 as f64)
-        }
+        BinOp::Concat => eval_concat(&mut st.st, st.prog, lhs, rhs)?,
+        BinOp::Match | BinOp::NotMatch => eval_match_dyn(st, lhs, rhs, matches!(op, BinOp::NotMatch))?,
         BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne | BinOp::Ge | BinOp::Gt => Val::Num(cmp_vals(op, &mut st.st, st.prog, lhs, rhs)? as u8 as f64),
         _ => Val::Num(apply_arith(op, to_num(&st.st, st.prog, lhs), to_num(&st.st, st.prog, rhs))),
     };
