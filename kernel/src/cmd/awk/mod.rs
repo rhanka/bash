@@ -194,27 +194,21 @@ impl<'a> Parser<'a> {
         Ok(())
     }
     #[inline(never)]
-    fn diag(&self, a: &[u8], b: &[u8], tok: &Token) -> Fail {
+    fn diag(&mut self, a: &[u8], b: &[u8], tok: &Token) {
         let mut out = KBytes::new_in(self.budget);
         let build = (|| {
             for s in [b"awk: ", a, b, token_name(tok).as_bytes(), b" at line "] { out.try_extend_from_slice(s).map_err(Fail::Mem)?; }
             push_u64(&mut out, u64::from(tok.line))?; out.try_push(b':').map_err(Fail::Mem)?; push_u64(&mut out, u64::from(tok.col))
         })();
-        match build { Ok(()) => Fail::Arith(out), Err(e) => e }
+        self.set_fail(match build { Ok(()) => Fail::Arith(out), Err(e) => e });
     }
-    fn expected(&self, want: &str, tok: &Token) -> Fail {
-        self.diag(b"Expected ", want.as_bytes(), tok)
-    }
-    fn unexpected(&self, tok: &Token) -> Fail {
-        self.diag(b"Unexpected token: ", b"", tok)
-    }
-    fn static_diag(&self, msg: &[u8]) -> Fail {
-        bytes_in(msg, self.budget).map_or_else(Fail::Mem, Fail::Arith)
-    }
+    fn expected<T>(&mut self, want: &str, tok: &Token) -> PRes<T> { self.diag(b"Expected ", want.as_bytes(), tok); Err(()) }
+    fn unexpected<T>(&mut self, tok: &Token) -> PRes<T> { self.diag(b"Unexpected token: ", b"", tok); Err(()) }
+    fn static_diag<T>(&mut self, msg: &[u8]) -> PRes<T> { self.set_fail(bytes_in(msg, self.budget).map_or_else(Fail::Mem, Fail::Arith)); Err(()) }
     #[inline(never)]
-    fn push_expr(&mut self, e: Expr) -> Res<u32> {
-        let idx = u32::try_from(self.prog.exprs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-        self.prog.exprs.try_push(e).map_err(Fail::Mem)?;
+    fn push_expr(&mut self, e: Expr) -> PRes<u32> {
+        let idx = self.mem(u32::try_from(self.prog.exprs.len()).map_err(|_| MemError::Overflow))?;
+        let r = self.prog.exprs.try_push(e); self.mem(r)?;
         Ok(idx)
     }
     fn op_adv(&mut self) -> Res<Token> {
@@ -222,17 +216,18 @@ impl<'a> Parser<'a> {
         self.advance()
     }
     #[inline(never)]
-    fn push_cur_text(&mut self, is_re: bool) -> Res<u32> {
+    fn push_cur_text(&mut self, is_re: bool) -> PRes<u32> {
         let text = core::mem::replace(&mut self.cur_text, KBytes::new_in(self.budget));
-        let _ = self.op_adv()?;
+        let r = self.op_adv(); let _ = self.res(r)?;
         let dst = if is_re { &mut self.prog.regexes } else { &mut self.prog.strs };
-        let idx = u32::try_from(dst.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-        dst.try_push(text).map_err(Fail::Mem)?;
-        self.op(1)?;
+        let idx = match u32::try_from(dst.len()) { Ok(i) => i, Err(_) => { self.set_fail(Fail::Mem(MemError::Overflow)); return Err(()); } };
+        let r = dst.try_push(text); self.mem(r)?;
+        let r = self.op(1); self.res(r)?;
         self.push_expr(if is_re { Expr::Regex(idx) } else { Expr::Str(idx) })
     }
-    fn intern_var(&mut self, span: (usize, usize)) -> Res<u32> {
-        intern_var_name(self.prog, &self.src[span.0..span.1], self.budget)
+    fn intern_var(&mut self, span: (usize, usize)) -> PRes<u32> {
+        let r = intern_var_name(self.prog, &self.src[span.0..span.1], self.budget);
+        self.res(r)
     }
     fn lvalue(&self, id: u32) -> Option<LValue> {
         match self.prog.exprs.get(id as usize) {
@@ -275,10 +270,10 @@ impl<'a> Parser<'a> {
                     let r = self.prog.rules.try_push(Rule { pat: Pat::All, action: Some(block) }); self.mem(r)?;
                 }
                 _ => {
-                    let p1 = self.parse_expr(0, false); let p1 = self.res(p1)?;
+                    let p1 = self.parse_expr(0, false)?;
                     let pat = if self.cur.is(Comma) {
                         let r = self.advance(); self.res(r)?; let r = self.skip_newlines(); self.res(r)?;
-                        let p2 = self.parse_expr(0, false); Pat::Range(p1, self.res(p2)?)
+                        Pat::Range(p1, self.parse_expr(0, false)?)
                     } else { Pat::Expr(p1) };
                     let r = self.skip_newlines(); self.res(r)?;
                     let action = if self.cur.is(LBrace) { Some(self.block()?) } else { None };
@@ -289,8 +284,9 @@ impl<'a> Parser<'a> {
     }
     fn block(&mut self) -> PRes<(u32, u16)> {
         use lex::Kind::*;
-        if !self.cur.is(LBrace) {
-            let f = self.unexpected(&self.cur); self.set_fail(f); return Err(());
+        let tok = self.cur;
+        if !tok.is(LBrace) {
+            return self.unexpected(&tok);
         }
         let r = self.enter(); self.res(r)?;
         let r = self.advance(); self.res(r)?;
@@ -309,7 +305,7 @@ impl<'a> Parser<'a> {
                     self.depth -= 1;
                     return Ok((start, count));
                 }
-                Eof => { let f = self.expected("RBRACE, got ", &self.cur); self.set_fail(f); return Err(()); }
+                Eof => { let tok = self.cur; return self.expected("RBRACE, got ", &tok); }
                 _ => {
                     let stmt = self.stmt()?;
                     let r = self.prog.stmts.try_push(stmt); self.mem(r)?;
@@ -322,8 +318,7 @@ impl<'a> Parser<'a> {
         if self.cur.is(lex::Kind::Print) {
             return self.print_stmt();
         }
-        let e = self.parse_expr(0, false);
-        Ok(Stmt::Expr(self.res(e)?))
+        Ok(Stmt::Expr(self.parse_expr(0, false)?))
     }
     #[inline(never)]
     fn print_stmt(&mut self) -> PRes<Stmt> {
@@ -334,7 +329,7 @@ impl<'a> Parser<'a> {
         let mut count = 0u16;
         if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
             loop {
-                let e = self.parse_expr(0, true); let e = self.res(e)?;
+                let e = self.parse_expr(0, true)?;
                 let r = self.prog.print_args.try_push(e); self.mem(r)?;
                 count = self.mem(count.checked_add(1).ok_or(MemError::Overflow))?;
                 if self.cur.is(Comma) {
@@ -348,20 +343,18 @@ impl<'a> Parser<'a> {
         let r = self.op(1); self.res(r)?;
         Ok(Stmt::Print(start, count))
     }
-    fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
-        if self.rec >= 512 {
-            return Err(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
-        }
+    fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> PRes<u32> {
+        if self.rec >= 512 { self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth")); return Err(()); }
         self.rec += 1;
         let res = self.parse_expr_inner(min_bp, in_print);
         self.rec -= 1;
         res
     }
-    fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
+    fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> PRes<u32> {
         use lex::Kind::*;
         let mut lhs = if min_bp < 21 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
             let k = self.cur.kind;
-            self.advance()?;
+            let r = self.advance(); self.res(r)?;
             let rhs = self.parse_expr(19, in_print)?;
             match k {
                 Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs))?,
@@ -383,23 +376,24 @@ impl<'a> Parser<'a> {
             if matches!(self.cur.kind, Inc | Dec) {
                 if 23 < min_bp { break; }
                 let Some(lv) = self.lvalue(lhs) else {
-                    return Err(self.static_diag(b"awk: Invalid increment operand"));
+                    return self.static_diag(b"awk: Invalid increment operand");
                 };
                 let is_inc = self.cur.is(Inc);
-                self.advance()?;
+                let r = self.advance(); self.res(r)?;
                 lhs = self.push_expr(Expr::Inc(lv, is_inc, true))?;
                 continue;
             }
             if self.cur.is(Question) {
                 if 4 < min_bp { break; }
-                self.advance()?;
-                self.skip_newlines()?;
+                let r = self.advance(); self.res(r)?;
+                let r = self.skip_newlines(); self.res(r)?;
                 let t = self.parse_expr(1, in_print)?;
-                if !self.cur.is(Colon) {
-                    return Err(self.expected("COLON, got ", &self.cur));
+                let tok = self.cur;
+                if !tok.is(Colon) {
+                    return self.expected("COLON, got ", &tok);
                 }
-                self.advance()?;
-                self.skip_newlines()?;
+                let r = self.advance(); self.res(r)?;
+                let r = self.skip_newlines(); self.res(r)?;
                 let e = self.parse_expr(3, in_print)?;
                 lhs = self.push_expr(Expr::Ternary(lhs, t, e))?;
                 continue;
@@ -407,17 +401,17 @@ impl<'a> Parser<'a> {
             if let Some(op) = assign_op(self.cur.kind) {
                 if 2 < min_bp { break; }
                 let Some(lv) = self.lvalue(lhs) else {
-                    return Err(self.static_diag(b"awk: Invalid assignment target"));
+                    return self.static_diag(b"awk: Invalid assignment target");
                 };
-                self.advance()?;
+                let r = self.advance(); self.res(r)?;
                 let rhs = self.parse_expr(1, in_print)?;
                 lhs = self.push_expr(Expr::Assign(op, lv, rhs))?;
                 continue;
             }
             if let Some((op, l_bp, r_bp, skip_nl)) = infix_bin(self.cur.kind, in_print) {
                 if l_bp < min_bp { break; }
-                self.advance()?;
-                if skip_nl { self.skip_newlines()?; }
+                let r = self.advance(); self.res(r)?;
+                if skip_nl { let r = self.skip_newlines(); self.res(r)?; }
                 let rhs = self.parse_expr(r_bp, in_print)?;
                 lhs = self.push_expr(Expr::Binary(op, lhs, rhs))?;
                 continue;
@@ -433,50 +427,52 @@ impl<'a> Parser<'a> {
         Ok(lhs)
     }
     #[inline(never)]
-    fn parse_paren(&mut self) -> Res<u32> {
-        self.enter()?;
-        self.op(2)?;
-        self.advance()?;
+    fn parse_paren(&mut self) -> PRes<u32> {
+        let r = self.enter(); self.res(r)?;
+        let r = self.op(2); self.res(r)?;
+        let r = self.advance(); self.res(r)?;
         let mut e = self.parse_expr(0, false)?;
         while self.cur.is(lex::Kind::Comma) {
-            self.advance()?;
-            self.skip_newlines()?;
+            let r = self.advance(); self.res(r)?;
+            let r = self.skip_newlines(); self.res(r)?;
             let rhs = self.parse_expr(0, false)?;
             e = self.push_expr(Expr::Comma(e, rhs))?;
         }
-        if !self.cur.is(lex::Kind::RParen) {
-            return Err(self.expected("RPAREN, got ", &self.cur));
+        let tok = self.cur;
+        if !tok.is(lex::Kind::RParen) {
+            return self.expected("RPAREN, got ", &tok);
         }
-        self.advance()?;
-        self.op(2)?;
+        let r = self.advance(); self.res(r)?;
+        let r = self.op(2); self.res(r)?;
         self.depth -= 1;
         Ok(e)
     }
     #[inline(never)]
-    fn parse_primary(&mut self) -> Res<u32> {
+    fn parse_primary(&mut self) -> PRes<u32> {
         use lex::Kind::*;
-        match self.cur.kind {
-            Str | Regex => self.push_cur_text(self.cur.is(Regex)),
+        let tok = self.cur;
+        match tok.kind {
+            Str | Regex => self.push_cur_text(tok.is(Regex)),
             Number => {
-                let tok = self.op_adv()?;
+                let r = self.op_adv(); let tok = self.res(r)?;
                 let v = parse_f64_prefix(&self.src[tok.span.0..tok.span.1]).unwrap_or(0.0);
-                self.op(1)?;
+                let r = self.op(1); self.res(r)?;
                 self.push_expr(Expr::Num(v))
             }
             Name => {
-                let tok = self.op_adv()?;
+                let r = self.op_adv(); let tok = self.res(r)?;
                 let vid = self.intern_var(tok.span)?;
-                self.op(1)?;
+                let r = self.op(1); self.res(r)?;
                 self.push_expr(Expr::Var(vid))
             }
             Dollar => {
-                self.op_adv()?;
+                let r = self.op_adv(); self.res(r)?;
                 let inner = self.parse_primary()?;
                 self.push_expr(Expr::Field(inner))
             }
-            Other => { self.op_adv()?; self.push_expr(Expr::Uninit) }
+            Other => { let r = self.op_adv(); self.res(r)?; self.push_expr(Expr::Uninit) }
             LParen => self.parse_paren(),
-            _ => Err(self.unexpected(&self.cur)),
+            _ => self.unexpected(&tok),
         }
     }
 }
