@@ -1,0 +1,13 @@
+{
+  "env": {"LC_ALL": "C", "TZ": "UTC"},
+  "id": "l14a-s2/03-numbers",
+  "steps": [
+    {"script": "awk 'BEGIN { print 010, 1e2, 1E-2, 1e+2, .25, 3., 0.5, 0, 00 }'"},
+    {"script": "awk 'BEGIN { print 0x10, 0b10, 0xff }'"},
+    {"script": "awk 'BEGIN { print 1e }'"},
+    {"script": "awk 'BEGIN { print 1e+ }'"},
+    {"script": "awk 'BEGIN { print 1E- }'"},
+    {"script": "awk 'BEGIN { print . }'"}
+  ],
+  "title": "decimal numbers, leading zeros, hex/binary spellings, and malformed exponents"
+}
