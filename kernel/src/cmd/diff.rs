@@ -30,7 +30,7 @@ impl DiffOwned {
     }
 }
 
-struct DiffFrame { owned: ManuallyDrop<DiffOwned>, phase: u8, brief: bool, fold: bool }
+struct DiffFrame { owned: ManuallyDrop<DiffOwned>, phase: u8, fold: bool }
 
 impl DiffFrame {
     #[inline(never)]
@@ -46,9 +46,8 @@ impl DiffFrame {
             match self.phase {
                 1 => {
                     let Some(eq) = o.stream.poll(ctx, &o.sides, o.acq.same_stdin, self.fold)? else { return Ok(CmdPoll::Yield); };
-                    if eq || self.brief {
+                    if eq || o.render.opts.brief {
                         o.render.opts.equal = eq;
-                        o.sides[0].release_keys(); o.sides[1].release_keys();
                         self.phase = 4;
                     } else {
                         self.phase = if self.fold { 3 } else { 2 };
@@ -61,10 +60,12 @@ impl DiffFrame {
                 3 => {
                     if let Some(p) = o.edit.poll(ctx, &o.sides, self.fold)? { return Ok(p); }
                     o.render.opts.equal = chg_count(&o.edit.changes) == 0;
-                    o.sides[0].release_keys(); o.sides[1].release_keys();
                     self.phase = 4;
                 }
-                _ => return o.render.poll(ctx, &o.sides, &o.edit.changes),
+                _ => {
+                    o.sides[0].release_keys(); o.sides[1].release_keys();
+                    return o.render.poll(ctx, &o.sides, &o.edit.changes);
+                }
             }
         }
     }
@@ -79,61 +80,65 @@ impl CmdFrame for DiffFrame {
     }
 }
 
-fn set_style(cur: &mut Option<Style>, conflict: &mut bool, next: Style) {
-    if let Some(prev) = *cur { if prev != next { *conflict = true; } }
-    *cur = Some(next);
+const LONG_OPTS: &[(&[u8], u8)] = &[
+    (b"normal", 1), (b"unified", 2), (b"context", 3), (b"brief", 4),
+    (b"report-identical-files", 5), (b"ignore-case", 6), (b"version", 7),
+];
+const SHORT_OPTS: &[u8] = b"ucqsi";
+
+fn apply_opt(tag: u8, style: &mut u8, conflict: &mut bool, flags: &mut u8) {
+    if tag <= 3 {
+        if *style != 0 && *style != tag { *conflict = true; }
+        *style = tag;
+    } else {
+        *flags |= 1 << (tag - 4);
+    }
 }
 
 #[inline(never)]
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
-    let (mut style, mut conflict, mut brief, mut rep_id, mut fold, mut ver, mut after_dd) =
-        (None::<Style>, false, false, false, false, false, false);
-    let (mut op0, mut op1, mut count) = (None::<KBytes>, None::<KBytes>, 0usize);
-    for arg in args.iter() {
+    let (mut style, mut conflict, mut flags, mut after_dd) = (0u8, false, 0u8, false);
+    let (mut op_idx, mut count) = ([0usize; 2], 0usize);
+    for (idx, arg) in args.iter().enumerate() {
         let w = arg.as_slice();
         if after_dd || w == b"-" || !w.starts_with(b"-") {
-            if count == 0 { op0 = Some(arg.try_clone()?); } else if count == 1 { op1 = Some(arg.try_clone()?); }
+            if count < 2 { op_idx[count] = idx; }
             count += 1;
             continue;
         }
         if w == b"--" { after_dd = true; continue; }
-        if w.starts_with(b"--") {
-            match w.split(|&b| b == b'=').next().unwrap_or(w) {
-                b"--normal" => set_style(&mut style, &mut conflict, Style::Normal),
-                b"--unified" => set_style(&mut style, &mut conflict, Style::Unified),
-                b"--context" => set_style(&mut style, &mut conflict, Style::Context),
-                b"--brief" => brief = true,
-                b"--report-identical-files" => rep_id = true,
-                b"--ignore-case" => fold = true,
-                b"--version" => ver = true,
-                _ => return support::unknown_option(ctx, "diff", w),
-            }
+        if let Some(rest) = w.strip_prefix(b"--") {
+            let name = match rest.iter().position(|&b| b == b'=') { Some(p) => &rest[..p], None => rest };
+            let Some(&(_, tag)) = LONG_OPTS.iter().find(|&&(k, _)| k == name) else {
+                return support::unknown_option(ctx, "diff", w);
+            };
+            apply_opt(tag, &mut style, &mut conflict, &mut flags);
             continue;
         }
-        for (p, &b) in w.iter().enumerate().skip(1) {
-            match b {
-                b'u' => set_style(&mut style, &mut conflict, Style::Unified),
-                b'c' => set_style(&mut style, &mut conflict, Style::Context),
-                b'q' => brief = true, b's' => rep_id = true, b'i' => fold = true,
-                _ => return support::invalid_bundle_opt(ctx, "diff", w.get(p..).unwrap_or(b"")),
-            }
+        for p in 1..w.len() {
+            let Some(pos) = SHORT_OPTS.iter().position(|&c| c == w[p]) else {
+                return support::invalid_bundle_opt(ctx, "diff", w.get(p..).unwrap_or(b""));
+            };
+            apply_opt(pos as u8 + 2, &mut style, &mut conflict, &mut flags);
         }
     }
-    if ver { return support::help(ctx, VERSION); }
+    if flags & 8 != 0 { return support::help(ctx, VERSION); }
     if conflict {
-        support::write_stderr_parts(ctx, &[b"diff: conflicting output style options\ndiff: Try 'diff --help' for more information.\n"])?;
-        return Ok(CmdPoll::Done(2));
+        return support::usage_error(ctx, "diff", b"conflicting output style options\ndiff: Try 'diff --help' for more information.", 2);
     }
-    let (Some(a), Some(b)) = (op0, op1) else { return support::usage_error(ctx, "diff", b"missing operand", 2); };
+    if count < 2 { return support::usage_error(ctx, "diff", b"missing operand", 2); }
+    let (a, b) = (args[op_idx[0]].try_clone()?, args[op_idx[1]].try_clone()?);
     let budget = ctx.live_budget();
+    let fold = flags & 4 != 0;
+    let st = match style { 2 => Style::Unified, 3 => Style::Context, _ => Style::Normal };
     let owned = DiffOwned {
         sides: [DiffSide::new(budget, a), DiffSide::new(budget, b)],
         acq: DiffAcquire::new(), prep: DiffPrep::new(budget), stream: DiffStreamEq::new(), edit: DiffEdit::new(budget),
-        render: DiffRender::new(budget, RenderOpts { style: style.unwrap_or(Style::Normal), brief, report_identical: rep_id, equal: false }),
+        render: DiffRender::new(budget, RenderOpts { style: st, brief: flags & 1 != 0, report_identical: flags & 2 != 0, equal: false }),
     };
-    finish_frame(ctx, DiffFrame { owned: ManuallyDrop::new(owned), phase: 0, brief, fold })
+    finish_frame(ctx, DiffFrame { owned: ManuallyDrop::new(owned), phase: 0, fold })
 }
 
 #[cfg(test)]
