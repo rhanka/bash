@@ -1,0 +1,27 @@
+{
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s1/06b-operation-budget",
+  "steps": [
+    {
+      "script": "awk ''"
+    },
+    {
+      "script": "awk '\n'"
+    },
+    {
+      "script": "awk '# c'"
+    },
+    {
+      "script": "awk 'BEGIN{print \"x\"}'"
+    }
+  ],
+  "title": "parser operation budget: smallest accepted inputs and first rejection at EOF, LF and comments",
+  "engine": {
+    "executionLimits": {
+      "maxAwkParserOperations": 12
+    }
+  }
+}
