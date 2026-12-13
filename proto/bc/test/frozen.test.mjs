@@ -109,6 +109,24 @@ test("the adapter records the rejection of 3.6 with what its statement emitted a
   assert.deepEqual(Object.keys(wrote.reject.diff), ["/home/user/f"]);
 });
 
+test("a build hands its trace and its coverage to the harness once per step", async (t) => {
+  // Both buffers are drained by the wrapper of `exec`, which `runCase` then drains again after every step:
+  // a build that dealt the whole buffer would hand the events of a step to the results of a later one, and
+  // a build that dealt nothing would hand none at all. The coverage is emitted by every build; the trace
+  // needs the test command, so this half skips until `dist/test/js/kernel-test` is built.
+  const kernel = existsSync(KERNEL_TEST) ? await kernelOf(KERNEL_TEST) : undefined;
+  const ad = adapter({ engine: "sh2", kernel });
+  const steps = [{ script: "__trace flood 1" }, { script: "__trace flood 2" }];
+  const r = await parityCase(ad, { capture: { trace: true, coverage: true }, steps });
+  assert.equal(r.outcome, "ok");
+  assert.deepEqual(r.result.coverage, ad.coverage);
+  assert.ok(ad.coverage.length > 3, `${ad.coverage.length} coverage ids`);
+  if (kernel === undefined) return t.diagnostic("dist/test/js/kernel-test is not built: no trace event to deal");
+  // `runCase` normalizes its result through JSON, so the two are compared as JSON values.
+  assert.equal(JSON.stringify(r.result.trace), JSON.stringify(ad.trace));
+  assert.equal(ad.trace.length, 3);
+});
+
 test("the steps that completed before a rejection answer to their committed expectation", async () => {
   // The observable of a completed step is not the rejection's: a build that printed something else there
   // is at fault, and the case is a `fail` rather than an `unsupported` that would hide it.

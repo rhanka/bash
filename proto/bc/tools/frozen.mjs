@@ -214,7 +214,7 @@ export function adapter({ engine = "cur", kernel } = {}) {
       // The tree the case inherits: the rejection is read against the effects of the whole exec, which are
       // the ones the statements before its boundary leave.
       const start = engine === "cur" ? null : await capped();
-      return {
+      const run = {
         ...session,
         readFs: capped,
         async exec(step) {
@@ -234,6 +234,25 @@ export function adapter({ engine = "cur", kernel } = {}) {
           build.reject = { at: build.done.length, stdout: r.stdout, kind: r.stdoutKind, diff: diffFs(start, await capped()) };
           build.rejected = true;
           throw Object.assign(new Error("unsupported"), { code: "UNSUPPORTED" });
+        },
+      };
+      if (engine === "cur") return run;
+      // The wrapper drains the session after each step and `runCase` drains the case after each step
+      // (`harness/parity/run.mjs`): the build deals what it has not dealt yet, so the events of a step
+      // reach the result once and those of a rejected step stay for the reading of its boundary.
+      let traced = 0;
+      let covered = 0;
+      return {
+        ...run,
+        takeTrace() {
+          const out = build.trace.slice(traced);
+          traced = build.trace.length;
+          return out;
+        },
+        takeCoverage() {
+          const out = build.coverage.slice(covered);
+          covered = build.coverage.length;
+          return out;
         },
       };
     },
