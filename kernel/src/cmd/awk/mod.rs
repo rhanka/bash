@@ -377,6 +377,90 @@ impl<'a> Parser<'a> {
         self.op(1)?;
         Ok(Stmt::Print(start, count))
     }
+    fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
+        if self.rec >= 512 {
+            return Err(Fail::Depth(self.caps.depth));
+        }
+        self.rec += 1;
+        let res = self.parse_expr_inner(min_bp, in_print);
+        self.rec -= 1;
+        res
+    }
+    fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
+        use lex::Kind::*;
+        let mut lhs = if min_bp < 19 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
+            let k = self.cur.kind;
+            self.advance()?;
+            let rhs = self.parse_expr(17, in_print)?;
+            match k {
+                Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs))?,
+                Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs))?,
+                Not => self.push_expr(Expr::Unary(UnOp::Not, rhs))?,
+                _ => match self.lvalue_var(rhs) {
+                    Some(vid) => self.push_expr(Expr::Inc(vid, k == Inc, false))?,
+                    None => {
+                        let u = if k == Inc { UnOp::Plus } else { UnOp::Neg };
+                        let inner = self.push_expr(Expr::Unary(u, rhs))?;
+                        self.push_expr(Expr::Unary(u, inner))?
+                    }
+                },
+            }
+        } else {
+            self.parse_primary()?
+        };
+        loop {
+            if matches!(self.cur.kind, Inc | Dec) {
+                if 21 < min_bp { break; }
+                let Some(vid) = self.lvalue_var(lhs) else {
+                    return Err(self.static_diag(b"awk: Invalid increment operand"));
+                };
+                let is_inc = self.cur.is(Inc);
+                self.advance()?;
+                lhs = self.push_expr(Expr::Inc(vid, is_inc, true))?;
+                continue;
+            }
+            if self.cur.is(Question) {
+                if 4 < min_bp { break; }
+                self.advance()?;
+                self.skip_newlines()?;
+                let t = self.parse_expr(1, in_print)?;
+                if !self.cur.is(Colon) {
+                    return Err(self.expected("COLON", &self.cur));
+                }
+                self.advance()?;
+                self.skip_newlines()?;
+                let e = self.parse_expr(3, in_print)?;
+                lhs = self.push_expr(Expr::Ternary(lhs, t, e))?;
+                continue;
+            }
+            if let Some(op) = assign_op(self.cur.kind) {
+                if 2 < min_bp { break; }
+                let Some(vid) = self.lvalue_var(lhs) else {
+                    return Err(self.static_diag(b"awk: Invalid assignment target"));
+                };
+                self.advance()?;
+                let rhs = self.parse_expr(1, in_print)?;
+                lhs = self.push_expr(Expr::Assign(op, vid, rhs))?;
+                continue;
+            }
+            if let Some((op, l_bp, r_bp, skip_nl)) = infix_bin(self.cur.kind, in_print) {
+                if l_bp < min_bp { break; }
+                self.advance()?;
+                if skip_nl { self.skip_newlines()?; }
+                let rhs = self.parse_expr(r_bp, in_print)?;
+                lhs = self.push_expr(Expr::Binary(op, lhs, rhs))?;
+                continue;
+            }
+            if matches!(self.cur.kind, Number | Str | Name | LParen | Not | Inc | Dec) {
+                if 11 < min_bp { break; }
+                let rhs = self.parse_expr(12, in_print)?;
+                lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
+                continue;
+            }
+            break;
+        }
+        Ok(lhs)
+    }
     fn parse_primary(&mut self) -> Res<u32> {
         use lex::Kind::*;
         match self.cur.kind {
@@ -424,6 +508,41 @@ impl<'a> Parser<'a> {
             _ => Err(self.unexpected(&self.cur)),
         }
     }
+}
+
+fn assign_op(k: lex::Kind) -> Option<AssignOp> {
+    use lex::Kind::*;
+    Some(match k {
+        Assign => AssignOp::Eq,
+        PlusEq => AssignOp::Bin(BinOp::Add),
+        MinusEq => AssignOp::Bin(BinOp::Sub),
+        StarEq => AssignOp::Bin(BinOp::Mul),
+        SlashEq => AssignOp::Bin(BinOp::Div),
+        PercentEq => AssignOp::Bin(BinOp::Mod),
+        CaretEq => AssignOp::Bin(BinOp::Pow),
+        _ => return None,
+    })
+}
+
+fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
+    use lex::Kind::*;
+    Some(match k {
+        Caret | StarStar => (BinOp::Pow, 20, 19, false),
+        Star => (BinOp::Mul, 15, 16, false),
+        Slash => (BinOp::Div, 15, 16, false),
+        Percent => (BinOp::Mod, 15, 16, false),
+        Plus => (BinOp::Add, 13, 14, false),
+        Minus => (BinOp::Sub, 13, 14, false),
+        Lt => (BinOp::Lt, 9, 10, false),
+        Le => (BinOp::Le, 9, 10, false),
+        Eq => (BinOp::Eq, 9, 10, false),
+        Ne => (BinOp::Ne, 9, 10, false),
+        Ge => (BinOp::Ge, 9, 10, false),
+        Gt if !in_print => (BinOp::Gt, 9, 10, false),
+        And => (BinOp::And, 7, 8, true),
+        Or => (BinOp::Or, 5, 6, true),
+        _ => return None,
+    })
 }
 
 // --------------------------------------------------------------------- execute
