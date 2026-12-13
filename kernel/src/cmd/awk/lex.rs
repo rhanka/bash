@@ -20,7 +20,51 @@ const KINDS: [Kind; 49] = [
     Kind::Caret, Kind::StarStar, Kind::Star, Kind::Slash, Kind::Percent, Kind::Plus, Kind::Minus, Kind::Lt, Kind::Le, Kind::Eq, Kind::Ne, Kind::Ge, Kind::Gt, Kind::Match, Kind::NotMatch, Kind::And, Kind::Or,
 ];
 
-pub(crate) fn kind_from_u8(v: u8) -> Kind { KINDS[v as usize] }
+const TAG_TWO: u8 = 50;
+const TAG_STR: u8 = 62;
+const TAG_IDENT: u8 = 63;
+const TAG_DIGIT: u8 = 64;
+const TAG_DOT: u8 = 65;
+
+const ASCII_TOK: [u8; 96] = {
+    let mut t = [Kind::Other as u8; 96];
+    let pairs: &[(u8, u8)] = &[
+        (b'!', TAG_TWO + 7), (b'"', TAG_STR), (b'$', Kind::Dollar as u8),
+        (b'%', TAG_TWO + 4), (b'&', TAG_TWO + 10), (b'(', Kind::LParen as u8),
+        (b')', Kind::RParen as u8), (b'*', TAG_TWO + 2), (b'+', TAG_TWO),
+        (b',', Kind::Comma as u8), (b'-', TAG_TWO + 1), (b'.', TAG_DOT),
+        (b'/', TAG_TWO + 3), (b':', Kind::Colon as u8), (b';', Kind::Semicolon as u8),
+        (b'<', TAG_TWO + 8), (b'=', TAG_TWO + 6), (b'>', TAG_TWO + 9),
+        (b'?', Kind::Question as u8), (b'[', Kind::LBracket as u8),
+        (b']', Kind::RBracket as u8), (b'^', TAG_TWO + 5), (b'_', TAG_IDENT),
+        (b'{', Kind::LBrace as u8), (b'|', TAG_TWO + 11), (b'}', Kind::RBrace as u8),
+        (b'~', Kind::Match as u8),
+    ];
+    let mut i = 0;
+    while i < pairs.len() { t[(pairs[i].0 - 0x20) as usize] = pairs[i].1; i += 1; }
+    let mut c = b'0';
+    while c <= b'9' { t[(c - 0x20) as usize] = TAG_DIGIT; c += 1; }
+    let mut c = b'A';
+    while c <= b'Z' { t[(c - 0x20) as usize] = TAG_IDENT; c += 1; }
+    let mut c = b'a';
+    while c <= b'z' { t[(c - 0x20) as usize] = TAG_IDENT; c += 1; }
+    t
+};
+
+const TWO_OPS: [(u8, Kind, u8, Kind, Kind); 12] = [
+    (b'+', Kind::Inc, b'=', Kind::PlusEq, Kind::Plus),
+    (b'-', Kind::Dec, b'=', Kind::MinusEq, Kind::Minus),
+    (b'*', Kind::StarStar, b'=', Kind::StarEq, Kind::Star),
+    (b'=', Kind::SlashEq, 0, Kind::Slash, Kind::Slash),
+    (b'=', Kind::PercentEq, 0, Kind::Percent, Kind::Percent),
+    (b'=', Kind::CaretEq, 0, Kind::Caret, Kind::Caret),
+    (b'=', Kind::Eq, 0, Kind::Assign, Kind::Assign),
+    (b'=', Kind::Ne, b'~', Kind::NotMatch, Kind::Not),
+    (b'=', Kind::Le, 0, Kind::Lt, Kind::Lt),
+    (b'=', Kind::Ge, 0, Kind::Gt, Kind::Gt),
+    (b'&', Kind::And, 0, Kind::Other, Kind::Other),
+    (b'|', Kind::Or, 0, Kind::Other, Kind::Other),
+];
 
 /// One token. `span` is the source range for names and numbers; string and regex
 /// bytes are written into the caller's reusable `text` buffer.
@@ -101,57 +145,38 @@ impl<'a> Lexer<'a> {
         self.can_regex = (tok.kind as u8) >= Kind::Newline as u8;
         Ok(tok)
     }
+    #[inline(never)]
+    fn ident(&mut self, start: usize) -> Kind {
+        while matches!(self.peek(), Some(b) if b.is_ascii_alphanumeric() || b == b'_') {
+            self.bump();
+        }
+        let s = &self.s[start..self.pos];
+        for &(kw, k) in &[(b"BEGIN".as_slice(), Kind::Begin), (b"END", Kind::End), (b"print", Kind::Print), (b"printf", Kind::Printf)] {
+            if s == kw { return k; }
+        }
+        Kind::Name
+    }
     fn raw_token(&mut self, text: &mut KBytes) -> Result<Token, MemError> {
         self.skip_trivia();
         let (line, col, start) = (self.line, self.col, self.pos);
-        let mk = |kind: Kind, span: (usize, usize)| Token { kind, line, col, span };
-        match self.bump() {
-            None => Ok(self.at(Kind::Eof)),
-            Some(b'\n') => Ok(mk(Kind::Newline, (start, self.pos))),
-            Some(b';') => Ok(mk(Kind::Semicolon, (start, self.pos))),
-            Some(b'{') => Ok(mk(Kind::LBrace, (start, self.pos))),
-            Some(b'}') => Ok(mk(Kind::RBrace, (start, self.pos))),
-            Some(b'(') => Ok(mk(Kind::LParen, (start, self.pos))),
-            Some(b')') => Ok(mk(Kind::RParen, (start, self.pos))),
-            Some(b'[') => Ok(mk(Kind::LBracket, (start, self.pos))),
-            Some(b']') => Ok(mk(Kind::RBracket, (start, self.pos))),
-            Some(b',') => Ok(mk(Kind::Comma, (start, self.pos))),
-            Some(b'?') => Ok(mk(Kind::Question, (start, self.pos))),
-            Some(b':') => Ok(mk(Kind::Colon, (start, self.pos))),
-            Some(b'$') => Ok(mk(Kind::Dollar, (start, self.pos))),
-            Some(b'~') => Ok(mk(Kind::Match, (start, self.pos))),
-            Some(b'+') => Ok(mk(if self.eat(b'+') { Kind::Inc } else if self.eat(b'=') { Kind::PlusEq } else { Kind::Plus }, (start, self.pos))),
-            Some(b'-') => Ok(mk(if self.eat(b'-') { Kind::Dec } else if self.eat(b'=') { Kind::MinusEq } else { Kind::Minus }, (start, self.pos))),
-            Some(b'*') => Ok(mk(if self.eat(b'*') { Kind::StarStar } else if self.eat(b'=') { Kind::StarEq } else { Kind::Star }, (start, self.pos))),
-            Some(b'/') if self.can_regex => self.regex(start, line, col, text),
-            Some(b'/') => Ok(mk(if self.eat(b'=') { Kind::SlashEq } else { Kind::Slash }, (start, self.pos))),
-            Some(b'%') => Ok(mk(if self.eat(b'=') { Kind::PercentEq } else { Kind::Percent }, (start, self.pos))),
-            Some(b'^') => Ok(mk(if self.eat(b'=') { Kind::CaretEq } else { Kind::Caret }, (start, self.pos))),
-            Some(b'=') => Ok(mk(if self.eat(b'=') { Kind::Eq } else { Kind::Assign }, (start, self.pos))),
-            Some(b'!') => Ok(mk(if self.eat(b'=') { Kind::Ne } else if self.eat(b'~') { Kind::NotMatch } else { Kind::Not }, (start, self.pos))),
-            Some(b'<') => Ok(mk(if self.eat(b'=') { Kind::Le } else { Kind::Lt }, (start, self.pos))),
-            Some(b'>') => Ok(mk(if self.eat(b'=') { Kind::Ge } else { Kind::Gt }, (start, self.pos))),
-            Some(b'&') => Ok(mk(if self.eat(b'&') { Kind::And } else { Kind::Other }, (start, self.pos))),
-            Some(b'|') => Ok(mk(if self.eat(b'|') { Kind::Or } else { Kind::Other }, (start, self.pos))),
-            Some(b'"') => self.string(start, line, col, text),
-            Some(b) if b.is_ascii_alphabetic() || b == b'_' => {
-                while matches!(self.peek(), Some(b) if b.is_ascii_alphanumeric() || b == b'_') {
-                    self.bump();
-                }
-                let kind = match &self.s[start..self.pos] {
-                    b"BEGIN" => Kind::Begin,
-                    b"END" => Kind::End,
-                    b"print" => Kind::Print,
-                    b"printf" => Kind::Printf,
-                    _ => Kind::Name,
-                };
-                Ok(mk(kind, (start, self.pos)))
-            }
-            Some(b) if b.is_ascii_digit() || (b == b'.' && matches!(self.peek(), Some(d) if d.is_ascii_digit())) => {
-                self.number();
-                Ok(mk(Kind::Number, (start, self.pos)))
-            }
-            Some(_) => Ok(mk(Kind::Other, (start, self.pos))),
+        let mk = |kind: Kind, end: usize| Token { kind, line, col, span: (start, end) };
+        let Some(b) = self.bump() else { return Ok(self.at(Kind::Eof)); };
+        if b == b'\n' { return Ok(mk(Kind::Newline, self.pos)); }
+        if b < 0x20 || b >= 0x80 { return Ok(mk(Kind::Other, self.pos)); }
+        let tag = ASCII_TOK[(b - 0x20) as usize];
+        if tag < TAG_TWO { return Ok(mk(KINDS[tag as usize], self.pos)); }
+        if tag < TAG_STR {
+            if b == b'/' && self.can_regex { return self.regex(start, line, col, text); }
+            let (c1, k1, c2, k2, def) = TWO_OPS[(tag - TAG_TWO) as usize];
+            let k = if self.eat(c1) { k1 } else if c2 != 0 && self.eat(c2) { k2 } else { def };
+            return Ok(mk(k, self.pos));
+        }
+        match tag {
+            TAG_STR => self.string(start, line, col, text),
+            TAG_IDENT => Ok(mk(self.ident(start), self.pos)),
+            TAG_DIGIT => { self.number(); Ok(mk(Kind::Number, self.pos)) }
+            TAG_DOT if matches!(self.peek(), Some(d) if d.is_ascii_digit()) => { self.number(); Ok(mk(Kind::Number, self.pos)) }
+            _ => Ok(mk(Kind::Other, self.pos)),
         }
     }
     /// Scans the rest of a decimal number after its first digit or dot.
