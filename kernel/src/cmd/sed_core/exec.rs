@@ -475,7 +475,7 @@ fn emit_first(ctx: &mut CmdCtx<'_>, m: &mut Machine) -> Result<(), Fail> {
     let Some(at) = m.pattern.as_slice().iter().position(|&c| c == b'\n') else {
         return emit_pattern(ctx, m);
     };
-    let add = (at as u64).saturating_add(2).saturating_add(u64::from(m.pending_nl));
+    let add = (at as u64).saturating_add(1).saturating_add(u64::from(m.pending_nl));
     if m.out.len().saturating_add(add) > ctx.limits().vals[I_STRING_LENGTH] {
         return Err(output_limit(ctx));
     }
