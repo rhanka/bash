@@ -19,6 +19,24 @@ pub enum CmdPoll {
     Done(i32),
     Yield,
     Host(HostReq),
+    /// A same-fiber nested command (L9a-2 §3.1): the VM runs the argv in a child scope and resumes
+    /// this frame with one status. The frame is parked on a VM continuation first.
+    Request {
+        /// Expanded argv; `argv[0]` is the command word and stays verbatim, so nothing is
+        /// re-expanded or re-tokenized.
+        argv: KVec<KBytes>,
+        /// The nested scope's stdin policy (§3.2).
+        stdin: NestedStdin,
+    },
+}
+
+/// The nested scope's stdin policy (§3.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NestedStdin {
+    /// Reuse the wrapper's effective stream, continuing at its current position.
+    Forward,
+    /// An empty stream (`find -exec`, `xargs`).
+    Empty,
 }
 
 pub trait CmdFrame {
