@@ -1,16 +1,16 @@
 // `sed` (spec L13 §5): options, script assembly, the resumable frame and all I/O.
 use super::sed_core::exec::{Machine, Step};
-use super::sed_core::{exec, parse, Program, ReadNext};
+use super::sed_core::{exec, parse, Op, Program, ReadNext};
 use super::support::lines::{LineOut, LineScan, LineStep};
-use super::support::{self, Dash, Inputs};
+use super::support::{self, fs_err, Dash, Inputs};
 use super::{
     finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KVec, Outcome, VfsAccess,
     VfsPoll, VfsReply,
 };
 use crate::fiber::BYTE_CHUNK;
-use crate::fs::Code;
+use crate::fs::{Code, Kind};
 use crate::limits::{I_ARRAY_ELEMENTS, I_INPUT_BYTES, I_STRING_LENGTH};
-use crate::mem::{KBytes, MemError, TryClone};
+use crate::mem::{Budget, KBytes, KChunks, MemError, TryClone};
 use crate::regex::{BreDialect, CompileLimits, CompiledRegex, RegexError, RegexFlags, RegexMode};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -24,13 +24,41 @@ const HELP: &str = "sed - stream editor for filtering and transforming text\n\nU
 
 enum Phase {
     Scripts,
+    Prepare,
+    Truncate,
+    Aids,
     Inputs,
     Run,
+    Mutate,
+    Final,
     Flush,
 }
 
 /// A script fragment in argument order: `true` is a text, `false` a file name.
 type Part = (bool, KBytes);
+
+/// Use bits of a file-table slot (§5.5): the slot is a `r`/`R` source, a `w`/`W` destination, or has a
+/// name no path normalizes to (a NUL), which is unreadable and a prepare error as a destination.
+const KIND_READ: u8 = 1;
+const KIND_WRITE: u8 = 2;
+const KIND_BROKEN: u8 = 4;
+
+/// Steps of the `-i` mutation of one operand (§5.6).
+const STEP_BACKUP: u8 = 0;
+const STEP_STAT: u8 = 1;
+const STEP_REMOVE: u8 = 2;
+const STEP_RESULT: u8 = 3;
+
+/// A destination written outside the cycle, chunk by chunk (§5.5, §5.6).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sink {
+    /// `<F><SUFFIX>`, the operand's original bytes.
+    Backup,
+    /// `F`, the edited bytes.
+    Result,
+    /// A `w`, `W` or `s///w` buffer, by slot.
+    Slot(usize),
+}
 
 struct Frame {
     phase: Phase,
@@ -56,6 +84,27 @@ struct Frame {
     /// True while a cycle is in progress: the PC and the pattern carry it across a yield.
     running: bool,
     written: u64,
+    /// `-i` and its literal suffix (§5.1, `P-L13-12`).
+    in_place: bool,
+    suffix: KBytes,
+    status: i32,
+    /// The `-i` operand being edited, then the `w` slot being written (§5.6).
+    operand: usize,
+    /// `q` or `Q` under `-i`: the current operand is committed, no other is read (§5.6).
+    stop: bool,
+    /// Program file index to slot or stream sink, then one slot per normalized name (§5.5).
+    keys: KVec<u32>,
+    norms: KVec<KBytes>,
+    spells: KVec<KBytes>,
+    kinds: KVec<u8>,
+    cursor: usize,
+    /// Chunk of the sink in flight, and the `-i` step it belongs to (§5.6).
+    chunk: usize,
+    step: u8,
+    io: Option<VfsAccess>,
+    link: bool,
+    /// Mode the current `-i` operand had before the edit (`P-L13-11`).
+    mode: Option<u32>,
 }
 
 #[inline(never)]
@@ -87,6 +136,21 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         pending: ReadNext::Cycle,
         running: false,
         written: 0,
+        in_place: false,
+        suffix: KBytes::new_in(&budget),
+        status: 0,
+        operand: 0,
+        stop: false,
+        keys: KVec::new_in(&budget),
+        norms: KVec::new_in(&budget),
+        spells: KVec::new_in(&budget),
+        kinds: KVec::new_in(&budget),
+        cursor: 0,
+        chunk: 0,
+        step: STEP_BACKUP,
+        io: None,
+        link: false,
+        mode: None,
     };
     if let Some(poll) = frame.options(ctx, &args)? {
         return Ok(poll);
