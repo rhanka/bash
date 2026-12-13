@@ -182,6 +182,7 @@ fn push_u64_bytes(out: &mut KBytes, n: u64) -> Result<(), MemError> {
     out.try_extend_from_slice(fmt_u64(n, &mut buf))
 }
 
+#[inline(never)]
 pub(crate) fn push_cp_utf8(out: &mut KBytes, cp: u32) -> Result<(), MemError> {
     let mut buf = [0u8; 4];
     out.try_extend_from_slice(char::from_u32(cp).unwrap_or('\u{fffd}').encode_utf8(&mut buf).as_bytes())

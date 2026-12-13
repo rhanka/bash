@@ -1265,23 +1265,12 @@ pub fn format_awk_printf(
             }
             b'c' => {
                 let mut tmp = KVec::new_in(b);
-                match arg {
-                    Some(AwkArg::Num(n)) => {
-                        let unit = ((f64_trunc(*n) as i64 as u32) & 0xffff) as u32;
-                        let ch = char::from_u32(unit).unwrap_or('\u{FFFD}');
-                        let mut buf = [0u8; 4];
-                        tmp.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
-                    }
-                    Some(AwkArg::Str(s)) => {
-                        if !s.is_empty() {
-                            let (cp, _) = next_utf8_recovery(s);
-                            let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
-                            let mut buf = [0u8; 4];
-                            tmp.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
-                        }
-                    }
-                    None => {}
-                }
+                let cp = match arg {
+                    Some(AwkArg::Num(n)) => Some((f64_trunc(*n) as i64 as u32) & 0xffff),
+                    Some(AwkArg::Str(s)) if !s.is_empty() => Some(next_utf8_recovery(s).0),
+                    _ => None,
+                };
+                if let Some(cp) = cp { crate::cmd::support::push_cp_utf8(&mut tmp, cp)?; }
                 let units = utf16_units_len(&tmp);
                 push_padded_utf16(tmp, units, width, flag_minus, rem)?.finish(&mut out, work)?;
             }

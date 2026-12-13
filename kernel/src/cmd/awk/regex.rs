@@ -1,5 +1,6 @@
 //! AWK regex compilation wrapper over `crate::regex` (`RegexMode::Perl`),
 //! expanding observed Unicode property escapes `\pL`, `\p{L}`, `\p{Nd}`, and `\p{Latin}`.
+use super::super::support::push_cp_utf8;
 use super::regex_tbl::{PROP_L, PROP_LATIN, PROP_ND};
 use super::{raw_limit, Fail, Res};
 use crate::mem::{Budget, KBytes, MemError};
@@ -16,13 +17,13 @@ fn read_varint(tbl: &[u8], pos: &mut usize) -> u32 {
     val
 }
 
+#[inline(never)]
 fn push_cp_escaped(cp: u32, out: &mut KBytes) -> Result<(), MemError> {
     if matches!(cp, 0x5b | 0x5c | 0x5d | 0x5e | 0x2d) {
         out.try_push(b'\\')?;
         return out.try_push(cp as u8);
     }
-    let mut buf = [0u8; 4];
-    out.try_extend_from_slice(char::from_u32(cp).unwrap_or('\u{fffd}').encode_utf8(&mut buf).as_bytes())
+    push_cp_utf8(out, cp)
 }
 
 fn expand_table(tbl: &[u8], out: &mut KBytes) -> Result<(), MemError> {
@@ -45,15 +46,16 @@ fn match_prop(rest: &[u8]) -> Option<(&'static [u8], usize)> {
     Some((tbl, end + 1))
 }
 
-fn rewrite_props(pat: &[u8], budget: &Budget) -> Result<KBytes, MemError> {
-    let (mut out, mut i, mut in_cls, mut cls_first) = (KBytes::new_in(budget), 0usize, false, false);
+#[inline(never)]
+fn rewrite_props(pat: &[u8], out: &mut KBytes) -> Result<(), MemError> {
+    let (mut i, mut in_cls, mut cls_first) = (0usize, false, false);
     while i < pat.len() {
         let b = pat[i];
         if b == b'\\' && i + 1 < pat.len() {
             if pat[i + 1] == b'p' {
                 if let Some((tbl, len)) = match_prop(&pat[i + 2..]) {
                     if !in_cls { out.try_push(b'[')?; }
-                    expand_table(tbl, &mut out)?;
+                    expand_table(tbl, out)?;
                     if !in_cls { out.try_push(b']')?; }
                     cls_first = false; i += 2 + len; continue;
                 }
@@ -75,14 +77,14 @@ fn rewrite_props(pat: &[u8], budget: &Budget) -> Result<KBytes, MemError> {
         if in_cls && b == b']' && !cls_first { in_cls = false; } else { cls_first = false; }
         out.try_push(b)?; i += 1;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Compiles an AWK regex pattern. Syntax errors yield `Ok(None)` (no match).
 pub(crate) fn compile_awk(pat: &[u8], budget: &Budget) -> Res<Option<CompiledRegex>> {
-    let rewritten;
+    let mut rewritten = KBytes::new_in(budget);
     let src = if pat.windows(2).any(|w| w == b"\\p") {
-        rewritten = rewrite_props(pat, budget).map_err(Fail::Mem)?;
+        rewrite_props(pat, &mut rewritten).map_err(Fail::Mem)?;
         rewritten.as_slice()
     } else { pat };
     match CompiledRegex::compile(src, RegexMode::Perl, RegexFlags::default(), CompileLimits::default(), budget) {
