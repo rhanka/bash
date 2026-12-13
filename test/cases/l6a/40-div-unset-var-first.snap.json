@@ -1,6 +1,6 @@
 {
   "case": "l6a/40-div-unset-var-first",
-  "caseHash": "ba1b2854053c1c75537749a898f8395c47fc52b591d15a52685f90e1158586ac",
+  "caseHash": "dab8702eb5a0179ce821adf64a2509b8765daa8273a2b2f55e56e19ad9e5cb4c",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
