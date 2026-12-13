@@ -321,6 +321,11 @@ impl Fiber {
                     Frame::SubshellEnd(e) => { let SubshellEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::StageEnd(e) => { let StageEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
+                    Frame::Nested { env, stdin, io, .. } => {
+                        swapped |= env.is_some();
+                        self.restore_nested(env, stdin, io);
+                        continue;
+                    }
                     _ => continue,
                 };
                 self.env = saved.0;

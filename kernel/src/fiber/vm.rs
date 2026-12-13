@@ -286,12 +286,8 @@ enum Frame {
         stdin: Option<KChunks>,
         /// The wrapper's command I/O bookkeeping, restored on return.
         io: fdio::ParkedIo,
-        /// Status handed back to the wrapper.
-        code: i32,
         /// The nested scope reads an empty stream (`xargs`, `find -exec`), not the wrapper's.
         empty: bool,
-        /// `true` once this scope charged `maxExecDepth`.
-        depth: bool,
         phase: u8,
     },
     ExecCmd {
@@ -438,10 +434,8 @@ const N_PRE: u8 = 1;
 const N_LOOK: u8 = 2;
 /// Builtins bash runs after the failed `PATH` search.
 const N_POST: u8 = 3;
-/// A command is running; its one status is read back on return.
-const N_DISPATCH: u8 = 4;
 /// Restore the wrapper's state and resume it.
-const N_END: u8 = 5;
+const N_END: u8 = 4;
 
 struct StageEnd {
     env: Env,
@@ -3440,24 +3434,25 @@ impl Fiber {
             env: None,
             stdin: None,
             io,
-            code: 0,
             empty: matches!(stdin, NestedStdin::Empty),
-            depth: false,
             phase: N_INIT,
         })?;
         Ok(())
     }
 
-    /// Points the innermost nested marker at the status its dispatch leaves (`§3.1`): the frames
-    /// the builtin pushed run first, then the marker finishes the child scope.
-    fn retarget_marker(&mut self, phase: u8) -> Result<(), Fail> {
-        for frame in self.vm.frames.as_mut_slice().iter_mut().rev() {
-            if let Frame::Nested { phase: p, .. } = frame {
-                *p = phase;
-                return Ok(());
+    /// Restores the wrapper on normal return or fatal unwind.
+    pub(super) fn restore_nested(&mut self, env: Option<Env>, stdin: Option<KChunks>, io: fdio::ParkedIo) {
+        if let Some(vars) = env {
+            self.exec_depth = self.exec_depth.saturating_sub(1);
+            self.env = vars;
+            if let Some(saved) = self.vm.nested_state.pop() {
+                self.restore_state(saved);
             }
         }
-        Err(Fail::Unsupported("nested: boundary lost"))
+        if let Some(held) = stdin {
+            self.stdin = held;
+        }
+        self.vm.io.unpark(io);
     }
 
     /// Parks the nested continuation on its return marker for the next slice (`§3.1`).
@@ -3471,12 +3466,10 @@ impl Fiber {
         env: Option<Env>,
         stdin: Option<KChunks>,
         io: fdio::ParkedIo,
-        code: i32,
         empty: bool,
-        depth: bool,
         phase: u8,
     ) -> Result<(), Fail> {
-        self.vm.frames.try_push(Frame::Nested { frame, argv, name, search, env, stdin, io, code, empty, depth, phase })?;
+        self.vm.frames.try_push(Frame::Nested { frame, argv, name, search, env, stdin, io, empty, phase })?;
         Ok(())
     }
 
@@ -3537,9 +3530,7 @@ impl Fiber {
             mut env,
             mut stdin,
             io,
-            mut code,
             empty,
-            mut depth,
             mut phase,
         } = frame
         else {
@@ -3557,15 +3548,18 @@ impl Fiber {
                     if self.exec_depth.saturating_add(1) > lim[I_EXEC_DEPTH] {
                         return Err(Fail::ExecDepth);
                     }
-                    self.exec_depth = self.exec_depth.saturating_add(1);
-                    depth = true;
                     for arg in argv.iter() {
                         self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
                     }
                     let child = self.env.try_clone()?;
-                    env = Some(core::mem::replace(&mut self.env, child));
+                    if !argv.is_empty() {
+                        self.hit("bash:cmd:SimpleCommand")?;
+                    }
+                    self.vm.nested_state.try_reserve(1)?;
                     let saved = self.save_state()?;
                     self.vm.nested_state.try_push(saved)?;
+                    env = Some(core::mem::replace(&mut self.env, child));
+                    self.exec_depth = self.exec_depth.saturating_add(1);
                     if empty {
                         let none = KChunks::new_in(&self.live);
                         stdin = Some(core::mem::replace(&mut self.stdin, none));
@@ -3576,7 +3570,6 @@ impl Fiber {
                         phase = N_END;
                         continue;
                     }
-                    self.hit("bash:cmd:SimpleCommand")?;
                     name = argv.remove(0);
                     phase = N_PRE;
                 }
@@ -3596,20 +3589,19 @@ impl Fiber {
                     if self.shell.coverage {
                         self.hit_coverage_id(builtins::cov_id(id))?;
                     }
-                    // The marker is parked below whatever the builtin pushes, so `eval`, `source`
-                    // and `exit` stop at the nested boundary and the status is read back here or
-                    // once the frames they pushed have run. It keeps the phase in flight, not the
-                    // next one, so a suspended builtin never resumes with an empty command word.
+                    // Park the return below any frames the builtin pushes or unwinds.
                     let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                     let mut args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                    self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                    self.park_marker(frame, argv, name, search, env, stdin, io, empty, N_END)?;
                     let mut last = KBytes::new_in(&self.live);
-                    let flow = self.dispatch_builtin(id, &word, &mut args, &mut last)?;
-                    // A builtin that suspends parks its own frame, so it runs to completion before
-                    // the marker reads the status it leaves.
-                    self.retarget_marker(N_DISPATCH)?;
-                    if let Some(flow @ (Flow::Host(..) | Flow::Yield | Flow::Spin)) = flow {
+                    if let Some(flow) = self.dispatch_builtin(id, &word, &mut args, &mut last)? {
                         return self.nested_result_after(flow);
+                    }
+                    // An unimplemented builtin leaves the stack alone. Continue lookup with its argv.
+                    if let Some(Frame::Nested { name, argv, phase, .. }) = self.vm.frames.last_mut() {
+                        *name = word;
+                        *argv = args;
+                        *phase = if post { N_LOOK } else { N_POST };
                     }
                     return Ok(None);
                 }
@@ -3622,59 +3614,41 @@ impl Fiber {
                         NLook::Run(command) => {
                             let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                             let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                            phase = N_DISPATCH;
-                            self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, N_END)?;
                             let flow = self.invoke(command, &word, args)?;
                             return self.nested_result_after(flow);
                         }
                         NLook::Suspend(path) => {
                             self.vm.nested_resolve = true;
-                            self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, phase)?;
                             return match self.emit_resolve(path)? {
                                 Some(Flow::Host(pending, req)) => Ok(Some(self.host(pending, req))),
                                 _ => Ok(Some(Step::OutOfFuel)),
                             };
                         }
                         NLook::OutOfFuel => {
-                            self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, phase)?;
                             return Ok(Some(Step::OutOfFuel));
                         }
                         NLook::Failed => {
-                            code = self.last_exit;
                             phase = N_END;
                         }
                         NLook::Missing => {
                             self.command_error(&name, b"command not found", 127)?;
-                            code = self.last_exit;
                             phase = N_END;
                         }
                     }
-                }
-                N_DISPATCH => {
-                    code = self.last_exit;
-                    phase = N_END;
                 }
                 _ => {
                     // A trap set inside the child scope resolves there (§3.1): run its `EXIT`
                     // action with the child's status before the wrapper's trap table comes back.
                     if self.traps.can_fire_exit() {
-                        self.park_marker(frame, argv, name, search, env, stdin, io, code, empty, depth, phase)?;
+                        self.park_marker(frame, argv, name, search, env, stdin, io, empty, phase)?;
                         self.fire_trap(false, false)?;
                         return Ok(None);
                     }
-                    if depth {
-                        self.exec_depth = self.exec_depth.saturating_sub(1);
-                    }
-                    if let Some(vars) = env.take() {
-                        self.env = vars;
-                    }
-                    if let Some(saved) = self.vm.nested_state.pop() {
-                        self.restore_state(saved);
-                    }
-                    if let Some(held) = stdin.take() {
-                        self.stdin = held;
-                    }
-                    self.vm.io.unpark(io);
+                    let code = self.last_exit;
+                    self.restore_nested(env, stdin, io);
                     return match frame.take() {
                         Some(frame) => self.step_command(frame, Some(Outcome::CommandExit(code))),
                         None => Ok(None),
