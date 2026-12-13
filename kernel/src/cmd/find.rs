@@ -140,3 +140,147 @@ fn child_display(parent: &[u8], name: &[u8], b: &Budget) -> Result<KBytes, Fail>
     out.try_extend_from_slice(name)?;
     Ok(out)
 }
+
+/// The name a `-name` pattern sees: the last component, or the whole display when it ends with `/`.
+fn basename(display: &[u8]) -> &[u8] {
+    if display.is_empty() || display.ends_with(b"/") {
+        return display;
+    }
+    match display.iter().rposition(|&c| c == b'/') {
+        Some(i) => display.get(i + 1..).unwrap_or(b""),
+        None => display,
+    }
+}
+
+fn utf16(name: &[u8]) -> core::str::EncodeUtf16<'_> {
+    core::str::from_utf8(name).unwrap_or_default().encode_utf16()
+}
+
+/// Sorts one directory's entries in the UTF-16 code-unit order of their names (§5.1).
+fn sort_entries(entries: &mut [(KBytes, Kind)]) {
+    entries.sort_unstable_by(|a, b| {
+        utf16(a.0.as_slice())
+            .cmp(utf16(b.0.as_slice()))
+            .then_with(|| a.0.as_slice().cmp(b.0.as_slice()))
+    });
+}
+
+/// A `-maxdepth`/`-mindepth` value: one or more decimal digits fitting an `u32` (§5.1).
+fn depth_value(v: &[u8]) -> Option<u32> {
+    if v.is_empty() {
+        return None;
+    }
+    let mut n = 0u32;
+    for &c in v {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        n = n.checked_mul(10)?.checked_add(u32::from(c - b'0'))?;
+    }
+    Some(n)
+}
+
+fn text(b: &Budget, parts: &[&[u8]]) -> Result<KBytes, Fail> {
+    let mut out = KBytes::new_in(b);
+    for part in parts {
+        out.try_extend_from_slice(part)?;
+    }
+    Ok(out)
+}
+
+/// A group or binary operator word of §5.1.
+fn is_op(w: &[u8]) -> bool {
+    matches!(w, b"(" | b")" | b"!" | b"-not" | b"-a" | b"-and" | b"-o" | b"-or")
+}
+
+/// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan (§5.1);
+/// `Some` is the diagnostic body.
+fn depth_globals(args: &[KBytes], from: usize, b: &Budget) -> Result<Option<KBytes>, Fail> {
+    let mut i = from;
+    while let Some(word) = args.get(i) {
+        let w = word.as_slice();
+        if w == b"-maxdepth" || w == b"-mindepth" {
+            match args.get(i + 1) {
+                None => return Ok(Some(text(b, &[b"missing argument to `", w, b"'"])?)),
+                Some(v) => {
+                    if depth_value(v.as_slice()).is_none() {
+                        return Ok(Some(text(b, &[b"invalid argument `", v.as_slice(), b"' to `", w, b"'"])?));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+fn push_instr(prog: &mut KVec<(KBytes, u32)>, op: u32, aux: u32, b: &Budget) -> Result<(), Fail> {
+    if aux != NO_AUX && aux > AUX_MAX {
+        return Err(Fail::Arguments);
+    }
+    let slot = if aux == NO_AUX { NO_AUX } else { aux };
+    Ok(prog.try_push((KBytes::new_in(b), word(op, slot)))?)
+}
+
+fn part_num(p: &[u8], at: usize) -> u32 {
+    let mut v = [0u8; 4];
+    if let Some(s) = p.get(at..at + 4) {
+        v.copy_from_slice(s);
+    }
+    u32::from_le_bytes(v)
+}
+
+fn push_part(parts: &mut KVec<(KBytes, u32)>, start: u32, count: u32, b: &Budget) -> Result<(), Fail> {
+    if count > AUX_MAX || start > AUX_MAX {
+        return Err(Fail::Arguments);
+    }
+    let mut p = KBytes::new_in(b);
+    p.try_extend_from_slice(&start.to_le_bytes())?;
+    p.try_extend_from_slice(&count.to_le_bytes())?;
+    Ok(parts.try_push((p, 0))?)
+}
+
+/// Combines the top operator with the subexpressions on the part stack, inserting the node at the
+/// left operand's first instruction so the program stays in prefix order with short-circuit sizes.
+fn reduce(
+    ops: &mut KVec<(KBytes, u32)>,
+    parts: &mut KVec<(KBytes, u32)>,
+    prog: &mut KVec<(KBytes, u32)>,
+    b: &Budget,
+) -> Result<(), Fail> {
+    let Some((_, op)) = ops.pop() else {
+        return Ok(());
+    };
+    if op == OPS_NOT {
+        let Some((p, _)) = parts.pop() else {
+            return Ok(());
+        };
+        let (start, count) = (part_num(p.as_slice(), 0), part_num(p.as_slice(), 4));
+        prog.try_insert(start as usize, (KBytes::new_in(b), word(OP_NOT, count)))?;
+        return push_part(parts, start, count + 1, b);
+    }
+    let (Some((r, _)), Some((l, _))) = (parts.pop(), parts.pop()) else {
+        return Ok(());
+    };
+    let (start, left) = (part_num(l.as_slice(), 0), part_num(l.as_slice(), 4));
+    let right = part_num(r.as_slice(), 4);
+    let code = if op == OPS_AND { OP_AND } else { OP_OR };
+    prog.try_insert(start as usize, (KBytes::new_in(b), word(code, left)))?;
+    push_part(parts, start, left + right + 1, b)
+}
+
+/// The `fail` operand word of a malformed expression: the loosest-pending operator, for the
+/// `expected an expression after` body.
+fn loosest(ops: &KVec<(KBytes, u32)>) -> Option<u32> {
+    let mut found: Option<u32> = None;
+    for (_, op) in ops.as_slice() {
+        if *op == OPS_OPEN {
+            continue;
+        }
+        found = match found {
+            Some(prev) if prev <= *op => Some(prev),
+            _ => Some(*op),
+        };
+    }
+    found
+}
