@@ -46,16 +46,11 @@ fn val_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], budget:
     }
 }
 
-#[inline(never)]
-fn to_num_slow(st: &State, prog: &Program, v: Val) -> f64 {
-    raw_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), v).and_then(parse_f64_prefix).unwrap_or(0.0)
-}
-
 fn to_num(st: &State, prog: &Program, v: Val) -> f64 {
     match v {
         Val::Uninit => 0.0,
         Val::Num(n) => n,
-        _ => to_num_slow(st, prog, v),
+        _ => raw_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), v).and_then(parse_f64_prefix).unwrap_or(0.0),
     }
 }
 
@@ -261,10 +256,12 @@ fn cached_regex<'a>(
 }
 
 #[inline(never)]
+fn field_limit(max_e: u64, budget: &Budget) -> Fail {
+    raw_limit(budget, b"awk: field element", max_e, false, "maxArrayElements")
+}
+
 fn push_span(fields: &mut KVec<u64>, a: usize, b: usize, max_e: u64, budget: &Budget) -> Res<()> {
-    if (fields.len() as u64) >= max_e {
-        return Err(raw_limit(budget, b"awk: field element", max_e, false, "maxArrayElements"));
-    }
+    if (fields.len() as u64) >= max_e { return Err(field_limit(max_e, budget)); }
     fields.try_push(pack_u64(a as u32, b as u32)).map_err(Fail::Mem)
 }
 
@@ -478,9 +475,7 @@ impl State {
         }
         if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
         let (n, new_len) = (t as usize, (t as usize).max(self.fields.len()));
-        if (new_len as u64) > self.limits.max_elems {
-            return Err(raw_limit(&self.budget, b"awk: field element", self.limits.max_elems, false, "maxArrayElements"));
-        }
+        if (new_len as u64) > self.limits.max_elems { return Err(field_limit(self.limits.max_elems, &self.budget)); }
         self.rebuild_fields(prog, new_len, Some(n - 1))?;
         let old = self.vars[VAR_NF]; self.vars[VAR_NF] = Val::Num(self.fields.len() as f64); self.drop_val(old);
         Ok(())
@@ -499,9 +494,7 @@ impl State {
             if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
             (t as usize, (t as usize) as f64)
         };
-        if (keep as u64) > self.limits.max_elems {
-            return Err(raw_limit(&self.budget, b"awk: field element", self.limits.max_elems, false, "maxArrayElements"));
-        }
+        if (keep as u64) > self.limits.max_elems { return Err(field_limit(self.limits.max_elems, &self.budget)); }
         self.rebuild_fields(prog, keep, None)?;
         let old = self.vars[VAR_NF]; self.vars[VAR_NF] = Val::Num(nf_out); self.drop_val(old);
         Ok(())
