@@ -41,17 +41,23 @@ slice needs and re-validate the branch.
 - None open: the merge resolution and the size raise are both owner-authorized by the lane brief.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Branch `feat/l6a-2` at `24f17a07`, merge target `origin/main` at `5353faa9`; shared cargo
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Branch `feat/l6a-2` at `24f17a07`, merge target `origin/main` at `5353faa9`; shared cargo
     target through `dist/target`.
-- [ ] **Lot 1 — Merge `origin/main`**
-  - [ ] `DIVERGENCES.md`: main's `V54`-`V59` (sed) kept, the four `unset` rows to `V60`-`V63`.
-  - [ ] Ids followed into the four case files, their re-recorded snapshots, the exclusions and the
+- [x] **Lot 1 — Merge `origin/main`**
+  - [x] `DIVERGENCES.md`: main's `V54`-`V59` (sed) kept, the four `unset` rows to `V60`-`V63`.
+  - [x] Ids followed into the four case files, their re-recorded snapshots, the exclusions and the
     parity titles; no main sed reference touched.
-  - [ ] `size-budget.json`: main's caps plus 4096 on core, p-total and p-cold, the
+  - [x] `size-budget.json`: main's caps plus 4096 on core, p-total and p-cold, the
     `01M9NE8ZMEMYXJ4A9C142PR4E5` record appended and its id appended to `raiseHistory`.
-- [ ] **Lot 2 — Validation**
-  - [ ] `node tools/build.mjs` green; kernel `cargo test` suites green.
-  - [ ] `l6a`, `l6b1` and `l13` parity suites green; `node --test test/size-gate.test.mjs` green.
-- [ ] **Lot N — Final validation**
-  - [ ] Bundle written to `tmp/lane.bundle`; remove `BRANCH.md` in the last commit before merge.
+- [x] **Lot 2 — Validation**
+  - [x] `node tools/build.mjs` green; kernel `cargo test --workspace` 902 passed, `test-commands`
+    895 passed, both 0 failed.
+  - [x] Parity 0 failed: `l6a` 18 passed / 9 excluded, `l6b1` s1 34/15, s2 34/15, s4 6/0, s6 34/15,
+    `l13-s1` 33 passed / 7 excluded; `node --test test/size-gate.test.mjs` 71/71.
+  - [x] Sizes: core gzip 533,288 of the 570,839 cap (pre-merge branch 521,423), eager 22,405 of
+    23,501, lazy 9,517 of 9,530, p-cold 555,693 of 594,340, p-total 570,210 of 683,370.
+  - [x] R4 panic sites 3,511 of the 3,599 ceiling: the sed slice adds 22, this branch 15 (all in
+    `kernel/src/fiber/unset_tests.rs`).
+- [x] **Lot N — Final validation**
+  - [x] Bundle written to `tmp/lane.bundle`; remove `BRANCH.md` in the last commit before merge.
