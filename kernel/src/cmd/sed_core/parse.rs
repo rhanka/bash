@@ -528,7 +528,9 @@ impl<W: FnMut(u64) -> Result<(), Fail>> Parser<'_, W> {
         let (at, len) = self.label_name()?;
         let index = self.prog.cmds.len() as u32;
         let mut known = false;
-        for &(known_at, known_len, _) in self.labels.iter() {
+        for k in 0..self.labels.len() {
+            self.charge(1)?;
+            let Some(&(known_at, known_len, _)) = self.labels.get(k) else { break };
             if self.prog.slice((known_at, known_len)) == self.prog.slice((at, len)) {
                 known = true;
                 break;
@@ -582,7 +584,9 @@ impl<W: FnMut(u64) -> Result<(), Fail>> Parser<'_, W> {
                 end
             } else {
                 let mut found = None;
-                for &(at, len, known) in self.labels.iter() {
+                for k in 0..self.labels.len() {
+                    self.charge(1)?;
+                    let Some(&(at, len, known)) = self.labels.get(k) else { break };
                     if self.prog.slice((at, len)) == self.prog.slice(name) {
                         found = Some(known as usize);
                         break;

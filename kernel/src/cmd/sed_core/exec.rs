@@ -252,6 +252,7 @@ pub(crate) fn run(
                 m.pc = m.pc.saturating_add(1);
             }
             Op::HoldSet => {
+                charge_copy(ctx, m.pattern.len())?;
                 m.hold = m.pattern.try_clone()?;
                 m.pc = m.pc.saturating_add(1);
             }
@@ -266,6 +267,7 @@ pub(crate) fn run(
                 m.pc = m.pc.saturating_add(1);
             }
             Op::GetSet => {
+                charge_copy(ctx, m.hold.len())?;
                 m.pattern = m.hold.try_clone()?;
                 m.pc = m.pc.saturating_add(1);
             }
@@ -397,6 +399,11 @@ fn ensure(ctx: &CmdCtx<'_>, have: u64, add: u64) -> Result<(), Fail> {
         return Err(too_long(ctx, "string length"));
     }
     Ok(())
+}
+
+/// Charges the bytes of a deep copy before it happens (§4.3.1).
+fn charge_copy(ctx: &mut CmdCtx<'_>, bytes: usize) -> Result<(), Fail> {
+    ctx.charge_work((bytes as u64).div_ceil(BYTE_CHUNK as u64).max(1))
 }
 
 /// The iteration command limit of §5.7, in the reference text.
@@ -587,16 +594,18 @@ fn transliterate(
 ) -> Result<(), Fail> {
     let from = p.slice(t.from);
     let to = p.slice(t.to);
+    // Each unit scans both sets (§4.3.1).
+    let scan = (from.len() as u64).saturating_add(to.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1);
     m.scratch.truncate(0);
     let mut rest = m.pattern.as_slice();
     while !rest.is_empty() {
         let size = next_char_len(rest).min(rest.len()).max(1);
         let (unit, tail) = rest.split_at(size);
-        m.scratch.try_extend_from_slice(source_index(from, unit).map_or(unit, |k| to_nth(to, k)))?;
+        let mapped = source_index(from, unit).map_or(unit, |k| to_nth(to, k));
+        ctx.charge_work(scan)?;
+        ensure(ctx, m.scratch.len() as u64, mapped.len() as u64)?;
+        m.scratch.try_extend_from_slice(mapped)?;
         rest = tail;
-    }
-    if m.scratch.len() as u64 > ctx.limits().vals[I_STRING_LENGTH] {
-        return Err(too_long(ctx, "string length"));
     }
     ctx.charge_work((m.scratch.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
     core::mem::swap(&mut m.pattern, &mut m.scratch);
