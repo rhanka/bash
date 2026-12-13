@@ -1,0 +1,10 @@
+{ "id": "l16a2/14-context-pure-edits", "title": "pure edits in context and unified with empty file headers", "tags": ["l16a2","diff","context","unified","-c","-u"], "cwd": "/"
+, "files": {"/empty":"","/ten":"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n","/tenx":"1\nX\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"}
+, "steps": [
+  {"script":"diff -c ten tenx"},
+  {"script":"diff -c tenx ten"},
+  {"script":"diff -u empty ten"},
+  {"script":"diff -u ten empty"},
+  {"script":"diff -c empty ten"},
+  {"script":"diff -c ten empty"}
+]}
