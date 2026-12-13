@@ -604,3 +604,20 @@ fn bash_unset_stops_at_the_script_boundary() -> Result<(), String> {
     );
     eq_or(r.out.as_str(), "child:[]\nafter:[global]\n", "local retire")
 }
+
+/// S2-19: `break`/`continue` in a subshell of the child script ignore the caller's loop (§3.1,
+/// §5.4): the scan for an enclosing loop stops at the marker, so the subshell keeps running.
+#[test]
+fn bash_subshell_loop_jump_ignores_the_parent_loop() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run_fuel(
+        sh,
+        "for i in 1; do \
+           bash -c '(break; echo ok)'; \
+           bash -c 'f() { (continue; echo ok); }; f'; \
+         done",
+        1,
+    );
+    eq_or(r.out.as_str(), "ok\nok\n", "loop-jump out")?;
+    eq_or(r.err.as_str(), "", "loop-jump err")
+}

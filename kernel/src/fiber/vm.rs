@@ -1463,7 +1463,7 @@ impl Fiber {
                     return Ok(());
                 }
                 let parent_in_loop = self.vm.frames.iter().rev()
-                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
+                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_) | Frame::Nested { .. }))
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
                 self.push_subshell_end(parent_in_loop)?;
                 self.vm.frames.try_push(Frame::BodyCatch)?;
