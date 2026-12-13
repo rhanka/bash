@@ -267,7 +267,7 @@ enum Frame {
     Nested {
         /// The requesting frame, resumed with `Outcome::CommandExit`.
         frame: Option<KBox<dyn CmdFrame>>,
-        /// Owned expanded argv (or script positional args when `script` is non-zero).
+        /// Owned expanded argv (or script positional args when `script` is true).
         argv: KVec<KBytes>,
         /// The command word (or script `$0`), kept for its diagnostics.
         name: KBytes,
@@ -3741,19 +3741,23 @@ impl Fiber {
     /// One nested-command slice (§3.1): enter the child scope, look the command word up, run it and
     /// hand the wrapper exactly one status. The continuation rides on the frame itself, so a nested
     /// command needs no state table: parking it is a frame push and resuming it a frame pop.
+    #[inline(never)]
     fn step_nested(&mut self, frame: Frame) -> Result<Option<Step>, Fail> {
+        if matches!(frame, Frame::Nested { phase: N_INIT, .. }) {
+            return self.nested_init(frame);
+        }
         let Frame::Nested {
-            mut frame,
+            frame,
             mut argv,
             mut name,
             source: _,
             mut search,
-            mut env,
-            mut stdin,
+            env,
+            stdin,
             io,
             mut code,
             empty,
-            mut depth,
+            depth,
             script,
             mut phase,
         } = frame
@@ -3762,39 +3766,6 @@ impl Fiber {
         };
         loop {
             match phase {
-                N_INIT => {
-                    let lim = self.shell.lim.vals;
-                    let cmds = self.work.cmds.get();
-                    if cmds >= lim[I_COMMAND_COUNT] {
-                        return Err(Fail::CommandCount);
-                    }
-                    self.work.cmds.set(cmds.saturating_add(1));
-                    if self.exec_depth.saturating_add(1) > lim[I_EXEC_DEPTH] {
-                        return Err(Fail::ExecDepth);
-                    }
-                    self.exec_depth = self.exec_depth.saturating_add(1);
-                    depth = true;
-                    for arg in argv.iter() {
-                        self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
-                    }
-                    let child = self.env.try_clone()?;
-                    env = Some(core::mem::replace(&mut self.env, child));
-                    let saved = self.save_state()?;
-                    self.vm.nested_state.try_push(saved)?;
-                    if empty {
-                        let none = KChunks::new_in(&self.live);
-                        stdin = Some(core::mem::replace(&mut self.stdin, none));
-                        self.fds.std[0] = FdEntry::Stdin;
-                    }
-                    if argv.is_empty() {
-                        self.last_exit = 0;
-                        phase = N_END;
-                        continue;
-                    }
-                    self.hit("bash:cmd:SimpleCommand")?;
-                    name = argv.remove(0);
-                    phase = N_PRE;
-                }
                 N_PRE | N_POST => {
                     let post = phase == N_POST;
                     let id = builtins::lookup(&name).filter(|&id| {
@@ -3870,24 +3841,43 @@ impl Fiber {
                     phase = N_END;
                 }
                 _ => {
-                    if depth {
-                        self.exec_depth = self.exec_depth.saturating_sub(1);
-                    }
-                    if let Some(vars) = env.take() {
-                        self.env = vars;
-                    }
-                    if let Some(saved) = self.vm.nested_state.pop() {
-                        self.restore_state(saved);
-                    }
-                    if let Some(held) = stdin.take() {
-                        self.stdin = held;
-                    }
-                    self.vm.io.unpark(io);
-                    return match frame.take() {
-                        Some(frame) => self.step_command(frame, Some(Outcome::CommandExit(code))),
-                        None => Ok(None),
-                    };
+                    return self.finish_nested(depth, env, stdin, io, frame, code);
                 }
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn finish_nested(
+        &mut self,
+        depth: bool,
+        mut env: Option<Env>,
+        mut stdin: Option<KChunks>,
+        io: fdio::ParkedIo,
+        mut frame: Option<KBox<dyn CmdFrame>>,
+        code: i32,
+    ) -> Result<Option<Step>, Fail> {
+        if depth {
+            self.exec_depth = self.exec_depth.saturating_sub(1);
+        }
+        if let Some(vars) = env.take() {
+            self.env = vars;
+            if let Some(saved) = self.vm.nested_state.pop() {
+                self.restore_state(saved);
+            }
+        }
+        if let Some(held) = stdin.take() {
+            self.stdin = held;
+        }
+        self.vm.io.unpark(io);
+        match frame.take() {
+            Some(frame) => self.step_command(frame, Some(Outcome::CommandExit(code))),
+            None => {
+                if self.vm.io.stdin_lease.is_some() {
+                    self.unmount_stdin();
+                }
+                self.last_exit = self.finish_cmd_io(code);
+                Ok(None)
             }
         }
     }
