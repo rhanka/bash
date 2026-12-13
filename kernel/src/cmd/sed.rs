@@ -896,4 +896,31 @@ mod tests {
             (126, "", "sed: sed: output size limit exceeded (131072 bytes)\n")
         );
     }
+
+    /// §5.4/§5.7: `P` writes its head with the newline it ends on, so an emit that fills the cap
+    /// exactly is allowed and only the next byte is refused.
+    #[test]
+    fn first_print_fits_the_output_limit_exactly() {
+        let mut file = std::vec![b'a'; 31];
+        file.extend_from_slice(b"\n\n");
+        let head = std::string::String::from_utf8_lossy(&file[..32]).into_owned();
+        let want = std::format!("{head}{head}");
+        let sh = shell(&[(b"/w/f", &file)], &[("maxStringLength", 64)]);
+        let (code, out, err) = run_fuel(&sh, "sed -n 'N;P;P' f", 200_000);
+        assert_eq!((code, out.as_str(), err.as_str()), (0, want.as_str(), ""));
+    }
+
+    /// §4.3.1/§5.4: a `D` shift charges the bytes it moves, so `maxWorkUnits` bounds it.
+    #[test]
+    fn delete_first_charges_the_copy() {
+        crate::mem::testing::reset(CEIL);
+        let mut file = std::vec![b'z', b'\n'];
+        file.extend(std::vec![b'x'; 1 << 20]);
+        file.push(b'\n');
+        let sh = shell(&[(b"/w/f", &file)], &[("maxWorkUnits", 14_000)]);
+        let (code, out, _) = run_fuel(&sh, "sed -n 'N;d' f", 200_000);
+        assert_eq!((code, out.len()), (0, 0), "the read and the append fit the budget");
+        let (code, out, err) = run_fuel(&sh, "sed -n 'N;D' f", 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "D shift");
+    }
 }
