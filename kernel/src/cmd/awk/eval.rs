@@ -419,29 +419,24 @@ impl State {
         let old = self.vars[VAR_NF]; self.vars[VAR_NF] = Val::Num(self.fields.len() as f64); self.drop_val(old);
         Ok(())
     }
-    fn rebuild_fields(&mut self, prog: &Program, new_len: usize, replace: Option<(usize, &[u8])>) -> Res<()> {
-        let mut ofs_buf = core::mem::replace(&mut self.tmp_b, KBytes::new_in(&self.budget));
-        let r = (|| -> Res<()> {
-            let ofs = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_OFS], &mut ofs_buf)?;
-            self.tmp_rec.clear(); self.tmp_spans.clear();
-            for k in 0..new_len {
-                if k > 0 { self.tmp_rec.try_extend_from_slice(ofs).map_err(Fail::Mem)?; }
-                let s = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                match replace {
-                    Some((idx, bytes)) if k == idx => self.tmp_rec.try_extend_from_slice(bytes).map_err(Fail::Mem)?,
-                    _ => if let Some(&(fs, fe)) = self.fields.get(k) {
-                        self.tmp_rec.try_extend_from_slice(&self.rec0.as_slice()[fs as usize..fe as usize]).map_err(Fail::Mem)?;
-                    }
+    fn rebuild_fields(&mut self, prog: &Program, new_len: usize, replace_idx: Option<usize>) -> Res<()> {
+        let ofs = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_OFS], &mut self.tmp_b)?;
+        self.tmp_rec.clear(); self.tmp_spans.clear();
+        for k in 0..new_len {
+            if k > 0 { self.tmp_rec.try_extend_from_slice(ofs).map_err(Fail::Mem)?; }
+            let s = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+            match replace_idx {
+                Some(idx) if k == idx => self.tmp_rec.try_extend_from_slice(self.tmp_a.as_slice()).map_err(Fail::Mem)?,
+                _ => if let Some(&(fs, fe)) = self.fields.get(k) {
+                    self.tmp_rec.try_extend_from_slice(&self.rec0.as_slice()[fs as usize..fe as usize]).map_err(Fail::Mem)?;
                 }
-                let e = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                self.tmp_spans.try_push((s, e)).map_err(Fail::Mem)?;
             }
-            core::mem::swap(&mut self.rec0, &mut self.tmp_rec);
-            core::mem::swap(&mut self.fields, &mut self.tmp_spans);
-            Ok(())
-        })();
-        ofs_buf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_b, ofs_buf));
-        r
+            let e = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+            self.tmp_spans.try_push((s, e)).map_err(Fail::Mem)?;
+        }
+        core::mem::swap(&mut self.rec0, &mut self.tmp_rec);
+        core::mem::swap(&mut self.fields, &mut self.tmp_spans);
+        Ok(())
     }
     fn read_field(&self, idx: f64) -> Val {
         let t = f64_trunc(idx);
@@ -453,26 +448,24 @@ impl State {
     fn write_field(&mut self, prog: &Program, idx: f64, val: Val, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let t = f64_trunc(idx);
         if t.is_nan() || t < 0.0 { return Ok(()); }
-        let mut vbuf = core::mem::replace(&mut self.tmp_a, KBytes::new_in(&self.budget));
-        let ok = (|| -> Res<()> {
-            let s = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, val, &mut vbuf)?;
-            if let Some(xs) = raw_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), val) {
-                vbuf.clear(); vbuf.try_extend_from_slice(xs).map_err(Fail::Mem)?;
-            } else { let _ = s; }
-            Ok(())
-        })();
-        let r = match ok {
-            Err(e) => Err(e),
-            Ok(()) if t == 0.0 => { core::mem::swap(&mut self.rec0, &mut vbuf); vbuf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, vbuf)); return self.split_fields(prog, work); }
-            Ok(()) if t > (usize::MAX as f64) => Err(Fail::Mem(MemError::Overflow)),
-            Ok(()) => {
-                let (n, new_len) = (t as usize, (t as usize).max(self.fields.len()));
-                if (new_len as u64) > self.limits.max_elems { Err(raw_limit(&self.budget, b"awk: field element", self.limits.max_elems, false, "maxArrayElements")) }
-                else { self.rebuild_fields(prog, new_len, Some((n - 1, vbuf.as_slice())))?; let old = self.vars[VAR_NF]; self.vars[VAR_NF] = Val::Num(self.fields.len() as f64); self.drop_val(old); Ok(()) }
-            }
-        };
-        vbuf.clear(); core::mem::forget(core::mem::replace(&mut self.tmp_a, vbuf));
-        r
+        self.tmp_a.clear();
+        if let Some(xs) = raw_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), val) {
+            self.tmp_a.try_extend_from_slice(xs).map_err(Fail::Mem)?;
+        } else {
+            let _ = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, val, &mut self.tmp_a)?;
+        }
+        if t == 0.0 {
+            core::mem::swap(&mut self.rec0, &mut self.tmp_a);
+            return self.split_fields(prog, work);
+        }
+        if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
+        let (n, new_len) = (t as usize, (t as usize).max(self.fields.len()));
+        if (new_len as u64) > self.limits.max_elems {
+            return Err(raw_limit(&self.budget, b"awk: field element", self.limits.max_elems, false, "maxArrayElements"));
+        }
+        self.rebuild_fields(prog, new_len, Some(n - 1))?;
+        let old = self.vars[VAR_NF]; self.vars[VAR_NF] = Val::Num(self.fields.len() as f64); self.drop_val(old);
+        Ok(())
     }
     fn write_var(&mut self, prog: &Program, vid: usize, val: Val) -> Res<()> {
         if vid != VAR_NF {
