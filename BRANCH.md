@@ -67,6 +67,6 @@ argv through the existing resolver/builtin/invoke paths and hands the wrapper ex
   - [x] `kernel/src/fiber/nested_tests.rs` (fuel 1 and host-response cases).
   - [x] `test/cases/l9a2-s1/child-scope-fd-lease.*` recorded from the oracle, `test/parity/l9a2-s1.test.mjs`.
 - [x] **Lot 5 — Final validation**
-  - [x] `cargo test -p sentropic-bash-kernel --lib --features test-commands` green (823 tests).
+  - [x] `cargo test -p sentropic-bash-kernel --lib --features test-commands` green (824 tests).
   - [x] `node tools/build.mjs`, `node test/parity/l9a2-s1.test.mjs`, `make size` (PR rows).
   - [ ] Full `make check` is CI's job; owner review and merge.
