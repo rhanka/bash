@@ -11,6 +11,7 @@ pub(crate) mod sed_core;
 pub(crate) mod support;
 #[cfg(test)]
 mod diff {
+    pub(crate) mod edit;
     pub(crate) mod input;
 }
 
