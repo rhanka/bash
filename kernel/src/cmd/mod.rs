@@ -96,6 +96,10 @@ impl CmdCtx<'_> {
         self.fiber.nested_cmd_hit = true;
         CmdPoll::Request { argv, stdin: NestedStdin::Forward }
     }
+    pub(crate) fn timeout_poll(&mut self, deadline: u64, argv: KVec<KBytes>) -> CmdPoll {
+        self.fiber.nested_deadline = Some(deadline);
+        CmdPoll::Request { argv, stdin: NestedStdin::Forward }
+    }
     pub fn suspend(&mut self, frame: KBox<dyn CmdFrame>) {
         self.fiber.active = Some(frame);
     }
@@ -151,8 +155,10 @@ impl CmdCtx<'_> {
     /// `sleep` and by nothing else a script can observe. The `real-clock` granted path of §5.8 does
     /// not use this value when the host answers.
     pub fn virt_ms(&self) -> u64 { self.fiber.shell.virt_ms.get() }
+    pub(crate) fn elapsed_ms(&self) -> u64 { self.fiber.elapsed_ms }
     pub fn advance_virt_ms(&mut self, ms: u64) {
         self.fiber.shell.virt_ms.set(self.fiber.shell.virt_ms.get().saturating_add(ms));
+        self.fiber.elapsed_ms = self.fiber.elapsed_ms.saturating_add(ms);
     }
     /// The shell's deterministic generator (`Shell::next_random`, the `$RANDOM` xorshift64 on a fixed
     /// seed at shell creation). Draws advance the same sequence `$RANDOM` reads (§5.25).
@@ -545,7 +551,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 342);
+        assert_eq!(COVERAGE_FEATURES.len(), 346);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
