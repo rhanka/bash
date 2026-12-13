@@ -13,11 +13,8 @@ Implement and register `xargs` (L9a-2 slice S4) on top of S1–S3's same-fiber `
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/xargs.rs` — `xargs` `SPEC`, help, option scan, bounded splitter, `-I`/`-n`/`-t` execution and unit tests.
-  - `kernel/src/cmd/mod.rs` — coverage feature count assertion update.
-  - `kernel/src/cmd/support/**` — shared helper only if reused by >= 2 callers (none if unnecessary).
-  - `kernel/src/num/mod.rs` — exposing existing `is_js_ws_cp` / `next_utf8_recovery` if reused by `xargs`.
-  - `kernel/src/fiber/nested_tests.rs` — scoped S4 nested/host/limit unit tests if placed there.
-  - `test/cases/l9a2-s4/**`, `test/parity/l9a2-s4.test.mjs` — black-box recorded oracle cases and runner.
+  - `kernel/src/cmd/mod.rs` — coverage feature count assertion update (`336` -> `342`).
+  - `test/cases/l9a2-s4/**`, `test/parity/l9a2-s4.test.mjs` — black-box recorded oracle cases (`11..15`), parity runner, and direct discovery/browser/byte/-P tests.
   - `test/{l1b-exec,l2,l9b-s1-direct,l9b-s2-direct}.test.mjs` — exact registry and coverage feature expectation updates.
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
@@ -34,9 +31,9 @@ Implement and register `xargs` (L9a-2 slice S4) on top of S1–S3's same-fiber `
 - Note on `L6a-3` (`Dispatch::Script`): `origin/main` does not yet include `L6a-3` (`exec_script` / `Frame::ScriptEnd`), so `chmod +x run` executable script dispatch via `xargs ./run` / `xargs run` cannot be replayed on `main` yet (same state as S3 case 18). Non-executable `./run` (126 `Permission denied`) and missing `./missing` (127 `No such file or directory`) are tested in case 13.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & oracle cases**
-  - [ ] Record `test/cases/l9a2-s4/11..15` with black-box `adapter-just-bash.mjs`.
-- [ ] **Lot 1 — `xargs` kernel implementation**
-  - [ ] Implement `kernel/src/cmd/xargs.rs` with bounded scanner, `-0`/`-d`/`-I`/`-n`/`-P`/`-t`/`-r`/`--help`, and register `SPEC`.
-- [ ] **Lot 2 — Unit tests, parity, registry updates & size gate**
-  - [ ] Add unit tests, `test/parity/l9a2-s4.test.mjs`, update registry assertions, verify `size-gate.mjs` and `origin/main` merge.
+- [x] **Lot 0 — Baseline & oracle cases**
+  - [x] Record `test/cases/l9a2-s4/11..15` with black-box `adapter-just-bash.mjs`.
+- [x] **Lot 1 — `xargs` kernel implementation**
+  - [x] Implement `kernel/src/cmd/xargs.rs` with bounded scanner, `-0`/`-d`/`-I`/`-n`/`-P`/`-t`/`-r`/`--help`, and register `SPEC`.
+- [x] **Lot 2 — Unit tests, parity, registry updates & size gate**
+  - [x] Add unit tests (`cmd::cmd_xargs::tests`, 0 new panic sites), `test/parity/l9a2-s4.test.mjs`, update registry assertions, verify `size-gate.mjs` (`540462` -> `544231` B core gzip / `+3769 B`, `544256` B in named build gate, `R4=3573/3599`, `r1=42/49`, `r3=41/61`, `r5=0/6`, `r6=21/21`, `r10=266/266`), and confirm `origin/main` already merged.
