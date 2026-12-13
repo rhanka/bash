@@ -422,4 +422,72 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn render_context_pure_edits_windows_and_fold() -> TRes {
+        let ten = b"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+        let tenx = b"1\nX\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+        let gap6 = b"1X\n2\n3\n4\n5\n6\n7\n8X\n9\n10\n";
+        let gap7 = b"1X\n2\n3\n4\n5\n6\n7\n8\n9X\n10\n";
+        for (la, a, lb, b, st, fold, want) in [
+            (&b"ten"[..], &ten[..], &b"tenx"[..], &tenx[..], Style::Context, false,
+             &b"*** ten\n--- tenx\n***************\n*** 1,4 ****\n--- 1,5 ----\n  1\n+ X\n  2\n  3\n  4\n"[..]),
+            (b"tenx", tenx, b"ten", ten, Style::Context, false,
+             b"*** tenx\n--- ten\n***************\n*** 1,5 ****\n  1\n- X\n  2\n  3\n  4\n--- 1,4 ----\n"),
+            (b"empty", b"", b"ten", ten, Style::Unified, false,
+             b"--- empty\n+++ ten\n@@ -0,0 +1,10 @@\n+1\n+2\n+3\n+4\n+5\n+6\n+7\n+8\n+9\n+10\n"),
+            (b"empty", b"", b"ten", ten, Style::Context, false,
+             b"*** empty\n--- ten\n***************\n*** 0 ****\n--- 1,10 ----\n+ 1\n+ 2\n+ 3\n+ 4\n+ 5\n+ 6\n+ 7\n+ 8\n+ 9\n+ 10\n"),
+            (b"ten", ten, b"empty", b"", Style::Context, false,
+             b"*** ten\n--- empty\n***************\n*** 1,10 ****\n- 1\n- 2\n- 3\n- 4\n- 5\n- 6\n- 7\n- 8\n- 9\n- 10\n--- 0 ----\n"),
+            (b"base", ten, b"gap6", gap6, Style::Unified, false,
+             b"--- base\n+++ gap6\n@@ -1,10 +1,10 @@\n-1\n+1X\n 2\n 3\n 4\n 5\n 6\n 7\n-8\n+8X\n 9\n 10\n"),
+            (b"base", ten, b"gap7", gap7, Style::Context, false,
+             b"*** base\n--- gap7\n***************\n*** 1,4 ****\n! 1\n  2\n  3\n  4\n--- 1,4 ----\n! 1X\n  2\n  3\n  4\n***************\n*** 6,10 ****\n  6\n  7\n  8\n! 9\n  10\n--- 6,10 ----\n  6\n  7\n  8\n! 9X\n  10\n"),
+            (b"ca", b"Alpha\nBETA\nGamma\nDELTA", b"cb", b"alpha\nEDIT\ngamma\ndelta", Style::Unified, true,
+             b"--- ca\n+++ cb\n@@ -1,4 +1,4 @@\n Alpha\n-BETA\n+EDIT\n Gamma\n DELTA\n\\ No newline at end of file\n"),
+            (b"ca", b"Alpha\nBETA\nGamma\nDELTA", b"cb", b"alpha\nEDIT\ngamma\ndelta", Style::Context, true,
+             b"*** ca\n--- cb\n***************\n*** 1,4 ****\n  Alpha\n! BETA\n  Gamma\n  DELTA\n\\ No newline at end of file\n--- 1,4 ----\n  alpha\n! EDIT\n  gamma\n  delta\n\\ No newline at end of file\n"),
+        ] {
+            let (out, ex, status, _, _) = run_render(la, a, lb, b, st, false, false, fold, &[], 10_000)?;
+            chk(status == Status::Completed && ex == 1 && out == want, "context/window/fold")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn render_resumption_and_limits() -> TRes {
+        let mut big_a = std::vec![b'x'; 20_000]; big_a.push(b'\n');
+        let mut big_b = std::vec![b'y'; 20_000]; big_b.push(b'\n');
+        let mut big_lbl = std::vec![b'z'; 18_000]; big_lbl[0] = b' ';
+        let (out, ex, st, _, yields) = run_render(&big_lbl, &big_a, b"b", &big_b, Style::Unified, false, false, false, &[], 1)?;
+        let mut want = std::vec![b'-', b'-', b'-', b' ', b'"'];
+        want.extend_from_slice(&big_lbl);
+        want.extend_from_slice(b"\"\n+++ b\n@@ -1 +1 @@\n-");
+        want.extend_from_slice(&big_a);
+        want.push(b'+');
+        want.extend_from_slice(&big_b);
+        chk(st == Status::Completed && ex == 1 && yields >= 10 && out == want, "long line+label fuel=1")?;
+
+        for (ov, want_lim) in [
+            (&[("maxOutputSize", 10)][..], "maxOutputSize"),
+            (&[("maxOutputSize", 1000), ("maxStringLength", 10)][..], "maxStringLength"),
+            (&[("maxWorkUnits", 12)][..], "maxWorkUnits"),
+        ] {
+            let (o, _, s, l, _) = run_render(b"a", b"old\n", b"b", b"new\n", Style::Unified, false, false, false, ov, 10_000)?;
+            chk(s == Status::LimitExceeded && l.as_deref() == Some(want_lim) && o.is_empty(), want_lim)?;
+        }
+
+        let mut f = fiber_with(0, &[("maxOutputSize", 20)], |_| Ok(()))?;
+        f.write_out(crate::fiber::Chan::Stdout, b"prev\n").map_err(|e| std::format!("{e:?}"))?;
+        let mut sides = [side(&f, b"a")?, side(&f, b"b")?];
+        sides[0].data.try_append(b"1\n2\n3\n").map_err(|e| std::format!("{e:?}"))?;
+        sides[1].data.try_append(b"a\nb\nc\n").map_err(|e| std::format!("{e:?}"))?;
+        let opts = RenderOpts { style: Style::Normal, brief: false, report_identical: false, equal: false };
+        let frame = RenderRun(Some(sides), DiffPrep::new(f.live_budget()), DiffStreamEq::new(), DiffEdit::new(f.live_budget()), DiffRender::new(f.live_budget(), opts), false, false, 0);
+        let (_, st_p, _, _) = run_frame(&mut f, frame, 10_000)?;
+        let mut kept = Vec::new();
+        f.drain_output(false, 1024, |c| kept.extend_from_slice(c));
+        chk(st_p == Status::LimitExceeded && kept == b"prev\n", "prior stdout survives preflight fail")
+    }
 }
