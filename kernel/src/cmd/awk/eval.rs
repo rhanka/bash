@@ -153,7 +153,13 @@ fn exp_f64(x: f64) -> f64 {
     let r = (x - (k as f64) * LN2_HI) - (k as f64) * LN2_LO;
     let (mut term, mut sum) = (1.0, 1.0);
     for d in 1..=12 { term *= r / (d as f64); sum += term; }
-    let (sk, tail) = if k < -1022 { (k + 54, 5.551115123125783e-17) } else { (k, 1.0) };
+    let (sk, tail) = if k < -1022 {
+        (k + 54, 5.551115123125783e-17)
+    } else if k > 1023 {
+        (k - 54, 18014398509481984.0)
+    } else {
+        (k, 1.0)
+    };
     sum * f64::from_bits(((sk + 1023) as u64) << 52) * tail
 }
 
@@ -847,7 +853,6 @@ fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
 fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, lim: RunLimits, budget: &Budget, v: Val, ofmt: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
     if let Some(s) = raw_slice(pool, rec0, strs, v) { return push_out(out, s, lim.max_out); }
     let Val::Num(n) = v else { return Ok(()); };
-    if n.is_nan() { return push_out(out, b"0", lim.max_out); }
     if n.is_infinite() { return push_out(out, if n > 0.0 { b"Infinity" } else { b"-Infinity" }, lim.max_out); }
     if n == f64_trunc(n) && n.abs() < 1e16 {
         let s = f64_to_js_text(if n == 0.0 { 0.0 } else { n }, budget).map_err(Fail::Mem)?;
@@ -892,4 +897,25 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
     }
     st.run_blocks(prog, prog.ends.as_slice(), &mut noop)?;
     Ok((st.err_code, st.out, st.err_msg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exp_f64_high_exponent_k1024() -> Result<(), &'static str> {
+        let mid = exp_f64(709.5);
+        if !mid.is_finite() || mid <= 1.3e308 || mid >= 1.4e308 {
+            return Err("exp_f64(709.5) out of expected finite range");
+        }
+        let near = exp_f64(709.7827);
+        if !near.is_finite() || near <= 1.7e308 {
+            return Err("exp_f64(709.7827) should be finite near f64::MAX");
+        }
+        if !exp_f64(709.7828).is_infinite() {
+            return Err("exp_f64(709.7828) should overflow to infinity");
+        }
+        Ok(())
+    }
 }

@@ -1,0 +1,8 @@
+{ "id": "l16a2/10-stdin", "title": "stdin orientations, shared double dash and literal file dash", "tags": ["l16a2","diff","stdin"], "cwd": "/"
+, "files": {"/a":"a1\n","/dash/-":"file\n"}
+, "steps": [
+  {"script":"diff a -","stdin":"in\n"},
+  {"script":"diff -u - a","stdin":"in\n"},
+  {"script":"diff -s -- - -","stdin":"in\n"},
+  {"script":"diff dash/- -","stdin":"in\n"}
+]}

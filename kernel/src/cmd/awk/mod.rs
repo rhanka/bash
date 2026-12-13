@@ -728,6 +728,12 @@ mod tests {
         eq("BEGIN { print 1.5, 2, 1/3, 1234567, 1e-5, 0.0001, 123456.789 }", &c, (0, "1.5 2 0.333333 1234567 1e-5 0.0001 123457\n", ""))?;
         eq("BEGIN { OFMT=\"%.2f\"; print 1.5, 2, 1/3, -2.345, 0, -0 }", &c, (0, "1.50 2 0.33 -2.35 0 0\n", ""))?;
         eq("BEGIN { OFMT=\"%d\"; print 3.7, 4; CONVFMT=\"%.1f\"; print 1.25, 1.25 \"\" }", &c, (0, "3 4\n1 1.25\n", ""))?;
+        eq("BEGIN { print (CONVFMT == \"\"), \"[\" CONVFMT \"]\" }", &c, (0, "1 []\n", ""))?;
+        eq("BEGIN { inf = 1e308 * 10; print (inf - inf) + 1, \"\" (inf - inf), !(inf - inf), ((inf - inf) == 0) }", &c, (0, "0 NaN 0 0\n", ""))?;
+        eq("BEGIN { inf = 1e308 * 10; print inf + (-inf), inf * 0, inf / inf, inf % 2, 1 ^ inf, (-1) ^ 0.5 }", &c, (0, "0 0 0 0 0 0\n", ""))?;
+        eq("BEGIN { print (0/0)+1, \"\" (0/0), !(0/0), ((0/0)==0); OFMT=\"%.2f\"; inf=1e308*10; print inf-inf, (-1)^0.5 + 1, \"\" ((-1)^0.5) }", &c, (0, "1 0 1 1\n0.00 0.00 NaN\n", ""))?;
+        eq("BEGIN { OFMT=\"%s\"; inf=1e308*10; print inf-inf; OFMT=\"%d\"; print inf-inf }", &c, (0, "NaN\n0\n", ""))?;
+        eq("BEGIN { print ((2 ^ 1023.6) > 1e308), ((2 ^ 1023.6) < 1e309) }", &c, (0, "1 1\n", ""))?;
         Ok(())
     }
 
