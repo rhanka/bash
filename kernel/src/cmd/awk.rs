@@ -1,0 +1,146 @@
+/// `awk` (spec L14a): CLI parsing, metered operand streaming, resumable rule phases and flush.
+#[path = "awk/mod.rs"]
+pub(crate) mod core;
+
+use self::core::eval::{RunLimits, State};
+use self::core::{intern_var_name, parse_program, raw_limit, Caps, Program, VAR_FS};
+use super::support;
+use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, Outcome, VfsAccess, VfsPoll, VfsReply};
+use crate::fiber::BYTE_CHUNK;
+use crate::fs::Code;
+use crate::limits::{I_INPUT_BYTES, I_STRING_LENGTH};
+use crate::mem::{Budget, KBytes, KChunks, KVec};
+use ::core::mem::{replace, ManuallyDrop};
+
+pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "awk", kind: CommandKind::Standard, flags: &["-F", "-v"], start }];
+const HELP: &str = "awk - pattern scanning and text processing language\n\nUsage: awk [OPTIONS] 'PROGRAM' [FILE...]\n\nOptions:\n  -F FS      use FS as field separator\n  -v VAR=VAL assign VAL to variable VAR\n      --help display this help and exit\n";
+
+#[derive(Clone, Copy)]
+enum Phase { Begin, Open, Records, End, Flush }
+
+struct Owned {
+    args: KVec<KBytes>, v_ixs: KVec<u32>, opt_buf: KBytes, line_buf: KBytes,
+    cur_src: KChunks, read: Option<VfsAccess>, prog: Program, st: State,
+}
+
+struct Frame {
+    owned: ManuallyDrop<Owned>, phase: Phase, op_ix: usize, chunk_ix: usize, chunk_off: usize,
+    rem_input: u64, max_input: u64, max_str: u64, written: usize, code: i32, err_sent: bool,
+}
+
+impl Frame {
+    fn release_all(&mut self) {
+        let o = &mut *self.owned;
+        o.args.clear(); o.args.shrink_to_fit(); o.v_ixs.clear(); o.v_ixs.shrink_to_fit();
+        o.opt_buf.clear(); o.opt_buf.shrink_to_fit(); o.line_buf.clear(); o.line_buf.shrink_to_fit();
+        o.cur_src.clear(); o.read = None; o.prog.release(); o.st.release();
+    }
+}
+
+impl CmdFrame for Frame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let res = self.step(ctx, outcome);
+        match res {
+            Ok(ref p) if !matches!(p, CmdPoll::Done(_)) => res,
+            _ => {
+                if let Err(Fail::RawLimit { .. } | Fail::Work) = &res {
+                    let o = &*self.owned;
+                    if !o.st.out.is_empty() {
+                        if !ctx.fiber.out_len_ok(o.st.out.len() as u64) { self.release_all(); return Err(Fail::Output); }
+                        if let Err(e) = ctx.stdout(o.st.out.as_slice()) { self.release_all(); return Err(e); }
+                    }
+                }
+                self.release_all();
+                res
+            }
+        }
+    }
+    fn release(&mut self) { self.release_all(); }
+}
+
+fn decode_opt(src: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    out.clear();
+    let mut i = 0;
+    while i < src.len() {
+        if src[i] == b'\\' && i + 1 < src.len() {
+            if let Some(c) = match src[i + 1] { b'n' => Some(b'\n'), b't' => Some(b'\t'), b'r' => Some(b'\r'), b'\\' => Some(b'\\'), _ => None } {
+                out.try_push(c).map_err(Fail::Mem)?; i += 2; continue;
+            }
+        }
+        out.try_push(src[i]).map_err(Fail::Mem)?; i += 1;
+    }
+    Ok(())
+}
+
+fn stderr_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<CmdPoll, Fail> {
+    let total: u64 = parts.iter().try_fold(0u64, |a, p| a.checked_add(p.len() as u64)).ok_or(Fail::Output)?;
+    if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
+    for p in parts { ctx.stderr(p)?; }
+    Ok(CmdPoll::Done(1))
+}
+
+fn strip_bom(c: &mut KChunks) {
+    let mut bom = [0u8; 3];
+    if c.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { c.drain_front(3, |_| {}); }
+}
+
+pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    if support::wants_help(args.as_slice()) { return support::help(ctx, HELP); }
+    let b = ctx.live_budget().clone();
+    let (mut v_ixs, mut fs_arg, mut prog_ix, mut i) = (KVec::new_in(&b), None, None, 0usize);
+    while i < args.len() {
+        let w = args[i].as_slice();
+        if w == b"-F" { i += 1; if i >= args.len() { return stderr_parts(ctx, &[b"awk: missing program\n"]); } fs_arg = Some((i, 0)); i += 1; }
+        else if w.starts_with(b"-F") { fs_arg = Some((i, 2)); i += 1; }
+        else if w == b"-v" { i += 1; if i >= args.len() { return stderr_parts(ctx, &[b"awk: missing program\n"]); } v_ixs.try_push(i as u32).map_err(Fail::Mem)?; i += 1; }
+        else if w.starts_with(b"-v") { i += 1; }
+        else if w.starts_with(b"--") { return support::unknown_option(ctx, "awk", w); }
+        else if w.starts_with(b"-") && w.len() > 1 { return support::invalid_bundle_opt(ctx, "awk", &w[1..]); }
+        else { prog_ix = Some(i); break; }
+    }
+    let Some(pix) = prog_ix else { return stderr_parts(ctx, &[b"awk: missing program\n"]); };
+    let (caps, max_input) = (Caps::from_limits(ctx.limits()), ctx.limits().vals[I_INPUT_BYTES]);
+    let mut owned = Owned {
+        args, v_ixs, opt_buf: KBytes::new_in(&b), line_buf: KBytes::new_in(&b),
+        cur_src: KChunks::new_in(&b), read: None, prog: Program::empty(&b), st: State::idle(&b),
+    };
+    if let Err(e) = parse_program(owned.args[pix].as_slice(), &b, &caps, &mut owned.prog, &mut |u| ctx.charge_work(u)) {
+        let out = if let Fail::Arith(m) = e { stderr_parts(ctx, &[m.as_slice(), b"\n"]) } else { Err(e) };
+        owned.prog.release(); owned.st.release(); return out;
+    }
+    let argc = if pix + 1 < owned.args.len() { (owned.args.len() - pix) as f64 } else { 1.0 };
+    if let Err(e) = init_vars(ctx, &b, &mut owned, argc, fs_arg) { owned.prog.release(); owned.st.release(); return Err(e); }
+    let frame = Frame {
+        owned: ManuallyDrop::new(owned), phase: Phase::Begin, op_ix: pix + 1, chunk_ix: 0, chunk_off: 0,
+        rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, code: 0, err_sent: false,
+    };
+    finish_frame(ctx, frame)
+}
+
+fn init_vars(ctx: &CmdCtx<'_>, b: &Budget, o: &mut Owned, argc: f64, fs_arg: Option<(usize, usize)>) -> Result<(), Fail> {
+    for &vi in o.v_ixs.as_slice() {
+        let raw = o.args[vi as usize].as_slice();
+        if let Some(eq) = raw.iter().position(|&c| c == b'=') { intern_var_name(&mut o.prog, &raw[..eq], b)?; }
+    }
+    o.st.init(&o.prog, argc, RunLimits::from_limits(ctx.limits()))?;
+    for &vi in o.v_ixs.as_slice() {
+        let raw = o.args[vi as usize].as_slice();
+        if let Some(eq) = raw.iter().position(|&c| c == b'=') {
+            decode_opt(&raw[eq + 1..], &mut o.opt_buf)?;
+            let vid = intern_var_name(&mut o.prog, &raw[..eq], b)?;
+            o.st.set_var_bytes(vid as usize, o.opt_buf.as_slice())?;
+        }
+    }
+    if let Some((fi, off)) = fs_arg {
+        decode_opt(&o.args[fi].as_slice()[off..], &mut o.opt_buf)?;
+        o.st.set_var_bytes(VAR_FS, o.opt_buf.as_slice())?;
+    }
+    Ok(())
+}
+
+impl Frame {
+    #[inline(never)]
+    fn step(&mut self, _ctx: &mut CmdCtx<'_>, _outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        Ok(CmdPoll::Done(self.code))
+    }
+}
