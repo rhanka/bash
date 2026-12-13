@@ -1,11 +1,12 @@
 //! AWK scalar values, record state, FS splitting, regex ops, and rule execution.
 use super::regex;
 use super::{
-    push_u64, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program, Res, Stmt, UnOp,
+    push_u64, raw_limit, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program, Res, Stmt, UnOp,
     VAR_ARGC, VAR_FILENAME, VAR_FNR, VAR_FS, VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS,
     VAR_RLENGTH, VAR_RSTART, VAR_SUBSEP,
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
+use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
@@ -187,6 +188,15 @@ fn pop_v(vals: &mut KVec<Val>) -> Res<Val> {
     vals.pop().ok_or(Fail::Mem(MemError::Overflow))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64 }
+impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX } } }
+impl RunLimits {
+    pub(crate) fn from_limits(lim: &Resolved) -> Self {
+        Self { max_iters: lim.vals[7], max_elems: lim.vals[I_ARRAY_ELEMENTS], max_str: lim.vals[I_STRING_LENGTH], max_out: lim.vals[I_OUTPUT_SIZE] }
+    }
+}
+
 pub(crate) struct State {
     budget: Budget,
     pub(crate) vars: KVec<Val>,
@@ -202,8 +212,10 @@ pub(crate) struct State {
     fs_set: bool,
     range_on: KVec<bool>,
     pub(crate) out: KBytes,
-    err_msg: KBytes,
-    err_code: i32,
+    pub(crate) err_msg: KBytes,
+    pub(crate) err_code: i32,
+    limits: RunLimits,
+    recs: u64,
 }
 
 fn cached_regex<'a>(
@@ -230,6 +242,52 @@ fn push_span(fields: &mut KVec<(u32, u32)>, a: usize, b: usize) -> Res<()> {
 }
 
 impl State {
+    pub(crate) fn idle(budget: &Budget) -> Self {
+        Self {
+            budget: budget.clone(), vars: KVec::new_in(budget), rec0: KBytes::new_in(budget),
+            fields: KVec::new_in(budget), lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget),
+            dyn_re: KVec::new_in(budget), dyn_pat: KBytes::new_in(budget), dyn_set: false,
+            fs_re: KVec::new_in(budget), fs_pat: KBytes::new_in(budget), fs_set: false,
+            range_on: KVec::new_in(budget), out: KBytes::new_in(budget),
+            err_msg: KBytes::new_in(budget), err_code: 0, limits: RunLimits::default(), recs: 0,
+        }
+    }
+    pub(crate) fn release(&mut self) {
+        self.vars.clear(); self.vars.shrink_to_fit(); self.rec0.clear(); self.rec0.shrink_to_fit();
+        self.fields.clear(); self.fields.shrink_to_fit(); self.lit_re.clear(); self.lit_re.shrink_to_fit();
+        self.lit_re_idx.clear(); self.lit_re_idx.shrink_to_fit(); self.dyn_re.clear(); self.dyn_re.shrink_to_fit();
+        self.dyn_pat.clear(); self.dyn_pat.shrink_to_fit(); self.fs_re.clear(); self.fs_re.shrink_to_fit();
+        self.fs_pat.clear(); self.fs_pat.shrink_to_fit(); self.range_on.clear(); self.range_on.shrink_to_fit();
+        self.out.clear(); self.out.shrink_to_fit(); self.err_msg.clear(); self.err_msg.shrink_to_fit();
+    }
+    pub(crate) fn init(&mut self, prog: &Program, argc: f64, limits: RunLimits) -> Res<()> {
+        let b = self.budget.clone();
+        self.limits = limits; self.recs = 0; self.err_code = 0; self.out.clear(); self.err_msg.clear();
+        self.vars.clear(); self.lit_re_idx.clear(); self.range_on.clear();
+        for i in 0..prog.vars.len() {
+            let v = match i {
+                VAR_OFS | VAR_FS => Val::Str(bytes_in(b" ", &b).map_err(Fail::Mem)?),
+                VAR_ORS => Val::Str(bytes_in(b"\n", &b).map_err(Fail::Mem)?),
+                VAR_OFMT => Val::Str(bytes_in(b"%.6g", &b).map_err(Fail::Mem)?),
+                VAR_SUBSEP => Val::Str(bytes_in(b"\x1c", &b).map_err(Fail::Mem)?),
+                VAR_RSTART | VAR_NR | VAR_FNR | VAR_NF => Val::Num(0.0), VAR_RLENGTH => Val::Num(-1.0),
+                VAR_ARGC => Val::Num(argc), VAR_FILENAME => Val::Str(KBytes::new_in(&b)), _ => Val::Uninit,
+            };
+            self.vars.try_push(v).map_err(Fail::Mem)?;
+        }
+        for _ in 0..prog.regexes.len() { self.lit_re_idx.try_push(u32::MAX).map_err(Fail::Mem)?; }
+        for _ in 0..prog.rules.len() { self.range_on.try_push(false).map_err(Fail::Mem)?; }
+        Ok(())
+    }
+    pub(crate) fn set_var_bytes(&mut self, vid: usize, bytes: &[u8]) -> Res<()> {
+        self.vars[vid] = Val::Str(bytes_in(bytes, &self.budget).map_err(Fail::Mem)?);
+        Ok(())
+    }
+    pub(crate) fn set_filename(&mut self, name: &[u8]) -> Res<()> {
+        self.set_var_bytes(VAR_FILENAME, name)?;
+        self.vars[VAR_FNR] = Val::Num(0.0);
+        Ok(())
+    }
     fn match_dyn(&mut self, pat: &[u8], hay: &[u8]) -> Res<bool> {
         let (mut noop, b) = (|_: u64| Ok(()), self.budget.clone());
         match cached_regex(&mut self.dyn_re, &mut self.dyn_pat, &mut self.dyn_set, pat, &b)? {
@@ -356,9 +414,28 @@ impl State {
         self.out.try_extend_from_slice(self.rec0.as_slice()).map_err(Fail::Mem)?;
         self.out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)
     }
+    pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[(u32, u16)], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+        let b = self.budget.clone();
+        let mut cx = Ctx { st: self, prog, budget: &b, work };
+        for &(s, c) in blocks { cx.run_block(s, c)?; if cx.err_code != 0 { break; } }
+        Ok(())
+    }
+    pub(crate) fn step_record(&mut self, prog: &Program, raw_rec: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+        if self.recs >= self.limits.max_iters {
+            return Err(raw_limit(&self.budget, b"awk: record", self.limits.max_iters, false, "maxAwkIterations"));
+        }
+        self.recs += 1;
+        let b = self.budget.clone();
+        self.rec0 = decode_line(raw_rec, &b)?;
+        self.vars[VAR_NR] = Val::Num(to_num(&self.vars[VAR_NR]) + 1.0);
+        self.vars[VAR_FNR] = Val::Num(to_num(&self.vars[VAR_FNR]) + 1.0);
+        self.split_fields()?;
+        if self.err_code != 0 { return Ok(()); }
+        Ctx { st: self, prog, budget: &b, work }.run_record_rules()
+    }
 }
 
-struct Ctx<'a> { st: &'a mut State, prog: &'a Program, budget: &'a Budget }
+struct Ctx<'a> { st: &'a mut State, prog: &'a Program, budget: &'a Budget, work: &'a mut dyn FnMut(u64) -> Res<()> }
 impl<'a> core::ops::Deref for Ctx<'a> { type Target = State; fn deref(&self) -> &State { self.st } }
 impl<'a> core::ops::DerefMut for Ctx<'a> { fn deref_mut(&mut self) -> &mut State { self.st } }
 
@@ -373,9 +450,8 @@ impl<'a> Ctx<'a> {
             } else { self.st.lit_re_idx[idx] = u32::MAX - 1; }
         }
         let target = hay.unwrap_or(self.st.rec0.as_slice());
-        let mut noop = |_: u64| Ok(());
         let ri = self.st.lit_re_idx[idx];
-        if ri < u32::MAX - 1 { regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, &mut noop) } else { Ok(false) }
+        if ri < u32::MAX - 1 { regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, self.work) } else { Ok(false) }
     }
     fn run_block(&mut self, start: u32, count: u16) -> Res<()> {
         for i in 0..count as usize {
@@ -565,59 +641,25 @@ fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, budget: &Budget) -> Res<()>
     }
 }
 
-fn run_blocks(st: &mut State, prog: &Program, blocks: &[(u32, u16)], budget: &Budget) -> Res<Option<(i32, KBytes, KBytes)>> {
-    let mut cx = Ctx { st, prog, budget };
-    for &(s, c) in blocks {
-        cx.run_block(s, c)?;
-        if cx.err_code != 0 {
-            return Ok(Some((cx.err_code, core::mem::replace(&mut cx.out, KBytes::new_in(budget)), core::mem::replace(&mut cx.err_msg, KBytes::new_in(budget)))));
-        }
-    }
-    Ok(None)
-}
-
 pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])]) -> Res<(i32, KBytes, KBytes)> {
-    let mut vars: KVec<Val> = KVec::with_capacity_in(prog.vars.len(), budget).map_err(Fail::Mem)?;
     let argc = if sources.is_empty() || (sources.len() == 1 && sources[0].0.is_empty()) { 1.0 } else { (sources.len() + 1) as f64 };
-    for i in 0..prog.vars.len() {
-        let v = match i {
-            VAR_OFS | VAR_FS => Val::Str(bytes_in(b" ", budget).map_err(Fail::Mem)?),
-            VAR_ORS => Val::Str(bytes_in(b"\n", budget).map_err(Fail::Mem)?),
-            VAR_OFMT => Val::Str(bytes_in(b"%.6g", budget).map_err(Fail::Mem)?),
-            VAR_SUBSEP => Val::Str(bytes_in(b"\x1c", budget).map_err(Fail::Mem)?),
-            VAR_RSTART | VAR_NR | VAR_FNR | VAR_NF => Val::Num(0.0),
-            VAR_RLENGTH => Val::Num(-1.0),
-            VAR_ARGC => Val::Num(argc),
-            VAR_FILENAME => Val::Str(KBytes::new_in(budget)),
-            _ => Val::Uninit,
-        };
-        vars.try_push(v).map_err(Fail::Mem)?;
-    }
-    let mut lit_re_idx = KVec::with_capacity_in(prog.regexes.len(), budget).map_err(Fail::Mem)?;
-    for _ in 0..prog.regexes.len() { lit_re_idx.try_push(u32::MAX).map_err(Fail::Mem)?; }
-    let mut range_on: KVec<bool> = KVec::with_capacity_in(prog.rules.len(), budget).map_err(Fail::Mem)?;
-    for _ in 0..prog.rules.len() { range_on.try_push(false).map_err(Fail::Mem)?; }
-    let mut st = State { budget: budget.clone(), vars, rec0: KBytes::new_in(budget), fields: KVec::new_in(budget), lit_re: KVec::new_in(budget), lit_re_idx, dyn_re: KVec::new_in(budget), dyn_pat: KBytes::new_in(budget), dyn_set: false, fs_re: KVec::new_in(budget), fs_pat: KBytes::new_in(budget), fs_set: false, range_on, out: KBytes::new_in(budget), err_msg: KBytes::new_in(budget), err_code: 0 };
-    if let Some(r) = run_blocks(&mut st, prog, prog.begins.as_slice(), budget)? { return Ok(r); }
+    let (mut st, mut noop) = (State::idle(budget), |_: u64| Ok(()));
+    st.init(prog, argc, RunLimits::default())?;
+    st.run_blocks(prog, prog.begins.as_slice(), &mut noop)?;
+    if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
     if !prog.rules.is_empty() || !prog.ends.is_empty() {
         let empty_stdin: [(&[u8], &[u8]); 1] = [(b"", b"")];
         for &(name, raw) in if sources.is_empty() { empty_stdin.as_slice() } else { sources } {
-            st.vars[VAR_FILENAME] = Val::Str(bytes_in(name, budget).map_err(Fail::Mem)?);
-            st.vars[VAR_FNR] = Val::Num(0.0);
+            st.set_filename(name)?;
             let (data, mut pos) = (raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw), 0usize);
             while pos < data.len() {
                 let end = data[pos..].iter().position(|&b| b == b'\n').map_or(data.len(), |i| pos + i);
-                st.rec0 = decode_line(&data[pos..end], budget)?;
+                st.step_record(prog, &data[pos..end], &mut noop)?;
                 pos = if end < data.len() { end + 1 } else { data.len() };
-                st.vars[VAR_NR] = Val::Num(to_num(&st.vars[VAR_NR]) + 1.0);
-                st.vars[VAR_FNR] = Val::Num(to_num(&st.vars[VAR_FNR]) + 1.0);
-                st.split_fields()?;
-                if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
-                Ctx { st: &mut st, prog, budget }.run_record_rules()?;
                 if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
             }
         }
     }
-    if let Some(r) = run_blocks(&mut st, prog, prog.ends.as_slice(), budget)? { return Ok(r); }
-    Ok((0, st.out, KBytes::new_in(budget)))
+    st.run_blocks(prog, prog.ends.as_slice(), &mut noop)?;
+    Ok((st.err_code, st.out, st.err_msg))
 }
