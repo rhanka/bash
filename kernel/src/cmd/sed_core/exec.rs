@@ -747,13 +747,14 @@ fn address(
             _ => 0,
         };
         let end = end.max(start);
-        let hit = match (start, end) {
-            (0, 0) => match first {
-                Point::Line(_) => true,
-                _ => m.line_no == 1,
-            },
-            _ => m.line_no >= start && m.line_no <= end,
-        };
+        if start == 0 && end == 0 {
+            // A literal 0 selects every line, while a step start selects line 1, its closing line too.
+            return Ok(match first {
+                Point::Line(_) => (true, m.line_no == 0),
+                _ => (m.line_no == 1, m.line_no == 1),
+            });
+        }
+        let hit = m.line_no >= start && m.line_no <= end;
         return Ok((hit, hit && m.line_no == end));
     }
     range_step(ctx, m, cmd.slot, first, second, rx, at_last)
