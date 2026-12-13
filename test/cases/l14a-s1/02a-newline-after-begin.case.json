@@ -1,0 +1,22 @@
+{
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s1/02a-newline-after-begin",
+  "steps": [
+    {
+      "script": "awk 'BEGIN\n{print \"x\"}'"
+    },
+    {
+      "script": "awk 'BEGIN {\nprint \"x\"\n}'"
+    },
+    {
+      "script": "awk 'BEGIN { print (\n\"x\"\n) }'"
+    },
+    {
+      "script": "awk 'BEGIN{print \"x\"}\nBEGIN{print \"y\"}'"
+    }
+  ],
+  "title": "newline after BEGIN, in literal grouping and between rules"
+}

@@ -1,0 +1,334 @@
+//! AWK scalar values, coercions, operators, and iterative expression evaluator.
+use super::{AssignOp, BinOp, Expr, Fail, Program, Res, Stmt, UnOp};
+use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
+use crate::mem::{Budget, KBytes, KVec, MemError};
+use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
+use crate::util::bytes_in;
+use core::cmp::Ordering;
+
+pub(crate) enum Val {
+    Uninit,
+    Num(f64),
+    Str(KBytes),
+}
+
+impl Val {
+    fn try_clone(&self, budget: &Budget) -> Res<Self> {
+        Ok(match self {
+            Self::Uninit => Self::Uninit,
+            Self::Num(n) => Self::Num(*n),
+            Self::Str(s) => Self::Str(bytes_in(s.as_slice(), budget).map_err(Fail::Mem)?),
+        })
+    }
+}
+
+fn to_num(v: &Val) -> f64 {
+    match v {
+        Val::Uninit => 0.0,
+        Val::Num(n) => *n,
+        Val::Str(s) => parse_f64_prefix(s.as_slice()).unwrap_or(0.0),
+    }
+}
+
+fn to_bytes(v: &Val, budget: &Budget) -> Res<KBytes> {
+    match v {
+        Val::Uninit => Ok(KBytes::new_in(budget)),
+        Val::Str(s) => bytes_in(s.as_slice(), budget).map_err(Fail::Mem),
+        Val::Num(n) => {
+            let s = f64_to_js_text(*n, budget).map_err(Fail::Mem)?;
+            bytes_in(s.as_bytes(), budget).map_err(Fail::Mem)
+        }
+    }
+}
+
+fn is_truthy(v: &Val) -> bool {
+    match v {
+        Val::Uninit => false,
+        Val::Num(n) => *n != 0.0,
+        Val::Str(s) => !s.is_empty() && s.as_slice() != b"0",
+    }
+}
+
+fn is_numeric_text(s: &[u8]) -> bool {
+    let mut i = 0;
+    while i < s.len() {
+        let (cp, len) = next_utf8_recovery(&s[i..]);
+        if !matches!(cp, 0x09..=0x0d | 0x20 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff) {
+            return parse_f64_strict(s).is_some();
+        }
+        i += len;
+    }
+    false
+}
+
+fn next_u16(bytes: &[u8], off: &mut usize, pend: &mut Option<u16>) -> Option<u16> {
+    if let Some(low) = pend.take() { return Some(low); }
+    if *off >= bytes.len() { return None; }
+    let (cp, len) = next_utf8_recovery(&bytes[*off..]);
+    *off += len;
+    if cp <= 0xffff { Some(cp as u16) } else {
+        let adj = cp - 0x10000;
+        *pend = Some(0xdc00 + ((adj & 0x3ff) as u16));
+        Some(0xd800 + ((adj >> 10) as u16))
+    }
+}
+
+fn cmp_utf16(a: &[u8], b: &[u8]) -> Ordering {
+    let (mut ia, mut ib, mut pa, mut pb) = (0, 0, None, None);
+    loop {
+        match (next_u16(a, &mut ia, &mut pa), next_u16(b, &mut ib, &mut pb)) {
+            (Some(ua), Some(ub)) if ua != ub => return ua.cmp(&ub),
+            (Some(_), Some(_)) => continue,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (None, None) => return Ordering::Equal,
+        }
+    }
+}
+
+fn cmp_vals(op: BinOp, a: &Val, b: &Val, budget: &Budget) -> Res<bool> {
+    let as_num = |v: &Val| match v {
+        Val::Num(n) => Some(*n),
+        Val::Str(s) if is_numeric_text(s.as_slice()) => Some(parse_f64_prefix(s.as_slice()).unwrap_or(0.0)),
+        _ => None,
+    };
+    if let (Some(na), Some(nb)) = (as_num(a), as_num(b)) {
+        return Ok(match op {
+            BinOp::Lt => na < nb, BinOp::Le => na <= nb, BinOp::Eq => na == nb,
+            BinOp::Ne => na != nb, BinOp::Ge => na >= nb, _ => na > nb,
+        });
+    }
+    let (sa, sb) = (to_bytes(a, budget)?, to_bytes(b, budget)?);
+    let ord = cmp_utf16(sa.as_slice(), sb.as_slice());
+    Ok(match op {
+        BinOp::Lt => ord == Ordering::Less, BinOp::Le => ord != Ordering::Greater,
+        BinOp::Eq => ord == Ordering::Equal, BinOp::Ne => ord != Ordering::Equal,
+        BinOp::Ge => ord != Ordering::Less, _ => ord == Ordering::Greater,
+    })
+}
+
+const LN2_HI: f64 = 0.6931471803691238;
+const LN2_LO: f64 = 1.9082149292705877e-10;
+
+fn ln_f64(x: f64) -> f64 {
+    let (mut m, mut k) = (x, 0i32);
+    if (x.to_bits() >> 52) & 0x7ff == 0 { m *= 1.8014398509481984e16; k -= 54; }
+    let bits = m.to_bits();
+    k += (((bits >> 52) & 0x7ff) as i32) - 1023;
+    let mut m = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
+    if m > core::f64::consts::SQRT_2 { m *= 0.5; k += 1; }
+    let u = (m - 1.0) / (m + 1.0);
+    let u2 = u * u;
+    let (mut term, mut sum) = (u, u);
+    for d in [3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0, 17.0] { term *= u2; sum += term / d; }
+    (k as f64) * LN2_HI + ((k as f64) * LN2_LO + 2.0 * sum)
+}
+
+fn exp_f64(x: f64) -> f64 {
+    if x > 709.782712893384 { return f64::INFINITY; }
+    if x < -745.1332191019412 { return 0.0; }
+    let k = f64_trunc(x * core::f64::consts::LOG2_E + if x >= 0.0 { 0.5 } else { -0.5 }) as i32;
+    let r = (x - (k as f64) * LN2_HI) - (k as f64) * LN2_LO;
+    let (mut term, mut sum) = (1.0, 1.0);
+    for d in 1..=12 { term *= r / (d as f64); sum += term; }
+    let (sk, tail) = if k < -1022 {
+        (k + 54, 5.551115123125783e-17)
+    } else if k > 1023 {
+        (k - 54, 18014398509481984.0)
+    } else {
+        (k, 1.0)
+    };
+    sum * f64::from_bits(((sk + 1023) as u64) << 52) * tail
+}
+
+fn pow_f64(base: f64, exp: f64) -> f64 {
+    if exp == 0.0 { return 1.0; }
+    if base.is_nan() || exp.is_nan() || (base.abs() == 1.0 && exp.is_infinite()) { return f64::NAN; }
+    if base == 1.0 { return 1.0; }
+    if exp == f64_trunc(exp) && exp.abs() <= (u64::MAX as f64) {
+        let (mut n, mut b, mut acc) = (exp.abs() as u64, base, 1.0f64);
+        while n > 0 {
+            if n & 1 != 0 { acc *= b; }
+            n >>= 1;
+            if n > 0 { b *= b; }
+        }
+        return if exp < 0.0 { 1.0 / acc } else { acc };
+    }
+    if base == 0.0 { return if exp > 0.0 { 0.0 } else { f64::INFINITY }; }
+    if base < 0.0 { return if base.is_infinite() && exp > 0.0 { f64::INFINITY } else if base.is_infinite() { 0.0 } else { f64::NAN }; }
+    if base.is_infinite() { return if exp > 0.0 { f64::INFINITY } else { 0.0 }; }
+    if exp.is_infinite() { return if (base > 1.0) == (exp > 0.0) { f64::INFINITY } else { 0.0 }; }
+    exp_f64(exp * ln_f64(base))
+}
+
+fn apply_arith(op: BinOp, a: f64, b: f64) -> f64 {
+    match op {
+        BinOp::Add => a + b, BinOp::Sub => a - b, BinOp::Mul => a * b,
+        BinOp::Div => if b == 0.0 { 0.0 } else { a / b },
+        BinOp::Mod => if b == 0.0 { 0.0 } else { a % b },
+        BinOp::Pow => pow_f64(a, b),
+        _ => 0.0,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Task {
+    Eval(u32), Unary(UnOp), BinaryRhs(BinOp, u32), BinaryApply(BinOp),
+    ToBool, TernaryBranch(u32, u32), AssignApply(AssignOp, u32), CommaNext(u32),
+}
+
+fn pop_v(vals: &mut KVec<Val>) -> Res<Val> {
+    vals.pop().ok_or(Fail::Mem(MemError::Overflow))
+}
+
+fn eval_expr(budget: &Budget, prog: &Program, vars: &mut [Val], root: u32) -> Res<Val> {
+    let mut vals: KVec<Val> = KVec::new_in(budget);
+    let mut tasks: KVec<Task> = KVec::new_in(budget);
+    let push_t = |t: &mut KVec<Task>, v: Task| t.try_push(v).map_err(Fail::Mem);
+    let push_v = |s: &mut KVec<Val>, v: Val| s.try_push(v).map_err(Fail::Mem);
+    push_t(&mut tasks, Task::Eval(root))?;
+    while let Some(task) = tasks.pop() {
+        match task {
+            Task::Eval(id) => match prog.exprs[id as usize] {
+                Expr::Num(n) => push_v(&mut vals, Val::Num(n))?,
+                Expr::Str(sid) => push_v(&mut vals, Val::Str(bytes_in(prog.strs[sid as usize].as_slice(), budget).map_err(Fail::Mem)?))?,
+                Expr::Var(vid) => push_v(&mut vals, vars[vid as usize].try_clone(budget)?)?,
+                Expr::Unary(op, inner) => { push_t(&mut tasks, Task::Unary(op))?; push_t(&mut tasks, Task::Eval(inner))?; }
+                Expr::Binary(op, l, r) => { push_t(&mut tasks, Task::BinaryRhs(op, r))?; push_t(&mut tasks, Task::Eval(l))?; }
+                Expr::Ternary(c, t, e) => { push_t(&mut tasks, Task::TernaryBranch(t, e))?; push_t(&mut tasks, Task::Eval(c))?; }
+                Expr::Assign(op, target, rhs) => { push_t(&mut tasks, Task::AssignApply(op, target))?; push_t(&mut tasks, Task::Eval(rhs))?; }
+                Expr::Inc(vid, is_inc, is_post) => {
+                    let old = to_num(&vars[vid as usize]);
+                    let new = if is_inc { old + 1.0 } else { old - 1.0 };
+                    vars[vid as usize] = Val::Num(new);
+                    push_v(&mut vals, Val::Num(if is_post { old } else { new }))?;
+                }
+                Expr::Comma(l, r) => { push_t(&mut tasks, Task::CommaNext(r))?; push_t(&mut tasks, Task::Eval(l))?; }
+            },
+            Task::Unary(op) => {
+                let v = pop_v(&mut vals)?;
+                let n = match op { UnOp::Plus => to_num(&v), UnOp::Neg => -to_num(&v), UnOp::Not => if is_truthy(&v) { 0.0 } else { 1.0 } };
+                push_v(&mut vals, Val::Num(n))?;
+            }
+            Task::BinaryRhs(op @ (BinOp::And | BinOp::Or), rhs) => {
+                let lhs = pop_v(&mut vals)?;
+                let want = matches!(op, BinOp::Or);
+                if is_truthy(&lhs) == want {
+                    push_v(&mut vals, Val::Num(if want { 1.0 } else { 0.0 }))?;
+                } else {
+                    push_t(&mut tasks, Task::ToBool)?;
+                    push_t(&mut tasks, Task::Eval(rhs))?;
+                }
+            }
+            Task::BinaryRhs(op, rhs) => { push_t(&mut tasks, Task::BinaryApply(op))?; push_t(&mut tasks, Task::Eval(rhs))?; }
+            Task::ToBool => { let v = pop_v(&mut vals)?; push_v(&mut vals, Val::Num(if is_truthy(&v) { 1.0 } else { 0.0 }))?; }
+            Task::BinaryApply(op) => {
+                let (rhs, lhs) = (pop_v(&mut vals)?, pop_v(&mut vals)?);
+                let out = match op {
+                    BinOp::Concat => {
+                        let (mut a, b) = (to_bytes(&lhs, budget)?, to_bytes(&rhs, budget)?);
+                        a.try_extend_from_slice(b.as_slice()).map_err(Fail::Mem)?;
+                        Val::Str(a)
+                    }
+                    BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne | BinOp::Ge | BinOp::Gt => {
+                        Val::Num(if cmp_vals(op, &lhs, &rhs, budget)? { 1.0 } else { 0.0 })
+                    }
+                    _ => Val::Num(apply_arith(op, to_num(&lhs), to_num(&rhs))),
+                };
+                push_v(&mut vals, out)?;
+            }
+            Task::TernaryBranch(t, e) => { let c = pop_v(&mut vals)?; push_t(&mut tasks, Task::Eval(if is_truthy(&c) { t } else { e }))?; }
+            Task::AssignApply(op, vid) => {
+                let rhs = pop_v(&mut vals)?;
+                let out = match op {
+                    AssignOp::Eq => { vars[vid as usize] = rhs.try_clone(budget)?; rhs }
+                    AssignOp::Bin(bop) => {
+                        let res = apply_arith(bop, to_num(&vars[vid as usize]), to_num(&rhs));
+                        vars[vid as usize] = Val::Num(res);
+                        Val::Num(res)
+                    }
+                };
+                push_v(&mut vals, out)?;
+            }
+            Task::CommaNext(r) => { let _ = vals.pop(); push_t(&mut tasks, Task::Eval(r))?; }
+        }
+    }
+    pop_v(&mut vals)
+}
+
+fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, budget: &Budget) -> Res<()> {
+    match v {
+        Val::Uninit => Ok(()),
+        Val::Str(s) => out.try_extend_from_slice(s.as_slice()).map_err(Fail::Mem),
+        Val::Num(n) => {
+            if n.is_infinite() {
+                return out.try_extend_from_slice(if *n > 0.0 { b"Infinity" } else { b"-Infinity" }).map_err(Fail::Mem);
+            }
+            if *n == f64_trunc(*n) && n.abs() < 1e16 {
+                let s = f64_to_js_text(if *n == 0.0 { 0.0 } else { *n }, budget).map_err(Fail::Mem)?;
+                return out.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem);
+            }
+            let mut noop = |_: u64| Ok(());
+            let formatted = format_awk_printf(ofmt, &[AwkArg::Num(*n)], 16 << 20, budget, &mut noop).map_err(|e| match e {
+                FormatLimitKind::Mem(m) => Fail::Mem(m),
+                _ => Fail::Mem(MemError::Overflow),
+            })?;
+            out.try_extend_from_slice(formatted.as_slice()).map_err(Fail::Mem)
+        }
+    }
+}
+
+pub(crate) fn execute(budget: &Budget, prog: &Program) -> Res<KBytes> {
+    let mut vars: KVec<Val> = KVec::with_capacity_in(prog.vars.len(), budget).map_err(Fail::Mem)?;
+    let init: [&[u8]; 3] = [b" ", b"\n", b"%.6g"];
+    for i in 0..prog.vars.len() {
+        let v = match init.get(i) {
+            Some(b) => Val::Str(bytes_in(b, budget).map_err(Fail::Mem)?),
+            None => Val::Uninit,
+        };
+        vars.try_push(v).map_err(Fail::Mem)?;
+    }
+    let mut out = KBytes::new_in(budget);
+    for &(start, count) in prog.begins.iter() {
+        for stmt in &prog.stmts.as_slice()[start as usize..start as usize + count as usize] {
+            match *stmt {
+                Stmt::Expr(eid) => { let _ = eval_expr(budget, prog, vars.as_mut_slice(), eid)?; }
+                Stmt::Print(pstart, pcount) => {
+                    let mut evaluated: KVec<Val> = KVec::with_capacity_in(pcount as usize, budget).map_err(Fail::Mem)?;
+                    for &eid in &prog.print_args.as_slice()[pstart as usize..pstart as usize + pcount as usize] {
+                        let v = eval_expr(budget, prog, vars.as_mut_slice(), eid)?;
+                        evaluated.try_push(v).map_err(Fail::Mem)?;
+                    }
+                    let (ofs, ors, ofmt) = (to_bytes(&vars[0], budget)?, to_bytes(&vars[1], budget)?, to_bytes(&vars[2], budget)?);
+                    for (i, v) in evaluated.iter().enumerate() {
+                        if i > 0 { out.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
+                        print_val(v, ofmt.as_slice(), &mut out, budget)?;
+                    }
+                    out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)?;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exp_f64_high_exponent_k1024() -> Result<(), &'static str> {
+        let mid = exp_f64(709.5);
+        if !mid.is_finite() || mid <= 1.3e308 || mid >= 1.4e308 {
+            return Err("exp_f64(709.5) out of expected finite range");
+        }
+        let near = exp_f64(709.7827);
+        if !near.is_finite() || near <= 1.7e308 {
+            return Err("exp_f64(709.7827) should be finite near f64::MAX");
+        }
+        if !exp_f64(709.7828).is_infinite() {
+            return Err("exp_f64(709.7828) should overflow to infinity");
+        }
+        Ok(())
+    }
+}

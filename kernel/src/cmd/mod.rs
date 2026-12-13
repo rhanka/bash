@@ -7,6 +7,7 @@ use crate::mem::{Budget, KBox, KBytes, KChunks, KVec, MemError, MemResult};
 use crate::util::bytes_in;
 use crate::util::Env;
 
+pub(crate) mod awk;
 pub(crate) mod sed_core;
 pub(crate) mod support;
 
