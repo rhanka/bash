@@ -1,0 +1,9 @@
+{
+  "engine": { "executionLimits": { "maxStringLength": 256 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4-fix/04b-concat-limit-diagnostic",
+  "steps": [
+    { "script": "awk 'BEGIN { x = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"; print x x }'" }
+  ],
+  "title": "string concatenation over maxStringLength reports the doubled awk prefix"
+}
