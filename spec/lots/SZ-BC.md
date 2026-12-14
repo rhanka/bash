@@ -517,8 +517,7 @@ type and is a subset of the `k.*` services of SZ 4.2. The spike's current trait 
 - `echo`, `true`, `false` and `pwd`, today matched by string comparison inside `sh2`, are called like every
   other command. Lookup is one sorted table (SZ R9).
 - **Link with B1.** A family is reached from the same command entry: in spike B1 `cmd/grep.rs` hands the
-  call to `kdispatch`. `sh2` therefore needs no knowledge of families, and lot BC-9 checks it on a merge of
-  the two spikes.
+  call to `kdispatch`. The optional BC-9 study can test this link on a merge of the two spikes.
 
 ### 4.7 Corrections to stages A and B (stage C-exec)
 
@@ -610,7 +609,7 @@ keep everything else equal along the chain: the functions of `A_prog` are retain
   strings from a seeded generator. Required: no trap, no kernel error on any script input, memory
   under the configured limit. The fixed inputs, the generator, its seed and the assertions are committed
   by lot BC-1, before any stage C code, and sit under the judges tag (7.1). The set runs in every lot from
-  BC-5 on; lot BC-10 runs it at the freeze tag and adds nothing to it.
+  BC-5a on. BC-10 runs it at the freeze tag and adds nothing to it.
 
 ## 5. Measurement protocol
 
@@ -772,7 +771,7 @@ the premise of Z1. The stub cannot pass or fail a size row.
   `s_AB`, `s_BC` and `s_CD`.
 - **Fit tag.** The CI run that closes lot BC-6 computes `rho`, `n_A` and `c_A`. They are committed in the
   fit file with the sha256 of the nine modules they come from (`C[n]`, `N[n]` and `N*[n]` for n in A, B
-  and C), under the tag `sz-bc-fit`, before lot BC-7 starts.
+  and C), under the tag `sz-bc-fit`, before BC-7 or BC-8a starts.
 - **Hold-out.** `n_D_pred = n_A + rho x (c_D - c_A)` and `e_D = (n_D - n_D_pred) / (n_D_pred - n_A)`.
 - **Hold-out integrity.** Stages D and P are additive: every line of lots BC-7, BC-8a and BC-8b is compiled
   only under `sh2-d` or `sh2-p`, and no code of stages A to C changes after the fit tag. The proof is on
@@ -839,14 +838,14 @@ the removal of the snapshot (OD12).
     Only a parity build of the browser graph can establish the package result.
 - **`P_cold`.** `P_cold` = eager JS + core. `sh2` is compiled Rust in the core: no part of it is assumed
   lazy. Program images are counted in the core, inside every measured file of the chain, unless the pack
-  probe of lot BC-8c measures a lazy pack: its file size, the bytes duplicated between the eager image and
-  the pack, and the first-use time. Without the probe, any lazy-pack saving reads `unproven`.
-- **Combined build (lot BC-9).** A merge of `spike/sz-bc` and `spike/sz-b1`: `grep` runs from `sh2` through
+  optional BC-8c study measures a lazy pack, its file size, the bytes duplicated between the eager
+  image and the pack, and the first-use time. Without the probe, any lazy-pack saving reads `unproven`.
+- **Combined build (optional BC-9).** On a merge of `spike/sz-bc` and `spike/sz-b1`, `grep` runs from `sh2` through
   the interface into the `re` family. Report the gzip-9 size of the combined core and each family file,
   with test-only `tp` identified, and M4 `grep -c`. For the SZ budget, sum the JS graph, the combined core and
   each shipped family once, then account for missing parity commands and reserve as separate terms. Count
-  both regex copies for as long as both are linked. If the merge cannot be built inside the lot cap, the
-  rows read `unmeasured` with the reason.
+  both regex copies for as long as both are linked. Record `unmeasured` until the owner commissions
+  this study after DP-BC. Neither optional study affects an interpreter or program verdict.
 
 ### 5.6 Speed
 
@@ -955,8 +954,8 @@ The size of memory 0 after the exec is reported with them.
 
 ### 5.8 Replay and named-build rules
 
-- **Replay.** The 120 ids pass on `sh2` at stage B once lot BC-5 closes, and in every later lot (point
-  PT13).
+- **Replay.** Classify the 120 ids under PT13 before KA. Require each one on `sh2` from its first
+  eligible stage, including A in BC-5a and B in BC-5. Preserve the exclusion reasons and counts.
 - **EVOL D4.** Its existing acceptance tests are replayed with `sh2` selected (SZ 6.3).
 - **Rule counts.** `ruleCounts` and `countPanicSites` of the base commit run on the named feature build. The
   ceilings of `size-budget.json` hold (r1 49, r3 61, r4 3,599, r5 6, r6 21, r10 266), and no function of
@@ -1185,10 +1184,11 @@ A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner 
   CI loads them by immutable commit, independently of the candidate (SZ 8.1). Pin KR and the
   thresholds in BC-2r. At BC-2c `sz-bc-size-judges` adds the corpus, expectations, adversarial
   inputs, generators, seeds, assertions, reducer and runner. BC-3 adds only timing judges and
-  BC-3h adds the heap checks to form `sz-bc-judges`. Verify preceding hashes at each addition and
-  rerun earlier checks with the final judges. A change requires a new owner-reviewed tag and
-  remeasurement of affected results. The only append-only exceptions are pins with causes (5.2)
-  and failing fresh-seed scripts. Neither edits an existing case.
+  BC-3h adds the heap checks to form `sz-bc-judges`. If P is planned, include the exclusive-command
+  analysis and common-map tools in the size judges before any replacement measurement. Verify
+  preceding hashes at each addition and rerun earlier checks with the final judges. A change
+  requires a new owner-reviewed tag and remeasurement of affected results. The only append-only
+  exceptions are pins with causes (5.2) and failing fresh-seed scripts. Neither edits an existing case.
 - **Fit tag.** The conductor sets `sz-bc-fit` when lot BC-6 closes, on the commit of the fit file (5.4).
 - **Freeze tag.** The conductor sets `sz-bc-freeze` on `spike/sz-bc` under the conditions of 7.4, which
   depend on the tracks that are complete and not on a fixed list of lots. After it, no file of `sh2`
@@ -1221,9 +1221,9 @@ use the same base and the protocol of section 5. Checkpoints are evaluated on va
 
 | Lot | Starts after | Cap | Deliverable and exit check |
 |---|---|---:|---|
-| BC-2r | BC-0, 1, 2a, 2b and EX2 | 300 | Spike CI workflow, ratified thresholds and paired control. Check default identity, retention and both uncut files on the 40 eligible hand cases of A. KR |
+| BC-2r | BC-0, BC-1, BC-2a, BC-2b and EX2 | 300 | Spike CI workflow, ratified thresholds and paired control. Pin the 40 eligible A hand cases. Check default identity, retention and both uncut files on them. KR |
 | BC-2f | BC-2r | 450 | Fix the runner, function keys and closure diagnostics. Assert actual fuel, repeats, cumulative case IDs, distinct colliding names, a forced cut above 255 and the pin limits |
-| BC-2c | BC-2f | 400 | Current VM only. Full 5.2 replay and closure, PT1–PT8 as applicable, PT16, `K0u`, `K0r`, `C[A..D]`, optimized stub diagnostics and the 5.5 ledger. KA |
+| BC-2c | BC-2f | 400 | Current VM only. Full 5.2 replay and closure, PT1–PT8, PT13, PT16, `K0u`, `K0r`, `C[A..D]`, optimized stub diagnostics and the 5.5 ledger. Test replacement modes on fixtures. KA |
 | BC-4d | BC-2c, BC-4a | 450 | Prove the driver before expanding it. Through the facade select real `sh2`, run `echo`, suspend `cat` on a mount and resume. Prove PT10, PT11, PT15, PT20 and linked feature code |
 | BC-4r | BC-4d | 600 | Bound preflight and long expansions, use configured limits and arena marks. Replay BC-0 rejections, 1 MiB word and 100,000 tokens at all fuels. Check overflow and zero non-command overrun |
 | BC-4b | BC-4r | 750 | Complete 4.6, variable store and `grep`. Remove hard-coded commands. Check 4.5 including polls, epochs, suspension, counting-mode work, registry step table and Q12 |
@@ -1235,7 +1235,7 @@ use the same base and the protocol of section 5. Checkpoints are evaluated on va
 | BC-6 | BC-6a, BC-3h | 750 | Remaining C grammar of 3.2. Pass C, freeze the nine fit modules and parameters. KC |
 | BC-7 | BC-6 | 1,200 | D only under `sh2-d`. Pass D, compare all nine hashes and report hold-out status, `e_D` when defined, and `SAVE_D` |
 | BC-8a | BC-6, if P selected | 950 | Under `sh2-p`, assembler, image, shared machinery and probe. Check every shared opcode, absence of dedicated opcodes and P0 cases. Two builds cannot establish `F_P` |
-| BC-8b | BC-8a | 900 | `wc`, `cut`, exclusive `A_x` by call graph and all six builds on one map. Pass P, probe and `KCOUNT` checks of 4.8, verify `A_prog` and the 5.3 identity |
+| BC-8b | BC-8a | 900 | `wc`, `cut`, confirm exclusive `A_x` by call graph and run all six builds on one map. Pass P, probe and `KCOUNT` checks of 4.8, verify `A_prog` and the 5.3 identity |
 | BC-10 | freeze (7.4) | 400 | Three CI jobs, fresh seed, adversarial set, rules, all gates and rows for complete tracks, records for all others |
 
 Run BC-3h and BC-6a in parallel on disjoint sampler and grammar paths. Give cheap builders
@@ -1284,14 +1284,13 @@ The existing lot reports remain part of the cost record (7.1).
 
 ### 7.4 Finalization per track
 
-The freeze tag and lot BC-10 require the merged lots of each complete track, the combined build lot BC-9,
-and a recorded disposition for each remaining unmerged lot.
+The freeze tag and BC-10 require the merged lots of each complete track and a disposition for every
+remaining unmerged lot. Record the move of BC-8c and BC-9 out of this experiment as two skips.
 
 - **Track file.** `proto/bc/reports/tracks.md`, committed by lot BC-0 and append-only afterwards. Its
-  first entry is the plan: the tracks that the owner's answers to Q5 and Q7 put in the experiment. The
-  interpreter track is always in the plan, since programs run on its loop. A program track that the plan
-  leaves out is `not run`. Under Q5 (c) the plan ends at KB: both tracks are stopped there, whatever KB
-  reads, by a stop record that names the plan.
+  first entry preserves the original plan. An owner-approved revision 8 entry names the active tracks
+  (Q5, Q7) and superseded stops. The interpreter is always planned. An omitted program track is
+  `not run`. Under Q5 (c) record a stop for every active track at KB even if the readings pass.
 - **Stop record.** One entry per stop: the checkpoint, the tracks stopped, the condition with its
   measured values, their CI runs and the commit, and the lots omitted or halted. The owner choice of 7.3
   is appended when it is made. A decision to continue names the record and the tracks that it restarts;
@@ -1320,29 +1319,27 @@ and a recorded disposition for each remaining unmerged lot.
 
 | Track | Stages | Closing lots | Stopped by |
 |---|---|---|---|
-| interpreter | A to D | BC-7 | KA, KB, KC, KD |
-| programs | P on C | BC-6 and BC-8c | KA, KB, KP |
+| interpreter | A to D | BC-7 | KR, KA, KS, KB, KC |
+| programs | P on C | BC-6 and BC-8b | KR, KA, KS, KB |
 
-A closing lot brings the lots that it depends on (7.2): BC-7 needs BC-6, and BC-8c needs BC-8b, BC-8a and
-BC-5. Lot BC-9 belongs to no track: it is required whenever a tag is set, and its exit gate admits
-`unmeasured` with the reason.
+Both tracks require all shared lots through BC-6. P also requires BC-8a and BC-8b. A restart
+of P alone must still complete the shared lots and all inherited checks of 7.2.
 
 - **Freeze tag.** The conductor sets `sz-bc-freeze` when the three conditions hold:
   1. every track of the plan is `complete` or `stopped`, and at least one is `complete`;
-  2. lot BC-9 is merged;
-  3. every lot from BC-0 to BC-9 is merged, or has an active `skipped` or `abandoned` disposition and no
+  2. every complete track has passed its exit checks, including all transitive dependencies and
+     the checks transferred from inherited work;
+  3. each unmerged pre-freeze lot has an active `skipped` or `abandoned` disposition and no
      complete track depends on it.
 
 | Interpreter | Programs | Cause | Dispositions of unmerged lots | Merged before the tag |
 |---|---|---|---|---|
-| `complete` | `complete` | — | none | BC-7, BC-8c, BC-9 |
-| `complete` | `not run` | Q5 (b) or Q7 (b) | BC-8a, BC-8b, BC-8c `skipped` | BC-7, BC-9 |
-| `complete` | `stopped` | KP | BC-8c `skipped` if unstarted, `abandoned` if started and the owner stops its work | BC-7, BC-8b, BC-9 |
-| `complete` | `stopped` | BC-8b fails its exit gate and the owner stops the program track | BC-8b `abandoned`, BC-8c `skipped` | BC-7, BC-9 |
-| `stopped` | `complete` | KC; or KB, with the program track alone restarted by the owner | BC-7 `skipped` if unstarted, `abandoned` if started and the owner stops its work | BC-6, BC-8c, BC-9 |
-| `stopped` | `complete` | BC-7 fails its exit gate and the owner stops the interpreter track | BC-7 `abandoned` | BC-6, BC-8c, BC-9 |
-| `stopped` | `complete` | KD | none: BC-7 is merged, and its code stays under `sh2-d` | BC-7, BC-8c, BC-9 |
-| `stopped` | `stopped` or `not run` | KA or KB; KC or KD with KP, Q5 (b) or Q7 (b); Q5 (c) | entries for unmerged lots follow the rules above | no freeze tag |
+| `complete` | `complete` | both reached | only the two optional skips above | BC-7, BC-8b |
+| `complete` | `not run` | Q5 (b) or Q7 (b) | also skip BC-8a and BC-8b | BC-7 |
+| `complete` | `stopped` | owner stops P after BC-8b fails | preserve BC-8b as `abandoned` | BC-7, BC-8a |
+| `stopped` | `complete` | KC or P alone restarted before D | skip unstarted BC-7 | BC-6, BC-8b |
+| `stopped` | `complete` | owner stops interpreter after BC-7 fails | preserve BC-7 as `abandoned` | BC-6, BC-8b |
+| `stopped` | `stopped` or `not run` | no complete track | record all omissions and abandoned lots | no freeze tag |
 
 - **What the tag measures.** The gates of 6.1 and the rows of 6.2 and 6.3 of each complete track, and no
   verdict quantity of another track. The fresh-seed set draws its scripts for the complete tracks only
@@ -1378,7 +1375,7 @@ kernel/src/mem/budget.rs             the sampler call after a budget update, und
 proto/bc/corpus/**                   cases, generator, fixtures, replay list
 proto/bc/tools/**   proto/bc/test/** Node tools (reducer, harness, assembler) and node:test suites
 proto/bc/reports/**                  lot reports, thresholds file, track file, fit file, verdict
-.github/workflows/sz-bc.yml          lot BC-2c onward, only under exception EX2 (question Q2)
+.github/workflows/sz-bc.yml          lot BC-2r onward, only under exception EX2 (question Q2)
 ```
 
 - **The default build is the proof of isolation.** Every kernel change is under `cfg(feature = "sh2")` or
@@ -1396,8 +1393,8 @@ proto/bc/reports/**                  lot reports, thresholds file, track file, f
 - **Exception EX2.** `.github/workflows/**` is an owner-protected path (SZ 8.1, OD13). One new workflow
   file runs only for pull requests into `spike/sz-bc` and for its draft PR: reason, CI evidence; impact, one
   job on spike PRs; rollback, the file disappears with the unmerged branch. Without owner approval the
-  experiment stops at lot BC-2c.
-- **Lot BC-9** works on a separate branch, `spike/sz-bc-b1`, a merge of the two spikes, under the scope of
+  experiment stops before BC-2r.
+- **Optional BC-9** uses a separate branch, `spike/sz-bc-b1`, a merge of the two spikes, under the scope of
   the B1 branch file. Nothing of B1 enters `spike/sz-bc`.
 - **Not shipped.** `package.json` `files` is unchanged, so nothing under `proto/` can reach the tarball.
 
@@ -1414,7 +1411,7 @@ proto/bc/reports/**                  lot reports, thresholds file, track file, f
 | PT7 | The twin optimized with names kept shows the same functions of `R` in every module of a comparison | list the functions that differ; the comparison is invalid (EV3) until the construct is repaired |
 | PT8 | Before optimization, the body bytes kept by the block-level reduction are a subset of those kept when every function whose entry ran is kept whole. This is an inclusion of bytes, counted raw; the gzip sizes of the two are reported and no order between them is assumed | a block-level byte outside the function-level set is a tool defect: fix before KA |
 | PT9 | `spike/sz-c0` rebases on `main` with conflicts confined to `fiber.rs` and `fiber/syntax.rs` | report the conflicts; the rebase stays uncounted only if `sh2.rs` is unchanged by it |
-| PT10 | Today's commands can be driven through `CommandSpec::start` and `CmdFrame::resume` with no interpreter type in the interface | list the types that leak; the list is a finding against the C0 freeze, and BC-4b stops |
+| PT10 | Today's commands can be driven through `CommandSpec::start` and `CmdFrame::resume` with no interpreter type in the interface | List the types that leak and stop at the first affected lot, BC-4d or BC-4b |
 | PT11 | The reserved environment entry selects the interpreter with no ABI change | a first-line directive `#!sh2`, consumed by the fiber in feature builds |
 | PT12 | The bisection of 5.7 is monotonic, an exec that succeeds at a limit succeeds at every larger one, and its result equals the sampled `B` | report the scripts for which it does not hold; they have no heap row (5.7) |
 | PT14 | The final tree of the in-kernel VFS can be read after an exec through `vfs.op` (`all-paths`, `read-file`) from the harness | each file case names the paths to observe, read back by a second exec of `cat` with the current VM selected |
@@ -1424,8 +1421,8 @@ proto/bc/reports/**                  lot reports, thresholds file, track file, f
 | PT18 | In `K[M]`, `usage()` arms the sampler and a reserved entry of the result environment carries its readings, with no ABI change; the top-level budget of the exec can be registered from `fiber.rs` | arm the sampler at the first allocation after `usage()` returns; carry the readings in a trace event of the feature build |
 | PT19 | A stage build is byte-identical at the fit tag and at the freeze tag when only code under `sh2-d` or `sh2-p` was added in between | none: the hold-out is void (5.4). The lot reports the first section that differs, as a diagnostic for the owner decision on a new hold-out |
 | PT21 | In `K[M]` the sampler keeps the set of the blocks allocated since arming in memory that the counter `a` does not see, and `Budget::charge` and `Budget::release` call the sampler | keep the set and the two calls in the instrumented module of 5.2, as in the fallback of PT17; a script whose identity `da = x - p` fails has no heap row |
-| PT20 | With `sh2` selected, `should_yield` is a test of the tick count against the slice end that charges nothing, obtained from `fiber.rs` alone: today `CmdCtx::should_yield` calls `Fiber::tick`, which consumes one fuel credit | report the call path that needs a change under `kernel/src/cmd/`; lot BC-4b stops, and the change goes to the owner with Q12 |
-| PT13 | Each of the 120 replay ids lies inside stage B | an id outside stage B is listed and required at the first stage that contains it; an id outside stage D is replaced in the branch file before BC-5, with the reason |
+| PT20 | With `sh2` selected, implement the free yield test of 4.5 in `fiber.rs` alone, including full observability buffers | Stop in BC-4d if this requires a command change. Record the call path for Q12 |
+| PT13 | Each of the 120 replay ids lies inside stage B | List each later id and require it at its first eligible stage. Replace any outside D with justification before the size judges are pinned |
 
 ## 10. Risks
 
@@ -1446,14 +1443,14 @@ proto/bc/reports/**                  lot reports, thresholds file, track file, f
 | K13 | Bytes duplicated between an eager image and a lazy pack | U | pack probe of BC-8c; otherwise `unproven` (5.5) |
 | K14 | Compilation escapes the budgets, an effect precedes its test, or a quantum is charged twice | U | resumable compilation (4.4); quanta, reservation before each quantum and test before effect (4.5); the tick bound and the independent work bound, command polls included |
 | K15 | `sh2` and its corpus come from the same lanes: the corpus may fit the code | U | fresh-seed set; committed parity cases as replay; hold-out stage fixed before the code |
-| K16 | The fresh-seed set finds a defect at the very end, and every quantity is measured again | U | zero unexplained mismatch (6.1); at most two repair cycles before the owner is asked; generated set G run in every lot from BC-5 |
+| K16 | A fresh-seed defect forces remeasurement | U | Zero unexplained mismatches (6.1), at most two repair cycles before owner review, G in every applicable lot from BC-5a |
 | K17 | One module for `sh2` and `cur` hides a cost that only a separate module shows | E | `new-only` and `new-only*` against `cur-only` for M1, M2 and M5; `cur-only / base` reported as the effect of pruning |
 | K18 | The spike grows into the rewrite without a decision | — | caps and checkpoints of section 7; question Q8 |
 | K19 | Threshold Z1 rests on an estimate of today's interpreter in the file (212,600 B) | E | KA sets it against the stub reading before any size of `sh2` exists; the owner re-ratifies beyond 15 % |
-| K20 | The explicit-stack front end costs more bytes or more lines than the spike's recursive emitter | U | it is inside `n_n` from stage A on; cap of BC-4a; opcode and frame counts reported |
+| K20 | The explicit-stack front end overran the cap while key checks remained open | L | Record the original cost, separate BC-4d, BC-4r and BC-4b, report opcode and frame counts and charge the full machine at KS |
 | K21 | `cut` and `wc` do not represent the plain-command families | U | `go` of the program track limited to the two commands (6.4); hold-out of 6.5 before any allocation changes |
-| K22 | The retention construct or the pruned current interpreter distorts a whole-file difference | U | control of 5.3; same construct in every module; second reading with `N*[n]` |
-| K23 | A repair of stage A to C code after the fit tag voids the hold-out, and Z1 stays `open` | U | generated set G and the adversarial set run in every lot from BC-5; stages D and P additive under their features; a new hold-out stage by owner decision (5.4) |
+| K22 | Retention or pruning distorts the comparison | U | Paired KR control, PT7 and PT8 at KA, second reading with `N*[n]`, collision checks in BC-2f |
+| K23 | A repair of A to C after the fit tag voids the hold-out and leaves Z1 `open` | U | G and the adversarial set from BC-5a, additive D and P features, new hold-out by owner decision (5.4) |
 | K24 | A Rust command works for a whole step before the slice end or the work limit is tested, its step has no constant bound, or it works on after a positive yield check | M (read, `cut`) | composite bound, yield discipline and step table of 4.5; work limit tested per charge, never per poll; identical with the current VM; owner ruling Q12; routines of stage P have no such step |
 | K26 | A heap gap escapes the sampler: it opens at a budget update, or a release of earlier memory hides it in the net growth | U | a sample after every update of either counter; block set with `x` and `p`; identity `da = x - p` as a control (5.7) |
 | K25 | The probe routine and the retained machinery raise `F_P` above what two commands need | E | by design: `F_P` prices the whole shared machinery; the probe's image bytes are reported |
@@ -1465,18 +1462,18 @@ proto/bc/reports/**                  lot reports, thresholds file, track file, f
 
 | Id | Question | Options | Recommendation |
 |---|---|---|---|
-| Q1 | Thresholds of section 6, including the 171,000 B saving of Z1 | (a) as proposed, re-ratified at KA if the stub reading is more than 15 % away from 212,600 B; (b) the example values only: 25 % and 10 % on every row; (c) other values | (a), ratified with this spec |
-| Q2 | Evidence for the verdict | (a) one new workflow on the spike branch under exception EX2; (b) lane-machine runs accepted for this spike only | (a): SZ 8.1 stays intact |
-| Q3 | Content of the stages, if KA fails | (a) widen stage D or merge two stages; (b) accept a lower coverage: Z1 can then be `open` at best; (c) stop | (a) |
+| Q1 | Retain section 6 and adopt the paired KR control and stops in 7.3? | (a) Yes, with a new review if the KA stub differs from 212,600 B by over 15 %. (b) Revise before measurement | (a) |
+| Q2 | Authorize the spike workflow under EX2? | (a) Yes, from BC-2r. (b) Stop before KR | (a) keeps SZ 8.1 intact |
+| Q3 | If KA fails, change stages or stop? | (a) Define new stages and judges, then recalibrate. (b) Stop | (b) unless a missing denominator has an identified remedy |
 | Q4 | Pipeline model of a rewrite | (a) sequential buffered stages as today; (b) concurrent stages with back-pressure | (a): today's model, and no scheduler in the loop |
-| Q5 | Budget of the experiment | (a) sixteen lots, at most 9,600 lines, five checkpoints; (b) interpreter track only: 8,000 lines; the program track is `not run`, and its three lots have skip records (7.4); (c) stop at KB: 5,600 lines; no track is complete and no verdict of section 6 exists (7.4), so OD5 is decided on the preliminary rows of stages A and B | (a) |
+| Q5 | Additional budget, released by checkpoint (7.2) | (a) Both tracks up to 10,100 lines. (b) Interpreter only up to 8,250. (c) Stop at KB after at most 4,650, preliminary results only | (b) with at most 300 to KR and 1,150 through KA |
 | Q6 | Relation to G-C0 and G-B1 | (a) this lot replaces the open criteria of G-C0, and G-B1 continues in PR #93; (b) G-C0 is judged first on the SZ 6.4 formula | (a): the SZ 6.4 basis is a function list |
-| Q7 | Program track | (a) run it; (b) drop it: the track is `not run` (7.4), and commands are Rust families, as SZ plans | (a): it is the subject of the owner decision of 10/12 |
+| Q7 | Keep P in the plan? | (a) Run on C under Q5 (a). (b) Record `not run` with skips for BC-8a and BC-8b. Keep Rust families pending new evidence | (b) for the shortest interpreter verdict |
 | Q8 | After a `go` | (a) `spike/sz-bc` seeds the SZ slices C1 to C6 under a new plan; (b) rewrite from the findings, spike discarded | decide at DP-BC |
-| Q9 | Approved parity PRs (about 25 commands, +65,000 B) during the test | (a) continue on the current core; (b) pause until DP-BC | (b) for commands not yet started |
+| Q9 | Parity development during the study | (a) Continue on main. (b) Pause until DP-BC | (a) with an isolated base and a separate parity ledger (5.5) |
 | Q10 | PR #95 | (a) keep it as the record of stage B and correct the units of its body; (b) close it in favour of `spike/sz-bc` | (a) |
 | Q11 | Program hold-out of 6.5, after a `go` of the program track | (a) open `SZ-BC-PH` with two commands chosen by the owner; (b) keep the families in Rust and adopt programs for no further command | decide at DP-BC |
-| Q12 | Step of today's Rust commands (4.5): a `run` can pass its fuel by one command step, and a command can work for one step before its charge is tested; the count itself never passes `maxWorkUnits`. A command that breaks the yield discipline is listed too | (a) approve this bounded overshoot for the experiment, with the step table of lot BC-4b in the verdict; (b) require a constant step bound first: the commands are changed on `main` before lot BC-5 | (a): the step is today's behaviour with either interpreter, and `kernel/src/cmd/` is outside the experiment |
+| Q12 | Accept one Rust command step of native work beyond a slice (4.5)? | (a) Review the BC-4b step table and rule explicitly on any misses. (b) Require a constant bound on main and recalibrate | (a) for the study only. No exception to `maxWorkUnits` or the 16-tick quantum |
 
 ### 11.2 Amendments to SZ, applied only by an owner decision at DP-BC
 
