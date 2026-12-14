@@ -1,0 +1,8 @@
+{ "id": "l16a2/17-unicode", "title": "Unicode case expansions, final sigma and -iu/-ic context with unterminated tail", "tags": ["l16a2","diff","unicode","-i","-u","-c"], "cwd": "/"
+, "files": {"/u1":"Ä\nİ\nΟΣ\nK\nẞ\n","/u2":"ä\ni\u0307\nος\nk\nß\n","/sa":"AΣ\n","/sb":"aσ\n","/ca":"Alpha\nBETA\nGamma\nDELTA","/cb":"alpha\nEDIT\ngamma\ndelta"}
+, "steps": [
+  {"script":"diff -i u1 u2"},
+  {"script":"diff -i sa sb"},
+  {"script":"diff -iu ca cb"},
+  {"script":"diff -ic ca cb"}
+]}

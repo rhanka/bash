@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/alias-expand-coverage-assign",
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias d=declare; d x=$(echo sub); echo rc:$? x:$x; d y $(echo sub2); echo rc:$?; alias dr='declare -r'; dr z=$(echo sub3); echo rc:$? z:$z"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "alias expansion coverage: assignment-builtin splice preserves operand substitution hits exactly once"
+}

@@ -53,6 +53,6 @@ test("stdin: `-` is always an operand, and a script without files reads stdin", 
   await run("sed -n '$p' - < a.txt", { out: "three\n" });
   // Standard input is drained by the first `-`, like the reference.
   await run("sed p - - < a.txt", { out: "one\none\ntwo\ntwo\nthree\nthree\n" });
-  // `-` is not a script: `a.txt` is one, and the `a` command is S2.
-  await run("sed - a.txt", { err: "sed: invalid command: a\n", code: 1 });
+  // `-` is not a script: `a.txt` is one, so `a` appends the rest of its own name to every line.
+  await run("sed - a.txt", {});
 });

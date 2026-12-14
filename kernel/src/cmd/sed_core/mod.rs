@@ -31,16 +31,46 @@ pub(crate) struct Sub {
     pub(crate) print: bool,
 }
 
+/// The two sets of a `y` command, as ranges in the program arena (§5.2).
+#[derive(Clone, Copy)]
+pub(crate) struct Translit {
+    pub(crate) from: (u32, u32),
+    pub(crate) to: (u32, u32),
+}
+
 /// What a command does once its address matched.
 #[derive(Clone, Copy)]
 pub(crate) enum Op {
     Sub(Sub),
     Print,
+    /// `P`: the pattern space up to its first newline.
+    PrintFirst,
     Delete,
+    /// `D`: as `d` without a newline, else drop the first line and restart without reading.
+    DeleteFirst,
     Quit { silent: bool },
     /// Index of the command after the matching `}`.
     Group { end: usize },
     Exchange,
+    HoldSet,
+    HoldAppend,
+    GetSet,
+    GetAppend,
+    Next,
+    NextAppend,
+    /// Branch targets are command indices; `b` with no label targets the end of the script.
+    Branch { target: usize },
+    BranchSubst { target: usize },
+    BranchNoSubst { target: usize },
+    Label,
+    Zap,
+    /// `a`, `i` and `c` text: a range in the program arena, written where §5.4 says.
+    Append((u32, u32)),
+    Insert((u32, u32)),
+    Change((u32, u32)),
+    Translit(Translit),
+    Number,
+    List,
 }
 
 #[derive(Clone, Copy)]
@@ -56,8 +86,10 @@ pub(crate) struct Program {
     pub(crate) cmds: KVec<Cmd>,
     /// Pattern texts in compilation order, with their ignore-case flag.
     pub(crate) pats: KVec<KBytes>,
-    /// The replacement text of every `s` command, appended in parse order.
-    pub(crate) reps: KBytes,
+    /// The bytes a command keeps outside its text: the replacement of every `s` command, the
+    /// text of `a`, `i` and `c`, the two sets of `y` and the label names, appended in parse
+    /// order. Commands hold ranges into it, so `Op` stays a plain `Copy` value.
+    pub(crate) text: KBytes,
     pub(crate) icase: KVec<bool>,
     pub(crate) slots: usize,
     /// Some address or `s` uses the empty regex.
@@ -69,15 +101,15 @@ impl Program {
     /// An empty program, replaced by the parser before the first cycle.
     pub(crate) fn empty(b: &Budget) -> Self {
         Self {
-            cmds: KVec::new_in(b), pats: KVec::new_in(b), reps: KBytes::new_in(b),
+            cmds: KVec::new_in(b), pats: KVec::new_in(b), text: KBytes::new_in(b),
             icase: KVec::new_in(b), slots: 0, needs_empty: false, quiet: false,
         }
     }
 
-    /// The replacement bytes of `range`, empty when the range is outside the arena.
-    pub(crate) fn rep(&self, range: (u32, u32)) -> &[u8] {
+    /// The bytes of `range` in the arena, empty when the range is outside it.
+    pub(crate) fn slice(&self, range: (u32, u32)) -> &[u8] {
         let start = range.0 as usize;
-        self.reps.get(start..start.saturating_add(range.1 as usize)).unwrap_or(b"")
+        self.text.get(start..start.saturating_add(range.1 as usize)).unwrap_or(b"")
     }
 
     /// Gives every owned buffer back (rule R10: the frame releases its state by hand).
@@ -86,11 +118,22 @@ impl Program {
         self.cmds.shrink_to_fit();
         self.pats.clear();
         self.pats.shrink_to_fit();
-        self.reps.clear();
-        self.reps.shrink_to_fit();
+        self.text.clear();
+        self.text.shrink_to_fit();
         self.icase.clear();
         self.icase.shrink_to_fit();
     }
+}
+
+/// The line a pending read must provide, and how the pattern space continues (§5.4).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadNext {
+    /// A fresh cycle: replace the pattern, PC 0, `substituted` and the counters cleared.
+    Cycle,
+    /// `n`: replace the pattern, resume at the successor PC, `substituted` cleared.
+    Replace,
+    /// `N`: append a newline and the line, resume at the successor PC.
+    Append,
 }
 
 /// Endpoint state of a stateful range (§5.3).
