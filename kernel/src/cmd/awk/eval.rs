@@ -280,8 +280,8 @@ impl<'a> State<'a> {
                         None => { push_span(&mut self.fields, last_end, hay.len())?; break; }
                         Some(sp) => {
                             search_at = if sp.end > sp.start { sp.end }
-                                else if search_at == hay.len() { hay.len() + 1 }
-                                else { search_at + next_utf8_recovery(&hay[search_at..]).1 };
+                                else if sp.end == hay.len() { hay.len() + 1 }
+                                else { sp.end + next_utf8_recovery(&hay[sp.end..]).1 };
                             push_span(&mut self.fields, last_end, sp.start)?;
                             last_end = sp.end;
                         }

@@ -839,6 +839,17 @@ mod tests {
     }
 
     #[test]
+    fn review_r1_zero_width_fs() -> Result<(), String> {
+        check_in(&[
+            ("BEGIN { FS=\"\\\\b\" } { print NF }", " a \n", (0, "3\n", "")),
+            ("BEGIN { FS=\"\\\\b\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\", \"[\" $4 \"]\" }", " a \n", (0, "3 [ ] [a] [ ] []\n", "")),
+            ("BEGIN { FS=\"\\\\B\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\" }", "ab cd\n", (0, "3 [a] [b c] [d]\n", "")),
+            ("BEGIN { FS=\"o*\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\" }", "foo bar\n", (2, "", "awk: start index out of bounds: 8\n")),
+            ("BEGIN { FS=\"\\\\b\" } { print NF }", "ab\n", (2, "", "awk: start index out of bounds: 3\n")),
+        ])
+    }
+
+    #[test]
     fn s3_regex_unicode_and_counters() -> Result<(), String> {
         check_in(&[
             ("/a\\/b/ { print \"hit:\" $0 }", "a/b\na-b\n", (0, "hit:a/b\n", "")),
