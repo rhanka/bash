@@ -7,6 +7,7 @@ use super::diff::{
 use super::{finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail};
 use crate::fiber::Outcome;
 use crate::mem::{KBytes, KVec, TryClone};
+use core::mem::ManuallyDrop;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "diff",
@@ -18,52 +19,57 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 const HELP: &str = "diff - compare files line by line\n\nUsage: diff [OPTION]... FILE1 FILE2\n\nOptions:\n      --normal      output a normal diff (default)\n  -u, --unified     output a unified diff\n  -c, --context     output a context diff\n  -q, --brief       report only whether files differ\n  -s, --report-identical-files  report when files are the same\n  -i, --ignore-case  ignore case differences\n      --version     output version information and exit\n      --help        display this help and exit\n";
 const VERSION: &str = "diff (just-bash)\n";
 
-/// Every buffer a `diff` run acquires, plus its resume cursor. The command frame *is* this struct,
-/// so a fibre that is cancelled or limit-stopped and therefore never resumes its frame (§4.1) still
-/// returns all of it through the ordinary drop glue; `release` only frees it earlier on Done/Err.
-struct DiffFrame {
+/// Every buffer a `diff` run acquires, plus its resume cursor. The frame keeps them in
+/// `ManuallyDrop` so that it needs no drop glue of its own (rule R10) and gives them back through
+/// `CmdFrame::release`, which the fibre calls before discarding a frame it will never resume
+/// (§4.1); `release` in `resume` only frees them earlier on the Done and Err paths.
+struct DiffOwned {
     sides: [DiffSide; 2], acq: DiffAcquire, prep: DiffPrep, stream: DiffStreamEq, edit: DiffEdit, render: DiffRender,
-    phase: u8, fold: bool,
 }
 
-impl DiffFrame {
+impl DiffOwned {
     #[inline(never)]
     fn release(&mut self) {
         self.sides[0].release(); self.sides[1].release();
         self.acq.release(); self.prep.release(); self.edit.release(); self.render.release();
     }
+}
 
+struct DiffFrame { owned: ManuallyDrop<DiffOwned>, phase: u8, fold: bool }
+
+impl DiffFrame {
     #[inline(never)]
     fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let o = &mut *self.owned;
         loop {
             match self.phase {
                 0 => {
-                    if let Some(p) = self.acq.poll(ctx, &mut self.sides, outcome.take())? { return Ok(p); }
-                    if self.acq.write_failure(ctx, &self.sides)? { return Ok(CmdPoll::Done(2)); }
-                    if self.acq.same_stdin { self.render.opts.equal = true; self.phase = 4; }
+                    if let Some(p) = o.acq.poll(ctx, &mut o.sides, outcome.take())? { return Ok(p); }
+                    if o.acq.write_failure(ctx, &o.sides)? { return Ok(CmdPoll::Done(2)); }
+                    if o.acq.same_stdin { o.render.opts.equal = true; self.phase = 4; }
                     else { self.phase = if self.fold { 2 } else { 1 }; }
                 }
                 1 => {
-                    let Some(eq) = self.stream.poll(ctx, &self.sides, self.fold)? else { return Ok(CmdPoll::Yield); };
-                    if eq || self.render.opts.brief {
-                        self.render.opts.equal = eq;
+                    let Some(eq) = o.stream.poll(ctx, &o.sides, self.fold)? else { return Ok(CmdPoll::Yield); };
+                    if eq || o.render.opts.brief {
+                        o.render.opts.equal = eq;
                         self.phase = 4;
                     } else {
                         self.phase = if self.fold { 3 } else { 2 };
                     }
                 }
                 2 => {
-                    if !self.prep.poll(ctx, &mut self.sides, self.fold)? { return Ok(CmdPoll::Yield); }
+                    if !o.prep.poll(ctx, &mut o.sides, self.fold)? { return Ok(CmdPoll::Yield); }
                     self.phase = if self.fold { 1 } else { 3 };
                 }
                 3 => {
-                    if !self.edit.poll(ctx, &self.sides, self.fold)? { return Ok(CmdPoll::Yield); }
-                    self.render.opts.equal = chg_count(&self.edit.changes) == 0;
+                    if !o.edit.poll(ctx, &o.sides, self.fold)? { return Ok(CmdPoll::Yield); }
+                    o.render.opts.equal = chg_count(&o.edit.changes) == 0;
                     self.phase = 4;
                 }
                 _ => {
-                    self.sides[0].release_keys(); self.sides[1].release_keys();
-                    return self.render.poll(ctx, &self.sides, &self.edit.changes);
+                    o.sides[0].release_keys(); o.sides[1].release_keys();
+                    return o.render.poll(ctx, &o.sides, &o.edit.changes);
                 }
             }
         }
@@ -74,8 +80,13 @@ impl CmdFrame for DiffFrame {
     #[inline(never)]
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         let res = self.drive(ctx, outcome);
-        if matches!(res, Ok(CmdPoll::Done(_)) | Err(_)) { self.release(); }
+        if matches!(res, Ok(CmdPoll::Done(_)) | Err(_)) { self.owned.release(); }
         res
+    }
+
+    #[inline(never)]
+    fn release(&mut self) {
+        self.owned.release();
     }
 }
 
@@ -138,13 +149,12 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let budget = ctx.live_budget();
     let fold = flags & 4 != 0;
     let st = match style { 2 => Style::Unified, 3 => Style::Context, _ => Style::Normal };
-    let frame = DiffFrame {
+    let owned = DiffOwned {
         sides: [DiffSide::new(budget, a), DiffSide::new(budget, b)],
         acq: DiffAcquire::new(), prep: DiffPrep::new(budget), stream: DiffStreamEq::new(), edit: DiffEdit::new(budget),
         render: DiffRender::new(budget, RenderOpts { style: st, brief: flags & 1 != 0, report_identical: flags & 2 != 0, equal: false }),
-        phase: 0, fold,
     };
-    finish_frame(ctx, frame)
+    finish_frame(ctx, DiffFrame { owned: ManuallyDrop::new(owned), phase: 0, fold })
 }
 
 #[cfg(test)]
@@ -188,14 +198,16 @@ mod tests {
         Ok(())
     }
 
-    /// §4.1: a fibre cancelled while a command frame is suspended must leak nothing. Both runs use
-    /// the same 40 000-byte pair; the second is cancelled on its first slice and then finishes its
-    /// script without the frame, so both must end on the same interpreter state.
+    /// §4.1: a fibre that resets or is dropped while a command frame is suspended must leak nothing.
+    /// Every run uses the same 40 000-byte pair and stops on the frame's first slice; the endings are
+    /// the completed run, `Fiber::cancel` (the reset path through `Fiber::finish`) and a dropped
+    /// fibre. Neither cancelled run may end above what the completed run leaves behind, which a
+    /// frame that holds its buffers without the release hook does not meet.
     #[test]
     fn cancellation_reclaims_the_suspended_frame() -> TRes {
         let big: Vec<u8> = (0..40_000usize).map(|i| b'a' + (i % 23) as u8).collect();
-        let (mut completed, mut cancelled) = (0u64, 0u64);
-        for cancel in [false, true] {
+        let mut seen = [0u64; 3];
+        for (slot, ending) in seen.iter_mut().zip(0..3u8) {
             let mut f = fiber_with(0, &[], |v| { wf(v, b"/big1", &big)?; wf(v, b"/big2", &big) })?;
             let live = f.live_budget().clone();
             let base = live.used();
@@ -206,20 +218,25 @@ mod tests {
             }
             let poll = { let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false }; super::start(&mut ctx, args).map_err(|e| format!("{e:?}"))? };
             chk(matches!(poll, super::CmdPoll::Yield), "suspended on the first slice")?;
-            if cancel {
+            if ending != 0 {
                 let _ = f.run(4);
                 chk(f.active.is_some(), "still suspended after the first slice")?;
-                f.active = None;
             }
-            let mut step = f.run(10_000);
-            for _ in 0..1_000 {
-                if matches!(step, Step::Done(_)) { break; }
-                step = f.run(10_000);
+            if ending == 2 {
+                drop(f);
+            } else {
+                if ending == 1 { let _ = f.cancel(crate::fiber::CancelReason::Aborted); }
+                let mut step = f.run(10_000);
+                for _ in 0..1_000 {
+                    if matches!(step, Step::Done(_)) { break; }
+                    step = f.run(10_000);
+                }
+                chk(matches!(step, Step::Done(_)), "the fibre reaches Done")?;
             }
-            chk(matches!(step, Step::Done(_)), "the fibre reaches Done")?;
-            let residual = live.used().saturating_sub(base);
-            if cancel { cancelled = residual } else { completed = residual }
+            *slot = live.used().saturating_sub(base);
         }
-        chk(completed > 0 && cancelled == completed, &format!("completed {completed} cancelled {cancelled}"))
+        let [completed, cancelled, dropped] = seen;
+        chk(completed > 0 && cancelled <= completed && dropped <= completed,
+            &format!("completed {completed} cancelled {cancelled} dropped {dropped}"))
     }
 }

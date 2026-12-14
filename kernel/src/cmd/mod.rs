@@ -33,6 +33,12 @@ pub trait CmdFrame {
         ctx: &mut CmdCtx<'_>,
         outcome: Option<Outcome<'_>>,
     ) -> Result<CmdPoll, Fail>;
+
+    /// §4.1: hands the frame's buffers back before the fibre discards it. A frame that owns them
+    /// through the ordinary drop glue needs nothing here; one that keeps them in `ManuallyDrop`
+    /// to stay off the R10 drop-glue count overrides this, because a fibre that is reset, cancelled
+    /// or dropped while the command is suspended never resumes the frame again.
+    fn release(&mut self) {}
 }
 
 /// Unsizes a boxed frame to `dyn CmdFrame`, so `fiber` stays under `#![forbid(unsafe_code)]`.
