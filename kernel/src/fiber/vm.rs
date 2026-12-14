@@ -2092,14 +2092,18 @@ impl Fiber {
             }
             s.dispatch_ready = true;
             if !scmd.redirs.is_empty() {
-                let persistent = self.unshadowed_exec(s.name.as_deref()) || is_redir_exec(s.name.as_deref(), &s.args);
+                // An expandable `exec` alias wins dispatch over the builtin (§4.4): the redirection wraps
+                // the aliased command and stays scoped instead of persisting on the shell.
+                let persistent = !s.alias_pending
+                    && (self.unshadowed_exec(s.name.as_deref()) || is_redir_exec(s.name.as_deref(), &s.args));
                 let policy = if persistent { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
                 self.vm.redir_req = Some((scmd.redirs, policy));
                 return Ok(None);
             }
         }
         // Step 6: redirection-only `exec` is the POSIX special builtin, ahead of any `exec` function.
-        if is_redir_exec(s.name.as_deref(), &s.args) {
+        // An expandable alias of that name wins dispatch and runs in its place (§4.4).
+        if !s.alias_pending && is_redir_exec(s.name.as_deref(), &s.args) {
             self.last_exit = 0;
             return Ok(Some(Flow::Next));
         }
