@@ -10,6 +10,7 @@ use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
+use crate::util::bytes_in;
 use core::cmp::Ordering;
 
 #[derive(Clone, Copy)]
@@ -272,9 +273,18 @@ fn push_out(out: &mut KBytes, s: &[u8], max_out: u64) -> Res<()> {
 
 fn check_str(len: usize, max_str: u64, budget: &Budget) -> Res<()> {
     if (len as u64) > max_str {
-        return Err(raw_limit(budget, b"awk: string concatenation size", max_str, true, "maxStringLength"));
+        return Err(raw_limit(budget, b"awk: awk: string concatenation size", max_str, true, "maxStringLength"));
     }
     Ok(())
+}
+
+/// The float-precision row ends in `digits`, so it does not fit the shared `bytes` builder.
+#[inline(never)]
+fn float_precision_limit(budget: &Budget, limit: &'static str) -> Fail {
+    match bytes_in(b"awk: printf floating-point precision limit exceeded (100 digits)", budget) {
+        Ok(text) => Fail::RawLimit { text, limit },
+        Err(m) => Fail::Mem(m),
+    }
 }
 
 #[inline(never)]
@@ -871,7 +881,7 @@ fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, li
             FormatLimitKind::Width { limit_bytes } => (b"awk: printf width", limit_bytes as u64, true),
             FormatLimitKind::Precision { limit_bytes } => (b"awk: printf precision", limit_bytes as u64, true),
             FormatLimitKind::FormattedValueSize { limit_bytes } => (b"awk: formatted string size", limit_bytes as u64, true),
-            FormatLimitKind::AwkFloatPrecision => (b"awk: printf floating-point precision", 100, false),
+            FormatLimitKind::AwkFloatPrecision => return float_precision_limit(budget, fmt_lim),
             _ => return Fail::Output,
         };
         raw_limit(budget, what, val, bytes, fmt_lim)
