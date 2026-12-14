@@ -1,3 +1,42 @@
+# Lot BC-2r — retention control KR, spike CI, eligible A corpus (`spike/sz-bc2r`)
+
+**This branch file declares lot BC-2r.** The record below is inherited from lots BC-2b and BC-0.
+
+## Objective
+Build lot BC-2r of `spec/lots/SZ-BC.md` revision 8 (§7.2, cap 300 lines): the paired uncut controls
+`K0u` and `K0r` from one named input, stripped and optimized with the pinned Binaryen flags, compared
+at Node gzip-9 against 1 percent of `gzip(K0)` (control KR, §5.3); the spike-only CI workflow under
+exception EX2; the pinned 40 eligible hand A cases (`ok` and `err`, `unsupported` excluded); and
+`thresholds.json` version 2 recording KR and the revision 8 checkpoints. No `kernel/` file changes,
+so the default build stays byte-identical by construction (PT5).
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**: `BRANCH.md`, `.github/workflows/sz-bc.yml` (EX2 only),
+  `proto/bc/tools/**`, `proto/bc/test/**`, `proto/bc/corpus/**`, `proto/bc/reports/**`.
+- **Forbidden Paths (must not change in this branch)**: `kernel/**`, `Cargo.toml`, `wit/**`, `host/**`;
+  `Makefile`, `package.json`, `LICENSE`, `size-budget.json`, `.githooks/**`, any other
+  `.github/workflows/**` file; `tools/**`, `bench/**`, `test/**`, `types/**` (read-only imports only, §8).
+- **Conditional Paths**: none planned; touching one stops the lot and needs `BC2r-EXn` first.
+- **Exceptions**: `BC2r-EX2` (§8 exception EX2, question Q2): one new workflow file
+  `.github/workflows/sz-bc.yml`. Reason: CI evidence for the KR checkpoint on spike branches only.
+  Impact: triggers on spike branches and pull requests into `spike/sz-bc` only, never on `main`.
+  Rollback: delete the workflow file.
+
+## Feedback Loop
+- subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
+- conductor/owner: `clarification` / `acknowledge` / `refuse`
+- **BC2r-EX2**: declared above before the workflow file is touched.
+
+## Plan / Todo (this lot)
+- [x] **Lot 0 — Merge** `origin/main` (BC-0 is on `main`); conflict confined to this file, kept whole.
+- [x] **Lot 1 — This declaration**, with EX2.
+- [ ] **Lot 2 — Spike workflow** `.github/workflows/sz-bc.yml` (EX2).
+- [ ] **Lot 3 — Retention control** `proto/bc/tools/retention-control.mjs`, the eligible-A pin and tests.
+- [ ] **Lot 4 — Thresholds v2** (KR and the revision 8 checkpoints; verdict rows unchanged).
+- [ ] **Lot 5 — Measurement and report**: local KR reading with sizes and hashes, lot report.
+
+---
+
 # Lot BC-2b — reducer, areas, retention, closure, stub (`spike/sz-bc2b`)
 
 **This branch file declares lot BC-2b.** The block after the rule is the inherited record of lot BC-0
