@@ -184,6 +184,14 @@ fn scan_ws_chunk(slice: &[u8], mut i: usize, more: bool, want_ws: bool) -> (usiz
     (i, 0, false)
 }
 
+/// End of the quote-scan window starting at `from`: `BYTE_CHUNK` bytes, extended so that a
+/// multi-byte character is never split between two windows.
+fn quote_window(word: &[u8], from: usize) -> usize {
+    let mut stop = from.saturating_add(BYTE_CHUNK).min(word.len());
+    while word.get(stop).is_some_and(|b| b & 0xc0 == 0x80) { stop = stop.saturating_add(1); }
+    stop
+}
+
 fn needs_quote(word: &[u8]) -> bool {
     let mut i = 0usize;
     while let Some(rest) = word.get(i..) {
@@ -387,16 +395,23 @@ impl XargsFrame {
         Ok(None)
     }
 
-    /// Writes the verbose line a slice at a time (`ln_ix`/`ln_pos`/`ln_q` keep the progress), then
-    /// takes the batch as the child `argv`.
+    /// Writes the verbose line a slice at a time (`ln_ix`/`ln_pos`/`ln_scan`/`ln_q` keep the
+    /// progress), then takes the batch as the child `argv`.
     fn dispatch(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         while self.verbose && self.ln_ix < self.batch.len() {
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             let Some(w) = self.batch.get(self.ln_ix) else { break; };
             let (word, end) = (w.as_slice(), w.len());
             if self.ln_pos == 0 {
+                while self.ln_scan < end && !self.ln_q {
+                    let stop = quote_window(word, self.ln_scan);
+                    let Some(slice) = word.get(self.ln_scan..stop) else { break; };
+                    self.ln_q = needs_quote(slice);
+                    self.ln_scan = stop;
+                    ctx.charge_work(1)?;
+                    if self.ln_scan < end && ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                }
                 if self.ln_ix > 0 { self.scratch.try_push(b' ')?; }
-                self.ln_q = needs_quote(word);
                 if self.ln_q { self.scratch.try_push(b'"')?; }
             }
             let stop = self.ln_pos.saturating_add(BYTE_CHUNK).min(end);
@@ -410,6 +425,8 @@ impl XargsFrame {
                 if self.ln_q { self.scratch.try_push(b'"')?; }
                 self.ln_ix = self.ln_ix.saturating_add(1);
                 self.ln_pos = 0;
+                self.ln_scan = 0;
+                self.ln_q = false;
             }
             if !ctx.fiber.out_len_ok(self.scratch.len() as u64 + 1) { return Err(Fail::Output); }
         }
@@ -497,7 +514,14 @@ mod tests {
         if got == want { Ok(()) } else { Err(std::format!("{tag}: got {got:?}, want {want:?}")) }
     }
 
+    struct Run { exit: i32, status: Status, limit: Option<String>, out: Vec<u8>, err: Vec<u8>, steps: u64 }
+
     fn run_raw(cmd: &str, stdin: &[u8], overrides: &[(&str, u64)], fuel: u64) -> Result<(i32, Status, Option<String>, Vec<u8>, Vec<u8>), String> {
+        let r = run_all(cmd, stdin, overrides, fuel)?;
+        Ok((r.exit, r.status, r.limit, r.out, r.err))
+    }
+
+    fn run_all(cmd: &str, stdin: &[u8], overrides: &[(&str, u64)], fuel: u64) -> Result<Run, String> {
         crate::mem::testing::reset(CEIL);
         let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
         let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?, &meta).map_err(|_| String::from("vfs"))?;
