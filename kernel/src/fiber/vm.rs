@@ -2093,9 +2093,13 @@ impl Fiber {
             s.dispatch_ready = true;
             if !scmd.redirs.is_empty() {
                 // An expandable `exec` alias wins dispatch over the builtin (§4.4): the redirection wraps
-                // the aliased command and stays scoped instead of persisting on the shell.
-                let persistent = !s.alias_pending
-                    && (self.unshadowed_exec(s.name.as_deref()) || is_redir_exec(s.name.as_deref(), &s.args));
+                // the aliased command and stays scoped instead of persisting on the shell. The alias
+                // lexer decides that before the redirection is applied, so a rejected expansion still
+                // runs the builtin, whose redirections are persistent.
+                let exec_builtin = self.unshadowed_exec(s.name.as_deref()) || is_redir_exec(s.name.as_deref(), &s.args);
+                let alias_entry = s.alias_pending
+                    && self.alias_expands(ast, cmd_word, s.name.as_deref().unwrap_or_default(), &s.args, &s.alias_bounds, arg_words)?;
+                let persistent = exec_builtin && !alias_entry;
                 let policy = if persistent { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
                 self.vm.redir_req = Some((scmd.redirs, policy));
                 return Ok(None);

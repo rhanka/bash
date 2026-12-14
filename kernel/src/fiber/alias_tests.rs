@@ -217,6 +217,16 @@ fn expand_lexer_error_value_falls_back_to_unexpanded_word() {
 }
 
 #[test]
+fn expand_lexer_error_exec_alias_keeps_the_builtin_redirections() {
+    // Case fix-r5/exec-alias-lex-fallback: a rejected alias leaves `exec` to the builtin, whose
+    // redirections persist; an entering alias still scopes its redirection to the aliased command.
+    let (r1, o1, e1) = run_with("shopt -s expand_aliases; alias exec='echo \"x'; (exec >/out; echo outside); cat /out; echo st:$?; (exec 3>/out3; echo three >&3); echo plain; cat /out3", &[]);
+    assert_eq!((r1.exit, o1.as_str(), e1.as_str()), (0, "outside\nst:0\nplain\nthree\n", ""));
+    let (r2, o2, e2) = run_with("shopt -s expand_aliases; alias exec='echo aliased'; (exec >/out2; echo after); cat /out2; echo st:$?", &[]);
+    assert_eq!((r2.exit, o2.as_str(), e2.as_str()), (0, "after\naliased\nst:0\n", ""));
+}
+
+#[test]
 fn quote_shell_word_table() {
     let budget = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
     let cases: &[(&[u8], &[u8])] = &[

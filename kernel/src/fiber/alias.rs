@@ -344,6 +344,23 @@ impl Fiber {
         &mut self, ast: &Ast, cmd_word: WordId, name: &[u8], args: &[KBytes],
         bounds: &[usize], arg_words: &[WordId], cov_mark: usize, cov_bounds: &[usize],
     ) -> Result<bool, Fail> {
+        self.expand_alias(ast, cmd_word, name, args, bounds, arg_words, Some((cov_mark, cov_bounds)))
+    }
+
+    /// Answers the same question as `try_expand_alias` without entering a program or
+    /// touching coverage: the redirection policy of an `exec` alias depends on it (§4.4).
+    pub(super) fn alias_expands(
+        &mut self, ast: &Ast, cmd_word: WordId, name: &[u8], args: &[KBytes],
+        bounds: &[usize], arg_words: &[WordId],
+    ) -> Result<bool, Fail> {
+        self.expand_alias(ast, cmd_word, name, args, bounds, arg_words, None)
+    }
+
+    #[inline(never)]
+    fn expand_alias(
+        &mut self, ast: &Ast, cmd_word: WordId, name: &[u8], args: &[KBytes],
+        bounds: &[usize], arg_words: &[WordId], cov: Option<(usize, &[usize])>,
+    ) -> Result<bool, Fail> {
         if !self.shopt.expand_aliases {
             return Ok(false);
         }
@@ -440,11 +457,13 @@ impl Fiber {
                     Err(super::syntax::Error::Work) => return Err(Fail::Work),
                     Err(super::syntax::Error::Lexer { .. }) => return Ok(false),
                     Err(super::syntax::Error::Parser { line, col, message }) => {
+                        if cov.is_none() { return Ok(false); }
                         return self.alias_syntax_fail(line, col, &message);
                     }
                 }
             }
         }
+        let Some((cov_mark, cov_bounds)) = cov else { return Ok(true) };
         // Depth was already enforced before the classification parse (B4).
         // Assignment-builtin splices expand operands without the outer loop's
         // word_glob/word_split hits for assign-shaped operands, and the
