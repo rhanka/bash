@@ -62,12 +62,27 @@ impl Inputs {
     /// Gives every buffer back, for a caller that releases its state by hand (rule R10). Each
     /// container owns a cloned `Budget` handle, so the replacements are empty containers on the
     /// transfer account: the released ones free their block, release their charge and drop their
-    /// handle instead of leaving the caller's live node pinned behind an overwritten value.
+    /// handle instead of leaving the caller's live node pinned behind an overwritten value. The
+    /// `inputs` and `failed` handles are read out and dropped by hand, then their emptied places
+    /// overwritten: assigning whole containers would instantiate their drop glue (rule R10).
     pub(crate) fn release(&mut self) {
         let idle = headroom();
         self.operands = KVec::new_in(&idle);
-        self.inputs = KVec::new_in(&idle);
-        self.failed = KVec::new_in(&idle);
+        self.inputs.clear();
+        self.inputs.shrink_to_fit();
+        // SAFETY: the vector is empty and holds no allocation, so overwriting it without dropping
+        // it leaks nothing; the read-out handle is the one dropped, exactly once.
+        unsafe {
+            drop(core::ptr::read(self.inputs.budget()));
+            core::ptr::write(&mut self.inputs, KVec::new_in(&idle));
+        }
+        self.failed.clear();
+        self.failed.shrink_to_fit();
+        // SAFETY: as above for `inputs`.
+        unsafe {
+            drop(core::ptr::read(self.failed.budget()));
+            core::ptr::write(&mut self.failed, KVec::new_in(&idle));
+        }
         self.in_flight = None;
         self.stdin_cache = None;
     }
