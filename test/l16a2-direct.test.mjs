@@ -183,3 +183,25 @@ test("30: a finished diff run gives the frame's budget handles back", async () =
   const grew = engine.usage().used - first;
   assert.equal(grew, 0n, `live bytes grew by ${grew} over 25 runs`);
 });
+
+test("31: option scan work is the same at one unit of fuel and in one slice", async () => {
+  const files = { "/a": "A\n", "/b": "a\n" };
+  const afterLong = `diff --ignore-case -${"i".repeat(20_000)} --version`;
+  const twoWords = `diff -${"i".repeat(16_000)} -${"i".repeat(16_000)} --version`;
+  // B2: the word that follows a long option is charged, so the cap still bounds a whole cluster.
+  for (const fuel of [true, false]) {
+    const capped = probed({ maxWorkUnits: 1000 }, fuel, files);
+    const r = await capped.bash.exec(afterLong);
+    assert.deepEqual([r.exitCode, capped.last.status, capped.last.limit, r.stdout, /work/.test(r.stderr)], [126, "limit-exceeded", "maxWorkUnits", "", true]);
+  }
+  // B2: a word that fits in one window still takes its own checkpoint, whatever the slice buys.
+  for (const cmd of [afterLong, twoWords]) {
+    const low = probed({}, true, files);
+    const l = await low.bash.exec(cmd);
+    const single = probed({}, false, files);
+    const s = await single.bash.exec(cmd);
+    assert.deepEqual([l.stdout, l.stderr, l.exitCode], ["diff (just-bash)\n", "", 0]);
+    assert.deepEqual([s.stdout, s.stderr, s.exitCode], [l.stdout, l.stderr, l.exitCode]);
+    assert.ok(low.yields >= 2, `expected a checkpoint per word, got ${low.yields}`);
+  }
+});

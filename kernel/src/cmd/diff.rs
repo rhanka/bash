@@ -406,4 +406,59 @@ mod tests {
         }
         chk(seen[1] == seen[0], &format!("first {} second {}", seen[0], seen[1]))
     }
+
+    fn word(w: &[u8]) -> Vec<u8> { w.to_vec() }
+
+    fn cluster(n: usize) -> Vec<u8> { let mut c = std::vec![b'i'; n]; c.insert(0, b'-'); c }
+
+    /// Runs one `diff` argv with `fuel` per slice: the answer, the work the whole run charged and the
+    /// number of slices that ran out of fuel.
+    fn run_charged(argv: &[Vec<u8>], fuel: u64) -> Result<(Vec<u8>, Vec<u8>, i32, u64, u32), String> {
+        let mut f = fiber_with(0, &[("maxWorkUnits", 1_000_000)], |_| Ok(()))?;
+        let b = f.live_budget().clone();
+        let mut args: KVec<KBytes> = KVec::new_in(&b);
+        for a in argv { args.try_push(bytes_in(a, &b).map_err(|e| format!("{e:?}"))?).map_err(|e| format!("{e:?}"))?; }
+        let before = f.work.get();
+        let mut yields = 0u32;
+        let poll = { let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false }; super::start(&mut ctx, args).map_err(|e| format!("{e:?}"))? };
+        let exit = if let super::CmdPoll::Done(e) = poll { e } else {
+            loop {
+                match f.run(fuel) {
+                    Step::Done(r) => break r.exit,
+                    Step::OutOfFuel => yields += 1,
+                    Step::Host { .. } => return Err("host".into()),
+                }
+            }
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        f.drain_output(false, 4096, |c| out.extend_from_slice(c));
+        f.drain_output(true, 4096, |c| err.extend_from_slice(c));
+        Ok((out, err, exit, f.work.get() - before, yields))
+    }
+
+    /// B2 (round 3): every step of the option scan pays for its own bytes, once, whatever slice the
+    /// fibre runs with, so fuel can never buy uncharged work. Both inputs the review failed on must
+    /// answer and charge the same at fuel 1 and in one large slice, an option word must cost exactly
+    /// its own bytes (so the word after a long option is charged too), and a word must take its own
+    /// checkpoint (so a word that fits in one window is not scanned for free).
+    #[test]
+    fn option_scan_work_is_invariant_to_the_fuel_slice() -> TRes {
+        let long = std::vec![word(b"--ignore-case"), cluster(20_000), word(b"--version")];
+        let wide = cluster(16_000);
+        for (argv, short, bytes) in [
+            (long, std::vec![word(b"--ignore-case"), word(b"-i"), word(b"--version")], 19_999u64),
+            (std::vec![wide.clone(), wide, word(b"--version")], std::vec![word(b"-i"), word(b"-i"), word(b"--version")], 31_998),
+        ] {
+            let (out, err, exit, work, yields) = run_charged(&argv, 1)?;
+            let (lout, lerr, lexit, lwork, lyields) = run_charged(&argv, 1 << 20)?;
+            chk((&out, &err, exit) == (&lout, &lerr, lexit), &format!("{out:?} {exit} then {lout:?} {lexit}"))?;
+            chk(out == b"diff (just-bash)\n" && err.is_empty() && exit == 0, &format!("{out:?} {err:?} {exit}"))?;
+            chk(work == lwork, &format!("work {work} at fuel 1, {lwork} in one slice"))?;
+            let (_, _, _, short_work, _) = run_charged(&short, 1 << 20)?;
+            chk(work == short_work + bytes, &format!("work {work}, short words {short_work}, bytes {bytes}"))?;
+            chk(yields >= 2, &format!("{yields} slices at fuel 1"))?;
+            chk(lyields == 0, &format!("{lyields} slices in one large slice"))?;
+        }
+        Ok(())
+    }
 }
