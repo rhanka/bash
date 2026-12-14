@@ -25,38 +25,66 @@ fn append_out(ctx: &CmdCtx<'_>, out: &mut KChunks, data: &[u8]) -> Result<(), Fa
     Ok(())
 }
 
-/// Returns `true` when `label` contains `"`, ASCII control (`0x00..=0x1F`, `0x7F`), or ECMAScript whitespace.
-pub(crate) fn needs_quote(label: &[u8]) -> bool {
-    for chunk in label.utf8_chunks() {
-        for c in chunk.valid().chars() {
-            if c == '"' || c <= '\u{001F}' || c == '\u{007F}' || c == ' '
-                || matches!(c, '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
-                    | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}')
-            { return true; }
+fn quotes(c: char) -> bool {
+    c == '"' || c <= '\u{001F}' || c == '\u{007F}' || c == ' '
+        || matches!(c, '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
+            | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}')
+}
+
+/// Reports whether `label[pos..stop]` holds a scalar that forces quoting, advancing `pos` past every
+/// scalar it classified. A scalar straddling `stop` stays at `pos` for the next window. Invalid bytes
+/// and control bytes are classified one byte at a time.
+fn quote_in_window(label: &[u8], pos: &mut usize, stop: usize) -> bool {
+    while *pos < stop {
+        let b = label[*pos];
+        if b < 0x80 {
+            *pos += 1;
+            if b == b'"' || b <= b' ' || b == 0x7F { return true; }
+            continue;
+        }
+        let width = match b { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => { *pos += 1; continue; } };
+        let end = *pos + width;
+        if end > label.len() { *pos += 1; continue; }
+        if end > stop { return false; }
+        match core::str::from_utf8(&label[*pos..end]) {
+            Ok(s) => { *pos = end; if s.chars().any(quotes) { return true; } }
+            Err(_) => *pos += 1,
         }
     }
     false
 }
 
+/// Returns `true` when `label` contains `"`, ASCII control (`0x00..=0x1F`, `0x7F`), or ECMAScript whitespace.
+pub(crate) fn needs_quote(label: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos < label.len() {
+        let stop = (pos + STEP_BYTES).min(label.len());
+        if quote_in_window(label, &mut pos, stop) { return true; }
+    }
+    false
+}
+
 fn emit_label_step(
-    ctx: &mut CmdCtx<'_>, out: &mut KChunks, op: &[u8], allow_quote: bool, pos: &mut usize, quoted: &mut Option<bool>,
+    ctx: &mut CmdCtx<'_>, out: &mut KChunks, op: &[u8], allow_quote: bool, pos: &mut usize, scan: &mut usize,
+    quoted: &mut Option<bool>,
 ) -> Result<bool, Fail> {
-    let q = match *quoted {
-        Some(q) => q,
-        None => {
+    if quoted.is_none() {
+        if !allow_quote { *quoted = Some(false); }
+        while quoted.is_none() {
             if ctx.should_yield() { return Ok(false); }
-            let q = allow_quote && needs_quote(op);
-            if q { append_out(ctx, out, b"\"")?; }
-            *quoted = Some(q);
-            if op.is_empty() {
-                if q { append_out(ctx, out, b"\"")?; }
-                ctx.charge_work(1)?;
-                ctx.fiber.burn_ticks(1);
-                return Ok(true);
-            }
-            q
+            let end = (*scan + STEP_BYTES).min(op.len());
+            charge_bytes(ctx, end.saturating_sub(*scan))?;
+            if quote_in_window(op, scan, end) { *quoted = Some(true); } else if *scan >= op.len() { *quoted = Some(false); }
         }
-    };
+        if let Some(true) = *quoted { append_out(ctx, out, b"\"")?; }
+        if op.is_empty() {
+            if let Some(true) = *quoted { append_out(ctx, out, b"\"")?; }
+            ctx.charge_work(1)?;
+            ctx.fiber.burn_ticks(1);
+            return Ok(true);
+        }
+    }
+    let q = matches!(*quoted, Some(true));
     while *pos < op.len() {
         if ctx.should_yield() { return Ok(false); }
         let end = (*pos + STEP_BYTES).min(op.len());
@@ -141,35 +169,21 @@ fn emit_line_step(
     Ok(true)
 }
 
-fn hunk_end_idx(changes: &KVec<u64>, start: usize) -> usize {
-    let (mut end, total) = (start, chg_count(changes));
-    while end + 1 < total {
-        let (Some(cur), Some(next)) = (chg_at(changes, end), chg_at(changes, end + 1)) else { break; };
-        if next.old_start.saturating_sub(cur.old_end) <= 6 { end += 1; } else { break; }
-    }
-    end
-}
-
-fn has_edits(changes: &KVec<u64>, start: usize, end: usize, is_new: bool) -> bool {
-    (start..=end).any(|i| {
-        chg_at(changes, i).is_some_and(|c| if is_new { c.new_end > c.new_start } else { c.old_end > c.old_start })
-    })
-}
-
 /// Resumable renderer for normal, unified, context, `-q`, and `-s` `diff` outputs.
 pub(crate) struct DiffRender {
-    opts: RenderOpts, phase: u8, lbl_slot: u8, lbl_pos: usize, lbl_quoted: Option<bool>,
-    chg_i: usize, hunk_end: usize, sub_ci: usize, sec: u8, cur_line: u64,
-    old_lo: u64, old_hi: u64, new_lo: u64, new_hi: u64, line_pos: u64,
+    opts: RenderOpts, phase: u8, lbl_slot: u8, lbl_pos: usize, lbl_scan: usize, lbl_quoted: Option<bool>,
+    chg_i: usize, hunk_end: usize, grp_end: usize, grp_old: bool, grp_new: bool, sub_ci: usize, sec: u8,
+    cur_line: u64, old_lo: u64, old_hi: u64, new_lo: u64, new_hi: u64, line_pos: u64,
     out: KChunks, written: u64,
 }
 
 impl DiffRender {
     pub(crate) fn new(budget: &Budget, opts: RenderOpts) -> Self {
         Self {
-            opts, phase: 0, lbl_slot: 0, lbl_pos: 0, lbl_quoted: None, chg_i: 0, hunk_end: 0,
-            sub_ci: 0, sec: 0, cur_line: 0, old_lo: 0, old_hi: 0, new_lo: 0, new_hi: 0,
-            line_pos: 0, out: KChunks::new_in(budget), written: 0,
+            opts, phase: 0, lbl_slot: 0, lbl_pos: 0, lbl_scan: 0, lbl_quoted: None, chg_i: 0,
+            hunk_end: 0, grp_end: usize::MAX, grp_old: false, grp_new: false, sub_ci: 0, sec: 0,
+            cur_line: 0, old_lo: 0, old_hi: 0, new_lo: 0, new_hi: 0, line_pos: 0,
+            out: KChunks::new_in(budget), written: 0,
         }
     }
 
@@ -198,7 +212,23 @@ impl DiffRender {
                 self.sec = if first.old_start < first.old_end { 0 } else { 2 };
             }
             Style::Unified | Style::Context => {
-                self.hunk_end = hunk_end_idx(changes, self.chg_i);
+                if self.grp_end == usize::MAX {
+                    (self.grp_end, self.grp_old, self.grp_new) =
+                        (self.chg_i, first.old_end > first.old_start, first.new_end > first.new_start);
+                }
+                let mut ops = 0u16;
+                while let (Some(cur), Some(next)) = (chg_at(changes, self.grp_end), chg_at(changes, self.grp_end.saturating_add(1))) {
+                    if ops >= 256 || ctx.should_yield() { return Ok(true); }
+                    ctx.charge_work(1)?;
+                    ctx.fiber.burn_ticks(1);
+                    ops += 1;
+                    if next.old_start.saturating_sub(cur.old_end) > 6 { break; }
+                    self.grp_end += 1;
+                    self.grp_old |= next.old_end > next.old_start;
+                    self.grp_new |= next.new_end > next.new_start;
+                }
+                self.hunk_end = self.grp_end;
+                self.grp_end = usize::MAX;
                 let Some(last) = chg_at(changes, self.hunk_end) else { self.phase = 3; return Ok(false); };
                 self.old_lo = first.old_start.saturating_sub(3);
                 self.old_hi = last.old_end.saturating_add(3).min(sides[0].line_count() as u64);
@@ -217,9 +247,8 @@ impl DiffRender {
                     push_bytes(&mut b, &mut p, b"***************\n*** ");
                     push_range(&mut b, &mut p, self.old_lo, self.old_hi, false, true);
                     push_bytes(&mut b, &mut p, b" ****\n");
-                    let old_ed = has_edits(changes, self.chg_i, self.hunk_end, false);
                     self.cur_line = self.old_lo;
-                    self.sec = if old_ed { 0 } else { 2 };
+                    self.sec = if self.grp_old { 0 } else { 2 };
                 }
             }
         }
@@ -258,8 +287,8 @@ impl DiffRender {
                 }
                 1 | 3 => {
                     let slot = usize::from(self.lbl_slot == 3);
-                    if !emit_label_step(ctx, &mut self.out, sides[slot].operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_quoted)? { return Ok(CmdPoll::Yield); }
-                    self.lbl_pos = 0; self.lbl_quoted = None; self.lbl_slot += 1;
+                    if !emit_label_step(ctx, &mut self.out, sides[slot].operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_scan, &mut self.lbl_quoted)? { return Ok(CmdPoll::Yield); }
+                    self.lbl_pos = 0; self.lbl_scan = 0; self.lbl_quoted = None; self.lbl_slot += 1;
                 }
                 2 => {
                     let s = if banner { b" and ".as_slice() } else if self.opts.style == Style::Unified { b"\n+++ ".as_slice() } else { b"\n--- ".as_slice() };
@@ -310,7 +339,7 @@ impl DiffRender {
                     push_range(&mut b, &mut p, self.new_lo, self.new_hi, false, true);
                     push_bytes(&mut b, &mut p, b" ----\n");
                     append_out(ctx, &mut self.out, &b[..p])?;
-                    if has_edits(changes, self.chg_i, self.hunk_end, true) { self.sub_ci = self.chg_i; self.cur_line = self.new_lo; self.sec = 4; }
+                    if self.grp_new { self.sub_ci = self.chg_i; self.cur_line = self.new_lo; self.sec = 4; }
                     else { self.chg_i = self.hunk_end + 1; self.phase = 1; }
                 } else if !self.context_side_step(ctx, sides, changes, self.sec >= 4)? {
                     return Ok(CmdPoll::Yield);
