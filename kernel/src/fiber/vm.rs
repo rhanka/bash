@@ -2042,7 +2042,7 @@ impl Fiber {
         }
         if self.opts.xtrace && !s.trace.done && !self.trace_simple_cmd(s)? { return Ok(None); }
 
-        let name = s.name.as_mut().expect("command word expanded");
+        let name = s.name.as_ref().expect("command word expanded");
         let last_arg = s.args.last().unwrap_or(name);
         s.last_arg
             .try_reserve_exact(last_arg.len().saturating_sub(s.last_arg.len()))?;
@@ -2064,6 +2064,7 @@ impl Fiber {
         if s.cov_wg_from != usize::MAX {
             self.alias_mark_dispatch(s);
         }
+        let name = s.name.as_mut().expect("command word expanded");
         self.dispatch(name, &mut s.args, &mut s.last_arg, &mut s.path)
     }
 
@@ -3063,7 +3064,7 @@ impl Fiber {
                 }
                 Frame::ProgEnd(pe) => {
                     mode = match &pe.kind {
-                        program::ProgKind::Eval => 2,
+                        program::ProgKind::Eval | program::ProgKind::Script => 2,
                         program::ProgKind::Source { .. } => 3,
                         program::ProgKind::Trap { .. } => 1,
                     };
