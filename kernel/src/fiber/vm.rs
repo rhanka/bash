@@ -2031,12 +2031,14 @@ impl Fiber {
             }
             s.dispatch_ready = true;
             if !scmd.redirs.is_empty() {
-                let policy = if self.unshadowed_exec(s.name.as_deref()) { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
+                let persistent = self.unshadowed_exec(s.name.as_deref()) || is_redir_exec(s.name.as_deref(), &s.args);
+                let policy = if persistent { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
                 self.vm.redir_req = Some((scmd.redirs, policy));
                 return Ok(None);
             }
         }
-        if self.unshadowed_exec(s.name.as_deref()) && is_redir_exec(s.name.as_deref(), &s.args) {
+        // Step 6: redirection-only `exec` is the POSIX special builtin, ahead of any `exec` function.
+        if is_redir_exec(s.name.as_deref(), &s.args) {
             self.last_exit = 0;
             return Ok(Some(Flow::Next));
         }
@@ -2082,6 +2084,7 @@ impl Fiber {
         self.last_exit = self.finish_cmd_io(self.last_exit); Ok(Some(Flow::Next))
     }
 
+    /// `exec` reaching the wrapper dispatcher: POSIX mode, or no `exec` function shadows the builtin.
     fn unshadowed_exec(&self, name: Option<&[u8]>) -> bool {
         name == Some(b"exec") && (self.opts.posix || !self.vm.functions.contains_key(b"exec".as_slice()))
     }
