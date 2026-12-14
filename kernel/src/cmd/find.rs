@@ -230,12 +230,16 @@ fn depth_value(v: &[u8]) -> Option<u32> {
     Some(n)
 }
 
-fn text(b: &Budget, parts: &[&[u8]]) -> Result<KBytes, Fail> {
-    let mut out = KBytes::new_in(b);
-    for part in parts {
-        out.try_extend_from_slice(part)?;
-    }
-    Ok(out)
+/// Writes one `find: ` diagnostic line and reports that the scan stopped (§5.1).
+fn diag0(ctx: &mut CmdCtx<'_>, body: &[u8]) -> Result<bool, Fail> {
+    support::write_stderr_parts(ctx, &[b"find: ", body, b"\n"])?;
+    Ok(true)
+}
+
+/// Writes a `find: <pre><arg><post>` diagnostic line and reports that the scan stopped.
+fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bool, Fail> {
+    support::write_stderr_parts(ctx, &[b"find: ", pre, arg, post, b"\n"])?;
+    Ok(true)
 }
 
 /// A group or binary operator word of §5.1.
@@ -243,25 +247,24 @@ fn is_op(w: &[u8]) -> bool {
     matches!(w, b"(" | b")" | b"!" | b"-not" | b"-a" | b"-and" | b"-o" | b"-or")
 }
 
-/// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan (§5.1);
-/// `Some` is the diagnostic body.
-fn depth_globals(args: &[KBytes], from: usize, b: &Budget) -> Result<Option<KBytes>, Fail> {
+/// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan (§5.1).
+fn depth_globals(ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
     let mut i = from;
-    while let Some(word) = args.get(i) {
-        let w = word.as_slice();
+    while let Some(w) = args.get(i).map(KBytes::as_slice) {
         if w == b"-maxdepth" || w == b"-mindepth" {
             match args.get(i + 1) {
-                None => return Ok(Some(text(b, &[b"missing argument to `", w, b"'"])?)),
-                Some(v) => {
-                    if depth_value(v.as_slice()).is_none() {
-                        return Ok(Some(text(b, &[b"invalid argument `", v.as_slice(), b"' to `", w, b"'"])?));
-                    }
+                None => return diag1(ctx, b"missing argument to `", w, b"'"),
+                Some(v) if depth_value(v.as_slice()).is_none() => {
+                    let parts = [b"find: invalid argument `", v.as_slice(), b"' to `", w, b"'\n"];
+                    support::write_stderr_parts(ctx, &parts)?;
+                    return Ok(true);
                 }
+                Some(_) => {}
             }
         }
         i += 1;
     }
-    Ok(None)
+    Ok(false)
 }
 
 fn push_instr(prog: &mut KVec<(KBytes, u32)>, op: u32, aux: u32, b: &Budget) -> Result<(), Fail> {
@@ -451,14 +454,14 @@ impl Find {
         owned.probe = None;
     }
 
-    /// Scans the expression of §5.1 into `prog` and `globs`; `Ok(Some(body))` is a diagnostic.
+    /// Scans the expression of §5.1 into `prog` and `globs`; `Ok(true)` is a written diagnostic.
     #[inline(never)]
-    fn scan(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<Option<KBytes>, Fail> {
+    fn scan(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
         let b = ctx.live_budget().clone();
         let end = args.len();
         // The depth globals are validated over the whole expression before the main scan (§5.1).
-        if let Some(body) = depth_globals(args, from, &b)? {
-            return Ok(Some(body));
+        if depth_globals(ctx, args, from)? {
+            return Ok(true);
         }
         let mut ops = KVec::<(KBytes, u32)>::new_in(&b);
         let mut parts = KVec::<(KBytes, u32)>::new_in(&b);
@@ -467,8 +470,8 @@ impl Find {
         while i < end {
             let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
             if is_op(w) {
-                if let Some(body) = self.scan_op(args, i, &mut ops, &mut parts, &mut expect, &b)? {
-                    return Ok(Some(body));
+                if self.scan_op(args, i, &mut ops, &mut parts, &mut expect, &b, ctx)? {
+                    return Ok(true);
                 }
                 i += 1;
                 continue;
@@ -493,10 +496,7 @@ impl Find {
                 if !expect {
                     push_and(&mut ops, &mut parts, &mut self.prog, &b)?;
                 }
-                let (code, arg, step) = match self.scan_leaf(ctx, args, i)? {
-                    Ok(leaf) => leaf,
-                    Err(body) => return Ok(Some(body)),
-                };
+                let Some((code, arg, step)) = self.scan_leaf(ctx, args, i)? else { return Ok(true) };
                 let start = self.prog.len() as u32;
                 push_instr(&mut self.prog, code, arg, &b)?;
                 push_part(&mut parts, start, 1, &b)?;
@@ -505,26 +505,25 @@ impl Find {
                 continue;
             }
             if w.first() == Some(&b'-') {
-                return Ok(Some(text(&b, &[b"unknown predicate '", w, b"'"])?));
+                return diag1(ctx, b"unknown predicate '", w, b"'");
             }
-            return Ok(Some(text(&b, &[b"paths must precede expression: `", w, b"'"])?));
+            return diag1(ctx, b"paths must precede expression: `", w, b"'");
         }
         if ops.as_slice().iter().any(|(_, op)| *op == OPS_OPEN) {
-            return Ok(Some(text(&b, &[b"missing closing `)'"])?));
+            return diag0(ctx, b"missing closing `)'");
         }
         if expect {
             if let Some(op) = loosest(&ops) {
-                let op = op_word(op);
-                return Ok(Some(text(&b, &[b"expected an expression after `", op, b"'"])?));
+                return diag1(ctx, b"expected an expression after `", op_word(op), b"'");
             }
         }
         while !ops.is_empty() {
             reduce(&mut ops, &mut parts, &mut self.prog, &b)?;
         }
-        Ok(None)
+        Ok(false)
     }
 
-    /// Handles one group or binary operator word; `Some` is the diagnostic body that replaces the
+    /// Handles one group or binary operator word; `Ok(true)` is the diagnostic that replaces the
     /// walk.
     #[inline(never)]
     fn scan_op(
@@ -535,7 +534,8 @@ impl Find {
         parts: &mut KVec<(KBytes, u32)>,
         expect: &mut bool,
         b: &Budget,
-    ) -> Result<Option<KBytes>, Fail> {
+        ctx: &mut CmdCtx<'_>,
+    ) -> Result<bool, Fail> {
         let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
         if w == b"(" {
             if !*expect {
@@ -543,21 +543,18 @@ impl Find {
             }
             ops.try_push((KBytes::new_in(b), OPS_OPEN))?;
             *expect = true;
-            return Ok(None);
+            return Ok(false);
         }
         if w == b")" {
             let grouped = ops.as_slice().iter().any(|(_, op)| *op == OPS_OPEN);
             if !grouped {
                 return match (*expect, loosest(ops)) {
-                    (true, Some(op)) => {
-                        let op = op_word(op);
-                        Ok(Some(text(b, &[b"expected an expression after `", op, b"'"])?))
-                    }
-                    _ => Ok(Some(text(b, &[b"unexpected `)'"])?)),
+                    (true, Some(op)) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
+                    _ => diag0(ctx, b"unexpected `)'"),
                 };
             }
             if *expect {
-                return Ok(Some(text(b, &[b"missing closing `)'"])?));
+                return diag0(ctx, b"missing closing `)'");
             }
             while let Some((_, op)) = ops.as_slice().last() {
                 if *op == OPS_OPEN {
@@ -567,7 +564,7 @@ impl Find {
             }
             ops.pop();
             *expect = false;
-            return Ok(None);
+            return Ok(false);
         }
         if w == b"!" || w == b"-not" {
             if !*expect {
@@ -575,10 +572,10 @@ impl Find {
             }
             ops.try_push((KBytes::new_in(b), OPS_NOT))?;
             *expect = true;
-            return Ok(None);
+            return Ok(false);
         }
         if *expect {
-            return Ok(Some(text(b, &[b"invalid expression"])?));
+            return diag0(ctx, b"invalid expression");
         }
         let prec = if w == b"-a" || w == b"-and" { OPS_AND } else { OPS_OR };
         while let Some((_, op)) = ops.as_slice().last() {
@@ -589,7 +586,7 @@ impl Find {
         }
         ops.try_push((KBytes::new_in(b), prec))?;
         *expect = true;
-        Ok(None)
+        Ok(false)
     }
 
     /// Parses one leaf predicate into `(opcode, argument, words consumed)`; `Some` is the diagnostic
@@ -600,12 +597,11 @@ impl Find {
         ctx: &mut CmdCtx<'_>,
         args: &[KBytes],
         i: usize,
-    ) -> Result<Result<(u32, u32, u32), KBytes>, Fail> {
-        let b = ctx.live_budget().clone();
+    ) -> Result<Option<(u32, u32, u32)>, Fail> {
         let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
         let leaf = match w {
             b"-name" | b"-iname" => match args.get(i + 1) {
-                None => return Ok(Err(text(&b, &[b"missing argument to `", w, b"'"])?)),
+                None => { diag1(ctx, b"missing argument to `", w, b"'")?; return Ok(None) }
                 Some(v) => {
                     let nocase = w == b"-iname";
                     let arg = self.push_glob(ctx, v.as_slice(), nocase)?;
@@ -613,11 +609,11 @@ impl Find {
                 }
             },
             b"-type" => match args.get(i + 1) {
-                None => return Ok(Err(text(&b, &[b"missing argument to `", w, b"'"])?)),
+                None => { diag1(ctx, b"missing argument to `", w, b"'")?; return Ok(None) }
                 Some(v) => match v.as_slice() {
                     b"f" => (OP_TYPE, 0, 2),
                     b"d" => (OP_TYPE, 1, 2),
-                    other => return Ok(Err(text(&b, &[b"Unknown argument to -type: ", other])?)),
+                    other => { diag1(ctx, b"Unknown argument to -type: ", other, b"")?; return Ok(None) }
                 },
             },
             b"-empty" => {
@@ -633,7 +629,7 @@ impl Find {
                 (OP_PRINT0, NO_AUX, 1)
             }
         };
-        Ok(Ok(leaf))
+        Ok(Some(leaf))
     }
 
     /// Compiles one `-name`/`-iname` pattern; an invalid pattern keeps `NO_GLOB` and never matches.
@@ -1070,8 +1066,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         frame.roots.try_push(root)?;
     }
     frame.roots.as_mut_slice().reverse();
-    if let Some(body) = frame.scan(ctx, args.as_slice(), i)? {
-        return support::usage_error(ctx, "find", body.as_slice(), 1);
+    if frame.scan(ctx, args.as_slice(), i)? {
+        return Ok(CmdPoll::Done(1));
     }
     finish_frame(ctx, frame)
 }
