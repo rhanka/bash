@@ -87,8 +87,9 @@ implementing type's path. A trailing `*` includes suffixed names and descendants
   Newline continuations stay in the same unit. Prior statements keep their effects, and short-circuit
   jumps retain the status that selected the path. The five review scripts have module tests and
   just-bash snapshots. The default build matches the round 3 base byte for byte.
-- [ ] **Round 4 rejection gate**: Deduplicate Stage A preflight states at control-flow joins,
-  cover the reported loop, and remeasure the three release builds.
+- [x] **Round 4 rejection gate**: Deduplicate Stage A preflight states by instruction offset,
+  words, assignments and status. The loop review case passes and all 54 default release
+  artifacts match the round 4 base byte for byte.
 - [ ] **Retained feature-build gate**: the §5.8 counts are pending the BC-4a driver.
 
 ## BC-0 size summary
@@ -96,3 +97,7 @@ implementing type's path. A trailing `*` includes suffixed names and descendants
 The round 2 optimized whole-file deltas are 0 B raw / +18 B gzip-9 for `sh2` and
 0 B raw / +82 B gzip-9 for `sh2-b`. Each named feature build measures R6 = 21 and R10 = 266,
 with zero linked `sh2` functions. See [the BC-0 report](proto/bc/reports/bc-0.md).
+
+The round 4 optimized core deltas against the default are +16 B raw / +78 B gzip-9 for
+`sh2` and +16 B raw / +131 B gzip-9 for `sh2-b`. The default loader remains at 533,287 B
+with GNU gzip-9, and R4 remains at 3,511 panic sites.
