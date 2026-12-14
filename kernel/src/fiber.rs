@@ -44,7 +44,8 @@ use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
 use fdtab::{FdEntry, FdTable};
 use trap::Traps;
 pub(crate) use expand::BYTE_CHUNK;
-use syntax::{utf16_len, Ast};
+pub(crate) fn utf16_len(bytes: &[u8]) -> u64 { syntax::utf16_len(bytes) }
+use syntax::Ast;
 use vm::{ResolveOutcome, Vm};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -411,7 +412,8 @@ pub struct Fiber {
     stdout_bytes: bool,
     stderr: KChunks,
     stderr_tail: KBytes,
-    script: Option<KBytes>,
+    pub(crate) script: Option<KBytes>,
+    pub(crate) script_mode: u8,
     vm: Vm,
     pub(crate) active: Option<KBox<dyn CmdFrame>>,
     #[cfg(feature = "test-commands")]
@@ -599,6 +601,7 @@ impl Fiber {
             args,
             raw_script: o.raw_script,
             script: Some(script),
+            script_mode: 0,
             active: None,
             #[cfg(feature = "test-commands")]
             active_test: None,
@@ -1550,7 +1553,7 @@ impl Fiber {
                 return Ok(None);
             }
             CmdPoll::Request { argv, stdin } => {
-                self.park_nested(frame, argv, stdin)?;
+                self.park_request(Some(frame), argv, stdin)?;
                 return Ok(None);
             }
             poll => {

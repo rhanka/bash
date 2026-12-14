@@ -4,6 +4,7 @@
 use super::super::*;
 use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, HostKind, HostStat, Ok_, Op, Vfs};
 use crate::shell::{Config, Shell, G_HOST_FS};
+use super::super::vm::{Frame, N_UNENTERED};
 use std::{string::String, vec::Vec};
 
 const CEIL: u64 = 1 << 30;
@@ -373,6 +374,158 @@ fn nested_lookup_skips_functions() {
     assert_eq!((r.out.as_str(), r.err.as_str()), (" st=127\n", "bash: f: command not found\n"));
 }
 
+fn eq_or<T: PartialEq + core::fmt::Debug>(got: T, want: T, label: &str) -> Result<(), String> {
+    if got != want {
+        return Err(std::format!("{label}: got {got:?}, want {want:?}"));
+    }
+    Ok(())
+}
+
+/// S2-12: `bash /m/sub.sh` loads a host-mount script at both 100k and 1 fuel without skipping steps.
+#[test]
+fn bash_host_mount_script_runs_at_low_and_high_fuel() -> Result<(), String> {
+    static SCRIPT: &[u8] = b"echo \"s:$0:$1:$2\"\n";
+    let hstat = || host_file(SCRIPT.len() as u64);
+    for fuel in [100_000u64, 1] {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+        let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?;
+        let vfs = KRc::try_new_in(vfs, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+        vfs.mount_host(b"/m", 1).map_err(|e| std::format!("{e:?}"))?;
+        let cfg = Config {
+            profile: 1,
+            grants: G_HOST_FS,
+            env: &[(b"PATH", b"/usr/bin:/bin", true)],
+            ..Config::default()
+        };
+        let sh = Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?;
+        let sh = KRc::try_new_in(sh, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+        let mut f = Fiber::spawn(sh, None, &Opts { script: b"bash /m/sub.sh a b; echo $?", ..Opts::default() })
+            .map_err(|e| std::format!("{e:?}"))?;
+        let (mut epochs, mut step) = (Vec::new(), f.run(fuel));
+        let res = loop {
+            match step {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => step = f.run(fuel),
+                Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                    epochs.push(epoch);
+                    let replies: Vec<BatchResult<'static>> = match ops.as_slice() {
+                        [BatchOp::Stat(_)] => std::vec![Ok(BatchOk::Info(hstat()))],
+                        [BatchOp::Stat(_), BatchOp::ReadFile { offset, len, .. }]
+                        | [BatchOp::ReadFile { offset, len, .. }] => {
+                            let s = (*offset as usize).min(SCRIPT.len());
+                            let e = (s + *len as usize).min(SCRIPT.len());
+                            if ops.len() == 2 {
+                                std::vec![Ok(BatchOk::Info(hstat())), Ok(BatchOk::Data(&SCRIPT[s..e]))]
+                            } else {
+                                std::vec![Ok(BatchOk::Data(&SCRIPT[s..e]))]
+                            }
+                        }
+                        _ => return Err(std::format!("unexpected host ops len {}", ops.len())),
+                    };
+                    step = f.resume(epoch, Outcome::Fs(&HostList(replies))).map_err(|e| std::format!("{e:?}"))?;
+                }
+                Step::Host { .. } => return Err(String::from("unexpected non-fs host call")),
+            }
+        };
+        let o = collect(&mut f, res);
+        eq_or(o.out.as_str(), "s:/m/sub.sh:a:b\n0\n", "host stdout")?;
+        eq_or(o.err.as_str(), "", "host stderr")?;
+        let mut sorted = epochs.clone();
+        sorted.sort_unstable();
+        eq_or(epochs == sorted, true, "monotonic epochs")?;
+        eq_or(!sorted.is_empty(), true, "host epochs non-empty")?;
+    }
+    Ok(())
+}
+
+/// S2-13: child `bash`/`sh` resets traps without disturbing the parent's traps or call stack.
+#[test]
+fn bash_trap_and_call_stack_isolation() -> Result<(), String> {
+    let (sh, _) = shell(&[(b"/work/sub.sh", b"echo sub:${FUNCNAME[*]}:${BASH_SOURCE[*]}")], &[], 0);
+    let r = run_fuel(
+        sh,
+        "trap 'echo parent-exit' EXIT; \
+         outer() { bash -c 'trap \"echo child-exit\" EXIT; echo in-child'; \
+                   bash /work/sub.sh; \
+                   echo after:${FUNCNAME[0]}; }; \
+         outer",
+        1,
+    );
+    eq_or(r.exit, 0, "trap exit")?;
+    eq_or(r.err.as_str(), "", "trap err")?;
+    eq_or(
+        r.out.as_str(),
+        "in-child\nchild-exit\nsub::\nafter:outer\nparent-exit\n",
+        "trap & stack out",
+    )
+}
+
+/// S2-14: `bash`/`sh` enforces `maxSourceBytes` (including UTF-16), `maxInputBytes` and `maxExecDepth`.
+#[test]
+fn bash_limits_source_input_and_exec_depth() -> Result<(), String> {
+    let (sh, _) = shell(&[(b"/work/big.sh", b"echo 12345")], &[("maxSourceBytes", 8)], 0);
+    let r = run(sh, "bash -c 'echo 12345'; echo after");
+    eq_or((r.status, r.exit, r.limit.as_deref()), (Status::LimitExceeded, 126, Some("maxSourceBytes")), "-c cap")?;
+    eq_or(r.out.as_str(), "", "-c cap out")?;
+
+    let (sh, _) = shell(&[(b"/work/big.sh", b"echo 123456")], &[("maxSourceBytes", 8)], 0);
+    let r = run(sh, "bash /work/big.sh");
+    eq_or((r.status, r.exit, r.limit.as_deref()), (Status::LimitExceeded, 126, Some("maxSourceBytes")), "file cap")?;
+
+    let (sh, _) = shell(&[], &[("maxSourceBytes", 3)], 0);
+    let r = run(sh, "bash -c '😀😀'");
+    eq_or((r.status, r.limit.as_deref()), (Status::LimitExceeded, Some("maxSourceBytes")), "utf16 cap")?;
+
+    let (sh, _) = shell(&[], &[("maxInputBytes", 8)], 0);
+    let r = run(sh, "printf 'echo 123456' | bash");
+    eq_or((r.status, r.limit.as_deref()), (Status::LimitExceeded, Some("maxInputBytes")), "stdin cap")?;
+
+    let (sh, _) = shell(&[], &[("maxExecDepth", 1)], 0);
+    let r = run(sh, "bash -c 'bash -c \"echo no\"'; echo no2");
+    eq_or((r.status, r.exit, r.limit.as_deref()), (Status::LimitExceeded, 126, Some("maxExecDepth")), "depth cap")?;
+    eq_or(r.out.as_str(), "", "depth cap out")
+}
+
+/// S2-15: child failures (`set -e`, `set -u`, `readonly`, lexer & deferred syntax) remain contained.
+#[test]
+fn bash_contains_child_errors_and_keeps_parent_state() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run_fuel(
+        sh,
+        "readonly RO=keep; export E=1; f() { echo p; }; \
+         bash -c 'set -eu; echo $MISS; echo bad'; echo a=$?; \
+         bash -c 'RO=2; echo bad'; echo b=$?; \
+         bash -c \"'unclosed\"; echo c=$?; \
+         bash -c 'echo $( ( )'; echo d=$?; \
+         bash -c 'f'; echo e=$?; \
+         echo \"E=$E RO=$RO\"; f",
+        1,
+    );
+    eq_or(r.exit, 0, "contained exit")?;
+    eq_or(
+        r.out.as_str(),
+        "a=1\nb=1\nc=2\nd=2\ne=127\nE=1 RO=keep\np\n",
+        "contained out",
+    )
+}
+
+/// S2-16: `bash`/`sh` in pipelines, stdin script forwarding, and shared `< /f` cursor (§3.2, §4).
+#[test]
+fn bash_stream_forwarding_and_shared_cursor() -> Result<(), String> {
+    let (sh, _) = shell(&[(b"/f", b"line1\nline2\n")], &[], 0);
+    let r = run_fuel(
+        sh,
+        "printf 'hello\\n' | bash -c 'cat' | tr a-z A-Z; \
+         sh -c 'echo sh:$1' _ ok; \
+         printf 'cat\\necho sub\\n' | bash; \
+         { bash -c 'cat'; cat; } < /f",
+        1,
+    );
+    eq_or(r.out.as_str(), "HELLO\nsh:ok\ncat\necho sub\nsub\nline1\nline2\n", "stream out")?;
+    eq_or(r.err.as_str(), "", "stream err")
+}
+
 /// 12: the child's own `EXIT` trap resolves inside the scope that set it (§3.1): it runs with the
 /// child's status before the parent state returns, and the parent's trap is only back afterwards.
 #[test]
@@ -414,6 +567,61 @@ fn div_v71_executable_files_wait_for_l6a_3() {
         let r = run_fuel(sh, script, 1);
         assert_eq!((r.out.as_str(), r.err.as_str(), r.exit), (out, err, exit), "{script}");
     }
+}
+
+/// S2-17: a script file that cannot be opened reports 127 through the marker and never runs the
+/// caller's `EXIT` trap at the boundary (§3.1, §4.1): the trap only runs at the parent's own exit.
+#[test]
+fn bash_open_failure_keeps_the_parent_exit_trap() -> Result<(), String> {
+    let (sh, _) = shell(&[(b"/work/dir/c.txt", b"abc")], &[], 0);
+    let r = run_fuel(
+        sh,
+        "trap 'echo parent-exit' EXIT; \
+         bash /work/none.sh; bash /work/dir; sh /work/none.sh; echo after",
+        1,
+    );
+    eq_or(r.out.as_str(), "after\nparent-exit\n", "open-failure out")?;
+    eq_or(
+        r.err.as_str(),
+        "bash: /work/none.sh: No such file or directory\n\
+         bash: /work/dir: No such file or directory\n\
+         sh: /work/none.sh: No such file or directory\n",
+        "open-failure err",
+    )
+}
+
+/// S2-18: `unset` inside the child script stops at the marker (§3.1, §5.5): the caller's prefix
+/// binding and enclosing function local survive the child's own copy.
+#[test]
+fn bash_unset_stops_at_the_script_boundary() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run(sh, "X=orig; X=temp bash -c 'unset X; echo \"child:[$X]\"'; echo \"parent:[$X]\"");
+    eq_or(r.out.as_str(), "child:[]\nparent:[orig]\n", "prefix peel")?;
+
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run(
+        sh,
+        "export X=global; f() { local X=loc; g() { bash -c 'unset X; echo \"child:[$X]\"'; }; g; }; \
+         f; echo \"after:[$X]\"",
+    );
+    eq_or(r.out.as_str(), "child:[]\nafter:[global]\n", "local retire")
+}
+
+/// S2-19: `break`/`continue` in a subshell of the child script ignore the caller's loop (§3.1,
+/// §5.4): the scan for an enclosing loop stops at the marker, so the subshell keeps running.
+#[test]
+fn bash_subshell_loop_jump_ignores_the_parent_loop() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run_fuel(
+        sh,
+        "for i in 1; do \
+           bash -c '(break; echo ok)'; \
+           bash -c 'f() { (continue; echo ok); }; f'; \
+         done",
+        1,
+    );
+    eq_or(r.out.as_str(), "ok\nok\n", "loop-jump out")?;
+    eq_or(r.err.as_str(), "", "loop-jump err")
 }
 
 #[test]
@@ -508,4 +716,130 @@ fn fatal_unwind_restores_parked_nested_scopes() -> Result<(), String> {
         }
     }
     Err(String::from("test did not suspend inside the two nested scopes"))
+}
+
+/// S2-22: a fatal unwind takes nothing from `nested_state` for a file child that never entered a
+/// scope (review 169 R4 finding 1). A failed script open retargets the marker to `N_UNENTERED`,
+/// which owns no save there: the enclosing shell's scope must reach its own marker, so the
+/// failed command's prefix-assignment undo lands in the child and `X=outer` survives.
+#[test]
+fn fatal_unwind_skips_unentered_file_child_markers() -> Result<(), String> {
+    crate::mem::testing::reset(CEIL);
+    let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+    let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?;
+    let vfs = KRc::try_new_in(vfs, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+    vfs.mount_host(b"/m", 1).map_err(|e| std::format!("{e:?}"))?;
+    let cfg = Config {
+        profile: 1,
+        grants: G_HOST_FS,
+        env: &[(b"PATH", b"/usr/bin:/bin", true)],
+        ..Config::default()
+    };
+    let sh = Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?;
+    let sh = KRc::try_new_in(sh, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+    let mut fiber = Fiber::spawn(
+        sh,
+        None,
+        &Opts {
+            script: b"export X=outer; bash -c 'X=inner; X=temp bash /missing 2>/m/err'",
+            ..Opts::default()
+        },
+    )
+    .map_err(|e| std::format!("{e:?}"))?;
+    let mut step = fiber.run(1);
+    loop {
+        match step {
+            Step::Done(_) => return Err(String::from("the run finished before the diagnostic write")),
+            Step::OutOfFuel => step = fiber.run(1),
+            Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                // The missing-file diagnostic leaves on a host write: the `X=temp` prefix is
+                // still pending and the file child's marker sits at `N_UNENTERED`.
+                let diagnostic = ops
+                    .iter()
+                    .any(|op| matches!(op, BatchOp::WriteFile { data, .. } if data.as_slice().ends_with(b"No such file or directory\n")));
+                if diagnostic {
+                    break;
+                }
+                let replies: Vec<BatchResult<'static>> = ops
+                    .iter()
+                    .map(|op| if matches!(op, BatchOp::Stat(_)) { Err((Code::NotFound, b"".as_slice())) } else { Ok(BatchOk::None) })
+                    .collect();
+                step = fiber.resume(epoch, Outcome::Fs(&HostList(replies))).map_err(|e| std::format!("{e:?}"))?;
+            }
+            Step::Host { .. } => return Err(String::from("unexpected non-fs host call")),
+        }
+    }
+    let parked = fiber.vm.frames.iter().rev().any(|f| matches!(f, Frame::Nested { phase: N_UNENTERED, script: 1, .. }));
+    let x = fiber.env.get(b"X").map(|e| e.value.as_slice());
+    if !parked || fiber.exec_depth != 2 || x != Some(b"temp".as_slice()) {
+        return Err(std::format!("not at the unentered marker: parked={parked}, depth={}, X={x:?}", fiber.exec_depth));
+    }
+    fiber.unwind_scopes(7);
+    let x = fiber.env.get(b"X").map(|e| e.value.as_slice());
+    if x == Some(b"outer".as_slice()) && fiber.exec_depth == 0 && fiber.last_exit == 7 {
+        return Ok(());
+    }
+    Err(std::format!("unwound X={x:?}, depth={}, exit={}", fiber.exec_depth, fiber.last_exit))
+}
+
+/// S2-20: a file-backed child inside an enclosing script scope leaves that scope intact
+/// (review 169 R3 finding 1): the file loader parks before any child scope exists, so it must
+/// not write the enclosing shell's saved state, whether the open fails or the script runs.
+#[test]
+fn bash_file_child_preserves_the_enclosing_scope() -> Result<(), String> {
+    let cases = [
+        (
+            "export X=outer; bash -c 'X=inner; bash /missing; echo \"child:$?:$X\"'; echo \"parent:$X\"",
+            "child:127:inner\nparent:outer\n",
+            "bash: /missing: No such file or directory\n",
+        ),
+        (
+            "export X=outer; bash -c 'X=inner; bash /child.sh; echo \"child:$?:$X\"'; echo \"parent:$X\"",
+            "grandchild\nchild:0:inner\nparent:outer\n",
+            "",
+        ),
+        (
+            "export X=outer; sh -c 'X=inner; sh /missing; echo \"child:$?:$X\"'; echo \"parent:$X\"",
+            "child:127:inner\nparent:outer\n",
+            "sh: /missing: No such file or directory\n",
+        ),
+    ];
+    for (script, out, err) in cases {
+        for fuel in [1, 100_000] {
+            let (sh, _) = shell(&[(b"/child.sh", b"echo grandchild\n")], &[], 0);
+            let r = run_fuel(sh, script, fuel);
+            if (r.out.as_str(), r.err.as_str(), r.exit) != (out, err, 0) {
+                return Err(format!("{script} (fuel {fuel}): {:?}, {:?}, {}", r.out, r.err, r.exit));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// S2-21: a deferred syntax error in a child script is contained at the scope boundary
+/// (review 169 R3 finding 2): status 2 for the child, caller output and continuation intact.
+#[test]
+fn bash_deferred_syntax_error_stays_in_the_child() -> Result<(), String> {
+    let cases = [
+        (
+            "echo before; bash -c '}'; echo \"status:$?\"; echo after",
+            "before\nstatus:2\nafter\n",
+            "bash: syntax error: Parse error at 1:1: syntax error near unexpected token `}'\n",
+        ),
+        (
+            "echo before; sh -c ')'; echo \"status:$?\"; echo after",
+            "before\nstatus:2\nafter\n",
+            "bash: syntax error: Parse error at 1:1: syntax error near unexpected token `)'\n",
+        ),
+    ];
+    for (script, out, err) in cases {
+        for fuel in [1, 100_000] {
+            let (sh, _) = shell(&[], &[], 0);
+            let r = run_fuel(sh, script, fuel);
+            if (r.out.as_str(), r.err.as_str(), r.exit) != (out, err, 0) {
+                return Err(format!("{script} (fuel {fuel}): {:?}, {:?}, {}", r.out, r.err, r.exit));
+            }
+        }
+    }
+    Ok(())
 }

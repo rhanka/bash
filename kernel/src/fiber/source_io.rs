@@ -11,11 +11,12 @@ pub(super) struct SourceLoad {
     idx: usize,
     reading_host: bool,
     explicit_slash: bool,
+    script_mode: u8,
 }
 
 impl Fiber {
     /// Tightest byte cap and matching `Fail` for `source` reads (`min(input, string, source)`, §4.4).
-    pub(super) fn source_read_cap(&self) -> (u64, Fail) {
+    pub(crate) fn source_read_cap(&self) -> (u64, Fail) {
         let lim = self.shell.lim.vals;
         let (in_b, str_b, src_b) = (lim[I_INPUT_BYTES], lim[I_STRING_LENGTH], lim[I_SOURCE_BYTES]);
         if src_b < in_b && src_b < str_b { (src_b, Fail::SourceBytes(src_b)) }
@@ -51,9 +52,41 @@ impl Fiber {
             }
             candidates.try_push(self.resolve_path(&self.cwd, &display_name)?)?;
         }
-        let st = SourceLoad { display_name, extra_args, candidates, idx: 0, reading_host: false, explicit_slash };
+        let st = SourceLoad {
+            display_name, extra_args, candidates, idx: 0, reading_host: false, explicit_slash, script_mode: 0,
+        };
         self.vm.frames.try_push(Frame::SourceLoad(KBox::try_new_in(st, &self.live).map_err(|(_, e)| Fail::Mem(e))?))?;
         Ok(Flow::Next)
+    }
+
+    pub(super) fn push_script_load(&mut self, file: &[u8], script_mode: u8) -> Result<(), Fail> {
+        let display_name = bytes_in(file, &self.live)?;
+        let mut candidates = KVec::new_in(&self.live);
+        candidates.try_push(self.resolve_path(&self.cwd, file)?)?;
+        let st = SourceLoad {
+            display_name,
+            extra_args: KVec::new_in(&self.live),
+            candidates,
+            idx: 0,
+            reading_host: false,
+            explicit_slash: true,
+            script_mode,
+        };
+        self.vm.frames.try_push(Frame::SourceLoad(KBox::try_new_in(st, &self.live).map_err(|(_, e)| Fail::Mem(e))?))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn finish_source_load(&mut self, st: KBox<SourceLoad>, data: KBytes) -> Result<(), Fail> {
+        if st.script_mode != 0 {
+            if let Some(Frame::Nested { source, .. }) = self.vm.frames.as_mut_slice().last_mut() {
+                *source = Some(data);
+            }
+            return Ok(());
+        }
+        let SourceLoad { display_name, extra_args, .. } = KBox::into_inner(st);
+        let label = bytes_in(&display_name, &self.scratch)?;
+        self.parse_and_enter(data, &label, Some(display_name), Some(extra_args))
     }
 
     #[inline(never)]
@@ -70,20 +103,18 @@ impl Fiber {
                         let mut data = KBytes::with_capacity_in(usize::try_from(hr.buf.len()).map_err(|_| Fail::Input)?, &self.live)?;
                         for chunk in hr.buf.chunks() { data.try_extend_from_slice(chunk)?; }
                         drop(hr);
-                        let SourceLoad { display_name, extra_args, .. } = KBox::into_inner(st);
-                        let label = bytes_in(&display_name, &self.scratch)?;
-                        self.parse_and_enter(data, &label, Some(display_name), Some(extra_args))?;
+                        self.finish_source_load(st, data)?;
                         return Ok(None);
                     }
                     HostReadStep::Err(code) => {
                         self.vm.host_read = None; st.reading_host = false; st.idx = st.idx.saturating_add(1);
-                        if st.idx >= st.candidates.len() { return self.source_open_err(&st.display_name, st.explicit_slash && code == Code::IsDirectory); }
+                        if st.idx >= st.candidates.len() { return self.source_open_err(&st.display_name, st.explicit_slash && code == Code::IsDirectory, st.script_mode); }
                         continue;
                     }
                 }
             }
             if !self.tick() { self.vm.frames.try_push(Frame::SourceLoad(st))?; return Ok(Some(Step::OutOfFuel)); }
-            let Some(path) = st.candidates.get(st.idx) else { return self.source_open_err(&st.display_name, false); };
+            let Some(path) = st.candidates.get(st.idx) else { return self.source_open_err(&st.display_name, false, st.script_mode); };
             let path = bytes_in(path, &self.live)?;
             if self.shell.root.resolve_host_mount(&path).is_some() {
                 if self.shell.granted(G_HOST_FS) {
@@ -91,41 +122,56 @@ impl Fiber {
                     st.reading_host = true;
                 } else {
                     st.idx = st.idx.saturating_add(1);
+                    if st.idx >= st.candidates.len() { return self.source_open_err(&st.display_name, false, st.script_mode); }
                 }
                 continue;
             }
             match self.read_vfs_source(&path)? {
                 Ok(data) => {
-                    let SourceLoad { display_name, extra_args, .. } = KBox::into_inner(st);
-                    let label = bytes_in(&display_name, &self.scratch)?;
-                    self.parse_and_enter(data, &label, Some(display_name), Some(extra_args))?;
+                    self.finish_source_load(st, data)?;
                     return Ok(None);
                 }
                 Err(is_dir) => {
                     st.idx = st.idx.saturating_add(1);
                     if st.idx >= st.candidates.len() {
-                        return self.source_open_err(&st.display_name, st.explicit_slash && is_dir);
+                        return self.source_open_err(&st.display_name, st.explicit_slash && is_dir, st.script_mode);
                     }
                 }
             }
         }
     }
 
-    fn source_open_err(&mut self, name: &[u8], is_dir: bool) -> Result<Option<Step>, Fail> {
+    fn source_open_err(&mut self, name: &[u8], is_dir: bool, script_mode: u8) -> Result<Option<Step>, Fail> {
+        if script_mode != 0 {
+            if script_mode == 2 {
+                let len = 4 + name.len() + b": No such file or directory\n".len();
+                if !self.out_len_ok(len as u64) {
+                    return Err(Fail::Output);
+                }
+                for part in [b"sh: ".as_slice(), name, b": No such file or directory\n"] {
+                    self.write_out(Chan::Stderr, part)?;
+                }
+                self.last_exit = 127;
+            } else {
+                self.command_error(name, b"No such file or directory", 127)?;
+            }
+            self.retarget_marker(N_UNENTERED)?;
+            return Ok(None);
+        }
         let msg: &[u8] = if is_dir { b": is a directory" } else { b": No such file or directory" };
         self.diag(&[name, msg], 1)?;
         Ok(None)
     }
 
     fn read_vfs_source(&mut self, path: &[u8]) -> Result<Result<KBytes, bool>, Fail> {
-        let stat = match self.shell.root.stat_normalized(path) {
-            Ok(s) if s.kind == Kind::File => s,
-            Ok(_) => return Ok(Err(true)),
-            Err(_) => return Ok(Err(false)),
+        let info = match self.shell.root.op(Op::Stat(path)) {
+            Ok(Ok_::Info(i)) if i.kind == Kind::File => i,
+            Ok(Ok_::Info(_)) => return Ok(Err(true)),
+            _ => return Ok(Err(false)),
         };
         let (cap, cap_fail) = self.source_read_cap();
-        if stat.size > cap { return Err(cap_fail); }
-        let mut out = KBytes::with_capacity_in(usize::try_from(stat.size).map_err(|_| Fail::Input)?, &self.live)?;
+        if info.size > cap { return Err(cap_fail); }
+        let mut out = KBytes::with_capacity_in(usize::try_from(info.size).map_err(|_| Fail::Input)?, &self.live)?;
         let mut off = 0u64;
         loop {
             match self.shell.root.op(Op::ReadFile { path, offset: off, len: 65_536 }) {
