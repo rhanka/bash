@@ -4,6 +4,7 @@
 use super::super::*;
 use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, HostKind, HostStat, Ok_, Op, Vfs};
 use crate::shell::{Config, Shell, G_HOST_FS};
+use super::super::vm::{Frame, N_UNENTERED};
 use std::{string::String, vec::Vec};
 
 const CEIL: u64 = 1 << 30;
@@ -715,6 +716,70 @@ fn fatal_unwind_restores_parked_nested_scopes() -> Result<(), String> {
         }
     }
     Err(String::from("test did not suspend inside the two nested scopes"))
+}
+
+/// S2-22: a fatal unwind takes nothing from `nested_state` for a file child that never entered a
+/// scope (review 169 R4 finding 1). A failed script open retargets the marker to `N_UNENTERED`,
+/// which owns no save there: the enclosing shell's scope must reach its own marker, so the
+/// failed command's prefix-assignment undo lands in the child and `X=outer` survives.
+#[test]
+fn fatal_unwind_skips_unentered_file_child_markers() -> Result<(), String> {
+    crate::mem::testing::reset(CEIL);
+    let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+    let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?;
+    let vfs = KRc::try_new_in(vfs, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+    vfs.mount_host(b"/m", 1).map_err(|e| std::format!("{e:?}"))?;
+    let cfg = Config {
+        profile: 1,
+        grants: G_HOST_FS,
+        env: &[(b"PATH", b"/usr/bin:/bin", true)],
+        ..Config::default()
+    };
+    let sh = Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?;
+    let sh = KRc::try_new_in(sh, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+    let mut fiber = Fiber::spawn(
+        sh,
+        None,
+        &Opts {
+            script: b"export X=outer; bash -c 'X=inner; X=temp bash /missing 2>/m/err'",
+            ..Opts::default()
+        },
+    )
+    .map_err(|e| std::format!("{e:?}"))?;
+    let mut step = fiber.run(1);
+    loop {
+        match step {
+            Step::Done(_) => return Err(String::from("the run finished before the diagnostic write")),
+            Step::OutOfFuel => step = fiber.run(1),
+            Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                // The missing-file diagnostic leaves on a host write: the `X=temp` prefix is
+                // still pending and the file child's marker sits at `N_UNENTERED`.
+                let diagnostic = ops
+                    .iter()
+                    .any(|op| matches!(op, BatchOp::WriteFile { data, .. } if data.as_slice().ends_with(b"No such file or directory\n")));
+                if diagnostic {
+                    break;
+                }
+                let replies: Vec<BatchResult<'static>> = ops
+                    .iter()
+                    .map(|op| if matches!(op, BatchOp::Stat(_)) { Err((Code::NotFound, b"".as_slice())) } else { Ok(BatchOk::None) })
+                    .collect();
+                step = fiber.resume(epoch, Outcome::Fs(&HostList(replies))).map_err(|e| std::format!("{e:?}"))?;
+            }
+            Step::Host { .. } => return Err(String::from("unexpected non-fs host call")),
+        }
+    }
+    let parked = fiber.vm.frames.iter().rev().any(|f| matches!(f, Frame::Nested { phase: N_UNENTERED, script: 1, .. }));
+    let x = fiber.env.get(b"X").map(|e| e.value.as_slice());
+    if !parked || fiber.exec_depth != 2 || x != Some(b"temp".as_slice()) {
+        return Err(std::format!("not at the unentered marker: parked={parked}, depth={}, X={x:?}", fiber.exec_depth));
+    }
+    fiber.unwind_scopes(7);
+    let x = fiber.env.get(b"X").map(|e| e.value.as_slice());
+    if x == Some(b"outer".as_slice()) && fiber.exec_depth == 0 && fiber.last_exit == 7 {
+        return Ok(());
+    }
+    Err(std::format!("unwound X={x:?}, depth={}, exit={}", fiber.exec_depth, fiber.last_exit))
 }
 
 /// S2-20: a file-backed child inside an enclosing script scope leaves that scope intact
