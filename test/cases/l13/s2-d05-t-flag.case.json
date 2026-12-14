@@ -1,0 +1,24 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-5",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-d05-t-flag",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo abc | sed 's/b//2;t;s/$/no/'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "P-L13-5: t is taken only after a replacement"
+}

@@ -1,0 +1,41 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-01-next",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed 'n;d'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed -n 'n;p'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed 'n;s/^/X/'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed '$!{n;d}'"
+    },
+    {
+      "script": "printf a | sed -n 'n;p'"
+    },
+    {
+      "script": "printf a | sed n"
+    },
+    {
+      "script": "printf 'a\\nb\\n' | sed -n 's/a/x/;n;t;p'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "n reads the next line and continues"
+}

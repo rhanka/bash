@@ -307,6 +307,7 @@ impl Fiber {
                 let saved = match frame {
                     Frame::Func(f) => { let _ = self.restore_frame(f, false); continue; }
                     Frame::ProgEnd(pe) => { let _ = self.end_program(pe, false); continue; }
+                    Frame::AliasPop => { self.alias_cov_finish(); drop(self.vm.alias_active.pop()); continue; }
                     Frame::Restore { undo, mut credit, .. } => {
                         credit.release_all();
                         self.restore_undo(undo);
@@ -321,6 +322,21 @@ impl Fiber {
                     Frame::SubshellEnd(e) => { let SubshellEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::StageEnd(e) => { let StageEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
+                    Frame::Nested { io, phase, .. } => {
+                        // Past `N_INIT` the wrapper's env and stdin sit on the saved scope
+                        // at the top of `nested_state`, restored innermost first.
+                        let (env, stdin) = if phase == N_INIT {
+                            (None, None)
+                        } else {
+                            match self.vm.nested_state.last_mut() {
+                                Some(top) => (top.nested_env.take(), top.nested_stdin.take()),
+                                None => (None, None),
+                            }
+                        };
+                        swapped |= env.is_some();
+                        self.restore_nested(env, stdin, io);
+                        continue;
+                    }
                     _ => continue,
                 };
                 self.env = saved.0;

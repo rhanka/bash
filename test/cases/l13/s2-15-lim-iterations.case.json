@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal",
+    "executionLimits": {
+      "maxSedIterations": 100
+    }
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-15-lim-iterations",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed ':a;ba' a.txt; echo after $?"
+    },
+    {
+      "script": "sed -n '1p;2{:a;ba}' a.txt; echo $?"
+    },
+    {
+      "script": "sed -e p -e p -e p a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "maxSedIterations bounds an endless branch"
+}

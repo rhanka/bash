@@ -1,0 +1,33 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s1/child-scope-fd-lease",
+  "steps": [
+    {
+      "script": "printf 'one\\ntwo\\n' | cat"
+    },
+    {
+      "script": "printf 'x\\n' > f1; cat < f1"
+    },
+    {
+      "script": "v=outer; (v=inner; echo \"sub:$v\"); echo \"top:$v\""
+    },
+    {
+      "script": "(exit 7); echo \"status:$?\""
+    },
+    {
+      "script": "(echo from-sub > f2); cat f2"
+    },
+    {
+      "script": "false | true; echo \"pipe:$?\"; true | false; echo \"pipe:$?\""
+    },
+    {
+      "script": "{ echo grp; } | cat"
+    },
+    {
+      "script": "exec 3< f1; cat <&3; exec 3<&-"
+    }
+  ],
+  "title": "Child-scope isolation, fd leases and shared VFS"
+}
