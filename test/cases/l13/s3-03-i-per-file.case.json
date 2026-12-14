@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-03-i-per-file",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -i = a.txt b.txt; cat a.txt b.txt"
+    },
+    {
+      "script": "sed -i '/two/,$d' a.txt b.txt; cat a.txt b.txt"
+    },
+    {
+      "script": "sed -i '$d' a.txt b.txt; cat a.txt b.txt"
+    },
+    {
+      "script": "sed -i x a.txt b.txt; cat b.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "-i restarts the line number, ranges and hold per operand"
+}

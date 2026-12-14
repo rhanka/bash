@@ -1,0 +1,25 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s1/nested-review-r3",
+  "steps": [
+    {
+      "script": "( eval 'readonly R=1; R=2' ); echo \"wrapper:$?\""
+    },
+    {
+      "script": "( eval 'echo \"${UNDEF?missing}\"' ); echo \"wrapper:$?\""
+    },
+    {
+      "script": "( eval 'for i in 1; do break bad; done' ); echo \"wrapper:$?\""
+    },
+    {
+      "script": "( eval 'readonly R=1; : {R}>/out' ); echo \"wrapper:$?\""
+    }
+  ],
+  "tags": [
+    "fiber",
+    "scope"
+  ],
+  "title": "Fatal errors return through the child scope"
+}

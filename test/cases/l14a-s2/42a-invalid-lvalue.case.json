@@ -1,0 +1,14 @@
+{
+  "env": {"LC_ALL": "C", "TZ": "UTC"},
+  "id": "l14a-s2/42a-invalid-lvalue",
+  "steps": [
+    {"script": "awk 'BEGIN { 1 = 2 }'"},
+    {"script": "awk 'BEGIN { \"a\" = 2 }'"},
+    {"script": "awk 'BEGIN { ++1 }'"},
+    {"script": "awk 'BEGIN { 1++ }'"},
+    {"script": "awk 'BEGIN { (x+1)++ }'"},
+    {"script": "awk 'BEGIN { --\"a\" }'"},
+    {"script": "awk 'BEGIN { (a, b) = 1 }'"}
+  ],
+  "title": "invalid scalar lvalue diagnostics for assignments and increments"
+}

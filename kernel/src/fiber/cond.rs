@@ -176,6 +176,10 @@ impl Fiber {
                 self.active = Some(crate::cmd::dyn_frame(probe));
                 Ok(Some(match poll {
                     CmdPoll::Host(req) => self.host(Pending::Kernel, req),
+                    CmdPoll::Request { argv, stdin } => match self.active.take() {
+                        Some(frame) => { self.park_nested(frame, argv, stdin)?; Step::OutOfFuel }
+                        None => return Err(Fail::Unsupported("nested: no frame")),
+                    },
                     CmdPoll::Yield | CmdPoll::Done(_) => Step::OutOfFuel,
                 }))
             }
@@ -195,6 +199,10 @@ impl Fiber {
                 self.active = Some(crate::cmd::dyn_frame(boxed));
                 Ok(Some(match poll {
                     CmdPoll::Host(req) => self.host(Pending::Kernel, req),
+                    CmdPoll::Request { argv, stdin } => match self.active.take() {
+                        Some(frame) => { self.park_nested(frame, argv, stdin)?; Step::OutOfFuel }
+                        None => return Err(Fail::Unsupported("nested: no frame")),
+                    },
                     CmdPoll::Yield | CmdPoll::Done(_) => Step::OutOfFuel,
                 }))
             }

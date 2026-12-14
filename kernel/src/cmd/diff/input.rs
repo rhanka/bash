@@ -163,6 +163,8 @@ pub(crate) struct DiffPrep {
     line_idx: usize,
     preceded_cased: bool,
     pending_sigma: Option<usize>,
+    fin_pos: usize,
+    fin_hash: u64,
     line_buf: KBytes,
 }
 
@@ -170,7 +172,8 @@ impl DiffPrep {
     pub(crate) fn new(budget: &Budget) -> Self {
         Self {
             phase: 0, side: 0, pos: 0, line_start: 0, line_hash: FNV_OFF, total_lines: 0,
-            line_idx: 0, preceded_cased: false, pending_sigma: None, line_buf: KBytes::new_in(budget),
+            line_idx: 0, preceded_cased: false, pending_sigma: None, fin_pos: 0, fin_hash: FNV_OFF,
+            line_buf: KBytes::new_in(budget),
         }
     }
 
@@ -223,8 +226,7 @@ impl DiffPrep {
         if self.phase == 1 {
             let mut ops = 0u16;
             while self.side < 2 {
-                let s = &mut sides[self.side];
-                let Some(ix) = s.line_ix(self.line_idx) else {
+                let Some(ix) = sides[self.side].line_ix(self.line_idx) else {
                     self.side += 1;
                     self.line_idx = 0;
                     self.pos = sides.get(self.side).and_then(|x| x.line_ix(0)).map_or(0, |x| x.start);
@@ -233,26 +235,39 @@ impl DiffPrep {
                 if ops >= 256 || ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
                 let rem = ix.end.saturating_sub(self.pos);
                 if rem > 0 {
+                    let s = &mut sides[self.side];
                     let n = s.data.read_at(self.pos, &mut buf[..rem.min(STEP_BYTES as u64) as usize]);
                     let k = if self.pos + (n as u64) < ix.end { complete_utf8_prefix_len(&buf[..n]) } else { n };
                     charge_bytes(ctx, k)?;
                     normalize_slice(&buf[..k], &mut self.line_buf, &mut self.preceded_cased, &mut self.pending_sigma)?;
                     self.pos += k as u64;
+                    ops += 1;
+                    continue;
+                }
+                // End of line: the pending sigma resolves once, then the key hash and the transfer to the
+                // key buffer advance one bounded window per poll, so a long line never lands in one step.
+                resolve_sigma(&mut self.line_buf, &mut self.pending_sigma, false);
+                let start = self.fin_pos;
+                let end = (start + STEP_BYTES).min(self.line_buf.len());
+                if end > start {
+                    charge_bytes(ctx, end - start)?;
+                    self.fin_hash = hash_step(self.fin_hash, &self.line_buf[start..end]);
+                    sides[self.side].keys.try_append(&self.line_buf[start..end])?;
                 } else {
                     ctx.charge_work(1)?;
                 }
+                self.fin_pos = end;
                 ops += 1;
-                if self.pos >= ix.end {
-                    resolve_sigma(&mut self.line_buf, &mut self.pending_sigma, false);
-                    let h = hash_step(FNV_OFF, &self.line_buf);
-                    if !self.line_buf.is_empty() { s.keys.try_append(&self.line_buf)?; }
-                    s.key_ends.try_push(s.keys.len())?;
-                    s.hashes.try_push(h)?;
-                    self.line_buf.clear();
-                    self.preceded_cased = false;
-                    self.line_idx += 1;
-                    self.pos = s.line_ix(self.line_idx).map_or(0, |x| x.start);
-                }
+                if end < self.line_buf.len() { continue; }
+                let s = &mut sides[self.side];
+                s.key_ends.try_push(s.keys.len())?;
+                s.hashes.try_push(self.fin_hash)?;
+                self.line_buf.clear();
+                self.fin_pos = 0;
+                self.fin_hash = FNV_OFF;
+                self.preceded_cased = false;
+                self.line_idx += 1;
+                self.pos = s.line_ix(self.line_idx).map_or(0, |x| x.start);
             }
             self.line_buf.shrink_to_fit();
             self.phase = 2;
@@ -479,21 +494,22 @@ pub(crate) mod tests {
         chk(e4 == 1, "denied host mount")
     }
 
+    struct Q(Option<[DiffSide; 2]>, DiffAcquire, DiffPrep, DiffStreamEq, bool);
+    impl CmdFrame for Q {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let s = self.0.as_mut().ok_or(Fail::Output)?;
+            if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
+            if let Some(p) = self.2.poll(ctx, s, self.4)? { return Ok(p); }
+            Ok(self.3.poll(ctx, s, self.1.same_stdin, self.4)?.map_or(CmdPoll::Yield, |eq| CmdPoll::Done(i32::from(!eq))))
+        }
+    }
+
     #[test]
     fn prep_unicode_sigma_boundary_and_stream_eq() -> TRes {
         let mut split_utf8 = vec![b'a'; STEP_BYTES - 1];
         split_utf8.extend_from_slice("Ä\n".as_bytes());
         let mut split_low = vec![b'a'; STEP_BYTES - 1];
         split_low.extend_from_slice("ä\n".as_bytes());
-        struct Q(Option<[DiffSide; 2]>, DiffAcquire, DiffPrep, DiffStreamEq, bool);
-        impl CmdFrame for Q {
-            fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-                let s = self.0.as_mut().ok_or(Fail::Output)?;
-                if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
-                if let Some(p) = self.2.poll(ctx, s, self.4)? { return Ok(p); }
-                Ok(self.3.poll(ctx, s, self.1.same_stdin, self.4)?.map_or(CmdPoll::Yield, |eq| CmdPoll::Done(i32::from(!eq))))
-            }
-        }
         for (a, b, fold, want) in [("/u1", "/u2", true, true), ("/s1", "/s2", true, false), ("/b1", "/b2", true, false), ("/w1", "/w2", true, true), ("/u1", "/u2", false, false)] {
             let mut fx = fiber_with(0, &[("maxArrayElements", 20)], |v| {
                 wf(v, b"/u1", "Ä\nİ\nΟΣ\nK\nẞ\n".as_bytes())?; wf(v, b"/u2", "ä\ni\u{0307}\nος\nk\nß\n".as_bytes())?;
@@ -511,5 +527,38 @@ pub(crate) mod tests {
         let prep = DiffPrep::new(f_lim.live_budget());
         let (_, st_l, lim, _) = run_frame(&mut f_lim, Q(Some(s_lim), DiffAcquire::new(), prep, DiffStreamEq::new(), false), 1000)?;
         chk(st_l == Status::LimitExceeded && lim.as_deref() == Some("maxArrayElements"), "line count limit")
+    }
+
+    #[test]
+    fn prep_meters_the_end_of_line_pass_of_a_long_folded_line() -> TRes {
+        let n = 1 << 20;
+        let mut f = fiber_with(0, &[], |_| Ok(()))?;
+        let a: Vec<u8> = (0..n).map(|i| if i & 1 == 0 { b'a' } else { b'B' }).collect();
+        let mut b: Vec<u8> = (0..n).map(|i| if i & 1 == 0 { b'A' } else { b'b' }).collect();
+        let mut s = [side(&f, b"a")?, side(&f, b"b")?];
+        s[0].data.try_append(&a).map_err(|e| format!("{e:?}"))?;
+        s[1].data.try_append(&b).map_err(|e| format!("{e:?}"))?;
+        let mut acq = DiffAcquire::new();
+        acq.slot = 2;
+        let before = f.work.get();
+        let frame = Q(Some(s), acq, DiffPrep::new(f.live_budget()), DiffStreamEq::new(), true);
+        let (e, st, _, yields) = run_frame(&mut f, frame, 1)?;
+        let work = f.work.get() - before;
+        let per_pass = (2 * n as u64) / BYTE_CHUNK as u64;
+        chk(st == Status::Completed && e == 0, "a case-only 1 MiB line is equal under -i")?;
+        chk(yields >= 2 * (n / STEP_BYTES), "the long line advances in bounded windows")?;
+        // The scan, the normalization and the end-of-line key hash are three metered passes; the aligned
+        // comparison adds a fourth. A single-shot finalization charges only the first two.
+        chk(work >= 3 * per_pass, "the end-of-line hash and key transfer consume work")?;
+        b[n - 1] = b'z';
+        let mut f2 = fiber_with(0, &[], |_| Ok(()))?;
+        let mut s2 = [side(&f2, b"a")?, side(&f2, b"c")?];
+        s2[0].data.try_append(&a).map_err(|e| format!("{e:?}"))?;
+        s2[1].data.try_append(&b).map_err(|e| format!("{e:?}"))?;
+        let mut acq2 = DiffAcquire::new();
+        acq2.slot = 2;
+        let frame2 = Q(Some(s2), acq2, DiffPrep::new(f2.live_budget()), DiffStreamEq::new(), true);
+        let (e2, st2, _, _) = run_frame(&mut f2, frame2, 1)?;
+        chk(st2 == Status::Completed && e2 == 1, "a tail difference past one window is reported")
     }
 }

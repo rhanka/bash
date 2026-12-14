@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-09-s-w",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n 's/o/0/w o' a.txt; cat o"
+    },
+    {
+      "script": "sed -n -e 's/one/1/w o' -e 's/two/2/w o' a.txt; cat o"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "s///w writes only a replaced pattern space"
+}

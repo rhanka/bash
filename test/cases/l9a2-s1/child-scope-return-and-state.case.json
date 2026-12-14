@@ -1,0 +1,28 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s1/child-scope-return-and-state",
+  "steps": [
+    {
+      "script": "f() { ( return 5 ); echo \"in=$?\"; }; f; echo \"st=$?\""
+    },
+    {
+      "script": "for i in 1 2; do ( break ); echo \"[$i]\"; done"
+    },
+    {
+      "script": "X=outer; ( X=inner ); echo \"[$X]\""
+    },
+    {
+      "script": "f() { ( exit 7 ); echo \"in=$?\"; }; f; echo \"st=$?\""
+    },
+    {
+      "script": "f() { ( echo body; return 4; echo late ); echo \"in=$?\"; }; f"
+    }
+  ],
+  "tags": [
+    "fiber",
+    "scope"
+  ],
+  "title": "Child-scope return, exit and state isolation the nested continuation reproduces"
+}

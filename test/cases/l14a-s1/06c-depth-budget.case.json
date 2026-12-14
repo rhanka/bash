@@ -1,0 +1,24 @@
+{
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s1/06c-depth-budget",
+  "steps": [
+    {
+      "script": "awk ''"
+    },
+    {
+      "script": "awk '\n'"
+    },
+    {
+      "script": "awk 'BEGIN{print \"x\"}'"
+    }
+  ],
+  "title": "parser depth budget: empty inputs accepted, first BEGIN block rejected",
+  "engine": {
+    "executionLimits": {
+      "maxAwkParserDepth": 0
+    }
+  }
+}

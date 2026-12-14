@@ -7,6 +7,7 @@ use crate::mem::{Budget, KBox, KBytes, KChunks, KVec, MemError, MemResult};
 use crate::util::bytes_in;
 use crate::util::Env;
 
+pub(crate) mod awk;
 pub(crate) mod sed_core;
 pub(crate) mod support;
 #[cfg(test)]
@@ -26,6 +27,24 @@ pub enum CmdPoll {
     Done(i32),
     Yield,
     Host(HostReq),
+    /// A same-fiber nested command (L9a-2 §3.1): the VM runs the argv in a child scope and resumes
+    /// this frame with one status. The frame is parked on a VM continuation first.
+    Request {
+        /// Expanded argv; `argv[0]` is the command word and stays verbatim, so nothing is
+        /// re-expanded or re-tokenized.
+        argv: KVec<KBytes>,
+        /// The nested scope's stdin policy (§3.2).
+        stdin: NestedStdin,
+    },
+}
+
+/// The nested scope's stdin policy (§3.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NestedStdin {
+    /// Reuse the wrapper's effective stream, continuing at its current position.
+    Forward,
+    /// An empty stream (`find -exec`, `xargs`).
+    Empty,
 }
 
 pub trait CmdFrame {
@@ -34,6 +53,12 @@ pub trait CmdFrame {
         ctx: &mut CmdCtx<'_>,
         outcome: Option<Outcome<'_>>,
     ) -> Result<CmdPoll, Fail>;
+
+    /// Hands the frame's buffers back before the fibre discards it. A frame that owns them
+    /// through the ordinary drop glue needs nothing here; one that keeps them in `ManuallyDrop`
+    /// to stay off the R10 drop-glue count overrides this, because a fibre that is reset,
+    /// cancelled or dropped while the command is suspended never resumes the frame again.
+    fn release(&mut self) {}
 }
 
 /// Unsizes a boxed frame to `dyn CmdFrame`, so `fiber` stays under `#![forbid(unsafe_code)]`.
@@ -50,8 +75,16 @@ pub(crate) fn finish_frame<T: CmdFrame + 'static>(
 ) -> Result<CmdPoll, Fail> {
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
+        match KBox::try_new_in(frame, ctx.live_budget()) {
+            Ok(boxed) => ctx.suspend(dyn_frame(boxed)),
+            // The first resume may already have taken stdin, a read cursor or input, and the
+            // frame is dropped here instead of reaching `Fiber::active`, so the release hook
+            // runs before the limit stops the command.
+            Err((mut back, e)) => {
+                back.release();
+                return Err(Fail::Mem(e));
+            }
+        }
     }
     Ok(poll)
 }
@@ -69,6 +102,16 @@ pub struct CmdCtx<'a> {
 }
 
 impl CmdCtx<'_> {
+    pub(crate) fn script_poll(
+        &mut self,
+        source: Option<KBytes>,
+        sh: bool,
+        argv: KVec<KBytes>,
+    ) -> CmdPoll {
+        self.fiber.script = source;
+        self.fiber.script_mode = if sh { 2 } else { 1 };
+        CmdPoll::Request { argv, stdin: NestedStdin::Forward }
+    }
     pub fn suspend(&mut self, frame: KBox<dyn CmdFrame>) {
         self.fiber.active = Some(frame);
     }
@@ -442,6 +485,11 @@ impl VfsAccess {
         let reply = match (&self.req, ok) {
             (Req::Read(max) | Req::ReadChunk(max, _), BatchOk::Data(d)) => {
                 let want = match self.req { Req::ReadChunk(_, c) => c.clamp(1, HOST_READ as u32) as usize, _ => HOST_READ };
+                // A reply past the requested chunk breaks the per-poll bound the bounded read promises:
+                // refuse it before the copy and before the cursor moves.
+                if d.len() > want {
+                    return Ok(VfsPoll::Ready(Err(Code::Io)));
+                }
                 if d.len() as u64 > max.saturating_sub(self.pos) {
                     return Ok(VfsPoll::Ready(Err(Code::TooLarge)));
                 }
@@ -531,17 +579,57 @@ include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 
 #[cfg(test)]
 mod tests {
+    use super::diff::input::tests::fiber_with;
     use super::*;
+    use crate::fs::{BatchList, BatchResult};
+    use crate::shell::G_HOST_FS;
+    use std::{format, string::String};
 
     #[test]
     fn registry_is_sorted_and_unique() {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 334);
+        assert_eq!(COVERAGE_FEATURES.len(), 337);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
         assert_eq!(coverage_id("bash:cmd:NoSuchFeature"), None);
+    }
+
+    /// r2 B2: a host reply past the requested chunk is refused before the copy and the cursor move.
+    #[test]
+    fn host_read_refuses_a_reply_over_the_requested_chunk() -> Result<(), String> {
+        struct Reply(&'static [u8]);
+        impl<'a> BatchList<'a, BatchResult<'a>> for Reply {
+            fn len(&self) -> usize { 1 }
+            fn at(&'a self, i: usize) -> Option<BatchResult<'a>> { (i == 0).then_some(Ok(BatchOk::Data(self.0))) }
+        }
+        static OVER: [u8; 17] = [b'x'; 17];
+        static TAIL: [u8; 3] = [b'y'; 3];
+        let mut f = fiber_with(G_HOST_FS, &[], |v| v.mount_host(b"/m", 1))?;
+        let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut acc = VfsAccess::read_chunk(&ctx, b"/m/f", u64::MAX, 16).map_err(|e| format!("{e:?}"))?;
+        if !matches!(acc.poll(&mut ctx, None), Ok(VfsPoll::Pending(_))) {
+            return Err("the chunked read must reach the host".into());
+        }
+        let over = Reply(&OVER);
+        if !matches!(acc.poll(&mut ctx, Some(Outcome::Fs(&over))), Ok(VfsPoll::Ready(Err(Code::Io)))) {
+            return Err("a 17-byte reply to a 16-byte chunk must be refused".into());
+        }
+        if acc.pos != 0 {
+            return Err("the refused reply must not advance the cursor".into());
+        }
+        if !matches!(acc.poll(&mut ctx, None), Ok(VfsPoll::Pending(_))) {
+            return Err("the refusal must leave the read resumable".into());
+        }
+        let tail = Reply(&TAIL);
+        let Ok(VfsPoll::Ready(Ok(VfsReply::Chunk(chunk, true)))) = acc.poll(&mut ctx, Some(Outcome::Fs(&tail))) else {
+            return Err("an in-bound reply must end the chunked read".into());
+        };
+        if chunk.as_slice() != TAIL.as_slice() {
+            return Err("an in-bound reply is returned whole".into());
+        }
+        Ok(())
     }
 }

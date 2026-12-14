@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/f": "a\n",
+    "/w/g": "a\n"
+  },
+  "id": "l13-fix-r1/f03-write-error-spelling",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -i 'w ./missing/out' f; echo $?; cat f"
+    },
+    {
+      "script": "sed 'w ./nodir2/out' g; echo $?"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r1",
+    "sed"
+  ],
+  "title": "a write error reports the first spelling of the destination",
+  "divergence": "P-L13-14"
+}

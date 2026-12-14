@@ -19,8 +19,8 @@ test("the generated registry sorts standard commands and filters each shell", as
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
   const bash = new Bash();
-  assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sleep", "sort", "stat", "tac", "tail", "tee", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "yes"]);
-  assert.deepEqual(bash.getCommandNames(), ["base64", "basename", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sleep", "sort", "stat", "tac", "tail", "tee", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "yes"]);
+  assert.deepEqual(getCommandNames(), ["base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "yes"]);
+  assert.deepEqual(bash.getCommandNames(), ["base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "yes"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,10 +71,11 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [334, 334]);
+  assert.deepEqual([names.length, new Set(names).size], [337, 337]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:base64:-d", "cmd:flag:base64:-w", "cmd:flag:basename:-a", "cmd:flag:basename:-s",
+    "cmd:flag:bash:-c",
     "cmd:flag:cat:-A", "cmd:flag:cat:-b", "cmd:flag:cat:-e", "cmd:flag:cat:-n",
     "cmd:flag:cat:-s", "cmd:flag:cat:-t", "cmd:flag:cat:-v", "cmd:flag:chmod:-R",
     "cmd:flag:chmod:-v", "cmd:flag:column:-t", "cmd:flag:column:-s", "cmd:flag:column:-o",
@@ -103,6 +104,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:rmdir:-p", "cmd:flag:rmdir:-v",
     "cmd:flag:sed:-n", "cmd:flag:sed:-e", "cmd:flag:sed:-i", "cmd:flag:sed:-E", "cmd:flag:sed:-r",
     "cmd:flag:seq:-w", "cmd:flag:seq:-s",
+    "cmd:flag:sh:-c",
     "cmd:flag:sort:-r", "cmd:flag:sort:-n", "cmd:flag:sort:-u", "cmd:flag:sort:-f",
     "cmd:flag:sort:-h", "cmd:flag:sort:-V", "cmd:flag:sort:-d", "cmd:flag:sort:-M",
     "cmd:flag:sort:-b", "cmd:flag:sort:-s", "cmd:flag:sort:-k", "cmd:flag:sort:-t",
@@ -113,6 +115,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:unexpand:-a", "cmd:flag:uniq:-c", "cmd:flag:uniq:-d", "cmd:flag:uniq:-u",
     "cmd:flag:uniq:-i", "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c",
     "cmd:flag:wc:-m", "cmd:flag:which:-a", "cmd:flag:which:-s",
+    "cmd:flag:unalias:-a",
   ]);
   const fs = engine.Vfs.create(128n << 20n);
   const shell = engine.Shell.create(fs, {
