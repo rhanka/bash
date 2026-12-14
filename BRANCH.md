@@ -40,3 +40,18 @@ Land slice S4 of lot L16a-2 (`spec/lots/L16a-2.md` §2–§4, §7–§9): the op
 - [x] **Lot 3 — Final validation**
   - [x] `cargo test` (`cmd::diff` 6/6, `cmd::tests` 1/1, `cmd::support::tests` 16/16) and `test/parity/l9b-s3.test.mjs` (43/43 pass, 7 excluded) green.
   - [x] Core size: `1,331,119` B raw (+490 B), `533,340` B `gzip -9c` (+52 B), `532,618` B gate gz (+172 B); R4 `3,511/3,599` (0 delta), R1 `42/49`, R3 `41/61`, R5 `0/6`, R6 `21/21`, R10 `266/266`.
+
+## Review log — fix lane r1 (PR #173)
+
+- conductor/gpt: review `review-173-r1` filed one blocking finding (B1). `DiffPrep` finished a line with
+  one unbounded `hash_step` and one `keys.try_append` over the whole normalized line, outside §4.3's
+  16 KiB checkpoint. Both now advance one `STEP_BYTES` window per poll (`fin_pos`, `fin_hash`), with the
+  contextual sigma resolved once at the line end and each window charged like the scan pass.
+- Evidence: `test/cases/l16a2-fix-r1/f01-ignore-case-long-line` records just-bash 3.6.0 on a
+  16,400-byte single line that differs only in letter case (`-i`, `--ignore-case`, `-qi`: status 0, no
+  output). Native `prep_meters_the_end_of_line_pass_of_a_long_folded_line` replays the 1 MiB fixture of
+  the finding and fails on the pre-fix code.
+- `origin/main` was not merged: `git merge-tree HEAD origin/main` conflicts only on the modify/delete of
+  this `BRANCH.md`, which `main` resolves by removing the file before a merge. No code path conflicts.
+- Core size unchanged, the slice's modules being `#[cfg(test)]`: `1,331,087` B raw and `533,308` B
+  `gzip -9c` before and after; R4 `3,511/3,599` (0 delta).
