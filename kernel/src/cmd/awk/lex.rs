@@ -5,8 +5,9 @@ use crate::mem::{Budget, KBytes, MemError};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
-    Eof, Newline, Semicolon, LBrace, RBrace, LParen, RParen, Comma,
-    Begin, End, Print, Printf, Name, Number, Str, Other,
+    Eof, Newline, Semicolon, LBrace, RBrace, LParen, RParen, LBracket, RBracket, Comma,
+    Begin, End, Print, Printf, Name, Number, Str, Regex, Other,
+    Dollar, Match, NotMatch,
     Plus, Minus, Star, Slash, Percent, Caret, StarStar,
     Inc, Dec, Assign, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, CaretEq,
     Lt, Le, Eq, Ne, Ge, Gt, And, Or, Not, Question, Colon,
@@ -33,12 +34,13 @@ pub(crate) struct Lexer<'a> {
     pos: usize,
     line: u32,
     col: u32,
+    can_regex: bool,
     budget: &'a Budget,
 }
 
 impl<'a> Lexer<'a> {
     pub(crate) fn new(s: &'a [u8], budget: &'a Budget) -> Self {
-        Self { s, pos: 0, line: 1, col: 1, budget }
+        Self { s, pos: 0, line: 1, col: 1, can_regex: true, budget }
     }
     fn peek(&self) -> Option<u8> {
         self.s.get(self.pos).copied()
@@ -86,6 +88,21 @@ impl<'a> Lexer<'a> {
         }
     }
     pub(crate) fn next_token(&mut self) -> Result<Token, MemError> {
+        let tok = self.raw_token()?;
+        self.can_regex = matches!(
+            tok.kind,
+            Kind::Newline | Kind::Semicolon | Kind::LBrace | Kind::RBrace
+                | Kind::LParen | Kind::LBracket | Kind::Comma
+                | Kind::Print | Kind::Printf | Kind::Dollar | Kind::Question | Kind::Colon
+                | Kind::Plus | Kind::Minus | Kind::Star | Kind::Slash | Kind::Percent
+                | Kind::Caret | Kind::StarStar | Kind::Assign | Kind::PlusEq | Kind::MinusEq
+                | Kind::StarEq | Kind::SlashEq | Kind::PercentEq | Kind::CaretEq
+                | Kind::Lt | Kind::Le | Kind::Eq | Kind::Ne | Kind::Ge | Kind::Gt
+                | Kind::And | Kind::Or | Kind::Not | Kind::Match | Kind::NotMatch
+        );
+        Ok(tok)
+    }
+    fn raw_token(&mut self) -> Result<Token, MemError> {
         self.skip_trivia();
         let (line, col, start) = (self.line, self.col, self.pos);
         let mk = |kind: Kind, span: (usize, usize), text: KBytes| Token { kind, line, col, span, text };
@@ -98,17 +115,22 @@ impl<'a> Lexer<'a> {
             Some(b'}') => Ok(mk(Kind::RBrace, (start, self.pos), empty())),
             Some(b'(') => Ok(mk(Kind::LParen, (start, self.pos), empty())),
             Some(b')') => Ok(mk(Kind::RParen, (start, self.pos), empty())),
+            Some(b'[') => Ok(mk(Kind::LBracket, (start, self.pos), empty())),
+            Some(b']') => Ok(mk(Kind::RBracket, (start, self.pos), empty())),
             Some(b',') => Ok(mk(Kind::Comma, (start, self.pos), empty())),
             Some(b'?') => Ok(mk(Kind::Question, (start, self.pos), empty())),
             Some(b':') => Ok(mk(Kind::Colon, (start, self.pos), empty())),
+            Some(b'$') => Ok(mk(Kind::Dollar, (start, self.pos), empty())),
+            Some(b'~') => Ok(mk(Kind::Match, (start, self.pos), empty())),
             Some(b'+') => Ok(mk(if self.eat(b'+') { Kind::Inc } else if self.eat(b'=') { Kind::PlusEq } else { Kind::Plus }, (start, self.pos), empty())),
             Some(b'-') => Ok(mk(if self.eat(b'-') { Kind::Dec } else if self.eat(b'=') { Kind::MinusEq } else { Kind::Minus }, (start, self.pos), empty())),
             Some(b'*') => Ok(mk(if self.eat(b'*') { Kind::StarStar } else if self.eat(b'=') { Kind::StarEq } else { Kind::Star }, (start, self.pos), empty())),
+            Some(b'/') if self.can_regex => self.regex(start, line, col),
             Some(b'/') => Ok(mk(if self.eat(b'=') { Kind::SlashEq } else { Kind::Slash }, (start, self.pos), empty())),
             Some(b'%') => Ok(mk(if self.eat(b'=') { Kind::PercentEq } else { Kind::Percent }, (start, self.pos), empty())),
             Some(b'^') => Ok(mk(if self.eat(b'=') { Kind::CaretEq } else { Kind::Caret }, (start, self.pos), empty())),
             Some(b'=') => Ok(mk(if self.eat(b'=') { Kind::Eq } else { Kind::Assign }, (start, self.pos), empty())),
-            Some(b'!') => Ok(mk(if self.eat(b'=') { Kind::Ne } else { Kind::Not }, (start, self.pos), empty())),
+            Some(b'!') => Ok(mk(if self.eat(b'=') { Kind::Ne } else if self.eat(b'~') { Kind::NotMatch } else { Kind::Not }, (start, self.pos), empty())),
             Some(b'<') => Ok(mk(if self.eat(b'=') { Kind::Le } else { Kind::Lt }, (start, self.pos), empty())),
             Some(b'>') => Ok(mk(if self.eat(b'=') { Kind::Ge } else { Kind::Gt }, (start, self.pos), empty())),
             Some(b'&') => Ok(mk(if self.eat(b'&') { Kind::And } else { Kind::Other }, (start, self.pos), empty())),
@@ -159,6 +181,37 @@ impl<'a> Lexer<'a> {
         while matches!(self.peek(), Some(b) if b.is_ascii_digit()) {
             self.bump();
         }
+    }
+    /// Reads a regex literal after the opening `/`, stopping at unescaped `/` or LF/EOF.
+    fn regex(&mut self, start: usize, line: u32, col: u32) -> Result<Token, MemError> {
+        let mut out = KBytes::new_in(self.budget);
+        loop {
+            match self.peek() {
+                None | Some(b'\n') => break,
+                Some(b'/') => { self.bump(); break; }
+                Some(b'\\') => {
+                    self.bump();
+                    match self.peek() {
+                        None | Some(b'\n') => { out.try_push(b'\\')?; break; }
+                        Some(nb) => {
+                            self.bump();
+                            if nb == b'/' {
+                                out.try_push(b'/')?;
+                            } else {
+                                out.try_push(b'\\')?;
+                                out.try_push(nb)?;
+                            }
+                        }
+                    }
+                }
+                Some(_) => {
+                    if let Some(b) = self.bump() {
+                        out.try_push(b)?;
+                    }
+                }
+            }
+        }
+        Ok(Token { kind: Kind::Regex, line, col, span: (start, self.pos), text: out })
     }
     /// Reads a string token after the opening quote; decoding lands in `escape`.
     fn string(&mut self, start: usize, line: u32, col: u32) -> Result<Token, MemError> {
