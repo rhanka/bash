@@ -135,3 +135,16 @@ test("25: all 13 flags hit coverage and filtered registry isolates diff", async 
   assert.deepEqual(onlyEcho.getCommandNames(), ["echo"]);
   assert.equal((await onlyEcho.exec("diff a b")).exitCode, 127);
 });
+
+test("27: a long short-option cluster is charged work and stays bounded", async () => {
+  const files = { "/a": "A\n", "/b": "a\n" };
+  const cluster = `-${"i".repeat(20_000)}`;
+  const bash = new Bash({ executionLimitProfile: "normal", cwd: "/", files });
+  const v = await bash.exec(`diff ${cluster} --version`);
+  assert.deepEqual([v.stdout, v.stderr, v.exitCode], ["diff (just-bash)\n", "", 0]);
+  const eq = await bash.exec(`diff ${cluster} a b`);
+  assert.deepEqual([eq.stdout, eq.stderr, eq.exitCode], ["", "", 0]);
+  const bounded = probed({ maxWorkUnits: 1000 }, false, files);
+  const r = await bounded.bash.exec(`diff ${cluster} a b`);
+  assert.deepEqual([r.exitCode, bounded.last.status, bounded.last.limit, r.stdout], [126, "limit-exceeded", "maxWorkUnits", ""]);
+});

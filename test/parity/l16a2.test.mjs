@@ -1,4 +1,4 @@
-// L16a-2 `diff` parity replay (cases 01-20 strict) and Group D positive/negative controls (21-23, 26).
+// L16a-2 `diff` parity replay (cases 01-20 and the review-r1 additions 27 strict) and Group D positive/negative controls (21-23, 26).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -38,8 +38,8 @@ test("l16a2 parity report", () => {
   writeReport(report, reportPath);
   assert.equal(report.failed, 0);
   assert.equal(report.notCovered, 0);
-  assert.equal(report.cases, 24);
-  assert.equal(report.passed, 20);
+  assert.equal(report.cases, 25);
+  assert.equal(report.passed, 21);
 });
 
 async function runCaseDirect(file, expected) {

@@ -108,6 +108,10 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             continue;
         }
         if w == b"--" { after_dd = true; continue; }
+        // An option word is scanned byte by byte below: charge one work unit per byte before the
+        // scan, so a cluster of any length is bounded by `maxWorkUnits` (§4.3) instead of being
+        // parsed for free.
+        ctx.charge_work(w.len() as u64)?;
         if let Some(rest) = w.strip_prefix(b"--") {
             let name = match rest.iter().position(|&b| b == b'=') { Some(p) => &rest[..p], None => rest };
             let mut hit = 0u8;
