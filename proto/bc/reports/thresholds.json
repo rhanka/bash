@@ -1,7 +1,7 @@
 {
   "$schema": "sz-bc-thresholds",
-  "version": 1,
-  "source": "spec/lots/SZ-BC.md revision 7, sections 6.2, 6.3 and 5.8, ratified by the owner with the spec before lot BC-0; not edited from lot BC-3 on (judges tag, 7.1)",
+  "version": 2,
+  "source": "spec/lots/SZ-BC.md revision 8, sections 5.3, 6.2, 6.3, 5.8 and 7.3, ratified by the owner 14/12 and pinned by lot BC-2r; verdict rows unchanged from version 1; not edited from lot BC-3 on (judges tag, 7.1)",
   "totals": { "pTotalGzip": 176000, "pColdGzip": 87500, "justBashGzip": 353000 },
   "rows": {
     "Z1": { "track": "interpreter", "quantity": "SAVE_pess", "fail": "projection=confirmed and SAVE_proj < 171000", "pass": "projection in {confirmed,conservative} and SAVE_pess >= 171000" },
@@ -18,13 +18,11 @@
     "V8": { "track": "programs", "quantity": "M4p wc slope prog/nat", "fail": "> 1.50", "pass": "<= 1.10" },
     "V9": { "track": "both", "quantity": "e against ref: M3a, M3b, L1 to L4 and M4g (sh2, cur); M4p (prog, nat)", "fail": "sh2/ref or prog/ref > 1.00", "pass": "at most 1.10 x cur/ref, or 1.10 x nat/ref", "baselineException": "When cur/ref or nat/ref > 1.00 for the workload, report the baseline breach and skip V9 for that workload" }
   },
-  "checkpoints": {
+  "checkpoints": { "KR": { "when": "end of BC-2r", "stop": "abs(gzip(K0r) - gzip(K0u)) above 0.01 x gzip(K0) (5.3)" },
     "KA": { "when": "end of BC-2c", "stop": "the calibration gate of 5.3 fails" },
-    "KB": { "when": "end of BC-5", "stop": "n_B > c_B, or a fail on V1 or on V2 form F" },
-    "KC": { "when": "end of BC-6", "stop": "SAVE_proj from the A to C fit below 150000" },
-    "KD": { "when": "end of BC-7", "stop": "SAVE_D below 171000" },
-    "KP": { "when": "end of BC-8b", "stop": "rho_cut exists and is above 0.50, or a fail on V7" }
-  },
+    "KS": { "when": "end of BC-5a, repeated at BC-5", "stop": "G_A < 0 or n_A >= c_full - 171000 at A; n_B > c_B, n_B <= n_A or U_B <= 171000 at B" },
+    "KB": { "when": "end of BC-3", "stop": "a fail on V1 or on V2 form F" },
+    "KC": { "when": "end of BC-6", "stop": "n_C <= n_B or U_C < 171000 on the frozen fit" } },
   "ruleCeilings": { "r1": 49, "r3": 61, "r4": 3599, "r5": 6, "r6": 21, "r10": 266 },
   "denominators": { "stageStepMinBytes": 6000, "wCutMinBytes": 1500, "cDCoverFraction": 0.20, "stubDistanceMax": 0.15 }
 }
