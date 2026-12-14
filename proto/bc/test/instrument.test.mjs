@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { coverageImage, readMap, readWork, unionMap } from "../tools/coverage.mjs";
 import { instrument } from "../tools/instrument.mjs";
+import { s as sleb } from "../tools/wasm-write.mjs";
 import { body, module, section, str, vec } from "./module.mjs";
 
 const instance = (bytes) => new WebAssembly.Instance(new WebAssembly.Module(bytes), {});
@@ -131,4 +132,26 @@ test("an opcode the scan does not know aborts the tool", () => {
   const bad = module([section(1, vec([[0x60, 0, 0]])), section(3, vec([[0x00]])), section(10, vec([body([], [0xfb, 0x0b])]))]);
   assert.throws(() => instrument(bad), /unknown wasm opcode 0xfb/);
   assert.throws(() => instrument(SUM_MOD, { mode: "trace" }), /mode must be one of/);
+});
+
+// 34 guards `if (1) { acc = i }`: every arm and every join is a leader, so the module has more leaders
+// than a seven-bit immediate holds and the identifiers of the last ones are 64 or more. Their store used
+// to be a ULEB, which `i32.const` reads as a negative address (BC-2b).
+const guarded = (width) => {
+  const code = [0x41, 0x00, 0x21, 0x00]; // acc = 0
+  for (let i = 0; i < width; i++) code.push(0x41, 0x01, 0x04, 0x40, 0x41, i, 0x21, 0x00, 0x0b);
+  code.push(0x20, 0x00, 0x0b); // acc
+  return code;
+};
+const GUARDED_MOD = func("guarded", guarded(34), [[1, 0x7f]]);
+
+test("an identifier of 64 or more is a signed immediate and stays addressable", () => {
+  assert.deepEqual(sleb(64), [0xc0, 0x00], "the signed immediate of 64");
+  const result = instrument(GUARDED_MOD);
+  assert.ok(result.table.length > 64, `leaders: ${result.table.length}`);
+  assert.equal(WebAssembly.validate(result.bytes), true);
+  const inst = instance(result.bytes);
+  assert.equal(inst.exports.guarded(0), instance(GUARDED_MOD).exports.guarded(0));
+  const marked = Object.values(readMap(coverageImage(inst, result.meta), result.table))[0];
+  assert.equal(Math.max(...marked), result.table.length - 1, "the last leader ran and was marked");
 });
