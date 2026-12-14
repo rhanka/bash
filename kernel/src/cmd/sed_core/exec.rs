@@ -661,21 +661,18 @@ fn record_end(pattern: &[u8], first: bool) -> usize {
     if !first {
         return pattern.len();
     }
-    pattern.iter().position(|&c| c == b'\n').map_or(pattern.len(), |p| p + 1)
+    pattern.iter().position(|&c| c == b'\n').map_or(pattern.len(), |p| p)
 }
 
-/// Appends one `w` record: its bytes and, unless they already end with one, a newline (§5.4).
+/// Appends one `w` record: its bytes and the record newline (§5.4).
 fn push_record(ctx: &mut CmdCtx<'_>, out: &mut KBytes, bytes: &[u8]) -> Result<(), Fail> {
-    let add = (bytes.len() as u64).saturating_add(u64::from(!bytes.ends_with(b"\n")));
+    let add = (bytes.len() as u64).saturating_add(1);
     if (out.len() as u64).saturating_add(add) > ctx.limits().vals[I_STRING_LENGTH] {
         return Err(output_limit(ctx));
     }
     ctx.charge_work((bytes.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
     out.try_extend_from_slice(bytes)?;
-    if !bytes.ends_with(b"\n") {
-        out.try_push(b'\n')?;
-    }
-    Ok(())
+    Ok(out.try_push(b'\n')?)
 }
 
 /// `w`, `W` and `s///w`: one record of the pattern space to its sink (§5.5).
@@ -693,11 +690,11 @@ fn write_out(ctx: &mut CmdCtx<'_>, m: &mut Machine, file: u32, first: bool) -> R
 /// `/dev/stdout` and `/dev/stderr` writes, which touch no file (§5.5, `P-L13-15`).
 fn stream_out(ctx: &mut CmdCtx<'_>, m: &mut Machine, slot: u32, end: usize) -> Result<(), Fail> {
     let bytes = m.pattern.as_slice().get(..end).unwrap_or(b"");
-    let newline: &[u8] = if bytes.ends_with(b"\n") { b"" } else { b"\n" };
+    let newline: &[u8] = b"\n";
     if slot == SINK_ERR {
         return support::write_stderr_parts(ctx, &[bytes, newline]);
     }
-    let add = (bytes.len() as u64).saturating_add(newline.len() as u64);
+    let add = (bytes.len() as u64).saturating_add(1);
     let have = match m.in_place {
         true => m.streams.len(),
         false => m.out.len().saturating_add(u64::from(m.pending_nl)),
