@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-11-append-order",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -e 'a A' -e d b.txt"
+    },
+    {
+      "script": "sed -e 'a A' -e q b.txt"
+    },
+    {
+      "script": "sed -e 'a A' -e Q b.txt"
+    },
+    {
+      "script": "sed -e 'i I' -e = -e q a.txt"
+    },
+    {
+      "script": "printf 'a\\nb' | sed 'a x'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "queued text is flushed at the end of the cycle"
+}

@@ -79,6 +79,8 @@ fn main() {
     for (name, _, _, flags) in &specs {
         features.extend(flags.iter().map(|flag| format!("cmd:flag:{name}:{flag}")));
     }
+    // An id merged after a branch owns the tail, so every id the branch inherited keeps its number.
+    features.push("cmd:flag:unalias:-a".to_owned());
     assert!(features.len() <= u16::MAX as usize + 1);
     let mut sorted = features.iter().enumerate().collect::<Vec<_>>();
     sorted.sort_by(|a, b| a.1.cmp(b.1));

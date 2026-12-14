@@ -10,6 +10,11 @@ use crate::util::Env;
 pub(crate) mod awk;
 pub(crate) mod sed_core;
 pub(crate) mod support;
+#[cfg(test)]
+mod diff {
+    pub(crate) mod edit;
+    pub(crate) mod input;
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CommandKind {
@@ -21,6 +26,24 @@ pub enum CmdPoll {
     Done(i32),
     Yield,
     Host(HostReq),
+    /// A same-fiber nested command (L9a-2 §3.1): the VM runs the argv in a child scope and resumes
+    /// this frame with one status. The frame is parked on a VM continuation first.
+    Request {
+        /// Expanded argv; `argv[0]` is the command word and stays verbatim, so nothing is
+        /// re-expanded or re-tokenized.
+        argv: KVec<KBytes>,
+        /// The nested scope's stdin policy (§3.2).
+        stdin: NestedStdin,
+    },
+}
+
+/// The nested scope's stdin policy (§3.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NestedStdin {
+    /// Reuse the wrapper's effective stream, continuing at its current position.
+    Forward,
+    /// An empty stream (`find -exec`, `xargs`).
+    Empty,
 }
 
 pub trait CmdFrame {
@@ -29,6 +52,12 @@ pub trait CmdFrame {
         ctx: &mut CmdCtx<'_>,
         outcome: Option<Outcome<'_>>,
     ) -> Result<CmdPoll, Fail>;
+
+    /// Hands the frame's buffers back before the fibre discards it. A frame that owns them
+    /// through the ordinary drop glue needs nothing here; one that keeps them in `ManuallyDrop`
+    /// to stay off the R10 drop-glue count overrides this, because a fibre that is reset,
+    /// cancelled or dropped while the command is suspended never resumes the frame again.
+    fn release(&mut self) {}
 }
 
 /// Unsizes a boxed frame to `dyn CmdFrame`, so `fiber` stays under `#![forbid(unsafe_code)]`.
@@ -45,8 +74,16 @@ pub(crate) fn finish_frame<T: CmdFrame + 'static>(
 ) -> Result<CmdPoll, Fail> {
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
+        match KBox::try_new_in(frame, ctx.live_budget()) {
+            Ok(boxed) => ctx.suspend(dyn_frame(boxed)),
+            // The first resume may already have taken stdin, a read cursor or input, and the
+            // frame is dropped here instead of reaching `Fiber::active`, so the release hook
+            // runs before the limit stops the command.
+            Err((mut back, e)) => {
+                back.release();
+                return Err(Fail::Mem(e));
+            }
+        }
     }
     Ok(poll)
 }
@@ -64,6 +101,16 @@ pub struct CmdCtx<'a> {
 }
 
 impl CmdCtx<'_> {
+    pub(crate) fn script_poll(
+        &mut self,
+        source: Option<KBytes>,
+        sh: bool,
+        argv: KVec<KBytes>,
+    ) -> CmdPoll {
+        self.fiber.script = source;
+        self.fiber.script_mode = if sh { 2 } else { 1 };
+        CmdPoll::Request { argv, stdin: NestedStdin::Forward }
+    }
     pub fn suspend(&mut self, frame: KBox<dyn CmdFrame>) {
         self.fiber.active = Some(frame);
     }
@@ -147,6 +194,8 @@ enum Req {
     ReadDir(bool),
     Walk(u32, u32),
     Read(u64),
+    #[allow(dead_code)]
+    ReadChunk(u64, u32),
     Write { append: bool, auto_parents: bool, mode: Option<u32>, mtime_ms: Option<i64> },
     Excl(u32, bool),
     Mkdir(bool, Option<u32>),
@@ -179,6 +228,8 @@ pub enum VfsReply {
     Info(Stat),
     Path(KBytes),
     Bytes(KChunks),
+    #[allow(dead_code)]
+    Chunk(KBytes, bool),
     Entries(KVec<(KBytes, Kind)>),
     EntriesPlus(KVec<(KBytes, Stat)>),
 }
@@ -240,6 +291,10 @@ impl VfsAccess {
         Self::new(ctx, Req::Walk(max_depth, max_entries), root, None, b"")
     }
     pub fn read_all(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64) -> MemResult<Self> { Self::new(ctx, Req::Read(max_bytes), path, None, b"") }
+    #[allow(dead_code)]
+    pub fn read_chunk(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64, chunk_len: u32) -> MemResult<Self> {
+        Self::new(ctx, Req::ReadChunk(max_bytes, chunk_len), path, None, b"")
+    }
     pub fn write_all(
         ctx: &CmdCtx<'_>, path: &[u8], data: &[u8], append: bool, auto_parents: bool, mode: Option<u32>, mtime_ms: Option<i64>,
     ) -> MemResult<Self> {
@@ -319,15 +374,19 @@ impl VfsAccess {
         let budget = self.out.budget().clone();
         let err = move |c| Err((c, KBytes::new_in(&budget)));
         Ok(match self.req {
-            Req::Read(max) => loop {
-                match vfs.op_detailed(Op::ReadFile { path: a, offset: self.pos, len: VFS_CHUNK as u32 }) {
-                    Ok(Ok_::Data(d)) if self.pos + d.len() as u64 > max => break err(Code::TooLarge),
+            Req::Read(max) | Req::ReadChunk(max, _) => loop {
+                let want = match self.req { Req::ReadChunk(_, c) => c.clamp(1, VFS_CHUNK as u32), _ => VFS_CHUNK as u32 };
+                match vfs.op_detailed(Op::ReadFile { path: a, offset: self.pos, len: want }) {
+                    Ok(Ok_::Data(d)) if d.len() as u64 > max.saturating_sub(self.pos) => break err(Code::TooLarge),
                     Ok(Ok_::Data(d)) => {
-                        self.out.try_append(&d)?;
-                        self.pos += d.len() as u64;
-                        if d.len() < VFS_CHUNK {
-                            break Ok(Ok_::None);
+                        self.pos = self.pos.saturating_add(d.len() as u64);
+                        let done = d.len() < want as usize;
+                        if matches!(self.req, Req::ReadChunk(_, _)) {
+                            self.next = u64::from(done);
+                            break Ok(Ok_::Data(d));
                         }
+                        self.out.try_append(&d)?;
+                        if done { break Ok(Ok_::None); }
                     }
                     Ok(_) => break err(Code::Io),
                     Err(e) => break Err(e),
@@ -360,7 +419,10 @@ impl VfsAccess {
             Req::ReadDir(false) => BatchOp::ReadDir(p(rel)?),
             Req::ReadDir(true) => BatchOp::ReadDirPlus(p(rel)?),
             Req::Walk(max_depth, max_entries) => BatchOp::Walk { root: p(rel)?, max_depth, max_entries },
-            Req::Read(_) => BatchOp::ReadFile { path: p(rel)?, offset: self.pos, len: HOST_READ as u32 },
+            Req::Read(_) | Req::ReadChunk(_, _) => {
+                let len = match self.req { Req::ReadChunk(_, c) => c.clamp(1, HOST_READ as u32), _ => HOST_READ as u32 };
+                BatchOp::ReadFile { path: p(rel)?, offset: self.pos, len }
+            }
             Req::Write { append, mode, mtime_ms, .. } => {
                 let start = self.pos as usize;
                 let end = (start + VFS_CHUNK - HOST_REQ_FIXED - rel.len()).min(self.data.len());
@@ -420,16 +482,25 @@ impl VfsAccess {
             size: s.size, mode: s.mode, mtime_ms: s.mtime_ms, dev: s.dev, ino: s.ino,
         };
         let reply = match (&self.req, ok) {
-            (Req::Read(max), BatchOk::Data(d)) => {
-                if self.pos + d.len() as u64 > *max {
+            (Req::Read(max) | Req::ReadChunk(max, _), BatchOk::Data(d)) => {
+                let want = match self.req { Req::ReadChunk(_, c) => c.clamp(1, HOST_READ as u32) as usize, _ => HOST_READ };
+                // A reply past the requested chunk breaks the per-poll bound the bounded read promises:
+                // refuse it before the copy and before the cursor moves.
+                if d.len() > want {
+                    return Ok(VfsPoll::Ready(Err(Code::Io)));
+                }
+                if d.len() as u64 > max.saturating_sub(self.pos) {
                     return Ok(VfsPoll::Ready(Err(Code::TooLarge)));
                 }
-                self.out.try_append(d)?;
-                self.pos += d.len() as u64;
-                if d.len() == HOST_READ {
-                    return self.poll(ctx, None);
+                self.pos = self.pos.saturating_add(d.len() as u64);
+                let done = d.len() < want;
+                if matches!(self.req, Req::ReadChunk(_, _)) {
+                    VfsReply::Chunk(bytes_in(d, &budget)?, done)
+                } else {
+                    self.out.try_append(d)?;
+                    if !done { return self.poll(ctx, None); }
+                    VfsReply::Bytes(core::mem::replace(&mut self.out, KChunks::new_in(&budget)))
                 }
-                VfsReply::Bytes(core::mem::replace(&mut self.out, KChunks::new_in(&budget)))
             }
             (Req::Write { .. }, BatchOk::None) => {
                 self.pos = self.next;
@@ -482,7 +553,7 @@ impl VfsAccess {
             Req::HardLink => Op::HardLink { source: a, target: b },
             Req::Chmod(mode) => Op::Chmod { path: a, mode },
             Req::Utimes(atime_ms, mtime_ms) => Op::Utimes { path: a, atime_ms, mtime_ms },
-            Req::Read(_) | Req::Write { .. } => Op::AllPaths,
+            Req::Read(_) | Req::ReadChunk(_, _) | Req::Write { .. } => Op::AllPaths,
         }
     }
 
@@ -497,6 +568,7 @@ impl VfsAccess {
             Ok_::Path(p) => VfsReply::Path(p),
             Ok_::Entries(e) => VfsReply::Entries(e),
             Ok_::EntriesPlus(e) => VfsReply::EntriesPlus(e),
+            Ok_::Data(d) if matches!(self.req, Req::ReadChunk(_, _)) => VfsReply::Chunk(d, self.next != 0),
             Ok_::None | Ok_::Data(_) | Ok_::Paths(_) => VfsReply::None,
         }
     }
@@ -506,17 +578,57 @@ include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 
 #[cfg(test)]
 mod tests {
+    use super::diff::input::tests::fiber_with;
     use super::*;
+    use crate::fs::{BatchList, BatchResult};
+    use crate::shell::G_HOST_FS;
+    use std::{format, string::String};
 
     #[test]
     fn registry_is_sorted_and_unique() {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 334);
+        assert_eq!(COVERAGE_FEATURES.len(), 337);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
         assert_eq!(coverage_id("bash:cmd:NoSuchFeature"), None);
+    }
+
+    /// r2 B2: a host reply past the requested chunk is refused before the copy and the cursor move.
+    #[test]
+    fn host_read_refuses_a_reply_over_the_requested_chunk() -> Result<(), String> {
+        struct Reply(&'static [u8]);
+        impl<'a> BatchList<'a, BatchResult<'a>> for Reply {
+            fn len(&self) -> usize { 1 }
+            fn at(&'a self, i: usize) -> Option<BatchResult<'a>> { (i == 0).then_some(Ok(BatchOk::Data(self.0))) }
+        }
+        static OVER: [u8; 17] = [b'x'; 17];
+        static TAIL: [u8; 3] = [b'y'; 3];
+        let mut f = fiber_with(G_HOST_FS, &[], |v| v.mount_host(b"/m", 1))?;
+        let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut acc = VfsAccess::read_chunk(&ctx, b"/m/f", u64::MAX, 16).map_err(|e| format!("{e:?}"))?;
+        if !matches!(acc.poll(&mut ctx, None), Ok(VfsPoll::Pending(_))) {
+            return Err("the chunked read must reach the host".into());
+        }
+        let over = Reply(&OVER);
+        if !matches!(acc.poll(&mut ctx, Some(Outcome::Fs(&over))), Ok(VfsPoll::Ready(Err(Code::Io)))) {
+            return Err("a 17-byte reply to a 16-byte chunk must be refused".into());
+        }
+        if acc.pos != 0 {
+            return Err("the refused reply must not advance the cursor".into());
+        }
+        if !matches!(acc.poll(&mut ctx, None), Ok(VfsPoll::Pending(_))) {
+            return Err("the refusal must leave the read resumable".into());
+        }
+        let tail = Reply(&TAIL);
+        let Ok(VfsPoll::Ready(Ok(VfsReply::Chunk(chunk, true)))) = acc.poll(&mut ctx, Some(Outcome::Fs(&tail))) else {
+            return Err("an in-bound reply must end the chunked read".into());
+        };
+        if chunk.as_slice() != TAIL.as_slice() {
+            return Err("an in-bound reply is returned whole".into());
+        }
+        Ok(())
     }
 }

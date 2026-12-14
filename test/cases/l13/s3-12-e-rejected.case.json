@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-12-e-rejected",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed 1e a.txt"
+    },
+    {
+      "script": "sed 'e echo hi' a.txt"
+    },
+    {
+      "script": "sed s/o/0/e a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "e is rejected at parse"
+}

@@ -112,6 +112,13 @@ impl Budget {
         self.node().cap.load(Relaxed)
     }
 
+    /// Live handles to this node. Test support: a released frame must leave only the
+    /// caller's own handle, which charged-byte counts cannot show.
+    #[cfg(test)]
+    pub(crate) fn ref_count(&self) -> usize {
+        self.node().refs.load(Relaxed)
+    }
+
     /// The named limit this budget stands for.
     pub fn limit(&self) -> LimitId {
         self.node().limit

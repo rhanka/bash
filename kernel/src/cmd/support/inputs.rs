@@ -59,14 +59,15 @@ impl Inputs {
     /// mask its diagnostic with a limit failure.
     pub(crate) fn set_stop_on_failure(&mut self) { self.stop_on_failure = true; }
 
-    /// Gives every buffer back, for a caller that releases its state by hand (rule R10).
+    /// Gives every buffer back, for a caller that releases its state by hand (rule R10). Each
+    /// container owns a cloned `Budget` handle, so the release empties it, frees its block and drops
+    /// that handle in place, leaving an empty container on the transfer account instead of a live
+    /// node pinned behind an overwritten value. Assigning whole containers would instantiate their
+    /// drop glue (rule R10).
     pub(crate) fn release(&mut self) {
-        self.operands.clear();
-        self.operands.shrink_to_fit();
-        self.inputs.clear();
-        self.inputs.shrink_to_fit();
-        self.failed.clear();
-        self.failed.shrink_to_fit();
+        self.operands.release();
+        self.inputs.release();
+        self.failed.release();
         self.in_flight = None;
         self.stdin_cache = None;
     }
@@ -175,6 +176,43 @@ impl Inputs {
         for &(idx, _) in self.failed.iter() {
             let op = self.operands[idx].as_slice();
             write_stderr_parts(ctx, &[self.cmd.as_bytes(), b": ", op, b": No such file or directory\n"])?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::{Budget, LimitId};
+    use crate::util::bytes_in;
+
+    /// `release` gives the containers back, not only their capacity: a caller that overwrites the
+    /// value afterwards (`sed` clearing its inputs between operands) would skip the container
+    /// destructors, so every container must already sit on the transfer account and the live
+    /// charges must be gone.
+    #[test]
+    fn release_returns_the_container_handles() -> Result<(), String> {
+        let live = Budget::root(LimitId(99), 1 << 30).map_err(|e| format!("{e:?}"))?;
+        let base = live.used();
+        let mut operands = KVec::new_in(&live);
+        operands.try_push(bytes_in(b"/w/f", &live).map_err(|e| format!("{e:?}"))?).map_err(|e| format!("{e:?}"))?;
+        let mut data = KChunks::new_in(&live);
+        data.try_append(b"a\n").map_err(|e| format!("{e:?}"))?;
+        let mut inputs = KVec::new_in(&live);
+        inputs.try_push(Input { operand: Some(0), data }).map_err(|e| format!("{e:?}"))?;
+        let mut failed = KVec::new_in(&live);
+        failed.try_push((1, Code::Io)).map_err(|e| format!("{e:?}"))?;
+        let mut ins = Inputs {
+            cmd: "sed", operands, dash: Dash::Path, cursor: 0, in_flight: None, aggregate: 0,
+            inputs, failed, stdin_done: false, repeat_stdin: false, counting: false,
+            stop_on_failure: false, stdin_cache: None,
+        };
+        if live.used() <= base { return Err(format!("nothing held: {} base {base}", live.used())); }
+        ins.release();
+        if live.used() != base { return Err(format!("live {} base {base}", live.used())); }
+        for h in [ins.operands.budget(), ins.inputs.budget(), ins.failed.budget()] {
+            if h.limit() != LimitId::HEADROOM { return Err(format!("still on the live budget: {:?}", h.limit())); }
         }
         Ok(())
     }

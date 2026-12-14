@@ -159,61 +159,67 @@ pub(crate) fn parse_glob(
         b,
     };
 
-    let mut frames: KVec<ParseFrame> = KVec::new_in(b);
-    frames.try_push(ParseFrame {
+    // The open group is an owned frame; the enclosing ones wait on `outer`. `outer` empty
+    // therefore means "top level", and closing without an open frame falls out of the loop.
+    let mut frame = ParseFrame {
         op: None,
         branches: KVec::new_in(b),
         items: KVec::new_in(b),
-    })?;
+    };
+    let mut outer: KVec<ParseFrame> = KVec::new_in(b);
 
     while p.pos < p.pat.len() {
         let c = p.pat[p.pos];
-        let in_extglob = frames.len() > 1;
+        let in_extglob = !outer.is_empty();
 
         if in_extglob && c == b'|' {
             p.pos += 1;
-            let top = frames.as_mut_slice().last_mut().unwrap();
-            let seq_items = core::mem::replace(&mut top.items, KVec::new_in(b));
+            let seq_items = core::mem::replace(&mut frame.items, KVec::new_in(b));
             let branch_id = p.finish_seq(seq_items)?;
-            frames.as_mut_slice().last_mut().unwrap().branches.try_push(branch_id)?;
+            frame.branches.try_push(branch_id)?;
             continue;
         }
 
         if in_extglob && c == b')' {
             p.pos += 1;
-            let mut frame = frames.pop().unwrap();
-            let last_branch = p.finish_seq(frame.items)?;
-            frame.branches.try_push(last_branch)?;
-            let inner = if frame.branches.len() == 1 {
-                frame.branches.pop().unwrap()
+            let Some(parent) = outer.pop() else { break };
+            let mut closed = core::mem::replace(&mut frame, parent);
+            let last_branch = p.finish_seq(closed.items)?;
+            closed.branches.try_push(last_branch)?;
+            let single = if closed.branches.len() == 1 {
+                closed.branches.as_slice().first().copied()
             } else {
-                p.push_node(GlobNode::Alt(frame.branches))?
+                None
             };
-            let node_id = match frame.op.unwrap_or(b'@') {
-                b'@' => inner,
+            let inner = match single {
+                Some(id) => id,
+                None => p.push_node(GlobNode::Alt(closed.branches))?,
+            };
+            let node_id = match closed.op.unwrap_or(b'@') {
                 b'?' => p.push_node(GlobNode::Optional(inner))?,
                 b'*' => p.push_node(GlobNode::StarOf(inner))?,
                 b'+' => p.push_node(GlobNode::PlusOf(inner))?,
                 b'!' => p.push_node(GlobNode::Not(inner))?,
-                _ => unreachable!(),
+                _ => inner,
             };
-            frames.as_mut_slice().last_mut().unwrap().items.try_push(node_id)?;
+            frame.items.try_push(node_id)?;
             continue;
         }
 
         if opts.extglob && valid_extglob.as_slice()[p.pos] {
-            let cur_depth = (frames.len() - 1) as u32;
+            let cur_depth = outer.len() as u32;
             if cur_depth >= opts.max_extglob_depth {
                 return Err(GlobError::ExtglobDepthExceeded {
                     max: opts.max_extglob_depth,
                 });
             }
             p.pos += 2; // consume `<op>(`
-            frames.try_push(ParseFrame {
+            let opened = ParseFrame {
                 op: Some(c),
                 branches: KVec::new_in(b),
                 items: KVec::new_in(b),
-            })?;
+            };
+            outer.try_push(core::mem::replace(&mut frame, opened))?;
             continue;
         }
 
@@ -228,25 +234,26 @@ pub(crate) fn parse_glob(
                     b'\\' as u32
                 };
                 let id = p.push_node(GlobNode::Lit(ch))?;
-                frames.as_mut_slice().last_mut().unwrap().items.try_push(id)?;
+                frame.items.try_push(id)?;
             }
             b'*' => {
                 p.pos += 1;
                 // Collapse consecutive `*` into a single `Star`.
-                let prev_is_star = frames
+                let prev_is_star = frame
+                    .items
                     .as_slice()
                     .last()
-                    .and_then(|f| f.items.as_slice().last().copied())
+                    .copied()
                     .is_some_and(|id| matches!(p.nodes.as_slice()[id as usize], GlobNode::Star));
                 if !prev_is_star {
                     let id = p.push_node(GlobNode::Star)?;
-                    frames.as_mut_slice().last_mut().unwrap().items.try_push(id)?;
+                    frame.items.try_push(id)?;
                 }
             }
             b'?' => {
                 p.pos += 1;
                 let id = p.push_node(GlobNode::Question)?;
-                frames.as_mut_slice().last_mut().unwrap().items.try_push(id)?;
+                frame.items.try_push(id)?;
             }
             b'[' => {
                 let id = if let Some(cid) = p.try_bracket()? {
@@ -255,19 +262,18 @@ pub(crate) fn parse_glob(
                     p.pos += 1;
                     p.push_node(GlobNode::Lit(b'[' as u32))?
                 };
-                frames.as_mut_slice().last_mut().unwrap().items.try_push(id)?;
+                frame.items.try_push(id)?;
             }
             _ => {
                 let (ch, len) = decode_scalar(p.pat, p.pos);
                 p.pos += len;
                 let id = p.push_node(GlobNode::Lit(ch))?;
-                frames.as_mut_slice().last_mut().unwrap().items.try_push(id)?;
+                frame.items.try_push(id)?;
             }
         }
     }
 
-    let root_frame = frames.pop().unwrap();
-    let root = p.finish_seq(root_frame.items)?;
+    let root = p.finish_seq(frame.items)?;
     let has_not = p.node_has_not.as_slice()[root as usize];
     Ok(ParsedGlob {
         nodes: p.nodes,
@@ -351,13 +357,13 @@ impl<'a> GlobParser<'a> {
         Ok(id)
     }
 
-    fn finish_seq(&mut self, mut items: KVec<u32>) -> Result<u32, GlobError> {
-        if items.is_empty() {
-            self.push_node(GlobNode::Empty)
-        } else if items.len() == 1 {
-            Ok(items.pop().unwrap())
-        } else {
-            self.push_node(GlobNode::Seq(items))
+    fn finish_seq(&mut self, items: KVec<u32>) -> Result<u32, GlobError> {
+        if items.len() > 1 {
+            return self.push_node(GlobNode::Seq(items));
+        }
+        match items.as_slice().first().copied() {
+            Some(id) => Ok(id),
+            None => self.push_node(GlobNode::Empty),
         }
     }
 

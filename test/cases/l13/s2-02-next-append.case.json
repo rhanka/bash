@@ -1,0 +1,41 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-02-next-append",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed 'N;s/\\n/+/'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed -n 'N;p'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed 'N;N;s/\\n/|/g'"
+    },
+    {
+      "script": "sed 'N;s/\\n/+/;P;D' a.txt"
+    },
+    {
+      "script": "printf 'a\\nb\\n' | sed 'N;N;s/\\n/+/g'"
+    },
+    {
+      "script": "printf 'a\\nb\\n' | sed -n 'N;N;p'"
+    },
+    {
+      "script": "printf 'a\\nb' | sed 'N;N'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "N appends the next line to the pattern space"
+}
