@@ -81,3 +81,54 @@ test("coverage mode marks exactly the leaders that ran", () => {
   assert.deepEqual([arm(0), arm(1), arm(9)], [[0, 1, 2, 3, 4], [0, 1, 2, 3, 5], [0, 1, 2, 3, 6]]);
 });
 
+test("counting mode gives the exact native work of a call", () => {
+  const sum = instrument(SUM_MOD, { mode: "count" });
+  const sumTo = instance(sum.bytes);
+  for (const [n, ticks] of [[0, 4], [1, 7], [2, 10], [3, 13], [4, 16]]) {
+    const before = readWork(sumTo, sum.meta);
+    sumTo.exports.sumTo(n);
+    assert.equal(readWork(sumTo, sum.meta) - before, BigInt(ticks), `sumTo(${n})`);
+  }
+  // One leader per call, plus the length divided by 256 of each bulk instruction: fill(511) is 1 + 1,
+  // fill(512) is 1 + 2, and copy(300) charges its fill and its copy, 1 + 1 + 1.
+  const bulk = instrument(BULK_MOD, { mode: "count" });
+  const inst = instance(bulk.bytes);
+  for (const [fn, n, ticks] of [["fill", 255, 1], ["fill", 511, 2], ["fill", 512, 3], ["copy", 300, 3], ["copy", 1024, 9]]) {
+    const before = readWork(inst, bulk.meta);
+    inst.exports[fn](n);
+    assert.equal(readWork(inst, bulk.meta) - before, BigInt(ticks), `${fn}(${n})`);
+  }
+});
+
+test("instrumentation imports nothing, moves no function and leaves memory 0 alone", () => {
+  const result = instrument(BULK_MOD, { mode: "both" });
+  const before = new WebAssembly.Module(BULK_MOD);
+  const after = new WebAssembly.Module(result.bytes);
+  assert.deepEqual(WebAssembly.Module.imports(after), WebAssembly.Module.imports(before));
+  assert.deepEqual(WebAssembly.Module.exports(after).slice(0, 3), WebAssembly.Module.exports(before));
+  assert.deepEqual(WebAssembly.Module.exports(after).slice(3).map((e) => e.name), ["bc_map", "bc_work"]);
+  const images = [BULK_MOD, result.bytes].map((bytes) => {
+    const inst = instance(bytes);
+    inst.exports.fill(512);
+    inst.exports.copy(300);
+    return [...new Uint8Array(inst.exports.mem.buffer).subarray(0, 2048)];
+  });
+  assert.deepEqual(images[1], images[0]);
+});
+
+test("the map reader keys by function name and ordinal, and unions runs", () => {
+  const result = instrument(SUM_MOD);
+  const inst = instance(result.bytes);
+  inst.exports.sumTo(3);
+  const first = readMap(coverageImage(inst, result.meta), result.table);
+  assert.deepEqual(Object.keys(first), ["[export] sumTo"]);
+  assert.deepEqual(unionMap(first, {}), first);
+  assert.deepEqual(unionMap({ a: [3, 1], b: [1, 2] }, { a: [2] }), { a: [1, 2, 3], b: [1, 2] });
+  assert.deepEqual(readMap(new Uint8Array(65536), result.table), {});
+});
+
+test("an opcode the scan does not know aborts the tool", () => {
+  const bad = module([section(1, vec([[0x60, 0, 0]])), section(3, vec([[0x00]])), section(10, vec([body([], [0xfb, 0x0b])]))]);
+  assert.throws(() => instrument(bad), /unknown wasm opcode 0xfb/);
+  assert.throws(() => instrument(SUM_MOD, { mode: "trace" }), /mode must be one of/);
+});
