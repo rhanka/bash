@@ -198,8 +198,12 @@ impl DiffRender {
     fn start_hunk(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], changes: &KVec<u64>) -> Result<bool, Fail> {
         let Some(first) = chg_at(changes, self.chg_i) else { self.phase = 3; return Ok(false); };
         if ctx.should_yield() { return Ok(true); }
-        ctx.charge_work(1)?;
-        ctx.fiber.burn_ticks(1);
+        // The setup charge belongs to the hunk, not to the resume: `grp_end` stays off `usize::MAX`
+        // while a grouping pass is open, so a low fuel slice adds yields without adding work units.
+        if self.grp_end == usize::MAX {
+            ctx.charge_work(1)?;
+            ctx.fiber.burn_ticks(1);
+        }
         let (mut b, mut p) = ([0u8; 96], 0usize);
         match self.opts.style {
             Style::Normal => {
