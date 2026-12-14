@@ -14,7 +14,7 @@ use super::syntax::{
 };
 use super::predicate::parse_int;
 use super::*;
-use crate::cmd::CommandSpec;
+use crate::cmd::{CmdFrame, CommandSpec, NestedStdin};
 use crate::fs::{BatchOp, Code, HostKind, HostStat, Kind, Stat};
 use crate::mem::KMap;
 use crate::util::OrderedNames;
@@ -100,6 +100,9 @@ mod program_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
+#[cfg(all(test, feature = "test-commands"))]
+#[path = "nested_tests.rs"]
+mod nested_tests;
 #[cfg(test)]
 #[path = "let_tests.rs"]
 mod let_tests;
@@ -202,6 +205,12 @@ pub(super) struct Vm {
     pub(super) pred_reply: Option<bool>,
     redir_req: Option<(Span, RedirPolicy)>,
     pub(super) opt: opts::OptState,
+    /// The parent scopes of the nested commands in flight, restored innermost first (§3.2).
+    nested_state: KVec<ShellState>,
+    /// `true` while a nested command word's host resolve is in flight (§3.1).
+    pub(super) nested_resolve: bool,
+    /// That resolve's outcome, waiting for the parked search to consume it.
+    pub(super) nested_cache: Option<(KBytes, ResolveOutcome)>,
 }
 
 impl Vm {
@@ -243,6 +252,9 @@ impl Vm {
             pred_reply: None,
             redir_req: None,
             opt: opts::OptState::new(live),
+            nested_state: KVec::new_in(live),
+            nested_resolve: false,
+            nested_cache: None,
         }
     }
 }
@@ -255,6 +267,11 @@ impl Drop for Vm {
     }
 }
 
+// The nested continuation stays inline (§SZ r10: no new drop glue), but only the small
+// wrapper fields ride on the frame; its env, stdin and command-word search live in the saved
+// `ShellState` on `Vm::nested_state`, so `Frame` keeps its pre-nested size and the budgeted
+// frame stack is charged as before (§3.1).
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Frame {
     StmtList {
         list: Span,
@@ -286,6 +303,23 @@ pub(super) enum Frame {
         in_cond: bool,
     },
     StageEnd(KBox<StageEnd>),
+    /// A same-fiber nested command (L9a-2 §3.1): the parked wrapper, its expanded argv and the
+    /// child scope's bookkeeping. The continuation hands the wrapper exactly one status. The
+    /// wrapper's env, stdin and command-word search ride on the saved `ShellState` at the top
+    /// of `Vm::nested_state` once the child scope is entered (phase past `N_INIT`).
+    Nested {
+        /// The requesting frame, resumed with `Outcome::CommandExit`.
+        frame: Option<KBox<dyn CmdFrame>>,
+        /// Owned expanded argv; `argv[0]` is the command word until the child scope takes it.
+        argv: KVec<KBytes>,
+        /// The command word, kept for its diagnostics.
+        name: KBytes,
+        /// The wrapper's command I/O bookkeeping, restored on return.
+        io: fdio::ParkedIo,
+        /// The nested scope reads an empty stream (`xargs`, `find -exec`), not the wrapper's.
+        empty: bool,
+        phase: u8,
+    },
     ExecCmd {
         cmd: CmdId,
         in_cond: bool,
@@ -416,6 +450,13 @@ struct ShellState {
     last_arg: Option<KRc<KBytes>>,
     /// Locals of the innermost function frame at entry (§4.2).
     cells: usize,
+    /// A nested command's wrapper env, held while the child scope runs (§3.1); `None` for
+    /// subshell, stage and substitution saves.
+    nested_env: Option<Env>,
+    /// The wrapper's stdin buffer, held when the nested scope gets an empty stream (§3.1).
+    nested_stdin: Option<KChunks>,
+    /// The nested command-word search, resumed across slices (§3.1).
+    nested_search: PathSearch,
 }
 
 struct SubstEnd {
@@ -423,6 +464,18 @@ struct SubstEnd {
     state: ShellState,
     kind: subst::SubstKind,
 }
+
+
+/// Setup: charge, enter the child scope and split the command word off the argv.
+const N_INIT: u8 = 0;
+/// Builtins bash runs before functions and the `PATH` search.
+const N_PRE: u8 = 1;
+/// The command-word search (explicit path, then `PATH`).
+const N_LOOK: u8 = 2;
+/// Builtins bash runs after the failed `PATH` search.
+const N_POST: u8 = 3;
+/// Restore the wrapper's state and resume it.
+const N_END: u8 = 4;
 
 struct StageEnd {
     env: Env,
@@ -804,6 +857,11 @@ impl Fiber {
                 }
                 Frame::SimpleCmd(cmd_id) => {
                     if let Some(step) = self.step_simple_cmd(program, cmd_id)? {
+                        return Ok(Some(step));
+                    }
+                }
+                frame @ Frame::Nested { .. } => {
+                    if let Some(step) = self.step_nested(frame)? {
                         return Ok(Some(step));
                     }
                 }
@@ -1448,7 +1506,7 @@ impl Fiber {
                     return Ok(());
                 }
                 let parent_in_loop = self.vm.frames.iter().rev()
-                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
+                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::Nested { .. }))
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
                 self.push_subshell_end(parent_in_loop)?;
                 self.vm.frames.try_push(Frame::BodyCatch)?;
@@ -1609,6 +1667,9 @@ impl Fiber {
             traps: self.traps.enter_subshell(&self.live)?,
             last_arg: self.last_arg.clone(),
             cells: self.frame_cells(),
+            nested_env: None,
+            nested_stdin: None,
+            nested_search: PathSearch::default(),
         };
         self.bash_pid = self.next_virtual_pid;
         self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
@@ -2774,7 +2835,7 @@ impl Fiber {
                     parent_in_loop = s.parent_in_loop;
                     break;
                 }
-                Frame::SubstEnd(_) => break,
+                Frame::SubstEnd(_) | Frame::Nested { .. } => break,
                 Frame::ProgEnd(pe) if matches!(pe.kind, program::ProgKind::Trap { .. }) => break,
                 _ => {}
             }
@@ -2802,7 +2863,7 @@ impl Fiber {
             let code = if is_continue || args.len() > 1 { 1 } else { 128 };
             if args.len() == 1 { self.diag(&[name, &args[0], b": numeric argument required"], code)?; }
             else { self.diag(&[name, b"too many arguments"], code)?; }
-            if self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_))) {
+            if self.has_isolation_frame() {
                 return self.unwind_scope_exit();
             }
             self.vm.early_exit = true;
@@ -2882,7 +2943,7 @@ impl Fiber {
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             let stop = match &frame {
-                Frame::Func(_) | Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+                Frame::Func(_) | Frame::Nested { .. } | Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
                 Frame::ProgEnd(pe) => matches!(pe.kind, program::ProgKind::Source { .. }),
                 _ => false,
             };
@@ -2937,7 +2998,7 @@ impl Fiber {
                     trap_exec::mark_trap_unwind(&mut frame);
                     undo.try_push(frame)?;
                 }
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
+                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::Nested { .. } => {
                     self.vm.frames.try_push(frame)?;
                     flow = Flow::Next;
                     break;
@@ -3690,6 +3751,282 @@ fn split_keyed_array_parts(
 fn is_decimal(bytes: &[u8]) -> bool {
     let digits = bytes.strip_prefix(b"-").or_else(|| bytes.strip_prefix(b"+")).unwrap_or(bytes);
     !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
+}
+
+// ----------------------------------------------- nested commands on the same fiber (L9a-2 §3.1)
+
+/// One nested command-word lookup (§3.1): the command to run, a host resolve to wait on, nothing
+/// found yet, or a diagnostic already written for this word.
+enum NLook {
+    Run(Dispatch),
+    Suspend(KBytes),
+    OutOfFuel,
+    Missing,
+    Failed,
+}
+
+impl Fiber {
+    /// Parks a requesting frame on a nested continuation: the wrapper's state, environment and
+    /// command I/O bookkeeping move with it, and only the VM runs the argv (§3.1).
+    pub(super) fn park_nested(
+        &mut self,
+        frame: KBox<dyn CmdFrame>,
+        argv: KVec<KBytes>,
+        stdin: NestedStdin,
+    ) -> Result<(), Fail> {
+        // Settle the wrapper's lease here: the nested scope continues the same stream from the
+        // position the wrapper reached, so neither side releases it twice.
+        if self.vm.io.stdin_lease.is_some() {
+            self.unmount_stdin();
+        }
+        let io = self.vm.io.park();
+        self.vm.frames.try_push(Frame::Nested {
+            frame: Some(frame),
+            argv,
+            name: KBytes::new_in(&self.live),
+            io,
+            empty: matches!(stdin, NestedStdin::Empty),
+            phase: N_INIT,
+        })?;
+        Ok(())
+    }
+
+    /// Restores the wrapper on normal return or fatal unwind.
+    #[inline(never)]
+    pub(super) fn restore_nested(&mut self, env: Option<Env>, stdin: Option<KChunks>, io: fdio::ParkedIo) {
+        if let Some(vars) = env {
+            self.exec_depth = self.exec_depth.saturating_sub(1);
+            self.env = vars;
+            if let Some(saved) = self.vm.nested_state.pop() {
+                self.restore_state(saved);
+            }
+        }
+        if let Some(held) = stdin {
+            self.stdin = held;
+        }
+        self.vm.io.unpark(io);
+    }
+
+    /// Parks the nested continuation on its return marker for the next slice (`§3.1`). The
+    /// wrapper's env, stdin and search go back on the saved scope at the top of
+    /// `nested_state`, entered at `N_INIT` and restored innermost first.
+    #[allow(clippy::too_many_arguments)]
+    fn park_marker(
+        &mut self,
+        frame: Option<KBox<dyn CmdFrame>>,
+        argv: KVec<KBytes>,
+        name: KBytes,
+        search: PathSearch,
+        env: Option<Env>,
+        stdin: Option<KChunks>,
+        io: fdio::ParkedIo,
+        empty: bool,
+        phase: u8,
+    ) -> Result<(), Fail> {
+        if let Some(top) = self.vm.nested_state.last_mut() {
+            top.nested_search = search;
+            top.nested_env = env;
+            top.nested_stdin = stdin;
+        }
+        self.vm.frames.try_push(Frame::Nested { frame, argv, name, io, empty, phase })?;
+        Ok(())
+    }
+
+    /// Resolves the nested command word (§3.1): an explicit path keeps its word for diagnostics,
+    /// else the `PATH` search runs with the same search state across slices.
+    fn nested_lookup(&mut self, name: &[u8], search: &mut PathSearch) -> Result<NLook, Fail> {
+        search.local_only = false;
+        if name.contains(&b'/') {
+            let path = self.resolve_path(&self.cwd, name)?;
+            let outcome = match self.stat_lookup(search, &path)? {
+                Lookup::Ready(outcome) => outcome,
+                Lookup::Suspend(path) => return Ok(NLook::Suspend(path)),
+            };
+            let base = path.rsplit(|&c| c == b'/').next().unwrap_or_default();
+            let reported = match outcome {
+                ResolveOutcome::File(mode) => match self.file_dispatch(&path, base, mode) {
+                    Some(command) => return Ok(NLook::Run(command)),
+                    None => 126,
+                },
+                ResolveOutcome::Missing => 127,
+                ResolveOutcome::Dir | ResolveOutcome::Denied => 126,
+            };
+            let message: &[u8] = if reported == 127 {
+                b"No such file or directory"
+            } else {
+                b"Permission denied"
+            };
+            self.command_error(name, message, reported)?;
+            return Ok(NLook::Failed);
+        }
+        match self.find_command(name, search)? {
+            Some(Find::Ready(Some(command))) => Ok(NLook::Run(command)),
+            Some(Find::Ready(None)) => Ok(NLook::Missing),
+            Some(Find::Suspend(path)) => Ok(NLook::Suspend(path)),
+            None => Ok(NLook::OutOfFuel),
+        }
+    }
+
+    /// Handles the flow a nested command dispatch returned while its continuation is parked.
+    fn nested_result_after(&mut self, flow: Flow) -> Result<Option<Step>, Fail> {
+        match flow {
+            Flow::Host(pending, req) => Ok(Some(self.host(pending, req))),
+            Flow::Yield | Flow::Spin => Ok(Some(Step::OutOfFuel)),
+            Flow::Fail(fail) => Err(fail),
+            Flow::Next | Flow::Exit => Ok(None),
+        }
+    }
+
+    /// One nested-command slice (§3.1): enter the child scope, look the command word up, run it and
+    /// hand the wrapper exactly one status. The continuation rides on the frame itself, so a nested
+    /// command needs no state table: parking it is a frame push and resuming it a frame pop.
+    fn step_nested(&mut self, frame: Frame) -> Result<Option<Step>, Fail> {
+        let Frame::Nested {
+            mut frame,
+            mut argv,
+            mut name,
+            io,
+            empty,
+            mut phase,
+        } = frame
+        else {
+            return Err(Fail::Unsupported("nested: boundary lost"));
+        };
+        // Past `N_INIT` the wrapper's env, stdin and search were parked on the saved scope
+        // at the top of `nested_state`; take them back for this slice.
+        let (mut env, mut stdin, mut search) = if phase == N_INIT {
+            (None, None, PathSearch::default())
+        } else {
+            match self.vm.nested_state.last_mut() {
+                Some(top) => (
+                    top.nested_env.take(),
+                    top.nested_stdin.take(),
+                    core::mem::take(&mut top.nested_search),
+                ),
+                None => (None, None, PathSearch::default()),
+            }
+        };
+        loop {
+            match phase {
+                N_INIT => {
+                    let lim = self.shell.lim.vals;
+                    let cmds = self.work.cmds.get();
+                    if cmds >= lim[I_COMMAND_COUNT] {
+                        return Err(Fail::CommandCount);
+                    }
+                    self.work.cmds.set(cmds.saturating_add(1));
+                    if self.exec_depth.saturating_add(1) > lim[I_EXEC_DEPTH] {
+                        return Err(Fail::ExecDepth);
+                    }
+                    for arg in argv.iter() {
+                        self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
+                    }
+                    let child = self.env.try_clone()?;
+                    if !argv.is_empty() {
+                        self.hit("bash:cmd:SimpleCommand")?;
+                    }
+                    self.vm.nested_state.try_reserve(1)?;
+                    let saved = self.save_state()?;
+                    self.vm.nested_state.try_push(saved)?;
+                    env = Some(core::mem::replace(&mut self.env, child));
+                    self.exec_depth = self.exec_depth.saturating_add(1);
+                    if empty {
+                        let none = KChunks::new_in(&self.live);
+                        stdin = Some(core::mem::replace(&mut self.stdin, none));
+                        self.fds.std[0] = FdEntry::Stdin;
+                    }
+                    if argv.is_empty() {
+                        self.last_exit = 0;
+                        phase = N_END;
+                        continue;
+                    }
+                    name = argv.remove(0);
+                    phase = N_PRE;
+                }
+                N_PRE | N_POST => {
+                    let post = phase == N_POST;
+                    let id = builtins::lookup(&name).filter(|&id| {
+                        if post {
+                            builtins::is_post(id, self.opts.posix)
+                        } else {
+                            builtins::is_pre(id, self.opts.posix)
+                        }
+                    });
+                    let Some(id) = id else {
+                        phase = if post { N_LOOK } else { N_POST };
+                        continue;
+                    };
+                    if self.shell.coverage {
+                        self.hit_coverage_id(builtins::cov_id(id))?;
+                    }
+                    // Park the return below any frames the builtin pushes or unwinds.
+                    let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
+                    let mut args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
+                    self.park_marker(frame, argv, name, search, env, stdin, io, empty, N_END)?;
+                    let mut last = KBytes::new_in(&self.live);
+                    if let Some(flow) = self.dispatch_builtin(id, &word, &mut args, &mut last)? {
+                        return self.nested_result_after(flow);
+                    }
+                    // An unimplemented builtin leaves the stack alone. Continue lookup with its argv.
+                    if let Some(Frame::Nested { name, argv, phase, .. }) = self.vm.frames.last_mut() {
+                        *name = word;
+                        *argv = args;
+                        *phase = if post { N_LOOK } else { N_POST };
+                    }
+                    return Ok(None);
+                }
+                N_LOOK => {
+                    if self.vm.nested_cache.is_some() {
+                        search.resolve_cache = self.vm.nested_cache.take();
+                    }
+                    let looked = self.nested_lookup(&name, &mut search);
+                    match looked? {
+                        NLook::Run(command) => {
+                            let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
+                            let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
+                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, N_END)?;
+                            let flow = self.invoke(command, &word, args)?;
+                            return self.nested_result_after(flow);
+                        }
+                        NLook::Suspend(path) => {
+                            self.vm.nested_resolve = true;
+                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, phase)?;
+                            return match self.emit_resolve(path)? {
+                                Some(Flow::Host(pending, req)) => Ok(Some(self.host(pending, req))),
+                                _ => Ok(Some(Step::OutOfFuel)),
+                            };
+                        }
+                        NLook::OutOfFuel => {
+                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, phase)?;
+                            return Ok(Some(Step::OutOfFuel));
+                        }
+                        NLook::Failed => {
+                            phase = N_END;
+                        }
+                        NLook::Missing => {
+                            self.command_error(&name, b"command not found", 127)?;
+                            phase = N_END;
+                        }
+                    }
+                }
+                _ => {
+                    // A trap set inside the child scope resolves there (§3.1): run its `EXIT`
+                    // action with the child's status before the wrapper's trap table comes back.
+                    if self.traps.can_fire_exit() {
+                        self.park_marker(frame, argv, name, search, env, stdin, io, empty, phase)?;
+                        self.fire_trap(false, false)?;
+                        return Ok(None);
+                    }
+                    let code = self.last_exit;
+                    self.restore_nested(env, stdin, io);
+                    return match frame.take() {
+                        Some(frame) => self.step_command(frame, Some(Outcome::CommandExit(code))),
+                        None => Ok(None),
+                    };
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
