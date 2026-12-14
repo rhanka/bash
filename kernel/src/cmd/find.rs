@@ -311,11 +311,11 @@ fn push_node(prog: &mut KVec<u32>, op: u32, aux: u32) -> Result<(), Fail> {
 /// in postfix order: a unary node keeps its only child, a binary node its left one, and the right
 /// child of a binary node is always the node just before it.
 fn reduce(
-    ops: &mut KVec<(KBytes, u32)>,
+    ops: &mut KVec<u32>,
     parts: &mut KVec<u32>,
     prog: &mut KVec<u32>,
 ) -> Result<(), Fail> {
-    let Some((_, op)) = ops.pop() else {
+    let Some(op) = ops.pop() else {
         return Ok(());
     };
     if op != OPS_NOT {
@@ -335,9 +335,9 @@ fn reduce(
 
 /// The `fail` operand word of a malformed expression: the loosest-pending operator, for the
 /// `expected an expression after` body.
-fn loosest(ops: &KVec<(KBytes, u32)>) -> Option<u32> {
+fn loosest(ops: &KVec<u32>) -> Option<u32> {
     let mut found: Option<u32> = None;
-    for (_, op) in ops.as_slice() {
+    for op in ops.as_slice() {
         if *op == OPS_OPEN {
             continue;
         }
@@ -479,7 +479,7 @@ impl Find {
         if depth_globals(ctx, args, from)? {
             return Ok(true);
         }
-        let mut ops = KVec::<(KBytes, u32)>::new_in(&b);
+        let mut ops = KVec::<u32>::new_in(&b);
         let mut parts = KVec::<u32>::new_in(&b);
         let mut expect = true;
         let mut i = from;
@@ -495,14 +495,14 @@ impl Find {
             match code {
                 T_OPEN | T_NOT => {
                     if !expect {
-                        push_and(&mut ops, &mut parts, &mut self.prog, &b)?;
+                        push_and(&mut ops, &mut parts, &mut self.prog)?;
                     }
                     let top = if code == T_OPEN { OPS_OPEN } else { OPS_NOT };
-                    ops.try_push((KBytes::new_in(&b), top))?;
+                    ops.try_push(top)?;
                     expect = true;
                 }
                 T_CLOSE => {
-                    if !ops.as_slice().iter().any(|(_, op)| *op == OPS_OPEN) {
+                    if !ops.as_slice().iter().any(|op| *op == OPS_OPEN) {
                         return match (expect, loosest(&ops)) {
                             (true, Some(op)) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
                             _ => diag0(ctx, b"unexpected `)'"),
@@ -511,7 +511,7 @@ impl Find {
                     if expect {
                         return diag0(ctx, b"missing closing `)'");
                     }
-                    while ops.as_slice().last().is_some_and(|(_, op)| *op != OPS_OPEN) {
+                    while ops.as_slice().last().is_some_and(|op| *op != OPS_OPEN) {
                         reduce(&mut ops, &mut parts, &mut self.prog)?;
                     }
                     ops.pop();
@@ -522,10 +522,10 @@ impl Find {
                         return diag0(ctx, b"invalid expression");
                     }
                     let prec = if code == T_AND { OPS_AND } else { OPS_OR };
-                    while ops.as_slice().last().is_some_and(|(_, op)| *op != OPS_OPEN && *op >= prec) {
+                    while ops.as_slice().last().is_some_and(|op| *op != OPS_OPEN && *op >= prec) {
                         reduce(&mut ops, &mut parts, &mut self.prog)?;
                     }
-                    ops.try_push((KBytes::new_in(&b), prec))?;
+                    ops.try_push(prec)?;
                     expect = true;
                 }
                 G_MAX | G_MIN => {
@@ -541,7 +541,7 @@ impl Find {
                 }
                 _ => {
                     if !expect {
-                        push_and(&mut ops, &mut parts, &mut self.prog, &b)?;
+                        push_and(&mut ops, &mut parts, &mut self.prog)?;
                     }
                     let Some((opcode, aux)) = self.leaf(ctx, args, i, code)? else { return Ok(true) };
                     push_node(&mut self.prog, opcode, aux)?;
@@ -553,7 +553,7 @@ impl Find {
             }
             i += 1;
         }
-        if ops.as_slice().iter().any(|(_, op)| *op == OPS_OPEN) {
+        if ops.as_slice().iter().any(|op| *op == OPS_OPEN) {
             return diag0(ctx, b"missing closing `)'");
         }
         if expect {
@@ -822,11 +822,11 @@ impl Find {
             return Ok(());
         }
         self.stats.eval_calls = self.stats.eval_calls.saturating_add(1);
-        let mut actions = KVec::<(KBytes, u32)>::new_in(ctx.live_budget());
+        let mut actions = KVec::<u32>::new_in(ctx.live_budget());
         let matched = eval_prog(self.prog.as_slice(), self.globs.as_slice(), ctx, display, kind, empty, &mut actions)?;
         if self.has_action {
             for action in actions.as_slice() {
-                let zero = op_of(action.1) == OP_PRINT0;
+                let zero = op_of(*action) == OP_PRINT0;
                 self.print(ctx, display, zero)?;
             }
             return Ok(());
@@ -919,18 +919,17 @@ impl Find {
 
 /// Appends the implicit AND of adjacency, reducing the tighter pending operators first.
 fn push_and(
-    ops: &mut KVec<(KBytes, u32)>,
+    ops: &mut KVec<u32>,
     parts: &mut KVec<u32>,
     prog: &mut KVec<u32>,
-    b: &Budget,
 ) -> Result<(), Fail> {
-    while let Some((_, op)) = ops.as_slice().last() {
+    while let Some(op) = ops.as_slice().last() {
         if *op == OPS_OPEN || *op < OPS_AND {
             break;
         }
         reduce(ops, parts, prog)?;
     }
-    Ok(ops.try_push((KBytes::new_in(b), OPS_AND))?)
+    Ok(ops.try_push(OPS_AND)?)
 }
 
 /// One `-name`/`-iname` match against the budgeted glob engine, charging its work units.
@@ -956,7 +955,7 @@ fn eval_prog(
     display: &[u8],
     kind: Kind,
     empty: bool,
-    actions: &mut KVec<(KBytes, u32)>,
+    actions: &mut KVec<u32>,
 ) -> Result<bool, Fail> {
     let b = ctx.live_budget().clone();
     let mut work = KVec::<u32>::new_in(&b);
@@ -995,7 +994,7 @@ fn eval_prog(
                             }
                             OP_EMPTY => empty,
                             _ => {
-                                actions.try_push((KBytes::new_in(&b), node))?;
+                                actions.try_push(node)?;
                                 true
                             }
                         };
