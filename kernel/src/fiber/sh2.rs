@@ -38,6 +38,8 @@ pub const OP_COND_EQ: u8 = 12;
 pub const OP_PIPE0: u8 = 13;
 pub const OP_HALT: u8 = 15;
 pub const OP_NOT: u8 = 16;
+#[cfg(not(feature = "sh2-b"))]
+const OP_CHECK: u8 = 17;
 fn err(e: u16) -> ShErr { ShErr(e) }
 fn at(s: &[u8], i: usize) -> ShRes<u8> { s.get(i).copied().ok_or(err(E_SYNTAX)) }
 fn atn(s: &[u8], i: usize) -> u8 { match s.get(i) { Some(v) => *v, None => 0 } }
@@ -263,12 +265,6 @@ impl Vm {
         let vid = idx32(self.vals.len())?; self.vals.try_push(V { is_int: true, ival: v, sref: 0 })?; Ok(vid)
     }
     pub fn run(&mut self, svc: &mut dyn CmdSvc, cap: &mut Option<KBytes>) -> ShRes<i32> {
-        #[cfg(not(feature = "sh2-b"))]
-        if self.pc == 0 {
-            let mut work = self.work;
-            self.check_echo_options(&mut work)?;
-            self.work = work;
-        }
         let mut st: u64 = 0;
         while !self.halted {
             work_ok(&mut self.work, 1)?;
@@ -279,6 +275,16 @@ impl Vm {
             self.pc = nx(self.pc)?;
             match op {
                 OP_HALT => self.halted = true,
+                #[cfg(not(feature = "sh2-b"))]
+                OP_CHECK => {
+                    let end = self.imm32()? as usize;
+                    if self.pc < end {
+                        let mut work = self.work;
+                        let checked = self.check_echo_options(end, &mut work);
+                        self.work = work;
+                        checked?;
+                    }
+                }
                 OP_JMP | OP_JZ | OP_JNZ | OP_STR | OP_VAR | OP_SET | OP_CALL | OP_NOT => self.step(op, svc, cap)?,
                 #[cfg(feature = "sh2-b")]
                 OP_PARAM_DEF | OP_ARITH | OP_COND_EQ | OP_SUBST | OP_REDIR | OP_PIPE0 => self.step(op, svc, cap)?,
@@ -347,9 +353,14 @@ impl Vm {
         }
     }
     #[cfg(not(feature = "sh2-b"))]
-    fn check_echo_options(&self, work: &mut u64) -> ShRes<()> {
-        let mut next = Some(0);
+    fn check_echo_options(&self, limit: usize, work: &mut u64) -> ShRes<()> {
+        let mut next = Some(self.pc);
         let mut pending = KVec::new_in(&self.budget);
+        for &word in self.stack.iter() {
+            work_ok(work, 1)?;
+            let value = self.vals.get(word as usize).ok_or(err(E_SYNTAX))?;
+            pending.try_push(self.get_str(value.sref)?)?;
+        }
         let mut assignments = KVec::new_in(&self.budget);
         let mut seen = KVec::new_in(&self.budget);
         let mut branches = KVec::new_in(&self.budget);
@@ -368,15 +379,16 @@ impl Vm {
                 next = Some(target);
                 continue;
             };
+            if pc >= limit { next = None; continue; }
             let kind = at(&self.code, pc)?;
             let start = nx(pc)?;
-            if kind == OP_HALT { next = None; continue; }
             if kind == OP_NOT { next = Some(start); continue; }
             let end = start.checked_add(4).ok_or(err(E_WORK))?;
             let [a, b, c, d] = *sl(&self.code, start, end)? else { return Err(err(E_SYNTAX)); };
             let operand = u32::from_le_bytes([a, b, c, d]);
             next = Some(end);
             match kind {
+                OP_CHECK => {}
                 OP_JMP => next = Some(operand as usize),
                 OP_JZ | OP_JNZ => {
                     work_ok(work, (seen.len() + pending.len() + assignments.len()) as u64)?;
@@ -709,7 +721,18 @@ fn emit_all(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()> {
     Ok(())
 }
 fn emit_statement(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()> {
+    #[cfg(not(feature = "sh2-b"))]
+    let (check, pipeline) = {
+        let command = p.pos + usize::from(p.pk() == T_BANG);
+        let pipeline = p.t.get(command).is_some_and(|token| token.kind == TokenKind::Word);
+        let check = c.code.len();
+        c.u8(OP_CHECK)?;
+        c.u32(idx32(check + 5)?)?;
+        (check, pipeline)
+    };
     emit_cmd(p, c, work, dep)?;
+    #[cfg(not(feature = "sh2-b"))]
+    let atomic = pipeline || matches!(p.pk(), T_AND | T_OR);
     loop {
         let k = p.pk();
         if k == T_AND {
@@ -722,6 +745,9 @@ fn emit_statement(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()
             c.u8(OP_JZ)?; c.u32(0)?; emit_cmd(p, c, work, dep)?; patch(c, j, idx32(c.code.len())?)?;
         } else { break; }
     }
+    // Standalone compounds reach their own condition and body statements at runtime.
+    #[cfg(not(feature = "sh2-b"))]
+    if atomic { patch(c, check, idx32(c.code.len())?)?; }
     Ok(())
 }
 fn emit_until(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize, stops: &[u8]) -> ShRes<()> {
@@ -1018,10 +1044,14 @@ mod tests {
     }
     #[cfg(not(feature = "sh2-b"))]
     fn rejects_before_commands(script: &str) -> ShRes<()> {
+        rejects_after(script, b"")
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    fn rejects_after(script: &str, prior_stdout: &[u8]) -> ShRes<()> {
         let b = bud()?;
         let mut m = Mock::new(&b);
         if !matches!(sh2_exec(script.as_bytes(), &b, &mut m), Err(ShErr(E_UNSUPPORTED)))
-            || !m.out.is_empty() || !m.files.is_empty()
+            || out(&m) != prior_stdout || !m.files.is_empty()
         {
             return Err(err(E_SYNTAX));
         }
@@ -1049,8 +1079,8 @@ mod tests {
     }
     #[cfg(not(feature = "sh2-b"))]
     #[test]
-    fn stage_a_preflights_later_statements_and_branch_assignments() -> ShRes<()> {
-        rejects_before_commands("opt=-n; echo before; true || opt=plain; echo \"$opt\" hi")
+    fn stage_a_keeps_earlier_statement_output() -> ShRes<()> {
+        rejects_after("opt=-n; echo before; true || opt=plain; echo \"$opt\" hi", b"before\n")
     }
     #[test]
     fn caps_are_results() -> ShRes<()> {
