@@ -33,6 +33,10 @@ the thresholds file and the track file are committed. The shipped default build 
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
+- **BR79-EX2**: Round 3 adds only `test/cases/bc0-fix-r3/**` and
+  `test/parity/bc0-fix-r3.test.mjs` under the test tree. Rationale: record the five review
+  scripts with the just-bash oracle. Impact: default-engine parity coverage and no runtime
+  change. Rollback: remove those cases and the replay entry point.
 - **BC0-EX1 (conductor-owned)**: The review measured 401 insertions plus deletions across the seven BC-0
   commits after `fd9978f01` and 397 in their combined diff, excluding the 14 replayed C0 commits.
   The 300-line cap was exceeded by 101 lines across commits (97 in the combined diff) before round 1.
