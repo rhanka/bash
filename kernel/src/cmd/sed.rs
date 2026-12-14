@@ -59,9 +59,9 @@ enum Sink {
     Slot(usize),
 }
 
-/// The buffers a `sed` run owns. The frame keeps them in `ManuallyDrop` and gives them back in
-/// `Frame::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds
-/// only scalars of its own and releases these by hand.
+/// The buffers a `sed` run owns, and the filesystem access in flight. The frame keeps them in
+/// `ManuallyDrop` and gives them back in `Frame::release`: rule R10 counts one drop glue per
+/// owned type, so the boxed frame holds only scalars of its own and releases these by hand.
 struct Owned {
     /// Script fragments in argument order, and one flag per fragment: `true` is a text,
     /// `false` a file name.
@@ -92,6 +92,8 @@ struct Owned {
     norms: KVec<KBytes>,
     spells: KVec<KBytes>,
     kinds: KVec<u8>,
+    /// The write, truncation, stat, removal or `-i` access in flight (§5.5, §5.6).
+    io: Option<VfsAccess>,
 }
 
 struct Frame {
@@ -130,7 +132,6 @@ struct Frame {
     /// Chunk of the sink in flight, and the `-i` step it belongs to (§5.6).
     chunk: usize,
     step: u8,
-    io: Option<VfsAccess>,
     link: bool,
     /// Mode the current `-i` operand had before the edit (`P-L13-11`).
     mode: Option<u32>,
@@ -208,6 +209,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         norms: KVec::new_in(&budget),
         spells: KVec::new_in(&budget),
         kinds: KVec::new_in(&budget),
+        io: None,
     };
     let mut frame = Frame {
         owned: ManuallyDrop::new(owned),
@@ -234,7 +236,6 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         cursor: 0,
         chunk: 0,
         step: STEP_BACKUP,
-        io: None,
         link: false,
         mode: None,
     };
@@ -562,11 +563,11 @@ impl Frame {
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
         loop {
-            if let Some(access) = self.io.as_mut() {
+            if let Some(access) = self.owned.io.as_mut() {
                 match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(Some(poll)),
                     VfsPoll::Ready(reply) => {
-                        self.io = None;
+                        self.owned.io = None;
                         if let Err(code) = reply {
                             if code == Code::NoSpace {
                                 return Err(Fail::Mem(MemError::Ceiling));
@@ -593,7 +594,7 @@ impl Frame {
                 self.phase = Phase::Run;
                 return Ok(None);
             };
-            self.io = Some(VfsAccess::write_all(
+            self.owned.io = Some(VfsAccess::write_all(
                 ctx,
                 self.owned.norms[slot].as_slice(),
                 b"",
@@ -948,7 +949,7 @@ impl Frame {
         self.chunk = 0;
         self.link = false;
         self.mode = None;
-        self.io = None;
+        self.owned.io = None;
         self.phase = match self.in_place {
             true => Phase::Mutate,
             false => Phase::Final,
@@ -965,11 +966,11 @@ impl Frame {
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
         loop {
-            if let Some(access) = self.io.as_mut() {
+            if let Some(access) = self.owned.io.as_mut() {
                 match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(Some(poll)),
                     VfsPoll::Ready(reply) => {
-                        self.io = None;
+                        self.owned.io = None;
                         match reply {
                             Ok(VfsReply::Info(info)) => {
                                 self.link = info.kind == Kind::Symlink;
@@ -1013,11 +1014,11 @@ impl Frame {
                 }
                 STEP_STAT => {
                     let path = self.sink_path(ctx.live_budget(), Sink::Result)?;
-                    self.io = Some(VfsAccess::stat(ctx, path.as_slice(), false)?);
+                    self.owned.io = Some(VfsAccess::stat(ctx, path.as_slice(), false)?);
                 }
                 STEP_REMOVE => {
                     let path = self.sink_path(ctx.live_budget(), Sink::Result)?;
-                    self.io = Some(VfsAccess::remove(ctx, path.as_slice(), false, false)?);
+                    self.owned.io = Some(VfsAccess::remove(ctx, path.as_slice(), false, false)?);
                 }
                 _ => {
                     if self.write_chunk(ctx, Sink::Result)? {
@@ -1047,11 +1048,11 @@ impl Frame {
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
         loop {
-            if let Some(access) = self.io.as_mut() {
+            if let Some(access) = self.owned.io.as_mut() {
                 match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(Some(poll)),
                     VfsPoll::Ready(reply) => {
-                        self.io = None;
+                        self.owned.io = None;
                         if let Err(code) = reply {
                             let path = self.sink_path(ctx.live_budget(), Sink::Slot(self.cursor))?;
                             self.write_failed(ctx, path.as_slice(), code)?;
@@ -1106,7 +1107,7 @@ impl Frame {
         let path = self.sink_path(ctx.live_budget(), sink)?;
         let append = self.chunk > 0;
         let mode = if sink == Sink::Result && !append { self.mode } else { None };
-        self.io = Some(VfsAccess::write_all(ctx, path.as_slice(), buf.as_slice(), append, false, mode, None)?);
+        self.owned.io = Some(VfsAccess::write_all(ctx, path.as_slice(), buf.as_slice(), append, false, mode, None)?);
         Ok(true)
     }
 
@@ -1225,6 +1226,7 @@ impl Frame {
         owned.kinds.clear();
         owned.kinds.shrink_to_fit();
         owned.clear_inputs();
+        owned.io = None;
     }
 
     /// Runs the phase machine until it yields or ends.
