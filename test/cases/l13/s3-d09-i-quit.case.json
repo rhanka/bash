@@ -1,0 +1,24 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-d09-i-quit",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -i q a.txt b.txt; cat a.txt b.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "-i with q",
+  "divergence": "P-L13-9"
+}

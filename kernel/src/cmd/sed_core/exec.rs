@@ -42,7 +42,25 @@ pub(crate) struct Machine {
     pub(crate) reset_line: u64,
     /// Reused by `y` so a translation does not allocate per line.
     pub(crate) scratch: KBytes,
+    /// Cached `r`/`R` bytes and their `R` cursor, per file-table slot (§5.5).
+    pub(crate) reads: KVec<KBytes>,
+    pub(crate) cursors: KVec<u64>,
+    /// Deferred `w`, `W` and `s///w` output, per file-table slot (§5.5).
+    pub(crate) writes: KVec<KBytes>,
+    /// Program file index to its `w`, `W` or `s///w` destination: a slot or a stream sink (§5.5).
+    pub(crate) keys: KVec<u32>,
+    /// Program file index to the slot its `r`/`R` reads, `u32::MAX` when the name owns no slot (§5.5).
+    pub(crate) aids: KVec<u32>,
+    /// `w /dev/stdout` text while `-i` turns `out` into the file buffer (§5.5).
+    pub(crate) streams: KChunks,
+    pub(crate) in_place: bool,
+    /// Operand of the current input, `u32::MAX` for standard input (§5.4 `F`).
+    pub(crate) operand: u32,
 }
+
+/// Sink of `w /dev/stdout` and `w /dev/stderr` in `Machine::keys` (§5.5).
+pub(crate) const SINK_OUT: u32 = u32::MAX;
+pub(crate) const SINK_ERR: u32 = u32::MAX - 1;
 
 impl Machine {
     /// A machine before the program exists, replaced in `prepare`.
@@ -65,6 +83,14 @@ impl Machine {
             max_iterations: 0,
             reset_line: 0,
             scratch: KBytes::new_in(b),
+            reads: KVec::new_in(b),
+            cursors: KVec::new_in(b),
+            writes: KVec::new_in(b),
+            keys: KVec::new_in(b),
+            aids: KVec::new_in(b),
+            streams: KChunks::new_in(b),
+            in_place: false,
+            operand: u32::MAX,
         }
     }
 
@@ -72,39 +98,86 @@ impl Machine {
     /// ever drops a whole machine (rule R10 counts one drop glue per owned type).
     pub(crate) fn fill(
         &mut self,
+        b: &Budget,
         p: &Program,
         empty_re: u32,
         max_iterations: u64,
+        keys: KVec<u32>,
+        aids: KVec<u32>,
+        slots: usize,
     ) -> Result<(), Fail> {
         for cmd in p.cmds.iter() {
             if cmd.slot == u32::MAX {
                 continue;
             }
-            let state = match (cmd.addr.first, cmd.addr.second) {
-                (Point::Line(0), Point::Re(_)) => RangeState::Re { started_at: 0, once: true },
-                _ => RangeState::Inactive,
-            };
-            self.ranges.try_push(state)?;
+            self.ranges.try_push(initial(cmd))?;
         }
+        for _ in 0..slots {
+            self.reads.try_push(KBytes::new_in(b))?;
+            self.cursors.try_push(0)?;
+            self.writes.try_push(KBytes::new_in(b))?;
+        }
+        self.keys = keys;
+        self.aids = aids;
         self.empty_re = empty_re;
         self.quiet = p.quiet;
         self.max_iterations = max_iterations;
         Ok(())
     }
 
-    /// Gives every buffer back; the machine itself is never dropped.
-    pub(crate) fn release(&mut self) {
-        self.pattern.clear();
-        self.pattern.shrink_to_fit();
-        self.hold.clear();
-        self.hold.shrink_to_fit();
+    /// Starts a `-i` operand: line 1, fresh ranges, empty hold space and append queue (§5.6).
+    /// The `r`/`R` caches, their cursors and the deferred `w` buffers survive across operands.
+    pub(crate) fn restart(&mut self, p: &Program) -> Result<(), Fail> {
+        self.pc = 0;
+        self.line_no = 0;
+        self.pattern.truncate(0);
+        self.newline = true;
+        self.hold.truncate(0);
         self.out.clear();
+        self.last_re = None;
+        self.pending_nl = false;
+        self.append.truncate(0);
+        self.substituted = false;
+        self.iterations = 0;
+        self.reset_line = 0;
+        self.operand = u32::MAX;
         self.ranges.clear();
-        self.ranges.shrink_to_fit();
-        self.append.clear();
-        self.append.shrink_to_fit();
-        self.scratch.clear();
-        self.scratch.shrink_to_fit();
+        for cmd in p.cmds.iter() {
+            if cmd.slot == u32::MAX {
+                continue;
+            }
+            self.ranges.try_push(initial(cmd))?;
+        }
+        Ok(())
+    }
+
+    /// Gives every buffer back, budget handles included; the machine itself is never dropped.
+    pub(crate) fn release(&mut self) {
+        self.pattern.release();
+        self.hold.release();
+        self.out.release();
+        self.ranges.release();
+        self.append.release();
+        self.scratch.release();
+        self.reads.release();
+        self.cursors.release();
+        self.writes.release();
+        self.keys.release();
+        self.aids.release();
+        self.streams.release();
+    }
+
+    /// The operand `F` reports; `None` is standard input, which prints `-` (§5.4).
+    pub(crate) fn set_operand(&mut self, index: Option<usize>) {
+        self.operand = match index {
+            Some(v) if v < SINK_ERR as usize => v as u32,
+            _ => u32::MAX,
+        };
+    }
+
+    /// `-i`: `out` becomes the edited file, so `/dev/stdout` needs its own buffer (§5.5).
+    pub(crate) fn set_in_place(&mut self, on: bool) {
+        self.in_place = on;
     }
 
     /// Starts a cycle on the pattern space the caller already swapped in: PC, `substituted`
@@ -153,6 +226,14 @@ pub(crate) fn finish_append(ctx: &mut CmdCtx<'_>, m: &mut Machine) -> Result<(),
     emit_pattern(ctx, m)
 }
 
+/// The opening state of a stateful range (`0,/re/` can end on line 1).
+fn initial(cmd: &Cmd) -> RangeState {
+    match (cmd.addr.first, cmd.addr.second) {
+        (Point::Line(0), Point::Re(_)) => RangeState::Re { started_at: 0, once: true },
+        _ => RangeState::Inactive,
+    }
+}
+
 /// One address evaluation: whether the command runs, and whether its range closes here.
 struct Sel {
     hit: bool,
@@ -167,6 +248,7 @@ pub(crate) fn run(
     p: &Program,
     rx: &mut KVec<CompiledRegex>,
     at_last: bool,
+    operands: &[KBytes],
 ) -> Result<Step, Fail> {
     loop {
         if ctx.should_yield() {
@@ -207,6 +289,9 @@ pub(crate) fn run(
                     if sub.print {
                         emit_pattern(ctx, m)?;
                     }
+                    if sub.write != u32::MAX {
+                        write_out(ctx, m, sub.write, false)?;
+                    }
                 }
                 m.pc = m.pc.saturating_add(1);
             }
@@ -224,20 +309,8 @@ pub(crate) fn run(
                 return Ok(Step::NeedLine(ReadNext::Cycle));
             }
             Op::DeleteFirst => {
-                let Some(at) = m.pattern.as_slice().iter().position(|&c| c == b'\n') else {
-                    m.pc = 0;
-                    flush(ctx, m)?;
-                    return Ok(Step::NeedLine(ReadNext::Cycle));
-                };
-                let len = m.pattern.len();
-                charge_copy(ctx, len - at - 1)?;
-                m.pattern.as_mut_slice().copy_within(at + 1..len, 0);
-                m.pattern.truncate(len - at - 1);
-                flush(ctx, m)?;
-                m.pc = 0;
-                if m.line_no != m.reset_line {
-                    m.iterations = 0;
-                    m.reset_line = m.line_no;
+                if let Some(step) = delete_first(ctx, m)? {
+                    return Ok(step);
                 }
             }
             Op::Quit { silent } => {
@@ -252,33 +325,8 @@ pub(crate) fn run(
                 core::mem::swap(&mut m.pattern, &mut m.hold);
                 m.pc = m.pc.saturating_add(1);
             }
-            Op::HoldSet => {
-                charge_copy(ctx, m.pattern.len())?;
-                m.hold = m.pattern.try_clone()?;
-                m.pc = m.pc.saturating_add(1);
-            }
-            Op::HoldAppend => {
-                let add = (m.pattern.len() as u64).saturating_add(u64::from(!m.hold.is_empty()));
-                ensure(ctx, m.hold.len() as u64, add)?;
-                ctx.charge_work((m.pattern.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
-                if !m.hold.is_empty() {
-                    m.hold.try_push(b'\n')?;
-                }
-                m.hold.try_extend_from_slice(m.pattern.as_slice())?;
-                m.pc = m.pc.saturating_add(1);
-            }
-            Op::GetSet => {
-                charge_copy(ctx, m.hold.len())?;
-                m.pattern = m.hold.try_clone()?;
-                m.pc = m.pc.saturating_add(1);
-            }
-            Op::GetAppend => {
-                let add = (m.hold.len() as u64).saturating_add(1);
-                ensure(ctx, m.pattern.len() as u64, add)?;
-                ctx.charge_work((m.hold.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
-                m.pattern.try_push(b'\n')?;
-                m.pattern.try_extend_from_slice(m.hold.as_slice())?;
-                m.pc = m.pc.saturating_add(1);
+            Op::HoldSet | Op::HoldAppend | Op::GetSet | Op::GetAppend => {
+                hold_cmd(ctx, m, &cmd.op)?;
             }
             Op::Next => {
                 if !m.quiet {
@@ -326,15 +374,7 @@ pub(crate) fn run(
                 emit_line(ctx, m, p.slice(*text))?;
                 m.pc = m.pc.saturating_add(1);
             }
-            Op::Change(text) => {
-                if sel.closes {
-                    emit_line(ctx, m, p.slice(*text))?;
-                }
-                m.pattern.truncate(0);
-                m.pc = 0;
-                flush(ctx, m)?;
-                return Ok(Step::NeedLine(ReadNext::Cycle));
-            }
+            Op::Change(text) => return change(ctx, m, p.slice(*text), sel.closes),
             Op::Translit(t) => {
                 transliterate(ctx, m, p, t)?;
                 m.pc = m.pc.saturating_add(1);
@@ -349,8 +389,101 @@ pub(crate) fn run(
                 emit_list(ctx, m)?;
                 m.pc = m.pc.saturating_add(1);
             }
+            Op::ReadFile { .. } | Op::WriteFile { .. } | Op::PrintFile | Op::Version => {
+                file_cmd(ctx, m, &cmd.op, operands)?;
+            }
         }
     }
+}
+
+/// `D`: drops the first line of the pattern space and restarts, or reads a line when only one is left.
+#[inline(never)]
+fn delete_first(ctx: &mut CmdCtx<'_>, m: &mut Machine) -> Result<Option<Step>, Fail> {
+    let Some(at) = m.pattern.as_slice().iter().position(|&c| c == b'\n') else {
+        m.pc = 0;
+        flush(ctx, m)?;
+        return Ok(Some(Step::NeedLine(ReadNext::Cycle)));
+    };
+    let len = m.pattern.len();
+    charge_copy(ctx, len - at - 1)?;
+    m.pattern.as_mut_slice().copy_within(at + 1..len, 0);
+    m.pattern.truncate(len - at - 1);
+    flush(ctx, m)?;
+    m.pc = 0;
+    if m.line_no != m.reset_line {
+        m.iterations = 0;
+        m.reset_line = m.line_no;
+    }
+    Ok(None)
+}
+
+/// `h H g G`: the hold space halves of §5.4; each arm only writes its buffer and advances.
+#[inline(never)]
+fn hold_cmd(ctx: &mut CmdCtx<'_>, m: &mut Machine, op: &Op) -> Result<(), Fail> {
+    match op {
+        Op::HoldSet => {
+            charge_copy(ctx, m.pattern.len())?;
+            m.hold = m.pattern.try_clone()?;
+        }
+        Op::HoldAppend => {
+            let add = (m.pattern.len() as u64).saturating_add(u64::from(!m.hold.is_empty()));
+            ensure(ctx, m.hold.len() as u64, add)?;
+            ctx.charge_work((m.pattern.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+            if !m.hold.is_empty() {
+                m.hold.try_push(b'\n')?;
+            }
+            m.hold.try_extend_from_slice(m.pattern.as_slice())?;
+        }
+        Op::GetSet => {
+            charge_copy(ctx, m.hold.len())?;
+            m.pattern = m.hold.try_clone()?;
+        }
+        _ => {
+            let add = (m.hold.len() as u64).saturating_add(1);
+            ensure(ctx, m.pattern.len() as u64, add)?;
+            ctx.charge_work((m.hold.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+            m.pattern.try_push(b'\n')?;
+            m.pattern.try_extend_from_slice(m.hold.as_slice())?;
+        }
+    }
+    m.pc = m.pc.saturating_add(1);
+    Ok(())
+}
+
+/// `c`: the text lands once, on the line that closes the range (§5.4).
+#[inline(never)]
+fn change(ctx: &mut CmdCtx<'_>, m: &mut Machine, text: &[u8], closes: bool) -> Result<Step, Fail> {
+    if closes {
+        emit_line(ctx, m, text)?;
+    }
+    m.pattern.truncate(0);
+    m.pc = 0;
+    flush(ctx, m)?;
+    Ok(Step::NeedLine(ReadNext::Cycle))
+}
+
+/// `r R w W F v`: the file table arms of §5.5; each only acts and advances.
+#[inline(never)]
+fn file_cmd(
+    ctx: &mut CmdCtx<'_>,
+    m: &mut Machine,
+    op: &Op,
+    operands: &[KBytes],
+) -> Result<(), Fail> {
+    match op {
+        Op::ReadFile { file, all } => read_file(ctx, m, *file, *all)?,
+        Op::WriteFile { file, first } => write_out(ctx, m, *file, *first)?,
+        Op::PrintFile => {
+            let name = match m.operand {
+                u32::MAX => b"-".as_slice(),
+                index => operands.get(index as usize).map_or(b"-".as_slice(), KBytes::as_slice),
+            };
+            emit_line(ctx, m, name)?;
+        }
+        _ => {}
+    }
+    m.pc = m.pc.saturating_add(1);
+    Ok(())
 }
 
 #[inline(never)]
@@ -382,6 +515,12 @@ fn kind(op: &Op) -> &'static str {
         Op::Translit(_) => "sed:cmd:transliterate",
         Op::Number => "sed:cmd:lineNumber",
         Op::List => "sed:cmd:list",
+        Op::ReadFile { all: true, .. } => "sed:cmd:readFile",
+        Op::ReadFile { all: false, .. } => "sed:cmd:readFileLine",
+        Op::WriteFile { first: false, .. } => "sed:cmd:writeFile",
+        Op::WriteFile { first: true, .. } => "sed:cmd:writeFirstLine",
+        Op::PrintFile => "sed:cmd:printFilename",
+        Op::Version => "sed:cmd:version",
     }
 }
 
@@ -503,6 +642,106 @@ fn emit_line(ctx: &mut CmdCtx<'_>, m: &mut Machine, bytes: &[u8]) -> Result<(), 
     }
     m.out.try_append(bytes)?;
     m.out.try_append(b"\n")?;
+    Ok(())
+}
+
+/// The end of the record a `w`, `W` or `s///w` writes: the pattern space, or its first line (§5.4).
+fn record_end(pattern: &[u8], first: bool) -> usize {
+    if !first {
+        return pattern.len();
+    }
+    pattern.iter().position(|&c| c == b'\n').map_or(pattern.len(), |p| p)
+}
+
+/// Appends one `w` record: its bytes and the record newline (§5.4).
+fn push_record(ctx: &mut CmdCtx<'_>, out: &mut KBytes, bytes: &[u8]) -> Result<(), Fail> {
+    let add = (bytes.len() as u64).saturating_add(1);
+    if (out.len() as u64).saturating_add(add) > ctx.limits().vals[I_STRING_LENGTH] {
+        return Err(output_limit(ctx));
+    }
+    ctx.charge_work((bytes.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+    out.try_extend_from_slice(bytes)?;
+    Ok(out.try_push(b'\n')?)
+}
+
+/// `w`, `W` and `s///w`: one record of the pattern space to its sink (§5.5).
+fn write_out(ctx: &mut CmdCtx<'_>, m: &mut Machine, file: u32, first: bool) -> Result<(), Fail> {
+    let Some(&slot) = m.keys.get(file as usize) else { return Ok(()) };
+    let end = record_end(m.pattern.as_slice(), first);
+    if slot >= SINK_ERR {
+        return stream_out(ctx, m, slot, end);
+    }
+    let Some(out) = m.writes.get_mut(slot as usize) else { return Ok(()) };
+    let bytes = m.pattern.as_slice().get(..end).unwrap_or(b"");
+    push_record(ctx, out, bytes)
+}
+
+/// `/dev/stdout` and `/dev/stderr` writes, which touch no file (§5.5, `P-L13-15`).
+fn stream_out(ctx: &mut CmdCtx<'_>, m: &mut Machine, slot: u32, end: usize) -> Result<(), Fail> {
+    let bytes = m.pattern.as_slice().get(..end).unwrap_or(b"");
+    let newline: &[u8] = b"\n";
+    if slot == SINK_ERR {
+        return support::write_stderr_parts(ctx, &[bytes, newline]);
+    }
+    let add = (bytes.len() as u64).saturating_add(1);
+    let have = match m.in_place {
+        true => m.streams.len(),
+        false => m.out.len().saturating_add(u64::from(m.pending_nl)),
+    };
+    if have.saturating_add(add) > ctx.limits().vals[I_STRING_LENGTH] {
+        return Err(output_limit(ctx));
+    }
+    ctx.charge_work((bytes.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+    let pending = !m.in_place && m.pending_nl;
+    let sink = match m.in_place {
+        true => &mut m.streams,
+        false => &mut m.out,
+    };
+    if pending {
+        sink.try_append(b"\n")?;
+    }
+    sink.try_append(bytes)?;
+    sink.try_append(newline)?;
+    if !m.in_place {
+        m.pending_nl = false;
+    }
+    Ok(())
+}
+
+/// `r` queues the whole cached file, `R` its next line, shared per slot by its cursor (§5.5). A read
+/// keys on its own slot, so a name that is also a stream destination still reads the volume entry.
+fn read_file(ctx: &mut CmdCtx<'_>, m: &mut Machine, file: u32, all: bool) -> Result<(), Fail> {
+    let Some(&slot) = m.aids.get(file as usize) else { return Ok(()) };
+    if slot >= SINK_ERR {
+        return Ok(());
+    }
+    let i = slot as usize;
+    let Some(text) = m.reads.get(i) else { return Ok(()) };
+    let (bytes, used) = match all {
+        true => (text.as_slice(), 0),
+        false => {
+            let cursor = m.cursors.get(i).copied().unwrap_or(0);
+            let rest = text.as_slice().get(usize::try_from(cursor).unwrap_or(usize::MAX)..).unwrap_or(b"");
+            let end = rest.iter().position(|&c| c == b'\n').map_or(rest.len(), |p| p + 1);
+            (rest.get(..end).unwrap_or(b""), end)
+        }
+    };
+    let add = (bytes.len() as u64).saturating_add(u64::from(!bytes.ends_with(b"\n")));
+    if bytes.is_empty() {
+        // An empty or unreadable `r` file adds nothing (`P-L13-16`).
+        return Ok(());
+    }
+    ensure(ctx, m.append.len() as u64, add)?;
+    ctx.charge_work((bytes.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+    m.append.try_extend_from_slice(bytes)?;
+    if !bytes.ends_with(b"\n") {
+        m.append.try_push(b'\n')?;
+    }
+    if used > 0 {
+        if let Some(cell) = m.cursors.get_mut(i) {
+            *cell = cell.saturating_add(used as u64);
+        }
+    }
     Ok(())
 }
 

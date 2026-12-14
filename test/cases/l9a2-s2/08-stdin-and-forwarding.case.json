@@ -1,0 +1,38 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/a": "alpha\n",
+    "/work/scr": "echo from-scr\n"
+  },
+  "id": "l9a2-s2/08-stdin-and-forwarding",
+  "steps": [
+    {
+      "script": "printf '' | bash; echo \"empty-bash:$?\"; printf '' | sh; echo \"empty-sh:$?\""
+    },
+    {
+      "script": "printf 'echo hi:\"$0\"\\n' | bash; echo \"st1:$?\"; printf 'echo hi:\"$0\"\\n' | sh; echo \"st2:$?\""
+    },
+    {
+      "script": "printf 'cat\\necho after\\n' | bash"
+    },
+    {
+      "script": "printf 'cat\\necho after\\n' | sh"
+    },
+    {
+      "script": "printf 'hello\\nworld\\n' | bash -c 'cat'; printf 'one\\ntwo\\n' | sh -c 'cat'"
+    },
+    {
+      "script": "bash -c 'cat' < a; bash < scr"
+    }
+  ],
+  "tags": [
+    "s2",
+    "bash",
+    "sh"
+  ],
+  "title": "No-argv stdin scripts, original stdin inside body, and -c cat with forwarded stdin"
+}

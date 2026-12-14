@@ -1,0 +1,24 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-d11-i-mode",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "chmod 600 a.txt; sed -i p a.txt; stat -c %a a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "-i keeps the file mode",
+  "divergence": "P-L13-11"
+}
