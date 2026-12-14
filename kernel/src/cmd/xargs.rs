@@ -468,4 +468,92 @@ mod tests {
         }
         Ok(())
     }
+
+    fn count_sub(data: &[u8], needle: &[u8]) -> usize {
+        data.windows(needle.len()).filter(|w| *w == needle).count()
+    }
+
+    /// Work units `script` consumes on `stdin`, read off the `maxWorkUnits` ceiling: a run trips
+    /// exactly when its total work exceeds the ceiling, so the largest ceiling that does not trip
+    /// is the count itself.
+    fn work_units(tag: &str, script: &str, stdin: &[u8]) -> Result<u64, String> {
+        let trips = |cap: u64| -> Result<bool, String> {
+            let (_, st, lim, _, _) = run_raw(script, stdin, &[("maxWorkUnits", cap)], 1_000_000)?;
+            Ok(st == Status::LimitExceeded && lim.as_deref() == Some("maxWorkUnits"))
+        };
+        let (mut lo, mut hi) = (0u64, 1u64);
+        while trips(hi)? {
+            lo = hi;
+            hi = hi.checked_mul(2).filter(|&h| h <= 1_000_000).ok_or_else(|| std::format!("{tag}: work over 1e6"))?;
+        }
+        while lo.saturating_add(1) < hi {
+            let mid = lo.saturating_add((hi - lo) / 2);
+            if trips(mid)? { lo = mid } else { hi = mid }
+        }
+        Ok(hi)
+    }
+
+    #[test]
+    fn xargs_delim_windows_are_charged_and_resumable() -> Res {
+        let delim = std::format!("{}ZZ", "ab".repeat(39));
+        let mut input = Vec::new();
+        for _ in 0..6 { input.extend_from_slice(b"abababababababababab"); }
+        input.extend_from_slice(b"ac");
+        let multi = std::format!("xargs -d {delim} -n 1 printf '[%s]'");
+        let (_, st, _, base, _) = run_raw(&multi, &input, &[], 1_000_000)?;
+        eq(st, Status::Completed, "multi-byte delimiter")?;
+        if base.is_empty() { return Err(String::from("multi-byte delimiter produced no item")); }
+        for fuel in [1u64, 3, 64] {
+            let (c, fst, _, out, err) = run_raw(&multi, &input, &[], fuel)?;
+            eq((c, fst, err.as_slice(), out.as_slice()), (0, Status::Completed, b"".as_slice(), base.as_slice()), "resumed delimiter scan")?;
+        }
+        let scan = |reps: usize| -> Result<u64, String> {
+            let delim = std::format!("{}ZZ", "ab".repeat(reps));
+            let mut input = Vec::new();
+            for _ in 0..1000 { input.extend_from_slice(b"ab"); }
+            work_units("delimiter scan", &std::format!("xargs -d {delim} -n 1 printf '[%s]'"), &input)
+        };
+        let (short, long) = (scan(31)?, scan(320)?);
+        if long < short.saturating_mul(2) {
+            return Err(std::format!("delimiter comparison not charged per byte: {long} vs {short}"));
+        }
+        Ok(())
+    }
+
+    /// Work of an `-I` run over `stdin`, with a constant-length template word holding `holes` `X`
+    /// placeholders. Only the number of searches and substitutions varies, so any cost attached to
+    /// them shows up in the difference between two runs.
+    fn placeholder_work(tag: &str, verbose: bool, holes: usize, stdin: &[u8]) -> Result<u64, String> {
+        let mut word = vec![b'p'; 8000];
+        for i in 0..holes { word[40 + i * 39] = b'X'; }
+        let word = String::from_utf8(word).map_err(|_| String::from("template"))?;
+        let flag = if verbose { " -t" } else { "" };
+        work_units(tag, &std::format!("xargs -d '\\n' -I X{flag} true {word}"), stdin)
+    }
+
+    #[test]
+    fn xargs_replace_and_verbose_charge_searches_and_resume() -> Res {
+        let word = std::format!("{}X{}X{}", "p".repeat(3000), "q".repeat(3000), "r".repeat(1000));
+        let spaced = std::format!("{} X {}", "s".repeat(3000), "t".repeat(1000));
+        let input = Vec::from(&b"aa\nbb\n"[..]);
+        for (script, tag) in [
+            (std::format!("xargs -d '\\n' -I X echo {word}"), "replace"),
+            (std::format!("xargs -d '\\n' -I X -t printf '[%s]\\n' '{spaced}'"), "verbose"),
+        ] {
+            let (_, st, _, out, err) = run_raw(&script, &input, &[], 1_000_000)?;
+            eq(st, Status::Completed, tag)?;
+            if count_sub(&out, b"aa") == 0 || count_sub(&out, b"bb") == 0 { return Err(std::format!("{tag}: substitution missing")); }
+            for fuel in [1u64, 3, 64] {
+                let (c, fst, _, fout, ferr) = run_raw(&script, &input, &[], fuel)?;
+                eq((c, fst, fout.as_slice(), ferr.as_slice()), (0, st, out.as_slice(), err.as_slice()), tag)?;
+            }
+        }
+        for (tag, verbose) in [("replace", false), ("verbose", true)] {
+            let (few, many) = (placeholder_work(tag, verbose, 1, &input)?, placeholder_work(tag, verbose, 200, &input)?);
+            if many < few.saturating_add(100) {
+                return Err(std::format!("{tag}: searches not charged: {many} vs {few}"));
+            }
+        }
+        Ok(())
+    }
 }
