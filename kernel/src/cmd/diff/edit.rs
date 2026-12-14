@@ -22,6 +22,10 @@ fn push_change(ctx: &CmdCtx<'_>, flat: &mut KVec<u64>, c: Change, max_arr: u64) 
     Ok(())
 }
 
+/// Trace index of `d`'s predecessor on diagonal `i`. Bounds (no overflow, no underflow): `d` only
+/// grows while `trace.len() < max_array_elements` (checked before every push, §5.7), so both the
+/// triangular offset and the diagonal indices stay far below `usize::MAX`; `i <= d` always holds
+/// because the caller increments `i` only while `i < d`.
 fn pred(trace: &KVec<u64>, d: usize, i: usize) -> (bool, usize, u64) {
     let prev = (d - 1) * d / 2;
     let left = if i > 0 { trace.get(prev + i - 1).copied() } else { None };
@@ -30,6 +34,9 @@ fn pred(trace: &KVec<u64>, d: usize, i: usize) -> (bool, usize, u64) {
     (ins, if ins { i } else { i - 1 }, if ins { right } else { left }.unwrap_or(0))
 }
 
+/// `y = x + d - 2i` on diagonal `i`. Bounds: `x <= n` and `d <= n + m` (both line counts, themselves
+/// capped by `maxArrayElements`), and `2i <= 2d`, so a legal path never reaches `u64::MAX`; the
+/// saturating arithmetic only keeps a hypothetical out-of-range state from wrapping.
 fn coord_y(x: u64, d: usize, i: usize) -> u64 {
     x.saturating_add(d as u64).saturating_sub(2 * i as u64)
 }

@@ -37,3 +37,6 @@ Land slice S6 of lot L16a-2 (`spec/lots/L16a-2.md` §2–§9): option parser, re
 - [x] **Lot 3 — Final validation**
   - [x] Merged `origin/main` (`25a5b9e466`); `cargo test --release --lib cmd::` (65/65) and `node --test` (`l1b-exec`, `l2`, `parity/l16a2` 20/20 strict + 4 Group D controls, `l16a2-direct` 4/4, `parity/l9b-s3`) pass.
   - [x] Core size: `1,351,572` B raw (+20,485 B vs S5 / +20,943 B vs `origin/main`), `542,863` B `gzip -9c` (+9,554 B vs S5), `542,445` B gate gz (+9,823 B vs S5, under `570,839` B cap); R4 `3,511/3,599` (+0), R1 `42/49`, R3 `41/61`, R5 `0/6`, R6 `21/21`, R10 `266/266`.
+
+## Review log
+- 2026-12-14 — GPT r1 review (CHANGES-REQUIRED, review-178-r1-gpt.out.md.DEGRADED-DOM.md): B1 (frame cancellation leaks) fixed by owning the buffers in the frame, B2 (option scan uncharged) charges per scanned byte, B3 (unbounded folded-line flush) checkpoints per `STEP_BYTES`; the Myers coordinate bounds are documented rather than re-checked. Core `1,352,115` B raw (+543), `543,017` B `gzip -9c` (+154), R4 `3,511/3,599` (+0), R1 `42/49`, R3 `41/61`, R5 `0/6`, R6 `21/21`, R10 `267/266` (+1, the frame's single drop glue; the cap decision stays with the conductor).
