@@ -1,0 +1,12 @@
+{
+  "id": "bc0-fix-r3/prior-statement",
+  "title": "Output of a statement before an expanded echo option",
+  "steps": [
+    {
+      "script": "opt=-n\necho before\necho \"$opt\" hi"
+    }
+  ],
+  "capture": {
+    "fs": true
+  }
+}
