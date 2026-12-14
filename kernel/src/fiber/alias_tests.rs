@@ -188,6 +188,18 @@ fn alias_expansion_depth_cap_before_parse() {
 }
 
 #[test]
+fn expand_reparse_failure_at_depth_cap_reports_limit_first() {
+    // Case fix-r7/ordinary-alias-depth0-parse-error (V76): the depth cap is
+    // enforced before a reparse failure is reported, parser or lexer alike;
+    // an entered expansion still defers it until after its redirections
+    // (fix-r6/ordinary-alias-depth0-badfd, covered below).
+    let (r1, o1, e1) = run_with("shopt -s expand_aliases; alias a='if'; a", &[("maxSourceDepth", 0)]);
+    let (r2, o2, e2) = run_with("shopt -s expand_aliases; alias a='echo \"x'; a", &[("maxSourceDepth", 0)]);
+    let want = (126, Some("maxSourceDepth"), "", "bash: a: maximum nesting depth (0) exceeded, increase executionLimits.maxSourceDepth\n");
+    assert_eq!([(r1.exit, r1.limit_name.as_deref(), o1.as_str(), e1.as_str()), (r2.exit, r2.limit_name.as_deref(), o2.as_str(), e2.as_str())], [want, want]);
+}
+
+#[test]
 fn expand_syntax_error_value_is_fatal_at_top_level() {
     let (res, out, err) = run_with("shopt -s expand_aliases; alias bad='if'; bad; echo survived", &[]);
     assert_eq!((res.exit, out.as_str(), err.as_str()), (2, "", "bash: syntax error: Parse error at 1:3: Expected THEN, got EOF\n"));
