@@ -390,20 +390,19 @@ fn nested_child_exit_trap_runs_before_the_state_returns() {
     );
 }
 
-/// V71 (pending-L6a-3): a `PATH` hit or an explicit executable file answers `command not found`
-/// here instead of running the script, at the top level and in the child scope alike. A special
-/// builtin and a regular one both win in the two engines, and a non-executable file is no command
-/// in either, so the row stays narrow.
+/// V71 is closed by L6a-3: a `PATH` hit or an explicit executable file runs the script at the top
+/// level. The child scope of a nested command keeps resolving it as `command not found`, and a
+/// non-executable file is no command in either scope.
 #[test]
-fn div_v71_executable_files_wait_for_l6a_3() {
+fn nested_executable_files_stay_unresolved() {
     let files: [(&[u8], &[u8]); 2] = [
         (b"/work/echo", b"#!/bin/sh\nprintf 'ext-echo\\n'\n"),
         (b"/work/plain", b"plain\n"),
     ];
     let cases = [
-        ("chmod +x /work/echo; PATH=/work:$PATH; echo hi", "", "bash: echo: command not found\n", 127),
+        ("chmod +x /work/echo; PATH=/work:$PATH; echo hi", "ext-echo\n", "", 0),
         ("chmod +x /work/echo; PATH=/work:$PATH; __nested echo hi", "", "bash: echo: command not found\n", 127),
-        ("chmod +x /work/echo; PATH=/work:$PATH; /work/echo x", "", "bash: /work/echo: command not found\n", 127),
+        ("chmod +x /work/echo; PATH=/work:$PATH; /work/echo x", "ext-echo\n", "", 0),
         ("chmod +x /work/echo; PATH=/work:$PATH; __nested /work/echo x", "", "bash: /work/echo: command not found\n", 127),
         ("chmod +x /work/echo; PATH=/work:$PATH; type echo", "echo is a shell builtin\n", "", 0),
         ("PATH=/work:$PATH; export V=1; printf 'v=%s\\n' \"$V\"", "v=1\n", "", 0),
