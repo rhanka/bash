@@ -87,11 +87,15 @@ const immediate = (s, kind) => {
   }
 };
 
-/** The leaders of the expression that runs from `from` to `to`, with their ordinal and byte offset. */
+/** The leaders of the expression that runs from `from` to `to`, with their ordinal and byte offset, and
+ *  the structural tokens of the body in order: `tokens` names the `block`, `loop` and `if` that open a
+ *  construct, the `else` that ends a then arm and the `end` that closes one. The reducer of 5.2 rebuilds
+ *  the sequences of a body from them. */
 export function scanExpr(b, from, to) {
   const s = { b, p: from, e: to };
   const leaders = [];
   const bulk = [];
+  const tokens = [];
   const lead = () => leaders.push({ ordinal: leaders.length, offset: s.p });
   let depth = 1;
   lead();
@@ -101,11 +105,14 @@ export function scanExpr(b, from, to) {
     if (op === 0x02 || op === 0x03 || op === 0x04) {
       sleb(s);
       depth++;
+      tokens.push({ kind: op === 0x02 ? "block" : op === 0x03 ? "loop" : "if", offset: at });
       lead();
     } else if (op === 0x05) {
+      tokens.push({ kind: "else", offset: at });
       lead();
     } else if (op === 0x0b) {
-      if (--depth === 0) return { leaders, bulk };
+      tokens.push({ kind: "end", offset: at });
+      if (--depth === 0) return { leaders, bulk, tokens };
       lead();
     } else if (op === 0xfc) {
       const sub = u32(s);
