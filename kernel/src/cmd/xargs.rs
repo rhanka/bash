@@ -138,28 +138,33 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
         batch: KVec::new_in(&budget), cmd: args, delim, replace,
         has_delim, has_replace, verbose, in_child: false, any_run: false,
         max_args: if has_replace { 1 } else { max_args }, items_seen: 0, last_nonzero: 0,
+        d_off: 0, stage: ST_SCAN, rep_ix: 0, rep_pos: 0, scratch: KBytes::new_in(&budget),
+        ln_ix: 0, ln_pos: 0, ln_q: false,
     };
     finish_frame(ctx, frame)
 }
+
+// Resumable stages of one batch: scan the next item, copy the initial arguments, build the `-I`
+// words, then write the verbose line and request the child.
+const ST_SCAN: u8 = 0;
+const ST_ARGS: u8 = 1;
+const ST_REPLACE: u8 = 2;
+const ST_DISPATCH: u8 = 3;
 
 struct XargsFrame {
     input: KChunks, pos: u64, eof: bool, item_buf: KBytes,
     batch: KVec<KBytes>, cmd: KVec<KBytes>, delim: KBytes, replace: KBytes,
     has_delim: bool, has_replace: bool, verbose: bool, in_child: bool, any_run: bool,
     max_args: usize, items_seen: u64, last_nonzero: i32,
-}
-
-fn match_delim_at(input: &KChunks, pos: u64, delim: &[u8]) -> bool {
-    if pos.checked_add(delim.len() as u64).is_none_or(|e| e > input.len()) { return false; }
-    let (mut off, mut buf) = (0usize, [0u8; 64]);
-    while off < delim.len() {
-        let take = (delim.len() - off).min(buf.len());
-        let Some(dst) = buf.get_mut(..take) else { return false; };
-        let Some(exp) = delim.get(off..off + take) else { return false; };
-        if input.read_at(pos + off as u64, dst) != take || dst != exp { return false; }
-        off += take;
-    }
-    true
+    /// Delimiter bytes already compared at `pos`, so a resumed comparison charges each window once.
+    d_off: usize,
+    stage: u8,
+    /// Template word index and scan offset of the `-I` batch under construction.
+    rep_ix: usize, rep_pos: usize,
+    /// Bytes of the word or verbose line being built.
+    scratch: KBytes,
+    /// Verbose line progress: argument index, byte offset in that argument and quoting decision.
+    ln_ix: usize, ln_pos: usize, ln_q: bool,
 }
 
 fn scan_ws_chunk(slice: &[u8], mut i: usize, more: bool, want_ws: bool) -> (usize, usize, bool) {
@@ -205,7 +210,8 @@ fn write_verbose(ctx: &mut CmdCtx<'_>, argv: &[KBytes]) -> Result<(), Fail> {
         } else {
             line.try_extend_from_slice(s)?;
         }
-        if !ctx.fiber.out_len_ok(line.len() as u64 + 1) { return Err(Fail::Output); }
+        self.d_off = 0;
+        Ok(hit)
     }
     line.try_push(b'\n')?;
     ctx.charge_work((line.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
@@ -227,7 +233,6 @@ fn replace_word(
     Ok(out)
 }
 
-impl XargsFrame {
     fn next_item(&mut self, ctx: &mut CmdCtx<'_>) -> Result<u8, Fail> {
         let (max_str, total_len, mut buf) = (ctx.limits().vals[I_STRING_LENGTH], self.input.len(), [0u8; 512]);
         loop {
@@ -242,7 +247,9 @@ impl XargsFrame {
                 if let Some(p) = slice.iter().position(|&b| b == d0) {
                     if p > 0 { push_bounded(ctx, &mut self.item_buf, slice.get(..p).unwrap_or(b""), max_str)?; self.pos += p as u64; }
                     let dlen = self.delim.len();
-                    if dlen == 1 || match_delim_at(&self.input, self.pos, self.delim.as_slice()) {
+                    let hit = if dlen == 1 { 1u8 } else { self.match_delim(ctx)? };
+                    if hit == 2 { return Ok(1); }
+                    if hit == 1 {
                         self.pos += dlen as u64;
                         ctx.charge_work(((p + dlen) as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
                         if !self.item_buf.is_empty() { return Ok(0); }
