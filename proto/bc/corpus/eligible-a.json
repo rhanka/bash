@@ -1,0 +1,7 @@
+{"lot":"BC-2r","stage":"A","classes":["ok","err"],"source":"hand/a.jsonl","count":40,"ids":[
+"a/echo-hi","a/echo-args","a/echo-quoted-space","a/echo-single-quote","a/echo-empty-arg","a/true-status","a/false-status","a/exit-code",
+"a/assign-echo","a/assign-brace","a/assign-unset","a/assign-chain","a/pipeline-two","a/pipeline-three","a/pipeline-status","a/list-and",
+"a/list-or","a/not-status","a/if-true","a/if-else","a/if-nested","a/while-state","a/for-words","a/for-empty",
+"a/positional-count","a/positional-first","a/positional-zero","a/grep-count","a/cat-fixture","a/ls-fixture","a/err-unknown-command","a/err-cat-missing",
+"a/err-unclosed-quote","a/err-if-unclosed","a/err-for-unclosed","a/err-bad-option","a/err-limit-loop","a/err-limit-commands","a/err-limit-output","a/err-leading-semicolon"
+]}
