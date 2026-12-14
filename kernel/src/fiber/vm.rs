@@ -540,6 +540,9 @@ pub(super) struct Simple {
     /// Alias expansion may apply: argument field boundaries and the coverage length
     /// at entry (outer hits are truncated when the expansion enters, §4.4).
     alias_pending: bool,
+    /// The expansion prepared once before redirections; `None` until prepared
+    /// or when the command is not an alias call (§4.4).
+    alias_prep: Option<super::alias::AliasPrep>,
     alias_bounds: KVec<usize>,
     cov_mark: usize,
     /// Coverage length at each argument word start (parallel to `alias_bounds`).
@@ -1004,6 +1007,7 @@ impl Fiber {
                         ev: None,
                         trace: opts::TraceBuf::new(&self.live),
                         alias_pending: false,
+                        alias_prep: None,
                         alias_bounds: KVec::new_in(&self.live),
                         cov_mark: 0,
                         alias_cov_bounds: KVec::new_in(&self.live),
@@ -2091,23 +2095,33 @@ impl Fiber {
                 s.name = Some(s.args.remove(0));
             }
             s.dispatch_ready = true;
+            if s.alias_pending {
+                // Expand the alias once, before redirections and the fast path: the stored
+                // outcome drives the policy, Step 6 and dispatch, so the alias table is
+                // never re-read after redirection setup (§4.4).
+                let name = s.name.as_deref().unwrap_or_default();
+                match self.prepare_alias(ast, cmd_word, name, &s.args, &s.alias_bounds, arg_words)? {
+                    super::alias::AliasPrepOutcome::Aborted => return Ok(Some(Flow::Next)),
+                    super::alias::AliasPrepOutcome::NotAlias => {}
+                    super::alias::AliasPrepOutcome::Prep(prep) => s.alias_prep = Some(prep),
+                }
+            }
             if !scmd.redirs.is_empty() {
-                // An expandable `exec` alias wins dispatch over the builtin (§4.4): the redirection wraps
-                // the aliased command and stays scoped instead of persisting on the shell. The alias
-                // lexer decides that before the redirection is applied, so a rejected expansion still
-                // runs the builtin, whose redirections are persistent.
+                // An entered `exec` alias wins dispatch over the builtin (§4.4): the redirection wraps
+                // the aliased command and stays scoped instead of persisting on the shell. A rejected
+                // expansion still runs the builtin, whose redirections are persistent.
+                let entered = matches!(s.alias_prep, Some(super::alias::AliasPrep::Entered(_)));
                 let exec_builtin = self.unshadowed_exec(s.name.as_deref()) || is_redir_exec(s.name.as_deref(), &s.args);
-                let alias_entry = s.alias_pending
-                    && self.alias_expands(ast, cmd_word, s.name.as_deref().unwrap_or_default(), &s.args, &s.alias_bounds, arg_words)?;
-                let persistent = exec_builtin && !alias_entry;
+                let persistent = exec_builtin && !entered;
                 let policy = if persistent { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
                 self.vm.redir_req = Some((scmd.redirs, policy));
                 return Ok(None);
             }
         }
         // Step 6: redirection-only `exec` is the POSIX special builtin, ahead of any `exec` function.
-        // An expandable alias of that name wins dispatch and runs in its place (§4.4).
-        if !s.alias_pending && is_redir_exec(s.name.as_deref(), &s.args) {
+        // An entered alias of that name wins dispatch and runs in its place (§4.4); a rejected
+        // alias leaves the fast path to the builtin.
+        if !matches!(s.alias_prep, Some(super::alias::AliasPrep::Entered(_))) && is_redir_exec(s.name.as_deref(), &s.args) {
             self.last_exit = 0;
             return Ok(Some(Flow::Next));
         }
@@ -2127,9 +2141,8 @@ impl Fiber {
             )?;
         }
         self.vm.call_line = scmd.line;
-        if s.alias_pending
-            && self.try_expand_alias(ast, cmd_word, name, &s.args, &s.alias_bounds, arg_words, s.cov_mark, &s.alias_cov_bounds)?
-        {
+        if let Some(super::alias::AliasPrep::Entered(entered)) = s.alias_prep.take() {
+            self.enter_alias(entered, cmd_word.0, s.cov_mark, &s.alias_bounds, &s.alias_cov_bounds, &s.args, arg_words.len())?;
             return Ok(Some(Flow::Next));
         }
         if s.cov_wg_from != usize::MAX {
