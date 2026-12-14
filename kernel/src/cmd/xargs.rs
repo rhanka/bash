@@ -449,7 +449,9 @@ mod tests {
         let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?, &meta).map_err(|_| String::from("shell"))?;
         let script = if stdin.is_empty() { String::from(cmd) } else { std::format!("{cmd} </in") };
         let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).map_err(|e| std::format!("{e:?}"))?;
+        let mut steps = 0u64;
         let res = loop {
+            steps = steps.saturating_add(1);
             match f.run(fuel) {
                 Step::Done(r) => break r,
                 Step::OutOfFuel => {}
@@ -459,7 +461,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         f.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
         f.drain_output(true, 1 << 20, |c| err.extend_from_slice(c));
-        Ok((res.exit, res.status, res.limit_name.map(|s| String::from(s.as_str())), out, err))
+        Ok(Run { exit: res.exit, status: res.status, limit: res.limit_name.map(|s| String::from(s.as_str())), out, err, steps })
     }
 
     struct HostBatch(Vec<(u8, &'static [u8])>);
@@ -644,6 +646,89 @@ mod tests {
             if many < few.saturating_add(100) {
                 return Err(std::format!("{tag}: searches not charged: {many} vs {few}"));
             }
+        }
+        Ok(())
+    }
+
+    /// `run` steps a script takes at step fuel 1: one sandbox slice per step, so the count follows
+    /// the number of checkpoints the command passes.
+    fn step_count(tag: &str, script: &str, stdin: &[u8]) -> Result<u64, String> {
+        let r = run_all(script, stdin, &[], 1)?;
+        eq(r.status, Status::Completed, tag)?;
+        Ok(r.steps)
+    }
+
+    #[test]
+    fn xargs_replace_search_is_windowed_and_resumes() -> Res {
+        // Round-2 review P1-02: with `TOKEN` = 4096 `a` then `b` and `WORD` = 8192 `a`, the `-I`
+        // search walks 4096 near-matching candidates. Every comparison window must be charged and
+        // pass a checkpoint, and a search resumed after a yield must not start over.
+        let token = std::format!("{}b", "a".repeat(4096));
+        let word = "a".repeat(8192);
+        let script = std::format!("xargs -I {token} echo {word}");
+        let (c, st, _, out, err) = run_raw(&script, b"x", &[], 1_000_000)?;
+        let want = std::format!("{word}\n");
+        eq((c, st, err.as_slice(), out.as_slice()), (0, Status::Completed, b"".as_slice(), want.as_bytes()), "near-miss word")?;
+        for fuel in [1u64, 3, 64] {
+            let (fc, fst, _, fout, ferr) = run_raw(&script, b"x", &[], fuel)?;
+            eq((fc, fst, fout.as_slice(), ferr.as_slice()), (0, st, out.as_slice(), err.as_slice()), "near-miss resume")?;
+        }
+        let short = std::format!("xargs -I X echo {word}");
+        let (near, once) = (step_count("near-miss", &script, b"x")?, step_count("one-byte token", &short, b"x")?);
+        if near < once.saturating_add(40) {
+            return Err(std::format!("-I search not windowed: {near} vs {once} steps at fuel 1"));
+        }
+        let (few, many) = (work_units("one-byte token", &short, b"x")?, work_units("near-miss", &script, b"x")?);
+        if many < few.saturating_add(500) {
+            return Err(std::format!("-I search not charged per window: {many} vs {few} units"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn xargs_copies_and_verbose_quote_scan_are_windowed() -> Res {
+        // Round-2 review P1-02: `xargs -I X echo X` with a 32 KiB item, `xargs -t echo WORD` with a
+        // 32 KiB fixed word and the quote scan of that word must each copy or scan one bounded window
+        // per checkpoint instead of one whole argument, and replay identically at step fuel 1.
+        let item = "a".repeat(1 << 15);
+        let want = std::format!("{item}\n");
+        for fuel in [1u64, 3, 64, 1_000_000] {
+            let (c, st, _, out, err) = run_raw("xargs -I X echo X", item.as_bytes(), &[], fuel)?;
+            eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, want.as_bytes(), b"".as_slice()), "32 KiB item")?;
+        }
+        let word = "a".repeat(1 << 15);
+        let verbose = std::format!("xargs -t echo {word}");
+        for fuel in [1u64, 3, 64, 1_000_000] {
+            let (c, st, _, out, err) = run_raw(&verbose, b"item\n", &[], fuel)?;
+            eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, std::format!("{word} item\n").as_bytes(), std::format!("echo {word} item\n").as_bytes()), "32 KiB verbose word")?;
+        }
+        let big = "a".repeat(1 << 18);
+        let small_item = step_count("item 1 KiB", "xargs -I X true X", "a".repeat(1 << 10).as_bytes())?;
+        let big_item = step_count("item 256 KiB", "xargs -I X true X", big.as_bytes())?;
+        if big_item < small_item.saturating_add(60) {
+            return Err(std::format!("-I insertion not windowed: {big_item} vs {small_item} steps"));
+        }
+        // One batch per item: the initial argument is copied again for each of the 32 batches, so the
+        // copy dominates the one-off cost of parsing a script that holds the word.
+        let many = "a ".repeat(32);
+        let small_arg = step_count("argument 1 KiB", &format!("xargs -n 1 true {}", "a".repeat(1 << 10)), many.as_bytes())?;
+        let big_arg = step_count("argument 256 KiB", &format!("xargs -n 1 true {big}"), many.as_bytes())?;
+        if big_arg < small_arg.saturating_add(1000) {
+            return Err(std::format!("fixed argument not windowed: {big_arg} vs {small_arg} steps"));
+        }
+        // The quote scan covers the whole word when no quoted byte appears in it and stops at the first
+        // window otherwise, so two words of the same length separate the scanned length from the copy.
+        let plain = work_units("plain word", &format!("xargs -t true {big}"), b"item\n")?;
+        let quoted = work_units("quoted word", &format!("xargs -t true ' {}'", "a".repeat((1 << 18) - 1)), b"item\n")?;
+        if plain < quoted.saturating_add(500) {
+            return Err(std::format!("-t quote scan not charged per window: {plain} vs {quoted} units"));
+        }
+        // A multi-byte character straddling a scan window must still decide the quoting: the window end
+        // is aligned to a character boundary, so the scan never splits one.
+        let spaced = std::format!("{}\u{a0}{}", "a".repeat(255), "b".repeat(100));
+        for fuel in [1u64, 1_000_000] {
+            let (c, st, _, out, err) = run_raw(&std::format!("xargs -t echo {spaced}"), b"item\n", &[], fuel)?;
+            eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, std::format!("{spaced} item\n").as_bytes(), std::format!("echo \"{spaced}\" item\n").as_bytes()), "multi-byte quote window")?;
         }
         Ok(())
     }
