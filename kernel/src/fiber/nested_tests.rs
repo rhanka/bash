@@ -913,7 +913,7 @@ fn env_command_host_mount_and_fuel_one() -> Result<(), String> {
         };
         let o = collect(&mut f, res);
         eq_or((o.out.as_str(), o.err.as_str(), o.exit), ("host-env-data\nst=0\n", "", 0), "host out")?;
-        eq_or(!epochs.is_empty(), true, "host epochs")?;
+        eq_or(!epochs.is_empty() && epochs.windows(2).all(|w| w[0] < w[1]), true, "host epochs strictly increase")?;
     }
     Ok(())
 }
