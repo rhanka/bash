@@ -102,7 +102,8 @@ impl Fiber {
         if matches!(self.unwind_scope_exit_to(true)?, Flow::Exit) { self.vm.exit_script = true; }
         Ok(())
     }
-    fn has_isolation_frame(&self) -> bool {
+    #[inline(never)]
+    pub(in super::super) fn has_isolation_frame(&self) -> bool {
         self.vm.frames.iter().any(|f| f.is_scope_end())
     }
     fn is_body_boundary(frame: &Frame) -> bool {

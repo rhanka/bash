@@ -1,0 +1,15 @@
+{
+  "id": "bc0-fix-r4/loop-exits",
+  "title": "A delegated condition exits a loop in an AND-list",
+  "files": {
+    "/f": "present\n"
+  },
+  "steps": [
+    {
+      "script": "true && while grep needle f; do echo body; done\necho ok\n"
+    }
+  ],
+  "capture": {
+    "fs": true
+  }
+}
