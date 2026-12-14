@@ -25,37 +25,67 @@ fn append_out(ctx: &CmdCtx<'_>, out: &mut KChunks, data: &[u8]) -> Result<(), Fa
     Ok(())
 }
 
+fn quotes(c: char) -> bool {
+    c == '"' || c <= '\u{001F}' || c == '\u{007F}' || c == ' '
+        || matches!(c, '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
+            | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}')
+}
+
+/// Reports whether `label[pos..stop]` holds a scalar that forces quoting, advancing `pos` past every
+/// scalar it classified. A scalar straddling `stop` stays at `pos` for the next window. Invalid bytes
+/// and control bytes are classified one byte at a time.
+fn quote_in_window(label: &[u8], pos: &mut usize, stop: usize) -> bool {
+    while *pos < stop {
+        let b = label[*pos];
+        if b < 0x80 {
+            *pos += 1;
+            if b == b'"' || b <= b' ' || b == 0x7F { return true; }
+            continue;
+        }
+        let width = match b { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => { *pos += 1; continue; } };
+        let end = *pos + width;
+        if end > label.len() { *pos += 1; continue; }
+        if end > stop { return false; }
+        match core::str::from_utf8(&label[*pos..end]) {
+            Ok(s) => { *pos = end; if s.chars().any(quotes) { return true; } }
+            Err(_) => *pos += 1,
+        }
+    }
+    false
+}
+
 /// Returns `true` when `label` contains `"`, ASCII control (`0x00..=0x1F`, `0x7F`), or ECMAScript whitespace.
 pub(crate) fn needs_quote(label: &[u8]) -> bool {
-    for chunk in label.utf8_chunks() {
-        for c in chunk.valid().chars() {
-            if c == '"' || c <= '\u{001F}' || c == '\u{007F}' || c == ' '
-                || matches!(c, '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
-                    | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}')
-            { return true; }
-        }
+    let mut pos = 0usize;
+    while pos < label.len() {
+        let stop = (pos + STEP_BYTES).min(label.len());
+        if quote_in_window(label, &mut pos, stop) { return true; }
     }
     false
 }
 
 #[inline(never)]
 fn emit_label_step(
-    ctx: &mut CmdCtx<'_>, out: &mut KChunks, op: &[u8], allow_quote: bool, pos: &mut usize, quoted: &mut Option<bool>,
+    ctx: &mut CmdCtx<'_>, out: &mut KChunks, op: &[u8], allow_quote: bool, pos: &mut usize, scan: &mut usize,
+    quoted: &mut Option<bool>,
 ) -> Result<bool, Fail> {
-    let q = match *quoted {
-        Some(q) => q,
-        None => {
+    if quoted.is_none() {
+        if !allow_quote { *quoted = Some(false); }
+        while quoted.is_none() {
             if ctx.should_yield() { return Ok(false); }
-            if op.is_empty() {
-                *quoted = Some(false);
-                charge_bytes(ctx, 0)?;
-                return Ok(true);
-            }
-            let q = allow_quote && needs_quote(op);
-            *quoted = Some(q);
-            q
+            let end = (*scan + STEP_BYTES).min(op.len());
+            charge_bytes(ctx, end.saturating_sub(*scan))?;
+            if quote_in_window(op, scan, end) { *quoted = Some(true); } else if *scan >= op.len() { *quoted = Some(false); }
         }
-    };
+        if let Some(true) = *quoted { append_out(ctx, out, b"\"")?; }
+        if op.is_empty() {
+            if let Some(true) = *quoted { append_out(ctx, out, b"\"")?; }
+            ctx.charge_work(1)?;
+            ctx.fiber.burn_ticks(1);
+            return Ok(true);
+        }
+    }
+    let q = matches!(*quoted, Some(true));
     while *pos < op.len() {
         if ctx.should_yield() { return Ok(false); }
         let end = (*pos + STEP_BYTES).min(op.len());
@@ -65,27 +95,26 @@ fn emit_label_step(
             append_out(ctx, out, slice)?;
         } else {
             let (mut buf, mut len) = ([0u8; 512], 0usize);
-            if *pos == 0 { buf[0] = b'"'; len = 1; }
             for &b in slice {
-                if len + 5 > buf.len() { append_out(ctx, out, &buf[..len])?; len = 0; }
-                let esc = match b {
-                    b'"' | b'\\' => b, b'\t' => b't', b'\n' => b'n', b'\r' => b'r', _ => 0,
-                };
-                if esc != 0 {
-                    buf[len] = b'\\'; buf[len + 1] = esc; len += 2;
-                } else if b < 0x20 || b == 0x7f {
-                    buf[len] = b'\\'; buf[len + 1] = b'0' + (b >> 6);
-                    buf[len + 2] = b'0' + ((b >> 3) & 7); buf[len + 3] = b'0' + (b & 7);
-                    len += 4;
-                } else {
-                    buf[len] = b; len += 1;
+                if len + 4 > buf.len() { append_out(ctx, out, &buf[..len])?; len = 0; }
+                match b {
+                    b'"' | b'\\' => { buf[len] = b'\\'; buf[len + 1] = b; len += 2; }
+                    b'\t' => { buf[len] = b'\\'; buf[len + 1] = b't'; len += 2; }
+                    b'\n' => { buf[len] = b'\\'; buf[len + 1] = b'n'; len += 2; }
+                    b'\r' => { buf[len] = b'\\'; buf[len + 1] = b'r'; len += 2; }
+                    0x00..=0x1F | 0x7F => {
+                        buf[len] = b'\\'; buf[len + 1] = b'0' + (b >> 6);
+                        buf[len + 2] = b'0' + ((b >> 3) & 7); buf[len + 3] = b'0' + (b & 7);
+                        len += 4;
+                    }
+                    _ => { buf[len] = b; len += 1; }
                 }
             }
-            if end == op.len() { buf[len] = b'"'; len += 1; }
             append_out(ctx, out, &buf[..len])?;
         }
         *pos = end;
     }
+    if q { append_out(ctx, out, b"\"")?; }
     Ok(true)
 }
 
@@ -147,35 +176,21 @@ fn emit_line_step(
     }
 }
 
-fn hunk_end_idx(changes: &KVec<u64>, start: usize) -> usize {
-    let (mut end, total) = (start, chg_count(changes));
-    while end + 1 < total {
-        let (Some(cur), Some(next)) = (chg_at(changes, end), chg_at(changes, end + 1)) else { break; };
-        if next.old_start.saturating_sub(cur.old_end) <= 6 { end += 1; } else { break; }
-    }
-    end
-}
-
-fn has_edits(changes: &KVec<u64>, start: usize, end: usize, is_new: bool) -> bool {
-    (start..=end).any(|i| {
-        chg_at(changes, i).is_some_and(|c| if is_new { c.new_end > c.new_start } else { c.old_end > c.old_start })
-    })
-}
-
 /// Resumable renderer for normal, unified, context, `-q`, and `-s` `diff` outputs.
 pub(crate) struct DiffRender {
-    pub opts: RenderOpts, phase: u8, lbl_slot: u8, lbl_pos: usize, lbl_quoted: Option<bool>,
-    chg_i: usize, hunk_end: usize, sub_ci: usize, sec: u8, cur_line: u64,
-    old_lo: u64, old_hi: u64, new_lo: u64, new_hi: u64, line_pos: u64,
+    pub opts: RenderOpts, phase: u8, lbl_slot: u8, lbl_pos: usize, lbl_scan: usize, lbl_quoted: Option<bool>,
+    chg_i: usize, hunk_end: usize, grp_end: usize, grp_old: bool, grp_new: bool, sub_ci: usize, sec: u8,
+    cur_line: u64, old_lo: u64, old_hi: u64, new_lo: u64, new_hi: u64, line_pos: u64,
     out: KChunks, written: u64,
 }
 
 impl DiffRender {
     pub(crate) fn new(budget: &Budget, opts: RenderOpts) -> Self {
         Self {
-            opts, phase: 0, lbl_slot: 0, lbl_pos: 0, lbl_quoted: None, chg_i: 0, hunk_end: 0,
-            sub_ci: 0, sec: 0, cur_line: 0, old_lo: 0, old_hi: 0, new_lo: 0, new_hi: 0,
-            line_pos: 0, out: KChunks::new_in(budget), written: 0,
+            opts, phase: 0, lbl_slot: 0, lbl_pos: 0, lbl_scan: 0, lbl_quoted: None, chg_i: 0,
+            hunk_end: 0, grp_end: usize::MAX, grp_old: false, grp_new: false, sub_ci: 0, sec: 0,
+            cur_line: 0, old_lo: 0, old_hi: 0, new_lo: 0, new_hi: 0, line_pos: 0,
+            out: KChunks::new_in(budget), written: 0,
         }
     }
 
@@ -197,8 +212,12 @@ impl DiffRender {
     fn start_hunk(&mut self, ctx: &mut CmdCtx<'_>, sides: &[DiffSide; 2], changes: &KVec<u64>) -> Result<bool, Fail> {
         let Some(first) = chg_at(changes, self.chg_i) else { self.phase = 3; return Ok(false); };
         if ctx.should_yield() { return Ok(true); }
-        ctx.charge_work(1)?;
-        ctx.fiber.burn_ticks(1);
+        // The setup charge belongs to the hunk, not to the resume: `grp_end` stays off `usize::MAX`
+        // while a grouping pass is open, so a low fuel slice adds yields without adding work units.
+        if self.grp_end == usize::MAX {
+            ctx.charge_work(1)?;
+            ctx.fiber.burn_ticks(1);
+        }
         let (mut b, mut p) = ([0u8; 96], 0usize);
         match self.opts.style {
             Style::Normal => {
@@ -211,7 +230,23 @@ impl DiffRender {
                 self.sec = if first.old_start < first.old_end { 0 } else { 2 };
             }
             Style::Unified | Style::Context => {
-                self.hunk_end = hunk_end_idx(changes, self.chg_i);
+                if self.grp_end == usize::MAX {
+                    (self.grp_end, self.grp_old, self.grp_new) =
+                        (self.chg_i, first.old_end > first.old_start, first.new_end > first.new_start);
+                }
+                let mut ops = 0u16;
+                while let (Some(cur), Some(next)) = (chg_at(changes, self.grp_end), chg_at(changes, self.grp_end.saturating_add(1))) {
+                    if ops >= 256 || ctx.should_yield() { return Ok(true); }
+                    ctx.charge_work(1)?;
+                    ctx.fiber.burn_ticks(1);
+                    ops += 1;
+                    if next.old_start.saturating_sub(cur.old_end) > 6 { break; }
+                    self.grp_end += 1;
+                    self.grp_old |= next.old_end > next.old_start;
+                    self.grp_new |= next.new_end > next.new_start;
+                }
+                self.hunk_end = self.grp_end;
+                self.grp_end = usize::MAX;
                 let Some(last) = chg_at(changes, self.hunk_end) else { self.phase = 3; return Ok(false); };
                 self.old_lo = first.old_start.saturating_sub(3);
                 self.old_hi = last.old_end.saturating_add(3).min(sides[0].line_count() as u64);
@@ -228,9 +263,8 @@ impl DiffRender {
                     self.sec = 0;
                 } else {
                     push_ctx_hdr(&mut b, &mut p, b"***************\n*** ", self.old_lo, self.old_hi, b" ****\n");
-                    let old_ed = has_edits(changes, self.chg_i, self.hunk_end, false);
                     self.cur_line = self.old_lo;
-                    self.sec = if old_ed { 0 } else { 2 };
+                    self.sec = if self.grp_old { 0 } else { 2 };
                 }
             }
         }
@@ -263,10 +297,10 @@ impl DiffRender {
                         self.lbl_slot += 1;
                     } else {
                         let Some(side) = sides.get(usize::from(self.lbl_slot == 3)) else { break; };
-                        if !emit_label_step(ctx, &mut self.out, side.operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_quoted)? {
+                        if !emit_label_step(ctx, &mut self.out, side.operand.as_slice(), !banner, &mut self.lbl_pos, &mut self.lbl_scan, &mut self.lbl_quoted)? {
                             return Ok(CmdPoll::Yield);
                         }
-                        self.lbl_pos = 0; self.lbl_quoted = None; self.lbl_slot += 1;
+                        self.lbl_pos = 0; self.lbl_scan = 0; self.lbl_quoted = None; self.lbl_slot += 1;
                     }
                 }
             }
@@ -280,7 +314,7 @@ impl DiffRender {
                 let (mut b, mut p) = ([0u8; 96], 0usize);
                 push_ctx_hdr(&mut b, &mut p, b"--- ", self.new_lo, self.new_hi, b" ----\n");
                 append_out(ctx, &mut self.out, &b[..p])?;
-                if has_edits(changes, self.chg_i, self.hunk_end, true) { self.sub_ci = self.chg_i; self.cur_line = self.new_lo; self.sec = 4; }
+                if self.grp_new { self.sub_ci = self.chg_i; self.cur_line = self.new_lo; self.sec = 4; }
                 else { self.chg_i = self.hunk_end + 1; self.phase = 1; }
                 continue;
             }
@@ -497,5 +531,116 @@ mod tests {
         let mut kept = Vec::new();
         f.drain_output(false, 1024, |c| kept.extend_from_slice(c));
         chk(st_p == Status::LimitExceeded && kept == b"prev\n", "prior stdout survives preflight fail")
+    }
+    struct Hunks(Option<[DiffSide; 2]>, DiffPrep, KVec<u64>, DiffRender, bool);
+    impl CmdFrame for Hunks {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let s = self.0.as_mut().ok_or(Fail::Output)?;
+            if !self.4 {
+                if !self.1.poll(ctx, s, false)? { return Ok(CmdPoll::Yield); }
+                self.4 = true;
+            }
+            self.3.poll(ctx, s, &self.2)
+        }
+    }
+
+    /// Renders a hand-built change list, so a coalesced hunk can exceed the grouping record budget.
+    fn run_hunks(a: &[u8], b: &[u8], chg: &[u64], style: Style) -> Result<(Vec<u8>, u64), std::string::String> {
+        let (out, _, st, lim, work) = run_hunks_at(a, b, chg, style, 200_000, &[])?;
+        chk(st == Status::Completed && lim.is_none(), "coalesced hunk completes")?;
+        Ok((out, work))
+    }
+
+    /// `run_hunks` under an explicit fuel slice and limit overrides, reporting exit, status and limit.
+    fn run_hunks_at(
+        a: &[u8], b: &[u8], chg: &[u64], style: Style, fuel: u64, ov: &[(&str, u64)],
+    ) -> Result<(Vec<u8>, i32, Status, Option<std::string::String>, u64), std::string::String> {
+        let mut f = fiber_with(0, ov, |_| Ok(()))?;
+        let mut sides = [side(&f, b"old")?, side(&f, b"new")?];
+        sides[0].data.try_append(a).map_err(|e| std::format!("{e:?}"))?;
+        sides[1].data.try_append(b).map_err(|e| std::format!("{e:?}"))?;
+        let mut changes = KVec::new_in(f.live_budget());
+        changes.try_extend_from_slice(chg).map_err(|e| std::format!("{e:?}"))?;
+        let opts = RenderOpts { style, brief: false, report_identical: false, equal: chg.is_empty() };
+        let frame = Hunks(Some(sides), DiffPrep::new(f.live_budget()), changes, DiffRender::new(f.live_budget(), opts), false);
+        let before = f.work.get();
+        let (exit, st, lim, _) = run_frame(&mut f, frame, fuel)?;
+        let work = f.work.get() - before;
+        let mut out = Vec::new();
+        f.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
+        Ok((out, exit, st, lim, work))
+    }
+
+    #[test]
+    fn render_hunk_grouping_charges_each_merged_record() -> TRes {
+        let (mut old, mut new, mut chg) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..300u64 {
+            old.extend_from_slice(b"keep\n");
+            new.extend_from_slice(std::format!("i{i}\nkeep\n").as_bytes());
+            chg.extend_from_slice(&[i, i, 2 * i, 2 * i + 1]);
+        }
+        let (quiet, base) = run_hunks(&old, &old, &[], Style::Context)?;
+        chk(quiet.is_empty(), "equal render stays silent")?;
+        let (out, work) = run_hunks(&old, &new, &chg, Style::Context)?;
+        chk(out.starts_with(b"*** old\n--- new\n***************\n*** 1,300 ****\n--- 1,600 ----\n+ i0\n  keep\n+ i1\n  keep\n"), "one context hunk")?;
+        chk(out.ends_with(b"+ i299\n  keep\n"), "last insertion emitted once")?;
+        chk(out.windows(16).filter(|w| *w == b"***************\n").count() == 1, "hunk not split")?;
+        let lines = out.iter().filter(|b| **b == b'\n').count() as u64;
+        chk(work >= base + 300 + lines, &std::format!("grouping charges one unit per merged record: work={work} base={base} lines={lines}"))?;
+        let (mut oldu, mut newu, mut chgu) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..300u64 {
+            oldu.extend_from_slice(std::format!("o{i}\nkeep\n").as_bytes());
+            newu.extend_from_slice(std::format!("n{i}\nkeep\n").as_bytes());
+            chgu.extend_from_slice(&[2 * i, 2 * i + 1, 2 * i, 2 * i + 1]);
+        }
+        let (outu, worku) = run_hunks(&oldu, &newu, &chgu, Style::Unified)?;
+        chk(outu.starts_with(b"--- old\n+++ new\n@@ -1,600 +1,600 @@\n-o0\n+n0\n keep\n-o1\n+n1\n"), "one unified hunk")?;
+        chk(outu.ends_with(b"+n299\n keep\n"), "last replacement emitted once")?;
+        chk(outu.iter().filter(|b| **b == b'@').count() == 4, "hunk header once")?;
+        let linesu = outu.iter().filter(|b| **b == b'\n').count() as u64;
+        chk(worku >= base + 300 + linesu, &std::format!("grouping charges one unit per merged replacement: work={worku} base={base} lines={linesu}"))
+    }
+
+    #[test]
+    fn render_hunk_setup_charged_once_per_hunk() -> TRes {
+        let (mut old, mut new, mut chg) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..300u64 {
+            old.extend_from_slice(std::format!("o{i}\nkeep\n").as_bytes());
+            new.extend_from_slice(std::format!("n{i}\nkeep\n").as_bytes());
+            chg.extend_from_slice(&[2 * i, 2 * i + 1, 2 * i, 2 * i + 1]);
+        }
+        let (want, ex, st, lim, work) = run_hunks_at(&old, &new, &chg, Style::Unified, 200_000, &[])?;
+        chk(ex == 1 && st == Status::Completed && lim.is_none(), "uncapped crowded hunk completes")?;
+        chk(want.starts_with(b"--- old\n+++ new\n@@ -1,600 +1,600 @@\n-o0\n+n0\n keep\n"), "recorded unified header")?;
+        chk(want.ends_with(b"+n299\n keep\n") && want.iter().filter(|b| **b == b'@').count() == 4, "one hunk")?;
+        let cap = [("maxWorkUnits", work)];
+        for fuel in [200_000u64, 1] {
+            let (out, ex_f, st_f, lim_f, work_f) = run_hunks_at(&old, &new, &chg, Style::Unified, fuel, &cap)?;
+            chk(ex_f == 1 && st_f == Status::Completed && lim_f.is_none() && work_f == work,
+                &std::format!("fuel {fuel}: exit={ex_f} st={st_f:?} lim={lim_f:?} work={work_f} capped={work}"))?;
+            chk(out == want, &std::format!("fuel {fuel}: rendered bytes differ from the uncapped run"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn render_label_quote_scan_charges_each_window() -> TRes {
+        let mut mid = std::vec![b'z'; 40_000];
+        *mid.last_mut().ok_or("label tail")? = b' ';
+        let (out, ex, st, _, _) = run_render(&mid, b"1\n", b"b", b"2\n", Style::Unified, false, false, false, &[], 1)?;
+        let mut want = std::vec![b'-', b'-', b'-', b' ', b'"'];
+        want.extend_from_slice(&mid);
+        want.extend_from_slice(b"\"\n+++ b\n@@ -1 +1 @@\n-1\n+2\n");
+        chk(st == Status::Completed && ex == 1 && out == want, "tail whitespace label is quoted")?;
+        let mut tail = std::vec![b'z'; 180_000];
+        *tail.last_mut().ok_or("label tail")? = b' ';
+        let mut head = tail.clone();
+        head[0] = b' ';
+        *head.last_mut().ok_or("label tail")? = b'z';
+        let cap = &[("maxWorkUnits", 1_000)][..];
+        let (o_cap, _, s_cap, l_cap, _) = run_render(&tail, b"1\n", b"b", b"2\n", Style::Unified, false, false, false, cap, 10_000)?;
+        chk(s_cap == Status::LimitExceeded && l_cap.as_deref() == Some("maxWorkUnits") && o_cap.is_empty(), "scan charged per window")?;
+        let (o_head, _, s_head, _, _) = run_render(&head, b"1\n", b"b", b"2\n", Style::Unified, false, false, false, cap, 10_000)?;
+        chk(s_head == Status::Completed && o_head.starts_with(b"--- \" z"), "same-length label under the cap")
     }
 }

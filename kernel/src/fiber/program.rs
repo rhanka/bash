@@ -61,7 +61,7 @@ impl Fiber {
 
     /// Pre-charges work, normalizes, parses on L5-5's explicit-stack parser, and pushes `ProgEnd`.
     #[inline]
-    pub(super) fn parse_and_enter(
+    pub(in super::super) fn parse_and_enter(
         &mut self, source: KBytes, label: &[u8], source_name: Option<KBytes>, extra_args: Option<KVec<KBytes>>,
     ) -> Result<(), Fail> {
         self.parse_and_enter_kind(source, label, source_name, extra_args, 0, 0)
@@ -72,6 +72,8 @@ impl Fiber {
         &mut self, mut source: KBytes, label: &[u8], source_name: Option<KBytes>,
         extra_args: Option<KVec<KBytes>>, trap_flags: u8, trap_exit: i32,
     ) -> Result<(), Fail> {
+        let nested_script = trap_flags == u8::MAX;
+        let err_code = if nested_script { 2 } else { 1 };
         self.charge_work(1 + (source.len() as u64) / (BYTE_CHUNK as u64))?;
         if is_blank_bytes(&source) { self.last_exit = 0; return Ok(()); }
         let fast = source.is_ascii()
@@ -81,7 +83,7 @@ impl Fiber {
         let units = utf16_len(&source);
         if units > 1_000_000 {
             let n = number(units as i64);
-            return self.diag(&[label, b": Parse error at 1:1: Input too large: ", n.bytes(), b" bytes exceeds limit of 1000000"], 1);
+            return self.diag(&[label, b": Parse error at 1:1: Input too large: ", n.bytes(), b" bytes exceeds limit of 1000000"], err_code);
         }
         let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
         let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
@@ -95,19 +97,25 @@ impl Fiber {
             Ok(ast) => ast,
             Err(syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
             Err(syntax::Error::Work) => return Err(Fail::Work),
-            Err(syntax::Error::Lexer { line, message }) => return Err(Fail::LexerFatal { line, msg: message }),
+            Err(syntax::Error::Lexer { line, message }) => {
+                if nested_script {
+                    let l = number(i64::from(line));
+                    return self.diag(&[b"line ", l.bytes(), b": ", &message], 2);
+                }
+                return Err(Fail::LexerFatal { line, msg: message });
+            }
             Err(syntax::Error::Parser { line, col, message }) => {
                 let (l, c) = (number(i64::from(line)), number(i64::from(col)));
-                return self.diag(&[label, b": Parse error at ", l.bytes(), b":", c.bytes(), b": ", &message], 1);
+                return self.diag(&[label, b": Parse error at ", l.bytes(), b":", c.bytes(), b": ", &message], err_code);
             }
         };
         if ast.root.is_empty() { self.last_exit = 0; return Ok(()); }
         let root = ast.root;
         let src_rc = source_name.map(|n| KRc::try_new_in(n, &self.live).map_err(|(_, e)| Fail::Mem(e))).transpose()?;
-        let prog_source = src_rc.clone().or_else(|| self.vm.cur_source.clone());
+        let prog_source = src_rc.clone().or_else(|| if nested_script { None } else { self.vm.cur_source.clone() });
         let prog = KRc::try_new_in(Program { source, ast, source_name: prog_source }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
         self.vm.frames.try_reserve(2)?;
-        let kind = if trap_flags != 0 {
+        let kind = if trap_flags != 0 && !nested_script {
             ProgKind::Trap { flags: trap_flags, saved_exit: trap_exit }
         } else if let Some(rc) = src_rc {
             let saved_pos = match extra_args { Some(a) if !a.is_empty() => Some(self.enter_source_params(a)?), _ => None };
@@ -122,7 +130,7 @@ impl Fiber {
         self.vm.source_depth = self.vm.source_depth.saturating_add(1);
         let pe = KBox::try_new_in(ProgEnd { prior, kind }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
         self.vm.frames.try_push(Frame::ProgEnd(pe))?;
-        self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: false, in_cond })?;
+        self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: nested_script, in_cond })?;
         Ok(())
     }
 

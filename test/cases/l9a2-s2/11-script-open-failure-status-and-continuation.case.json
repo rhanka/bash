@@ -1,0 +1,33 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/dir/c.txt": "abc"
+  },
+  "id": "l9a2-s2/11-script-open-failure-status-and-continuation",
+  "steps": [
+    {
+      "script": "bash /no/such/file; echo \"st=$?\"; echo after"
+    },
+    {
+      "script": "sh /no/such/file; echo \"st=$?\"; echo after"
+    },
+    {
+      "script": "bash dir; echo \"st=$?\"; echo after"
+    },
+    {
+      "script": "bash /no/such/file a b; echo \"st=$?\""
+    },
+    {
+      "script": "bash -c 'echo in-child'; echo after"
+    }
+  ],
+  "tags": [
+    "s2",
+    "bash",
+    "sh"
+  ],
+  "title": "A script that cannot be opened reports 127 on stderr and lets the caller continue"
+}

@@ -1,0 +1,32 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {},
+  "id": "l9a2-s2/13-subshell-loop-jump-inside-a-script",
+  "steps": [
+    {
+      "script": "for i in 1; do bash -c '(break; echo ok)'; done"
+    },
+    {
+      "script": "for i in 1; do bash -c 'f() { (break; echo ok); }; f'; done"
+    },
+    {
+      "script": "for i in 1; do bash -c '(continue; echo ok)'; done"
+    },
+    {
+      "script": "for i in 1; do bash -c 'f() { (continue; echo ok); }; f'; done"
+    },
+    {
+      "script": "for i in 1; do bash -c 'for j in 1 2; do (break; echo \"in:$j\"); done; echo after'; done"
+    }
+  ],
+  "tags": [
+    "s2",
+    "bash",
+    "subshell",
+    "loop"
+  ],
+  "title": "break and continue in a subshell of a child script ignore the parent loop"
+}

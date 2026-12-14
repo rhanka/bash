@@ -1,0 +1,43 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/dir/c.txt": "abc"
+  },
+  "id": "l9a2-s2/10-scope-state-and-vfs",
+  "steps": [
+    {
+      "script": "set -eu; shopt -s extglob; bash -c 'echo \"$-|${SHELLOPTS}|${BASHOPTS}\"; false; echo \"after:$?\"'; echo \"parent:$-|${SHELLOPTS}\""
+    },
+    {
+      "script": "f() { echo outer; }; bash -c 'f 2>/dev/null; echo \"f:$?\"; g() { echo inner; }; g'; g 2>/dev/null; echo \"g:$?\""
+    },
+    {
+      "script": "U=unexp; export E=exp; E=changed; bash -c 'echo \"[$U][$X][$E]\"; U=child; X=child; export Y=new'; echo \"[$U][$X][$E][$Y]\""
+    },
+    {
+      "script": "readonly RO=1; arr=(a b); bash -c 'echo \"ro=$RO arr=${arr[*]}\"; RO=2; echo \"ro2=$RO\"'"
+    },
+    {
+      "script": "for i in 1 2; do bash -c 'break; echo bad'; bash -c 'exit 9'; echo \"[$i:$?]\"; done"
+    },
+    {
+      "script": "fn() { bash -c 'local lx=1 2>/dev/null; echo \"loc:$?\"; return 5 2>/dev/null; echo \"ret:$?\"'; echo \"after:$?\"; }; fn"
+    },
+    {
+      "script": "bash -c 'cd dir; pwd; echo written > out.txt'; pwd; cat dir/out.txt"
+    },
+    {
+      "script": "exec 3> fdout.txt; bash -c 'echo via-fd >&3'; exec 3>&-; cat fdout.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "bash",
+    "sh"
+  ],
+  "title": "Fresh options and functions, inherited vars, loop/exit/return isolation, cwd and persisted VFS changes"
+}

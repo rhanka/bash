@@ -1,0 +1,31 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/child.sh": "echo grandchild\n",
+    "/work/dir/c.txt": "abc"
+  },
+  "id": "l9a2-s2/14-file-child-preserves-caller-scope",
+  "steps": [
+    {
+      "script": "export X=outer; bash -c 'X=inner; bash /missing; echo child:$?:$X'; echo parent:$X"
+    },
+    {
+      "script": "export X=outer; bash -c 'X=inner; bash /child.sh; echo child:$?:$X'; echo parent:$X"
+    },
+    {
+      "script": "export X=outer; sh -c 'X=inner; sh /missing; echo child:$?:$X'; echo parent:$X"
+    },
+    {
+      "script": "export X=outer; bash -c 'X=inner; bash -c true; echo child:$?:$X'; echo parent:$X"
+    }
+  ],
+  "tags": [
+    "s2",
+    "bash",
+    "sh"
+  ],
+  "title": "A file-backed child (missing or present) leaves the enclosing shell scope intact"
+}

@@ -1,0 +1,40 @@
+{
+  "case": "l13/s3-d12-i-suffix",
+  "caseHash": "75a7f404e898ae855ed4bcf06b0916021610254c7571f8fb613ce261241c5fd8",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/w/a.txt": {
+      "content": {
+        "base64": "MG5lCnR3MAp0aHJlZQo="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "cat: a.txt.bak: No such file or directory\n",
+      "stdout": "0ne\ntw0\nthree\n"
+    }
+  ]
+}

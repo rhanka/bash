@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-08-w",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed 'w o' a.txt; cat o"
+    },
+    {
+      "script": "printf '1w o\\n2w o\\n' > f; sed -f f a.txt; cat o"
+    },
+    {
+      "script": "sed 'N;W o' a.txt; cat o"
+    },
+    {
+      "script": "sed -n 'w o;p' a.txt; cat o"
+    },
+    {
+      "script": "sed w a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "w and W append to one buffer per destination"
+}

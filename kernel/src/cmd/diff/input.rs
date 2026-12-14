@@ -536,21 +536,22 @@ pub(crate) mod tests {
         chk(e4 == 1, "denied host mount")
     }
 
+    struct Q(Option<[DiffSide; 2]>, DiffAcquire, DiffPrep, DiffStreamEq, bool);
+    impl CmdFrame for Q {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let s = self.0.as_mut().ok_or(Fail::Output)?;
+            if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
+            if !self.2.poll(ctx, s, self.4)? { return Ok(CmdPoll::Yield); }
+            Ok(self.3.poll(ctx, s, self.4)?.map_or(CmdPoll::Yield, |eq| CmdPoll::Done(i32::from(!eq))))
+        }
+    }
+
     #[test]
     fn prep_unicode_sigma_boundary_and_stream_eq() -> TRes {
         let mut split_utf8 = vec![b'a'; STEP_BYTES - 1];
         split_utf8.extend_from_slice("Ä\n".as_bytes());
         let mut split_low = vec![b'a'; STEP_BYTES - 1];
         split_low.extend_from_slice("ä\n".as_bytes());
-        struct Q(Option<[DiffSide; 2]>, DiffAcquire, DiffPrep, DiffStreamEq, bool);
-        impl CmdFrame for Q {
-            fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-                let s = self.0.as_mut().ok_or(Fail::Output)?;
-                if let Some(p) = self.1.poll(ctx, s, o)? { return Ok(p); }
-                if !self.2.poll(ctx, s, self.4)? { return Ok(CmdPoll::Yield); }
-                Ok(self.3.poll(ctx, s, self.4)?.map_or(CmdPoll::Yield, |eq| CmdPoll::Done(i32::from(!eq))))
-            }
-        }
         for (a, b, fold, want) in [("/u1", "/u2", true, true), ("/s1", "/s2", true, false), ("/b1", "/b2", true, false), ("/w1", "/w2", true, true), ("/u1", "/u2", false, false)] {
             let mut fx = fiber_with(0, &[("maxArrayElements", 20)], |v| {
                 wf(v, b"/u1", "Ä\nİ\nΟΣ\nK\nẞ\n".as_bytes())?; wf(v, b"/u2", "ä\ni\u{0307}\nος\nk\nß\n".as_bytes())?;
@@ -605,5 +606,37 @@ pub(crate) mod tests {
         // The uninterrupted single pass (the pre-fix shape) needs 12 resumes for this fixture; per-chunk
         // flush checkpoints need 18, so the floor separates the two shapes.
         chk(starved >= 15, &format!("flush checkpoints, yields {starved}"))
+    }
+    #[test]
+    fn prep_meters_the_end_of_line_pass_of_a_long_folded_line() -> TRes {
+        let n = 1 << 20;
+        let mut f = fiber_with(0, &[], |_| Ok(()))?;
+        let a: Vec<u8> = (0..n).map(|i| if i & 1 == 0 { b'a' } else { b'B' }).collect();
+        let mut b: Vec<u8> = (0..n).map(|i| if i & 1 == 0 { b'A' } else { b'b' }).collect();
+        let mut s = [side(&f, b"a")?, side(&f, b"b")?];
+        s[0].data.try_append(&a).map_err(|e| format!("{e:?}"))?;
+        s[1].data.try_append(&b).map_err(|e| format!("{e:?}"))?;
+        let mut acq = DiffAcquire::new();
+        acq.slot = 2;
+        let before = f.work.get();
+        let frame = Q(Some(s), acq, DiffPrep::new(f.live_budget()), DiffStreamEq::new(), true);
+        let (e, st, _, yields) = run_frame(&mut f, frame, 1)?;
+        let work = f.work.get() - before;
+        let per_pass = (2 * n as u64) / BYTE_CHUNK as u64;
+        chk(st == Status::Completed && e == 0, "a case-only 1 MiB line is equal under -i")?;
+        chk(yields >= 2 * (n / STEP_BYTES), "the long line advances in bounded windows")?;
+        // The scan, the normalization and the end-of-line key hash are three metered passes; the aligned
+        // comparison adds a fourth. A single-shot finalization charges only the first two.
+        chk(work >= 3 * per_pass, "the end-of-line hash and key transfer consume work")?;
+        b[n - 1] = b'z';
+        let mut f2 = fiber_with(0, &[], |_| Ok(()))?;
+        let mut s2 = [side(&f2, b"a")?, side(&f2, b"c")?];
+        s2[0].data.try_append(&a).map_err(|e| format!("{e:?}"))?;
+        s2[1].data.try_append(&b).map_err(|e| format!("{e:?}"))?;
+        let mut acq2 = DiffAcquire::new();
+        acq2.slot = 2;
+        let frame2 = Q(Some(s2), acq2, DiffPrep::new(f2.live_budget()), DiffStreamEq::new(), true);
+        let (e2, st2, _, _) = run_frame(&mut f2, frame2, 1)?;
+        chk(st2 == Status::Completed && e2 == 1, "a tail difference past one window is reported")
     }
 }

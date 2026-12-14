@@ -1,0 +1,19 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s1/nested-review-r3-posix",
+  "steps": [
+    {
+      "script": "set -o posix; ( set -o badopt ); echo \"st=$?\""
+    },
+    {
+      "script": "set -o posix; for i in 1 2; do ( set -o badopt ); echo \"wrapper:$i:$?\"; done"
+    }
+  ],
+  "tags": [
+    "fiber",
+    "scope"
+  ],
+  "title": "POSIX fatal errors stay inside the child scope"
+}
