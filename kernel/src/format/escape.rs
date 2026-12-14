@@ -85,7 +85,9 @@ pub fn process_format_escapes(
     b: &Budget,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<KVec<u8>, FormatLimitKind> {
-    Ok(resume_format_escapes(raw, max_bytes, b, work, &mut None, || true)?.unwrap())
+    // `ready` is always true here, so the resumable scan cannot park on a yield.
+    let out = resume_format_escapes(raw, max_bytes, b, work, &mut None, || true)?;
+    out.ok_or_else(|| esc_limit(max_bytes))
 }
 
 pub(crate) struct FormatEscapeState {
@@ -169,13 +171,18 @@ pub(crate) fn resume_format_escapes(
                     run.scanning = false;
                 }
             } else if i < run.end {
-                let byte = format_hex_byte(&s[i..]).expect("scanned format hex byte");
-                if run.latin1 {
-                    push_char_checked(&mut out, char::from(byte), max_bytes, esc_limit)?;
-                } else {
-                    push_slice_checked(&mut out, &[byte], max_bytes, esc_limit)?;
+                match format_hex_byte(&s[i..]) {
+                    Some(byte) => {
+                        if run.latin1 {
+                            push_char_checked(&mut out, char::from(byte), max_bytes, esc_limit)?;
+                        } else {
+                            push_slice_checked(&mut out, &[byte], max_bytes, esc_limit)?;
+                        }
+                        i += 4;
+                    }
+                    // The scan already classified every token of the run.
+                    None => run.end = i,
                 }
-                i += 4;
             } else {
                 hex_run = None;
             }
@@ -318,7 +325,8 @@ pub fn process_b_escapes(
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<BEscapeOut, FormatLimitKind> {
     let mut state = BEscapeState::new(b);
-    Ok(resume_b_escapes(raw, max_bytes, b, work, &mut state, || true)?.unwrap())
+    let out = resume_b_escapes(raw, max_bytes, b, work, &mut state, || true)?;
+    out.ok_or_else(|| esc_limit(max_bytes))
 }
 
 pub(super) struct BEscapeState {
@@ -523,7 +531,8 @@ pub fn shell_quote_printf(
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<KVec<u8>, FormatLimitKind> {
     let mut state = QuoteState::new(b);
-    Ok(resume_quote(raw, max_bytes, b, work, &mut state, || true)?.unwrap())
+    let out = resume_quote(raw, max_bytes, b, work, &mut state, || true)?;
+    out.ok_or_else(|| out_limit(max_bytes))
 }
 
 pub(super) struct QuoteState {

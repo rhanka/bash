@@ -1,0 +1,8 @@
+{ "id": "l16a2/13-newline-markers", "title": "missing final newline participates in equality and emits markers", "tags": ["l16a2","diff","newline","-u","-c"], "cwd": "/"
+, "files": {"/ano":"a","/anl":"a\n","/bno":"b"}
+, "steps": [
+  {"script":"diff ano anl"},
+  {"script":"diff -u ano anl"},
+  {"script":"diff -c ano anl"},
+  {"script":"diff ano bno"}
+]}

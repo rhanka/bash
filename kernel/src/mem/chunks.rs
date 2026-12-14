@@ -169,7 +169,7 @@ impl KChunks {
     fn free_blocks_from(&mut self, from: usize, cap_of: impl Fn(usize) -> usize) {
         while self.dir.len() > from {
             let i = self.dir.len() - 1;
-            let p = self.dir.pop().expect("non-empty");
+            let Some(p) = self.dir.pop() else { break };
             self.block_free(p, cap_of(i));
         }
     }
@@ -191,12 +191,13 @@ impl KChunks {
             // SAFETY: both slices of `front` bytes fit in the first block; they may overlap.
             unsafe { ptr::copy(first.as_ptr().add(self.head), first.as_ptr(), front) };
             if self.dir.len() == 2 {
-                let last = self.dir.pop().expect("second chunk");
-                // SAFETY: the first block is full-size when there are two blocks. The remaining
-                // bytes are initialized in the second block, which is disjoint from the first.
-                unsafe { ptr::copy_nonoverlapping(last.as_ptr(), first.as_ptr().add(front), used - front) };
-                self.block_free(last, self.last_cap);
-                self.last_cap = Self::CHUNK;
+                if let Some(last) = self.dir.pop() {
+                    // SAFETY: the first block is full-size when there are two blocks. The remaining
+                    // bytes are initialized in the second block, which is disjoint from the first.
+                    unsafe { ptr::copy_nonoverlapping(last.as_ptr(), first.as_ptr().add(front), used - front) };
+                    self.block_free(last, self.last_cap);
+                    self.last_cap = Self::CHUNK;
+                }
             }
             self.head = 0;
         }

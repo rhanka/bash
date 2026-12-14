@@ -1,5 +1,6 @@
 //! Native unit tests for L9a-2 S1 (§3.1, §3.2): same-fiber nested argv entry, return and unwind.
-//! The requester is the test-only `__nested`/`__nestede` command, so nothing here ships.
+//! The requester is the test-only `__nested`/`__nestede` command, so nothing here ships and the
+//! module needs `--features test-commands`.
 use super::super::*;
 use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, HostKind, HostStat, Ok_, Op, Vfs};
 use crate::shell::{Config, Shell, G_HOST_FS};
@@ -541,12 +542,12 @@ fn nested_child_exit_trap_runs_before_the_state_returns() {
     );
 }
 
-/// V64 (pending-L6a-3): a `PATH` hit or an explicit executable file answers `command not found`
+/// V71 (pending-L6a-3): a `PATH` hit or an explicit executable file answers `command not found`
 /// here instead of running the script, at the top level and in the child scope alike. A special
 /// builtin and a regular one both win in the two engines, and a non-executable file is no command
 /// in either, so the row stays narrow.
 #[test]
-fn div_v64_executable_files_wait_for_l6a_3() {
+fn div_v71_executable_files_wait_for_l6a_3() {
     let files: [(&[u8], &[u8]); 2] = [
         (b"/work/echo", b"#!/bin/sh\nprintf 'ext-echo\\n'\n"),
         (b"/work/plain", b"plain\n"),
@@ -620,4 +621,98 @@ fn bash_subshell_loop_jump_ignores_the_parent_loop() -> Result<(), String> {
     );
     eq_or(r.out.as_str(), "ok\nok\n", "loop-jump out")?;
     eq_or(r.err.as_str(), "", "loop-jump err")
+}
+
+#[test]
+fn nested_review_r3_returns_the_child_status() -> Result<(), String> {
+    let cases = [
+        (
+            r#"__nested eval "trap 'echo bye:\$?; exit 9; echo nope' EXIT; exit 3"; echo "wrapper:$?""#,
+            "bye:3\nwrapper:9\n",
+            "",
+        ),
+        ("__nested command echo hi; echo st=$?", "st=127\n", "bash: command: command not found\n"),
+        ("__nested read R; echo st=$?", "st=127\n", "bash: read: command not found\n"),
+        ("__nested eval 'readonly R=1; R=2'; echo wrapper:$?", "wrapper:1\n", "bash: R: readonly variable\n"),
+        (r#"__nested eval 'echo "${UNDEF?missing}"'; echo wrapper:$?"#, "wrapper:1\n", "bash: missing\n"),
+        (
+            "__nested eval 'for i in 1; do break bad; done'; echo wrapper:$?",
+            "wrapper:128\n",
+            "bash: break: bad: numeric argument required\n",
+        ),
+        (
+            r#"__nested eval 'echo "unterminated'; echo wrapper:$?"#,
+            "wrapper:2\n",
+            "bash: line 1: unexpected EOF while looking for matching `\"'\n",
+        ),
+        ("__nested eval 'readonly R=1; : {R}>/out'; echo wrapper:$?", "wrapper:1\n", "bash: R: readonly variable\n"),
+        (
+            "set -o posix; __nested set -o badopt; echo st=$?",
+            "st=1\n",
+            "bash: set: badopt: invalid option name\n",
+        ),
+        (
+            "set -o posix; for i in 1 2; do __nested set -o badopt; echo wrapper:$i:$?; done",
+            "wrapper:1:1\nwrapper:2:1\n",
+            "bash: set: badopt: invalid option name\n",
+        ),
+    ];
+    for (script, out, err) in cases {
+        for fuel in [1, 100_000] {
+            let (sh, _) = shell(&[], &[("maxExecDepth", 1)], 0);
+            let r = run_fuel(sh, script, fuel);
+            let diagnostic_matches = if script.contains("badopt") {
+                r.err.matches(err).count() == out.lines().count()
+                    && !r.err.contains("command not found")
+            } else {
+                r.err == err
+            };
+            if r.out != out || !diagnostic_matches || (r.exit, r.status) != (0, Status::Completed) {
+                return Err(format!("{script} (fuel {fuel}): {:?}, {:?}, {}", r.out, r.err, r.exit));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_review_r3_preserves_the_wrapper_frames() -> Result<(), String> {
+    let cases = [
+        ("X=outer; f() { local X=local_f; g; }; g() { __nested eval 'unset X'; }; f; echo after:$X", "after:outer\n"),
+        ("X=outer; f() { __nested eval 'unset X'; }; X=temp f; echo after:$X", "after:outer\n"),
+        ("for i in 1; do __nested eval '( break; echo child_after )'; done", "child_after\n"),
+        ("for i in 1; do __nested eval '( break; echo stage_after ) | cat'; done", "stage_after\n"),
+        ("for i in 1; do __nested eval '( break; echo redir_after ) >/f'; cat /f; done", "redir_after\n"),
+    ];
+    for (script, out) in cases {
+        let (sh, _) = shell(&[], &[], 0);
+        let r = run_fuel(sh, script, 1);
+        if (r.out.as_str(), r.err.as_str(), r.exit) != (out, "", 0) {
+            return Err(format!("{script}: {:?}, {:?}, {}", r.out, r.err, r.exit));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fatal_unwind_restores_parked_nested_scopes() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], 0);
+    let mut fiber = Fiber::spawn(sh, None, &Opts {
+        script: b"X=outer; __nested eval 'X=middle; __nested eval \"X=inner; echo inner\"'",
+        ..Opts::default()
+    }).map_err(|_| String::from("failed to spawn test fiber"))?;
+    for _ in 0..100 {
+        if !matches!(fiber.run(1), Step::OutOfFuel) {
+            break;
+        }
+        if fiber.exec_depth == 2 && fiber.env.get(b"X").is_some_and(|e| e.value.as_slice() == b"inner") {
+            fiber.unwind_scopes(7);
+            let x = fiber.env.get(b"X").map(|e| e.value.as_slice());
+            if x == Some(b"outer") && fiber.exec_depth == 0 && fiber.last_exit == 7 {
+                return Ok(());
+            }
+            return Err(format!("unwound X={x:?}, depth={}, exit={}", fiber.exec_depth, fiber.last_exit));
+        }
+    }
+    Err(String::from("test did not suspend inside the two nested scopes"))
 }
