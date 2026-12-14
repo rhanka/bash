@@ -1786,4 +1786,94 @@ mod tests {
         check(&sh, &[("sed -n p f; echo $?", 0, "0\n", "")]);
         check(&shell(&[(b"/w/f", b"")], &[]), &[(script.as_str(), 0, "", "")]);
     }
+
+    /// The release hook frees the access in flight, path and payload included, and stays a no-op
+    /// once the bag is empty: a cancelled fibre never resumes the frame, so nothing else frees it.
+    #[test]
+    fn release_frees_the_access_in_flight() -> Result<(), String> {
+        let sh = shell(&[(b"/w/f", b"a\n")], &[]);
+        let opts = Opts { script: b"exit", ..Opts::default() };
+        let mut f = Fiber::spawn(sh, None, &opts).map_err(|e| format!("{e:?}"))?;
+        let live = f.live_budget().clone();
+        let base = live.used();
+        let budget = live.clone();
+        let owned = Owned {
+            frag: KVec::new_in(&budget), texts: KVec::new_in(&budget), read: None,
+            script: KBytes::new_in(&budget), positionals: KVec::new_in(&budget),
+            operands: KVec::new_in(&budget), prog: Program::empty(&budget), machine: Machine::idle(&budget),
+            regexes: KVec::new_in(&budget), inputs: ManuallyDrop::new(None), scan: LineScan::new(&budget),
+            cur: KBytes::new_in(&budget), look: KBytes::new_in(&budget), suffix: KBytes::new_in(&budget),
+            keys: KVec::new_in(&budget), aids: KVec::new_in(&budget), norms: KVec::new_in(&budget),
+            spells: KVec::new_in(&budget), kinds: KVec::new_in(&budget), io: None,
+        };
+        let mut frame = Frame {
+            owned: ManuallyDrop::new(owned), phase: Phase::Mutate, quiet: false, extended: false,
+            in_place: true, part_index: 0, aggregate: 0, cur_ok: false, cur_nl: false, look_ok: false,
+            look_nl: false, look_filled: false, active: false, at_last: false, line_operand: None,
+            look_operand: None, pending: ReadNext::Cycle, written: 0, status: 0, operand: 0, stop: false,
+            cursor: 0, chunk: 0, step: STEP_RESULT, link: false, mode: None,
+        };
+        let payload = std::vec![b'b'; 8192];
+        {
+            let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+            frame.owned.io = Some(
+                VfsAccess::write_all(&ctx, b"/w/f", &payload, false, false, None, None)
+                    .map_err(|e| format!("{e:?}"))?,
+            );
+        }
+        if live.used() <= base { return Err(format!("nothing held: {} base {base}", live.used())); }
+        CmdFrame::release(&mut frame);
+        CmdFrame::release(&mut frame);
+        if live.used() != base { return Err(format!("live {} base {base}", live.used())); }
+        Ok(())
+    }
+
+    /// A frame suspended under fuel 1 and then cancelled or dropped leaves no more live bytes
+    /// behind than the same run completed: the hook frees the bag the fibre will never resume.
+    #[test]
+    fn cancellation_reclaims_the_suspended_frame() -> Result<(), String> {
+        let mut content = std::vec::Vec::new();
+        for _ in 0..4000 { content.extend_from_slice(b"a\n"); }
+        let mut seen = [0u64; 3];
+        for (slot, ending) in seen.iter_mut().zip(0..3u8) {
+            let sh = shell(&[(b"/w/f", content.as_slice())], &[]);
+            let opts = Opts { script: b"sed -i 's/a/b/' /w/f", ..Opts::default() };
+            let mut f = Fiber::spawn(sh, None, &opts).map_err(|e| format!("{e:?}"))?;
+            let live = f.live_budget().clone();
+            if ending == 0 {
+                loop {
+                    match f.run(1) {
+                        Step::Done(r) => {
+                            if r.exit != 0 { return Err(format!("exit {}", r.exit)); }
+                            break;
+                        }
+                        Step::OutOfFuel => {}
+                        Step::Host { .. } => return Err("unexpected host".into()),
+                    }
+                }
+            } else {
+                let mut suspended = false;
+                for _ in 0..100_000 {
+                    match f.run(1) {
+                        Step::OutOfFuel => {
+                            if f.active.is_some() { suspended = true; break; }
+                        }
+                        Step::Done(_) => break,
+                        Step::Host { .. } => return Err("unexpected host".into()),
+                    }
+                }
+                if !suspended { return Err("never suspended".into()); }
+                if ending == 1 {
+                    let _ = f.cancel(crate::fiber::CancelReason::Aborted);
+                } else {
+                    drop(f);
+                }
+            }
+            *slot = live.used();
+        }
+        if seen[1] > seen[0] || seen[2] > seen[0] {
+            return Err(format!("completed {} cancelled {} dropped {}", seen[0], seen[1], seen[2]));
+        }
+        Ok(())
+    }
 }
