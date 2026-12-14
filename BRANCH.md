@@ -33,5 +33,5 @@
 ## Plan / Todo (lot-based)
 - [x] Confirm the base, branch, scope and supplied sources.
 - [x] Reconcile gzip measurements, calibration and evidence gaps in `spec/lots/SZ-BC.md`.
-- [ ] Revise the lot table, checkpoints and dependencies and check the arithmetic.
+- [x] Revise the lot table, checkpoints and dependencies and check the arithmetic.
 - [ ] Complete `tmp/REPORT-plan-review.md` and check the revision, history, scope and attribution.
