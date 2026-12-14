@@ -9,51 +9,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parseWasm } from "../../../tools/wasm-sections.mjs";
 import { exprStart, scanExpr } from "./wasm-body.mjs";
+import { appended, bytes, concat, name, payload, rebuild, s, sections, u, ulebAt } from "./wasm-write.mjs";
 
 export const MAP_EXPORT = "bc_map";
 export const WORK_EXPORT = "bc_work";
 export const MODES = ["coverage", "count", "both"];
 const PAGE = 65536;
-
-const u = (n) => {
-  const out = [];
-  do out.push((n > 127 ? 0x80 : 0) | (n % 128)), (n = Math.floor(n / 128));
-  while (n);
-  return out;
-};
-const ulebAt = (b, p) => {
-  let r = 0;
-  for (let sh = 0; ; sh += 7) {
-    const x = b[p++];
-    r += (x & 0x7f) * 2 ** sh;
-    if (!(x & 0x80)) return { value: r, next: p };
-  }
-};
-const bytes = (arr) => Uint8Array.from(arr);
-const concat = (parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.length;
-  }
-  return out;
-};
-const name = (s) => [...u(Buffer.byteLength(s, "utf8")), ...Buffer.from(s, "utf8")];
-/** The payload of one section, its entries, without its id and length. */
-const payload = (buf, sec) => buf.subarray(sec.body, sec.end);
-
-/** The sections of a module, in file order, with their payload range. */
-function sections(buf) {
-  const out = [];
-  for (let p = 8; p < buf.length; ) {
-    const id = buf[p++];
-    const size = ulebAt(buf, p);
-    out.push({ id, body: size.next, end: size.next + size.value });
-    p = size.next + size.value;
-  }
-  return out;
-}
 
 /** The end of a limits encoding: min, then max when the flags say it is there. */
 function limits(b, p) {
@@ -82,13 +43,7 @@ function importCounts(b, sec) {
   return out;
 }
 
-/** A vec payload with `entries` appended to those of `orig`, which may be absent. */
-function appended(orig, entries) {
-  const count = orig ? ulebAt(orig, 0) : { value: 0, next: 0 };
-  return concat([bytes(u(count.value + entries.length)), orig ? orig.subarray(count.next) : new Uint8Array(0), ...entries]);
-}
-
-const store = (id, memory) => bytes([0x41, ...u(id), 0x41, 0x01, 0x3a, 0x40, ...u(memory), 0x00]);
+const store = (id, memory) => bytes([0x41, ...s(id), 0x41, 0x01, 0x3a, 0x40, ...u(memory), 0x00]);
 
 /**
  * Instruments `buf`. Returns the new module, its leader table (function, name, ordinal, offset and
@@ -152,16 +107,8 @@ export function instrument(buf, options = {}) {
 
   // The module is rebuilt in section order, with the custom sections kept behind the known ones, as the
   // format allows; a section that is absent is created at its place when it carries an insertion.
-  const ids = [...new Set([...byId.keys(), ...replacement.keys()])].filter((sid) => sid !== 0).sort((a, b) => a - b);
-  const parts = [buf.subarray(0, 8)];
-  for (const sid of ids) {
-    const body = replacement.get(sid) ?? payload(buf, byId.get(sid));
-    parts.push(bytes([sid]), bytes(u(body.length)), body);
-  }
-  for (const s of secs) if (s.id === 0) parts.push(bytes([0]), bytes(u(s.end - s.body)), buf.subarray(s.body, s.end));
-
   return {
-    bytes: concat(parts),
+    bytes: rebuild(buf, replacement),
     table,
     meta: {
       mode,
