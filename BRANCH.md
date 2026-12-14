@@ -80,8 +80,10 @@ implementing type's path. A trailing `*` includes suffixed names and descendants
 - [x] **Lot 3 — Frozen artefacts**: the 120 replay ids, the thresholds file, the track file with the plan.
 - [x] **Round 1 default gate**: `K0` matches `origin/main` at `d3935fab0` byte for byte. `make size` and
   the four targeted tests for each feature pass.
-- [x] **Round 2 rejection gate**: Stage A checks expanded echo options before executing the compiled
-  unit, including continued pipelines and AND/OR lists. The default build matches the round 2 base.
+- [x] **Round 3 rejection gate**: Stage A checks echo options at pipeline or AND/OR list entry.
+  Newline continuations stay in the same unit. Prior statements keep their effects, and short-circuit
+  jumps retain the status that selected the path. The five review scripts have module tests and
+  just-bash snapshots. The default build matches the round 3 base byte for byte.
 - [ ] **Retained feature-build gate**: the §5.8 counts are pending the BC-4a driver.
 
 ## BC-0 size summary
