@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/alias-unwind",
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias r='return 3'; f() { r; echo in-f; }; f; echo a:$?; f; echo b:$?; alias bb='break'; for i in 1 2; do for j in 1 2; do echo i$i-j$j; bb; echo inner; done; echo outer$i; done; alias cc='continue'; for i in 1 2; do cc; echo never$i; done; echo end"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "return break and continue through alias expansion unwind and pop the active set"
+}
