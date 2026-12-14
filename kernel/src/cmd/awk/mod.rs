@@ -410,6 +410,19 @@ impl<'a> Parser<'a> {
         self.rec -= 1;
         res
     }
+    /// The `$` operand: one bounded primary continuation, charged to the depth
+    /// and stack guards before it is pushed (section 5.8).
+    fn field_operand(&mut self) -> Res<u32> {
+        if self.rec >= 512 {
+            return Err(Fail::Depth(self.caps.depth));
+        }
+        self.enter()?;
+        self.rec += 1;
+        let res = self.parse_primary();
+        self.rec -= 1;
+        self.depth -= 1;
+        res
+    }
     fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
         use lex::Kind::*;
         let mut lhs = if min_bp < 21 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
@@ -521,7 +534,7 @@ impl<'a> Parser<'a> {
             Dollar => {
                 self.op(1)?;
                 self.advance()?;
-                let inner = self.parse_primary()?;
+                let inner = self.field_operand()?;
                 self.push_expr(Expr::Field(inner))
             }
             Other => {
@@ -847,6 +860,26 @@ mod tests {
             ("BEGIN { FS=\"o*\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\" }", "foo bar\n", (2, "", "awk: start index out of bounds: 8\n")),
             ("BEGIN { FS=\"\\\\b\" } { print NF }", "ab\n", (2, "", "awk: start index out of bounds: 3\n")),
         ])
+    }
+
+    #[test]
+    fn review_r1_field_depth() -> Result<(), String> {
+        check_in(&[
+            ("{ print $$1 }", "2 x y\n", (0, "x\n", "")),
+            ("{ print $$$1 }", "2 1 zero\n", (0, "2\n", "")),
+            ("{ print $$(1+1), $NF }", "2 3 4\n", (0, "4 4\n", "")),
+        ])?;
+        let dep1 = Caps { tokens: u64::MAX, depth: 1, ops: u64::MAX };
+        eq("{ print $1 }", &dep1, (126, "", "bash: awk: parser depth limit exceeded (1)\n"))?;
+        eq("{ print $$1 }", &dep1, (126, "", "bash: awk: parser depth limit exceeded (1)\n"))?;
+        let dep2 = Caps { tokens: u64::MAX, depth: 2, ops: u64::MAX };
+        eq("{ print $1 }", &dep2, (0, "", ""))?;
+        eq("{ print $$1 }", &dep2, (126, "", "bash: awk: parser depth limit exceeded (2)\n"))?;
+        let dep3 = Caps { tokens: u64::MAX, depth: 3, ops: u64::MAX };
+        eq("{ print $$1 }", &dep3, (0, "", ""))?;
+        let deep = format!("{{ print {}1 }}", "$".repeat(300));
+        eq(&deep, &Caps { tokens: u64::MAX, depth: 256, ops: u64::MAX }, (126, "", "bash: awk: parser depth limit exceeded (256)\n"))?;
+        Ok(())
     }
 
     #[test]
