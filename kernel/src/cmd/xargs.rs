@@ -246,18 +246,22 @@ impl XargsFrame {
             if self.has_delim {
                 let d0 = self.delim.first().copied().unwrap_or(0);
                 if let Some(p) = slice.iter().position(|&b| b == d0) {
-                    if p > 0 { push_bounded(ctx, &mut self.item_buf, slice.get(..p).unwrap_or(b""), max_str)?; self.pos += p as u64; }
+                    if p > 0 {
+                        push_bounded(ctx, &mut self.item_buf, slice.get(..p).unwrap_or(b""), max_str)?;
+                        self.pos += p as u64;
+                        ctx.charge_work((p as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                    }
                     let dlen = self.delim.len();
                     let hit = if dlen == 1 { 1u8 } else { self.match_delim(ctx)? };
                     if hit == 2 { return Ok(1); }
                     if hit == 1 {
                         self.pos += dlen as u64;
-                        ctx.charge_work(((p + dlen) as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                        ctx.charge_work((dlen as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
                         if !self.item_buf.is_empty() { return Ok(0); }
                     } else {
                         push_bounded(ctx, &mut self.item_buf, &[d0], max_str)?;
                         self.pos += 1;
-                        ctx.charge_work(((p + 1) as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                        ctx.charge_work(1)?;
                     }
                 } else {
                     push_bounded(ctx, &mut self.item_buf, slice, max_str)?;
