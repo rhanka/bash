@@ -9,6 +9,7 @@ use crate::glob::{CompiledGlob, GlobError, GlobOptions};
 use crate::limits::{self, I_CALL_DEPTH, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
 use crate::mem::{Budget, MemError};
 use crate::util::bytes_in;
+use core::cmp::Ordering;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 
@@ -152,17 +153,66 @@ fn basename(display: &[u8]) -> &[u8] {
     }
 }
 
-fn utf16(name: &[u8]) -> core::str::EncodeUtf16<'_> {
-    core::str::from_utf8(name).unwrap_or_default().encode_utf16()
+/// The UTF-16 code-unit rank of one scalar (§5.1): a BMP scalar keeps its value, a supplementary
+/// scalar reports the high surrogate of its pair, so U+10000 sorts before U+E000.
+fn rank(c: u32) -> u32 {
+    if c < 0x10000 { c } else { 0xD800 + ((c - 0x10000) >> 10) }
 }
 
-/// Sorts one directory's entries in the UTF-16 code-unit order of their names (§5.1).
+/// One scalar of a UTF-8 name at `at`, with its encoded length.
+fn scalar(s: &[u8], at: usize) -> (u32, usize) {
+    let lead = s.get(at).copied().unwrap_or(0);
+    let (len, mut v) = match lead {
+        0xC0..=0xDF => (2, u32::from(lead & 0x1F)),
+        0xE0..=0xEF => (3, u32::from(lead & 0x0F)),
+        0xF0..=0xFF => (4, u32::from(lead & 0x07)),
+        _ => (1, u32::from(lead)),
+    };
+    let mut k = 1;
+    while k < len {
+        v = (v << 6) | (u32::from(s.get(at + k).copied().unwrap_or(0)) & 0x3F);
+        k += 1;
+    }
+    (v, len)
+}
+
+/// §5.1 order: the UTF-16 code units of the name, then its raw bytes. A name that is not UTF-8
+/// contributes no code unit at all (the oracle's iterator is empty), so it sorts before any name.
+fn cmp_names(oa: &[u8], ob: &[u8]) -> Ordering {
+    let (a, b) = (
+        core::str::from_utf8(oa).map_or(b"".as_slice(), str::as_bytes),
+        core::str::from_utf8(ob).map_or(b"".as_slice(), str::as_bytes),
+    );
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let ((ca, la), (cb, lb)) = (scalar(a, i), scalar(b, j));
+        let (ra, rb) = ((rank(ca), ca), (rank(cb), cb));
+        if ra != rb {
+            return ra.cmp(&rb);
+        }
+        i += la;
+        j += lb;
+    }
+    if (i < a.len()) != (j < b.len()) {
+        return a.len().cmp(&b.len());
+    }
+    oa.cmp(ob)
+}
+
+/// Orders one directory's entries by name (§5.1). An insertion sort keeps the entry list off
+/// `core::slice::sort`, whose generic instantiation would cost a second ipnsort in the core.
 fn sort_entries(entries: &mut [(KBytes, Kind)]) {
-    entries.sort_unstable_by(|a, b| {
-        utf16(a.0.as_slice())
-            .cmp(utf16(b.0.as_slice()))
-            .then_with(|| a.0.as_slice().cmp(b.0.as_slice()))
-    });
+    for i in 1..entries.len() {
+        let mut j = i;
+        while j > 0 {
+            let (Some(hi), Some(lo)) = (entries.get(j), entries.get(j - 1)) else { break };
+            if cmp_names(lo.0.as_slice(), hi.0.as_slice()) != Ordering::Greater {
+                break;
+            }
+            entries.swap(j - 1, j);
+            j -= 1;
+        }
+    }
 }
 
 /// A `-maxdepth`/`-mindepth` value: one or more decimal digits fitting an `u32` (§5.1).
