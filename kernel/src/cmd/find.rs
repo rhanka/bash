@@ -279,7 +279,8 @@ fn word_of(w: &[u8]) -> Option<(u32, u8)> {
     WORDS.iter().find(|(name, _, _)| *name == w).map(|&(_, code, step)| (code, step))
 }
 
-/// A group or binary operator word of §5.1.
+/// Whether `w` is a group or binary operator word.
+#[inline(always)]
 fn is_op(w: &[u8]) -> bool {
     word_of(w).is_some_and(|(code, _)| code <= T_OR)
 }
@@ -495,7 +496,6 @@ impl Find {
     #[inline(never)]
     fn scan(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
         let b = ctx.live_budget().clone();
-        let end = args.len();
         // The depth globals are validated over the whole expression before the main scan (§5.1).
         if depth_globals(ctx, args, from)? {
             return Ok(true);
@@ -504,8 +504,15 @@ impl Find {
         let mut parts = KVec::<(KBytes, u32)>::new_in(&b);
         let mut expect = true;
         let mut i = from;
-        while i < end {
-            let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
+        while let Some(w) = args.get(i).map(KBytes::as_slice) {
+            let Some((code, step)) = word_of(w) else {
+                // A word of no token: a late path operand, or a predicate this slice does not know.
+                return if w.first() == Some(&b'-') {
+                    diag1(ctx, b"unknown predicate '", w, b"'")
+                } else {
+                    diag1(ctx, b"paths must precede expression: `", w, b"'")
+                };
+            };
             if is_op(w) {
                 if self.scan_op(args, i, &mut ops, &mut parts, &mut expect, &b, ctx)? {
                     return Ok(true);
@@ -513,38 +520,31 @@ impl Find {
                 i += 1;
                 continue;
             }
-            if w == b"-maxdepth" || w == b"-mindepth" {
-                let v = args.get(i + 1).and_then(|word| depth_value(word.as_slice())).unwrap_or(0);
-                if w == b"-maxdepth" {
-                    self.maxdepth = v;
-                } else {
-                    self.mindepth = v;
+            match code {
+                G_MAX | G_MIN => {
+                    let v = args.get(i + 1).and_then(|a| depth_value(a.as_slice())).unwrap_or(0);
+                    if code == G_MAX { self.maxdepth = v } else { self.mindepth = v }
+                    i += 2;
+                    continue;
                 }
-                i += 2;
-                continue;
-            }
-            if w == b"-depth" {
-                self.post = true;
-                i += 1;
-                continue;
-            }
-            let leaf = matches!(w, b"-name" | b"-iname" | b"-type" | b"-empty" | b"-print" | b"-print0");
-            if leaf {
-                if !expect {
-                    push_and(&mut ops, &mut parts, &mut self.prog, &b)?;
+                G_DEPTH => {
+                    self.post = true;
+                    i += 1;
+                    continue;
                 }
-                let Some((code, arg, step)) = self.scan_leaf(ctx, args, i)? else { return Ok(true) };
-                let start = self.prog.len() as u32;
-                push_instr(&mut self.prog, code, arg, &b)?;
-                push_part(&mut parts, start, 1, &b)?;
-                expect = false;
-                i += step as usize;
-                continue;
+                _ => {
+                    if !expect {
+                        push_and(&mut ops, &mut parts, &mut self.prog, &b)?;
+                    }
+                    let Some((opcode, aux)) = self.leaf(ctx, args, i, code)? else { return Ok(true) };
+                    let start = self.prog.len() as u32;
+                    push_instr(&mut self.prog, opcode, aux, &b)?;
+                    push_part(&mut parts, start, 1, &b)?;
+                    expect = false;
+                    i += 1 + usize::from(step);
+                    continue;
+                }
             }
-            if w.first() == Some(&b'-') {
-                return diag1(ctx, b"unknown predicate '", w, b"'");
-            }
-            return diag1(ctx, b"paths must precede expression: `", w, b"'");
         }
         if ops.as_slice().iter().any(|(_, op)| *op == OPS_OPEN) {
             return diag0(ctx, b"missing closing `)'");
@@ -626,44 +626,45 @@ impl Find {
         Ok(false)
     }
 
-    /// Parses one leaf predicate into `(opcode, argument, words consumed)`; `Some` is the diagnostic
-    /// body. The caller has already flushed the implicit AND of adjacency.
+    /// Parses one predicate or action of `code` into `(opcode, argument)`; `None` is a written
+    /// diagnostic. The caller has already flushed the implicit AND of adjacency.
     #[inline(never)]
-    fn scan_leaf(
-        &mut self,
-        ctx: &mut CmdCtx<'_>,
-        args: &[KBytes],
-        i: usize,
-    ) -> Result<Option<(u32, u32, u32)>, Fail> {
+    fn leaf(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], i: usize, code: u32) -> Result<Option<(u32, u32)>, Fail> {
         let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
-        let leaf = match w {
-            b"-name" | b"-iname" => match args.get(i + 1) {
-                None => { diag1(ctx, b"missing argument to `", w, b"'")?; return Ok(None) }
+        let leaf = match code {
+            OP_NAME | OP_INAME => match args.get(i + 1) {
+                None => {
+                    diag1(ctx, b"missing argument to `", w, b"'")?;
+                    return Ok(None);
+                }
                 Some(v) => {
-                    let nocase = w == b"-iname";
-                    let arg = self.push_glob(ctx, v.as_slice(), nocase)?;
-                    (if nocase { OP_INAME } else { OP_NAME }, arg, 2)
+                    let nocase = code == OP_INAME;
+                    (code, self.push_glob(ctx, v.as_slice(), nocase)?)
                 }
             },
-            b"-type" => match args.get(i + 1) {
-                None => { diag1(ctx, b"missing argument to `", w, b"'")?; return Ok(None) }
-                Some(v) => match v.as_slice() {
-                    b"f" => (OP_TYPE, 0, 2),
-                    b"d" => (OP_TYPE, 1, 2),
-                    other => { diag1(ctx, b"Unknown argument to -type: ", other, b"")?; return Ok(None) }
-                },
+            OP_TYPE => match args.get(i + 1).map(|v| v.as_slice()) {
+                None => {
+                    diag1(ctx, b"missing argument to `", w, b"'")?;
+                    return Ok(None);
+                }
+                Some(b"f") => (OP_TYPE, 0),
+                Some(b"d") => (OP_TYPE, 1),
+                Some(other) => {
+                    diag1(ctx, b"Unknown argument to -type: ", other, b"")?;
+                    return Ok(None);
+                }
             },
-            b"-empty" => {
+            OP_EMPTY => {
                 self.has_empty = true;
-                (OP_EMPTY, NO_AUX, 1)
+                (OP_EMPTY, NO_AUX)
             }
-            b"-print" => {
+            OP_PRINT => {
                 self.has_action = true;
-                (OP_PRINT, NO_AUX, 1)
+                (OP_PRINT, NO_AUX)
             }
             _ => {
                 self.has_action = true;
-                (OP_PRINT0, NO_AUX, 1)
+                (OP_PRINT0, NO_AUX)
             }
         };
         Ok(Some(leaf))
@@ -1208,7 +1209,10 @@ impl Find {
 
 #[cfg(test)]
 mod tests {
-    use super::{aux_of, basename, child_display, depth_value, display_of, is_op, node_tag, op_of, sort_entries, tag_depth, tag_empty, tag_kind, tag_post, word, OP_NAME};
+    use super::{
+        aux_of, basename, child_display, depth_value, display_of, node_tag, op_of, sort_entries, tag_depth, tag_empty, tag_kind,
+        tag_post, word, word_of, OP_NAME, T_AND,
+    };
     use crate::util::bytes_in;
     use crate::fiber::{Fiber, Opts, Step};
     use crate::fs::{Kind, Op, Vfs};
@@ -1293,8 +1297,8 @@ mod tests {
         eq(depth_value(b"-1"), None, "sign")?;
         eq(depth_value(b"99999999999"), None, "overflow")?;
         eq((op_of(word(OP_NAME, 7)), aux_of(word(OP_NAME, 7))), (OP_NAME, 7), "instruction word")?;
-        eq(is_op(b"-o"), true, "operator word")?;
-        eq(is_op(b"-name"), false, "predicate word")
+        eq(word_of(b"-o").map(|(code, _)| code), Some(T_AND), "operator word")?;
+        eq(word_of(b"-name").map(|(code, _)| code), Some(OP_NAME), "predicate word")
     }
 
     #[test]
