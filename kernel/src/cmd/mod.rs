@@ -87,6 +87,16 @@ pub struct CmdCtx<'a> {
 }
 
 impl CmdCtx<'_> {
+    pub(crate) fn script_poll(
+        &mut self,
+        source: Option<KBytes>,
+        sh: bool,
+        argv: KVec<KBytes>,
+    ) -> CmdPoll {
+        self.fiber.script = source;
+        self.fiber.script_mode = if sh { 2 } else { 1 };
+        CmdPoll::Request { argv, stdin: NestedStdin::Forward }
+    }
     pub fn suspend(&mut self, frame: KBox<dyn CmdFrame>) {
         self.fiber.active = Some(frame);
     }
@@ -565,7 +575,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 335);
+        assert_eq!(COVERAGE_FEATURES.len(), 337);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
