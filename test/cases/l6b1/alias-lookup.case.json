@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/alias-lookup",
+  "steps": [
+    {
+      "script": "alias a='echo AA' b='echo BB' ev=; alias a; echo rc:$?; alias ev; echo rc:$?; alias x='y' x; echo rc:$?; alias -p; echo rc:$?; alias -z; echo rc:$?; alias -- -x; echo rc:$?; alias -- -x='echo X'; alias -- -x; echo rc:$?; alias =x; echo rc:$?; alias ''; echo rc:$?; alias a=b=c; alias a; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "alias lookups: single, empty value, mixed define and lookup, -p and -z names, empty name, first-equals split"
+}
