@@ -79,6 +79,20 @@ Register `bash` and `sh` (`flags: &["-c"]`) on the kernel command table and exec
   The round-2 note on the `fd_sched` `CmdPoll::Request` arm has no producer on this base (the only
   requester is the test-only `__nested`, which a child scope cannot resolve), so that regression
   lands with S3/S4, whose `env`/`xargs` are the first registered requesters.
+- conductor/merge-169: merged `origin/main` (326 commits, through #185) into the branch; `bash`/`sh`
+  are now the first registered frame-less `CmdPoll::Request` producer, so the `fd_sched` request arm
+  is S2's `park_request` again. main refactored the same-fiber nested machinery (wrapper `env`,
+  stdin and search parked on the saved scope, `restore_nested`, no `N_DISPATCH`); S2 was ported onto
+  it: `Frame::Nested` carries `source`/`depth`/`script`, `enter_nested_script` and its saved VM
+  fields (`script_reset`) are unchanged, the terminal phase is main's `N_END`, and a script that
+  cannot be opened still retargets the marker without a scope so the caller `EXIT` trap keeps its
+  `env.is_some()` guard. Registry expectations become 337 (334 base + `bash`/`sh` `-c` + main's
+  `unalias -a` tail). `DIVERGENCES.md`, `test/parity/exclusions.json` and `size-budget.json` take
+  main's side: no divergence or exclusion row added or removed, core cap 593367, `r4` ceiling 3599.
+  Measured after the merge: core 554432 B gzip (gate method; `gzip -9c` 555142), `r4` 3588 sites,
+  eager 22465, lazy 9510 — all under cap. The raise this branch carried is not in that file:
+  decisions `01M9RJMJB1BGZ0SSDN2G04MGHM` (core 4096) and `01M9RJMJPFGQ7725RTV8H1WMZD` (eager 256)
+  are recorded on main but absent from its `raise`/`raiseHistory`, so the conductor re-applies them.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & oracle cases**
@@ -92,6 +106,9 @@ Register `bash` and `sh` (`flags: &["-c"]`) on the kernel command table and exec
   - [x] Findings 1–3: the nested marker now bounds the child `EXIT` trap, the `unset` scans and the
         loop-jump scan.
   - [x] Recorded oracle cases 11–13 from `adapter-just-bash.mjs`; no exclusion, no divergence row.
+- [x] **Lot 4 — Merge `origin/main` (through #185)**
+  - [x] Port S2 onto main's nested layout, keep both sides' arms, re-run the kernel, L9a-2 and
+        registry suites.
 
 ### S1 slice (merged from `feat/l9a2-s1`)
 - [x] **Lot 0 — Baseline & constraints**
