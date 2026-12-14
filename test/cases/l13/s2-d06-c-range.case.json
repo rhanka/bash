@@ -1,0 +1,24 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-6",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-d06-c-range",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed '1,2c CC' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "P-L13-6: c on a range writes its text once"
+}

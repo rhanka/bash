@@ -7,6 +7,7 @@ use crate::mem::{Budget, KBox, KBytes, KChunks, KVec, MemError, MemResult};
 use crate::util::bytes_in;
 use crate::util::Env;
 
+pub(crate) mod awk;
 pub(crate) mod sed_core;
 pub(crate) mod support;
 
@@ -512,7 +513,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 334);
+        assert_eq!(COVERAGE_FEATURES.len(), 335);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }

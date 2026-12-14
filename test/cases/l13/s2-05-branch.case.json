@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-05-branch",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed ':a;N;$!ba;s/\\n/,/g' a.txt"
+    },
+    {
+      "script": "sed -e :a -e '$!N;s/\\n/,/;ta' a.txt"
+    },
+    {
+      "script": "sed 's/o/0/;Tx;s/$/!/;:x' a.txt"
+    },
+    {
+      "script": "sed 'b;s/o/0/' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "b jumps to a label or to the end of the script"
+}
