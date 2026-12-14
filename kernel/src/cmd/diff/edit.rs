@@ -3,7 +3,7 @@ use super::super::{CmdCtx, CmdPoll};
 use super::input::{arr_limit, lines_eq_step, DiffSide};
 use crate::fiber::Fail;
 use crate::limits::I_ARRAY_ELEMENTS;
-use crate::mem::{Budget, KVec, MemError};
+use crate::mem::{headroom, Budget, KVec, MemError};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Change { pub old_start: u64, pub old_end: u64, pub new_start: u64, pub new_end: u64 }
@@ -65,10 +65,13 @@ impl DiffEdit {
         }
     }
 
+    /// §4.1: both containers own a cloned `Budget` handle, so the replacements are empty containers on
+    /// the transfer account: the released ones free their block, release their charge and drop their
+    /// handle instead of leaving the live budget node behind the discarded frame.
     pub(crate) fn release(&mut self) {
-        self.release_trace();
-        self.changes.clear();
-        self.changes.shrink_to_fit();
+        let idle = headroom();
+        self.trace = KVec::new_in(&idle);
+        self.changes = KVec::new_in(&idle);
     }
 
     fn release_trace(&mut self) {

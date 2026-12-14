@@ -8,7 +8,7 @@ use super::super::{CmdCtx, CmdPoll, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::Code;
 use crate::limits::{I_ARRAY_ELEMENTS, I_INPUT_BYTES};
-use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
+use crate::mem::{headroom, Budget, KBytes, KChunks, KVec, MemError};
 
 pub(crate) const STEP_BYTES: usize = 16_384;
 pub(crate) const FNV_OFF: u64 = 0xcbf29ce484222325;
@@ -74,20 +74,23 @@ impl DiffSide {
 
     pub(crate) fn key_chunks(&self, fold: bool) -> &KChunks { if fold { &self.keys } else { &self.data } }
 
+    /// §4.1: the keys are dead once the comparison is decided and the frame renders.
     pub(crate) fn release_keys(&mut self) {
-        self.keys.clear();
-        self.key_ends.clear();
-        self.key_ends.shrink_to_fit();
-        self.hashes.clear();
-        self.hashes.shrink_to_fit();
+        let idle = headroom();
+        self.keys = KChunks::new_in(&idle);
+        self.key_ends = KVec::new_in(&idle);
+        self.hashes = KVec::new_in(&idle);
     }
 
+    /// §4.1: gives every container back. Clearing capacity is not enough: each container also owns a
+    /// cloned `Budget` handle, which outlives the fibre that ran the comparison unless it is dropped.
+    /// The replacements are empty and sit on the transfer account, whose node is a static, so the
+    /// values they replace free their block, release their charge and drop their handle.
     pub(crate) fn release(&mut self) {
-        self.operand.clear();
-        self.operand.shrink_to_fit();
-        self.data.clear();
-        self.lines.clear();
-        self.lines.shrink_to_fit();
+        let idle = headroom();
+        self.operand = KBytes::new_in(&idle);
+        self.data = KChunks::new_in(&idle);
+        self.lines = KVec::new_in(&idle);
         self.release_keys();
     }
 }
@@ -211,8 +214,8 @@ impl DiffPrep {
     }
 
     pub(crate) fn release(&mut self) {
-        self.line_buf.clear();
-        self.line_buf.shrink_to_fit();
+        let idle = headroom();
+        self.line_buf = KBytes::new_in(&idle);
     }
 
     #[inline(never)]

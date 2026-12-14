@@ -4,7 +4,7 @@ use super::super::{CmdCtx, CmdPoll};
 use super::edit::{chg_at, chg_count};
 use super::input::{charge_bytes, DiffSide, STEP_BYTES};
 use crate::fiber::Fail;
-use crate::mem::{Budget, KChunks, KVec};
+use crate::mem::{headroom, Budget, KChunks, KVec};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Style { Normal, Unified, Context }
@@ -179,7 +179,11 @@ impl DiffRender {
         }
     }
 
-    pub(crate) fn release(&mut self) { self.out.clear(); }
+    /// §4.1: the output container owns a cloned `Budget` handle; replacing it with an empty container on
+    /// the transfer account frees the block, releases the charge and drops the handle.
+    pub(crate) fn release(&mut self) {
+        self.out = KChunks::new_in(&headroom());
+    }
 
     fn emit_lines(&mut self, ctx: &mut CmdCtx<'_>, side: &DiffSide, end: u64, pfx: &[u8]) -> Result<bool, Fail> {
         while self.cur_line < end {
