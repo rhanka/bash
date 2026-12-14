@@ -29,3 +29,21 @@ All four targeted Rust tests passed with each feature. Stage A rejects attached 
 redirections and checks literal and expanded leading echo options before the pipeline
 runs. Stage B accepts attached output redirections. The pipeline buffering, input redirection
 and diagnostic gaps in §4.7 remain scheduled for later lots.
+
+## BC-0 round 2
+
+Stage A checks expanded leading echo options across the compiled unit before execution.
+A newline after a pipe continues the pipeline. All nine Stage A module tests and four
+Stage B module tests passed. The Stage A tests cover both review scripts, an OR-list,
+a newline after `&&`, and an unsupported option after an earlier statement.
+
+The round 2 release builds reproduced the raw and gzip-9 sizes in the table above.
+The 54 reported default artefacts have identical hashes before and after the fix.
+GNU gzip-9 for the default loader core measured 533,287 B before and after. R4 counted
+3,511 sites on each tree. The named builds also reproduced the rule counts above,
+with zero linked `sh2` functions.
+
+The four review cases match their just-bash 3.6.0 snapshots in the shipped default
+engine. The Stage A module tests expect `E_UNSUPPORTED` with empty stdout and no file
+effects, as required for Stage B options in a Stage A build. The retained-feature
+measurements and end-to-end Stage A diagnostics remain pending the BC-4a driver.

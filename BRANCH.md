@@ -76,10 +76,12 @@ implementing type's path. A trailing `*` includes suffixed names and descendants
 - [x] **Lot 3 — Frozen artefacts**: the 120 replay ids, the thresholds file, the track file with the plan.
 - [x] **Round 1 default gate**: `K0` matches `origin/main` at `d3935fab0` byte for byte. `make size` and
   the four targeted tests for each feature pass.
+- [x] **Round 2 rejection gate**: Stage A checks expanded echo options before executing the compiled
+  unit, including continued pipelines and AND/OR lists. The default build matches the round 2 base.
 - [ ] **Retained feature-build gate**: the §5.8 counts are pending the BC-4a driver.
 
 ## BC-0 size summary
 
-The optimized whole-file deltas on the merged base are 0 B raw / +18 B gzip-9 for `sh2` and
+The round 2 optimized whole-file deltas are 0 B raw / +18 B gzip-9 for `sh2` and
 0 B raw / +82 B gzip-9 for `sh2-b`. Each named feature build measures R6 = 21 and R10 = 266,
 with zero linked `sh2` functions. See [the BC-0 report](proto/bc/reports/bc-0.md).
