@@ -151,38 +151,20 @@ impl Machine {
         Ok(())
     }
 
-    /// Gives every buffer back; the machine itself is never dropped.
+    /// Gives every buffer back, budget handles included; the machine itself is never dropped.
     pub(crate) fn release(&mut self) {
-        self.pattern.clear();
-        self.pattern.shrink_to_fit();
-        self.hold.clear();
-        self.hold.shrink_to_fit();
-        self.out.clear();
-        self.ranges.clear();
-        self.ranges.shrink_to_fit();
-        self.append.clear();
-        self.append.shrink_to_fit();
-        self.scratch.clear();
-        self.scratch.shrink_to_fit();
-        for buf in self.reads.iter_mut() {
-            buf.clear();
-            buf.shrink_to_fit();
-        }
-        self.reads.clear();
-        self.reads.shrink_to_fit();
-        self.cursors.clear();
-        self.cursors.shrink_to_fit();
-        for buf in self.writes.iter_mut() {
-            buf.clear();
-            buf.shrink_to_fit();
-        }
-        self.writes.clear();
-        self.writes.shrink_to_fit();
-        self.keys.clear();
-        self.keys.shrink_to_fit();
-        self.aids.clear();
-        self.aids.shrink_to_fit();
-        self.streams.clear();
+        self.pattern.release();
+        self.hold.release();
+        self.out.release();
+        self.ranges.release();
+        self.append.release();
+        self.scratch.release();
+        self.reads.release();
+        self.cursors.release();
+        self.writes.release();
+        self.keys.release();
+        self.aids.release();
+        self.streams.release();
     }
 
     /// The operand `F` reports; `None` is standard input, which prints `-` (§5.4).

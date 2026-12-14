@@ -1183,48 +1183,29 @@ impl Frame {
     /// Hands each owned buffer back to its budget and empties the machine. The frame itself
     /// owns nothing that needs dropping (rule R10 counts one drop glue per owned type), so
     /// every terminal path of the command funnels here instead of relying on a destructor.
+    /// Each container also drops its cloned live-budget handle and sits afterwards on the
+    /// transfer account: the enclosing `ManuallyDrop` would skip that handle's destructor,
+    /// and an empty container left on the live budget pins the fibre's budget node.
     fn release(&mut self) {
         let owned = &mut *self.owned;
-        owned.frag.clear();
-        owned.frag.shrink_to_fit();
-        owned.texts.clear();
-        owned.texts.shrink_to_fit();
-        owned.script.clear();
-        owned.script.shrink_to_fit();
-        owned.positionals.clear();
-        owned.positionals.shrink_to_fit();
-        owned.operands.clear();
-        owned.operands.shrink_to_fit();
-        owned.regexes.clear();
-        owned.regexes.shrink_to_fit();
+        owned.frag.release();
+        owned.texts.release();
         owned.read = None;
-        owned.scan.release();
-        owned.cur.clear();
-        owned.cur.shrink_to_fit();
-        owned.look.clear();
-        owned.look.shrink_to_fit();
+        owned.script.release();
+        owned.positionals.release();
+        owned.operands.release();
         owned.prog.release();
         owned.machine.release();
-        owned.suffix.clear();
-        owned.suffix.shrink_to_fit();
-        for name in owned.spells.iter_mut() {
-            name.clear();
-            name.shrink_to_fit();
-        }
-        owned.spells.clear();
-        owned.spells.shrink_to_fit();
-        for name in owned.norms.iter_mut() {
-            name.clear();
-            name.shrink_to_fit();
-        }
-        owned.norms.clear();
-        owned.norms.shrink_to_fit();
-        owned.keys.clear();
-        owned.keys.shrink_to_fit();
-        owned.aids.clear();
-        owned.aids.shrink_to_fit();
-        owned.kinds.clear();
-        owned.kinds.shrink_to_fit();
+        owned.regexes.release();
+        owned.scan.release();
+        owned.cur.release();
+        owned.look.release();
+        owned.suffix.release();
+        owned.keys.release();
+        owned.aids.release();
+        owned.norms.release();
+        owned.spells.release();
+        owned.kinds.release();
         owned.clear_inputs();
         owned.io = None;
     }

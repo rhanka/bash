@@ -125,22 +125,14 @@ impl Program {
         self.text.get(start..start.saturating_add(range.1 as usize)).unwrap_or(b"")
     }
 
-    /// Gives every owned buffer back (rule R10: the frame releases its state by hand).
+    /// Gives every owned buffer back, budget handles included (rule R10: the frame
+    /// releases its state by hand and forgets this value).
     pub(crate) fn release(&mut self) {
-        self.cmds.clear();
-        self.cmds.shrink_to_fit();
-        self.pats.clear();
-        self.pats.shrink_to_fit();
-        self.text.clear();
-        self.text.shrink_to_fit();
-        self.icase.clear();
-        self.icase.shrink_to_fit();
-        for name in self.files.iter_mut() {
-            name.clear();
-            name.shrink_to_fit();
-        }
-        self.files.clear();
-        self.files.shrink_to_fit();
+        self.cmds.release();
+        self.pats.release();
+        self.text.release();
+        self.icase.release();
+        self.files.release();
     }
 }
 
