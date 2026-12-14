@@ -97,7 +97,7 @@ impl Fiber {
                 Ok(Some(match op {
                     CondBinOp::Eq => a == b, CondBinOp::Ne => a != b, CondBinOp::Lt => a < b,
                     CondBinOp::Le => a <= b, CondBinOp::Gt => a > b, CondBinOp::Ge => a >= b,
-                    _ => unreachable!(),
+                    _ => false,
                 }))
             }
             CondBinOp::RegexMatch => self.eval_cond_regex(l, r),
