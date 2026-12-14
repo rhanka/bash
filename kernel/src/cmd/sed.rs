@@ -74,8 +74,9 @@ struct Owned {
     prog: Program,
     machine: Machine,
     regexes: KVec<CompiledRegex>,
-    /// `None` until the inputs are acquired; `-i` replaces it operand by operand (§5.6).
-    inputs: Option<Inputs>,
+    /// `None` until the inputs are acquired; `-i` replaces it operand by operand (§5.6). Only
+    /// `set_inputs` and `clear_inputs` write it, so its drop glue is never instantiated.
+    inputs: ManuallyDrop<Option<Inputs>>,
     scan: LineScan,
     /// The line that starts the next cycle, with its trailing newline.
     cur: KBytes,
@@ -136,6 +137,21 @@ struct Frame {
 }
 
 impl Owned {
+    /// Puts the next input set in place, giving the previous one back first (§5.5).
+    fn set_inputs(&mut self, inputs: Inputs) {
+        self.clear_inputs();
+        self.inputs = ManuallyDrop::new(Some(inputs));
+    }
+
+    /// Gives the acquired inputs back, then forgets the value: dropping an `Option<Inputs>` would
+    /// cost one R10 site, and `Inputs::release` frees the same buffers.
+    fn clear_inputs(&mut self) {
+        if let Some(inputs) = self.inputs.as_mut() {
+            inputs.release();
+        }
+        self.inputs = ManuallyDrop::new(None);
+    }
+
     /// Moves the lookahead line into the slot the next cycle starts from.
     fn swap_cur_look(&mut self) {
         core::mem::swap(&mut self.cur, &mut self.look);
@@ -182,7 +198,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         prog: Program::empty(&budget),
         machine: Machine::idle(&budget),
         regexes: KVec::new_in(&budget),
-        inputs: None,
+        inputs: ManuallyDrop::new(None),
         scan: LineScan::new(&budget),
         cur: KBytes::new_in(&budget),
         look: KBytes::new_in(&budget),
@@ -768,7 +784,7 @@ impl Frame {
                 self.chunk = 0;
                 return Ok(None);
             };
-            self.owned.inputs = Some(inputs);
+            self.owned.set_inputs(inputs);
         }
     }
 
@@ -802,7 +818,7 @@ impl Frame {
 
     /// Releases the acquired operand, keeping the aggregate count (§5.7).
     fn drop_operand(&mut self) {
-        self.owned.inputs = None;
+        self.owned.clear_inputs();
         self.owned.machine.set_operand(None);
     }
 
@@ -1007,7 +1023,7 @@ impl Frame {
                     if self.write_chunk(ctx, Sink::Result)? {
                         continue;
                     }
-                    self.owned.inputs = None;
+                    self.owned.clear_inputs();
                     self.step = STEP_BACKUP;
                     self.chunk = 0;
                     if self.stop {
@@ -1208,10 +1224,7 @@ impl Frame {
         owned.aids.shrink_to_fit();
         owned.kinds.clear();
         owned.kinds.shrink_to_fit();
-        if let Some(inputs) = owned.inputs.as_mut() {
-            inputs.release();
-        }
-        owned.inputs = None;
+        owned.clear_inputs();
     }
 
     /// Runs the phase machine until it yields or ends.
