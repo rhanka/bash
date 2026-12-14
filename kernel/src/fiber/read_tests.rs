@@ -31,6 +31,8 @@ stream_case!(readable_nonstandard, "{ read -u 1; echo \"$REPLY\" >&2; } 1<<< hi"
 stream_case!(explicit_closed, "read -u0 0<&-", 1, "", "bash: read: 0: invalid file descriptor: Bad file descriptor\n");
 stream_case!(implicit_closed, "read 0<&-", 1, "", "bash: read: read error: 0: Bad file descriptor\n");
 stream_case!(array_scalar, "a=(old keep); read a <<< new; echo \"${a[*]}\"", 0, "new keep\n", "");
+stream_case!(subscript_nameref_seeds_scalar, "a=old; declare -n r='a[2]'; read r <<< z; echo \"$a|${a[0]}|${a[2]}|${#a[@]}\"", 0, "old|old|z|2\n", "");
+stream_case!(subscript_nameref_drops_converted_scalar, "a=old; declare -n r='a[2]'; read r <<< z; a[0]=new; echo \"$a|${a[0]}|${a[2]}|${#a[@]}\"", 0, "new|new|z|2\n", "");
 stream_case!(clear_read_array, "a=(old old); read -a a <<< new; echo \"${a[*]}\"", 0, "new\n", "");
 stream_case!(readarray_alias, "readarray -t a <<< hi; echo \"${a[*]}\"", 0, "hi\n", "");
 stream_case!(mapfile_keeps_delimiter, "mapfile <<< hi; printf '[%s]' \"${MAPFILE[0]}\"", 0, "[hi\n]", "");

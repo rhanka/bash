@@ -516,28 +516,18 @@ impl Fiber {
     fn write_read_value(&mut self, name: &[u8], value: KBytes) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         let (base, sub) = split_sub(name).map_or((name, None), |(base, sub)| (base, Some(sub)));
+        // A subscript destination stores like `name[sub]=value`: the assignment path promotes a scalar
+        // destination to element zero and drops that scalar, so `$name` keeps reading `${name[0]}`.
+        if let Some(sub) = sub {
+            return self.assign_subscript(base, sub, &value, false);
+        }
         let assoc = self.arrays.is_assoc(base);
-        let index = match sub {
-            Some(sub) if !assoc => {
-                let idx = self.array_index(base, sub)?;
-                if idx > MAX_SAFE_INT { return Err(Fail::Elements); }
-                idx
-            }
-            _ => 0,
-        };
         if let Some(array) = self.arrays.arrays.get_mut(base) {
             return if assoc {
-                array.set_assoc(sub.map_or(&b"0"[..], strip_key_quotes), &value, false, cap, &self.live)
+                array.set_assoc(b"0", &value, false, cap, &self.live)
             } else {
-                array.set_indexed(index, &value, false, cap, &self.live)
+                array.set_indexed(0, &value, false, cap, &self.live)
             };
-        }
-        if sub.is_some() {
-            let mut array = ShellArray::Indexed(KVec::new_in(&self.live));
-            if let Some(value) = self.env.get(base) { array.set_indexed(0, &value.value, false, cap, &self.live)?; }
-            array.set_indexed(index, &value, false, cap, &self.live)?;
-            self.arrays.arrays.try_insert(bytes_in(base, &self.live)?, array)?;
-            return Ok(());
         }
         let exported = self.opts.allexport || self.arrays.has_attr(base, VarAttrs::EXPORTED)
             || self.env.get(base).is_some_and(|e| e.exported);
