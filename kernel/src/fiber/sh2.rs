@@ -2,6 +2,8 @@
 use crate::fiber::syntax::lexer::{Token, TokenKind};
 use crate::fiber::syntax::{Pos, Span};
 use crate::mem::{Budget, KBytes, KVec, MemError};
+#[cfg(not(feature = "sh2-b"))]
+use crate::mem::KMap;
 pub struct ShErr(pub u16);
 pub const E_BUDGET: u16 = 1;
 pub const E_DEPTH: u16 = 2;
@@ -212,6 +214,38 @@ fn emit(svc: &mut dyn CmdSvc, cap: &mut Option<KBytes>, fd: u8, data: &[u8]) -> 
     match cap { Some(b) if fd == 1 => { b.try_extend_from_slice(data)?; Ok(()) } _ => svc.write_out(fd, data) }
 }
 struct V { is_int: bool, ival: i64, sref: u32 }
+#[cfg(not(feature = "sh2-b"))]
+struct CheckState<'a> {
+    words: KVec<&'a [u8]>,
+    assignments: KVec<(&'a [u8], &'a [u8])>,
+    success: Option<bool>,
+}
+#[cfg(not(feature = "sh2-b"))]
+impl CheckState<'_> {
+    fn snapshot(&self, work: &mut u64) -> ShRes<Self> {
+        work_ok(work, 1 + (self.words.len() + self.assignments.len()) as u64)?;
+        let mut words = KVec::new_in(self.words.budget());
+        words.try_extend_from_slice(&self.words)?;
+        let mut assignments = KVec::new_in(self.assignments.budget());
+        assignments.try_extend_from_slice(&self.assignments)?;
+        Ok(Self { words, assignments, success: self.success })
+    }
+
+    fn matches(&self, other: &Self, work: &mut u64) -> ShRes<bool> {
+        work_ok(work, 1)?;
+        if self.success != other.success || self.words.len() != other.words.len()
+            || self.assignments.len() != other.assignments.len()
+        {
+            return Ok(false);
+        }
+        for word in self.words.iter().copied()
+            .chain(self.assignments.iter().flat_map(|&(name, value)| [name, value]))
+        {
+            work_ok(work, word.len().div_ceil(256).max(1) as u64)?;
+        }
+        Ok(self.words == other.words && self.assignments == other.assignments)
+    }
+}
 pub struct Vm {
     code: KBytes, pool: KBytes, off: KVec<u32>, plen: KVec<u32>, pc: usize, budget: Budget, vals: KVec<V>, stack: KVec<u32>,
     ekeys: KVec<KBytes>, evals: KVec<KBytes>, last: i32, work: u64, halted: bool, ro: Option<KBytes>, rapp: bool,
@@ -353,56 +387,89 @@ impl Vm {
         }
     }
     #[cfg(not(feature = "sh2-b"))]
+    fn check_operand(&self, start: usize) -> ShRes<(usize, u32)> {
+        let end = start.checked_add(4).ok_or(err(E_WORK))?;
+        let [a, b, c, d] = *sl(&self.code, start, end)? else { return Err(err(E_SYNTAX)); };
+        Ok((end, u32::from_le_bytes([a, b, c, d])))
+    }
+    #[cfg(not(feature = "sh2-b"))]
     fn check_echo_options(&self, limit: usize, work: &mut u64) -> ShRes<()> {
+        // Straight-line units visit each instruction once without snapshots.
+        let mut has_jumps = false;
         let mut pc = self.pc;
-        let mut pending = KVec::new_in(&self.budget);
+        while pc < limit {
+            work_ok(work, 1)?;
+            let kind = at(&self.code, pc)?;
+            pc = nx(pc)?;
+            if kind == OP_NOT { continue; }
+            if matches!(kind, OP_JMP | OP_JZ | OP_JNZ) {
+                has_jumps = true;
+                break;
+            }
+            pc = pc.checked_add(4).ok_or(err(E_WORK))?;
+        }
+        pc = self.pc;
+        let mut visited: KMap<usize, KVec<CheckState<'_>>> = KMap::new_in(&self.budget);
+        let mut state = CheckState {
+            words: KVec::new_in(&self.budget),
+            assignments: KVec::new_in(&self.budget),
+            success: Some(self.last == 0),
+        };
         for &word in self.stack.iter() {
             work_ok(work, 1)?;
             let value = self.vals.get(word as usize).ok_or(err(E_SYNTAX))?;
-            pending.try_push(self.get_str(value.sref)?)?;
+            state.words.try_push(self.get_str(value.sref)?)?;
         }
-        let mut assignments = KVec::new_in(&self.budget);
         let mut branches = KVec::new_in(&self.budget);
-        let mut success = Some(self.last == 0);
         // A jump preserves the tested status. Only a call to the service can
         // make the next status unknown, and each resulting path keeps its own variables.
-        loop {
+        'walk: loop {
             work_ok(work, 1)?;
             if pc >= limit {
-                let Some((target, words, vars, taken_status)) = branches.pop() else { return Ok(()); };
-                pending = words;
-                assignments = vars;
-                success = Some(taken_status);
-                pc = target;
+                let Some(next) = branches.pop() else { return Ok(()); };
+                (pc, state) = next;
                 continue;
+            }
+            if has_jumps {
+                let ticks = u64::from(usize::BITS - visited.len().leading_zeros());
+                work_ok(work, 2 * ticks)?;
+                if let Some(seen) = visited.get_mut(&pc) {
+                    for previous in seen.iter() {
+                        if state.matches(previous, work)? {
+                            pc = limit;
+                            continue 'walk;
+                        }
+                    }
+                    seen.try_push(state.snapshot(work)?)?;
+                } else {
+                    let mut seen = KVec::new_in(&self.budget);
+                    seen.try_push(state.snapshot(work)?)?;
+                    visited.try_insert(pc, seen)?;
+                }
             }
             let kind = at(&self.code, pc)?;
             let start = nx(pc)?;
             if kind == OP_NOT {
-                success = success.map(|ok| !ok);
+                state.success = state.success.map(|ok| !ok);
                 pc = start;
                 continue;
             }
-            let end = start.checked_add(4).ok_or(err(E_WORK))?;
-            let [a, b, c, d] = *sl(&self.code, start, end)? else { return Err(err(E_SYNTAX)); };
-            let operand = u32::from_le_bytes([a, b, c, d]);
+            let (end, operand) = self.check_operand(start)?;
             pc = end;
+            let CheckState { words: pending, assignments, success } = &mut state;
             match kind {
                 OP_CHECK => {}
                 OP_JMP => pc = operand as usize,
                 OP_JZ | OP_JNZ => {
                     let taken_status = kind == OP_JZ;
-                    match success {
+                    match *success {
                         Some(ok) if ok == taken_status => pc = operand as usize,
                         Some(_) => {}
                         None => {
-                            work_ok(work, (pending.len() + assignments.len()) as u64)?;
-                            let mut words = KVec::new_in(&self.budget);
-                            words.try_extend_from_slice(&pending)?;
-                            let mut vars = KVec::new_in(&self.budget);
-                            vars.try_extend_from_slice(&assignments)?;
-                            branches.try_push((operand as usize, words, vars, taken_status))?;
-                            success = Some(!taken_status);
+                            let mut taken = state.snapshot(work)?;
+                            taken.success = Some(taken_status);
+                            branches.try_push((operand as usize, taken))?;
+                            state.success = Some(!taken_status);
                         }
                     }
                 }
@@ -424,15 +491,15 @@ impl Vm {
                     let name = self.get_str(operand)?;
                     let ticks = name.len().div_ceil(256).max(1) as u64;
                     work_ok(work, (assignments.len() as u64).checked_mul(ticks).ok_or(err(E_WORK))?)?;
-                    match assignments.iter_mut().find(|(key, _)| *key == name) {
-                        Some((_, old)) => *old = value,
-                        None => assignments.try_push((name, value))?,
+                    match assignments.as_slice().binary_search_by(|(key, _)| key.cmp(&name)) {
+                        Ok(index) => assignments.get_mut(index).ok_or(err(E_SYNTAX))?.1 = value,
+                        Err(index) => assignments.try_insert(index, (name, value))?,
                     }
                 }
                 OP_CALL => {
                     let first = pending.len().checked_sub(operand as usize).ok_or(err(E_SYNTAX))?;
                     let args = pending.get(first..).ok_or(err(E_SYNTAX))?;
-                    success = match args {
+                    *success = match args {
                         [b"echo", arg, ..] if is_echo_option(arg) => return Err(err(E_UNSUPPORTED)),
                         [] | [b"echo" | b"true" | b"pwd", ..] => Some(true),
                         [b"false", ..] => Some(false),
@@ -1118,6 +1185,23 @@ mod tests {
             0,
             b"ok\n",
         )
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    #[test]
+    fn stage_a_preflight_revisits_only_changed_loop_states() -> ShRes<()> {
+        let b = bud()?;
+        let mut m = Mock::new(&b);
+        m.file_write(b"f", b"present\n", false)?;
+        let script = b"true && while grep needle f; do echo body; done\necho ok\n";
+        if sh2_exec(script, &b, &mut m)? != 0 || out(&m) != b"ok\n" {
+            return Err(err(E_SYNTAX));
+        }
+        m.out.clear();
+        let script = b"opt=plain; true && while grep present f; do echo \"$opt\" hi; opt=-n; done";
+        if !matches!(sh2_exec(script, &b, &mut m), Err(ShErr(E_UNSUPPORTED))) || !m.out.is_empty() {
+            return Err(err(E_SYNTAX));
+        }
+        Ok(())
     }
     #[test]
     fn caps_are_results() -> ShRes<()> {
