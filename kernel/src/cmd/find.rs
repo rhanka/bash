@@ -230,12 +230,6 @@ fn depth_value(v: &[u8]) -> Option<u32> {
     Some(n)
 }
 
-/// Writes one `find: ` diagnostic line and reports that the scan stopped (§5.1).
-fn diag0(ctx: &mut CmdCtx<'_>, body: &[u8]) -> Result<bool, Fail> {
-    support::write_stderr_parts(ctx, &[b"find: ", body, b"\n"])?;
-    Ok(true)
-}
-
 /// Writes a `find: <pre><arg><post>` diagnostic line and reports that the scan stopped.
 fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bool, Fail> {
     support::write_stderr_parts(ctx, &[b"find: ", pre, arg, post, b"\n"])?;
@@ -505,11 +499,11 @@ impl Find {
                     if !ops.as_slice().iter().any(|op| *op == OPS_OPEN) {
                         return match (expect, loosest(&ops)) {
                             (true, Some(op)) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
-                            _ => diag0(ctx, b"unexpected `)'"),
+                            _ => diag1(ctx, b"unexpected `)'", b"", b""),
                         };
                     }
                     if expect {
-                        return diag0(ctx, b"missing closing `)'");
+                        return diag1(ctx, b"missing closing `)'", b"", b"");
                     }
                     while ops.as_slice().last().is_some_and(|op| *op != OPS_OPEN) {
                         reduce(&mut ops, &mut parts, &mut self.prog)?;
@@ -519,7 +513,7 @@ impl Find {
                 }
                 T_AND | T_OR => {
                     if expect {
-                        return diag0(ctx, b"invalid expression");
+                        return diag1(ctx, b"invalid expression", b"", b"");
                     }
                     let prec = if code == T_AND { OPS_AND } else { OPS_OR };
                     while ops.as_slice().last().is_some_and(|op| *op != OPS_OPEN && *op >= prec) {
@@ -554,7 +548,7 @@ impl Find {
             i += 1;
         }
         if ops.as_slice().iter().any(|op| *op == OPS_OPEN) {
-            return diag0(ctx, b"missing closing `)'");
+            return diag1(ctx, b"missing closing `)'", b"", b"");
         }
         if expect {
             if let Some(op) = loosest(&ops) {
@@ -573,28 +567,23 @@ impl Find {
     fn leaf(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], i: usize, code: u32) -> Result<Option<(u32, u32)>, Fail> {
         let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
         let leaf = match code {
-            OP_NAME | OP_INAME => match args.get(i + 1) {
-                None => {
+            OP_NAME | OP_INAME | OP_TYPE => {
+                let Some(v) = args.get(i + 1) else {
                     diag1(ctx, b"missing argument to `", w, b"'")?;
                     return Ok(None);
+                };
+                match code {
+                    OP_TYPE => match v.as_slice() {
+                        b"f" => (OP_TYPE, 0),
+                        b"d" => (OP_TYPE, 1),
+                        other => {
+                            diag1(ctx, b"Unknown argument to -type: ", other, b"")?;
+                            return Ok(None);
+                        }
+                    },
+                    _ => (code, self.push_glob(ctx, v.as_slice(), code == OP_INAME)?),
                 }
-                Some(v) => {
-                    let nocase = code == OP_INAME;
-                    (code, self.push_glob(ctx, v.as_slice(), nocase)?)
-                }
-            },
-            OP_TYPE => match args.get(i + 1).map(|v| v.as_slice()) {
-                None => {
-                    diag1(ctx, b"missing argument to `", w, b"'")?;
-                    return Ok(None);
-                }
-                Some(b"f") => (OP_TYPE, 0),
-                Some(b"d") => (OP_TYPE, 1),
-                Some(other) => {
-                    diag1(ctx, b"Unknown argument to -type: ", other, b"")?;
-                    return Ok(None);
-                }
-            },
+            }
             OP_EMPTY => {
                 self.has_empty = true;
                 (OP_EMPTY, NO_AUX)
