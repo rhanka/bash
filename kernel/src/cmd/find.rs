@@ -327,6 +327,22 @@ fn reduce(
     Ok(parts.try_push(prog.len() as u32 - 1)?)
 }
 
+/// Reduces pending operators down to `floor`, stopping at a group barrier or an empty stack.
+fn reduce_down(
+    ops: &mut KVec<u32>,
+    parts: &mut KVec<u32>,
+    prog: &mut KVec<u32>,
+    floor: u32,
+) -> Result<(), Fail> {
+    while let Some(op) = ops.as_slice().last() {
+        if *op == OPS_OPEN || *op < floor {
+            break;
+        }
+        reduce(ops, parts, prog)?;
+    }
+    Ok(())
+}
+
 /// The `fail` operand word of a malformed expression: the loosest-pending operator, for the
 /// `expected an expression after` body.
 fn loosest(ops: &KVec<u32>) -> Option<u32> {
@@ -505,9 +521,7 @@ impl Find {
                     if expect {
                         return diag1(ctx, b"missing closing `)'", b"", b"");
                     }
-                    while ops.as_slice().last().is_some_and(|op| *op != OPS_OPEN) {
-                        reduce(&mut ops, &mut parts, &mut self.prog)?;
-                    }
+                    reduce_down(&mut ops, &mut parts, &mut self.prog, OPS_OR)?;
                     ops.pop();
                     expect = false;
                 }
@@ -516,9 +530,7 @@ impl Find {
                         return diag1(ctx, b"invalid expression", b"", b"");
                     }
                     let prec = if code == T_AND { OPS_AND } else { OPS_OR };
-                    while ops.as_slice().last().is_some_and(|op| *op != OPS_OPEN && *op >= prec) {
-                        reduce(&mut ops, &mut parts, &mut self.prog)?;
-                    }
+                    reduce_down(&mut ops, &mut parts, &mut self.prog, prec)?;
                     ops.try_push(prec)?;
                     expect = true;
                 }
@@ -555,9 +567,7 @@ impl Find {
                 return diag1(ctx, b"expected an expression after `", op_word(op), b"'");
             }
         }
-        while !ops.is_empty() {
-            reduce(&mut ops, &mut parts, &mut self.prog)?;
-        }
+        reduce_down(&mut ops, &mut parts, &mut self.prog, OPS_OR)?;
         Ok(false)
     }
 
@@ -912,12 +922,7 @@ fn push_and(
     parts: &mut KVec<u32>,
     prog: &mut KVec<u32>,
 ) -> Result<(), Fail> {
-    while let Some(op) = ops.as_slice().last() {
-        if *op == OPS_OPEN || *op < OPS_AND {
-            break;
-        }
-        reduce(ops, parts, prog)?;
-    }
+    reduce_down(ops, parts, prog, OPS_AND)?;
     Ok(ops.try_push(OPS_AND)?)
 }
 
