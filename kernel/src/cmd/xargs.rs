@@ -241,6 +241,7 @@ impl XargsFrame {
         Ok(hit)
     }
 
+    #[inline(never)]
     fn next_item(&mut self, ctx: &mut CmdCtx<'_>) -> Result<u8, Fail> {
         let (max_str, total_len, mut buf) = (ctx.limits().vals[I_STRING_LENGTH], self.input.len(), [0u8; 512]);
         loop {
@@ -330,6 +331,7 @@ impl XargsFrame {
     /// Builds the `-I` batch of the pending item one bounded window at a time: every search window,
     /// every inserted item slice and every copied `BYTE_CHUNK` slice is charged and passes a
     /// checkpoint, so the build resumes at `rep_ix`/`rep_pos`/`rep_scan`/`rep_ins` after a yield.
+    #[inline(never)]
     fn replace_batch(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         let (max_str, max_arr) = (ctx.limits().vals[I_STRING_LENGTH], ctx.limits().vals[I_ARRAY_ELEMENTS]);
         let nlen = self.replace.len();
@@ -380,6 +382,7 @@ impl XargsFrame {
     /// Appends the pending item to the batch after the initial arguments, copying one `BYTE_CHUNK`
     /// slice per checkpoint (`fa_pos` keeps the progress inside the current word) so a long command
     /// line stays resumable and charged.
+    #[inline(never)]
     fn fill_args(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         let (budget, max_arr): (Budget, u64) = (ctx.live_budget().clone(), ctx.limits().vals[I_ARRAY_ELEMENTS]);
         if self.batch.len() < self.cmd.len() {
@@ -413,6 +416,7 @@ impl XargsFrame {
 
     /// Writes the verbose line a slice at a time (`ln_ix`/`ln_pos`/`ln_scan`/`ln_q` keep the
     /// progress), then takes the batch as the child `argv`.
+    #[inline(never)]
     fn dispatch(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         while self.verbose && self.ln_ix < self.batch.len() {
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
