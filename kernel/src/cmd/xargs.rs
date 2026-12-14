@@ -333,6 +333,38 @@ impl XargsFrame {
     /// Writes the verbose line a slice at a time (`ln_ix`/`ln_pos`/`ln_q` keep the progress), then
     /// takes the batch as the child `argv`.
     fn dispatch(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        while self.verbose && self.ln_ix < self.batch.len() {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            let Some(w) = self.batch.get(self.ln_ix) else { break; };
+            let (word, end) = (w.as_slice(), w.len());
+            if self.ln_pos == 0 {
+                if self.ln_ix > 0 { self.scratch.try_push(b' ')?; }
+                self.ln_q = needs_quote(word);
+                if self.ln_q { self.scratch.try_push(b'"')?; }
+            }
+            let stop = self.ln_pos.saturating_add(BYTE_CHUNK).min(end);
+            for &b in word.get(self.ln_pos..stop).unwrap_or(b"") {
+                if self.ln_q && matches!(b, b'\\' | b'"' | b'$' | b'`') { self.scratch.try_push(b'\\')?; }
+                self.scratch.try_push(b)?;
+            }
+            self.ln_pos = stop;
+            ctx.charge_work(1)?;
+            if self.ln_pos >= end {
+                if self.ln_q { self.scratch.try_push(b'"')?; }
+                self.ln_ix = self.ln_ix.saturating_add(1);
+                self.ln_pos = 0;
+            }
+            if !ctx.fiber.out_len_ok(self.scratch.len() as u64 + 1) { return Err(Fail::Output); }
+        }
+        if self.verbose {
+            self.scratch.try_push(b'\n')?;
+            ctx.charge_work(1)?;
+            if !ctx.fiber.out_len_ok(self.scratch.len() as u64) { return Err(Fail::Output); }
+            ctx.stderr(self.scratch.as_slice())?;
+            self.scratch = KBytes::new_in(ctx.live_budget());
+            self.ln_ix = 0;
+            self.ln_q = false;
+        }
         let argv = core::mem::replace(&mut self.batch, KVec::new_in(ctx.live_budget()));
         self.stage = ST_SCAN;
         self.rep_ix = 0;
@@ -348,47 +380,46 @@ impl CmdFrame for XargsFrame {
             self.in_child = false;
             if let Some(Outcome::CommandExit(code)) = outcome { if code != 0 { self.last_nonzero = code; } }
         }
-        if self.eof { return Ok(CmdPoll::Done(self.last_nonzero)); }
-        let (budget, max_arr) = (ctx.live_budget().clone(), ctx.limits().vals[I_ARRAY_ELEMENTS]);
-        let max_str = ctx.limits().vals[I_STRING_LENGTH];
+        if self.eof && self.stage == ST_SCAN { return Ok(CmdPoll::Done(self.last_nonzero)); }
+        let max_arr = ctx.limits().vals[I_ARRAY_ELEMENTS];
         loop {
-            match self.next_item(ctx)? {
-                0 => {
-                    if !self.any_run {
-                        self.any_run = true;
-                        if self.has_replace && self.replace.is_empty() {
-                            return support::usage_error(ctx, "xargs", b"replacement string must not be empty", 1);
+            match self.stage {
+                ST_DISPATCH => return self.dispatch(ctx),
+                ST_REPLACE => {
+                    if let Some(poll) = self.replace_batch(ctx)? { return Ok(poll); }
+                    self.stage = ST_DISPATCH;
+                }
+                ST_ARGS => {
+                    if let Some(poll) = self.fill_args(ctx)? { return Ok(poll); }
+                    let full = self.max_args != 0
+                        && self.batch.len().saturating_sub(self.cmd.len()) >= self.max_args;
+                    self.stage = if full { ST_DISPATCH } else { ST_SCAN };
+                }
+                _ => match self.next_item(ctx)? {
+                    0 => {
+                        if !self.any_run {
+                            self.any_run = true;
+                            if self.has_replace && self.replace.is_empty() {
+                                return support::usage_error(ctx, "xargs", b"replacement string must not be empty", 1);
+                            }
+                        }
+                        if self.items_seen >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+                        self.items_seen = self.items_seen.saturating_add(1);
+                        if self.has_replace {
+                            if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
+                            self.batch.try_reserve(self.cmd.len())?;
+                            self.stage = ST_REPLACE;
+                        } else {
+                            self.stage = ST_ARGS;
                         }
                     }
-                    if self.items_seen >= max_arr { return Err(limit_arr(ctx, max_arr)); }
-                    self.items_seen = self.items_seen.saturating_add(1);
-                    let item = core::mem::replace(&mut self.item_buf, KBytes::new_in(&budget));
-                    if self.has_replace {
-                        if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
-                        self.batch.try_reserve(self.cmd.len())?;
-                        for w in self.cmd.iter() {
-                            ctx.charge_work(1)?;
-                            let r = replace_word(w.as_slice(), self.replace.as_slice(), item.as_slice(), max_str, &budget, ctx)?;
-                            self.batch.try_push(r)?;
-                        }
-                        return self.dispatch(ctx);
+                    1 => return Ok(CmdPoll::Yield),
+                    _ => {
+                        self.eof = true;
+                        if self.batch.is_empty() { return Ok(CmdPoll::Done(self.last_nonzero)); }
+                        self.stage = ST_DISPATCH;
                     }
-                    if self.batch.is_empty() {
-                        if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
-                        for w in self.cmd.iter() { self.batch.try_push(bytes_in(w.as_slice(), &budget)?)?; }
-                    }
-                    if (self.batch.len() as u64) >= max_arr { return Err(limit_arr(ctx, max_arr)); }
-                    self.batch.try_push(item)?;
-                    if self.max_args != 0 && self.batch.len().saturating_sub(self.cmd.len()) >= self.max_args {
-                        return self.dispatch(ctx);
-                    }
-                }
-                1 => return Ok(CmdPoll::Yield),
-                _ => {
-                    self.eof = true;
-                    if !self.batch.is_empty() { return self.dispatch(ctx); }
-                    return Ok(CmdPoll::Done(self.last_nonzero));
-                }
+                },
             }
         }
     }
