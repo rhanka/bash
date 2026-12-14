@@ -441,6 +441,11 @@ impl VfsAccess {
         let reply = match (&self.req, ok) {
             (Req::Read(max) | Req::ReadChunk(max, _), BatchOk::Data(d)) => {
                 let want = match self.req { Req::ReadChunk(_, c) => c.clamp(1, HOST_READ as u32) as usize, _ => HOST_READ };
+                // A reply past the requested chunk breaks the per-poll bound the bounded read promises:
+                // refuse it before the copy and before the cursor moves.
+                if d.len() > want {
+                    return Ok(VfsPoll::Ready(Err(Code::Io)));
+                }
                 if d.len() as u64 > max.saturating_sub(self.pos) {
                     return Ok(VfsPoll::Ready(Err(Code::TooLarge)));
                 }
@@ -530,7 +535,11 @@ include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 
 #[cfg(test)]
 mod tests {
+    use super::diff::input::tests::fiber_with;
     use super::*;
+    use crate::fs::{BatchList, BatchResult};
+    use crate::shell::G_HOST_FS;
+    use std::{format, string::String};
 
     #[test]
     fn registry_is_sorted_and_unique() {
@@ -542,5 +551,41 @@ mod tests {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
         assert_eq!(coverage_id("bash:cmd:NoSuchFeature"), None);
+    }
+
+    /// r2 B2: a host reply past the requested chunk is refused before the copy and the cursor move.
+    #[test]
+    fn host_read_refuses_a_reply_over_the_requested_chunk() -> Result<(), String> {
+        struct Reply(&'static [u8]);
+        impl<'a> BatchList<'a, BatchResult<'a>> for Reply {
+            fn len(&self) -> usize { 1 }
+            fn at(&'a self, i: usize) -> Option<BatchResult<'a>> { (i == 0).then_some(Ok(BatchOk::Data(self.0))) }
+        }
+        static OVER: [u8; 17] = [b'x'; 17];
+        static TAIL: [u8; 3] = [b'y'; 3];
+        let mut f = fiber_with(G_HOST_FS, &[], |v| v.mount_host(b"/m", 1))?;
+        let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut acc = VfsAccess::read_chunk(&ctx, b"/m/f", u64::MAX, 16).map_err(|e| format!("{e:?}"))?;
+        if !matches!(acc.poll(&mut ctx, None), Ok(VfsPoll::Pending(_))) {
+            return Err("the chunked read must reach the host".into());
+        }
+        let over = Reply(&OVER);
+        if !matches!(acc.poll(&mut ctx, Some(Outcome::Fs(&over))), Ok(VfsPoll::Ready(Err(Code::Io)))) {
+            return Err("a 17-byte reply to a 16-byte chunk must be refused".into());
+        }
+        if acc.pos != 0 {
+            return Err("the refused reply must not advance the cursor".into());
+        }
+        if !matches!(acc.poll(&mut ctx, None), Ok(VfsPoll::Pending(_))) {
+            return Err("the refusal must leave the read resumable".into());
+        }
+        let tail = Reply(&TAIL);
+        let Ok(VfsPoll::Ready(Ok(VfsReply::Chunk(chunk, true)))) = acc.poll(&mut ctx, Some(Outcome::Fs(&tail))) else {
+            return Err("an in-bound reply must end the chunked read".into());
+        };
+        if chunk.as_slice() != TAIL.as_slice() {
+            return Err("an in-bound reply is returned whole".into());
+        }
+        Ok(())
     }
 }
