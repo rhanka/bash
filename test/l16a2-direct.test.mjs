@@ -161,3 +161,25 @@ test("28: a folded line longer than one step flushes in checkpoints", async () =
   assert.deepEqual([d.exitCode, d.stderr], [1, ""]);
   assert.ok(d.stdout.startsWith("1c1\n< "));
 });
+
+test("29: a long option cluster suspends inside the scan and resumes", async () => {
+  const files = { "/a": "A\n", "/b": "a\n" };
+  const short = probed({}, true, files);
+  const s = await short.bash.exec(`diff -${"i".repeat(4_096)} --version`);
+  assert.deepEqual([s.stdout, s.stderr, s.exitCode], ["diff (just-bash)\n", "", 0]);
+  const long = probed({}, true, files);
+  const l = await long.bash.exec(`diff -${"i".repeat(20_000)} --version`);
+  assert.deepEqual([l.stdout, l.stderr, l.exitCode], ["diff (just-bash)\n", "", 0]);
+  assert.ok(long.yields > short.yields, `a cluster past one step must checkpoint: ${short.yields} then ${long.yields}`);
+});
+
+test("30: a finished diff run gives the frame's budget handles back", async () => {
+  const files = { "/a": "x\n", "/b": "x\n" };
+  let engine;
+  const bash = new Bash({ executionLimitProfile: "normal", cwd: "/", files, [INTERNAL]: { onEngine: (e) => { engine = e; } } });
+  await bash.exec("diff a b");
+  const first = engine.usage().used;
+  for (let i = 0; i < 25; i++) await bash.exec("diff a b");
+  const grew = engine.usage().used - first;
+  assert.equal(grew, 0n, `live bytes grew by ${grew} over 25 runs`);
+});

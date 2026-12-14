@@ -230,9 +230,9 @@ fn scan_options(ctx: &mut CmdCtx<'_>, o: &mut DiffOwned, s: &mut OptScan) -> Res
 #[cfg(test)]
 mod tests {
     use super::super::diff::input::tests::{chk, fiber_with, wf, TRes};
-    use super::super::CmdCtx;
+    use super::super::{CmdCtx, CmdFrame};
     use crate::fiber::{Fiber, Step};
-    use crate::mem::{KBytes, KVec};
+    use crate::mem::{KBytes, KVec, LimitId};
     use crate::util::bytes_in;
     use std::{format, string::String, vec::Vec};
 
@@ -310,4 +310,64 @@ mod tests {
             &format!("completed {completed} cancelled {cancelled} dropped {dropped}"))
     }
 
+    /// §4.1: `release` gives the containers themselves back, not only their capacity. A container owns a
+    /// cloned `Budget` handle, so a hook that stops at `clear`/`shrink_to_fit` leaves that handle behind
+    /// the discarded frame and keeps the fibre's live node alive; every container must end on the
+    /// transfer account instead, and the run must leave the live total where it found it.
+    #[test]
+    fn release_returns_the_container_budget_handles() -> TRes {
+        let mut f = fiber_with(0, &[], |v| { wf(v, b"/a", b"x\n")?; wf(v, b"/b", b"y\n") })?;
+        let live = f.live_budget().clone();
+        let b = f.live_budget().clone();
+        let mut args: KVec<KBytes> = KVec::new_in(&b);
+        for a in [b"-".as_slice(), b"/b".as_slice()] {
+            args.try_push(bytes_in(a, &b).map_err(|e| format!("{e:?}"))?).map_err(|e| format!("{e:?}"))?;
+        }
+        let base = live.used();
+        let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut frame = super::build(&ctx, args);
+        let poll = frame.drive(&mut ctx, None).map_err(|e| format!("{e:?}"))?;
+        chk(matches!(poll, super::CmdPoll::Yield), "the acquisition suspends on its first slice")?;
+        CmdFrame::release(&mut frame);
+        let o = &*frame.owned;
+        let mut withheld = Vec::new();
+        for h in [
+            o.args.budget(), o.sides[0].operand.budget(), o.sides[0].key_chunks(false).budget(),
+            o.sides[0].key_chunks(true).budget(), o.sides[1].operand.budget(),
+            o.sides[1].key_chunks(false).budget(), o.sides[1].key_chunks(true).budget(),
+        ] {
+            if h.limit() != LimitId::HEADROOM { withheld.push(h.limit()); }
+        }
+        chk(withheld.is_empty(), &format!("still on the live budget: {withheld:?}"))?;
+        // The fibre's own buffers are on the same budget, so the exact total is not the point here: the
+        // frame's own charges, the words and the acquisition, must have come back below where they were.
+        chk(live.used() < base, &format!("live {} base {base}", live.used()))
+    }
+
+    /// §4.1: when the frame cannot be boxed after its first resume, the acquisition is still given back.
+    /// The live budget has room for the words the frame holds but not for the box, which is the shape a
+    /// `maxLiveBytes` limit hits once a slice has acquired input: the resumed frame is dropped instead of
+    /// reaching `Fiber::active`, so nothing else can run its release hook. Two identical runs on one
+    /// fibre must leave the same total behind; a dropped frame that skips the hook adds its words again.
+    #[test]
+    fn a_frame_that_cannot_be_boxed_releases_its_acquisition() -> TRes {
+        let mut f = fiber_with(0, &[("maxWorkUnits", 1_000_000)], |v| wf(v, b"/b", b"x\n"))?;
+        let live = f.live_budget().clone();
+        let mut cluster = std::vec![b'i'; 20_000];
+        cluster.insert(0, b'-');
+        let mut seen = [0u64; 2];
+        for slot in seen.iter_mut() {
+            let b = f.live_budget().clone();
+            let mut args: KVec<KBytes> = KVec::new_in(&b);
+            for a in [cluster.as_slice(), b"/b".as_slice()] {
+                args.try_push(bytes_in(a, &b).map_err(|e| format!("{e:?}"))?).map_err(|e| format!("{e:?}"))?;
+            }
+            live.set_cap(live.used() + (core::mem::size_of::<super::DiffFrame>() / 2) as u64);
+            let res = { let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false }; super::start(&mut ctx, args) };
+            live.set_cap(1 << 30);
+            chk(matches!(res, Err(super::Fail::Mem(_))), "the frame box does not fit")?;
+            *slot = live.used();
+        }
+        chk(seen[1] == seen[0], &format!("first {} second {}", seen[0], seen[1]))
+    }
 }
