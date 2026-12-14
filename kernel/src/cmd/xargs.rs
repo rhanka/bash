@@ -651,12 +651,12 @@ mod tests {
         data.windows(needle.len()).filter(|w| *w == needle).count()
     }
 
-    /// Work units `script` consumes on `stdin`, read off the `maxWorkUnits` ceiling: a run trips
-    /// exactly when its total work exceeds the ceiling, so the largest ceiling that does not trip
-    /// is the count itself.
-    fn work_units(tag: &str, script: &str, stdin: &[u8]) -> Result<u64, String> {
+    /// Work units `script` consumes on `stdin` at step `fuel`, read off the `maxWorkUnits` ceiling: a
+    /// run trips exactly when its total work exceeds the ceiling, so the largest ceiling that does not
+    /// trip is the count itself.
+    fn work_at(tag: &str, script: &str, stdin: &[u8], fuel: u64) -> Result<u64, String> {
         let trips = |cap: u64| -> Result<bool, String> {
-            let (_, st, lim, _, _) = run_raw(script, stdin, &[("maxWorkUnits", cap)], 1_000_000)?;
+            let (_, st, lim, _, _) = run_raw(script, stdin, &[("maxWorkUnits", cap)], fuel)?;
             Ok(st == Status::LimitExceeded && lim.as_deref() == Some("maxWorkUnits"))
         };
         let (mut lo, mut hi) = (0u64, 1u64);
@@ -669,6 +669,11 @@ mod tests {
             if trips(mid)? { lo = mid } else { hi = mid }
         }
         Ok(hi)
+    }
+
+    /// Work units `script` consumes on `stdin` in one slice (`work_at` at a fuel the run never hits).
+    fn work_units(tag: &str, script: &str, stdin: &[u8]) -> Result<u64, String> {
+        work_at(tag, script, stdin, 1_000_000)
     }
 
     #[test]
@@ -814,6 +819,71 @@ mod tests {
         for fuel in [1u64, 1_000_000] {
             let (c, st, _, out, err) = run_raw(&std::format!("xargs -t echo {spaced}"), b"item\n", &[], fuel)?;
             eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, std::format!("{spaced} item\n").as_bytes(), std::format!("echo \"{spaced}\" item\n").as_bytes()), "multi-byte quote window")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn xargs_empty_arguments_are_metered_at_every_fuel() -> Res {
+        // Round-3 review P1-02: the 4096 empty fixed arguments of `xargs -n 1 true '' '' ...` copy no
+        // byte and search no candidate, so `fill_args` and `replace_batch` used to charge nothing for
+        // them. Both spellings keep the same argument count and only differ in the batch path, so the
+        // totals separate the missing charge from everything else the run pays.
+        const N: usize = 4096;
+        for (tag, flag, searches) in [("plain", "-n 1", false), ("replace", "-I X", true)] {
+            let script = |word: &str| std::format!("xargs {flag} true{}", word.repeat(N));
+            let (empty, filled) = (script(" ''"), script(" a"));
+            for fuel in [1u64, 1_000_000] {
+                let (c, st, _, out, err) = run_raw(&empty, b"item\n", &[], fuel)?;
+                eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, b"".as_slice(), b"".as_slice()), tag)?;
+                let (fc, fst, _, fout, ferr) = run_raw(&filled, b"item\n", &[], fuel)?;
+                eq((fc, fst, fout.as_slice(), ferr.as_slice()), (0, Status::Completed, b"".as_slice(), b"".as_slice()), tag)?;
+            }
+            let (empty_hi, filled_hi) = (work_units(tag, &empty, b"item\n")?, work_units(tag, &filled, b"item\n")?);
+            let (empty_lo, filled_lo) = (work_at(tag, &empty, b"item\n", 1)?, work_at(tag, &filled, b"item\n", 1)?);
+            eq((empty_lo, filled_lo), (empty_hi, filled_hi), "empty arguments: work follows the fuel slice")?;
+            // An empty argument costs the one minimum unit; a one-byte one costs that same unit as a
+            // copy, plus `-I`'s search of the word for the replacement token.
+            let want = if searches { filled_hi.saturating_sub(N as u64) } else { filled_hi };
+            if empty_hi != want {
+                return Err(std::format!("{tag}: empty arguments cost {empty_hi} units, not {want} (one-byte run: {filled_hi})"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn xargs_verbose_quote_window_stays_bounded() -> Res {
+        // Round-3 review P1-02: a delimiter-mode item made of UTF-8 continuation bytes used to be
+        // swallowed by a single quote window that only charged one unit. The window end now only
+        // extends over one valid character, so the trace of a 32 KiB malformed item costs one unit
+        // per window at every fuel slice, and the quoting decision itself does not change.
+        let malformed = vec![0x80u8; 1 << 15];
+        let mut quoted = vec![b' '];
+        quoted.extend_from_slice(&malformed);
+        let script = "xargs -d , -t true";
+        for (tag, item, quotes) in [("malformed", &malformed, false), ("quoted", &quoted, true)] {
+            let mut input = Vec::from(item.as_slice());
+            input.push(b',');
+            let mut want = Vec::from(&b"true "[..]);
+            if quotes { want.push(b'"'); }
+            want.extend_from_slice(item);
+            if quotes { want.push(b'"'); }
+            want.push(b'\n');
+            for fuel in [1u64, 3, 1_000_000] {
+                let (c, st, _, out, err) = run_raw(script, &input, &[], fuel)?;
+                eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, b"".as_slice(), want.as_slice()), tag)?;
+            }
+        }
+        let scan = |item: &[u8], fuel: u64| -> Result<u64, String> {
+            let mut input = Vec::from(item);
+            input.push(b',');
+            work_at("quote window", script, &input, fuel)
+        };
+        let (deep_hi, quick_hi) = (scan(&malformed, 1_000_000)?, scan(&quoted, 1_000_000)?);
+        eq((scan(&malformed, 1)?, scan(&quoted, 1)?), (deep_hi, quick_hi), "quote window: work follows the fuel slice")?;
+        if deep_hi < quick_hi.saturating_add(100) {
+            return Err(std::format!("quote window not bounded: {deep_hi} units for the malformed item vs {quick_hi} for the quoted one"));
         }
         Ok(())
     }
