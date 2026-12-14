@@ -155,7 +155,7 @@ impl Fiber {
             } else {
                 self.command_error(name, b"No such file or directory", 127)?;
             }
-            self.retarget_marker(N_DISPATCH)?;
+            self.retarget_marker(N_UNENTERED)?;
             return Ok(None);
         }
         let msg: &[u8] = if is_dir { b": is a directory" } else { b": No such file or directory" };

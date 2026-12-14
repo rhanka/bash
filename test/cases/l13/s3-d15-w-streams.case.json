@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-d15-w-streams",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n 'w /dev/stdout' a.txt"
+    },
+    {
+      "script": "sed -n 'w /dev/stderr' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "w to the standard streams",
+  "divergence": "P-L13-15"
+}

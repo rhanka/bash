@@ -1,0 +1,12 @@
+{
+  "id": "bc0-fix-r3/pipe-continuation",
+  "title": "Expanded echo option in a continued pipeline",
+  "steps": [
+    {
+      "script": "opt=-n\necho before |\n  echo \"$opt\" hi"
+    }
+  ],
+  "capture": {
+    "fs": true
+  }
+}

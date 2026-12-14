@@ -1,0 +1,12 @@
+{
+  "id": "bc0-fix-r3/and-list",
+  "title": "Expanded echo option in a reachable AND-list operand",
+  "steps": [
+    {
+      "script": "opt=-n\necho before && echo \"$opt\" hi"
+    }
+  ],
+  "capture": {
+    "fs": true
+  }
+}

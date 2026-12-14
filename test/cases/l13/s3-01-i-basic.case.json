@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-01-i-basic",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -i s/o/0/ a.txt b.txt; cat a.txt b.txt"
+    },
+    {
+      "script": "sed --in-place p b.txt; cat b.txt"
+    },
+    {
+      "script": "sed -ni 2p a.txt; cat a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "-i edits each operand in place"
+}

@@ -1,0 +1,6 @@
+{ "id": "l16a2/26-astral-option", "title": "Expected divergence (V-L16a2-3): astral short option scalar diagnostic vs BMP", "tags": ["l16a2","diff","option","unicode","divergence","V-L16a2-3"], "divergence": "V-L16a2-3", "cwd": "/"
+, "files": {"/a":"a\n","/b":"b\n"}
+, "steps": [
+  {"script":"diff -i😀x a b"},
+  {"script":"diff -é a b"}
+]}

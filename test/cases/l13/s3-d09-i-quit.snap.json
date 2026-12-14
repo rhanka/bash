@@ -1,0 +1,47 @@
+{
+  "case": "l13/s3-d09-i-quit",
+  "caseHash": "720c998070aaac051872cfdb26acbd4ef008ea95429225d315de67024f16feb3",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/w/a.txt": {
+      "content": {
+        "base64": "b25lCg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/w/b.txt": {
+      "content": {
+        "base64": "eAo="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "one\nx\n"
+    }
+  ]
+}

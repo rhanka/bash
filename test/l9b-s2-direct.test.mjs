@@ -111,7 +111,7 @@ test("registry: new names, coverage tail and restricted shells", async () => {
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.equal(names.length, 336);
+  assert.equal(names.length, 337);
   for (const id of [
     "cmd:flag:bash:-c",
     "cmd:flag:sh:-c",
@@ -119,6 +119,7 @@ test("registry: new names, coverage tail and restricted shells", async () => {
     "cmd:flag:base64:-d", "cmd:flag:base64:-w",
     "cmd:flag:date:-d", "cmd:flag:date:-u", "cmd:flag:date:-I", "cmd:flag:date:-R",
     "cmd:flag:printf:-v",
+    "cmd:flag:unalias:-a",
   ]) {
     assert.ok(names.includes(id), id);
   }

@@ -1,0 +1,21 @@
+{
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s1/73a-deep-parser",
+  "steps": [
+    {
+      "script": "awk 'BEGIN{print(((\"x\")))}'"
+    },
+    {
+      "script": "awk 'BEGIN{print(\"x\")}'"
+    }
+  ],
+  "title": "deep parser grouping hits the depth cap, then a fresh invocation succeeds",
+  "engine": {
+    "executionLimits": {
+      "maxAwkParserDepth": 3
+    }
+  }
+}

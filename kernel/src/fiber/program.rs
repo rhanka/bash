@@ -61,7 +61,7 @@ impl Fiber {
 
     /// Pre-charges work, normalizes, parses on L5-5's explicit-stack parser, and pushes `ProgEnd`.
     #[inline]
-    pub(super) fn parse_and_enter(
+    pub(in super::super) fn parse_and_enter(
         &mut self, source: KBytes, label: &[u8], source_name: Option<KBytes>, extra_args: Option<KVec<KBytes>>,
     ) -> Result<(), Fail> {
         self.parse_and_enter_kind(source, label, source_name, extra_args, 0, 0)

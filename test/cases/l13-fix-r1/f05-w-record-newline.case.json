@@ -1,0 +1,33 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/f": "a\n\n",
+    "/w/g": "ab",
+    "/w/h": "a\nb\n"
+  },
+  "id": "l13-fix-r1/f05-w-record-newline",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n 'N;w o' f; cat o"
+    },
+    {
+      "script": "sed -n 'N;s/b/c\\n/w q' h; cat q"
+    },
+    {
+      "script": "sed -n 'w r' g; cat r"
+    },
+    {
+      "script": "sed -n 'N;W w' h; cat w"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r1",
+    "sed"
+  ],
+  "title": "a w record is the pattern space followed by the record newline"
+}

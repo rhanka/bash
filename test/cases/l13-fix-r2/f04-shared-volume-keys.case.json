@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/f": "a\n",
+    "/w/o": "z1\nz2\n",
+    "/w/p": "p\n"
+  },
+  "id": "l13-fix-r2/f04-shared-volume-keys",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n -e 'R o' -e 'R ./o' f"
+    },
+    {
+      "script": "sed -n -e 'w ./p' -e 'W p' f; cat p"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r2",
+    "sed"
+  ],
+  "title": "spellings of one volume path still share their read cursor and their write buffer"
+}

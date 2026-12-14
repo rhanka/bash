@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-15",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/dev/stderr": "extra\n",
+    "/w/f": "a\n"
+  },
+  "id": "l13-fix-r2/f03-mixed-stderr",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n -e 's/a/b/w /dev/stderr' -e 'R /dev/stderr' f"
+    },
+    {
+      "script": "cat /dev/stderr"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r2",
+    "sed"
+  ],
+  "title": "R of /dev/stderr reads the VFS bytes while an s///w destination writes the stream"
+}
