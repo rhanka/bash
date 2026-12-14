@@ -424,7 +424,7 @@ fn nested_review_r3_returns_the_child_status() -> Result<(), String> {
             "",
         ),
         ("__nested command echo hi; echo st=$?", "st=127\n", "bash: command: command not found\n"),
-        ("__nested read R; echo st=$?", "st=127\n", "bash: read: command not found\n"),
+        ("__nested read R; echo st=$?", "st=1\n", ""),
         ("__nested eval 'readonly R=1; R=2'; echo wrapper:$?", "wrapper:1\n", "bash: R: readonly variable\n"),
         (r#"__nested eval 'echo "${UNDEF?missing}"'; echo wrapper:$?"#, "wrapper:1\n", "bash: missing\n"),
         (

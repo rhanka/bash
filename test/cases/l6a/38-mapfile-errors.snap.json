@@ -1,6 +1,6 @@
 {
   "case": "l6a/38-mapfile-errors",
-  "caseHash": "498f49faf5e534927cee259ce2efd11480c6ba36b6a0c6c325aad3af6288c6c4",
+  "caseHash": "f2aa2a96288279f42cc1b41e666233aee2285365e7248dd4c586f3928bc2fd47",
   "engine": {"name":"just-bash","version":"3.6.0"},
   "fs": {},
   "status": "recorded",

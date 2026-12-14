@@ -227,3 +227,24 @@ test("L6a-4 scalar read updates an existing array's first element", async () => 
   const script = "declare -A m=([k]=keep); read m <<< x; echo \"[$m|${m[0]-u}|${m[k]}|${#m[@]}]\"; read v m <<< 'p q'; echo \"[$v|${m[0]}|${#m[@]}]\"; a=(1 2 3); read a <<< y; echo \"[$a|${a[0]}|${a[1]}|${#a[@]}]\"";
   assert.deepEqual(await run(script), ["[x|x|keep|2]\n[p|q|2]\n[y|y|2|3]\n", "", 0]);
 });
+
+test("l6a/38-mapfile-errors (V90): an origin whose last index passes MAX_SAFE_INT is rejected", async () => {
+  // The safe bound is the last assigned index, so origin + records - 1 must stay within it.
+  assert.deepEqual(
+    await run('a=(keep); mapfile -t -O 9007199254740990 a <<< x; echo "s:$?:n:${#a[@]}:last:${a[9007199254740990]-u}:first:${a[0]-u}"'),
+    ["s:0:n:2:last:x:first:keep\n", "", 0],
+  );
+  assert.deepEqual(
+    await run('mapfile -t -O 9007199254740991 a <<< x; echo "s:$?:n:${#a[@]}:last:${a[9007199254740991]-u}"'),
+    ["s:0:n:1:last:x\n", "", 0],
+  );
+  assert.deepEqual(
+    await run('a=(keep); mapfile -t -O 9007199254740991 a <<< $\'1\\n2\'; echo "s:$?:n:${#a[@]}:first:${a[0]-u}"'),
+    ["s:1:n:1:first:keep\n", "mapfile: invalid array origin\n", 0],
+  );
+  assert.deepEqual(await run('mapfile -O -1 a; echo "neg:$?"; mapfile -O 99999999999999999 a; echo "big:$?"'), [
+    "neg:1\nbig:1\n",
+    "mapfile: invalid array origin\nmapfile: invalid array origin\n",
+    0,
+  ]);
+});
