@@ -716,3 +716,65 @@ fn fatal_unwind_restores_parked_nested_scopes() -> Result<(), String> {
     }
     Err(String::from("test did not suspend inside the two nested scopes"))
 }
+
+/// S2-20: a file-backed child inside an enclosing script scope leaves that scope intact
+/// (review 169 R3 finding 1): the file loader parks before any child scope exists, so it must
+/// not write the enclosing shell's saved state, whether the open fails or the script runs.
+#[test]
+fn bash_file_child_preserves_the_enclosing_scope() -> Result<(), String> {
+    let cases = [
+        (
+            "export X=outer; bash -c 'X=inner; bash /missing; echo \"child:$?:$X\"'; echo \"parent:$X\"",
+            "child:127:inner\nparent:outer\n",
+            "bash: /missing: No such file or directory\n",
+        ),
+        (
+            "export X=outer; bash -c 'X=inner; bash /child.sh; echo \"child:$?:$X\"'; echo \"parent:$X\"",
+            "grandchild\nchild:0:inner\nparent:outer\n",
+            "",
+        ),
+        (
+            "export X=outer; sh -c 'X=inner; sh /missing; echo \"child:$?:$X\"'; echo \"parent:$X\"",
+            "child:127:inner\nparent:outer\n",
+            "sh: /missing: No such file or directory\n",
+        ),
+    ];
+    for (script, out, err) in cases {
+        for fuel in [1, 100_000] {
+            let (sh, _) = shell(&[(b"/child.sh", b"echo grandchild\n")], &[], 0);
+            let r = run_fuel(sh, script, fuel);
+            if (r.out.as_str(), r.err.as_str(), r.exit) != (out, err, 0) {
+                return Err(format!("{script} (fuel {fuel}): {:?}, {:?}, {}", r.out, r.err, r.exit));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// S2-21: a deferred syntax error in a child script is contained at the scope boundary
+/// (review 169 R3 finding 2): status 2 for the child, caller output and continuation intact.
+#[test]
+fn bash_deferred_syntax_error_stays_in_the_child() -> Result<(), String> {
+    let cases = [
+        (
+            "echo before; bash -c '}'; echo \"status:$?\"; echo after",
+            "before\nstatus:2\nafter\n",
+            "bash: syntax error: Parse error at 1:1: syntax error near unexpected token `}'\n",
+        ),
+        (
+            "echo before; sh -c ')'; echo \"status:$?\"; echo after",
+            "before\nstatus:2\nafter\n",
+            "bash: syntax error: Parse error at 1:1: syntax error near unexpected token `)'\n",
+        ),
+    ];
+    for (script, out, err) in cases {
+        for fuel in [1, 100_000] {
+            let (sh, _) = shell(&[], &[], 0);
+            let r = run_fuel(sh, script, fuel);
+            if (r.out.as_str(), r.err.as_str(), r.exit) != (out, err, 0) {
+                return Err(format!("{script} (fuel {fuel}): {:?}, {:?}, {}", r.out, r.err, r.exit));
+            }
+        }
+    }
+    Ok(())
+}
