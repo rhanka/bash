@@ -1,6 +1,6 @@
 {
   "case": "l6a/56-div-read-scalar-array-target",
-  "caseHash": "16523eee071c4aaab2b7dbc91116bf8b1671f59486312b92bc6a55c404b50eb6",
+  "caseHash": "9d95d677fa7c7841c21e1fb2465c0741e7e9e966c3e8447cd7f87446917199b6",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",

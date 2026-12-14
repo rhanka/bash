@@ -30,6 +30,9 @@ mod param_tests;
 #[cfg(test)]
 mod subst_tests;
 mod prompt;
+#[cfg(feature = "sh2")]
+#[allow(dead_code)] // no caller until the selector and driver hook of lot BC-4a
+mod sh2;
 mod split;
 mod syntax;
 mod trap;
@@ -209,6 +212,10 @@ pub enum Fail {
     SubstDepth { proc: bool, cap: u64 },
     ProcSubstCap(u64),
     DeferredSyntax(KBytes),
+    /// A malformed alias expansion at a non-containing site: exit 2 with stdout
+    /// cleared and `bash: syntax error: <msg>` where `<msg>` is the full
+    /// `Parse error at L:C: ...` text (review-131-r2 B3).
+    SyntaxFatal(KBytes),
     BadSubstitution(KBytes),
     Nounset(KBytes),
     ParamExit(KBytes),
@@ -258,6 +265,7 @@ impl Fail {
             | Self::CmdLimit { .. }
             | Self::Mem(_) => true,
             Self::GlobHost
+            | Self::SyntaxFatal(_)
             | Self::DeferredSyntax(_)
             | Self::BadSubstitution(_)
             | Self::Nounset(_)
@@ -832,12 +840,16 @@ impl Fiber {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn coverage_hits(&self, max: usize) -> &[u16] {
-        &self.coverage[..self.coverage.len().min(max)]
+        // Never publish hits whose alias reorder is unresolved (B7): the host
+        // consumes exactly the returned prefix, so held hits stay unpublished.
+        let limit = max.min(self.coverage.len()).min(self.coverage_barrier());
+        &self.coverage[..limit]
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn consume_coverage(&mut self, n: usize) {
         let n = n.min(self.coverage.len());
+        self.shift_coverage_indices(n);
         if n == 0 {
             return;
         }
@@ -1403,6 +1415,9 @@ impl Fiber {
             }
             CmdPoll::Yield => Some(Step::OutOfFuel),
             CmdPoll::Host(req) => Some(self.host(Pending::Kernel, req)),
+            // `step_command` parks a request with its frame; a frame that cannot be parked never
+            // answers one, so no request reaches this funnel.
+            CmdPoll::Request { .. } => None,
         }
     }
 
@@ -1512,9 +1527,20 @@ impl Fiber {
             }
             return Ok(self.command_poll(poll));
         }
-        let Some(mut frame) = self.active.take() else {
+        let Some(frame) = self.active.take() else {
             return Err(Fail::Unsupported("command: missing frame"));
         };
+        self.step_command(frame, outcome)
+    }
+
+    /// Resumes one command frame. A nested-command request parks the frame on a VM continuation
+    /// instead of the active slot; the continuation resumes it with `Outcome::CommandExit`.
+    #[inline(never)]
+    fn step_command(
+        &mut self,
+        mut frame: KBox<dyn CmdFrame>,
+        outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<Step>, Fail> {
         let xpg_echo = self.shopt.xpg_echo;
         let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo }, outcome) {
             Ok(poll) => poll,
@@ -1524,13 +1550,21 @@ impl Fiber {
                 return Err(fail);
             }
         };
-        if let CmdPoll::Done(code) = poll {
-            if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
-            self.last_exit = self.finish_cmd_io(code);
-            return Ok(None);
+        match poll {
+            CmdPoll::Done(code) => {
+                if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
+                self.last_exit = self.finish_cmd_io(code);
+                return Ok(None);
+            }
+            CmdPoll::Request { argv, stdin } => {
+                self.park_nested(frame, argv, stdin)?;
+                return Ok(None);
+            }
+            poll => {
+                self.active = Some(frame);
+                Ok(self.command_poll(poll))
+            }
         }
-        self.active = Some(frame);
-        Ok(self.command_poll(poll))
     }
 
     #[inline(never)]
@@ -1605,6 +1639,13 @@ impl Fiber {
             _ => return Err(CompleteError::BadOutcome),
         };
         let want = self.resolve_want.take().ok_or(CompleteError::BadOutcome)?;
+        if self.vm.nested_resolve {
+            // A nested command word's search is parked on the VM's frame, so the outcome waits for
+            // the next slice to pick it up instead of landing in the current command's search.
+            self.vm.nested_resolve = false;
+            self.vm.nested_cache = Some((want, outcome));
+            return Ok(None);
+        }
         let simple = self.vm.simple.as_mut().ok_or(CompleteError::BadOutcome)?;
         simple.path.resolve_cache = Some((want, outcome));
         Ok(None)
@@ -1794,6 +1835,13 @@ impl Fiber {
                 self.finish_msg(2, Status::Completed, None, true, &[b"bash: syntax error: Parse error at 1:1: ", msg.as_bytes(), b"\n"]);
                 return self.done_step();
             }
+            Fail::SyntaxFatal(msg) => {
+                self.stdout.clear();
+                self.out_total = 0;
+                let msg = core::str::from_utf8(&msg).unwrap_or("syntax error");
+                self.finish_msg(2, Status::Completed, None, true, &[b"bash: syntax error: ", msg.as_bytes(), b"\n"]);
+                return self.done_step();
+            }
             Fail::Mem(MemError::Limit(id)) if id == limits::id_of_index(I_LIVE_BYTES) => {
                 text.push_lim(b"execution: live byte", lim[I_LIVE_BYTES], b" bytes)");
                 "maxLiveBytes"
@@ -1878,6 +1926,10 @@ impl Fiber {
         if !early {
             self.unwind_scopes(exit);
         }
+        // An early finish discards the VM (and its alias records) without
+        // running `AliasPop`: finalize completed coverage rotations here so
+        // the published order does not depend on earlier drains (B7).
+        self.finish_coverage_reorders();
         self.vm = Vm::new(&self.live);
         self.fds = FdTable::new_in(&self.live);
         self.traps = Traps::new_in(&self.live);
@@ -2006,6 +2058,7 @@ mod let_builtin;
 mod history_tests;
 mod predicate;
 mod test_builtin;
+mod alias;
 
 #[cfg(not(feature = "test-commands"))]
 impl Fiber {

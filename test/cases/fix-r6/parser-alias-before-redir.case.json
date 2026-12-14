@@ -1,0 +1,22 @@
+{
+  "id": "fix-r6/parser-alias-before-redir",
+  "title": "a parser-rejected alias reports its syntax error before any redirection is applied",
+  "tags": [
+    "l6a-3",
+    "fix-r6"
+  ],
+  "capture": {
+    "fs": true
+  },
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias bad='if'; (bad >/out; echo in-sub); echo survived:$?; cat /out; echo catst:$?"
+    },
+    {
+      "script": "shopt -s expand_aliases; alias exec='if'; (exec >/out2; echo in-sub); echo survived:$?; cat /out2; echo catst:$?"
+    },
+    {
+      "script": "shopt -s expand_aliases; alias a='if'; a 3>&99; echo \"st=$?\""
+    }
+  ]
+}

@@ -125,7 +125,7 @@ test("stream variable names stay ordinary keys on a null prototype", async () =>
   assert.deepEqual(["__proto__", "constructor", "prototype", "toString", "valueOf"].map(key => r.env[key]), ["a", "b", "c", "d", "e"]);
 });
 
-test("an executable child script never sees nor leaks the completion registry (V69)", async () => {
+test("an executable child script never sees nor leaks the completion registry (V82)", async () => {
   const files = {
     "/k": "complete -p parent; echo in:$?\ncomplete -W kidkid kid; complete -p kid; echo in:$?\n",
   };

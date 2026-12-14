@@ -1,0 +1,13 @@
+{
+  "cwd": "/w",
+  "engine": { "executionLimitProfile": "normal", "executionLimits": { "maxStringLength": 64 } },
+  "files": { "/w/n": "\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\n", "/w/s": "aaaa\n" },
+  "id": "l13/s2-20-list-expand-limit",
+  "profile": "normal",
+  "steps": [
+    { "script": "sed -n l n" },
+    { "script": "sed -n l s" }
+  ],
+  "tags": ["l13", "s2", "sed"],
+  "title": "l escapes more bytes than the output budget allows"
+}

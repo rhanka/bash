@@ -1,0 +1,6 @@
+{ "id": "l16a2/23-sigma-boundary", "title": "Expected divergence (V-L16a2-2): Final_Sigma with U+200B ignorable boundary", "tags": ["l16a2","diff","unicode","sigma","divergence","V-L16a2-2"], "divergence": "V-L16a2-2", "cwd": "/"
+, "files": {"/s1a":"AΣ\u200bB\n","/s1b":"aσ\u200bb\n","/s2a":"ΟΣ\n","/s2b":"ος\n"}
+, "steps": [
+  {"script":"diff -i s1a s1b"},
+  {"script":"diff -i s2a s2b"}
+]}

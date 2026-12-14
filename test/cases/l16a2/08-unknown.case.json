@@ -1,0 +1,8 @@
+{ "id": "l16a2/08-unknown", "title": "first invalid short flag, full long word, precedence over version", "tags": ["l16a2","diff","option"], "cwd": "/"
+, "files": {"/a":"a1\na2\n","/b":"b1\nb2\n"}
+, "steps": [
+  {"script":"diff -ix a b"},
+  {"script":"diff --label=L a b"},
+  {"script":"diff --not-a-flag --version"},
+  {"script":"diff --help=x"}
+]}

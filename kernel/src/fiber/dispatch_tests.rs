@@ -176,6 +176,9 @@ dispatch_case!(wrapper_exec_query_replaces, "exec command -v true; echo no", 0, 
 dispatch_case!(wrapper_exec_query_failure, "exec command -v missing; echo no", 1, "", "");
 dispatch_case!(wrapper_exec_query_no_exit_trap, "trap 'echo no' EXIT; exec command -v missing", 1, "", "");
 dispatch_case!(wrapper_exec_command_no_operand, "exec command; echo no", 0, "", "");
+dispatch_case!(wrapper_exec_builtin_missing, "trap 'echo no' EXIT; exec builtin nosuch; echo no", 1, "", "bash: builtin: nosuch: not a shell builtin\n");
+dispatch_case!(wrapper_exec_builtin_execfail, "shopt -s execfail; exec builtin nosuch; echo no", 1, "", "bash: builtin: nosuch: not a shell builtin\n");
+dispatch_case!(wrapper_exec_builtin_unimplemented, "trap 'echo no' EXIT; exec builtin caller; echo no", 127, "", "bash: caller: command not found\n");
 dispatch_case!(wrapper_builtin_dash_operand, "builtin -n; echo $?", 0, "1\n", "bash: builtin: -n: not a shell builtin\n");
 dispatch_case!(wrapper_command_dash_operand, "command -; echo $?; command - echo ok", 0, "0\nok\n", "");
 

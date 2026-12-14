@@ -37,7 +37,7 @@ impl Fiber {
             Command::Subshell { body, redirs } if !redirs.is_empty() => {
                 self.hit("bash:cmd:Subshell")?;
                 let parent_in_loop = self.vm.frames.iter().rev()
-                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_)))
+                    .take_while(|f| !f.is_scope_end())
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
                 self.push_subshell_end(parent_in_loop)?;
                 let policy = if body.is_empty() { self.last_exit = 0; RedirPolicy::Bare } else {
@@ -95,6 +95,14 @@ impl Fiber {
             }
             CmdPoll::Yield => Ok(Flow::Yield),
             CmdPoll::Host(req) => Ok(Flow::Host(Pending::Kernel, req)),
+            CmdPoll::Request { argv, stdin } => {
+                // `finish_frame` already suspended the command; the VM runs its argv next.
+                let Some(frame) = self.active.take() else {
+                    return Err(Fail::Unsupported("nested: no frame"));
+                };
+                self.park_nested(frame, argv, stdin)?;
+                Ok(Flow::Next)
+            }
         }
     }
 

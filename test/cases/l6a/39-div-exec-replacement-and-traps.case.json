@@ -3,7 +3,7 @@
   "title": "div exec replacement and traps",
   "tags": ["l6a-3"],
   "capture": {"coverage":true},
-  "divergence": "V64",
+  "divergence": "V77",
   "files": {"/mybin/show":{"content":"echo \"FOO=$FOO\"\nexit 4\n","mode":493},"/w/noexec":{"content":":\n","mode":420}},
   "steps": [
     {"script":"trap 'echo EXIT_RAN' EXIT; trap 'echo ERR_RAN' ERR; exec echo replaced; echo unreachable"},

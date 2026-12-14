@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-13-lineno-list",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed = a.txt b.txt"
+    },
+    {
+      "script": "sed -n '$=' a.txt"
+    },
+    {
+      "script": "printf 'a\\tb\\001\\177\\\\\\n' | sed -n l"
+    },
+    {
+      "script": "sed -n 'l 4' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "= writes the line number and l lists the pattern space"
+}

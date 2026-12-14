@@ -212,7 +212,8 @@ impl Fiber {
             self.last_exit = status;
             return Ok(());
         }
-        let pipe = self.vm.pipes.pop().expect("substitution pipe");
+        // Without a pipe there is no captured output to hand back; the parent is already restored.
+        let Some(pipe) = self.vm.pipes.pop() else { return Ok(()) };
         self.vm.subst_depth -= 1;
         if let SubstKind::Input(path, status) = kind {
             let mut written = 0u64;

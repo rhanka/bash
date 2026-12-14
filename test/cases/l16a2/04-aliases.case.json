@@ -1,0 +1,8 @@
+{ "id": "l16a2/04-aliases", "title": "long aliases and ignored numeric suffixes", "tags": ["l16a2","diff","alias","--unified","--context"], "cwd": "/"
+, "files": {"/a":"l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n","/b":"l1\nL2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nL10\n"}
+, "steps": [
+  {"script":"diff --unified a b"},
+  {"script":"diff --context a b"},
+  {"script":"diff --unified=0 a b"},
+  {"script":"diff --context=0 a b"}
+]}

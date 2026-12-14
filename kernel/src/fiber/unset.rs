@@ -37,7 +37,7 @@ impl Fiber {
                     seen = true;
                 }
                 Frame::Restore { undo, .. } if undo.position(name).is_some() => return Some(Holder::Undo(i)),
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_) => break,
+                _ if f.is_scope_end() => break,
                 _ => {}
             }
         }
@@ -93,7 +93,7 @@ impl Fiber {
                     hit = if keep { undo.entry(p).map(|(n, v)| (n.clone(), v.clone())) } else { Some(undo.remove_at(p)) };
                     break;
                 },
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_) => break,
+                _ if f.is_scope_end() => break,
                 _ => {}
             }
         }

@@ -1,6 +1,6 @@
 {
   "case": "l6a/51-div-cap-read-mapfile-rollback",
-  "caseHash": "a981b244415cde361ede9bf162dbf4b95ed5d391daf7deb451dfce1309bb53c7",
+  "caseHash": "cffd91cb412615409576167bee80b5a5595a4d42edf66da701e6db4c5ab815d4",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
