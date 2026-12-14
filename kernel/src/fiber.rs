@@ -486,6 +486,7 @@ pub struct Opts<'a> {
 
 impl Drop for Fiber {
     fn drop(&mut self) {
+        self.release_frame();
         self.host_unwait();
     }
 }
@@ -1510,6 +1511,17 @@ impl Fiber {
         self.active.is_some()
     }
 
+    /// Hands the suspended frame's buffers back before the fibre discards a frame it will never
+    /// resume again (a reset or a cancellation through `finish`, and the fibre's own drop). A
+    /// frame that keeps its buffers in `ManuallyDrop` to stay off the R10 drop-glue count relies
+    /// on this.
+    #[inline(never)]
+    fn release_frame(&mut self) {
+        if let Some(frame) = self.active.as_mut() {
+            frame.release();
+        }
+    }
+
     #[inline(never)]
     fn resume_command(&mut self, outcome: Option<Outcome<'_>>) -> Result<Option<Step>, Fail> {
         #[cfg(feature = "test-commands")]
@@ -1899,6 +1911,7 @@ impl Fiber {
         self.opts = ShellOpts::default();
         self.shopt = ShoptOpts::default();
         self.script = None;
+        self.release_frame();
         self.active = None;
         #[cfg(feature = "test-commands")]
         {

@@ -145,7 +145,7 @@ impl Owned {
     }
 
     /// Gives the acquired inputs back, then forgets the value: dropping an `Option<Inputs>` would
-    /// cost one R10 site, and `Inputs::release` frees the same buffers.
+    /// cost one R10 site, and `Inputs::release` frees the same buffers and container handles.
     fn clear_inputs(&mut self) {
         if let Some(inputs) = self.inputs.as_mut() {
             inputs.release();
@@ -1302,6 +1302,12 @@ impl CmdFrame for Frame {
             Err(_) => self.release(),
         }
         poll
+    }
+
+    /// A cancelled or dropped fibre never resumes this frame again, so the hook frees the owned
+    /// bag, including the access in flight, before the fibre discards it.
+    fn release(&mut self) {
+        Frame::release(self);
     }
 }
 
