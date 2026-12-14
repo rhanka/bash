@@ -1097,12 +1097,17 @@ impl Find {
                         }
                     }
                 }
-                PH_CLOCK => match ctx.trace_clock_req() {
+                PH_CLOCK | PH_END => match ctx.trace_clock_req() {
                     Some(req) => {
-                        self.phase = PH_CLOCK_WAIT;
+                        if self.phase == PH_END {
+                            self.final_stats = FindTraceStats { batch_count: self.batch_count(), ..self.stats };
+                            self.phase = PH_END_WAIT;
+                        } else {
+                            self.phase = PH_CLOCK_WAIT;
+                        }
                         return Ok(CmdPoll::Host(req));
                     }
-                    None => self.phase = PH_STAT,
+                    None => self.phase = if self.phase == PH_END { PH_ROOT } else { PH_STAT },
                 },
                 PH_CLOCK_WAIT => {
                     if let Some(Outcome::Clock { monotonic_ns, .. }) = outcome.take() {
@@ -1124,14 +1129,6 @@ impl Find {
                         self.pop_node(ctx, display, tag)?;
                     }
                 }
-                PH_END => match ctx.trace_clock_req() {
-                    Some(req) => {
-                        self.final_stats = FindTraceStats { batch_count: self.batch_count(), ..self.stats };
-                        self.phase = PH_END_WAIT;
-                        return Ok(CmdPoll::Host(req));
-                    }
-                    None => self.phase = PH_ROOT,
-                },
                 _ => self.end_root(ctx, outcome.take())?,
             }
         }
