@@ -324,8 +324,10 @@ impl Fiber {
                     Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::Nested { io, phase, depth, .. } => {
                         // Past `N_INIT` the wrapper's env and stdin sit on the saved scope
-                        // at the top of `nested_state`, restored innermost first.
-                        let (env, stdin) = if phase == N_INIT {
+                        // at the top of `nested_state`, restored innermost first. A marker
+                        // that never entered a scope (`N_UNENTERED`) owns no save there, so
+                        // it takes nothing and the enclosing shell keeps its own.
+                        let (env, stdin) = if phase == N_INIT || phase == N_UNENTERED {
                             (None, None)
                         } else {
                             match self.vm.nested_state.last_mut() {
