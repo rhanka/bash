@@ -1857,4 +1857,135 @@ mod tests {
         }
         Ok(())
     }
+
+    /// Release drops every live-budget handle in the bag, not only the charged bytes: a
+    /// frame with every field populated returns the node to the caller's own handle, and a
+    /// fuel-1 `-i` fibre leaves the same single handle behind whether it completes, is
+    /// cancelled while suspended, or is dropped while suspended.
+    #[test]
+    fn release_returns_every_live_budget_handle() -> Result<(), String> {
+        use super::super::sed_core::{Addr, Cmd, Point, RangeState};
+        macro_rules! m {
+            ($e:expr) => {
+                $e.map_err(|e| format!("{e:?}"))?
+            };
+        }
+        {
+            let sh = shell(&[(b"/w/f", b"a\n")], &[]);
+            let opts = Opts { script: b"exit", ..Opts::default() };
+            let mut f = Fiber::spawn(sh, None, &opts).map_err(|e| format!("{e:?}"))?;
+            let live = f.live_budget().clone();
+            let (base_refs, base_used) = (live.ref_count(), live.used());
+            let kb = |s: &[u8]| -> Result<KBytes, String> {
+                let mut v = KBytes::new_in(&live);
+                m!(v.try_extend_from_slice(s));
+                Ok(v)
+            };
+            let owned = Owned {
+                frag: KVec::new_in(&live), texts: KVec::new_in(&live), read: None,
+                script: KBytes::new_in(&live), positionals: KVec::new_in(&live),
+                operands: KVec::new_in(&live), prog: Program::empty(&live), machine: Machine::idle(&live),
+                regexes: KVec::new_in(&live), inputs: ManuallyDrop::new(None), scan: LineScan::new(&live),
+                cur: KBytes::new_in(&live), look: KBytes::new_in(&live), suffix: KBytes::new_in(&live),
+                keys: KVec::new_in(&live), aids: KVec::new_in(&live), norms: KVec::new_in(&live),
+                spells: KVec::new_in(&live), kinds: KVec::new_in(&live), io: None,
+            };
+            let mut frame = Frame {
+                owned: ManuallyDrop::new(owned), phase: Phase::Mutate, quiet: false, extended: false,
+                in_place: true, part_index: 0, aggregate: 0, cur_ok: false, cur_nl: false, look_ok: false,
+                look_nl: false, look_filled: false, active: false, at_last: false, line_operand: None,
+                look_operand: None, pending: ReadNext::Cycle, written: 0, status: 0, operand: 0, stop: false,
+                cursor: 0, chunk: 0, step: STEP_RESULT, link: false, mode: None,
+            };
+            let o = &mut *frame.owned;
+            m!(o.frag.try_push(kb(b"x")?));
+            m!(o.texts.try_push(true));
+            m!(o.script.try_extend_from_slice(b"p"));
+            m!(o.positionals.try_push(kb(b"f")?));
+            m!(o.operands.try_push(kb(b"f")?));
+            m!(o.prog.cmds.try_push(Cmd { addr: Addr { first: Point::None, second: Point::None }, negate: false, slot: u32::MAX, op: super::super::sed_core::Op::Print }));
+            m!(o.prog.pats.try_push(kb(b"a")?));
+            m!(o.prog.text.try_extend_from_slice(b"s/a/b/"));
+            m!(o.prog.icase.try_push(false));
+            m!(o.prog.files.try_push(kb(b"o")?));
+            m!(o.machine.pattern.try_extend_from_slice(b"a\n"));
+            m!(o.machine.hold.try_extend_from_slice(b"h"));
+            m!(o.machine.out.try_append(b"out"));
+            m!(o.machine.ranges.try_push(RangeState::Inactive));
+            m!(o.machine.append.try_extend_from_slice(b"t\n"));
+            m!(o.machine.scratch.try_extend_from_slice(b"s"));
+            m!(o.machine.reads.try_push(kb(b"r")?));
+            m!(o.machine.cursors.try_push(1));
+            m!(o.machine.writes.try_push(kb(b"w")?));
+            m!(o.machine.keys.try_push(0));
+            m!(o.machine.aids.try_push(0));
+            m!(o.machine.streams.try_append(b"st"));
+            m!(o.regexes.try_push(m!(CompiledRegex::compile(b"a", RegexMode::Basic(BreDialect::Sed), RegexFlags::default(), CompileLimits::default(), &live))));
+            m!(o.cur.try_extend_from_slice(b"c\n"));
+            m!(o.look.try_extend_from_slice(b"l\n"));
+            m!(o.suffix.try_extend_from_slice(b".bak"));
+            m!(o.keys.try_push(0));
+            m!(o.aids.try_push(0));
+            m!(o.norms.try_push(kb(b"/w/f")?));
+            m!(o.spells.try_push(kb(b"f")?));
+            m!(o.kinds.try_push(1));
+            {
+                let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+                let payload = std::vec![b'b'; 8192];
+                let mut ops = KVec::new_in(&live);
+                m!(ops.try_push(kb(b"/w/f")?));
+                let mut ins = m!(Inputs::new(&ctx, "sed", ops, Dash::Path));
+                *ins.access() = Some(m!(VfsAccess::read_all(&ctx, b"/w/f", 16)));
+                o.set_inputs(ins);
+                o.read = Some(m!(VfsAccess::read_all(&ctx, b"/w/f", 16)));
+                o.io = Some(m!(VfsAccess::write_all(&ctx, b"/w/f", &payload, false, false, None, None)));
+            }
+            if live.ref_count() <= base_refs || live.used() <= base_used {
+                return Err(format!("nothing held: refs {} base {base_refs} used {} base {base_used}", live.ref_count(), live.used()));
+            }
+            CmdFrame::release(&mut frame);
+            CmdFrame::release(&mut frame);
+            if live.ref_count() != base_refs || live.used() != base_used {
+                return Err(format!("refs {} base {base_refs} used {} base {base_used}", live.ref_count(), live.used()));
+            }
+        }
+        let mut content = std::vec::Vec::new();
+        for _ in 0..4000 { content.extend_from_slice(b"a\n"); }
+        let mut seen = [0usize; 3];
+        for (slot, ending) in seen.iter_mut().zip(0..3u8) {
+            let sh = shell(&[(b"/w/f", content.as_slice())], &[]);
+            let opts = Opts { script: b"sed -i 's/a/b/' /w/f", ..Opts::default() };
+            let mut f = Fiber::spawn(sh, None, &opts).map_err(|e| format!("{e:?}"))?;
+            let live = f.live_budget().clone();
+            if ending == 0 {
+                loop {
+                    match f.run(1) {
+                        Step::Done(r) => {
+                            if r.exit != 0 { return Err(format!("exit {}", r.exit)); }
+                            break;
+                        }
+                        Step::OutOfFuel => {}
+                        Step::Host { .. } => return Err("unexpected host".into()),
+                    }
+                }
+            } else {
+                let mut suspended = false;
+                for _ in 0..100_000 {
+                    match f.run(1) {
+                        Step::OutOfFuel => {
+                            if f.active.is_some() { suspended = true; break; }
+                        }
+                        Step::Done(_) => break,
+                        Step::Host { .. } => return Err("unexpected host".into()),
+                    }
+                }
+                if !suspended { return Err("never suspended".into()); }
+                if ending == 1 { let _ = f.cancel(crate::fiber::CancelReason::Aborted); }
+            }
+            drop(f);
+            *slot = live.ref_count();
+        }
+        if seen != [1, 1, 1] { return Err(format!("refs completed {} cancelled {} dropped {}", seen[0], seen[1], seen[2])); }
+        Ok(())
+    }
 }
