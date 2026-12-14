@@ -1,22 +1,26 @@
-# Lot BC-2a — instrumenter and map reader (`spike/sz-bc2a`)
+# Lot BC-2b — reducer, areas, retention, closure, stub (`spike/sz-bc2b`)
 
-**This branch file declares lot BC-2a.** The block after the rule is the inherited record of lot BC-0,
-the base of this branch (`0bd86bfc78`); the scope and the plan below replace theirs for this lane.
+**This branch file declares lot BC-2b.** The block after the rule is the inherited record of lot BC-0
+(`0bd86bfc78`); BC-2a, merged at `1c6804eb32`, declared its scope there. The scope and the plan below
+replace it for this lane.
 
 ## Objective
-Build lot BC-2a of `spec/lots/SZ-BC.md` revision 7 (§7.2): the instrumenter with its coverage and
-counting modes, and the map reader, as §5.2 steps 1 and 2 specify. Node built-ins only; no reference
-source is read (clean room, §1); nothing under `kernel/` changes, so the shipped build is byte-identical
-by construction (PT5) and the exit gate needs no Rust build.
+Build lot BC-2b of `spec/lots/SZ-BC.md` revision 7 (§7.2): the reducer of §5.2 steps 3 to 7 — the cut of
+one area at the leaders that never ran, the retention set `R` as one exported `funcref` table, the closure
+rule with its committed pin list, and the stub. Node built-ins only; no reference source is read (clean
+room, §1); nothing under `kernel/` changes, so the shipped build is byte-identical by construction (PT5).
+The areas are the table of the BC-0 record below, read in the order `A_prog`, `A_new`, `A_old`, `A_cmd`,
+`A_eng`, `A_abi`, where the first matching row wins; `A_x` needs the call graph of a command and is left
+to the chain build (§5.2, BC-8b).
 
 ## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**: `BRANCH.md`, `proto/bc/tools/**` (instruction scan,
-  instrumenter, map reader), `proto/bc/test/**` (the `node:test` suite and its hand-built modules),
-  `proto/bc/reports/**` (the lot report).
+- **Allowed Paths (implementation scope)**: `BRANCH.md`, `proto/bc/tools/**` (the section writer shared
+  with BC-2a, the structure tokens of the scan, the reducer, the `C[A]` runner), `proto/bc/test/**` (the
+  `node:test` suite), `proto/bc/reports/**` (the lot report and the pin list).
 - **Forbidden Paths (must not change in this branch)**: `kernel/**`, `Cargo.toml`, `wit/**`, `host/**`;
   `Makefile`, `package.json`, `LICENSE`, `size-budget.json`, `.githooks/**`, `.github/workflows/**`;
   `tools/**`, `bench/**`, `test/**`, `types/**` (read-only for this lot, §8).
-- **Conditional Paths**: none planned; touching one stops the lot and needs `BC2a-EXn` with reason,
+- **Conditional Paths**: none planned; touching one stops the lot and needs `BC2b-EXn` with reason,
   impact and rollback, declared in `## Feedback Loop` first.
 - **Exceptions**: none.
 
@@ -25,10 +29,17 @@ by construction (PT5) and the exit gate needs no Rust build.
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
 ## Plan / Todo (this lot)
-- [x] **Lot 1 — Instrumenter** (§5.2 step 1): the leader scan, coverage mode, counting mode.
-- [x] **Lot 2 — Map reader** (§5.2 steps 2 and 4): the name and ordinal map, the union, `W`.
-- [x] **Lot 3 — Exit gate** (§7.2): `node --test proto/bc/test/instrument.test.mjs`.
-- [x] **Lot 4 — Report** (`proto/bc/reports/bc-2a.md`): sizes, deviations, the points met.
+- [x] **Lot 1 — Areas and sequences** (§5.2 step 3): the `AREA` table, `relative`, the sequence model, the
+  cut of one area at the first leader that never ran.
+- [x] **Lot 2 — Retention set** (§5.2 step 4): `R` outside `A_old` and `A_new` as one exported funcref table
+  (PT16), identical byte for byte in every module.
+- [x] **Lot 3 — Closure rule and pin list** (§5.2 step 5): the diagnostic twin, the committed `pins.json`,
+  three repetitions and sixteen pinned leaders at most.
+- [x] **Lot 4 — Stub and runner** (§5.2 steps 6 and 7): `stripCustom`, the shipped `wasm-opt` arguments, the
+  `wasm-tools` validation, the `C[A]` runner.
+- [x] **Lot 5 — Exit gate** (§7.2): `node --test` on hand-built modules, then `C[A]` valid and equal to the
+  twin on corpus A under the four slicings.
+- [x] **Lot 6 — Report** (`proto/bc/reports/bc-2b.md`).
 
 ---
 
