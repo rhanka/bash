@@ -441,7 +441,10 @@ impl Fiber {
         }
         // Parse the joined text before entering it (B3): a parser failure
         // terminates or is contained like the reference; a lexer failure
-        // falls back to executing the unexpanded word.
+        // falls back to executing the unexpanded word. Either failure is
+        // reported only after the depth cap (V76), while an entered
+        // expansion still defers that cap to `enter_alias`, after its
+        // redirections have succeeded.
         {
             let fast = text.is_ascii()
                 && !text.contains(&b'\n')
@@ -470,8 +473,12 @@ impl Fiber {
                     Ok(_) => {}
                     Err(super::syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
                     Err(super::syntax::Error::Work) => return Err(Fail::Work),
-                    Err(super::syntax::Error::Lexer { .. }) => return Ok(AliasPrepOutcome::Prep(AliasPrep::Rejected)),
+                    Err(super::syntax::Error::Lexer { .. }) => {
+                        self.alias_depth_check(&depth_name)?;
+                        return Ok(AliasPrepOutcome::Prep(AliasPrep::Rejected));
+                    }
                     Err(super::syntax::Error::Parser { line, col, message }) => {
+                        self.alias_depth_check(&depth_name)?;
                         self.alias_syntax_fail(line, col, &message)?;
                         return Ok(AliasPrepOutcome::Aborted);
                     }
