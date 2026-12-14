@@ -538,7 +538,16 @@ mod tests {
 
     /// Renders a hand-built change list, so a coalesced hunk can exceed the grouping record budget.
     fn run_hunks(a: &[u8], b: &[u8], chg: &[u64], style: Style) -> Result<(Vec<u8>, u64), std::string::String> {
-        let mut f = fiber_with(0, &[], |_| Ok(()))?;
+        let (out, _, st, lim, work) = run_hunks_at(a, b, chg, style, 200_000, &[])?;
+        chk(st == Status::Completed && lim.is_none(), "coalesced hunk completes")?;
+        Ok((out, work))
+    }
+
+    /// `run_hunks` under an explicit fuel slice and limit overrides, reporting exit, status and limit.
+    fn run_hunks_at(
+        a: &[u8], b: &[u8], chg: &[u64], style: Style, fuel: u64, ov: &[(&str, u64)],
+    ) -> Result<(Vec<u8>, i32, Status, Option<std::string::String>, u64), std::string::String> {
+        let mut f = fiber_with(0, ov, |_| Ok(()))?;
         let mut sides = [side(&f, b"old")?, side(&f, b"new")?];
         sides[0].data.try_append(a).map_err(|e| std::format!("{e:?}"))?;
         sides[1].data.try_append(b).map_err(|e| std::format!("{e:?}"))?;
@@ -547,12 +556,11 @@ mod tests {
         let opts = RenderOpts { style, brief: false, report_identical: false, equal: chg.is_empty() };
         let frame = Hunks(Some(sides), DiffPrep::new(f.live_budget()), changes, DiffRender::new(f.live_budget(), opts), false);
         let before = f.work.get();
-        let (_, st, lim, _) = run_frame(&mut f, frame, 200_000)?;
-        chk(st == Status::Completed && lim.is_none(), "coalesced hunk completes")?;
+        let (exit, st, lim, _) = run_frame(&mut f, frame, fuel)?;
         let work = f.work.get() - before;
         let mut out = Vec::new();
         f.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
-        Ok((out, work))
+        Ok((out, exit, st, lim, work))
     }
 
     #[test]
@@ -583,6 +591,28 @@ mod tests {
         chk(outu.iter().filter(|b| **b == b'@').count() == 4, "hunk header once")?;
         let linesu = outu.iter().filter(|b| **b == b'\n').count() as u64;
         chk(worku >= base + 300 + linesu, &std::format!("grouping charges one unit per merged replacement: work={worku} base={base} lines={linesu}"))
+    }
+
+    #[test]
+    fn render_hunk_setup_charged_once_per_hunk() -> TRes {
+        let (mut old, mut new, mut chg) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..300u64 {
+            old.extend_from_slice(std::format!("o{i}\nkeep\n").as_bytes());
+            new.extend_from_slice(std::format!("n{i}\nkeep\n").as_bytes());
+            chg.extend_from_slice(&[2 * i, 2 * i + 1, 2 * i, 2 * i + 1]);
+        }
+        let (want, ex, st, lim, work) = run_hunks_at(&old, &new, &chg, Style::Unified, 200_000, &[])?;
+        chk(ex == 1 && st == Status::Completed && lim.is_none(), "uncapped crowded hunk completes")?;
+        chk(want.starts_with(b"--- old\n+++ new\n@@ -1,600 +1,600 @@\n-o0\n+n0\n keep\n"), "recorded unified header")?;
+        chk(want.ends_with(b"+n299\n keep\n") && want.iter().filter(|b| **b == b'@').count() == 4, "one hunk")?;
+        let cap = [("maxWorkUnits", work)];
+        for fuel in [200_000u64, 1] {
+            let (out, ex_f, st_f, lim_f, work_f) = run_hunks_at(&old, &new, &chg, Style::Unified, fuel, &cap)?;
+            chk(ex_f == 1 && st_f == Status::Completed && lim_f.is_none() && work_f == work,
+                &std::format!("fuel {fuel}: exit={ex_f} st={st_f:?} lim={lim_f:?} work={work_f} capped={work}"))?;
+            chk(out == want, &std::format!("fuel {fuel}: rendered bytes differ from the uncapped run"))?;
+        }
+        Ok(())
     }
 
     #[test]
