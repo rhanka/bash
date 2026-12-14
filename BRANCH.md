@@ -37,3 +37,6 @@ Implement and register `xargs` (L9a-2 slice S4) on top of S1–S3's same-fiber `
   - [x] Implement `kernel/src/cmd/xargs.rs` with bounded scanner, `-0`/`-d`/`-I`/`-n`/`-P`/`-t`/`-r`/`--help`, and register `SPEC`.
 - [x] **Lot 2 — Unit tests, parity, registry updates & size gate**
   - [x] Add unit tests (`cmd::cmd_xargs::tests`, 0 new panic sites), `test/parity/l9a2-s4.test.mjs`, update registry assertions, verify `size-gate.mjs` (`540462` -> `544231` B core gzip / `+3769 B`, `544256` B in named build gate, `R4=3573/3599`, `r1=42/49`, `r3=41/61`, `r5=0/6`, `r6=21/21`, `r10=266/266`), and confirm `origin/main` already merged.
+
+## Review Log
+- `review-175-r1-gpt` (CHANGES-REQUIRED, 2 blocking findings). `P1-01`: multi-byte delimiter comparisons now run in charged, resumable 64-byte windows (`match_delim`, fee per window, `should_yield` between windows). `P1-02`: `-I` searches and substitutions, initial-argument copies and verbose lines are charged per slice and staged across resumptions (`replace_batch`, `fill_args`, `dispatch`), with a `fill_args` bug fix for multi-item batches. Regression tests: `xargs_delim_windows_are_charged_and_resumable`, `xargs_replace_and_verbose_charge_searches_and_resume` (both fail on the round-1 code); oracle cases `16`/`17` replay green. Core gzip `544231 -> 544319` B, R4 panic sites `3573/3599` unchanged.
