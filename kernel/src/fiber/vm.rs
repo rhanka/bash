@@ -492,6 +492,10 @@ const N_LOOK: u8 = 2;
 const N_POST: u8 = 3;
 /// Restore the wrapper's state and resume it.
 pub(super) const N_END: u8 = 4;
+/// Terminal phase for a marker that never entered a child scope (a script file that could not
+/// be opened): restore nothing and take nothing from `nested_state`, whose top belongs to the
+/// enclosing shell.
+pub(super) const N_UNENTERED: u8 = 5;
 
 struct StageEnd {
     env: Env,
@@ -3913,10 +3917,14 @@ impl Fiber {
         script: u8,
         phase: u8,
     ) -> Result<(), Fail> {
-        if let Some(top) = self.vm.nested_state.last_mut() {
-            top.nested_search = search;
-            top.nested_env = env;
-            top.nested_stdin = stdin;
+        // At `N_INIT` no child scope exists yet (the file loader parks here): the top of
+        // `nested_state` is the enclosing shell's save, so the fields ride on the frame only.
+        if phase != N_INIT {
+            if let Some(top) = self.vm.nested_state.last_mut() {
+                top.nested_search = search;
+                top.nested_env = env;
+                top.nested_stdin = stdin;
+            }
         }
         self.vm.frames.try_push(Frame::Nested { frame, argv, name, source, io, empty, depth, script, phase })?;
         Ok(())
@@ -4063,8 +4071,9 @@ impl Fiber {
             return Err(Fail::Unsupported("nested: boundary lost"));
         };
         // Past `N_INIT` the wrapper's env, stdin and search were parked on the saved scope
-        // at the top of `nested_state`; take them back for this slice.
-        let (mut env, mut stdin, mut search) = if phase == N_INIT {
+        // at the top of `nested_state`; take them back for this slice. A marker that never
+        // entered a scope (`N_UNENTERED`) owns no save there, so it takes nothing.
+        let (mut env, mut stdin, mut search) = if phase == N_INIT || phase == N_UNENTERED {
             (None, None, PathSearch::default())
         } else {
             match self.vm.nested_state.last_mut() {
