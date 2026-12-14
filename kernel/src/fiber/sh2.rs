@@ -354,7 +354,7 @@ impl Vm {
     }
     #[cfg(not(feature = "sh2-b"))]
     fn check_echo_options(&self, limit: usize, work: &mut u64) -> ShRes<()> {
-        let mut next = Some(self.pc);
+        let mut pc = self.pc;
         let mut pending = KVec::new_in(&self.budget);
         for &word in self.stack.iter() {
             work_ok(work, 1)?;
@@ -362,53 +362,58 @@ impl Vm {
             pending.try_push(self.get_str(value.sref)?)?;
         }
         let mut assignments = KVec::new_in(&self.budget);
-        let mut seen = KVec::new_in(&self.budget);
         let mut branches = KVec::new_in(&self.budget);
-        // Check both outcomes without invoking commands. Keep assignments from
-        // different paths separate and stop revisiting identical loop states.
+        let mut success = Some(self.last == 0);
+        // A jump preserves the tested status. Only a call to the service can
+        // make the next status unknown, and each resulting path keeps its own variables.
         loop {
             work_ok(work, 1)?;
-            let Some(pc) = next else {
-                let Some((target, index)) = branches.pop() else { return Ok(()); };
-                let (_, words, vars): &(usize, KVec<&[u8]>, KVec<(&[u8], &[u8])>) =
-                    seen.get(index).ok_or(err(E_SYNTAX))?;
-                pending.clear();
-                pending.try_extend_from_slice(words)?;
-                assignments.clear();
-                assignments.try_extend_from_slice(vars)?;
-                next = Some(target);
+            if pc >= limit {
+                let Some((target, words, vars, taken_status)) = branches.pop() else { return Ok(()); };
+                pending = words;
+                assignments = vars;
+                success = Some(taken_status);
+                pc = target;
                 continue;
-            };
-            if pc >= limit { next = None; continue; }
+            }
             let kind = at(&self.code, pc)?;
             let start = nx(pc)?;
-            if kind == OP_NOT { next = Some(start); continue; }
+            if kind == OP_NOT {
+                success = success.map(|ok| !ok);
+                pc = start;
+                continue;
+            }
             let end = start.checked_add(4).ok_or(err(E_WORK))?;
             let [a, b, c, d] = *sl(&self.code, start, end)? else { return Err(err(E_SYNTAX)); };
             let operand = u32::from_le_bytes([a, b, c, d]);
-            next = Some(end);
+            pc = end;
             match kind {
                 OP_CHECK => {}
-                OP_JMP => next = Some(operand as usize),
+                OP_JMP => pc = operand as usize,
                 OP_JZ | OP_JNZ => {
-                    work_ok(work, (seen.len() + pending.len() + assignments.len()) as u64)?;
-                    if seen.iter().any(|(pc, words, vars)| *pc == end && *words == pending && *vars == assignments) {
-                        next = None;
-                        continue;
+                    let taken_status = kind == OP_JZ;
+                    match success {
+                        Some(ok) if ok == taken_status => pc = operand as usize,
+                        Some(_) => {}
+                        None => {
+                            work_ok(work, (pending.len() + assignments.len()) as u64)?;
+                            let mut words = KVec::new_in(&self.budget);
+                            words.try_extend_from_slice(&pending)?;
+                            let mut vars = KVec::new_in(&self.budget);
+                            vars.try_extend_from_slice(&assignments)?;
+                            branches.try_push((operand as usize, words, vars, taken_status))?;
+                            success = Some(!taken_status);
+                        }
                     }
-                    let mut words = KVec::new_in(&self.budget);
-                    words.try_extend_from_slice(&pending)?;
-                    let mut vars = KVec::new_in(&self.budget);
-                    vars.try_extend_from_slice(&assignments)?;
-                    branches.try_push((operand as usize, seen.len()))?;
-                    seen.try_push((end, words, vars))?;
                 }
                 OP_STR => pending.try_push(self.get_str(operand)?)?,
                 OP_VAR => {
                     let name = self.get_str(operand)?;
                     // A command's status and the positional count are decimal strings.
                     let value: &[u8] = if matches!(name, b"?" | b"#") { b"0" } else {
-                        work_ok(work, assignments.len() as u64)?;
+                        let comparisons = (assignments.len() + self.ekeys.len()) as u64;
+                        let ticks = name.len().div_ceil(256).max(1) as u64;
+                        work_ok(work, comparisons.checked_mul(ticks).ok_or(err(E_WORK))?)?;
                         assignments.iter().find_map(|&(key, value)| (key == name).then_some(value))
                             .or_else(|| self.env_get(name)).unwrap_or(b"")
                     };
@@ -417,7 +422,8 @@ impl Vm {
                 OP_SET => {
                     let value = pending.pop().ok_or(err(E_SYNTAX))?;
                     let name = self.get_str(operand)?;
-                    work_ok(work, assignments.len() as u64)?;
+                    let ticks = name.len().div_ceil(256).max(1) as u64;
+                    work_ok(work, (assignments.len() as u64).checked_mul(ticks).ok_or(err(E_WORK))?)?;
                     match assignments.iter_mut().find(|(key, _)| *key == name) {
                         Some((_, old)) => *old = value,
                         None => assignments.try_push((name, value))?,
@@ -425,9 +431,13 @@ impl Vm {
                 }
                 OP_CALL => {
                     let first = pending.len().checked_sub(operand as usize).ok_or(err(E_SYNTAX))?;
-                    if let Some([cmd, arg, ..]) = pending.get(first..) {
-                        if *cmd == b"echo" && is_echo_option(arg) { return Err(err(E_UNSUPPORTED)); }
-                    }
+                    let args = pending.get(first..).ok_or(err(E_SYNTAX))?;
+                    success = match args {
+                        [b"echo", arg, ..] if is_echo_option(arg) => return Err(err(E_UNSUPPORTED)),
+                        [] | [b"echo" | b"true" | b"pwd", ..] => Some(true),
+                        [b"false", ..] => Some(false),
+                        _ => None,
+                    };
                     pending.truncate(first);
                 }
                 _ => return Err(err(E_SYNTAX)),
@@ -1081,6 +1091,33 @@ mod tests {
     #[test]
     fn stage_a_keeps_earlier_statement_output() -> ShRes<()> {
         rejects_after("opt=-n; echo before; true || opt=plain; echo \"$opt\" hi", b"before\n")
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    #[test]
+    fn stage_a_rejects_a_later_statement_at_entry() -> ShRes<()> {
+        rejects_after("opt=-n\necho before\necho \"$opt\" hi", b"before\n")?;
+        rejects_after("echo before; echo -n hi", b"before\n")
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    #[test]
+    fn stage_a_follows_reachable_list_paths() -> ShRes<()> {
+        want("opt=-n\necho before && opt=plain && echo \"$opt\" hi", 0, b"before\nplain hi\n")?;
+        want("false && echo -n hi ||\n  echo ok", 0, b"ok\n")?;
+        want("opt=-n; absent && opt=plain && echo \"$opt\" hi", 1, b"")?;
+        want("if false; then echo -n hi; else echo ok; fi", 0, b"ok\n")
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    #[test]
+    fn stage_a_keeps_conditional_assignment_work_local() -> ShRes<()> {
+        want(
+            "true && a=x; true && b=x; true && c=x\n\
+             true && d=x; true && e=x; true && f=x\n\
+             true && g=x; true && h=x; true && i=x\n\
+             true && j=x; true && k=x; true && l=x\n\
+             echo ok",
+            0,
+            b"ok\n",
+        )
     }
     #[test]
     fn caps_are_results() -> ShRes<()> {
