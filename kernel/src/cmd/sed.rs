@@ -83,8 +83,11 @@ struct Owned {
     look: KBytes,
     /// `-i` suffix, literally as typed (§5.1, `P-L13-12`).
     suffix: KBytes,
-    /// Program file index to slot or stream sink, then one slot per normalized name (§5.5).
+    /// Program file index to its `w`, `W` or `s///w` destination: a slot or a stream sink, then one
+    /// slot per normalized name (§5.5).
     keys: KVec<u32>,
+    /// Program file index to the slot its `r`/`R` reads, `u32::MAX` when the name owns no slot (§5.5).
+    aids: KVec<u32>,
     norms: KVec<KBytes>,
     spells: KVec<KBytes>,
     kinds: KVec<u8>,
@@ -185,6 +188,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         look: KBytes::new_in(&budget),
         suffix: KBytes::new_in(&budget),
         keys: KVec::new_in(&budget),
+        aids: KVec::new_in(&budget),
         norms: KVec::new_in(&budget),
         spells: KVec::new_in(&budget),
         kinds: KVec::new_in(&budget),
@@ -398,19 +402,21 @@ impl Frame {
             return Ok(Some(CmdPoll::Done(1)));
         }
         let keys = core::mem::replace(&mut self.owned.keys, KVec::new_in(ctx.live_budget()));
+        let aids = core::mem::replace(&mut self.owned.aids, KVec::new_in(ctx.live_budget()));
         {
             let owned = &mut *self.owned;
             let budget = ctx.live_budget().clone();
-            owned.machine.fill(&budget, &owned.prog, empty_re, max_iterations, keys, slots)?;
+            owned.machine.fill(&budget, &owned.prog, empty_re, max_iterations, keys, aids, slots)?;
             owned.machine.set_in_place(self.in_place);
         }
         self.phase = Phase::Prepare;
         Ok(None)
     }
 
-    /// Resolves the `r`, `R`, `w`, `W` and `s///w` names: one slot per normalized path (§5.5).
-    /// A write destination gets its slot in the order the program first writes it, so the slot order
-    /// is the finalization order (§5.5). Consumes the file table, which nothing reads once the slots exist.
+    /// Resolves the `r`, `R`, `w`, `W` and `s///w` names: one slot per normalized path (§5.5), and a
+    /// read key and a write key per file-table entry, which a stream destination separates. A write
+    /// destination gets its slot in the order the program first writes it, so the slot order is the
+    /// finalization order (§5.5). Consumes the file table, which nothing reads once the slots exist.
     #[inline(never)]
     fn build_slots(&mut self, ctx: &mut CmdCtx<'_>) -> Result<usize, Fail> {
         let files = core::mem::replace(&mut self.owned.prog.files, KVec::new_in(ctx.live_budget()));
@@ -427,8 +433,10 @@ impl Frame {
             }
         }
         let mut keys = KVec::new_in(ctx.live_budget());
+        let mut aids = KVec::new_in(ctx.live_budget());
         for _ in 0..files.len() {
             keys.try_push(u32::MAX)?;
+            aids.try_push(u32::MAX)?;
         }
         for index in 0..self.owned.prog.cmds.len() {
             let file = match self.owned.prog.cmds.get(index).map(|cmd| &cmd.op) {
@@ -440,29 +448,36 @@ impl Frame {
                 continue;
             }
             let used = uses.get(file as usize).copied().unwrap_or(0);
-            let slot = self.slot(ctx, name_of(&files, file), used)?;
+            let (write, read) = self.slot(ctx, name_of(&files, file), used)?;
             if let Some(cell) = keys.get_mut(file as usize) {
-                *cell = slot;
+                *cell = write;
+            }
+            if let Some(cell) = aids.get_mut(file as usize) {
+                *cell = read;
             }
         }
         for index in 0..files.len() {
             if keys.get(index) == Some(&u32::MAX) {
                 let used = uses[index];
-                let slot = self.slot(ctx, name_of(&files, index as u32), used)?;
+                let (write, read) = self.slot(ctx, name_of(&files, index as u32), used)?;
                 if let Some(cell) = keys.get_mut(index) {
-                    *cell = slot;
+                    *cell = write;
+                }
+                if let Some(cell) = aids.get_mut(index) {
+                    *cell = read;
                 }
             }
         }
         self.owned.keys = keys;
+        self.owned.aids = aids;
         Ok(self.owned.norms.len())
     }
 
-    /// The slot of one name, merging spellings of the same normalized path (§5.5). A NUL names no
-    /// path, a write to a normalized `/dev/stdout` or `/dev/stderr` is a stream, and each lookup
-    /// comparison is work (§4.3.1).
+    /// The write and read keys of one name, merging spellings of the same normalized path (§5.5). A
+    /// NUL names no path, a write to a normalized `/dev/stdout` or `/dev/stderr` is a stream, and each
+    /// lookup comparison is work (§4.3.1).
     #[inline(never)]
-    fn slot(&mut self, ctx: &mut CmdCtx<'_>, name: &[u8], used: u8) -> Result<u32, Fail> {
+    fn slot(&mut self, ctx: &mut CmdCtx<'_>, name: &[u8], used: u8) -> Result<(u32, u32), Fail> {
         let owned = &mut *self.owned;
         let norm = match (name.contains(&0), ctx.vfs().resolve(ctx.cwd(), name)) {
             (false, Ok(path)) => path,
@@ -471,30 +486,37 @@ impl Frame {
                 owned.norms.try_push(KBytes::new_in(ctx.live_budget()))?;
                 owned.spells.try_push(bytes_of(ctx, name)?)?;
                 owned.kinds.try_push(used | KIND_BROKEN)?;
-                return Ok(slot);
+                return Ok((slot, slot));
             }
         };
-        if used & KIND_WRITE != 0 {
-            match norm.as_slice() {
-                b"/dev/stdout" => return Ok(exec::SINK_OUT),
-                b"/dev/stderr" => return Ok(exec::SINK_ERR),
-                _ => {}
-            }
+        let sink = match norm.as_slice() {
+            b"/dev/stdout" if used & KIND_WRITE != 0 => Some(exec::SINK_OUT),
+            b"/dev/stderr" if used & KIND_WRITE != 0 => Some(exec::SINK_ERR),
+            _ => None,
+        };
+        // A stream destination reaches no file, so it owns no slot and nothing truncates or finalizes
+        // that path; a read of the same name still reads the volume entry (`P-L13-15`, `P-L13-16`).
+        let kinds = match sink {
+            Some(_) => used & KIND_READ,
+            None => used,
+        };
+        if kinds == 0 {
+            return Ok((sink.unwrap_or(u32::MAX), u32::MAX));
         }
         for i in 0..owned.norms.len() {
             ctx.charge_work(1)?;
             if owned.norms[i].as_slice() == norm.as_slice() {
                 if let Some(kind) = owned.kinds.get_mut(i) {
-                    *kind |= used;
+                    *kind |= kinds;
                 }
-                return Ok(i as u32);
+                return Ok((sink.unwrap_or(i as u32), i as u32));
             }
         }
         let slot = owned.norms.len() as u32;
         owned.norms.try_push(norm)?;
         owned.spells.try_push(bytes_of(ctx, name)?)?;
-        owned.kinds.try_push(used)?;
-        Ok(slot)
+        owned.kinds.try_push(kinds)?;
+        Ok((sink.unwrap_or(slot), slot))
     }
 
     /// §5.1: a NUL in a `w` name is a prepare error, before the first operand is edited (§5.5): no path
@@ -1182,6 +1204,8 @@ impl Frame {
         owned.norms.shrink_to_fit();
         owned.keys.clear();
         owned.keys.shrink_to_fit();
+        owned.aids.clear();
+        owned.aids.shrink_to_fit();
         owned.kinds.clear();
         owned.kinds.shrink_to_fit();
         if let Some(inputs) = owned.inputs.as_mut() {
@@ -1321,6 +1345,12 @@ mod tests {
         };
         let text = |v: std::vec::Vec<u8>| std::string::String::from_utf8_lossy(&v).into_owned();
         (r.exit, text(out), text(err))
+    }
+
+    /// Writes `path` once the shell exists: `Shell::create` lays the `/dev` entries out empty.
+    fn seed(sh: &KRc<Shell>, path: &[u8], data: &[u8]) {
+        let op = Op::WriteFile { path, data, offset: Some(0), truncate: true, mode: None, mtime_ms: None };
+        let _ = sh.root.op(op);
     }
 
     fn check(sh: &KRc<Shell>, rows: &[(&str, i32, &str, &str)]) {
@@ -1678,7 +1708,7 @@ mod tests {
     }
 
     /// Only a write use of a normalized `/dev/stdout` or `/dev/stderr` is a stream; a read of the
-    /// same path is the volume entry (`P-L13-15`, `P-L13-16`).
+    /// same path is the volume entry (`P-L13-15`, `P-L13-16`), and the two uses keep separate keys.
     #[test]
     fn stream_writes_key_on_the_normalized_path() {
         check(&shell(FILES, &[]), &[
@@ -1687,6 +1717,24 @@ mod tests {
 ("printf 'a\n' > f; sed -n 'w /dev/./stdout' f; cat /dev/stdout", 0, "a\n", ""),
 ("printf 'a\n' > f; sed 'r /dev/stdout' f", 0, "a\n", ""),
 ("printf 'a\n' > f; sed 'r /dev/./stdout' f", 0, "a\n", ""),
+        ]);
+        // A read and a write of one spelling: the write reaches the stream, the read the volume
+        // entry. The layout clears `/dev` at creation, so the entries are written once it exists.
+        let dev = shell(FILES, &[]);
+        for path in [b"/dev/stdout".as_slice(), b"/dev/stderr"] {
+            seed(&dev, path, b"extra\n");
+        }
+        check(&dev, &[
+("printf 'a\n' > f; sed -e 'r /dev/stdout' -e 'w /dev/stdout' f; cat /dev/stdout", 0, "a\na\nextra\nextra\n", ""),
+("printf 'a\n' > f; sed -e 'r /dev/./stdout' -e 'w /dev/stdout' f", 0, "a\na\nextra\n", ""),
+("printf 'a\n' > f; sed -e 'r /dev/./stdout' -e 'w /dev/./stdout' f", 0, "a\na\nextra\n", ""),
+("printf 'a\n' > f; sed -n -e 's/a/b/w /dev/stderr' -e 'R /dev/stderr' f; cat /dev/stderr", 0, "extra\nextra\n", "b\n"),
+        ]);
+        // Both spellings of a source still share one `R` cursor, as for any normalized name (§5.5).
+        let lines = shell(FILES, &[]);
+        seed(&lines, b"/dev/stdout", b"e1\ne2\n");
+        check(&lines, &[
+("printf 'a\nb\n' > f; sed -n -e 'R /dev/stdout' -e 'R /dev/./stdout' f", 0, "e1\ne2\n", ""),
         ]);
     }
 

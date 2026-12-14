@@ -47,8 +47,10 @@ pub(crate) struct Machine {
     pub(crate) cursors: KVec<u64>,
     /// Deferred `w`, `W` and `s///w` output, per file-table slot (§5.5).
     pub(crate) writes: KVec<KBytes>,
-    /// Program file index to file-table slot, after alias merging (§5.5).
+    /// Program file index to its `w`, `W` or `s///w` destination: a slot or a stream sink (§5.5).
     pub(crate) keys: KVec<u32>,
+    /// Program file index to the slot its `r`/`R` reads, `u32::MAX` when the name owns no slot (§5.5).
+    pub(crate) aids: KVec<u32>,
     /// `w /dev/stdout` text while `-i` turns `out` into the file buffer (§5.5).
     pub(crate) streams: KChunks,
     pub(crate) in_place: bool,
@@ -85,6 +87,7 @@ impl Machine {
             cursors: KVec::new_in(b),
             writes: KVec::new_in(b),
             keys: KVec::new_in(b),
+            aids: KVec::new_in(b),
             streams: KChunks::new_in(b),
             in_place: false,
             operand: u32::MAX,
@@ -100,6 +103,7 @@ impl Machine {
         empty_re: u32,
         max_iterations: u64,
         keys: KVec<u32>,
+        aids: KVec<u32>,
         slots: usize,
     ) -> Result<(), Fail> {
         for cmd in p.cmds.iter() {
@@ -114,6 +118,7 @@ impl Machine {
             self.writes.try_push(KBytes::new_in(b))?;
         }
         self.keys = keys;
+        self.aids = aids;
         self.empty_re = empty_re;
         self.quiet = p.quiet;
         self.max_iterations = max_iterations;
@@ -175,6 +180,8 @@ impl Machine {
         self.writes.shrink_to_fit();
         self.keys.clear();
         self.keys.shrink_to_fit();
+        self.aids.clear();
+        self.aids.shrink_to_fit();
         self.streams.clear();
     }
 
@@ -719,9 +726,10 @@ fn stream_out(ctx: &mut CmdCtx<'_>, m: &mut Machine, slot: u32, end: usize) -> R
     Ok(())
 }
 
-/// `r` queues the whole cached file, `R` its next line, shared per slot by its cursor (§5.5).
+/// `r` queues the whole cached file, `R` its next line, shared per slot by its cursor (§5.5). A read
+/// keys on its own slot, so a name that is also a stream destination still reads the volume entry.
 fn read_file(ctx: &mut CmdCtx<'_>, m: &mut Machine, file: u32, all: bool) -> Result<(), Fail> {
-    let Some(&slot) = m.keys.get(file as usize) else { return Ok(()) };
+    let Some(&slot) = m.aids.get(file as usize) else { return Ok(()) };
     if slot >= SINK_ERR {
         return Ok(());
     }
