@@ -3,7 +3,7 @@
   "title": "div exec builtin inner failure",
   "tags": ["l6a-3"],
   "capture": {"coverage":true},
-  "divergence": "V64",
+  "divergence": "V77",
   "files": {"/w/.keep":""},
   "steps": [
     {"script":"shopt -s execfail; exec builtin nosuch; echo after:$?","cwd":"/w"},

@@ -28,7 +28,7 @@ static BUILTIN_FLAGS: [u8; BUILTIN_COUNT] = [
     PRE, PRE, PRE, PRE,                                                // 24..27: mapfile readarray declare typeset
     PRE | SP | PS, POST, POST, POST,                                   // 28..31: readonly let command shopt
     POST | SP, POST, POST, EXT,                                        // 32..35: exec test [ echo
-    EXT, EXT, EXT, EXT,                                                // 36..39: printf pwd alias unalias
+    EXT, EXT, POST, POST,                                               // 36..39: printf pwd alias unalias
     POST, POST, EXT, EXT,                                              // 40..43: type hash ulimit umask
     POST | SP | PS, EXT, POST, EXT,                                    // 44..47: trap times wait kill
     EXT, EXT, EXT, EXT,                                                // 48..51: jobs fg bg disown

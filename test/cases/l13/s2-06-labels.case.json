@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-06-labels",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed ':;p' a.txt"
+    },
+    {
+      "script": "sed ':a;:a;p' a.txt"
+    },
+    {
+      "script": "sed 'b nowhere' a.txt"
+    },
+    {
+      "script": "sed -n 'b a b;p' a.txt"
+    },
+    {
+      "script": "sed -n ': a ;p' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "label definition, duplicates and unknown labels"
+}

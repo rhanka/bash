@@ -1,6 +1,6 @@
 // `sed` (spec L13 §5): options, script assembly, the resumable frame and all I/O.
 use super::sed_core::exec::{Machine, Step};
-use super::sed_core::{exec, parse, Program};
+use super::sed_core::{exec, parse, Program, ReadNext};
 use core::mem::ManuallyDrop;
 
 use super::support::lines::{LineOut, LineScan, LineStep};
@@ -70,6 +70,8 @@ struct Frame {
     active: bool,
     /// `$` for the running cycle, fixed when it started.
     at_last: bool,
+    /// The read the program is waiting for (§5.4).
+    pending: ReadNext,
     written: u64,
 }
 
@@ -92,6 +94,11 @@ impl Owned {
     /// Runs the program until the cycle ends.
     fn exec(&mut self, ctx: &mut CmdCtx<'_>, at_last: bool) -> Result<Step, Fail> {
         exec::run(ctx, &mut self.machine, &self.prog, &mut self.regexes, at_last)
+    }
+
+    /// `N`: appends the line the frame just read to the pattern space.
+    fn append_line(&mut self, ctx: &mut CmdCtx<'_>, line_no: u64, newline: bool) -> Result<(), Fail> {
+        exec::append_line(ctx, &mut self.machine, line_no, self.cur.as_slice(), newline)
     }
 }
 
@@ -131,6 +138,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         look_filled: false,
         active: false,
         at_last: false,
+        pending: ReadNext::Cycle,
         written: 0,
     };
     let outcome = frame.options(ctx, &args);
@@ -295,9 +303,12 @@ impl Frame {
         let Some(empty_re) = self.compile(ctx, mode)? else {
             return Ok(Some(CmdPoll::Done(1)));
         };
+        let max_iterations = crate::limits::index_of("maxSedIterations")
+            .and_then(|i| ctx.limits().vals.get(i).copied())
+            .unwrap_or(u64::MAX);
         {
             let owned = &mut *self.owned;
-            owned.machine.fill(&owned.prog, empty_re)?;
+            owned.machine.fill(&owned.prog, empty_re, max_iterations)?;
         }
         let operands = core::mem::replace(&mut self.owned.operands, KVec::new_in(ctx.live_budget()));
         let mut inputs = Inputs::new(ctx, "sed", operands, Dash::Stdin)?;
@@ -324,7 +335,10 @@ impl Frame {
         match parsed {
             Ok(()) => Ok(true),
             Err(parse::ParseFail::Diag(diag)) => {
-                support::write_stderr_parts(ctx, &[b"sed: ", diag.text.as_bytes(), diag.arg.as_slice(), b"\n"])?;
+                support::write_stderr_parts(
+                    ctx,
+                    &[b"sed: ", diag.text.as_bytes(), diag.arg.as_slice(), diag.suffix.as_bytes(), b"\n"],
+                )?;
                 Ok(false)
             }
             Err(parse::ParseFail::Tokens) => {
@@ -423,6 +437,15 @@ impl Frame {
                     }
                     if !self.look_ok {
                         self.phase = Phase::Flush;
+                        // `N` at the end of input prints the pattern once (§5.4).
+                        if self.pending == ReadNext::Append {
+                            if let Err(fail) = exec::finish_append(ctx, &mut self.owned.machine) {
+                                return match fail {
+                                    Fail::CmdLimit { .. } => limit_poll(ctx, fail),
+                                    other => Err(other),
+                                };
+                            }
+                        }
                         return self.step_flush(ctx);
                     }
                     self.owned.swap_cur_look();
@@ -444,9 +467,26 @@ impl Frame {
                 }
                 let next = self.owned.machine.line_no.saturating_add(1);
                 let newline = self.cur_nl;
-                self.owned.swap_cur_pattern();
+                match core::mem::replace(&mut self.pending, ReadNext::Cycle) {
+                    // A fresh cycle, `n` and `N` differ only in how the line joins the pattern (§5.4).
+                    ReadNext::Cycle => {
+                        self.owned.swap_cur_pattern();
+                        self.owned.machine.start_cycle(next, newline);
+                    }
+                    ReadNext::Replace => {
+                        self.owned.swap_cur_pattern();
+                        self.owned.machine.replace_line(next, newline);
+                    }
+                    ReadNext::Append => {
+                        if let Err(fail) = self.owned.append_line(ctx, next, newline) {
+                            return match fail {
+                                Fail::CmdLimit { .. } => limit_poll(ctx, fail),
+                                other => Err(other),
+                            };
+                        }
+                    }
+                }
                 self.cur_ok = false;
-                self.owned.machine.start_cycle(next, newline);
                 self.at_last = at_last;
                 self.active = true;
             }
@@ -457,7 +497,10 @@ impl Frame {
                 Err(e) => return Err(e),
             };
             match step {
-                Step::NeedLine => self.active = false,
+                Step::NeedLine(kind) => {
+                    self.pending = kind;
+                    self.active = false;
+                }
                 Step::Yield => return Ok(CmdPoll::Yield),
                 Step::Quit => {
                     self.active = false;
@@ -786,5 +829,98 @@ mod tests {
             ("sed p nofile a.txt", 1, "", "sed: nofile: No such file or directory\n"),
             ("sed p nofile nofile2", 1, "", "sed: nofile: No such file or directory\n"),
         ]);
+    }
+
+    /// §5.4/§5.7: the print of `N` at the end of input is a sed command limit, not a fatal one.
+    #[test]
+    fn append_eof_print_reports_the_command_limit() {
+        let sh = shell(&[(b"/w/f", b"abcd\n")], &[("maxStringLength", 4)]);
+        check(&sh, &[("sed N f", 126, "", "sed: sed: output size limit exceeded (4 bytes)\n")]);
+    }
+
+    /// §5.3: the `[0, 0]` interval of a step start is line 1, and line 1 is also its closing line.
+    #[test]
+    fn zero_bound_step_range_closes_on_line_one() {
+        check(&shell(FILES, &[]), &[
+            ("printf 'a\\nb\\n' | sed -n '0~2,0c X'", 0, "X\n", ""),
+            ("printf 'a\\nb\\nc\\n' | sed -n '0~2,0p'", 0, "a\n", ""),
+            ("printf 'a\\nb\\n' | sed '0~2,0d'", 0, "b\n", ""),
+        ]);
+    }
+
+    /// §4.3.1: the `h`/`g` copies, each `y` set scan and each label comparison charge work.
+    #[test]
+    fn s2_work_is_charged() {
+        crate::mem::testing::reset(CEIL);
+        let big = std::vec![b'x'; 1 << 20];
+        let hold = shell(&[(b"/w/l.txt", &big)], &[("maxWorkUnits", 12_000)]);
+        let (code, out, _) = run_fuel(&hold, "sed -n d l.txt", 200_000);
+        assert_eq!((code, out.len()), (0, 0), "the read alone fits the budget");
+        let (code, out, err) = run_fuel(&hold, "sed -n -e h -e g -e d l.txt", 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "hold copy");
+        let mut script = std::string::String::from("sed -n '");
+        for k in 0..64 {
+            script.push_str(&std::format!(":a{k};"));
+        }
+        for k in 0..64 {
+            script.push_str(&std::format!("99b a{k};"));
+        }
+        script.push_str("' a.txt");
+        let labels = shell(FILES, &[("maxWorkUnits", 3_000)]);
+        let (code, out, err) = run_fuel(&labels, &script, 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "label resolution");
+        let set = "a".repeat(4 * 1024);
+        let script = std::format!("sed -n 'y/{set}/{}/' z.txt", "b".repeat(4 * 1024));
+        let grid = std::vec![b'z'; 4 * 1024];
+        let sets = shell(&[(b"/w/z.txt", &grid)], &[("maxWorkUnits", 1_000)]);
+        let (code, out, err) = run_fuel(&sets, &script, 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "y set scans");
+    }
+
+    /// §5.7: `l` refuses the growth of its escaped text before allocating it, so its line reports the
+    /// string-length limit; growing first would report the live-byte limit instead.
+    #[test]
+    fn list_escape_is_refused_before_it_grows() {
+        crate::mem::testing::reset(CEIL);
+        let mut line = std::vec![0u8; 64 * 1024];
+        line.push(b'\n');
+        let over = [
+            ("maxStringLength", 128 * 1024),
+            ("maxLiveBytes", 320 * 1024),
+            ("maxWorkUnits", 5_000_000),
+        ];
+        let sh = shell(&[(b"/w/n", &line)], &over);
+        let (code, out, err) = run_fuel(&sh, "sed -n l n", 200_000);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (126, "", "sed: sed: output size limit exceeded (131072 bytes)\n")
+        );
+    }
+
+    /// §5.4/§5.7: `P` writes its head with the newline it ends on, so an emit that fills the cap
+    /// exactly is allowed and only the next byte is refused.
+    #[test]
+    fn first_print_fits_the_output_limit_exactly() {
+        let mut file = std::vec![b'a'; 31];
+        file.extend_from_slice(b"\n\n");
+        let head = std::string::String::from_utf8_lossy(&file[..32]).into_owned();
+        let want = std::format!("{head}{head}");
+        let sh = shell(&[(b"/w/f", &file)], &[("maxStringLength", 64)]);
+        let (code, out, err) = run_fuel(&sh, "sed -n 'N;P;P' f", 200_000);
+        assert_eq!((code, out.as_str(), err.as_str()), (0, want.as_str(), ""));
+    }
+
+    /// §4.3.1/§5.4: a `D` shift charges the bytes it moves, so `maxWorkUnits` bounds it.
+    #[test]
+    fn delete_first_charges_the_copy() {
+        crate::mem::testing::reset(CEIL);
+        let mut file = std::vec![b'z', b'\n'];
+        file.extend(std::vec![b'x'; 1 << 20]);
+        file.push(b'\n');
+        let sh = shell(&[(b"/w/f", &file)], &[("maxWorkUnits", 14_000)]);
+        let (code, out, _) = run_fuel(&sh, "sed -n 'N;d' f", 200_000);
+        assert_eq!((code, out.len()), (0, 0), "the read and the append fit the budget");
+        let (code, out, err) = run_fuel(&sh, "sed -n 'N;D' f", 200_000);
+        assert_eq!((code, out.as_str(), err.contains("aggregate work")), (126, "", true), "D shift");
     }
 }
