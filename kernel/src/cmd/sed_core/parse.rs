@@ -266,7 +266,9 @@ impl<W: FnMut(u64) -> Result<(), Fail>> Parser<'_, W> {
 
     /// Index of `name` in the file table, deduplicated by spelling (§4.2).
     fn file(&mut self, name: KBytes) -> Result<u32, ParseFail> {
+        let work = &mut *self.work;
         for (i, known) in self.prog.files.iter().enumerate() {
+            work(1).map_err(|_| ParseFail::Work)?;
             if known.as_slice() == name.as_slice() {
                 return Ok(i as u32);
             }
