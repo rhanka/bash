@@ -195,43 +195,29 @@ fn needs_quote(word: &[u8]) -> bool {
     false
 }
 
-fn write_verbose(ctx: &mut CmdCtx<'_>, argv: &[KBytes]) -> Result<(), Fail> {
-    let mut line = KBytes::new_in(ctx.live_budget());
-    for (idx, w) in argv.iter().enumerate() {
-        if idx > 0 { line.try_push(b' ')?; }
-        let s = w.as_slice();
-        if needs_quote(s) {
-            line.try_push(b'"')?;
-            for &b in s {
-                if matches!(b, b'\\' | b'"' | b'$' | b'`') { line.try_push(b'\\')?; }
-                line.try_push(b)?;
-            }
-            line.try_push(b'"')?;
-        } else {
-            line.try_extend_from_slice(s)?;
+impl XargsFrame {
+    /// Compares `delim` at `pos` one 64-byte window at a time: `0` no match, `1` match, `2` out of
+    /// fuel at a checkpoint. `d_off` keeps the compared prefix so a resumed comparison charges each
+    /// window once instead of restarting the whole comparison.
+    fn match_delim(&mut self, ctx: &mut CmdCtx<'_>) -> Result<u8, Fail> {
+        let dlen = self.delim.len();
+        let (mut buf, mut hit) = ([0u8; 64], 1u8);
+        if self.pos.checked_add(dlen as u64).is_none_or(|e| e > self.input.len()) { hit = 0; }
+        while hit == 1 && self.d_off < dlen {
+            if ctx.should_yield() { return Ok(2); }
+            ctx.charge_work(1)?;
+            let off = self.d_off;
+            let take = dlen.saturating_sub(off).min(buf.len());
+            let (Some(dst), Some(exp)) = (buf.get_mut(..take), self.delim.as_slice().get(off..).and_then(|r| r.get(..take))) else {
+                hit = 0;
+                break;
+            };
+            if self.input.read_at(self.pos.saturating_add(off as u64), dst) != take || dst != exp { hit = 0; break; }
+            self.d_off = off.saturating_add(take);
         }
         self.d_off = 0;
         Ok(hit)
     }
-    line.try_push(b'\n')?;
-    ctx.charge_work((line.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
-    if !ctx.fiber.out_len_ok(line.len() as u64) { return Err(Fail::Output); }
-    ctx.stderr(&line)
-}
-
-fn replace_word(
-    word: &[u8], needle: &[u8], item: &[u8], max_str: u64, budget: &Budget, ctx: &CmdCtx<'_>,
-) -> Result<KBytes, Fail> {
-    if support::fields::find_subslice(word, needle).is_none() { return Ok(bytes_in(word, budget)?); }
-    let (mut out, mut pos) = (KBytes::new_in(budget), 0usize);
-    while let Some(rel) = word.get(pos..).and_then(|rest| support::fields::find_subslice(rest, needle)) {
-        push_bounded(ctx, &mut out, word.get(pos..pos + rel).unwrap_or(b""), max_str)?;
-        push_bounded(ctx, &mut out, item, max_str)?;
-        pos += rel + needle.len();
-    }
-    push_bounded(ctx, &mut out, word.get(pos..).unwrap_or(b""), max_str)?;
-    Ok(out)
-}
 
     fn next_item(&mut self, ctx: &mut CmdCtx<'_>) -> Result<u8, Fail> {
         let (max_str, total_len, mut buf) = (ctx.limits().vals[I_STRING_LENGTH], self.input.len(), [0u8; 512]);
@@ -281,9 +267,76 @@ fn replace_word(
         }
     }
 
+    /// Builds the `-I` batch of the pending item one bounded slice at a time: every search, every
+    /// substitution and every copied `BYTE_CHUNK` slice is charged and passes a checkpoint, so the
+    /// build resumes at `rep_ix`/`rep_pos` after a yield.
+    fn replace_batch(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let (max_str, max_arr) = (ctx.limits().vals[I_STRING_LENGTH], ctx.limits().vals[I_ARRAY_ELEMENTS]);
+        let nlen = self.replace.len();
+        while let Some(w) = self.cmd.get(self.rep_ix) {
+            let (word, end) = (w.as_slice(), w.len());
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            let hit = word.get(self.rep_pos..)
+                .and_then(|rest| support::fields::find_subslice(rest, self.replace.as_slice()))
+                .map(|rel| self.rep_pos.saturating_add(rel));
+            let copy_end = hit.unwrap_or(end);
+            while self.rep_pos < copy_end {
+                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+                let stop = self.rep_pos.saturating_add(BYTE_CHUNK).min(copy_end);
+                push_bounded(ctx, &mut self.scratch, word.get(self.rep_pos..stop).unwrap_or(b""), max_str)?;
+                self.rep_pos = stop;
+                ctx.charge_work(1)?;
+            }
+            match hit {
+                Some(at) => {
+                    push_bounded(ctx, &mut self.scratch, self.item_buf.as_slice(), max_str)?;
+                    self.rep_pos = at.saturating_add(nlen);
+                    ctx.charge_work((self.item_buf.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                }
+                None => {
+                    if (self.batch.len() as u64) >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+                    let arg = core::mem::replace(&mut self.scratch, KBytes::new_in(ctx.live_budget()));
+                    self.batch.try_push(arg)?;
+                    self.rep_ix = self.rep_ix.saturating_add(1);
+                    self.rep_pos = 0;
+                }
+            }
+        }
+        self.item_buf = KBytes::new_in(ctx.live_budget());
+        Ok(None)
+    }
+
+    /// Appends the pending item to the batch after the initial arguments, copying one argument per
+    /// checkpoint so a long command line stays resumable and charged.
+    fn fill_args(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let (budget, max_arr): (Budget, u64) = (ctx.live_budget().clone(), ctx.limits().vals[I_ARRAY_ELEMENTS]);
+        if self.batch.len() < self.cmd.len() {
+            if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
+            while self.batch.len() < self.cmd.len() {
+                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+                let Some(w) = self.cmd.get(self.batch.len()) else { break; };
+                let copy = bytes_in(w.as_slice(), &budget)?;
+                ctx.charge_work((copy.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                self.batch.try_push(copy)?;
+            }
+            if (self.batch.len() as u64) >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+        }
+        if !self.item_buf.is_empty() {
+            if (self.batch.len() as u64) >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+            let item = core::mem::replace(&mut self.item_buf, KBytes::new_in(&budget));
+            self.batch.try_push(item)?;
+        }
+        Ok(None)
+    }
+
+    /// Writes the verbose line a slice at a time (`ln_ix`/`ln_pos`/`ln_q` keep the progress), then
+    /// takes the batch as the child `argv`.
     fn dispatch(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         let argv = core::mem::replace(&mut self.batch, KVec::new_in(ctx.live_budget()));
-        if self.verbose { write_verbose(ctx, &argv)?; }
+        self.stage = ST_SCAN;
+        self.rep_ix = 0;
+        self.rep_pos = 0;
         self.in_child = true;
         Ok(CmdPoll::Request { argv, stdin: NestedStdin::Empty })
     }
