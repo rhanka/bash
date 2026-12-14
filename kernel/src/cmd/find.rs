@@ -364,11 +364,12 @@ struct Owned {
     prog: KVec<u32>,
     globs: KVec<CompiledGlob>,
     roots: KVec<KBytes>,
-    stack: KVec<(KBytes, u32)>,
-    levels: KVec<(KBytes, u32)>,
+    stack: KVec<KBytes>,
+    stack_tags: KVec<u32>,
+    levels: KVec<u32>,
     entries: KVec<(KBytes, Kind)>,
     probe: Option<VfsAccess>,
-    pending: Option<(KBytes, u32)>,
+    pending: Option<KBytes>,
     root_raw: KBytes,
     root_disp: KBytes,
     root_res: KBytes,
@@ -379,6 +380,7 @@ struct Owned {
 struct Find {
     owned: ManuallyDrop<Owned>,
     probe_tag: u8,
+    pending_tag: u32,
     maxdepth: u32,
     mindepth: u32,
     phase: u8,
@@ -415,6 +417,7 @@ impl Find {
                 globs: KVec::new_in(b),
                 roots: KVec::new_in(b),
                 stack: KVec::new_in(b),
+                stack_tags: KVec::new_in(b),
                 levels: KVec::new_in(b),
                 entries: KVec::new_in(b),
                 probe: None,
@@ -424,6 +427,7 @@ impl Find {
                 root_res: KBytes::new_in(b),
             }),
             probe_tag: 0,
+            pending_tag: 0,
             maxdepth: u32::MAX,
             mindepth: 0,
             phase: PH_ROOT,
@@ -451,6 +455,8 @@ impl Find {
         owned.roots.shrink_to_fit();
         owned.stack.clear();
         owned.stack.shrink_to_fit();
+        owned.stack_tags.clear();
+        owned.stack_tags.shrink_to_fit();
         owned.levels.clear();
         owned.levels.shrink_to_fit();
         owned.entries.clear();
@@ -638,6 +644,7 @@ impl Find {
         self.root_disp.clear();
         self.root_disp.try_extend_from_slice(display_of(raw))?;
         self.stack.clear();
+        self.stack_tags.clear();
         self.entries.clear();
         self.levels.clear();
         self.pending = None;
@@ -684,23 +691,21 @@ impl Find {
         if u64::from(depth) > depths {
             return Err(MemError::Limit(limits::id_of_index(I_TRAVERSAL_DEPTH)).into());
         }
-        let key = depth.to_le_bytes();
-        for level in self.levels.as_mut_slice() {
-            if level.0.as_slice() == key.as_slice() {
-                level.1 = level.1.saturating_add(1);
-                return Ok(());
-            }
+        // The walk revisits shallow depths after a deep branch, so the counters only ever grow.
+        let at = depth as usize;
+        if self.levels.len() <= at {
+            self.levels.try_resize(at + 1, 0)?;
         }
-        let mut slot = KBytes::new_in(ctx.live_budget());
-        slot.try_extend_from_slice(&key)?;
-        Ok(self.levels.try_push((slot, 1))?)
+        let count = &mut self.levels.as_mut_slice()[at];
+        *count = count.saturating_add(1);
+        Ok(())
     }
 
     /// `sum over levels of ceil(level nodes / 500)`: the logical batch count of §5.3.
     fn batch_count(&self) -> u64 {
         let mut total = 0u64;
-        for level in self.levels.as_slice() {
-            total = total.saturating_add(u64::from(level.1).div_ceil(500));
+        for count in self.levels.as_slice() {
+            total = total.saturating_add(u64::from(*count).div_ceil(500));
         }
         total
     }
@@ -708,21 +713,24 @@ impl Find {
     fn push_node(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], tag: u32) -> Result<(), Fail> {
         let mut slot = KBytes::new_in(ctx.live_budget());
         slot.try_extend_from_slice(display)?;
-        self.stack.try_push((slot, tag))?;
+        self.stack.try_push(slot)?;
+        self.stack_tags.try_push(tag)?;
         ctx.charge_work(1)
     }
 
     /// Handles one popped entry: counts it, then asks the VFS for what the expression needs.
-    fn pop_node(&mut self, ctx: &mut CmdCtx<'_>, node: (KBytes, u32)) -> Result<(), Fail> {
-        if tag_post(node.1) {
-            self.pending = Some(node);
+    fn pop_node(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, tag: u32) -> Result<(), Fail> {
+        if tag_post(tag) {
+            self.pending = Some(display);
+            self.pending_tag = tag;
             self.stat_done = true;
             self.read_done = true;
             self.phase = PH_NODE;
             return Ok(());
         }
-        self.count_node(ctx, tag_depth(node.1))?;
-        self.pending = Some(node);
+        self.count_node(ctx, tag_depth(tag))?;
+        self.pending = Some(display);
+        self.pending_tag = tag;
         self.stat_done = false;
         self.read_done = false;
         self.phase = PH_NODE;
@@ -732,11 +740,12 @@ impl Find {
     /// Advances the pending entry through its metadata and listing phases, then evaluates it.
     #[inline(never)]
     fn step_node(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        let Some((display, tag)) = self.pending.as_ref() else {
+        let Some(display) = self.pending.as_ref() else {
             self.phase = PH_WALK;
             return Ok(());
         };
-        let (kind, depth) = (tag_kind(*tag), tag_depth(*tag));
+        let tag = self.pending_tag;
+        let (kind, depth) = (tag_kind(tag), tag_depth(tag));
         if self.has_empty && !self.stat_done {
             let path = self.vpath(display.as_slice(), ctx.live_budget())?;
             let access = VfsAccess::stat(ctx, path.as_slice(), false)?;
@@ -758,10 +767,11 @@ impl Find {
     /// Evaluates the pending entry in its result phase and queues its children (§5.1, §5.4).
     #[inline(never)]
     fn finish_node(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        let Some((display, tag)) = self.pending.take() else {
+        let Some(display) = self.pending.take() else {
             self.phase = PH_WALK;
             return Ok(());
         };
+        let tag = self.pending_tag;
         let (kind, depth) = (tag_kind(tag), tag_depth(tag));
         let empty = tag_empty(tag);
         let post = tag_post(tag);
@@ -782,7 +792,8 @@ impl Find {
             while let Some((name, kind)) = self.entries.pop() {
                 let child = child_display(display.as_slice(), name.as_slice(), &b)?;
                 let tag = node_tag(depth + 1, kind, false, false);
-                self.stack.try_push((child, tag))?;
+                self.stack.try_push(child)?;
+                self.stack_tags.try_push(tag)?;
                 ctx.charge_work(1)?;
             }
         }
@@ -841,7 +852,8 @@ impl Find {
                 let b = ctx.live_budget().clone();
                 let display = bytes_in(self.root_disp.as_slice(), &b)?;
                 let tag = node_tag(0, stat.kind, false, false);
-                self.pending = Some((display, tag));
+                self.pending = Some(display);
+                self.pending_tag = tag;
                 self.stat_done = false;
                 self.read_done = false;
                 self.stats.node_count = 0;
@@ -852,9 +864,7 @@ impl Find {
                 if self.has_empty {
                     self.stat_done = true;
                     let empty = stat.kind != Kind::Dir && stat.size == 0;
-                    if let Some((_, tag)) = self.pending.as_mut() {
-                        *tag = node_tag(0, stat.kind, empty, false);
-                    }
+                    self.pending_tag = node_tag(0, stat.kind, empty, false);
                 }
                 self.phase = PH_NODE;
                 Ok(())
@@ -875,10 +885,10 @@ impl Find {
     fn stat_reply(&mut self, _ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         self.stats.stat_calls = self.stats.stat_calls.saturating_add(1);
         self.stat_done = true;
-        if let (Ok(VfsReply::Info(stat)), Some((_, tag))) = (reply, self.pending.as_mut()) {
+        if let (Ok(VfsReply::Info(stat)), true) = (reply, self.pending.is_some()) {
             let empty = stat.kind != Kind::Dir && stat.size == 0;
-            let depth = tag_depth(*tag);
-            *tag = node_tag(depth, stat.kind, empty, false);
+            let depth = tag_depth(self.pending_tag);
+            self.pending_tag = node_tag(depth, stat.kind, empty, false);
         }
         self.phase = PH_NODE;
         Ok(())
@@ -896,9 +906,10 @@ impl Find {
             }
             sort_entries(self.entries.as_mut_slice());
             let empty = self.entries.is_empty();
-            if let Some((_, tag)) = self.pending.as_mut() {
-                let (depth, kind) = (tag_depth(*tag), tag_kind(*tag));
-                *tag = node_tag(depth, kind, empty, tag_post(*tag));
+            if self.pending.is_some() {
+                let tag = self.pending_tag;
+                let (depth, kind) = (tag_depth(tag), tag_kind(tag));
+                self.pending_tag = node_tag(depth, kind, empty, tag_post(tag));
             }
         }
         self.phase = PH_NODE;
@@ -1122,8 +1133,9 @@ impl Find {
                     if ctx.should_yield() {
                         return Ok(CmdPoll::Yield);
                     }
-                    if let Some(node) = self.stack.pop() {
-                        self.pop_node(ctx, node)?;
+                    if let Some(display) = self.stack.pop() {
+                        let tag = self.stack_tags.pop().unwrap_or(0);
+                        self.pop_node(ctx, display, tag)?;
                     }
                 }
                 PH_END => match ctx.trace_clock_req() {
