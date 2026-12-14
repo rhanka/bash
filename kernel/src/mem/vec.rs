@@ -204,7 +204,9 @@ impl<T> KVec<T> {
         assert!(index < self.len, "removal index out of bounds");
         let last = self.len - 1;
         self.as_mut_slice().swap(index, last);
-        self.pop().expect("non-empty")
+        self.len = last;
+        // SAFETY: the element at `last` is initialised and no longer counted (as in `pop`).
+        unsafe { self.ptr.as_ptr().add(last).read() }
     }
 
     /// Shortens to `len` elements, dropping the rest. No effect if `len >= self.len()`.
