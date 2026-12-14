@@ -1,8 +1,8 @@
 # Lot SZ-BC — Feasibility test of the bytecode core, built on spike C0 (`sh2`)
 
-Lot spec for a measured experiment, not for a shipped feature. Revision 7 addresses the remaining
-finalization finding from round 6 of PR #142. The experiment extends C0 (PR #95, `sh2`) and measures it
-alongside B1 (PR #93, Rust families). Authorities: `rules/MASTER.md`;
+Revision 8 proposes a shorter route to a decision on the C0 interpreter (PR #95, `sh2`).
+This experiment ships no code. B1 (PR #93, Rust families) remains a separate experiment.
+The authorities are `rules/MASTER.md`,
 `spec/lots/SZ.md` ("SZ": budget tree of section 2, interpreter paths of section 6, gates of section 8,
 spikes of 6.4 and 9.2);
 `spec/SPEC_EVOL_BASH_SANDBOX.md` ("EVOL": D4, D7, D20, D21, D22, Annex H); the size map of lane
@@ -47,9 +47,14 @@ differ, section 11.2 lists the amendment. Nothing in SZ is amended before the ow
   - A checkpoint stops the tracks of its row only. The program track can reach a verdict on the stage C
     loop with the interpreter track `stopped`, and the interpreter track can reach one with the program
     track `stopped` or `not run` (6.1, 6.4, 7.3).
-- **What revision 7 changes.** An owner stop decision can give an unmerged lot the `abandoned`
+- **What revision 7 changed.** An owner stop decision can give an unmerged lot the `abandoned`
   disposition. The freeze can proceed when no complete track depends on that lot, and the record
   preserves the failed exit gate and its evidence (7.4).
+- **What revision 8 changes.** Check the cost of retention and calibrate the current VM before
+  extending the machine. Measure a working replacement at A before paying for B. Defer timing and
+  heap work, and move the pack and B1 probes off the verdict path (7.2). Section 6 keeps its verdict
+  thresholds. The new spending limits and stops require owner ratification and an append-only update
+  to the BC-0 plan before use (7.1, 11.1). Local pilots confer no gate or merge status.
 - **Outcome.** One verdict table (section 6), backed by CI measurements. No byte of the shipped package
   changes.
 - **Branch.** Integration branch `spike/sz-bc`, started from `spike/sz-c0`; one branch per builder lot
@@ -79,12 +84,14 @@ threshold of section 6 passes on an (L), an (E) or a (U) alone.
 
 ### 2.1 Numbers that motivate the test
 
+The table is the historical SZ-MAP baseline. Refresh the package ledger on one pinned base (5.5).
+
 | Quantity | Value | Tag and source |
 |---|---:|---|
 | Shipped core wasm, gzip-9 | 399,392 B | M, SZ-MAP headline |
 | JS browser graph (eager 22,334 + lazy 9,510) | 31,844 B | M, SZ-MAP |
 | Family allocations / reserve | 74,500 B / 5,000 B | `size-budget.json` |
-| Projected gate total today | 510,736 B | M plus the caps above, SZ-MAP |
+| Projected gate total at SZ-MAP | 510,736 B | M plus the caps above, SZ-MAP |
 | Growth of the approved parity work (about 25 commands) | about +65,000 B | E, conductor |
 | Projected gate total at parity, current architecture | 575,736 B | E, sum of the rows above |
 | Target `P_total` / `P_cold` | 176,000 B / 87,500 B | owner |
@@ -93,9 +100,11 @@ threshold of section 6 passes on an (L), an (E) or a (U) alone.
 | Budget of the new interpreter (SZ 2.2, SZ P2) | 101,000 B raw = 41,410 B gzip at 0.41 | allocation |
 | Budget of the rest of the core (SZ 2.2) | 59,000 B raw = 24,190 B gzip at 0.41 | allocation |
 
-The interpreter is the largest single term: about 212,600 B gzip-equivalent against a budget of 41,410 B.
-No lever outside the interpreter closes that distance (SZ 5.6: about 245 KB gzip of core without interpreter
-work, E).
+At the BC-0 base (`d3935fab0a`, PR #158), the optimized default measured 535,459 B and the loader
+532,446 B with Node gzip-9 (L). The BC-2b pilot (`926e263f3b`) reports 389,032 B after reducing only
+`A_old` on 56 hand cases. Its 806,765 B comparator is the named input `Kn`, before stripping and
+optimization. Neither the ratio 48.2 % nor the difference measures an interpreter saving. The pilot
+includes 16 `unsupported` cases and varies the work limit. Replace it at KA. No `N[A]` exists yet.
 
 ### 2.2 What exists: spike C0, the `sh2` interpreter (PR #95, not merged)
 
@@ -417,7 +426,7 @@ compile the statement, execute it, release its chunk unless a function or a loop
   host request. A poll returns `yield` in no other case. The next poll continues at the same point. A
   positive check therefore only cuts the sequence of charges and effects of a command between two polls:
   the sequence itself is the same under every slicing. Every `should_yield` site of `cmd/cut.rs` has this
-  form (M, read). The driver hook checks all fourteen commands in feature builds: it records a charge, a
+  form (M, read). For every entry in the pinned command registry the feature driver records a charge, a
   counted effect or a host request that follows a positive check inside the same poll, and a `yield`
   without a positive check. A command that breaks the discipline is listed like a command-step miss
   (question Q12).
@@ -425,8 +434,8 @@ compile the statement, execute it, release its chunk unless a function or a loop
   `<= 16 x fuel + s_last`. `s_last` is the charge of the command step in progress when the count reaches
   the slice end, and 0 when there is none. At most one step per `run` crosses the slice end: the entry
   test refuses a poll at or beyond it, and the command stops at the first positive check. A `run` that
-  polls no Rust command adds at most `16 x fuel` ticks: this holds for every routine of stage P, whose
-  primitives are quanta.
+  polls no Rust command adds at most `16 x fuel` ticks. This includes the compiler, preflight and
+  every primitive of stage P. None may set `s_last`. Resume long scans inside the same construct.
 - **Hard limit.** The count never exceeds `maxWorkUnits`: a quantum is reserved before it runs, and a
   command charge is tested before it is added. The reservation reads the count before the quantum; the
   charge test reads the count and the amount. Neither reads the slice end or a poll boundary, and the
@@ -456,7 +465,7 @@ compile the statement, execute it, release its chunk unless a function or a loop
   yield discipline recorded for each command. The independent reading
   does not come from `sh2`: the instrumenter of 5.2, in counting mode, gives the native work `W` of each
   `run` call.
-- **Tests required**, on unit scripts in lots BC-4a and BC-4b and on every corpus case from lot BC-5 on.
+- **Tests required** on unit scripts through BC-4b and on every applicable corpus case from BC-5a on.
   - *Slicing invariance.* For every case of class `ok` or `err`, the result (streams and side effects)
     and the final tick count are equal with fuel 1, 7, 4,096 and unbounded.
   - *Limit invariance.* Each limit fires at the same tick count and with the same partial output under those
@@ -474,7 +483,10 @@ compile the statement, execute it, release its chunk unless a function or a loop
   - *Tick bound.* For every case and each fuel of 1, 7 and 4,096, on every `run`, command polls
     included: ticks added `<= 16 x fuel + s_last`. In every limit case the final count is at most
     `maxWorkUnits`.
-  - *Work bound, independent reading.* `t` is the number of ticks that one `run` adds and `W` its native
+  - *Work bound, independent reading.* The generated registry of BC-2b has 52 entries (L), compared
+    with the historical 14 of 2.6. Record the pinned list and exercise actual work, including command
+    arguments such as `cut -d, -f2`. An option error alone cannot cover a bulk operation.
+    `t` is the number of ticks that one `run` adds and `W` its native
     work. `lambda` is the largest `W / max(t, 1)` over the calibration cases: each bulk handler on a
     64 KiB operand, and each command of the corpus on 64 KiB of standard input, as one line and as
     one-byte lines. On the same shapes at 16 MiB, on the 1 MiB word and on the statement of 100,000
@@ -614,6 +626,7 @@ Every artefact is built from one commit with the compiler pin, the release profi
 | `K[P]` | feature build of stage P with both routines mapped | timed program rows |
 | `K[M]` | `K` with the paired sampler of 5.7 (feature `sh2-mem`) | heap rows only |
 | `Kn` | named, pre-optimizer twin of a build (`buildNamedCore`) | input of the reducer |
+| `K0u`, `K0r` | default `Kn` with no cuts, stripped and optimized as in 5.2, respectively without and with retention | matched control pair, `c_full` from `K0r` |
 | `C[n]` | current module of stage n: `K0` with area `A_old` reduced to what corpus n executes | sizes; engine `cur-only` |
 | `N[n]` | replacement module of stage n: `K[n]` with `A_old` reduced to what corpus n executes when `sh2` is selected, and `A_new` whole | sizes; engine `new-only` |
 | `N*[n]` | `N[n]` with `A_new` reduced by the same rule | second reading; engine `new-only*` |
@@ -646,7 +659,11 @@ two interpreters. `nat` and `prog` run the same interpreter and differ only by t
    every `memory.copy` and `memory.fill`. The harness reads it between two export calls (4.5).
 2. **Run.** The instrumented module loads through the internal kernel option (point PT1) and runs a corpus
    with one interpreter selected, three times under each condition in which the reduced module runs later:
-   fuel 1, 7, 4,096 and unbounded. The map is the union of these runs.
+   fuel 1, 7, 4,096 and unbounded. Log the actual `fiber.run` arguments and a case that yields
+   under fuel 1. Keep the case's `maxWorkUnits` unchanged. Use the cumulative `ok` and `err` cases
+   of 3.7, including G and eligible replays. Keep rejection tests outside the map and timings.
+   Compare each run with its expectation, including effects. Union the twelve maps per case.
+   Identify a leader within a build by function index and ordinal. Demangled names can collide.
 3. **Reduce inside an area.** An area is a set of functions given by demangled path prefixes, frozen in the
    branch file. Inside the area, in each sequence, everything from the first leader that never ran up to
    the closing `end` or `else` becomes one `unreachable`, recorded in a side table (function, leader). This
@@ -660,8 +677,8 @@ two interpreters. `nat` and `prog` run the same interpreter and differ only by t
    `P2`, `R` gains every function of `A_prog`: the shared program machinery is a root in each of them.
 5. **Closure rule.** The reduced module must validate and give the expected results on its corpus under
    the four slicings. When a case fails:
-   - a diagnostic twin, in which each inserted `unreachable` first stores its identifier, names the leader
-     that was reached;
+   - a diagnostic twin stores the full cut identifier before each inserted `unreachable`. Test the
+     distinction between IDs 1 and 257. An unidentified failure invalidates the run.
    - the case runs ten more times, alone, on the instrumented module;
    - if the leader runs at least once there, the execution is not deterministic: the cause is recorded,
      the leader joins a committed pin list, and steps 3 to 5 repeat;
@@ -685,7 +702,9 @@ part of `A_new` that holds the routine machinery and the generic primitives (`fi
 
 - **Union.** The instrumented twin of each build runs corpora C and P with `sh2` selected, under the four
   slicings; the five builds `P0` to `P2` also run the probe cases. The chain map is the union of the six
-  coverage maps over `A_old`, keyed by function name and leader ordinal. It is committed in the lot report.
+  coverage maps over `A_old`, keyed by unique function identity and leader ordinal. Check the mapping
+  across builds using full symbols and leader sequences. Keep ambiguous matches whole and list them.
+  Record the map in the lot report.
 - **One reduction.** Every module of the chain is reduced with that map and with no other. The six modules
   keep the same leaders of `A_old`; a module keeps some that its own runs never reached.
 - **Precondition, checked by the tool.** The six named twins hold the same functions of `A_old`, each with
@@ -727,8 +746,10 @@ is the size of the module of the same name.
 - **No direction is claimed.** `N[n]` keeps all of `sh2`, while `C[n]` has lost the branches of today's
   interpreter that the corpus does not reach. Gzip is not additive, so this does not make a ratio a bound.
   The rows use `N[n]`; the report gives every quantity a second time with `N*[n]`.
-- **Control.** The retention construct costs at most 1 % of the size of `K0`, and the check of step 6 of
-  5.2 holds for every comparison.
+- **Retention control KR.** Use the same named input, stripping, optimizer and Node gzip-9 for both
+  files. Require `abs(gzip(K0r) - gzip(K0u)) <= 0.01 x gzip(K0)`. Report all three hashes and sizes.
+  Rerun the pair on the calibration corpus at KA. Check retained identities and multiplicities after
+  optimization (PT7, PT16) for every comparison. Raw table length cannot establish this control.
 - **Diagnostics, never in a threshold or a gate:** raw code and data bytes; function-body bytes per area;
   stub readings (`c_full` minus the size of `stub(A_old)` as a reading of today's interpreter; the buckets
   of `A_cmd`, `A_eng`, `A_abi` by successive stubs); the function-list figure of SZ 6.4; bytes per non-test
@@ -736,10 +757,12 @@ is the size of the module of the same name.
 
 **Calibration gate KA (end of lot BC-2c).** `c_A` to `c_D` and `c_full` come from the current VM, so they
 are measurable before `sh2` changes. The lot publishes them with the diagnostics. The experiment continues
-only if the three interpreter denominators exist and `c_D - c_A >= 0.20 x (c_full - c_A)`, an extrapolation
+only if KR holds, each adjacent increment is at least 6,000 B, `c_full > c_D` and
+`c_D - c_A >= 0.20 x (c_full - c_A)`, an extrapolation
 factor of at most 5. Otherwise the conductor returns to the owner with the table (question Q3). The lot
 also sets the stub reading of today's interpreter against the 212,600 B on which threshold Z1 rests (6.2).
-A distance above 15 % goes to the owner with the table, before any size of `sh2` exists (question Q1).
+A distance above 15 % goes to the owner before measuring a replacement (Q1). This review checks
+the premise of Z1. The stub cannot pass or fail a size row.
 
 ### 5.4 Density, projection and hold-out
 
@@ -765,7 +788,7 @@ A distance above 15 % goes to the owner with the table, before any size of `sh2`
 - **Stage D reading.** `SAVE_D = c_full - n_D` is a difference of two measured files and involves no fit.
   It is not a bound on the saving of a complete interpreter, in either direction: gzip size is not
   monotonic when code is added or removed, and the stages after D can merge handlers that exist at stage
-  D. It is a diagnostic and the condition of checkpoint KD (7.3). It enters no row of section 6.
+  D. It is a diagnostic only. It enters no row of section 6.
 - **State of the projection.** Exactly one of four states, tested in this order.
   - `unstable`: a stage slope is zero or negative; or the central formula evaluated with `rho_min` and
     with `rho_max` gives savings that differ by more than `0.20 x SAVE_proj`.
@@ -807,10 +830,13 @@ the removal of the snapshot (OD12).
 - **Two readings of `P_total`, both reported. Neither is a threshold or a verdict condition (6.4).**
   - *Plan reading:* every term other than the interpreter at its SZ budget. It holds when row Z1 passes
     and every other SZ budget is met; this lot measures none of the others.
-  - *Measured reading:* the JS graph of today, plus `CORE_proj`, which contains today's commands, engines
-    and ABI code at their full size, plus the parity growth of 2.1. No reduction that this lot does not
-    measure is credited. The distance between this reading and 176,000 B is the part that rests on other
-    lots.
+  - *Current architecture.* At KA inventory eager and lazy JS, loader, shipped families, remaining
+    commands and reserve on the same base. Report measured sums separately from estimates. The
+    65,000 B growth in 2.1 predates new commands. Reprice only missing parity work. Never charge a
+    command in both the core and a future family allocation. Count real duplicates in shipped files.
+    Show the gap to 176,000 B and the cold gap to 87,500 B. When a projection exists, also show the
+    scenario with `CORE_proj` replacing the core, with its retention and packaging differences named.
+    Only a parity build of the browser graph can establish the package result.
 - **`P_cold`.** `P_cold` = eager JS + core. `sh2` is compiled Rust in the core: no part of it is assumed
   lazy. Program images are counted in the core, inside every measured file of the chain, unless the pack
   probe of lot BC-8c measures a lazy pack: its file size, the bytes duplicated between the eager image and
@@ -1005,8 +1031,7 @@ States of Z1 by state of the projection (5.4):
   sides, and that still misses the saving. A hold-out error on one side alone never rejects.
 - An `open` Z1 does not decide the track. The rule of 6.4 applies to all its rows: the track is `no-go`
   if another row is `fail`, and `inconclusive` otherwise.
-- `SAVE_D` is not a condition of any row, whatever its value: it is reported, and it can stop the track
-  early (checkpoint KD, 7.3).
+- Report `SAVE_D` alongside the rows. It cannot determine a row or stop a complete track.
 
 Derivation (E).
 
