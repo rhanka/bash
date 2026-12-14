@@ -55,8 +55,16 @@ pub(crate) fn finish_frame<T: CmdFrame + 'static>(
 ) -> Result<CmdPoll, Fail> {
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
+        match KBox::try_new_in(frame, ctx.live_budget()) {
+            Ok(boxed) => ctx.suspend(dyn_frame(boxed)),
+            // §4.1: the first resume may already have taken stdin, a read cursor or input, and the
+            // frame is dropped here instead of reaching `Fiber::active`, so the release hook runs
+            // before the limit stops the command.
+            Err((mut back, e)) => {
+                back.release();
+                return Err(Fail::Mem(e));
+            }
+        }
     }
     Ok(poll)
 }
