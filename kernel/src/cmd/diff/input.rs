@@ -274,7 +274,11 @@ impl DiffPrep {
                     charge_bytes(ctx, k)?;
                     normalize_slice(&buf[..k], &mut self.line_buf, &mut self.preceded_cased, &mut self.pending_sigma)?;
                     self.pos += k as u64;
-                } else {
+                } else if len == 0 {
+                    // The empty line is the only end-of-line pass with no key to flush, so it pays its
+                    // unit here, once. Every other pass is paid by the windows it reads and hashes;
+                    // charging a resume inside the flush as well would make the run's total work depend
+                    // on the fuel slice (§4.3).
                     ctx.charge_work(1)?;
                 }
                 ops += 1;
@@ -546,6 +550,19 @@ pub(crate) mod tests {
         }
     }
 
+    /// Prep alone over preloaded sides: records the first key hash of each side.
+    struct P(Option<[DiffSide; 2]>, DiffPrep, Rc<RefCell<Vec<u64>>>);
+    impl CmdFrame for P {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let s = self.0.as_mut().ok_or(Fail::Output)?;
+            if !self.1.poll(ctx, s, true)? { return Ok(CmdPoll::Yield); }
+            let mut got = self.2.borrow_mut();
+            got.push(s[0].hashes.first().copied().unwrap_or(0));
+            got.push(s[1].hashes.first().copied().unwrap_or(0));
+            Ok(CmdPoll::Done(0))
+        }
+    }
+
     #[test]
     fn prep_unicode_sigma_boundary_and_stream_eq() -> TRes {
         let mut split_utf8 = vec![b'a'; STEP_BYTES - 1];
@@ -579,17 +596,6 @@ pub(crate) mod tests {
         let hi: Vec<u8> = (0..40_000usize).map(|i| if (i / 2) % 2 == 0 { b'A' } else { b'B' }).collect();
         let lo: Vec<u8> = hi.iter().map(|b| b.to_ascii_lowercase()).collect();
         let want = hash_step(FNV_OFF, &lo);
-        struct P(Option<[DiffSide; 2]>, DiffPrep, Rc<RefCell<Vec<u64>>>);
-        impl CmdFrame for P {
-            fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-                let s = self.0.as_mut().ok_or(Fail::Output)?;
-                if !self.1.poll(ctx, s, true)? { return Ok(CmdPoll::Yield); }
-                let mut got = self.2.borrow_mut();
-                got.push(s[0].hashes.first().copied().unwrap_or(0));
-                got.push(s[1].hashes.first().copied().unwrap_or(0));
-                Ok(CmdPoll::Done(0))
-            }
-        }
         let mut starved = 0usize;
         for fuel in [1u64, 10_000] {
             let mut f = fiber_with(0, &[], |_| Ok(()))?;
@@ -606,6 +612,33 @@ pub(crate) mod tests {
         // The uninterrupted single pass (the pre-fix shape) needs 12 resumes for this fixture; per-chunk
         // flush checkpoints need 18, so the floor separates the two shapes.
         chk(starved >= 15, &format!("flush checkpoints, yields {starved}"))
+    }
+    /// B1 (round 5): the end-of-line pass pays for the windows it reads and hashes, and nothing for a
+    /// resume landing at end of line, so the run's total work cannot depend on the fuel slice. The
+    /// review repro is one 40 000-byte line per side: 953 units at fuel 1 against 947 in one slice, so
+    /// a `maxWorkUnits` cap between them failed only the starved run.
+    #[test]
+    fn prep_work_is_invariant_to_the_fuel_slice() -> TRes {
+        let hi: Vec<u8> = (0..40_000usize).map(|i| if (i / 2) % 2 == 0 { b'A' } else { b'B' }).collect();
+        let lo: Vec<u8> = hi.iter().map(|b| b.to_ascii_lowercase()).collect();
+        let want = hash_step(FNV_OFF, &lo);
+        let (mut work, mut slices) = ([0u64; 2], [0usize; 2]);
+        for (slot, fuel) in [1u64, 1 << 20].into_iter().enumerate() {
+            let mut f = fiber_with(0, &[("maxWorkUnits", 950)], |_| Ok(()))?;
+            let mut s = [side(&f, b"a")?, side(&f, b"b")?];
+            s[0].data.try_append(&hi).map_err(|e| format!("{e:?}"))?;
+            s[1].data.try_append(&lo).map_err(|e| format!("{e:?}"))?;
+            let got = Rc::new(RefCell::new(Vec::new()));
+            let frame = P(Some(s), DiffPrep::new(f.live_budget()), Rc::clone(&got));
+            let (e, st, lim, yields) = run_frame(&mut f, frame, fuel)?;
+            chk(st == Status::Completed && e == 0 && lim.is_none(),
+                &format!("fuel {fuel}: exit {e} status {st:?} limit {lim:?}"))?;
+            chk(got.borrow().as_slice() == [want, want].as_slice(), &format!("fuel {fuel}: key hash"))?;
+            work[slot] = f.work.get();
+            slices[slot] = yields;
+        }
+        chk(slices[0] >= 15 && slices[1] == 0, &format!("slices {slices:?}"))?;
+        chk(work[0] == work[1], &format!("work {} at fuel 1, {} in one slice", work[0], work[1]))
     }
     #[test]
     fn prep_meters_the_end_of_line_pass_of_a_long_folded_line() -> TRes {
