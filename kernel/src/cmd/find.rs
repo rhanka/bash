@@ -242,9 +242,46 @@ fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bo
     Ok(true)
 }
 
+/// Expression token codes of §5.1 beyond the predicate opcodes: groups, negation, the two binary
+/// operators and the three depth globals.
+const T_OPEN: u32 = 9;
+const T_CLOSE: u32 = 10;
+const T_NOT: u32 = 11;
+const T_AND: u32 = 12;
+const T_OR: u32 = 13;
+const G_MAX: u32 = 14;
+const G_MIN: u32 = 15;
+const G_DEPTH: u32 = 16;
+
+/// Every expression word of §5.1: its token and the number of words it consumes.
+const WORDS: &[(&[u8], u32, u8)] = &[
+    (b"(", T_OPEN, 0),
+    (b")", T_CLOSE, 0),
+    (b"!", T_NOT, 0),
+    (b"-not", T_NOT, 0),
+    (b"-a", T_AND, 0),
+    (b"-and", T_AND, 0),
+    (b"-o", T_OR, 0),
+    (b"-or", T_OR, 0),
+    (b"-maxdepth", G_MAX, 1),
+    (b"-mindepth", G_MIN, 1),
+    (b"-depth", G_DEPTH, 0),
+    (b"-name", OP_NAME, 1),
+    (b"-iname", OP_INAME, 1),
+    (b"-type", OP_TYPE, 1),
+    (b"-empty", OP_EMPTY, 0),
+    (b"-print", OP_PRINT, 0),
+    (b"-print0", OP_PRINT0, 0),
+];
+
+/// The token of one expression word and the number of words it consumes.
+fn word_of(w: &[u8]) -> Option<(u32, u8)> {
+    WORDS.iter().find(|(name, _, _)| *name == w).map(|&(_, code, step)| (code, step))
+}
+
 /// A group or binary operator word of §5.1.
 fn is_op(w: &[u8]) -> bool {
-    matches!(w, b"(" | b")" | b"!" | b"-not" | b"-a" | b"-and" | b"-o" | b"-or")
+    word_of(w).is_some_and(|(code, _)| code <= T_OR)
 }
 
 /// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan (§5.1).
