@@ -704,11 +704,12 @@ fn emit_all(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()> {
     if dep > MAX_DEPTH { return Err(err(E_DEPTH)); }
     p.sk()?;
     while p.pk() != T_EOF {
-        work_ok(work, 1)?; emit_cmd(p, c, work, dep)?; list_tail(p, c, work, dep)?; p.sk()?;
+        work_ok(work, 1)?; emit_statement(p, c, work, dep)?; p.sk()?;
     }
     Ok(())
 }
-fn list_tail(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()> {
+fn emit_statement(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()> {
+    emit_cmd(p, c, work, dep)?;
     loop {
         let k = p.pk();
         if k == T_AND {
@@ -729,7 +730,7 @@ fn emit_until(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize, stops: &[u8]) -
         let mut hit = false; let mut i = 0;
         while i < stops.len() { if p.pk() == stops[i] { hit = true; break; } i = nx(i)?; }
         if hit { break; }
-        emit_cmd(p, c, work, dep)?; list_tail(p, c, work, dep)?; p.sk()?;
+        emit_statement(p, c, work, dep)?; p.sk()?;
     }
     Ok(())
 }
@@ -795,12 +796,6 @@ fn emit_pipe(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
 #[cfg(not(feature = "sh2-b"))]
 fn is_echo_option(word: &[u8]) -> bool { matches!(word, b"-n" | b"-e" | b"-E") }
 
-#[cfg(not(feature = "sh2-b"))]
-fn emitted_literal(c: &Vm, start: usize) -> Option<&[u8]> {
-    let [OP_STR, a, b, d, e] = c.code.get(start..)? else { return None; };
-    c.get_str(u32::from_le_bytes([*a, *b, *d, *e])).ok()
-}
-
 fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
     #[cfg(feature = "sh2-b")]
     if hpk(p, p.src, b"[[") {
@@ -822,8 +817,6 @@ fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
     #[cfg(not(feature = "sh2-b"))]
     if hpk(p, p.src, b"[[") { return Err(err(E_UNSUPPORTED)); }
     let mut argc: u32 = 0;
-    #[cfg(not(feature = "sh2-b"))]
-    let mut echo = false;
     loop {
         work_ok(work, 1)?;
         if p.pk() != T_WORD { break; }
@@ -849,17 +842,7 @@ fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
                 let vid = c.add_str(nm)?; eword(vl, c)?; c.u8(OP_SET)?; c.u32(vid)?; continue;
             }
         }
-        #[cfg(not(feature = "sh2-b"))]
-        let start = c.code.len();
         eword(&w, c)?;
-        #[cfg(not(feature = "sh2-b"))]
-        {
-            // Detect literal options during compilation, before any pipeline command runs.
-            if argc == 0 { echo = emitted_literal(c, start) == Some(b"echo"); }
-            if argc == 1 && echo && emitted_literal(c, start).is_some_and(is_echo_option) {
-                return Err(err(E_UNSUPPORTED));
-            }
-        }
         argc = argc.checked_add(1).ok_or(err(E_WORK))?;
     }
     c.u8(OP_CALL)?; c.u32(argc)?; Ok(())
