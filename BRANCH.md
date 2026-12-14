@@ -104,6 +104,16 @@ Register `bash` and `sh` (`flags: &["-c"]`) on the kernel command table and exec
   S2-20/S2-21 pin both repros at fuel 1 and 100k. Measured: core gzip 555142 B -> 555063 B,
   R4 sites 3588 -> 3588. No divergence row, no exclusion row, no cap raised.
 
+- conductor: review `review-169-r4-sol` filed one blocking finding: `unwind_scopes` skipped
+  only `N_INIT`, but a failed script open retargets the marker to `N_UNENTERED`
+  (`source_io.rs`), so `unwind_scopes` consumed the enclosing shell's save and the failed
+  command's prefix-assignment undo then wrote into the restored parent (`X=inner` instead of
+  `X=outer`). Both unentered phases now take nothing from `nested_state`; `step_nested` already
+  did, and the unwind path was the last phase consumer. Native repro S2-22 pauses on the real
+  missing-file host write at fuel 1 and unwinds there, so this needs no oracle recording. Measured:
+  core gzip 555063 B -> 555072 B, R4 sites 3588 -> 3588. No divergence row, no exclusion row, no
+  cap raised.
+
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & oracle cases**
   - [x] Confirm scope boundaries and record `test/cases/l9a2-s2/06..10` with black-box `adapter-just-bash.mjs`.
