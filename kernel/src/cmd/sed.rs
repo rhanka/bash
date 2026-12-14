@@ -409,7 +409,8 @@ impl Frame {
     }
 
     /// Resolves the `r`, `R`, `w`, `W` and `s///w` names: one slot per normalized path (§5.5).
-    /// Consumes the file table, which nothing reads once the slots exist.
+    /// A write destination gets its slot in the order the program first writes it, so the slot order
+    /// is the finalization order (§5.5). Consumes the file table, which nothing reads once the slots exist.
     #[inline(never)]
     fn build_slots(&mut self, ctx: &mut CmdCtx<'_>) -> Result<usize, Fail> {
         let files = core::mem::replace(&mut self.owned.prog.files, KVec::new_in(ctx.live_budget()));
@@ -425,26 +426,47 @@ impl Frame {
                 _ => {}
             }
         }
-        for index in 0..files.len() {
-            let name = &files[index];
-            let used = uses[index];
-            let slot = match name.as_slice() {
-                b"/dev/stdout" => exec::SINK_OUT,
-                b"/dev/stderr" => exec::SINK_ERR,
-                _ => self.slot(ctx, name.as_slice(), used)?,
-            };
-            self.owned.keys.try_push(slot)?;
+        let mut keys = KVec::new_in(ctx.live_budget());
+        for _ in 0..files.len() {
+            keys.try_push(u32::MAX)?;
         }
+        for index in 0..self.owned.prog.cmds.len() {
+            let file = match self.owned.prog.cmds.get(index).map(|cmd| &cmd.op) {
+                Some(Op::WriteFile { file, .. }) => *file,
+                Some(Op::Sub(sub)) => sub.write,
+                _ => u32::MAX,
+            };
+            if file == u32::MAX || keys.get(file as usize) != Some(&u32::MAX) {
+                continue;
+            }
+            let used = uses.get(file as usize).copied().unwrap_or(0);
+            let slot = self.slot(ctx, name_of(&files, file), used)?;
+            if let Some(cell) = keys.get_mut(file as usize) {
+                *cell = slot;
+            }
+        }
+        for index in 0..files.len() {
+            if keys.get(index) == Some(&u32::MAX) {
+                let used = uses[index];
+                let slot = self.slot(ctx, name_of(&files, index as u32), used)?;
+                if let Some(cell) = keys.get_mut(index) {
+                    *cell = slot;
+                }
+            }
+        }
+        self.owned.keys = keys;
         Ok(self.owned.norms.len())
     }
 
-    /// The slot of one name, merging spellings of the same normalized path (§5.5).
+    /// The slot of one name, merging spellings of the same normalized path (§5.5). A NUL names no
+    /// path, a write to a normalized `/dev/stdout` or `/dev/stderr` is a stream, and each lookup
+    /// comparison is work (§4.3.1).
     #[inline(never)]
     fn slot(&mut self, ctx: &mut CmdCtx<'_>, name: &[u8], used: u8) -> Result<u32, Fail> {
         let owned = &mut *self.owned;
-        let norm = match ctx.vfs().resolve(ctx.cwd(), name) {
-            Ok(path) => path,
-            Err(_) => {
+        let norm = match (name.contains(&0), ctx.vfs().resolve(ctx.cwd(), name)) {
+            (false, Ok(path)) => path,
+            _ => {
                 let slot = owned.norms.len() as u32;
                 owned.norms.try_push(KBytes::new_in(ctx.live_budget()))?;
                 owned.spells.try_push(bytes_of(ctx, name)?)?;
@@ -452,7 +474,15 @@ impl Frame {
                 return Ok(slot);
             }
         };
+        if used & KIND_WRITE != 0 {
+            match norm.as_slice() {
+                b"/dev/stdout" => return Ok(exec::SINK_OUT),
+                b"/dev/stderr" => return Ok(exec::SINK_ERR),
+                _ => {}
+            }
+        }
         for i in 0..owned.norms.len() {
+            ctx.charge_work(1)?;
             if owned.norms[i].as_slice() == norm.as_slice() {
                 if let Some(kind) = owned.kinds.get_mut(i) {
                     *kind |= used;
@@ -467,7 +497,8 @@ impl Frame {
         Ok(slot)
     }
 
-    /// §5.1: a NUL in a `w` name is a prepare error, before the first operand is edited (§5.5).
+    /// §5.1: a NUL in a `w` name is a prepare error, before the first operand is edited (§5.5): no path
+    /// carries the name, so the reason is `No such file or directory`.
     #[inline(never)]
     fn step_prepare(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         while self.cursor < self.owned.norms.len() {
@@ -475,7 +506,7 @@ impl Frame {
             let kind = self.owned.kinds[slot];
             if kind & KIND_WRITE != 0 && kind & KIND_BROKEN != 0 {
                 let name = self.owned.spells[slot].as_slice();
-                return Ok(Some(self.open_failed(ctx, name, Code::Invalid)?));
+                return Ok(Some(self.open_failed(ctx, name, Code::NotFound)?));
             }
             self.cursor = self.cursor.saturating_add(1);
         }
@@ -1072,7 +1103,8 @@ impl Frame {
                 }
             }
             Sink::Slot(slot) => {
-                if let Some(name) = self.owned.norms.get(slot) {
+                // The first spelling of the destination: both the write and its diagnostic (§5.5).
+                if let Some(name) = self.owned.spells.get(slot) {
                     path.try_extend_from_slice(name.as_slice())?;
                 }
             }
@@ -1198,6 +1230,11 @@ fn mark(uses: &mut KVec<u8>, file: u32, kind: u8) -> Result<(), Fail> {
         *cell |= kind;
     }
     Ok(())
+}
+
+/// The spelling of file-table entry `index`; an empty name outside the table.
+fn name_of(files: &KVec<KBytes>, index: u32) -> &[u8] {
+    files.get(index as usize).map_or(b"".as_slice(), KBytes::as_slice)
 }
 
 /// A copy of `name` in the live budget.
