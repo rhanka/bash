@@ -155,27 +155,60 @@ fn build(ctx: &CmdCtx<'_>, args: KVec<KBytes>) -> DiffFrame {
     DiffFrame { owned: ManuallyDrop::new(owned), phase: 0, fold: false, opts: OptScan::new(), opts_done: false }
 }
 
+/// Charges the bytes of the current word the scan does not read letter by letter (`--`, a lone `-`,
+/// an operand, or the tail of a long option) in `STEP_BYTES` windows. `s.pos` is one past the bytes
+/// already paid for, so a word of any length suspends on fuel and resumes where it stopped without
+/// paying twice; a word with no bytes still costs its one unit, so no step of the scan is free.
+#[inline(never)]
+fn charge_word(ctx: &mut CmdCtx<'_>, s: &mut OptScan, len: usize) -> Result<Option<CmdPoll>, Fail> {
+    if s.pos == 0 {
+        ctx.charge_work(1)?;
+        s.pos = 1;
+    }
+    while s.pos < len {
+        let end = s.pos.saturating_add(STEP_BYTES).min(len);
+        ctx.charge_work((end - s.pos) as u64)?;
+        ctx.fiber.burn_ticks(((end - s.pos) as u64).div_ceil(BYTE_CHUNK as u64).max(1));
+        s.pos = end;
+        if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+    }
+    Ok(None)
+}
+
 /// Scans the option words (§5.1) in bounded windows: at most `STEP_BYTES` bytes of a short-option
-/// cluster before the next fuel checkpoint, with the word index and the byte position kept in
-/// `s`, so a cluster of any length suspends and resumes where it stopped (§4.3). `Some` is the
-/// command's answer (help, version or an option/operand error) or a yield; `None` means the scan
-/// reached the operands and left them in the sides.
+/// cluster before the next fuel checkpoint, with the word index and the byte position kept in `s`,
+/// so a cluster of any length suspends and resumes where it stopped (§4.3). Every word pays one
+/// work unit per byte, once, whatever slice the scan is resumed in. `Some` is the command's answer
+/// (help, version or an option/operand error) or a yield; `None` means the scan reached the operands
+/// and left them in the sides.
 #[inline(never)]
 fn scan_options(ctx: &mut CmdCtx<'_>, o: &mut DiffOwned, s: &mut OptScan) -> Result<Option<CmdPoll>, Fail> {
     while let Some(arg) = o.args.get(s.arg) {
         let w = arg.as_slice();
         if s.after_dd || w == b"-" || !w.starts_with(b"-") {
-            if s.count < 2 { s.op_idx[s.count] = s.arg; }
-            s.count += 1;
+            // A word is recorded when it is entered; a resumed one is inside its charge.
+            if s.pos == 0 {
+                if s.count < 2 { s.op_idx[s.count] = s.arg; }
+                s.count += 1;
+            }
+            if let Some(poll) = charge_word(ctx, s, w.len())? { return Ok(Some(poll)); }
             s.arg += 1;
+            s.pos = 0;
             continue;
         }
-        if w == b"--" { s.after_dd = true; s.arg += 1; continue; }
+        if w == b"--" {
+            // The delimiter is charged before it takes effect, so a resumed charge still sees it.
+            if let Some(poll) = charge_word(ctx, s, w.len())? { return Ok(Some(poll)); }
+            s.after_dd = true;
+            s.arg += 1;
+            s.pos = 0;
+            continue;
+        }
         if s.pos == 0 {
-            // One work unit per scanned option byte bounds a cluster by `maxWorkUnits` (§4.3). A resumed
-            // scan keeps `pos`, so the word is charged once, when it is entered, and the scan starts
-            // past the leading `-`, which is not an option letter.
-            ctx.charge_work(w.len() as u64)?;
+            // The leading `-` is not an option letter but it is a byte of the word: charging it here
+            // leaves the windows below to charge exactly what they scan, so a cluster of any length
+            // stays bounded by `maxWorkUnits` (§4.3) and a resumed one charges only the rest.
+            ctx.charge_work(1)?;
             s.pos = 1;
         }
         if let Some(rest) = w.strip_prefix(b"--") {
@@ -188,7 +221,10 @@ fn scan_options(ctx: &mut CmdCtx<'_>, o: &mut DiffOwned, s: &mut OptScan) -> Res
             }
             if hit == 0 { return Ok(Some(support::unknown_option(ctx, "diff", w)?)); }
             apply_opt(hit, &mut s.style, &mut s.conflict, &mut s.flags);
+            // The name match never walks a long word; the bytes it does not read are charged anyway.
+            if let Some(poll) = charge_word(ctx, s, w.len())? { return Ok(Some(poll)); }
             s.arg += 1;
+            s.pos = 0;
             continue;
         }
         let start = s.pos;
@@ -201,15 +237,15 @@ fn scan_options(ctx: &mut CmdCtx<'_>, o: &mut DiffOwned, s: &mut OptScan) -> Res
             apply_opt(hit, &mut s.style, &mut s.conflict, &mut s.flags);
             s.pos += 1;
         }
-        if s.pos < w.len() {
-            // The window is scanned: burn one tick per 256-byte unit, so the cluster yields on fuel and
-            // resumes at the byte after it (§4.3).
-            ctx.fiber.burn_ticks(((s.pos - start) as u64).div_ceil(BYTE_CHUNK as u64).max(1));
-            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
-            continue;
+        // The window's bytes are charged once scanned, the window that ends the word included, so a
+        // long cluster pays for every byte and takes its checkpoint before the scan moves on (§4.3).
+        ctx.charge_work((end - start) as u64)?;
+        ctx.fiber.burn_ticks(((end - start) as u64).div_ceil(BYTE_CHUNK as u64).max(1));
+        if s.pos == w.len() {
+            s.arg += 1;
+            s.pos = 0;
         }
-        s.arg += 1;
-        s.pos = 0;
+        if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
     }
     if s.flags & 8 != 0 { return Ok(Some(support::help(ctx, VERSION)?)); }
     if s.conflict { return Ok(Some(support::usage_error(ctx, "diff", CONFLICT, 2)?)); }
