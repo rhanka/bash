@@ -1,0 +1,44 @@
+name: sz-bc
+
+# Spike-only evidence workflow (SZ-BC revision 8, exception EX2, question Q2). It runs on spike
+# branches and on pull requests into spike/sz-bc only, never on main, and disappears with the
+# unmerged spike branch. Timed checkpoints and the freeze verdict add their jobs here (EX2).
+on:
+  pull_request:
+    branches: [spike/sz-bc]
+  push:
+    branches: [spike/sz-bc, "spike/sz-bc-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sz-bc-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the Rust toolchain named by rust-toolchain.toml
+        run: rustup toolchain install && rustup target add wasm32-wasip2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tmp/tools
+          key: tools-${{ hashFiles('tools/pins.json', 'tools/package-lock.json') }}
+      - run: SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tools/fetch-tools.mjs
+      - name: Build the default core K0
+        run: SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tools/build.mjs
+      - name: Retention control KR on the paired uncut files K0u and K0r
+        run: SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node proto/bc/tools/retention-control.mjs --build-named
+      - name: Show the KR evidence
+        if: always()
+        run: cat tmp/bc2r/evidence.json
