@@ -185,6 +185,8 @@ pub(crate) struct DiffPrep {
     line_idx: usize,
     preceded_cased: bool,
     pending_sigma: usize,
+    /// Bytes of `line_buf` already hashed and published for the line being flushed.
+    flush_off: usize,
     line_buf: KBytes,
 }
 
@@ -203,7 +205,8 @@ impl DiffPrep {
     pub(crate) fn new(budget: &Budget) -> Self {
         Self {
             phase: 0, side: 0, pos: 0, line_start: 0, line_hash: FNV_OFF, total_lines: 0,
-            line_idx: 0, preceded_cased: false, pending_sigma: usize::MAX, line_buf: KBytes::new_in(budget),
+            line_idx: 0, preceded_cased: false, pending_sigma: usize::MAX, flush_off: 0,
+            line_buf: KBytes::new_in(budget),
         }
     }
 
@@ -273,13 +276,27 @@ impl DiffPrep {
                 }
                 ops += 1;
                 if self.pos >= len {
-                    resolve_sigma(&mut self.line_buf, &mut self.pending_sigma, false);
-                    let h = hash_step(FNV_OFF, &self.line_buf);
-                    if !self.line_buf.is_empty() { s.keys.try_append(&self.line_buf)?; }
+                    if self.flush_off == 0 {
+                        resolve_sigma(&mut self.line_buf, &mut self.pending_sigma, false);
+                        self.line_hash = FNV_OFF;
+                    }
+                    // Final key processing is hashed and published in `STEP_BYTES` checkpoints, so a
+                    // multi-megabyte line costs work as it goes instead of one uninterrupted pass (§4.3).
+                    while self.flush_off < self.line_buf.len() {
+                        if ops >= 256 || ctx.should_yield() { return Ok(false); }
+                        let end = self.flush_off.saturating_add(STEP_BYTES).min(self.line_buf.len());
+                        let piece = self.line_buf.get(self.flush_off..end).unwrap_or(b"");
+                        self.line_hash = hash_step(self.line_hash, piece);
+                        charge_bytes(ctx, piece.len())?;
+                        if !piece.is_empty() { s.keys.try_append(piece)?; }
+                        self.flush_off = end;
+                        ops += 1;
+                    }
                     s.key_ends.try_push(s.keys.len())?;
-                    s.hashes.try_push(h)?;
+                    s.hashes.try_push(self.line_hash)?;
                     self.line_buf.clear();
                     self.preceded_cased = false;
+                    self.flush_off = 0;
                     self.line_idx += 1;
                     self.pos = 0;
                 }
@@ -406,7 +423,7 @@ pub(crate) mod tests {
     use crate::mem::{Budget, KBox, KRc, LimitId};
     use crate::shell::{Config, Shell, G_HOST_FS};
     use crate::util::bytes_in;
-    use std::{format, string::String, vec::Vec};
+    use std::{cell::RefCell, format, rc::Rc, string::String, vec::Vec};
 
     pub(crate) type TRes = Result<(), String>;
     pub(crate) fn chk(ok: bool, msg: &str) -> TRes { if ok { Ok(()) } else { Err(msg.into()) } }
@@ -548,5 +565,42 @@ pub(crate) mod tests {
         let prep = DiffPrep::new(f_lim.live_budget());
         let (_, st_l, lim, _) = run_frame(&mut f_lim, Q(Some(s_lim), DiffAcquire::new(), prep, DiffStreamEq::new(), false), 1000)?;
         chk(st_l == Status::LimitExceeded && lim.as_deref() == Some("maxArrayElements"), "line count limit")
+    }
+
+    #[test]
+    fn prep_folded_long_line_flushes_in_checkpoints() -> TRes {
+        // One 40 KiB line is three `STEP_BYTES` chunks, so normalization and the final key flush each
+        // checkpoint per chunk: a fuel-starved prep resumes inside the flush and must hash exactly what
+        // the unstarved run hashes (§4.3).
+        let hi: Vec<u8> = (0..40_000usize).map(|i| if (i / 2) % 2 == 0 { b'A' } else { b'B' }).collect();
+        let lo: Vec<u8> = hi.iter().map(|b| b.to_ascii_lowercase()).collect();
+        let want = hash_step(FNV_OFF, &lo);
+        struct P(Option<[DiffSide; 2]>, DiffPrep, Rc<RefCell<Vec<u64>>>);
+        impl CmdFrame for P {
+            fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                let s = self.0.as_mut().ok_or(Fail::Output)?;
+                if !self.1.poll(ctx, s, true)? { return Ok(CmdPoll::Yield); }
+                let mut got = self.2.borrow_mut();
+                got.push(s[0].hashes.first().copied().unwrap_or(0));
+                got.push(s[1].hashes.first().copied().unwrap_or(0));
+                Ok(CmdPoll::Done(0))
+            }
+        }
+        let mut starved = 0usize;
+        for fuel in [1u64, 10_000] {
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            let mut s = [side(&f, b"a")?, side(&f, b"b")?];
+            s[0].data.try_append(&hi).map_err(|e| format!("{e:?}"))?;
+            s[1].data.try_append(&lo).map_err(|e| format!("{e:?}"))?;
+            let got = Rc::new(RefCell::new(Vec::new()));
+            let frame = P(Some(s), DiffPrep::new(f.live_budget()), Rc::clone(&got));
+            let (e, st, _, yields) = run_frame(&mut f, frame, fuel)?;
+            chk(st == Status::Completed && e == 0, "prep completes")?;
+            chk(got.borrow().as_slice() == [want, want].as_slice(), "incremental key hash")?;
+            if fuel == 1 { starved = yields; }
+        }
+        // The uninterrupted single pass (the pre-fix shape) needs 12 resumes for this fixture; per-chunk
+        // flush checkpoints need 18, so the floor separates the two shapes.
+        chk(starved >= 15, &format!("flush checkpoints, yields {starved}"))
     }
 }

@@ -148,3 +148,16 @@ test("27: a long short-option cluster is charged work and stays bounded", async 
   const r = await bounded.bash.exec(`diff ${cluster} a b`);
   assert.deepEqual([r.exitCode, bounded.last.status, bounded.last.limit, r.stdout], [126, "limit-exceeded", "maxWorkUnits", ""]);
 });
+
+test("28: a folded line longer than one step flushes in checkpoints", async () => {
+  const n = 40_000;
+  const hi = "AaBb".repeat(n / 4), lo = "aabb".repeat(n / 4);
+  const p = probed({}, true, { "/l1": hi, "/l2": lo });
+  const r = await p.bash.exec("diff -i l1 l2");
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "", ""]);
+  assert.ok(p.yields >= 30, `expected checkpoints inside the key flush, got ${p.yields}`);
+  const q = probed({}, true, { "/l1": hi, "/l2": `${lo.slice(0, -1)}c` });
+  const d = await q.bash.exec("diff -i l1 l2");
+  assert.deepEqual([d.exitCode, d.stderr], [1, ""]);
+  assert.ok(d.stdout.startsWith("1c1\n< "));
+});
