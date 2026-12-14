@@ -4,7 +4,7 @@ use super::{limit, write_stderr_parts};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::Code;
 use crate::limits::I_INPUT_BYTES;
-use crate::mem::{KBytes, KChunks, KVec, MemError, TryClone};
+use crate::mem::{headroom, KBytes, KChunks, KVec, MemError, TryClone};
 
 /// Meaning of the operand `-` for a command.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,14 +59,15 @@ impl Inputs {
     /// mask its diagnostic with a limit failure.
     pub(crate) fn set_stop_on_failure(&mut self) { self.stop_on_failure = true; }
 
-    /// Gives every buffer back, for a caller that releases its state by hand (rule R10).
+    /// Gives every buffer back, for a caller that releases its state by hand (rule R10). Each
+    /// container owns a cloned `Budget` handle, so the replacements are empty containers on the
+    /// transfer account: the released ones free their block, release their charge and drop their
+    /// handle instead of leaving the caller's live node pinned behind an overwritten value.
     pub(crate) fn release(&mut self) {
-        self.operands.clear();
-        self.operands.shrink_to_fit();
-        self.inputs.clear();
-        self.inputs.shrink_to_fit();
-        self.failed.clear();
-        self.failed.shrink_to_fit();
+        let idle = headroom();
+        self.operands = KVec::new_in(&idle);
+        self.inputs = KVec::new_in(&idle);
+        self.failed = KVec::new_in(&idle);
         self.in_flight = None;
         self.stdin_cache = None;
     }
