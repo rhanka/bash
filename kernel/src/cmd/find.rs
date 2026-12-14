@@ -279,12 +279,6 @@ fn word_of(w: &[u8]) -> Option<(u32, u8)> {
     WORDS.iter().find(|(name, _, _)| *name == w).map(|&(_, code, step)| (code, step))
 }
 
-/// Whether `w` is a group or binary operator word.
-#[inline(always)]
-fn is_op(w: &[u8]) -> bool {
-    word_of(w).is_some_and(|(code, _)| code <= T_OR)
-}
-
 /// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan (§5.1).
 fn depth_globals(ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
     let mut i = from;
@@ -513,14 +507,42 @@ impl Find {
                     diag1(ctx, b"paths must precede expression: `", w, b"'")
                 };
             };
-            if is_op(w) {
-                if self.scan_op(args, i, &mut ops, &mut parts, &mut expect, &b, ctx)? {
-                    return Ok(true);
-                }
-                i += 1;
-                continue;
-            }
             match code {
+                T_OPEN | T_NOT => {
+                    if !expect {
+                        push_and(&mut ops, &mut parts, &mut self.prog, &b)?;
+                    }
+                    let top = if code == T_OPEN { OPS_OPEN } else { OPS_NOT };
+                    ops.try_push((KBytes::new_in(&b), top))?;
+                    expect = true;
+                }
+                T_CLOSE => {
+                    if !ops.as_slice().iter().any(|(_, op)| *op == OPS_OPEN) {
+                        return match (expect, loosest(&ops)) {
+                            (true, Some(op)) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
+                            _ => diag0(ctx, b"unexpected `)'"),
+                        };
+                    }
+                    if expect {
+                        return diag0(ctx, b"missing closing `)'");
+                    }
+                    while ops.as_slice().last().is_some_and(|(_, op)| *op != OPS_OPEN) {
+                        reduce(&mut ops, &mut parts, &mut self.prog, &b)?;
+                    }
+                    ops.pop();
+                    expect = false;
+                }
+                T_AND | T_OR => {
+                    if expect {
+                        return diag0(ctx, b"invalid expression");
+                    }
+                    let prec = if code == T_AND { OPS_AND } else { OPS_OR };
+                    while ops.as_slice().last().is_some_and(|(_, op)| *op != OPS_OPEN && *op >= prec) {
+                        reduce(&mut ops, &mut parts, &mut self.prog, &b)?;
+                    }
+                    ops.try_push((KBytes::new_in(&b), prec))?;
+                    expect = true;
+                }
                 G_MAX | G_MIN => {
                     let v = args.get(i + 1).and_then(|a| depth_value(a.as_slice())).unwrap_or(0);
                     if code == G_MAX { self.maxdepth = v } else { self.mindepth = v }
@@ -545,6 +567,7 @@ impl Find {
                     continue;
                 }
             }
+            i += 1;
         }
         if ops.as_slice().iter().any(|(_, op)| *op == OPS_OPEN) {
             return diag0(ctx, b"missing closing `)'");
@@ -557,72 +580,6 @@ impl Find {
         while !ops.is_empty() {
             reduce(&mut ops, &mut parts, &mut self.prog, &b)?;
         }
-        Ok(false)
-    }
-
-    /// Handles one group or binary operator word; `Ok(true)` is the diagnostic that replaces the
-    /// walk.
-    #[inline(never)]
-    fn scan_op(
-        &mut self,
-        args: &[KBytes],
-        i: usize,
-        ops: &mut KVec<(KBytes, u32)>,
-        parts: &mut KVec<(KBytes, u32)>,
-        expect: &mut bool,
-        b: &Budget,
-        ctx: &mut CmdCtx<'_>,
-    ) -> Result<bool, Fail> {
-        let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
-        if w == b"(" {
-            if !*expect {
-                push_and(ops, parts, &mut self.prog, b)?;
-            }
-            ops.try_push((KBytes::new_in(b), OPS_OPEN))?;
-            *expect = true;
-            return Ok(false);
-        }
-        if w == b")" {
-            let grouped = ops.as_slice().iter().any(|(_, op)| *op == OPS_OPEN);
-            if !grouped {
-                return match (*expect, loosest(ops)) {
-                    (true, Some(op)) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
-                    _ => diag0(ctx, b"unexpected `)'"),
-                };
-            }
-            if *expect {
-                return diag0(ctx, b"missing closing `)'");
-            }
-            while let Some((_, op)) = ops.as_slice().last() {
-                if *op == OPS_OPEN {
-                    break;
-                }
-                reduce(ops, parts, &mut self.prog, b)?;
-            }
-            ops.pop();
-            *expect = false;
-            return Ok(false);
-        }
-        if w == b"!" || w == b"-not" {
-            if !*expect {
-                push_and(ops, parts, &mut self.prog, b)?;
-            }
-            ops.try_push((KBytes::new_in(b), OPS_NOT))?;
-            *expect = true;
-            return Ok(false);
-        }
-        if *expect {
-            return diag0(ctx, b"invalid expression");
-        }
-        let prec = if w == b"-a" || w == b"-and" { OPS_AND } else { OPS_OR };
-        while let Some((_, op)) = ops.as_slice().last() {
-            if *op == OPS_OPEN || *op < prec {
-                break;
-            }
-            reduce(ops, parts, &mut self.prog, b)?;
-        }
-        ops.try_push((KBytes::new_in(b), prec))?;
-        *expect = true;
         Ok(false)
     }
 
