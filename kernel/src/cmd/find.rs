@@ -299,59 +299,38 @@ fn depth_globals(ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<b
     Ok(false)
 }
 
-fn push_instr(prog: &mut KVec<(KBytes, u32)>, op: u32, aux: u32, b: &Budget) -> Result<(), Fail> {
+fn push_node(prog: &mut KVec<u32>, op: u32, aux: u32) -> Result<(), Fail> {
     if aux != NO_AUX && aux > AUX_MAX {
         return Err(Fail::Arguments);
     }
     let slot = if aux == NO_AUX { NO_AUX } else { aux };
-    Ok(prog.try_push((KBytes::new_in(b), word(op, slot)))?)
+    Ok(prog.try_push(word(op, slot))?)
 }
 
-fn part_num(p: &[u8], at: usize) -> u32 {
-    let mut v = [0u8; 4];
-    if let Some(s) = p.get(at..at + 4) {
-        v.copy_from_slice(s);
-    }
-    u32::from_le_bytes(v)
-}
-
-fn push_part(parts: &mut KVec<(KBytes, u32)>, start: u32, count: u32, b: &Budget) -> Result<(), Fail> {
-    if count > AUX_MAX || start > AUX_MAX {
-        return Err(Fail::Arguments);
-    }
-    let mut p = KBytes::new_in(b);
-    p.try_extend_from_slice(&start.to_le_bytes())?;
-    p.try_extend_from_slice(&count.to_le_bytes())?;
-    Ok(parts.try_push((p, 0))?)
-}
-
-/// Combines the top operator with the subexpressions on the part stack, inserting the node at the
-/// left operand's first instruction so the program stays in prefix order with short-circuit sizes.
+/// Combines the top operator with the subexpressions of the part stack into one node, appending it
+/// in postfix order: a unary node keeps its only child, a binary node its left one, and the right
+/// child of a binary node is always the node just before it.
 fn reduce(
     ops: &mut KVec<(KBytes, u32)>,
-    parts: &mut KVec<(KBytes, u32)>,
-    prog: &mut KVec<(KBytes, u32)>,
-    b: &Budget,
+    parts: &mut KVec<u32>,
+    prog: &mut KVec<u32>,
 ) -> Result<(), Fail> {
     let Some((_, op)) = ops.pop() else {
         return Ok(());
     };
-    if op == OPS_NOT {
-        let Some((p, _)) = parts.pop() else {
-            return Ok(());
-        };
-        let (start, count) = (part_num(p.as_slice(), 0), part_num(p.as_slice(), 4));
-        prog.try_insert(start as usize, (KBytes::new_in(b), word(OP_NOT, count)))?;
-        return push_part(parts, start, count + 1, b);
+    if op != OPS_NOT {
+        parts.pop();
     }
-    let (Some((r, _)), Some((l, _))) = (parts.pop(), parts.pop()) else {
+    let Some(child) = parts.pop() else {
         return Ok(());
     };
-    let (start, left) = (part_num(l.as_slice(), 0), part_num(l.as_slice(), 4));
-    let right = part_num(r.as_slice(), 4);
-    let code = if op == OPS_AND { OP_AND } else { OP_OR };
-    prog.try_insert(start as usize, (KBytes::new_in(b), word(code, left)))?;
-    push_part(parts, start, left + right + 1, b)
+    let code = match op {
+        OPS_NOT => OP_NOT,
+        OPS_AND => OP_AND,
+        _ => OP_OR,
+    };
+    push_node(prog, code, child)?;
+    Ok(parts.try_push(prog.len() as u32 - 1)?)
 }
 
 /// The `fail` operand word of a malformed expression: the loosest-pending operator, for the
@@ -382,7 +361,7 @@ fn op_word(op: u32) -> &'static [u8] {
 /// `Find::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds only
 /// scalars of its own and releases these by hand.
 struct Owned {
-    prog: KVec<(KBytes, u32)>,
+    prog: KVec<u32>,
     globs: KVec<CompiledGlob>,
     roots: KVec<KBytes>,
     stack: KVec<(KBytes, u32)>,
@@ -495,7 +474,7 @@ impl Find {
             return Ok(true);
         }
         let mut ops = KVec::<(KBytes, u32)>::new_in(&b);
-        let mut parts = KVec::<(KBytes, u32)>::new_in(&b);
+        let mut parts = KVec::<u32>::new_in(&b);
         let mut expect = true;
         let mut i = from;
         while let Some(w) = args.get(i).map(KBytes::as_slice) {
@@ -527,7 +506,7 @@ impl Find {
                         return diag0(ctx, b"missing closing `)'");
                     }
                     while ops.as_slice().last().is_some_and(|(_, op)| *op != OPS_OPEN) {
-                        reduce(&mut ops, &mut parts, &mut self.prog, &b)?;
+                        reduce(&mut ops, &mut parts, &mut self.prog)?;
                     }
                     ops.pop();
                     expect = false;
@@ -538,7 +517,7 @@ impl Find {
                     }
                     let prec = if code == T_AND { OPS_AND } else { OPS_OR };
                     while ops.as_slice().last().is_some_and(|(_, op)| *op != OPS_OPEN && *op >= prec) {
-                        reduce(&mut ops, &mut parts, &mut self.prog, &b)?;
+                        reduce(&mut ops, &mut parts, &mut self.prog)?;
                     }
                     ops.try_push((KBytes::new_in(&b), prec))?;
                     expect = true;
@@ -559,9 +538,8 @@ impl Find {
                         push_and(&mut ops, &mut parts, &mut self.prog, &b)?;
                     }
                     let Some((opcode, aux)) = self.leaf(ctx, args, i, code)? else { return Ok(true) };
-                    let start = self.prog.len() as u32;
-                    push_instr(&mut self.prog, opcode, aux, &b)?;
-                    push_part(&mut parts, start, 1, &b)?;
+                    push_node(&mut self.prog, opcode, aux)?;
+                    parts.try_push(self.prog.len() as u32 - 1)?;
                     expect = false;
                     i += 1 + usize::from(step);
                     continue;
@@ -578,7 +556,7 @@ impl Find {
             }
         }
         while !ops.is_empty() {
-            reduce(&mut ops, &mut parts, &mut self.prog, &b)?;
+            reduce(&mut ops, &mut parts, &mut self.prog)?;
         }
         Ok(false)
     }
@@ -931,15 +909,15 @@ impl Find {
 /// Appends the implicit AND of adjacency, reducing the tighter pending operators first.
 fn push_and(
     ops: &mut KVec<(KBytes, u32)>,
-    parts: &mut KVec<(KBytes, u32)>,
-    prog: &mut KVec<(KBytes, u32)>,
+    parts: &mut KVec<u32>,
+    prog: &mut KVec<u32>,
     b: &Budget,
 ) -> Result<(), Fail> {
     while let Some((_, op)) = ops.as_slice().last() {
         if *op == OPS_OPEN || *op < OPS_AND {
             break;
         }
-        reduce(ops, parts, prog, b)?;
+        reduce(ops, parts, prog)?;
     }
     Ok(ops.try_push((KBytes::new_in(b), OPS_AND))?)
 }
@@ -961,7 +939,7 @@ fn glob_hit(ctx: &mut CmdCtx<'_>, glob: &CompiledGlob, subject: &[u8]) -> Result
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn eval_prog(
-    prog: &[(KBytes, u32)],
+    prog: &[u32],
     globs: &[CompiledGlob],
     ctx: &mut CmdCtx<'_>,
     display: &[u8],
@@ -970,45 +948,43 @@ fn eval_prog(
     actions: &mut KVec<(KBytes, u32)>,
 ) -> Result<bool, Fail> {
     let b = ctx.live_budget().clone();
-    let mut work = KVec::<(KBytes, u32)>::new_in(&b);
+    let mut work = KVec::<u32>::new_in(&b);
     let mut vals = KVec::<u8>::new_in(&b);
-    work.try_push((KBytes::new_in(&b), word(W_EVAL, 0)))?;
+    work.try_push(word(W_EVAL, (prog.len() as u32).saturating_sub(1)))?;
     let name = basename(display);
-    while let Some((_, item)) = work.pop() {
+    while let Some(item) = work.pop() {
         match op_of(item) {
             W_EVAL => {
                 let at = aux_of(item) as usize;
-                let Some((_, node)) = prog.get(at) else {
+                let Some(&node) = prog.get(at) else {
                     return Ok(false);
                 };
-                match op_of(*node) {
+                match op_of(node) {
                     OP_NOT => {
-                        work.try_push((KBytes::new_in(&b), word(W_NOT, 0)))?;
-                        work.try_push((KBytes::new_in(&b), word(W_EVAL, (at + 1) as u32)))?;
+                        work.try_push(word(W_NOT, 0))?;
+                        work.try_push(word(W_EVAL, aux_of(node)))?;
                     }
                     OP_AND | OP_OR => {
-                        let left = aux_of(*node);
-                        let rhs = (at as u32).saturating_add(1).saturating_add(left);
-                        let code = if op_of(*node) == OP_AND { W_AND } else { W_OR };
-                        work.try_push((KBytes::new_in(&b), word(code, rhs)))?;
-                        work.try_push((KBytes::new_in(&b), word(W_EVAL, (at + 1) as u32)))?;
+                        let code = if op_of(node) == OP_AND { W_AND } else { W_OR };
+                        work.try_push(word(code, at as u32))?;
+                        work.try_push(word(W_EVAL, aux_of(node)))?;
                     }
                     op => {
                         let hit = match op {
                             OP_NAME | OP_INAME => {
-                                let index = aux_of(*node);
+                                let index = aux_of(node);
                                 match globs.get(index as usize) {
                                     Some(glob) if index != NO_GLOB => glob_hit(ctx, glob, name)?,
                                     _ => false,
                                 }
                             }
                             OP_TYPE => {
-                                let want = aux_of(*node);
+                                let want = aux_of(node);
                                 u32::from(kind_code(kind)) == want && kind != Kind::Symlink
                             }
                             OP_EMPTY => empty,
                             _ => {
-                                actions.try_push((KBytes::new_in(&b), *node))?;
+                                actions.try_push((KBytes::new_in(&b), node))?;
                                 true
                             }
                         };
@@ -1025,7 +1001,7 @@ fn eval_prog(
                 if value == 0 {
                     vals.try_push(0)?;
                 } else {
-                    work.try_push((KBytes::new_in(&b), word(W_EVAL, aux_of(item))))?;
+                    work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
                 }
             }
             _ => {
@@ -1033,7 +1009,7 @@ fn eval_prog(
                 if value != 0 {
                     vals.try_push(1)?;
                 } else {
-                    work.try_push((KBytes::new_in(&b), word(W_EVAL, aux_of(item))))?;
+                    work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
                 }
             }
         }
@@ -1168,7 +1144,7 @@ impl Find {
 mod tests {
     use super::{
         aux_of, basename, child_display, depth_value, display_of, node_tag, op_of, sort_entries, tag_depth, tag_empty, tag_kind,
-        tag_post, word, word_of, OP_NAME, T_AND,
+        tag_post, word, word_of, OP_NAME, T_OR,
     };
     use crate::util::bytes_in;
     use crate::fiber::{Fiber, Opts, Step};
@@ -1254,7 +1230,7 @@ mod tests {
         eq(depth_value(b"-1"), None, "sign")?;
         eq(depth_value(b"99999999999"), None, "overflow")?;
         eq((op_of(word(OP_NAME, 7)), aux_of(word(OP_NAME, 7))), (OP_NAME, 7), "instruction word")?;
-        eq(word_of(b"-o").map(|(code, _)| code), Some(T_AND), "operator word")?;
+        eq(word_of(b"-o").map(|(code, _)| code), Some(T_OR), "operator word")?;
         eq(word_of(b"-name").map(|(code, _)| code), Some(OP_NAME), "predicate word")
     }
 
