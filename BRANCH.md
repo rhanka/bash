@@ -94,6 +94,16 @@ Register `bash` and `sh` (`flags: &["-c"]`) on the kernel command table and exec
   decisions `01M9RJMJB1BGZ0SSDN2G04MGHM` (core 4096) and `01M9RJMJPFGQ7725RTV8H1WMZD` (eager 256)
   are recorded on main but absent from its `raise`/`raiseHistory`, so the conductor re-applies them.
 
+- conductor/hydrogen: review `review-169-r3` filed two blocking regressions from the main merge,
+  both real and fixed forward. Finding 1: the file loader parked its `N_INIT` marker before
+  creating the child scope, so `park_marker` wrote the enclosing shell's saved state; it now
+  parks on the frame only at `N_INIT`, and an open failure retargets to the new `N_UNENTERED`
+  terminal phase, which takes and restores nothing from `nested_state`. Finding 2: the merge
+  dropped the `Fail::DeferredSyntax` arm for isolated scopes in `handle_vm_fail`; restored on
+  main layout (diagnostic plus `finish_scope_fail(2)`). Oracle cases 14–15 and unit tests
+  S2-20/S2-21 pin both repros at fuel 1 and 100k. Measured: core gzip 555142 B -> 555063 B,
+  R4 sites 3588 -> 3588. No divergence row, no exclusion row, no cap raised.
+
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & oracle cases**
   - [x] Confirm scope boundaries and record `test/cases/l9a2-s2/06..10` with black-box `adapter-just-bash.mjs`.
@@ -109,6 +119,10 @@ Register `bash` and `sh` (`flags: &["-c"]`) on the kernel command table and exec
 - [x] **Lot 4 — Merge `origin/main` (through #185)**
   - [x] Port S2 onto main's nested layout, keep both sides' arms, re-run the kernel, L9a-2 and
         registry suites.
+- [x] **Lot 5 — Review 169 R3 (blocking findings)**
+  - [x] Findings 1–2: unentered file markers no longer touch the enclosing save; deferred
+        syntax errors are contained at the scope boundary again.
+  - [x] Recorded oracle cases 14–15 from `adapter-just-bash.mjs`; no exclusion, no divergence row.
 
 ### S1 slice (merged from `feat/l9a2-s1`)
 - [x] **Lot 0 — Baseline & constraints**
