@@ -519,4 +519,86 @@ mod tests {
         f.drain_output(false, 1024, |c| kept.extend_from_slice(c));
         chk(st_p == Status::LimitExceeded && kept == b"prev\n", "prior stdout survives preflight fail")
     }
+
+    struct Hunks(Option<[DiffSide; 2]>, DiffPrep, KVec<u64>, DiffRender, bool);
+    impl CmdFrame for Hunks {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let s = self.0.as_mut().ok_or(Fail::Output)?;
+            if !self.4 {
+                if let Some(p) = self.1.poll(ctx, s, false)? { return Ok(p); }
+                self.4 = true;
+            }
+            self.3.poll(ctx, s, &self.2)
+        }
+    }
+
+    /// Renders a hand-built change list, so a coalesced hunk can exceed the grouping record budget.
+    fn run_hunks(a: &[u8], b: &[u8], chg: &[u64], style: Style) -> Result<(Vec<u8>, u64), std::string::String> {
+        let mut f = fiber_with(0, &[], |_| Ok(()))?;
+        let mut sides = [side(&f, b"old")?, side(&f, b"new")?];
+        sides[0].data.try_append(a).map_err(|e| std::format!("{e:?}"))?;
+        sides[1].data.try_append(b).map_err(|e| std::format!("{e:?}"))?;
+        let mut changes = KVec::new_in(f.live_budget());
+        changes.try_extend_from_slice(chg).map_err(|e| std::format!("{e:?}"))?;
+        let opts = RenderOpts { style, brief: false, report_identical: false, equal: chg.is_empty() };
+        let frame = Hunks(Some(sides), DiffPrep::new(f.live_budget()), changes, DiffRender::new(f.live_budget(), opts), false);
+        let before = f.work.get();
+        let (_, st, lim, _) = run_frame(&mut f, frame, 200_000)?;
+        chk(st == Status::Completed && lim.is_none(), "coalesced hunk completes")?;
+        let work = f.work.get() - before;
+        let mut out = Vec::new();
+        f.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
+        Ok((out, work))
+    }
+
+    #[test]
+    fn render_hunk_grouping_charges_each_merged_record() -> TRes {
+        let (mut old, mut new, mut chg) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..300u64 {
+            old.extend_from_slice(b"keep\n");
+            new.extend_from_slice(std::format!("i{i}\nkeep\n").as_bytes());
+            chg.extend_from_slice(&[i, i, 2 * i, 2 * i + 1]);
+        }
+        let (quiet, base) = run_hunks(&old, &old, &[], Style::Context)?;
+        chk(quiet.is_empty(), "equal render stays silent")?;
+        let (out, work) = run_hunks(&old, &new, &chg, Style::Context)?;
+        chk(out.starts_with(b"*** old\n--- new\n***************\n*** 1,300 ****\n--- 1,600 ----\n+ i0\n  keep\n+ i1\n  keep\n"), "one context hunk")?;
+        chk(out.ends_with(b"+ i299\n  keep\n"), "last insertion emitted once")?;
+        chk(out.windows(16).filter(|w| *w == b"***************\n").count() == 1, "hunk not split")?;
+        let lines = out.iter().filter(|b| **b == b'\n').count() as u64;
+        chk(work >= base + 300 + lines, &std::format!("grouping charges one unit per merged record: work={work} base={base} lines={lines}"))?;
+        let (mut oldu, mut newu, mut chgu) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..300u64 {
+            oldu.extend_from_slice(std::format!("o{i}\nkeep\n").as_bytes());
+            newu.extend_from_slice(std::format!("n{i}\nkeep\n").as_bytes());
+            chgu.extend_from_slice(&[2 * i, 2 * i + 1, 2 * i, 2 * i + 1]);
+        }
+        let (outu, worku) = run_hunks(&oldu, &newu, &chgu, Style::Unified)?;
+        chk(outu.starts_with(b"--- old\n+++ new\n@@ -1,600 +1,600 @@\n-o0\n+n0\n keep\n-o1\n+n1\n"), "one unified hunk")?;
+        chk(outu.ends_with(b"+n299\n keep\n"), "last replacement emitted once")?;
+        chk(outu.iter().filter(|b| **b == b'@').count() == 4, "hunk header once")?;
+        let linesu = outu.iter().filter(|b| **b == b'\n').count() as u64;
+        chk(worku >= base + 300 + linesu, &std::format!("grouping charges one unit per merged replacement: work={worku} base={base} lines={linesu}"))
+    }
+
+    #[test]
+    fn render_label_quote_scan_charges_each_window() -> TRes {
+        let mut mid = std::vec![b'z'; 40_000];
+        *mid.last_mut().ok_or("label tail")? = b' ';
+        let (out, ex, st, _, _) = run_render(&mid, b"1\n", b"b", b"2\n", Style::Unified, false, false, false, &[], 1)?;
+        let mut want = std::vec![b'-', b'-', b'-', b' ', b'"'];
+        want.extend_from_slice(&mid);
+        want.extend_from_slice(b"\"\n+++ b\n@@ -1 +1 @@\n-1\n+2\n");
+        chk(st == Status::Completed && ex == 1 && out == want, "tail whitespace label is quoted")?;
+        let mut tail = std::vec![b'z'; 180_000];
+        *tail.last_mut().ok_or("label tail")? = b' ';
+        let mut head = tail.clone();
+        head[0] = b' ';
+        *head.last_mut().ok_or("label tail")? = b'z';
+        let cap = &[("maxWorkUnits", 1_000)][..];
+        let (o_cap, _, s_cap, l_cap, _) = run_render(&tail, b"1\n", b"b", b"2\n", Style::Unified, false, false, false, cap, 10_000)?;
+        chk(s_cap == Status::LimitExceeded && l_cap.as_deref() == Some("maxWorkUnits") && o_cap.is_empty(), "scan charged per window")?;
+        let (o_head, _, s_head, _, _) = run_render(&head, b"1\n", b"b", b"2\n", Style::Unified, false, false, false, cap, 10_000)?;
+        chk(s_head == Status::Completed && o_head.starts_with(b"--- \" z"), "same-length label under the cap")
+    }
 }
