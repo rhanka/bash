@@ -1,12 +1,12 @@
 // Resumable `diff` command: option scan, frame orchestration, and command registration.
 use super::diff::{
     edit::{chg_count, DiffEdit},
-    input::{DiffAcquire, DiffPrep, DiffSide, DiffStreamEq},
+    input::{DiffAcquire, DiffPrep, DiffSide, DiffStreamEq, STEP_BYTES},
     render::{DiffRender, RenderOpts, Style},
 };
 use super::{finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail};
-use crate::fiber::Outcome;
-use crate::mem::{KBytes, KVec, TryClone};
+use crate::fiber::{Outcome, BYTE_CHUNK};
+use crate::mem::{headroom, KBytes, KVec, TryClone};
 use core::mem::ManuallyDrop;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -18,28 +18,56 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 
 const HELP: &str = "diff - compare files line by line\n\nUsage: diff [OPTION]... FILE1 FILE2\n\nOptions:\n      --normal      output a normal diff (default)\n  -u, --unified     output a unified diff\n  -c, --context     output a context diff\n  -q, --brief       report only whether files differ\n  -s, --report-identical-files  report when files are the same\n  -i, --ignore-case  ignore case differences\n      --version     output version information and exit\n      --help        display this help and exit\n";
 const VERSION: &str = "diff (just-bash)\n";
+const CONFLICT: &[u8] = b"conflicting output style options\ndiff: Try 'diff --help' for more information.";
 
 /// Every buffer a `diff` run acquires, plus its resume cursor. The frame keeps them in
 /// `ManuallyDrop` so that it needs no drop glue of its own (rule R10) and gives them back through
 /// `CmdFrame::release`, which the fibre calls before discarding a frame it will never resume
 /// (§4.1); `release` in `resume` only frees them earlier on the Done and Err paths.
 struct DiffOwned {
+    /// The argv words, scanned by the options phase and given back once the operands are copied.
+    args: KVec<KBytes>,
     sides: [DiffSide; 2], acq: DiffAcquire, prep: DiffPrep, stream: DiffStreamEq, edit: DiffEdit, render: DiffRender,
 }
 
 impl DiffOwned {
     #[inline(never)]
     fn release(&mut self) {
+        // The containers own cloned `Budget` handles, so they are replaced, not cleared: see
+        // `DiffSide::release`.
+        self.args = KVec::new_in(&headroom());
         self.sides[0].release(); self.sides[1].release();
         self.acq.release(); self.prep.release(); self.edit.release(); self.render.release();
     }
 }
 
-struct DiffFrame { owned: ManuallyDrop<DiffOwned>, phase: u8, fold: bool }
+/// The option scan's cursor and accumulated switches (§5.1). It lives in the frame so that a cluster
+/// longer than one step stops at the byte it reached and resumes there (§4.3).
+struct OptScan {
+    arg: usize, pos: usize, style: u8, flags: u8, count: usize, op_idx: [usize; 2], conflict: bool, after_dd: bool,
+}
+
+impl OptScan {
+    fn new() -> Self {
+        Self { arg: 0, pos: 0, style: 0, flags: 0, count: 0, op_idx: [0; 2], conflict: false, after_dd: false }
+    }
+}
+
+struct DiffFrame { owned: ManuallyDrop<DiffOwned>, phase: u8, fold: bool, opts: OptScan, opts_done: bool }
 
 impl DiffFrame {
     #[inline(never)]
     fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if !self.opts_done {
+            if let Some(poll) = scan_options(ctx, &mut self.owned, &mut self.opts)? { return Ok(poll); }
+            let o = &mut *self.owned;
+            o.render.opts = RenderOpts {
+                style: match self.opts.style { 2 => Style::Unified, 3 => Style::Context, _ => Style::Normal },
+                brief: self.opts.flags & 1 != 0, report_identical: self.opts.flags & 2 != 0, equal: false,
+            };
+            self.fold = self.opts.flags & 4 != 0;
+            self.opts_done = true;
+        }
         let o = &mut *self.owned;
         loop {
             match self.phase {
@@ -109,52 +137,94 @@ fn apply_opt(tag: u8, style: &mut u8, conflict: &mut bool, flags: &mut u8) {
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
-    let (mut style, mut conflict, mut flags, mut after_dd) = (0u8, false, 0u8, false);
-    let (mut op_idx, mut count) = ([0usize; 2], 0usize);
-    for (idx, arg) in args.iter().enumerate() {
+    let frame = build(ctx, args);
+    finish_frame(ctx, frame)
+}
+
+/// The frame of one run: the operands and the renderer's switches come from the options phase, which
+/// the frame runs on its first resume so that a long word suspends instead of blocking (§4.3).
+#[inline(never)]
+fn build(ctx: &CmdCtx<'_>, args: KVec<KBytes>) -> DiffFrame {
+    let budget = ctx.live_budget();
+    let owned = DiffOwned {
+        args,
+        sides: [DiffSide::new(budget, KBytes::new_in(budget)), DiffSide::new(budget, KBytes::new_in(budget))],
+        acq: DiffAcquire::new(), prep: DiffPrep::new(budget), stream: DiffStreamEq::new(), edit: DiffEdit::new(budget),
+        render: DiffRender::new(budget, RenderOpts { style: Style::Normal, brief: false, report_identical: false, equal: false }),
+    };
+    DiffFrame { owned: ManuallyDrop::new(owned), phase: 0, fold: false, opts: OptScan::new(), opts_done: false }
+}
+
+/// Scans the option words (§5.1) in bounded windows: at most `STEP_BYTES` bytes of a short-option
+/// cluster before the next fuel checkpoint, with the word index and the byte position kept in
+/// `s`, so a cluster of any length suspends and resumes where it stopped (§4.3). `Some` is the
+/// command's answer (help, version or an option/operand error) or a yield; `None` means the scan
+/// reached the operands and left them in the sides.
+#[inline(never)]
+fn scan_options(ctx: &mut CmdCtx<'_>, o: &mut DiffOwned, s: &mut OptScan) -> Result<Option<CmdPoll>, Fail> {
+    while let Some(arg) = o.args.get(s.arg) {
         let w = arg.as_slice();
-        if after_dd || w == b"-" || !w.starts_with(b"-") {
-            if count < 2 { op_idx[count] = idx; }
-            count += 1;
+        if s.after_dd || w == b"-" || !w.starts_with(b"-") {
+            if s.count < 2 { s.op_idx[s.count] = s.arg; }
+            s.count += 1;
+            s.arg += 1;
             continue;
         }
-        if w == b"--" { after_dd = true; continue; }
-        // An option word is scanned byte by byte below: charge one work unit per byte before the
-        // scan, so a cluster of any length is bounded by `maxWorkUnits` (§4.3) instead of being
-        // parsed for free.
-        ctx.charge_work(w.len() as u64)?;
+        if w == b"--" { s.after_dd = true; s.arg += 1; continue; }
+        if s.pos == 0 {
+            // One work unit per scanned option byte bounds a cluster by `maxWorkUnits` (§4.3). A resumed
+            // scan keeps `pos`, so the word is charged once, when it is entered, and the scan starts
+            // past the leading `-`, which is not an option letter.
+            ctx.charge_work(w.len() as u64)?;
+            s.pos = 1;
+        }
         if let Some(rest) = w.strip_prefix(b"--") {
-            let name = match rest.iter().position(|&b| b == b'=') { Some(p) => &rest[..p], None => rest };
             let mut hit = 0u8;
-            for &(k, tag) in LONG_OPTS { if k == name { hit = tag; break; } }
-            if hit == 0 { return support::unknown_option(ctx, "diff", w); }
-            apply_opt(hit, &mut style, &mut conflict, &mut flags);
+            // The table match compares at most the longest spelling: it stops at `=` or on the first
+            // byte no accepted name continues, so an arbitrary long word is never walked (§4.3).
+            for &(name, tag) in LONG_OPTS {
+                let n = name.len();
+                if rest.len() >= n && rest.get(..n) == Some(name) && rest.get(n).is_none_or(|&b| b == b'=') { hit = tag; break; }
+            }
+            if hit == 0 { return Ok(Some(support::unknown_option(ctx, "diff", w)?)); }
+            apply_opt(hit, &mut s.style, &mut s.conflict, &mut s.flags);
+            s.arg += 1;
             continue;
         }
-        for p in 1..w.len() {
+        let start = s.pos;
+        let end = start.saturating_add(STEP_BYTES).min(w.len());
+        while s.pos < end {
+            let Some(&c) = w.get(s.pos) else { break };
             let mut hit = 0u8;
-            for (pos, &c) in SHORT_OPTS.iter().enumerate() { if c == w[p] { hit = pos as u8 + 2; break; } }
-            if hit == 0 { return support::invalid_bundle_opt(ctx, "diff", w.get(p..).unwrap_or(b"")); }
-            apply_opt(hit, &mut style, &mut conflict, &mut flags);
+            for (pos, &opt) in SHORT_OPTS.iter().enumerate() { if opt == c { hit = pos as u8 + 2; break; } }
+            if hit == 0 { return Ok(Some(support::invalid_bundle_opt(ctx, "diff", w.get(s.pos..).unwrap_or(b""))?)); }
+            apply_opt(hit, &mut s.style, &mut s.conflict, &mut s.flags);
+            s.pos += 1;
         }
+        if s.pos < w.len() {
+            // The window is scanned: burn one tick per 256-byte unit, so the cluster yields on fuel and
+            // resumes at the byte after it (§4.3).
+            ctx.fiber.burn_ticks(((s.pos - start) as u64).div_ceil(BYTE_CHUNK as u64).max(1));
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            continue;
+        }
+        s.arg += 1;
+        s.pos = 0;
     }
-    if flags & 8 != 0 { return support::help(ctx, VERSION); }
-    if conflict {
-        return support::usage_error(ctx, "diff", b"conflicting output style options\ndiff: Try 'diff --help' for more information.", 2);
-    }
-    let (Some(a), Some(b)) = (args.get(op_idx[0]).filter(|_| count >= 2), args.get(op_idx[1]).filter(|_| count >= 2)) else {
-        return support::usage_error(ctx, "diff", b"missing operand", 2);
+    if s.flags & 8 != 0 { return Ok(Some(support::help(ctx, VERSION)?)); }
+    if s.conflict { return Ok(Some(support::usage_error(ctx, "diff", CONFLICT, 2)?)); }
+    let (Some(a), Some(b)) = (
+        o.args.get(s.op_idx[0]).filter(|_| s.count >= 2),
+        o.args.get(s.op_idx[1]).filter(|_| s.count >= 2),
+    ) else {
+        return Ok(Some(support::usage_error(ctx, "diff", b"missing operand", 2)?));
     };
     let (a, b) = (a.try_clone()?, b.try_clone()?);
-    let budget = ctx.live_budget();
-    let fold = flags & 4 != 0;
-    let st = match style { 2 => Style::Unified, 3 => Style::Context, _ => Style::Normal };
-    let owned = DiffOwned {
-        sides: [DiffSide::new(budget, a), DiffSide::new(budget, b)],
-        acq: DiffAcquire::new(), prep: DiffPrep::new(budget), stream: DiffStreamEq::new(), edit: DiffEdit::new(budget),
-        render: DiffRender::new(budget, RenderOpts { style: st, brief: flags & 1 != 0, report_identical: flags & 2 != 0, equal: false }),
-    };
-    finish_frame(ctx, DiffFrame { owned: ManuallyDrop::new(owned), phase: 0, fold })
+    o.sides[0].operand = a;
+    o.sides[1].operand = b;
+    // The words are dead once the operands are copied: the scan gives them back before comparing.
+    o.args = KVec::new_in(&headroom());
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -239,4 +309,5 @@ mod tests {
         chk(completed > 0 && cancelled <= completed && dropped <= completed,
             &format!("completed {completed} cancelled {cancelled} dropped {dropped}"))
     }
+
 }
