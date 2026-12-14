@@ -184,11 +184,18 @@ fn scan_ws_chunk(slice: &[u8], mut i: usize, more: bool, want_ws: bool) -> (usiz
     (i, 0, false)
 }
 
-/// End of the quote-scan window starting at `from`: `BYTE_CHUNK` bytes, extended so that a
-/// multi-byte character is never split between two windows.
+/// End of the quote-scan window starting at `from`: `BYTE_CHUNK` bytes, extended by the single valid
+/// character the boundary would split (at most three bytes), so a character is never cut in two and a
+/// run of stray continuation bytes never widens one window over the whole argument.
 fn quote_window(word: &[u8], from: usize) -> usize {
-    let mut stop = from.saturating_add(BYTE_CHUNK).min(word.len());
-    while word.get(stop).is_some_and(|b| b & 0xc0 == 0x80) { stop = stop.saturating_add(1); }
+    let stop = from.saturating_add(BYTE_CHUNK).min(word.len());
+    for back in 1..=3usize {
+        let Some(start) = stop.checked_sub(back).filter(|&s| s >= from) else { break };
+        let Some(tail) = word.get(start..) else { break };
+        if tail.first().is_some_and(|b| b & 0xc0 == 0x80) { continue; }
+        let (_, len) = next_utf8_recovery(tail);
+        return start.saturating_add(len).max(stop);
+    }
     stop
 }
 
@@ -342,6 +349,9 @@ impl XargsFrame {
             }
             if !insert {
                 if (self.batch.len() as u64) >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+                // An empty word has no candidate to search and no byte to copy, so it is charged the
+                // minimum unit here instead of by the copy loop.
+                if end == 0 { ctx.charge_work(1)?; }
                 let arg = core::mem::replace(&mut self.scratch, KBytes::new_in(ctx.live_budget()));
                 self.batch.try_push(arg)?;
                 self.rep_ix = self.rep_ix.saturating_add(1);
@@ -377,6 +387,8 @@ impl XargsFrame {
             while self.batch.len() < self.cmd.len() {
                 if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
                 let Some(end) = self.cmd.get(self.batch.len()).map(KBytes::len) else { break; };
+                // An empty argument copies no slice: charge the same minimum unit as a copied one.
+                if end == 0 { ctx.charge_work(1)?; }
                 while self.fa_pos < end {
                     let stop = self.fa_pos.saturating_add(BYTE_CHUNK).min(end);
                     let Some(slice) = self.cmd.get(self.batch.len()).and_then(|w| w.as_slice().get(self.fa_pos..stop)) else { break; };
