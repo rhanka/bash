@@ -20,6 +20,8 @@ fn alias_key(name: &[u8], live: &Budget) -> Result<KBytes, Fail> {
 /// decision (redirection policy, the redirection-only fast path, dispatch) reads
 /// this instead of the alias table again.
 pub(super) enum AliasPrep {
+    /// Nothing prepared: the command is not an alias call.
+    Idle,
     /// The joined text failed lexing: run the unexpanded word.
     Rejected,
     /// The joined text parsed: enter it at dispatch.

@@ -3,6 +3,7 @@ use super::super::array::{ShellArray, VarAttrs, MAX_SAFE_INT};
 use super::super::fdtab::{FdEntry, OpenFile};
 use crate::fs::{Ok_, Op};
 use super::*;
+use crate::mem::KBox;
 use crate::num::parse_f64_prefix;
 
 fn decimal(mut s: &[u8]) -> Option<(bool, u64)> {
@@ -408,16 +409,18 @@ impl Fiber {
                 result.map(|_| Flow::Next)
             }
             Some(FdEntry::ReadWrite(file)) if !file.device && opt.timeout != 0.0 && opt.exact.unwrap_or(opt.count) != 0 => {
-                let mut job = FdStream {
+                // The stream job rides boxed from the start: `Frame` keeps its pre-stream size, so a
+                // pending read does not widen every slot of the budgeted frame stack (§3.1, §SZ r10).
+                let mut job = KBox::try_new_in(FdStream {
                     start: file.pos.get(), file, fd: fd as u32, map, implicit, array, targets,
                     delim: bytes_in(opt.delim, &self.live)?,
                     opt: ReadOptions { delim: b"", array: None, fd: None, ..opt },
                     scan: Scan::new(&opt), line: KBytes::new_in(&self.live), rows: KVec::new_in(&self.live),
                     data: KChunks::new_in(&self.live),
                     fetched: 0, consumed: 0,
-                };
+                }, &self.live).map_err(|(_, e)| e)?;
                 if job.file.host_mount {
-                    self.request_fd_input(job)
+                    self.poll_fd_input(job)
                 } else {
                     loop {
                         let op = Op::ReadFile { path: &job.file.path, offset: job.start + job.fetched, len: FD_READ_BYTES };
@@ -662,7 +665,9 @@ pub(super) struct FdStream {
 }
 
 impl Fiber {
-    fn request_fd_input(&mut self, job: FdStream) -> Result<Flow, Fail> {
+    /// Asking the host for the next block of an fd stream, then parking the job on the frame
+    /// stack under `Pending::FdRead`.
+    fn poll_fd_input(&mut self, job: KBox<FdStream>) -> Result<Flow, Fail> {
         let Some((mount, path)) = self.shell.root.resolve_host_mount(&job.file.path) else {
             return self.fd_read_error(job.map, u64::from(job.fd));
         };
@@ -717,7 +722,7 @@ impl Fiber {
             return Ok(None);
         };
         if self.feed_fd_input(&mut job, data)? { return Ok(None); }
-        Ok(match self.request_fd_input(job)? {
+        Ok(match self.poll_fd_input(job)? {
             Flow::Host(pending, req) => Some((pending, req)),
             _ => None,
         })
