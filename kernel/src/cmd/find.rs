@@ -1000,18 +1000,11 @@ fn eval_prog(
                 let value = vals.pop().unwrap_or(0);
                 vals.try_push(u8::from(value == 0))?;
             }
-            W_AND => {
-                let value = vals.pop().unwrap_or(0);
-                if value == 0 {
-                    vals.try_push(0)?;
-                } else {
-                    work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
-                }
-            }
             _ => {
                 let value = vals.pop().unwrap_or(0);
-                if value != 0 {
-                    vals.try_push(1)?;
+                let short = if op_of(item) == W_AND { value == 0 } else { value != 0 };
+                if short {
+                    vals.try_push(u8::from(value != 0))?;
                 } else {
                     work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
                 }
