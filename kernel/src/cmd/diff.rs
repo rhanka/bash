@@ -229,18 +229,22 @@ fn scan_options(ctx: &mut CmdCtx<'_>, o: &mut DiffOwned, s: &mut OptScan) -> Res
         }
         let start = s.pos;
         let end = start.saturating_add(STEP_BYTES).min(w.len());
+        let mut invalid = false;
         while s.pos < end {
             let Some(&c) = w.get(s.pos) else { break };
             let mut hit = 0u8;
             for (pos, &opt) in SHORT_OPTS.iter().enumerate() { if opt == c { hit = pos as u8 + 2; break; } }
-            if hit == 0 { return Ok(Some(support::invalid_bundle_opt(ctx, "diff", w.get(s.pos..).unwrap_or(b""))?)); }
+            if hit == 0 { invalid = true; break; }
             apply_opt(hit, &mut s.style, &mut s.conflict, &mut s.flags);
             s.pos += 1;
         }
         // The window's bytes are charged once scanned, the window that ends the word included, so a
         // long cluster pays for every byte and takes its checkpoint before the scan moves on (§4.3).
+        // A window that stops on an invalid letter is charged and checkpointed the same way before the
+        // diagnostic: the word pays for its slice whether or not the scan accepts it (review r4 B2).
         ctx.charge_work((end - start) as u64)?;
         ctx.fiber.burn_ticks(((end - start) as u64).div_ceil(BYTE_CHUNK as u64).max(1));
+        if invalid { return Ok(Some(support::invalid_bundle_opt(ctx, "diff", w.get(s.pos..).unwrap_or(b""))?)); }
         if s.pos == w.len() {
             s.arg += 1;
             s.pos = 0;
@@ -459,6 +463,44 @@ mod tests {
             chk(yields >= 2, &format!("{yields} slices at fuel 1"))?;
             chk(lyields == 0, &format!("{lyields} slices in one large slice"))?;
         }
+        Ok(())
+    }
+
+    /// B2 (round 4): the window that stops on an invalid letter is charged and checkpointed before the
+    /// diagnostic, so `diff -iz` can no longer answer having paid only its dash. The review repros are
+    /// here at fuel 1 and in one large slice — the two-letter bundle and a cluster longer than a window
+    /// — and every run must answer the same and charge the same. The charges encode §4.3: a word pays
+    /// one unit per byte of the window it scans, the bytes after the offending letter included, so `-z`
+    /// is 2 (start) + 1 (dash) + 1 (window) + 1 (diagnostic), a bundle one unit per letter, and a
+    /// cluster whose letter sits in a later window the whole of that window.
+    #[test]
+    fn an_invalid_letter_charges_its_window_before_the_error() -> TRes {
+        let shapes = [
+            word(b"-z"), word(b"-iz"), word(b"-iiz"),
+            { let mut w = cluster(5_000); w[1] = b'z'; w },
+            { let mut w = cluster(16_400); w.push(b'z'); w },
+            { let mut w = cluster(16_500); w.push(b'z'); w },
+        ];
+        let mut work = [0u64; 6];
+        let mut slices = [0u32; 6];
+        for (slot, shape) in shapes.into_iter().enumerate() {
+            let argv = std::vec![shape];
+            let (out, err, exit, charged, yields) = run_charged(&argv, 1)?;
+            let (lout, lerr, lexit, lwork, lyields) = run_charged(&argv, 1 << 20)?;
+            chk(out.is_empty() && err == b"diff: invalid option -- 'z'\n" && exit == 1, &format!("{out:?} {err:?} {exit}"))?;
+            chk((out, err, exit) == (lout, lerr, lexit), "one large slice answers the same")?;
+            chk(charged == lwork, &format!("work {charged} at fuel 1, {lwork} in one slice"))?;
+            chk(lyields == 0, &format!("{lyields} slices in one large slice"))?;
+            work[slot] = charged;
+            slices[slot] = yields;
+        }
+        let [dash, bundle, bundle2, early, deep, deeper] = work;
+        chk(dash == 5, &format!("-z charged {dash}"))?;
+        chk(bundle == dash + 1, &format!("-iz {bundle}, -z {dash}"))?;
+        chk(bundle2 == bundle + 1, &format!("-iiz {bundle2}, -iz {bundle}"))?;
+        chk(early == dash + 4_999, &format!("4 999 bytes after the letter cost {}, the word {}", early - dash, early))?;
+        chk(deeper == deep + 100, &format!("100 more bytes in the window cost {}, the word {}", deeper - deep, deeper))?;
+        chk(slices[4] >= 1 && slices[5] >= 1, &format!("{slices:?} slices at fuel 1"))?;
         Ok(())
     }
 }
