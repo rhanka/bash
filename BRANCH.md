@@ -1,3 +1,38 @@
+# Lot BC-2a — instrumenter and map reader (`spike/sz-bc2a`)
+
+**This branch file declares lot BC-2a.** The block after the rule is the inherited record of lot BC-0,
+the base of this branch (`0bd86bfc78`); the scope and the plan below replace theirs for this lane.
+
+## Objective
+Build lot BC-2a of `spec/lots/SZ-BC.md` revision 7 (§7.2): the instrumenter with its coverage and
+counting modes, and the map reader, as §5.2 steps 1 and 2 specify. Node built-ins only; no reference
+source is read (clean room, §1); nothing under `kernel/` changes, so the shipped build is byte-identical
+by construction (PT5) and the exit gate needs no Rust build.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**: `BRANCH.md`, `proto/bc/tools/**` (instruction scan,
+  instrumenter, map reader), `proto/bc/test/**` (the `node:test` suite and its hand-built modules),
+  `proto/bc/reports/**` (the lot report).
+- **Forbidden Paths (must not change in this branch)**: `kernel/**`, `Cargo.toml`, `wit/**`, `host/**`;
+  `Makefile`, `package.json`, `LICENSE`, `size-budget.json`, `.githooks/**`, `.github/workflows/**`;
+  `tools/**`, `bench/**`, `test/**`, `types/**` (read-only for this lot, §8).
+- **Conditional Paths**: none planned; touching one stops the lot and needs `BC2a-EXn` with reason,
+  impact and rollback, declared in `## Feedback Loop` first.
+- **Exceptions**: none.
+
+## Feedback Loop
+- subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
+- conductor/owner: `clarification` / `acknowledge` / `refuse`
+
+## Plan / Todo (this lot)
+- [x] **Lot 1 — Instrumenter** (§5.2 step 1): the leader scan, coverage mode, counting mode.
+- [x] **Lot 2 — Map reader** (§5.2 steps 2 and 4): the name and ordinal map, the union, `W`.
+- [x] **Lot 3 — Exit gate** (§7.2): `node --test proto/bc/test/instrument.test.mjs`.
+- [x] **Lot 4 — Report** (`proto/bc/reports/bc-2a.md`): sizes, deviations, the points met.
+
+---
+
+## Inherited record — lot BC-0, base `0bd86bfc78`
 # Spike: bytecode core feasibility, lot BC-0 (`sh2` on `main`)
 
 ## Objective
