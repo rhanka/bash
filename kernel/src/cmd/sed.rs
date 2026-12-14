@@ -1645,4 +1645,76 @@ mod tests {
 ("sed s/o/0/e a.txt", 1, "", "sed: e command (shell execution) is not supported in sandboxed environment\n"),
         ]);
     }
+
+    /// A NUL names no path: a `w` name holding one is a prepare error before any edit (`P-L13-14`),
+    /// while `r` and `R` simply read nothing (`P-L13-16`).
+    #[test]
+    fn nul_in_a_file_name_never_reaches_the_volume() {
+        check(&shell(FILES, &[]), &[
+("printf 'a\n' > f; sed -i.bak -e s/a/b/ -e 'w bad\0path' f; echo $?; cat f; test -e f.bak; echo $?", 0, "1\na\n1\n", "sed: couldn't open file bad\0path: No such file or directory\n"),
+("printf 'a\n' > f; sed -i -e 'w ./bad\0name' f; echo $?; cat f", 0, "1\na\n", "sed: couldn't open file ./bad\0name: No such file or directory\n"),
+("printf 'a\n' > f; sed -e '1r bad\0path' -e '1R ./bad\0name' f; echo $?", 0, "a\n0\n", ""),
+        ]);
+    }
+
+    /// Deferred writes land in the order the program first *writes* a destination, not the order it
+    /// first mentions one: `r` of a symlink reads the body the earlier `w` already replaced
+    /// (`P-L13-14`).
+    #[test]
+    fn deferred_writes_follow_the_first_write_order() {
+        check(&shell(FILES, &[]), &[
+("printf 'a\n' > f; printf 'a\n' > o; ln -s o alias; sed -ni -e 'r ./alias' -e 'w o' -e 's/a/b/w alias' f; cat o alias", 0, "b\nb\n", ""),
+("printf 'a\n' > g; sed -ni -e 'r ./nodir2/p' -e 'w ./nodir1/q' -e 's/a/b/w ./nodir2/p' g; echo $?", 0, "1\n", "sed: couldn't write ./nodir1/q: No such file or directory\n"),
+        ]);
+    }
+
+    /// A final write error names the first spelling of its destination, as the open did
+    /// (`P-L13-14`).
+    #[test]
+    fn a_write_error_names_the_first_spelling() {
+        check(&shell(FILES, &[]), &[
+("printf 'a\n' > f; sed -i 'w ./missing/out' f; echo $?; cat f", 0, "1\na\n", "sed: couldn't write ./missing/out: No such file or directory\n"),
+        ]);
+    }
+
+    /// Only a write use of a normalized `/dev/stdout` or `/dev/stderr` is a stream; a read of the
+    /// same path is the volume entry (`P-L13-15`, `P-L13-16`).
+    #[test]
+    fn stream_writes_key_on_the_normalized_path() {
+        check(&shell(FILES, &[]), &[
+("printf 'a\n' > f; sed -n 'w /dev/./stdout' f", 0, "a\n", ""),
+("printf 'a\n' > f; sed -n 'w /dev/./stderr' f", 0, "", "a\n"),
+("printf 'a\n' > f; sed -n 'w /dev/./stdout' f; cat /dev/stdout", 0, "a\n", ""),
+("printf 'a\n' > f; sed 'r /dev/stdout' f", 0, "a\n", ""),
+("printf 'a\n' > f; sed 'r /dev/./stdout' f", 0, "a\n", ""),
+        ]);
+    }
+
+    /// A `w`, `W` or `s///w` record is its bytes plus the record newline, even when the pattern
+    /// space already ends with one (§5.4).
+    #[test]
+    fn a_write_record_always_ends_with_a_newline() {
+        check(&shell(FILES, &[]), &[
+("printf 'a\n\n' > f; sed -n 'N;w o' f; cat o", 0, "a\n\n", ""),
+("printf 'a\nb\n' > f; sed -n 'N;s/b/c\\n/w q' f; cat q", 0, "a\nc\n\n", ""),
+("printf 'ab' > f; sed -n 'w r' f; cat r", 0, "ab\n", ""),
+("printf 'a\nb\n' > f; sed -n 'N;W w' f; cat w", 0, "a\n", ""),
+        ]);
+    }
+
+    /// §4.3.1: one work unit per comparison in the file-name table (`S-L13-4`).
+    #[test]
+    fn file_name_lookups_are_charged() {
+        let mut script = std::string::String::from("sed");
+        for k in 0..32 {
+            script.push_str(&std::format!(" -e 'r a{k:02}'"));
+        }
+        script.push_str(" f");
+        let sh = shell(&[(b"/w/f", b"")], &[("maxWorkUnits", 64)]);
+        let (code, out, err) = run_fuel(&sh, &script, 200_000);
+        assert_eq!((code, out.as_str()), (126, ""), "name table charge");
+        assert!(err.contains("aggregate work"), "{err}");
+        check(&sh, &[("sed -n p f; echo $?", 0, "0\n", "")]);
+        check(&shell(&[(b"/w/f", b"")], &[]), &[(script.as_str(), 0, "", "")]);
+    }
 }
