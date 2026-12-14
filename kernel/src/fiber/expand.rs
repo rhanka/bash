@@ -93,7 +93,7 @@ impl<'a> Expander<'a> {
                     !check_empty || !e.value.is_empty()
                 }),
             _ => match parse_u64(name) {
-                Some(0) => true,
+                Some(0) => f.env.get(b"0").map_or(true, |e| !check_empty || !e.value.is_empty()),
                 Some(n) => f.positional_arg(n).is_some_and(|v| !check_empty || !v.is_empty()),
                 _ => false,
             },

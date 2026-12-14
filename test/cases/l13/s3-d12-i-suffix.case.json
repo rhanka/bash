@@ -1,0 +1,24 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-d12-i-suffix",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -i.bak s/o/0/ a.txt; cat a.txt a.txt.bak"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "-iSUFFIX writes a backup",
+  "divergence": "P-L13-12"
+}

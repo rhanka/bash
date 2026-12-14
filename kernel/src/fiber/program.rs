@@ -154,6 +154,8 @@ impl Fiber {
         &mut self, mut source: KBytes, label: &[u8], source_name: Option<KBytes>,
         extra_args: Option<KVec<KBytes>>, trap_flags: u8, trap_exit: i32,
     ) -> Result<(), Fail> {
+        let nested_script = trap_flags == u8::MAX;
+        let err_code = if nested_script { 2 } else { 1 };
         self.charge_work(1 + (source.len() as u64) / (BYTE_CHUNK as u64))?;
         if is_blank_bytes(&source) { self.last_exit = 0; return Ok(()); }
         let fast = source.is_ascii()
@@ -177,21 +179,27 @@ impl Fiber {
             Ok(ast) => ast,
             Err(syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
             Err(syntax::Error::Work) => return Err(Fail::Work),
-            Err(syntax::Error::Lexer { line, message }) => return Err(Fail::LexerFatal { line, msg: message }),
+            Err(syntax::Error::Lexer { line, message }) => {
+                if nested_script {
+                    let l = number(i64::from(line));
+                    return self.diag(&[b"line ", l.bytes(), b": ", &message], 2);
+                }
+                return Err(Fail::LexerFatal { line, msg: message });
+            }
             Err(syntax::Error::Parser { line, col, message }) => {
                 let (l, c) = (number(i64::from(line)), number(i64::from(col)));
-                return self.diag(&[label, b": Parse error at ", l.bytes(), b":", c.bytes(), b": ", &message], 1);
+                return self.diag(&[label, b": Parse error at ", l.bytes(), b":", c.bytes(), b": ", &message], err_code);
             }
         };
         if ast.root.is_empty() { self.last_exit = 0; return Ok(()); }
         let root = ast.root;
         let src_rc = source_name.map(|n| KRc::try_new_in(n, &self.live).map_err(|(_, e)| Fail::Mem(e))).transpose()?;
-        let prog_source = src_rc.clone().or_else(|| self.vm.cur_source.clone());
+        let prog_source = src_rc.clone().or_else(|| if nested_script { None } else { self.vm.cur_source.clone() });
         let prog = KRc::try_new_in(Program { source, ast, source_name: prog_source }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
         self.vm.frames.try_reserve(2)?;
         let prior = self.vm.cur.clone().ok_or(Fail::Mem(MemError::Ceiling))?;
         let script = matches!(self.vm.frames.last(), Some(Frame::ScriptEnd(_)));
-        let kind = if trap_flags != 0 {
+        let kind = if trap_flags != 0 && !nested_script {
             ProgKind::Trap { flags: trap_flags, saved_exit: trap_exit }
         } else if let Some(source) = src_rc {
             let saved_pos = match extra_args {
@@ -212,7 +220,7 @@ impl Fiber {
         self.switch_program(prog);
         if !matches!(pe.kind, ProgKind::Script) { self.vm.source_depth += 1; }
         self.vm.frames.try_push(Frame::ProgEnd(pe))?;
-        self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: false, in_cond })?;
+        self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: nested_script, in_cond })?;
         Ok(())
     }
 

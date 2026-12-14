@@ -312,14 +312,20 @@ pub(super) enum Frame {
     Nested {
         /// The requesting frame, resumed with `Outcome::CommandExit`.
         frame: Option<KBox<dyn CmdFrame>>,
-        /// Owned expanded argv; `argv[0]` is the command word until the child scope takes it.
+        /// Owned expanded argv (or the script positional args when `script` is set).
         argv: KVec<KBytes>,
-        /// The command word, kept for its diagnostics.
+        /// The command word (or the script `$0`), kept for its diagnostics.
         name: KBytes,
+        /// Owned script source until `N_INIT` parses it (`None` for argv requests).
+        source: Option<KBytes>,
         /// The wrapper's command I/O bookkeeping, restored on return.
         io: fdio::ParkedIo,
         /// The nested scope reads an empty stream (`xargs`, `find -exec`), not the wrapper's.
         empty: bool,
+        /// `true` once this scope charged `maxExecDepth`.
+        depth: bool,
+        /// `0` for nested commands, `1` for `bash`, `2` for `sh` script entry.
+        script: u8,
         phase: u8,
     },
     ExecCmd {
@@ -475,6 +481,16 @@ struct ShellState {
     nested_stdin: Option<KChunks>,
     /// The nested command-word search, resumed across slices (§3.1).
     nested_search: PathSearch,
+    /// Script-level VM fields saved by `bash`/`sh` entry (`script_reset == true`).
+    script_reset: bool,
+    call_depth: u64,
+    source_depth: u64,
+    source_frames: u32,
+    cur_source: Option<KRc<KBytes>>,
+    source_tail: KVec<KBytes>,
+    call_line: u32,
+    last_subst_exit: Option<i32>,
+    errexit_safe: bool,
 }
 
 struct SubstEnd {
@@ -493,7 +509,11 @@ const N_LOOK: u8 = 2;
 /// Builtins bash runs after the failed `PATH` search.
 const N_POST: u8 = 3;
 /// Restore the wrapper's state and resume it.
-const N_END: u8 = 4;
+pub(super) const N_END: u8 = 4;
+/// Terminal phase for a marker that never entered a child scope (a script file that could not
+/// be opened): restore nothing and take nothing from `nested_state`, whose top belongs to the
+/// enclosing shell.
+pub(super) const N_UNENTERED: u8 = 5;
 
 struct StageEnd {
     env: Env,
@@ -1703,6 +1723,15 @@ impl Fiber {
             nested_env: None,
             nested_stdin: None,
             nested_search: PathSearch::default(),
+            script_reset: false,
+            call_depth: 0,
+            source_depth: 0,
+            source_frames: 0,
+            cur_source: None,
+            source_tail: KVec::new_in(&self.live),
+            call_line: 0,
+            last_subst_exit: None,
+            errexit_safe: false,
         };
         self.bash_pid = self.next_virtual_pid;
         self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
@@ -1754,7 +1783,18 @@ impl Fiber {
         self.traps = s.traps;
         self.last_arg = s.last_arg;
         self.truncate_cells(s.cells);
-        self.vm.opt.errexit_safe = false;
+        if s.script_reset {
+            self.vm.call_depth = s.call_depth;
+            self.vm.source_depth = s.source_depth;
+            self.vm.source_frames = s.source_frames;
+            self.vm.cur_source = s.cur_source;
+            self.vm.source_tail = s.source_tail;
+            self.vm.call_line = s.call_line;
+            self.vm.last_subst_exit = s.last_subst_exit;
+            self.vm.opt.errexit_safe = s.errexit_safe;
+        } else {
+            self.vm.opt.errexit_safe = false;
+        }
     }
 
     fn hit(&mut self, feature: &str) -> Result<(), Fail> {
@@ -3877,6 +3917,40 @@ impl Fiber {
         argv: KVec<KBytes>,
         stdin: NestedStdin,
     ) -> Result<(), Fail> {
+        self.park_nested_inner(Some(frame), None, argv, KBytes::new_in(&self.live), stdin, 0)
+    }
+
+    /// Parks either a `CmdFrame` or a `bash`/`sh` script continuation (§3.1, §4.1).
+    #[inline(never)]
+    pub(in crate::fiber) fn park_request(
+        &mut self,
+        frame: Option<KBox<dyn CmdFrame>>,
+        mut argv: KVec<KBytes>,
+        stdin: NestedStdin,
+    ) -> Result<(), Fail> {
+        let script = core::mem::take(&mut self.script_mode);
+        if script != 0 {
+            let source = self.script.take();
+            let name = if argv.is_empty() { KBytes::new_in(&self.live) } else { argv.remove(0) };
+            self.park_nested_inner(None, source, argv, name, NestedStdin::Forward, script)
+        } else {
+            let frame = match frame {
+                Some(frame) => frame,
+                None => self.active.take().ok_or(Fail::Unsupported("nested: no frame"))?,
+            };
+            self.park_nested_inner(Some(frame), None, argv, KBytes::new_in(&self.live), stdin, 0)
+        }
+    }
+
+    fn park_nested_inner(
+        &mut self,
+        frame: Option<KBox<dyn CmdFrame>>,
+        source: Option<KBytes>,
+        argv: KVec<KBytes>,
+        name: KBytes,
+        stdin: NestedStdin,
+        script: u8,
+    ) -> Result<(), Fail> {
         // Settle the wrapper's lease here: the nested scope continues the same stream from the
         // position the wrapper reached, so neither side releases it twice.
         if self.vm.io.stdin_lease.is_some() {
@@ -3884,21 +3958,38 @@ impl Fiber {
         }
         let io = self.vm.io.park();
         self.vm.frames.try_push(Frame::Nested {
-            frame: Some(frame),
+            frame,
             argv,
-            name: KBytes::new_in(&self.live),
+            name,
+            source,
             io,
             empty: matches!(stdin, NestedStdin::Empty),
+            depth: false,
+            script,
             phase: N_INIT,
         })?;
         Ok(())
     }
 
+    /// Points the innermost nested marker at its terminal phase (`§3.1`): a script that cannot be
+    /// opened hands its status back without ever entering a child scope.
+    pub(super) fn retarget_marker(&mut self, phase: u8) -> Result<(), Fail> {
+        for frame in self.vm.frames.as_mut_slice().iter_mut().rev() {
+            if let Frame::Nested { phase: p, .. } = frame {
+                *p = phase;
+                return Ok(());
+            }
+        }
+        Err(Fail::Unsupported("nested: boundary lost"))
+    }
+
     /// Restores the wrapper on normal return or fatal unwind.
     #[inline(never)]
-    pub(super) fn restore_nested(&mut self, env: Option<Env>, stdin: Option<KChunks>, io: fdio::ParkedIo) {
-        if let Some(vars) = env {
+    pub(super) fn restore_nested(&mut self, depth: bool, env: Option<Env>, stdin: Option<KChunks>, io: fdio::ParkedIo) {
+        if depth {
             self.exec_depth = self.exec_depth.saturating_sub(1);
+        }
+        if let Some(vars) = env {
             self.env = vars;
             if let Some(saved) = self.vm.nested_state.pop() {
                 self.restore_state(saved);
@@ -3919,19 +4010,26 @@ impl Fiber {
         frame: Option<KBox<dyn CmdFrame>>,
         argv: KVec<KBytes>,
         name: KBytes,
+        source: Option<KBytes>,
         search: PathSearch,
         env: Option<Env>,
         stdin: Option<KChunks>,
         io: fdio::ParkedIo,
         empty: bool,
+        depth: bool,
+        script: u8,
         phase: u8,
     ) -> Result<(), Fail> {
-        if let Some(top) = self.vm.nested_state.last_mut() {
-            top.nested_search = search;
-            top.nested_env = env;
-            top.nested_stdin = stdin;
+        // At `N_INIT` no child scope exists yet (the file loader parks here): the top of
+        // `nested_state` is the enclosing shell's save, so the fields ride on the frame only.
+        if phase != N_INIT {
+            if let Some(top) = self.vm.nested_state.last_mut() {
+                top.nested_search = search;
+                top.nested_env = env;
+                top.nested_stdin = stdin;
+            }
         }
-        self.vm.frames.try_push(Frame::Nested { frame, argv, name, io, empty, phase })?;
+        self.vm.frames.try_push(Frame::Nested { frame, argv, name, source, io, empty, depth, script, phase })?;
         Ok(())
     }
 
@@ -3980,6 +4078,83 @@ impl Fiber {
         }
     }
 
+    /// Replaces the shell state with a fresh script scope (§4.1): only the exported variables and
+    /// the scalar `READONLY` attributes cross the boundary, `$0` is the script name and the VM's
+    /// script counters start from zero. Returns the caller's env for the wrapper's restore.
+    #[inline(never)]
+    fn enter_nested_script(
+        &mut self,
+        name: &[u8],
+        argv: KVec<KBytes>,
+    ) -> Result<Env, Fail> {
+        let mut cost = 1 + (name.len() / BYTE_CHUNK) as u64 + (self.cwd.len() / BYTE_CHUNK) as u64;
+        for (k, e) in self.env.iter() {
+            if e.exported {
+                cost = cost.wrapping_add(1 + ((k.bytes().len() + e.value.len()) / BYTE_CHUNK) as u64);
+            }
+        }
+        self.charge_work(cost)?;
+        let mut child = Env::new_in(&self.live);
+        for (k, e) in self.env.iter() {
+            if e.exported {
+                child.insert_shared(k, e.clone())?;
+            }
+        }
+        child.set(b"0", name, true)?;
+        let mut fresh_arrays = ArrayStore::new_in(&self.live);
+        for (k, v) in self.arrays.attrs.iter() {
+            if v.0 & VarAttrs::READONLY != 0 {
+                fresh_arrays.set_attr(k, VarAttrs::READONLY, &self.live)?;
+            }
+        }
+        let cwd = bytes_in(&self.cwd, &self.live)?;
+        let (s0, s1, s2) = (
+            self.fds.std[0].clone(),
+            self.fds.std[1].clone(),
+            self.fds.std[2].clone(),
+        );
+        self.vm.nested_state.try_reserve(1)?;
+        let mut fresh_fds = FdTable::new_in(&self.live);
+        fresh_fds.std[0] = s0;
+        fresh_fds.std[1] = s1;
+        fresh_fds.std[2] = s2;
+        let state = ShellState {
+            arrays: core::mem::replace(&mut self.arrays, fresh_arrays),
+            opts: core::mem::take(&mut self.opts),
+            shopt: core::mem::take(&mut self.shopt),
+            bash_pid: self.bash_pid,
+            params: core::mem::replace(&mut self.params, argv),
+            cwd,
+            dirs: core::mem::replace(&mut self.dirs, KVec::new_in(&self.live)),
+            functions: core::mem::replace(&mut self.vm.functions, KMap::new_in(&self.live)),
+            alias_active: core::mem::replace(&mut self.vm.alias_active, KVec::new_in(&self.live)),
+            fds: core::mem::replace(&mut self.fds, fresh_fds),
+            traps: core::mem::replace(&mut self.traps, Traps::new_in(&self.live)),
+            last_arg: self.last_arg.take(),
+            cells: self.frame_cells(),
+            nested_env: None,
+            nested_stdin: None,
+            nested_search: PathSearch::default(),
+            script_reset: true,
+            call_depth: core::mem::take(&mut self.vm.call_depth),
+            source_depth: core::mem::take(&mut self.vm.source_depth),
+            source_frames: core::mem::take(&mut self.vm.source_frames),
+            cur_source: self.vm.cur_source.take(),
+            source_tail: core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live)),
+            call_line: core::mem::take(&mut self.vm.call_line),
+            last_subst_exit: self.vm.last_subst_exit.take(),
+            errexit_safe: core::mem::take(&mut self.vm.opt.errexit_safe),
+        };
+        let _ = self.vm.nested_state.try_push(state);
+        self.bash_pid = self.next_virtual_pid;
+        self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
+        let prior = core::mem::replace(&mut self.env, child);
+        self.sync_shellopts()?;
+        self.sync_bashopts()?;
+        self.last_exit = 0;
+        Ok(prior)
+    }
+
     /// One nested-command slice (§3.1): enter the child scope, look the command word up, run it and
     /// hand the wrapper exactly one status. The continuation rides on the frame itself, so a nested
     /// command needs no state table: parking it is a frame push and resuming it a frame pop.
@@ -3988,16 +4163,20 @@ impl Fiber {
             mut frame,
             mut argv,
             mut name,
+            mut source,
             io,
             empty,
+            mut depth,
+            script,
             mut phase,
         } = frame
         else {
             return Err(Fail::Unsupported("nested: boundary lost"));
         };
         // Past `N_INIT` the wrapper's env, stdin and search were parked on the saved scope
-        // at the top of `nested_state`; take them back for this slice.
-        let (mut env, mut stdin, mut search) = if phase == N_INIT {
+        // at the top of `nested_state`; take them back for this slice. A marker that never
+        // entered a scope (`N_UNENTERED`) owns no save there, so it takes nothing.
+        let (mut env, mut stdin, mut search) = if phase == N_INIT || phase == N_UNENTERED {
             (None, None, PathSearch::default())
         } else {
             match self.vm.nested_state.last_mut() {
@@ -4013,16 +4192,42 @@ impl Fiber {
             match phase {
                 N_INIT => {
                     let lim = self.shell.lim.vals;
-                    let cmds = self.work.cmds.get();
-                    if cmds >= lim[I_COMMAND_COUNT] {
-                        return Err(Fail::CommandCount);
+                    if !depth {
+                        // A script entry is not a command of its parent: the `bash`/`sh` command
+                        // itself was charged when it was dispatched (§4.1).
+                        if script == 0 {
+                            let cmds = self.work.cmds.get();
+                            if cmds >= lim[I_COMMAND_COUNT] {
+                                return Err(Fail::CommandCount);
+                            }
+                            self.work.cmds.set(cmds.saturating_add(1));
+                        }
+                        if self.exec_depth.saturating_add(1) > lim[I_EXEC_DEPTH] {
+                            return Err(Fail::ExecDepth);
+                        }
+                        self.exec_depth = self.exec_depth.saturating_add(1);
+                        depth = true;
+                        for arg in argv.iter() {
+                            self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
+                        }
                     }
-                    self.work.cmds.set(cmds.saturating_add(1));
-                    if self.exec_depth.saturating_add(1) > lim[I_EXEC_DEPTH] {
-                        return Err(Fail::ExecDepth);
-                    }
-                    for arg in argv.iter() {
-                        self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
+                    if script != 0 {
+                        let Some(src) = source.take() else {
+                            // The script body is not in hand yet: park the marker and load it.
+                            let file = bytes_in(&name, &self.scratch)?;
+                            self.park_marker(frame, argv, name, None, search, env, stdin, io, empty, depth, script, N_INIT)?;
+                            self.push_script_load(&file, script)?;
+                            return Ok(None);
+                        };
+                        let cap = lim[I_SOURCE_BYTES];
+                        if src.len() as u64 > cap || utf16_len(&src) > cap {
+                            return Err(Fail::SourceBytes(cap));
+                        }
+                        let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
+                        env = Some(self.enter_nested_script(&name, args)?);
+                        self.park_marker(frame, argv, name, None, search, env, stdin, io, empty, depth, script, N_END)?;
+                        self.parse_and_enter_kind(src, b"syntax error", None, None, u8::MAX, 0)?;
+                        return Ok(None);
                     }
                     let child = self.env.try_clone()?;
                     if !argv.is_empty() {
@@ -4032,7 +4237,6 @@ impl Fiber {
                     let saved = self.save_state()?;
                     self.vm.nested_state.try_push(saved)?;
                     env = Some(core::mem::replace(&mut self.env, child));
-                    self.exec_depth = self.exec_depth.saturating_add(1);
                     if empty {
                         let none = KChunks::new_in(&self.live);
                         stdin = Some(core::mem::replace(&mut self.stdin, none));
@@ -4065,7 +4269,7 @@ impl Fiber {
                     // Park the return below any frames the builtin pushes or unwinds.
                     let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                     let mut args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                    self.park_marker(frame, argv, name, search, env, stdin, io, empty, N_END)?;
+                    self.park_marker(frame, argv, name, source, search, env, stdin, io, empty, depth, script, N_END)?;
                     let mut last = KBytes::new_in(&self.live);
                     if let Some(flow) = self.dispatch_builtin(id, &word, &mut args, &mut last)? {
                         return self.nested_result_after(flow);
@@ -4087,7 +4291,7 @@ impl Fiber {
                         NLook::Run(command) => {
                             let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                             let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, N_END)?;
+                            self.park_marker(frame, argv, name, source, search, env, stdin, io, empty, depth, script, N_END)?;
                             // A nested command has no program boundary of its own to replace: an
                             // executable file stays unresolved here (§4.4).
                             let flow = if matches!(command, Dispatch::Script) {
@@ -4100,14 +4304,14 @@ impl Fiber {
                         }
                         NLook::Suspend(path) => {
                             self.vm.nested_resolve = true;
-                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, phase)?;
+                            self.park_marker(frame, argv, name, source, search, env, stdin, io, empty, depth, script, phase)?;
                             return match self.emit_resolve(path)? {
                                 Some(Flow::Host(pending, req)) => Ok(Some(self.host(pending, req))),
                                 _ => Ok(Some(Step::OutOfFuel)),
                             };
                         }
                         NLook::OutOfFuel => {
-                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, phase)?;
+                            self.park_marker(frame, argv, name, source, search, env, stdin, io, empty, depth, script, phase)?;
                             return Ok(Some(Step::OutOfFuel));
                         }
                         NLook::Failed => {
@@ -4121,17 +4325,25 @@ impl Fiber {
                 }
                 _ => {
                     // A trap set inside the child scope resolves there (§3.1): run its `EXIT`
-                    // action with the child's status before the wrapper's trap table comes back.
-                    if self.traps.can_fire_exit() {
-                        self.park_marker(frame, argv, name, search, env, stdin, io, empty, phase)?;
+                    // action with the child's status before the wrapper's trap table comes back,
+                    // and only once that scope exists (`env`): a marker that never entered one
+                    // still holds the caller's table, which is not this boundary's to run.
+                    if env.is_some() && self.traps.can_fire_exit() {
+                        self.park_marker(frame, argv, name, source, search, env, stdin, io, empty, depth, script, phase)?;
                         self.fire_trap(false, false)?;
                         return Ok(None);
                     }
                     let code = self.last_exit;
-                    self.restore_nested(env, stdin, io);
+                    self.restore_nested(depth, env, stdin, io);
                     return match frame.take() {
                         Some(frame) => self.step_command(frame, Some(Outcome::CommandExit(code))),
-                        None => Ok(None),
+                        None => {
+                            if self.vm.io.stdin_lease.is_some() {
+                                self.unmount_stdin();
+                            }
+                            self.last_exit = self.finish_cmd_io(code);
+                            Ok(None)
+                        }
                     };
                 }
             }

@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-02-i-errors",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -i p; echo $?"
+    },
+    {
+      "script": "sed -i p nofile; echo $?"
+    },
+    {
+      "script": "sed -i s/o/0/ a.txt nofile b.txt; echo $?; cat a.txt"
+    },
+    {
+      "script": "sed -i p a.txt -"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "-i argument and operand errors"
+}

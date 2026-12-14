@@ -12,6 +12,8 @@ pub(super) struct FuncFrame {
     name: KBytes,
     /// `BASH_LINENO[0]`.
     call_line: u32,
+    /// Caller's `source` trailing args saved if a function ran mid-`source` (§4.4).
+    prior_source_tail: KVec<KBytes>,
     /// The program active at the call site (§4.3).
     prior_prog: KRc<Program>,
     /// Locals declared in this frame, in declaration order, indexed by name for O(log N) lookup.
@@ -154,9 +156,6 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn call_function(&mut self, name: &[u8], args: KVec<KBytes>, func: FuncBody) -> Result<(), Fail> {
         self.vm.frames.try_reserve(2)?;
-        if !self.vm.source_tail.is_empty() {
-            self.vm.saved_source_tails.try_reserve(1)?;
-        }
         let in_cond = self.cur_in_cond();
         let prog = func.prog.clone();
         let mut pos_env: u16 = 0;
@@ -165,19 +164,21 @@ impl Fiber {
                 pos_env |= 1u16 << bit;
             }
         }
+        let prior_source_tail = if self.vm.source_tail.is_empty() {
+            KVec::new_in(&self.live)
+        } else {
+            core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live))
+        };
         let frame = FuncFrame {
             prior_params: core::mem::replace(&mut self.params, args),
             pos_env,
             name: bytes_in(name, &self.live)?,
             call_line: self.vm.call_line,
+            prior_source_tail,
             prior_prog: self.switch_program(func.prog),
             cells: OrderedNames::new_in(&self.live),
         };
         let boxed = KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?;
-        if !self.vm.source_tail.is_empty() {
-            let tail = core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live));
-            self.vm.saved_source_tails.try_push((self.vm.call_depth, tail))?;
-        }
         self.vm.call_depth += 1;
         self.vm.frames.try_push(Frame::Func(boxed))?;
         if !func.redirs.is_empty() {
@@ -229,15 +230,14 @@ impl Fiber {
 
     #[inline(never)]
     fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Result<(), Fail> {
-        let FuncFrame { prior_params, pos_env, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
+        let FuncFrame { prior_params, pos_env, name, prior_source_tail, prior_prog, mut cells, .. } =
+            KBox::into_inner(frame);
         let old_params = core::mem::replace(&mut self.params, prior_params).len();
         self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
         self.traps.clamp_err_depth(self.vm.call_depth);
-        if self.vm.saved_source_tails.last().is_some_and(|(d, _)| *d == self.vm.call_depth) {
-            if let Some((_, tail)) = self.vm.saved_source_tails.pop() {
-                self.vm.source_tail = tail;
-            }
+        if !prior_source_tail.is_empty() {
+            self.vm.source_tail = prior_source_tail;
         }
         drop(name);
         let mut err = None;
@@ -323,10 +323,12 @@ impl Fiber {
                     Frame::ScriptEnd(e) => { self.restore_script(e); swapped = true; continue; }
                     Frame::StageEnd(e) => { let StageEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
-                    Frame::Nested { io, phase, .. } => {
+                    Frame::Nested { io, phase, depth, .. } => {
                         // Past `N_INIT` the wrapper's env and stdin sit on the saved scope
-                        // at the top of `nested_state`, restored innermost first.
-                        let (env, stdin) = if phase == N_INIT {
+                        // at the top of `nested_state`, restored innermost first. A marker
+                        // that never entered a scope (`N_UNENTERED`) owns no save there, so
+                        // it takes nothing and the enclosing shell keeps its own.
+                        let (env, stdin) = if phase == N_INIT || phase == N_UNENTERED {
                             (None, None)
                         } else {
                             match self.vm.nested_state.last_mut() {
@@ -335,7 +337,7 @@ impl Fiber {
                             }
                         };
                         swapped |= env.is_some();
-                        self.restore_nested(env, stdin, io);
+                        self.restore_nested(depth, env, stdin, io);
                         continue;
                     }
                     _ => continue,
@@ -488,6 +490,7 @@ impl Fiber {
                     out.try_push(self.copy_charged(item)?)?;
                     prog = Some(&f.prior_prog);
                 }
+                Frame::Nested { script: 1.., .. } => break,
                 _ => {}
             }
         }

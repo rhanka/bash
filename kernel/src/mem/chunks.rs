@@ -317,6 +317,22 @@ impl KChunks {
         self.last_cap = 0;
     }
 
+    /// Gives every block back and drops both budget handles (the directory's and this
+    /// sequence's), leaving an empty sequence on the transfer account. For a caller that
+    /// releases its state by hand and then forgets the value (rule R10).
+    pub(crate) fn release(&mut self) {
+        self.clear();
+        let idle = super::headroom();
+        // SAFETY: `clear` left the directory empty with no allocation, so overwriting either
+        // container without dropping it leaks nothing; each read-out handle is dropped once.
+        unsafe {
+            drop(core::ptr::read(self.dir.budget()));
+            core::ptr::write(&mut self.dir, KVec::new_in(&idle));
+            drop(core::ptr::read(&self.budget));
+            core::ptr::write(&mut self.budget, idle);
+        }
+    }
+
     /// Removes up to `max` bytes from the front, passing them to `sink` in order, slice by slice. Returns the
     /// number of bytes removed. Memory of fully consumed chunks is released.
     pub fn drain_front(&mut self, max: usize, mut sink: impl FnMut(&[u8])) -> usize {

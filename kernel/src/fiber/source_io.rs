@@ -10,10 +10,20 @@ pub(super) struct SourceLoad {
     candidates: KVec<KBytes>,
     idx: usize,
     reading_host: bool,
+    pub(super) script_mode: u8,
     script: bool,
 }
 
 impl Fiber {
+    /// Tightest byte cap and matching `Fail` for `source` reads (`min(input, string, source)`, §4.4).
+    pub(crate) fn source_read_cap(&self) -> (u64, Fail) {
+        let lim = self.shell.lim.vals;
+        let (in_b, str_b, src_b) = (lim[I_INPUT_BYTES], lim[I_STRING_LENGTH], lim[I_SOURCE_BYTES]);
+        if src_b < in_b && src_b < str_b { (src_b, Fail::SourceBytes(src_b)) }
+        else if str_b < in_b { (str_b, Fail::StringLength) }
+        else { (in_b, Fail::Input) }
+    }
+
     #[inline(never)]
     pub(super) fn exec_source(&mut self, mut args: KVec<KBytes>) -> Result<Flow, Fail> {
         let start = usize::from(args.first().is_some_and(|a| a.as_slice() == b"--"));
@@ -42,7 +52,9 @@ impl Fiber {
             }
             candidates.try_push(self.resolve_path(&self.cwd, &display_name)?)?;
         }
-        let st = SourceLoad { display_name, extra_args, candidates, idx: 0, reading_host: false, script: false };
+        let st = SourceLoad {
+            display_name, extra_args, candidates, idx: 0, reading_host: false, script_mode: 0, script: false,
+        };
         self.vm.frames.try_push(Frame::SourceLoad(KBox::try_new_in(st, &self.live).map_err(|(_, e)| Fail::Mem(e))?))?;
         Ok(Flow::Next)
     }
@@ -54,9 +66,47 @@ impl Fiber {
         }
         let mut candidates = KVec::new_in(&self.live);
         candidates.try_push(path)?;
-        let st = SourceLoad { display_name, extra_args, candidates, idx: 0, reading_host: false, script: true };
+        let st = SourceLoad {
+            display_name, extra_args, candidates, idx: 0, reading_host: false, script_mode: 0, script: true,
+        };
         self.vm.frames.try_push(Frame::SourceLoad(KBox::try_new_in(st, &self.live).map_err(|(_, e)| e)?))?;
         Ok(Flow::Next)
+    }
+
+    pub(super) fn push_script_load(&mut self, file: &[u8], script_mode: u8) -> Result<(), Fail> {
+        let display_name = bytes_in(file, &self.live)?;
+        let mut candidates = KVec::new_in(&self.live);
+        candidates.try_push(self.resolve_path(&self.cwd, file)?)?;
+        let st = SourceLoad {
+            display_name,
+            extra_args: KVec::new_in(&self.live),
+            candidates,
+            idx: 0,
+            reading_host: false,
+            script_mode,
+            script: false,
+        };
+        self.vm.frames.try_push(Frame::SourceLoad(KBox::try_new_in(st, &self.live).map_err(|(_, e)| Fail::Mem(e))?))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn finish_source_load(&mut self, st: KBox<SourceLoad>, data: KBytes) -> Result<(), Fail> {
+        if st.script_mode != 0 {
+            if let Some(Frame::Nested { source, .. }) = self.vm.frames.as_mut_slice().last_mut() {
+                *source = Some(data);
+            }
+            return Ok(());
+        }
+        if st.script {
+            let SourceLoad { display_name, extra_args, candidates, idx, .. } = KBox::into_inner(st);
+            let label = candidates.get(idx).map_or(display_name.as_slice(), KBytes::as_slice);
+            let label = bytes_in(label, &self.scratch)?;
+            return self.enter_child_program(data, &label, display_name, extra_args);
+        }
+        let SourceLoad { display_name, extra_args, .. } = KBox::into_inner(st);
+        let label = bytes_in(&display_name, &self.scratch)?;
+        self.parse_and_enter(data, &label, Some(display_name), Some(extra_args))
     }
 
     #[inline(never)]
@@ -64,6 +114,7 @@ impl Fiber {
         loop {
             if st.reading_host {
                 let read = match self.step_host_read() {
+                    Err(Fail::SourceBytes(_)) if st.script_mode != 0 => return Err(self.source_read_cap().1),
                     Err(Fail::SourceBytes(_)) => return Err(self.source_byte_fail(&st)),
                     other => other?,
                 };
@@ -77,7 +128,7 @@ impl Fiber {
                         let mut data = KBytes::with_capacity_in(usize::try_from(hr.buf.len()).map_err(|_| Fail::Input)?, &self.live)?;
                         for chunk in hr.buf.chunks() { data.try_extend_from_slice(chunk)?; }
                         drop(hr);
-                        self.enter_loaded_source(st, data)?;
+                        self.finish_source_load(st, data)?;
                         return Ok(None);
                     }
                     HostReadStep::Err(code) => {
@@ -95,16 +146,17 @@ impl Fiber {
                     st.reading_host = true;
                 } else {
                     st.idx = st.idx.saturating_add(1);
+                    if st.idx >= st.candidates.len() { return self.source_open_err(&st, Code::NotFound); }
                 }
                 continue;
             }
-            let read = match self.read_vfs_source(path, st.script) {
-                Err(Fail::SourceBytes(_)) => return Err(self.source_byte_fail(&st)),
+            let read = match self.read_vfs_source(path, &st) {
+                Err(Fail::SourceBytes(_)) if st.script_mode == 0 => return Err(self.source_byte_fail(&st)),
                 other => other?,
             };
             match read {
                 Ok(data) => {
-                    self.enter_loaded_source(st, data)?;
+                    self.finish_source_load(st, data)?;
                     return Ok(None);
                 }
                 Err(code) => {
@@ -117,31 +169,69 @@ impl Fiber {
         }
     }
 
-    fn enter_loaded_source(&mut self, st: KBox<SourceLoad>, data: KBytes) -> Result<(), Fail> {
-        let SourceLoad { display_name, extra_args, candidates, idx, script, .. } = KBox::into_inner(st);
-        let label = if script { candidates.get(idx).map_or(display_name.as_slice(), KBytes::as_slice) } else { &display_name };
-        let label = bytes_in(label, &self.scratch)?;
-        if script { self.enter_child_program(data, &label, display_name, extra_args) }
-        else { self.parse_and_enter(data, &label, Some(display_name), Some(extra_args)) }
-    }
-
     pub(super) fn source_byte_fail(&self, st: &SourceLoad) -> Fail {
         self.program_limit(if st.script { &st.display_name } else { b"source" }, self.program_byte_limit(st.script))
     }
 
     fn source_open_err(&mut self, st: &SourceLoad, code: Code) -> Result<Option<Step>, Fail> {
-        let denied = st.script && !matches!(code, Code::NotFound | Code::NotDirectory);
-        let msg: &[u8] = if denied { b": Permission denied" } else { b": No such file or directory" };
-        self.diag(&[&st.display_name, msg], if denied { 126 } else if st.script { 127 } else { 1 })?;
-        if st.script && matches!(self.vm.frames.last(), Some(Frame::ExecEnd)) {
-            self.vm.frames.pop();
-            if matches!(self.exec_resolution_failure(true)?, Flow::Exit) { self.vm.exit_script = true; }
+        if st.script_mode != 0 {
+            let name = &st.display_name;
+            if st.script_mode == 2 {
+                let len = 4 + name.len() + b": No such file or directory\n".len();
+                if !self.out_len_ok(len as u64) {
+                    return Err(Fail::Output);
+                }
+                for part in [b"sh: ".as_slice(), name.as_slice(), b": No such file or directory\n"] {
+                    self.write_out(Chan::Stderr, part)?;
+                }
+                self.last_exit = 127;
+            } else {
+                self.command_error(name, b"No such file or directory", 127)?;
+            }
+            self.retarget_marker(N_UNENTERED)?;
+            return Ok(None);
         }
+        if st.script {
+            let denied = !matches!(code, Code::NotFound | Code::NotDirectory);
+            let msg: &[u8] = if denied { b": Permission denied" } else { b": No such file or directory" };
+            self.diag(&[&st.display_name, msg], if denied { 126 } else { 127 })?;
+            if matches!(self.vm.frames.last(), Some(Frame::ExecEnd)) {
+                self.vm.frames.pop();
+                if matches!(self.exec_resolution_failure(true)?, Flow::Exit) { self.vm.exit_script = true; }
+            }
+            return Ok(None);
+        }
+        self.diag(&[&st.display_name, b": No such file or directory"], 1)?;
         Ok(None)
     }
 
-    fn read_vfs_source(&mut self, path: &[u8], script: bool) -> Result<Result<KBytes, Code>, Fail> {
-        let cap = self.shell.lim.vals[self.program_byte_limit(script)];
+    fn read_vfs_source(&mut self, path: &[u8], st: &SourceLoad) -> Result<Result<KBytes, Code>, Fail> {
+        if st.script_mode != 0 {
+            let info = match self.shell.root.op(Op::Stat(path)) {
+                Ok(Ok_::Info(i)) if i.kind == Kind::File => i,
+                Ok(Ok_::Info(_)) => return Ok(Err(Code::IsDirectory)),
+                _ => return Ok(Err(Code::NotFound)),
+            };
+            let (cap, cap_fail) = self.source_read_cap();
+            if info.size > cap { return Err(cap_fail); }
+            let mut out = KBytes::with_capacity_in(usize::try_from(info.size).map_err(|_| Fail::Input)?, &self.live)?;
+            let mut off = 0u64;
+            loop {
+                match self.shell.root.op(Op::ReadFile { path, offset: off, len: 65_536 }) {
+                    Ok(Ok_::Data(d)) => {
+                        if d.is_empty() { break; }
+                        off = off.checked_add(d.len() as u64).ok_or(Fail::Input)?;
+                        if off > cap { return Err(self.source_read_cap().1); }
+                        self.charge_work(1 + d.len() as u64 / BYTE_CHUNK as u64)?;
+                        out.try_extend_from_slice(&d)?;
+                        if d.len() < 65_536 { break; }
+                    }
+                    _ => return Ok(Err(Code::NotFound)),
+                }
+            }
+            return Ok(Ok(out));
+        }
+        let cap = self.shell.lim.vals[self.program_byte_limit(st.script)];
         let mut out = KBytes::new_in(&self.live);
         loop {
             let offset = out.len() as u64;
