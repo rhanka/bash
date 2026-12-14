@@ -25,7 +25,7 @@ fn raw_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], v: Val)
     match v {
         Val::Str(id) => Some(pool[id as usize].as_slice()),
         Val::Lit(id) => Some(strs[id as usize].as_slice()),
-        Val::Rec(s, e) => Some(&rec0[s as usize..e as usize]),
+        Val::Rec(s, e) => rec0.get(s as usize..e as usize),
         Val::Uninit | Val::Num(_) => None,
     }
 }
@@ -354,7 +354,7 @@ impl State {
             Val::Str(id) => { self.str_rc[id as usize] += 1; Ok(v) }
             Val::Rec(s, e) => {
                 let id = self.alloc_slot(b"")?;
-                if let Err(err) = self.str_pool[id as usize].try_extend_from_slice(&self.rec0.as_slice()[s as usize..e as usize]) {
+                if let Err(err) = self.str_pool[id as usize].try_extend_from_slice(self.rec0.as_slice().get(s as usize..e as usize).unwrap_or_default()) {
                     self.free_slot(id);
                     return Err(Fail::Mem(err));
                 }
@@ -597,6 +597,8 @@ impl<'a> Ctx<'a> {
             for j in 0..pcount as usize {
                 let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
                 if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
+                // Pin every argument: a later one may rewrite the record under an earlier span.
+                let r = self.st.retain_val(v); let v = self.res(r)?;
                 let r = evaluated.try_push(v); self.mem(r)?;
             }
             let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
@@ -668,6 +670,7 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
         Expr::Inc(LValue::Var(vid), is_inc, is_post) => {
             let old = to_num(&st.st, st.prog, st.vars[vid as usize]);
             let new = if is_inc { old + 1.0 } else { old - 1.0 };
+            if vid as usize == VAR_NF { let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?; }
             let r = st.st.write_var(st.prog, vid as usize, Val::Num(new)); st.res(r)?;
             return st.push_v(vals, Val::Num(if is_post { old } else { new }));
         }
@@ -773,6 +776,8 @@ fn eval_field_or_match(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ER
                 AssignOp::Eq => rhs,
                 AssignOp::Bin(bop) => { let fv = st.read_field(idx); arith_rhs(&mut st.st, st.prog, bop, fv, rhs) }
             };
+            // Pin the result: the store rebuilds the record under the span it was given.
+            let r = st.st.retain_val(out); let out = st.res(r)?;
             st.write_field_val(idx, out)?;
             st.push_v(vals, out)
         }
@@ -817,10 +822,15 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, roo
             Task::TernaryBranch(t, e) => { let b = st.pop_bool(vals)?; st.push_t(tasks, Task::Eval(if b { t } else { e }))?; }
             Task::AssignVar(op, vid) => {
                 let rhs = st.pop_v(vals)?;
-                let out = match op {
+                let mut out = match op {
                     AssignOp::Eq => rhs,
                     AssignOp::Bin(bop) => { let old = st.vars[vid as usize]; arith_rhs(&mut st.st, st.prog, bop, old, rhs) }
                 };
+                // An NF store rebuilds the record: pin the result and the live stack first.
+                if vid as usize == VAR_NF {
+                    let r = st.st.retain_val(out); out = st.res(r)?;
+                    let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
+                }
                 let r = st.st.write_var(st.prog, vid as usize, out); st.res(r)?;
                 st.push_v(vals, out)?;
             }
