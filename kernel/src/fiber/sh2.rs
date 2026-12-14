@@ -34,6 +34,7 @@ pub const OP_PARAM_DEF: u8 = 10;
 pub const OP_ARITH: u8 = 11;
 #[cfg(feature = "sh2-b")]
 pub const OP_COND_EQ: u8 = 12;
+#[cfg(feature = "sh2-b")]
 pub const OP_PIPE0: u8 = 13;
 pub const OP_HALT: u8 = 15;
 pub const OP_NOT: u8 = 16;
@@ -262,6 +263,12 @@ impl Vm {
         let vid = idx32(self.vals.len())?; self.vals.try_push(V { is_int: true, ival: v, sref: 0 })?; Ok(vid)
     }
     pub fn run(&mut self, svc: &mut dyn CmdSvc, cap: &mut Option<KBytes>) -> ShRes<i32> {
+        #[cfg(not(feature = "sh2-b"))]
+        if self.pc == 0 {
+            let mut work = self.work;
+            self.check_echo_options(&mut work)?;
+            self.work = work;
+        }
         let mut st: u64 = 0;
         while !self.halted {
             work_ok(&mut self.work, 1)?;
@@ -272,9 +279,9 @@ impl Vm {
             self.pc = nx(self.pc)?;
             match op {
                 OP_HALT => self.halted = true,
-                OP_JMP | OP_JZ | OP_JNZ | OP_STR | OP_VAR | OP_SET | OP_PIPE0 | OP_CALL | OP_NOT => self.step(op, svc, cap)?,
+                OP_JMP | OP_JZ | OP_JNZ | OP_STR | OP_VAR | OP_SET | OP_CALL | OP_NOT => self.step(op, svc, cap)?,
                 #[cfg(feature = "sh2-b")]
-                OP_PARAM_DEF | OP_ARITH | OP_COND_EQ | OP_SUBST | OP_REDIR => self.step(op, svc, cap)?,
+                OP_PARAM_DEF | OP_ARITH | OP_COND_EQ | OP_SUBST | OP_REDIR | OP_PIPE0 => self.step(op, svc, cap)?,
                 _ => return Err(err(E_SYNTAX)),
             }
         }
@@ -321,16 +328,6 @@ impl Vm {
             }
             #[cfg(feature = "sh2-b")]
             OP_PIPE0 => Ok(()),
-            #[cfg(not(feature = "sh2-b"))]
-            OP_PIPE0 => {
-                let end = self.imm32()? as usize;
-                if end != 0 {
-                    let mut work = self.work;
-                    self.check_pipeline(end, &mut work)?;
-                    self.work = work;
-                }
-                Ok(())
-            }
             OP_CALL => {
                 let argc = self.imm32()? as usize;
                 let mut argv: KVec<KBytes> = KVec::new_in(&self.budget);
@@ -350,35 +347,69 @@ impl Vm {
         }
     }
     #[cfg(not(feature = "sh2-b"))]
-    fn check_pipeline(&self, end: usize, work: &mut u64) -> ShRes<()> {
+    fn check_echo_options(&self, work: &mut u64) -> ShRes<()> {
+        let mut next = Some(0);
         let mut pending = KVec::new_in(&self.budget);
-        for &id in self.stack.iter() {
-            let value = self.vals.get(id as usize).ok_or(err(E_SYNTAX))?;
-            pending.try_push(self.get_str(value.sref)?)?;
-        }
         let mut assignments = KVec::new_in(&self.budget);
-        // The pipeline consists only of word evaluation, assignments and calls.
-        // Track word values without running commands or mutating the shell environment.
-        let mut ops = self.code.get(self.pc..end).ok_or(err(E_SYNTAX))?.chunks_exact(5);
-        for op in &mut ops {
+        let mut seen = KVec::new_in(&self.budget);
+        let mut branches = KVec::new_in(&self.budget);
+        // Check both outcomes without invoking commands. Keep assignments from
+        // different paths separate and stop revisiting identical loop states.
+        loop {
             work_ok(work, 1)?;
-            let [kind, a, b, c, d] = *op else { return Err(err(E_SYNTAX)); };
+            let Some(pc) = next else {
+                let Some((target, index)) = branches.pop() else { return Ok(()); };
+                let (_, words, vars): &(usize, KVec<&[u8]>, KVec<(&[u8], &[u8])>) =
+                    seen.get(index).ok_or(err(E_SYNTAX))?;
+                pending.clear();
+                pending.try_extend_from_slice(words)?;
+                assignments.clear();
+                assignments.try_extend_from_slice(vars)?;
+                next = Some(target);
+                continue;
+            };
+            let kind = at(&self.code, pc)?;
+            let start = nx(pc)?;
+            if kind == OP_HALT { next = None; continue; }
+            if kind == OP_NOT { next = Some(start); continue; }
+            let end = start.checked_add(4).ok_or(err(E_WORK))?;
+            let [a, b, c, d] = *sl(&self.code, start, end)? else { return Err(err(E_SYNTAX)); };
             let operand = u32::from_le_bytes([a, b, c, d]);
+            next = Some(end);
             match kind {
+                OP_JMP => next = Some(operand as usize),
+                OP_JZ | OP_JNZ => {
+                    work_ok(work, (seen.len() + pending.len() + assignments.len()) as u64)?;
+                    if seen.iter().any(|(pc, words, vars)| *pc == end && *words == pending && *vars == assignments) {
+                        next = None;
+                        continue;
+                    }
+                    let mut words = KVec::new_in(&self.budget);
+                    words.try_extend_from_slice(&pending)?;
+                    let mut vars = KVec::new_in(&self.budget);
+                    vars.try_extend_from_slice(&assignments)?;
+                    branches.try_push((operand as usize, seen.len()))?;
+                    seen.try_push((end, words, vars))?;
+                }
                 OP_STR => pending.try_push(self.get_str(operand)?)?,
                 OP_VAR => {
                     let name = self.get_str(operand)?;
                     // A command's status and the positional count are decimal strings.
                     let value: &[u8] = if matches!(name, b"?" | b"#") { b"0" } else {
-                        assignments.iter().rev().find_map(|&(key, value)| (key == name).then_some(value))
+                        work_ok(work, assignments.len() as u64)?;
+                        assignments.iter().find_map(|&(key, value)| (key == name).then_some(value))
                             .or_else(|| self.env_get(name)).unwrap_or(b"")
                     };
                     pending.try_push(value)?;
                 }
                 OP_SET => {
-                    let value = pending.last().copied().ok_or(err(E_SYNTAX))?;
-                    pending.truncate(pending.len() - 1);
-                    assignments.try_push((self.get_str(operand)?, value))?;
+                    let value = pending.pop().ok_or(err(E_SYNTAX))?;
+                    let name = self.get_str(operand)?;
+                    work_ok(work, assignments.len() as u64)?;
+                    match assignments.iter_mut().find(|(key, _)| *key == name) {
+                        Some((_, old)) => *old = value,
+                        None => assignments.try_push((name, value))?,
+                    }
                 }
                 OP_CALL => {
                     let first = pending.len().checked_sub(operand as usize).ok_or(err(E_SYNTAX))?;
@@ -390,7 +421,6 @@ impl Vm {
                 _ => return Err(err(E_SYNTAX)),
             }
         }
-        if ops.remainder().is_empty() { Ok(()) } else { Err(err(E_SYNTAX)) }
     }
     fn imm32(&mut self) -> ShRes<u32> {
         let mut v: u32 = 0; let mut k = 0;
@@ -751,17 +781,15 @@ fn emit_cmd(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()> {
     Ok(())
 }
 fn emit_pipe(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
-    #[cfg(not(feature = "sh2-b"))]
-    let start = c.code.len();
+    #[cfg(feature = "sh2-b")]
     c.u8(OP_PIPE0)?;
-    #[cfg(not(feature = "sh2-b"))]
-    c.u32(0)?;
     emit_simple(p, c, work)?;
-    #[cfg(not(feature = "sh2-b"))]
-    let multi = p.pk() == T_PIPE;
-    while p.pk() == T_PIPE { p.pos = nx(p.pos)?; emit_simple(p, c, work)?; }
-    #[cfg(not(feature = "sh2-b"))]
-    if multi { patch(c, start, idx32(c.code.len())?)?; }
+    while p.pk() == T_PIPE {
+        p.pos = nx(p.pos)?;
+        while p.pk() == T_NEWLINE { p.pos = nx(p.pos)?; }
+        if p.pk() != T_WORD { return Err(err(E_SYNTAX)); }
+        emit_simple(p, c, work)?;
+    }
     Ok(())
 }
 #[cfg(not(feature = "sh2-b"))]
@@ -958,12 +986,14 @@ mod tests {
     fn stage_a() -> ShRes<()> {
         want("x=hi\necho $x\n", 0, b"hi\n")?;
         want("echo hi | cat\n", 0, b"hi\n")?;
+        want("echo hi |\n  cat\n", 0, b"hi\n")?;
         want_out("if true; then echo t; else echo f; fi\n", b"t\n")?;
         want_out("for v in a b; do echo $v; done\n", b"a\nb\n")?;
         want_out("echo 'q q' \"d d\"\n", b"q q d d\n")?;
         want_out(r#"echo 'q>q' "d<d" \>"#, b"q>q d<d >\n")?;
         want_out("echo word -n\n", b"word -n\n")?;
         want_out("true && echo yes\n", b"yes\n")?;
+        want_out("opt=ok; while false; do opt=also-ok; done; echo \"$opt\"\n", b"ok\n")?;
         Ok(())
     }
     #[cfg(feature = "sh2-b")]
@@ -1002,6 +1032,42 @@ mod tests {
             }
         }
         Ok(())
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    fn rejects_before_commands(script: &str) -> ShRes<()> {
+        let b = bud()?;
+        let mut m = Mock::new(&b);
+        if !matches!(sh2_exec(script.as_bytes(), &b, &mut m), Err(ShErr(E_UNSUPPORTED)))
+            || !m.out.is_empty() || !m.files.is_empty()
+        {
+            return Err(err(E_SYNTAX));
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    #[test]
+    fn stage_a_rejects_expanded_option_after_pipe_newline() -> ShRes<()> {
+        rejects_before_commands("opt=-n\necho before |\n  echo \"$opt\" hi")
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    #[test]
+    fn stage_a_rejects_expanded_option_in_and_list() -> ShRes<()> {
+        rejects_before_commands("opt=-n\necho before && echo \"$opt\" hi")
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    #[test]
+    fn stage_a_rejects_expanded_option_in_or_list() -> ShRes<()> {
+        rejects_before_commands("opt=-n\n! echo before || echo \"$opt\" hi")
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    #[test]
+    fn stage_a_rejects_expanded_option_after_and_newline() -> ShRes<()> {
+        rejects_before_commands("opt=-n\necho before &&\n  echo \"$opt\" hi")
+    }
+    #[cfg(not(feature = "sh2-b"))]
+    #[test]
+    fn stage_a_preflights_later_statements_and_branch_assignments() -> ShRes<()> {
+        rejects_before_commands("opt=-n; echo before; true || opt=plain; echo \"$opt\" hi")
     }
     #[test]
     fn caps_are_results() -> ShRes<()> {
