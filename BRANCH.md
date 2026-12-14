@@ -37,6 +37,9 @@ the thresholds file and the track file are committed. The shipped default build 
   `test/parity/bc0-fix-r3.test.mjs` under the test tree. Rationale: record the five review
   scripts with the just-bash oracle. Impact: default-engine parity coverage and no runtime
   change. Rollback: remove those cases and the replay entry point.
+- **BR79-EX3**: Round 4 allows `test/cases/bc0-fix-r4/**` and
+  `test/parity/bc0-fix-r4.test.mjs` to replay the loop review case against just-bash.
+  Impact: default-engine parity coverage. Rollback: remove the case and replay entry point.
 - **BC0-EX1 (conductor-owned)**: The review measured 401 insertions plus deletions across the seven BC-0
   commits after `fd9978f01` and 397 in their combined diff, excluding the 14 replayed C0 commits.
   The 300-line cap was exceeded by 101 lines across commits (97 in the combined diff) before round 1.
@@ -84,6 +87,8 @@ implementing type's path. A trailing `*` includes suffixed names and descendants
   Newline continuations stay in the same unit. Prior statements keep their effects, and short-circuit
   jumps retain the status that selected the path. The five review scripts have module tests and
   just-bash snapshots. The default build matches the round 3 base byte for byte.
+- [ ] **Round 4 rejection gate**: Deduplicate Stage A preflight states at control-flow joins,
+  cover the reported loop, and remeasure the three release builds.
 - [ ] **Retained feature-build gate**: the §5.8 counts are pending the BC-4a driver.
 
 ## BC-0 size summary
