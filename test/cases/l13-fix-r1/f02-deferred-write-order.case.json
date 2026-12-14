@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/f": "a\n",
+    "/w/g": "a\n",
+    "/w/o": "a\n",
+    "/w/p": "a\n"
+  },
+  "id": "l13-fix-r1/f02-deferred-write-order",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "ln -s o alias; sed -ni -e 'r ./alias' -e 'w o' -e 's/a/b/w alias' f; cat o; cat alias"
+    },
+    {
+      "script": "sed -ni -e 'r ./nodir2/p' -e 'w ./nodir1/q' -e 's/a/b/w ./nodir2/p' g; echo $?"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r1",
+    "sed"
+  ],
+  "title": "deferred writes land in first write order, not first mention order",
+  "divergence": "P-L13-14"
+}

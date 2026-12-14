@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-06-r",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed '1r b.txt' a.txt"
+    },
+    {
+      "script": "sed '1r nope' a.txt"
+    },
+    {
+      "script": "sed 'r b.txt;p' a.txt"
+    },
+    {
+      "script": "sed r a.txt"
+    },
+    {
+      "script": "printf x > g; sed 'r g' a.txt"
+    },
+    {
+      "script": "sed -i 'r a.txt' a.txt; cat a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "r queues a file after the cycle"
+}
