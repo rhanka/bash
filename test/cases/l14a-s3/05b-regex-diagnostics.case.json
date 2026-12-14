@@ -1,0 +1,1 @@
+{"env":{"LC_ALL":"C","TZ":"UTC"},"id":"l14a-s3/05b-regex-diagnostics","steps":[{"script":"awk 'BEGIN { x = /abc }'"},{"script":"awk '/abc'"},{"script":"awk 'BEGIN { print @/re/ }'"},{"script":"awk 'BEGIN { x = /a\nb/ }'"}],"title":"unterminated regex literals and skipped @ before regex"}
