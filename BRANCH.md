@@ -123,6 +123,11 @@ Register `bash` and `sh` (`flags: &["-c"]`) on the kernel command table and exec
   - [x] Findings 1–2: unentered file markers no longer touch the enclosing save; deferred
         syntax errors are contained at the scope boundary again.
   - [x] Recorded oracle cases 14–15 from `adapter-just-bash.mjs`; no exclusion, no divergence row.
+- [x] **Lot 6 — Review 169 R4 (blocking finding)**
+  - [x] Finding 1: the fatal unwind now skips `N_UNENTERED` like `N_INIT`, so an unentered file
+        marker cannot consume the enclosing shell's save.
+  - [x] Native repro S2-22 at fuel 1 on a writable host mount; no oracle recording, no exclusion,
+        no divergence row.
 
 ### S1 slice (merged from `feat/l9a2-s1`)
 - [x] **Lot 0 — Baseline & constraints**
