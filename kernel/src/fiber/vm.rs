@@ -100,7 +100,9 @@ mod program_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
-#[cfg(test)]
+// The nested tests drive the test-only `__nested`/`__nestede` requester, so they need the
+// `test-commands` feature that defines it.
+#[cfg(all(test, feature = "test-commands"))]
 #[path = "nested_tests.rs"]
 mod nested_tests;
 #[cfg(test)]
