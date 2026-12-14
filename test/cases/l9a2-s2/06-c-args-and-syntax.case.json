@@ -1,0 +1,39 @@
+{
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s2/06-c-args-and-syntax",
+  "steps": [
+    {
+      "script": "bash -c 'echo \"$0|$1|$2|$#\"'"
+    },
+    {
+      "script": "sh -c 'echo \"$0|$1|$2|$#\"'"
+    },
+    {
+      "script": "bash -c 'echo \"$0|$1|$2|$#|[$*]\"' custom0 one 'two words'"
+    },
+    {
+      "script": "sh -c 'echo \"$0|$1|$2|$#\"' '' first second"
+    },
+    {
+      "script": "bash -c 'echo \"$0|$#|${10}|${11}\"; shift 2; echo \"$#|$1\"' p0 1 2 3 4 5 6 7 8 9 10 11"
+    },
+    {
+      "script": "bash -c 'echo \"${0}:${#0}\"; printenv 0; echo \"pv:$?\"' custom0"
+    },
+    {
+      "script": "bash -c '' arg0 arg1; echo \"empty:$?\"; sh -c '   '; echo \"blank:$?\""
+    },
+    {
+      "script": "bash -c 'if then'; echo \"err1:$?\"; sh -c 'echo ('; echo \"err2:$?\""
+    }
+  ],
+  "tags": [
+    "s2",
+    "bash",
+    "sh"
+  ],
+  "title": "bash -c and sh -c with default, explicit and empty $0, positional args, empty source and syntax errors"
+}
