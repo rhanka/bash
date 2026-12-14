@@ -1,0 +1,11 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4-fix/02-field-assign-result-pinned",
+  "steps": [
+    { "script": "awk '{ print ($1 = $2) }'", "stdin": "a bbbbb\n" },
+    { "script": "awk '{ x = ($1 = $2); print x }'", "stdin": "a bbbbb\n" },
+    { "script": "awk '{ print ($1 = $3) }'", "stdin": "a bbbbb ccc\n" },
+    { "script": "awk '{ print ($0 = $2) }'", "stdin": "a bbbbb\n" }
+  ],
+  "title": "a field assignment returns the value it was given, even when the store rebuilds the record"
+}
