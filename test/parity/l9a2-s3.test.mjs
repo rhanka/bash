@@ -31,6 +31,7 @@ defineParityTests({
 
 test("l9a2-s3/17-env-replacement-and-isolation (P-L9b1-2, P-L9b1-16)", async () => {
   const c = JSON.parse(readFileSync(path("../cases/l9a2-s3/17-env-replacement-and-isolation.case.json"), "utf8"));
+  const snap = JSON.parse(readFileSync(path("../cases/l9a2-s3/17-env-replacement-and-isolation.snap.json"), "utf8"));
   const hits = [];
   const bash = new Bash({
     executionLimitProfile: "normal",
@@ -46,8 +47,8 @@ test("l9a2-s3/17-env-replacement-and-isolation (P-L9b1-2, P-L9b1-16)", async () 
   for (let i = 0; i < c.steps.length; i++) {
     const r = await bash.exec(c.steps[i].script);
     assert.deepEqual([r.stdout, r.stderr, r.exitCode], [want[i], "", 0], `step ${i}: ${c.steps[i].script}`);
+    assert.deepEqual({ ...r.env }, snap.steps[i].env, `step ${i} env: ${c.steps[i].script}`);
   }
+  assert.deepEqual(hits, snap.coverage, "ordered coverage matches the recorded snapshot");
   assert.equal((await bash.exec('export K=1; env -u K sh -c \'echo "[$K]"\'; echo "after:$K"')).stdout, "[]\nafter:1\n");
-  assert.ok(hits.includes("bash:builtin:command"));
-  assert.ok(hits.includes("cmd:flag:env:-i") && hits.includes("cmd:flag:env:-u"));
 });
