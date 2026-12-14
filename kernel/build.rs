@@ -79,6 +79,8 @@ fn main() {
     for (name, _, _, flags) in &specs {
         features.extend(flags.iter().map(|flag| format!("cmd:flag:{name}:{flag}")));
     }
+    // An id merged after a branch owns the tail, so every id the branch inherited keeps its number.
+    features.push("cmd:flag:unalias:-a".to_owned());
     assert!(features.len() <= u16::MAX as usize + 1);
     let mut sorted = features.iter().enumerate().collect::<Vec<_>>();
     sorted.sort_by(|a, b| a.1.cmp(b.1));
@@ -109,5 +111,4 @@ const BASE_FEATURES: &[(&str, &str)] = &[
     ("awk:expr", "number string regex field variable array_access binary unary ternary call assignment pre_increment pre_decrement post_increment post_decrement in getline tuple"),
     ("sed:cmd", "substitute print printFirstLine delete deleteFirstLine append insert change hold holdAppend get getAppend exchange next nextAppend quit quitSilent transliterate lineNumber branch branchOnSubst branchOnNoSubst label zap group list printFilename version readFile readFileLine writeFile writeFirstLine execute"),
     ("jq:node", "Identity Field Index Slice Iterate Pipe Comma Literal Array Object Paren BinaryOp UnaryOp Cond Try Call VarBind VarRef Recurse Optional StringInterp UpdateOp Reduce Foreach Label Break Def"),
-    ("cmd:flag:unalias", "-a"),
 ];
