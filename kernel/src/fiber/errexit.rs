@@ -127,6 +127,9 @@ impl Fiber {
                 let l = number(i64::from(line));
                 self.diag(&[b"line ", l.bytes(), b": ", &msg], 2)?; self.finish_scope_fail(2)
             }
+            Fail::DeferredSyntax(msg) if catch => {
+                self.diag(&[b"syntax error: Parse error at 1:1: ", &msg], 2)?; self.finish_scope_fail(2)
+            }
             other => Err(other),
         }
     }
