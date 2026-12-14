@@ -321,7 +321,17 @@ impl Fiber {
                     Frame::SubshellEnd(e) => { let SubshellEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::StageEnd(e) => { let StageEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
-                    Frame::Nested { env, stdin, io, .. } => {
+                    Frame::Nested { io, phase, .. } => {
+                        // Past `N_INIT` the wrapper's env and stdin sit on the saved scope
+                        // at the top of `nested_state`, restored innermost first.
+                        let (env, stdin) = if phase == N_INIT {
+                            (None, None)
+                        } else {
+                            match self.vm.nested_state.last_mut() {
+                                Some(top) => (top.nested_env.take(), top.nested_stdin.take()),
+                                None => (None, None),
+                            }
+                        };
                         swapped |= env.is_some();
                         self.restore_nested(env, stdin, io);
                         continue;

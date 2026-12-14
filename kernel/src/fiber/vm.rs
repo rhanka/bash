@@ -235,8 +235,10 @@ impl Drop for Vm {
     }
 }
 
-// The nested continuation is inlined on purpose: a boxed payload would instantiate one more
-// `drop_in_place`, and the size gate counts those (§SZ r10).
+// The nested continuation stays inline (§SZ r10: no new drop glue), but only the small
+// wrapper fields ride on the frame; its env, stdin and command-word search live in the saved
+// `ShellState` on `Vm::nested_state`, so `Frame` keeps its pre-nested size and the budgeted
+// frame stack is charged as before (§3.1).
 #[allow(clippy::large_enum_variant)]
 enum Frame {
     StmtList {
@@ -270,7 +272,9 @@ enum Frame {
     },
     StageEnd(KBox<StageEnd>),
     /// A same-fiber nested command (L9a-2 §3.1): the parked wrapper, its expanded argv and the
-    /// child scope's bookkeeping. The continuation hands the wrapper exactly one status.
+    /// child scope's bookkeeping. The continuation hands the wrapper exactly one status. The
+    /// wrapper's env, stdin and command-word search ride on the saved `ShellState` at the top
+    /// of `Vm::nested_state` once the child scope is entered (phase past `N_INIT`).
     Nested {
         /// The requesting frame, resumed with `Outcome::CommandExit`.
         frame: Option<KBox<dyn CmdFrame>>,
@@ -278,12 +282,6 @@ enum Frame {
         argv: KVec<KBytes>,
         /// The command word, kept for its diagnostics.
         name: KBytes,
-        /// The command-word search, resumed across slices while a host resolve answers.
-        search: PathSearch,
-        /// The wrapper's environment, restored on return.
-        env: Option<Env>,
-        /// The wrapper's stdin buffer, held when the nested scope gets an empty stream.
-        stdin: Option<KChunks>,
         /// The wrapper's command I/O bookkeeping, restored on return.
         io: fdio::ParkedIo,
         /// The nested scope reads an empty stream (`xargs`, `find -exec`), not the wrapper's.
@@ -417,6 +415,13 @@ struct ShellState {
     last_arg: Option<KRc<KBytes>>,
     /// Locals of the innermost function frame at entry (§4.2).
     cells: usize,
+    /// A nested command's wrapper env, held while the child scope runs (§3.1); `None` for
+    /// subshell, stage and substitution saves.
+    nested_env: Option<Env>,
+    /// The wrapper's stdin buffer, held when the nested scope gets an empty stream (§3.1).
+    nested_stdin: Option<KChunks>,
+    /// The nested command-word search, resumed across slices (§3.1).
+    nested_search: PathSearch,
 }
 
 struct SubstEnd {
@@ -1598,6 +1603,9 @@ impl Fiber {
             traps: self.traps.enter_subshell(&self.live)?,
             last_arg: self.last_arg.clone(),
             cells: self.frame_cells(),
+            nested_env: None,
+            nested_stdin: None,
+            nested_search: PathSearch::default(),
         };
         self.bash_pid = self.next_virtual_pid;
         self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
@@ -3430,9 +3438,6 @@ impl Fiber {
             frame: Some(frame),
             argv,
             name: KBytes::new_in(&self.live),
-            search: PathSearch::default(),
-            env: None,
-            stdin: None,
             io,
             empty: matches!(stdin, NestedStdin::Empty),
             phase: N_INIT,
@@ -3456,7 +3461,9 @@ impl Fiber {
         self.vm.io.unpark(io);
     }
 
-    /// Parks the nested continuation on its return marker for the next slice (`§3.1`).
+    /// Parks the nested continuation on its return marker for the next slice (`§3.1`). The
+    /// wrapper's env, stdin and search go back on the saved scope at the top of
+    /// `nested_state`, entered at `N_INIT` and restored innermost first.
     #[allow(clippy::too_many_arguments)]
     fn park_marker(
         &mut self,
@@ -3470,7 +3477,12 @@ impl Fiber {
         empty: bool,
         phase: u8,
     ) -> Result<(), Fail> {
-        self.vm.frames.try_push(Frame::Nested { frame, argv, name, search, env, stdin, io, empty, phase })?;
+        if let Some(top) = self.vm.nested_state.last_mut() {
+            top.nested_search = search;
+            top.nested_env = env;
+            top.nested_stdin = stdin;
+        }
+        self.vm.frames.try_push(Frame::Nested { frame, argv, name, io, empty, phase })?;
         Ok(())
     }
 
@@ -3527,15 +3539,26 @@ impl Fiber {
             mut frame,
             mut argv,
             mut name,
-            mut search,
-            mut env,
-            mut stdin,
             io,
             empty,
             mut phase,
         } = frame
         else {
             return Err(Fail::Unsupported("nested: boundary lost"));
+        };
+        // Past `N_INIT` the wrapper's env, stdin and search were parked on the saved scope
+        // at the top of `nested_state`; take them back for this slice.
+        let (mut env, mut stdin, mut search) = if phase == N_INIT {
+            (None, None, PathSearch::default())
+        } else {
+            match self.vm.nested_state.last_mut() {
+                Some(top) => (
+                    top.nested_env.take(),
+                    top.nested_stdin.take(),
+                    core::mem::take(&mut top.nested_search),
+                ),
+                None => (None, None, PathSearch::default()),
+            }
         };
         loop {
             match phase {
