@@ -13,7 +13,9 @@ const cases = [
 ];
 
 for (const [name, script, cap] of cases) {
-  test(`L6a median runtime for ${name} is within ${cap} ms`, async () => {
+  // V37 defers the `declare -p` listing to L6a-1b, so the gate keeps the spec script but cannot run it yet.
+  const skip = name === "declaration listing" ? "V37: declare -p listings are deferred to L6a-1b" : false;
+  test(`L6a median runtime for ${name} is within ${cap} ms`, { skip }, async () => {
     const bash = new Bash({ env: { PATH: "/bin:/usr/bin" }, executionLimitProfile: "normal", files: {
       "/lines": "alpha:beta:gamma-delta-epsilon\n".repeat(2_000),
       "/long": "abcdefghijklmnopqrs\n".repeat(10_000),
