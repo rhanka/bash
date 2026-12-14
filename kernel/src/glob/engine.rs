@@ -1402,9 +1402,8 @@ impl<'a> DpCtx<'a> {
                         let comp = self.build_complement(s_idx, &matched)?;
                         self.memo.try_insert((node_id, s_idx), comp)?;
                         done = true;
-                    } else if self.memo.contains_key(&(inner_id, s_idx)) {
-                        // Clone only the bitset ref via temporary split borrow:
-                        let matched = self.memo.get(&(inner_id, s_idx)).unwrap().try_clone()?;
+                    } else if let Some(prev) = self.memo.get(&(inner_id, s_idx)) {
+                        let matched = prev.try_clone()?;
                         let comp = self.build_complement(s_idx, &matched)?;
                         self.memo.try_insert((node_id, s_idx), comp)?;
                         done = true;
@@ -1537,7 +1536,9 @@ impl<'a> DpCtx<'a> {
             if let Some((child_node, child_start)) = push_child {
                 stack.try_push(self.make_frame(child_node, child_start)?)?;
             } else if done {
-                match stack.pop().unwrap() {
+                // An empty stack means the loop is already over.
+                let Some(top) = stack.pop() else { break };
+                match top {
                     DpFrame::Not { .. } | DpFrame::Optional { .. } => {
                         // Already inserted into `self.memo`.
                     }

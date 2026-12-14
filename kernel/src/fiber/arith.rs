@@ -802,19 +802,19 @@ impl Fiber {
                     let truthy = l != 0.0 && !l.is_nan();
                     match op {
                         ArithBinOp::LogAnd => {
-                            if !truthy {
-                                *vals.last_mut().unwrap() = 0.0;
-                            } else {
+                            if truthy {
                                 tasks.try_push(ArithTask::BinaryApply { op })?;
                                 tasks.try_push(ArithTask::Eval { ast: ai, id: right })?;
+                            } else if let Some(top) = vals.last_mut() {
+                                *top = 0.0;
                             }
                         }
                         ArithBinOp::LogOr => {
-                            if truthy {
-                                *vals.last_mut().unwrap() = 1.0;
-                            } else {
+                            if !truthy {
                                 tasks.try_push(ArithTask::BinaryApply { op })?;
                                 tasks.try_push(ArithTask::Eval { ast: ai, id: right })?;
+                            } else if let Some(top) = vals.last_mut() {
+                                *top = 1.0;
                             }
                         }
                         _ => {
@@ -934,7 +934,7 @@ impl Fiber {
                             ArithAssignOp::BitAnd => (to_i32_js(cur) & to_i32_js(rhs)) as f64,
                             ArithAssignOp::BitOr => (to_i32_js(cur) | to_i32_js(rhs)) as f64,
                             ArithAssignOp::BitXor => (to_i32_js(cur) ^ to_i32_js(rhs)) as f64,
-                            ArithAssignOp::Assign => unreachable!(),
+                            ArithAssignOp::Assign => rhs,
                         }
                     };
                     if keyed {

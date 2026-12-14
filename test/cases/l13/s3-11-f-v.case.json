@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-11-f-v",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n F a.txt b.txt"
+    },
+    {
+      "script": "sed v a.txt"
+    },
+    {
+      "script": "sed 'v 4.2' b.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "F writes the operand and v does nothing"
+}

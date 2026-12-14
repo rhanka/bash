@@ -18,7 +18,7 @@ impl Fiber {
         for f in self.vm.frames.iter().rev() {
             match f {
                 Frame::PipelineEnd { in_cond, negated, .. } => return *in_cond || *negated,
-                Frame::StageEnd(e) => return e.in_cond, Frame::SubstEnd(_) => return false, _ => {}
+                Frame::StageEnd(e) => return e.in_cond, Frame::SubstEnd(_) | Frame::Nested { .. } => return false, _ => {}
             }
         }
         false
@@ -100,8 +100,9 @@ impl Fiber {
         if matches!(self.unwind_scope_exit_to(true)?, Flow::Exit) { self.vm.exit_script = true; }
         Ok(())
     }
-    fn has_isolation_frame(&self) -> bool {
-        self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)))
+    #[inline(never)]
+    pub(in super::super) fn has_isolation_frame(&self) -> bool {
+        self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::Nested { .. }))
     }
     fn is_body_boundary(frame: &Frame) -> bool {
         match frame {
@@ -126,6 +127,9 @@ impl Fiber {
                 let l = number(i64::from(line));
                 self.diag(&[b"line ", l.bytes(), b": ", &msg], 2)?; self.finish_scope_fail(2)
             }
+            Fail::DeferredSyntax(msg) if catch => {
+                self.diag(&[b"syntax error: Parse error at 1:1: ", &msg], 2)?; self.finish_scope_fail(2)
+            }
             other => Err(other),
         }
     }
@@ -142,7 +146,7 @@ impl Fiber {
         for f in self.vm.frames.iter().rev() {
             if Self::is_body_boundary(f) { kind = 1; break; }
             if matches!(f, Frame::ProgEnd(_)) { kind = 2; break; }
-            if matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)) { break; }
+            if matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::Nested { .. }) { break; }
         }
         if kind == 1 {
             if let Some(name) = nounset { self.write_parts(Chan::Stderr, &[&name, b": unbound variable\n"])?; }

@@ -1,0 +1,30 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-d14-w-targets",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "echo z > o; sed -n '/zz/w o' a.txt; cat o"
+    },
+    {
+      "script": "sed -n 'w /nodir/x' a.txt; echo $?"
+    },
+    {
+      "script": "sed -i -e 'w ./a.txt' -e 's/o/0/' a.txt; cat a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "w destinations are created up front and reported",
+  "divergence": "P-L13-14"
+}

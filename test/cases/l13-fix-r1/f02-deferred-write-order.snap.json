@@ -1,0 +1,89 @@
+{
+  "case": "l13-fix-r1/f02-deferred-write-order",
+  "caseHash": "4254ca1e45a04193907838f3825606c6db495d2f39630de8f1b4deb7e7be23e3",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/w/alias": {
+      "content": {
+        "base64": "Ygo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/w/g": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/w/nodir1": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/w/nodir1/q": {
+      "content": {
+        "base64": "YQo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/w/nodir2": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/w/nodir2/p": {
+      "content": {
+        "base64": "Ygo="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a\nb\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0\n"
+    }
+  ]
+}

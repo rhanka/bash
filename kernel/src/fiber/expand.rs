@@ -67,7 +67,7 @@ impl<'a> Expander<'a> {
                     return Err(Fail::BadSubstitution(bytes_in(name, &f.live)?));
                 }
                 match parse_u64(name) {
-                    Some(0) => Value::Text(b"bash"),
+                    Some(0) => f.env.position(b"0").map_or(Value::Text(b"bash"), Value::Env),
                     Some(n) if f.positional_arg(n).is_some() => Value::Arg(n as usize - 1),
                     _ => Value::Text(b""),
                 }
@@ -92,7 +92,7 @@ impl<'a> Expander<'a> {
                     !check_empty || !e.value.is_empty()
                 }),
             _ => match parse_u64(name) {
-                Some(0) => true,
+                Some(0) => f.env.get(b"0").map_or(true, |e| !check_empty || !e.value.is_empty()),
                 Some(n) => f.positional_arg(n).is_some_and(|v| !check_empty || !v.is_empty()),
                 _ => false,
             },
@@ -113,7 +113,7 @@ impl<'a> Expander<'a> {
                 tmp.len() as u64
             }
             Value::LastArg => f.last_arg.as_deref().map_or(0, |v| utf16_len(v)),
-            Value::Env(i) => utf16_len(&f.env.entry(i).expect("env stable").1.value),
+            Value::Env(i) => f.env.entry(i).map_or(0, |e| utf16_len(&e.1.value)),
             Value::Arg(i) => utf16_len(f.positional_arg(i as u64 + 1).unwrap_or_default()),
             Value::Number(n) => number(n).bytes().len() as u64,
             Value::Positional(_) => f.params.len() as u64,
@@ -220,7 +220,11 @@ impl<'a> Expander<'a> {
                 .last_arg
                 .as_deref()
                 .map_or(b"".as_slice(), KBytes::as_slice),
-            Value::Env(i) => &self.fiber.env.entry(i).expect("env stable").1.value,
+            Value::Env(i) => self
+                .fiber
+                .env
+                .entry(i)
+                .map_or(b"".as_slice(), |e| e.1.value.as_slice()),
             Value::Arg(i) => self.fiber.positional_arg(i as u64 + 1).unwrap_or_default(),
             Value::Number(n) => {
                 let d = number(n);
@@ -458,7 +462,7 @@ impl Cursor {
                         }
                         self.temp = Some(buf);
                     }
-                    let temp = self.temp.take().unwrap();
+                    let Some(temp) = self.temp.take() else { return Ok(2) };
                     let ok = self.visit_dyn(&temp, quoted, false, false, visit)?;
                     if !ok {
                         self.temp = Some(temp);
@@ -517,7 +521,7 @@ impl Cursor {
                                 ex.fiber.opts.format_dash(&mut buf)?;
                                 self.temp = Some(buf);
                             }
-                            let temp = self.temp.take().unwrap();
+                            let Some(temp) = self.temp.take() else { return Ok(2) };
                             let ok = self.visit_dyn(&temp, quoted, eligible, false, visit)?;
                             if !ok {
                                 self.temp = Some(temp);
@@ -525,7 +529,7 @@ impl Cursor {
                             ok
                         }
                         Value::Temp => {
-                            let temp = self.temp.take().unwrap();
+                            let Some(temp) = self.temp.take() else { return Ok(2) };
                             let ok = self.visit_dyn(&temp, quoted, eligible, false, visit)?;
                             if !ok {
                                 self.temp = Some(temp);
@@ -540,18 +544,14 @@ impl Cursor {
                                 .map_or(b"".as_slice(), KBytes::as_slice);
                             self.visit_dyn(last_arg, quoted, eligible, false, visit)?
                         }
-                        Value::Env(i) => self.visit_dyn(
-                            &ex.fiber
+                        Value::Env(i) => {
+                            let value = ex
+                                .fiber
                                 .env
                                 .entry(i)
-                                .expect("environment is stable during expansion")
-                                .1
-                                .value,
-                            quoted,
-                            eligible,
-                            false,
-                            visit,
-                        )?,
+                                .map_or(b"".as_slice(), |e| e.1.value.as_slice());
+                            self.visit_dyn(value, quoted, eligible, false, visit)?
+                        }
                         Value::Arg(i) => {
                             self.visit_dyn(ex.fiber.positional_arg(i as u64 + 1).unwrap_or_default(), quoted, eligible, false, visit)?
                         }

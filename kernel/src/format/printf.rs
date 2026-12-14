@@ -286,17 +286,19 @@ impl Directive {
             Flags => {
                 if !self.scan_flag(fmt) { self.part = Width; }
             }
-            Width if byte == Some(b'*') => {
-                self.star_width = true;
-                self.end += 1;
-                self.part = Dot;
-            }
-            Width if byte.is_some_and(|b| b.is_ascii_digit()) => {
-                self.width = add_digit(self.width, byte.unwrap(), rem)
-                    .ok_or(FormatLimitKind::Width { limit_bytes: rem })?;
-                self.end += 1;
-            }
-            Width => self.part = Dot,
+            Width => match byte {
+                Some(b'*') => {
+                    self.star_width = true;
+                    self.end += 1;
+                    self.part = Dot;
+                }
+                Some(b) if b.is_ascii_digit() => {
+                    self.width = add_digit(self.width, b, rem)
+                        .ok_or(FormatLimitKind::Width { limit_bytes: rem })?;
+                    self.end += 1;
+                }
+                _ => self.part = Dot,
+            },
             Dot => {
                 self.part = Length;
                 if byte == Some(b'.') {
@@ -310,12 +312,15 @@ impl Directive {
                     }
                 }
             }
-            Precision if byte.is_some_and(|b| b.is_ascii_digit()) => {
-                self.precision = Some(add_digit(self.precision.unwrap(), byte.unwrap(), rem)
-                    .ok_or(FormatLimitKind::Precision { limit_bytes: rem })?);
-                self.end += 1;
-            }
-            Precision => self.part = Length,
+            Precision => match byte {
+                Some(b) if b.is_ascii_digit() => {
+                    let precision = self.precision.unwrap_or(0);
+                    self.precision = Some(add_digit(precision, b, rem)
+                        .ok_or(FormatLimitKind::Precision { limit_bytes: rem })?);
+                    self.end += 1;
+                }
+                _ => self.part = Length,
+            },
             Length if matches!(byte, Some(b'h' | b'l' | b'L')) => {
                 self.time_allowed = false;
                 self.end += 1;
@@ -431,7 +436,9 @@ pub fn format_printf(
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<PrintfOutput, FormatLimitKind> {
     let esc_fmt = process_format_escapes(format, opts.max_output_bytes, b, work)?;
-    Ok(resume_printf(&esc_fmt, args, opts, b, work, &mut None, || true)?.unwrap())
+    // `ready` is always true here, so the resumable scan cannot park on a yield.
+    let out = resume_printf(&esc_fmt, args, opts, b, work, &mut None, || true)?;
+    out.ok_or(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes })
 }
 
 pub(crate) fn resume_printf(
@@ -550,7 +557,7 @@ pub(crate) fn resume_printf(
                     continue;
                 }
 
-                let value = string.take().unwrap();
+                let Some(value) = string.take() else { continue };
                 let rem = opts.max_output_bytes.saturating_sub(out.len());
                 field = Some(push_padded_utf16(value.bytes, value.units, value.width, value.left_align, rem)?);
                 continue;
@@ -653,7 +660,8 @@ pub(crate) fn resume_printf(
             } else {
                 0.0
             };
-            let Directive { end: j, flags, width, precision, time: inner_time, .. } = directive.take().unwrap();
+            let Some(Directive { end: j, flags, width, precision, time: inner_time, .. }) = directive.take()
+            else { continue };
             let flag_plus = flags & PLUS != 0;
             let flag_minus = flags & MINUS != 0;
             let flag_zero = flags & ZERO != 0;
@@ -710,7 +718,7 @@ pub(crate) fn resume_printf(
             }
             match spec {
                 b'd' | b'i' => {
-                    let parsed = parsed.unwrap();
+                    let Some(parsed) = parsed else { continue };
                     let val = if parsed.value == 0.0 { 0.0 } else { parsed.value };
                     let prefix: &[u8] = if val < 0.0 {
                         b"-"
@@ -733,7 +741,7 @@ pub(crate) fn resume_printf(
                     )?);
                 }
                 b'u' => {
-                    let parsed = parsed.unwrap();
+                    let Some(parsed) = parsed else { continue };
                     let val = if parsed.value < 0.0 {
                         to_uint32_f64(parsed.value)
                     } else if parsed.value == 0.0 {
@@ -760,7 +768,7 @@ pub(crate) fn resume_printf(
                     )?);
                 }
                 b'o' | b'x' | b'X' => {
-                    let parsed = parsed.unwrap();
+                    let Some(parsed) = parsed else { continue };
                     let mut digits = KString::new_in(b);
                     let radix = if spec == b'o' { 8 } else { 16 };
                     fmt_f64_abs_radix(parsed.value, radix, spec == b'X', &mut digits)?;
@@ -882,7 +890,7 @@ pub(crate) fn resume_printf(
                 b'b' => {
                     escape = Some((ArgumentEscape::Backslash(BEscapeState::new(b)), width, flag_minus));
                 }
-                _ => unreachable!(),
+                _ => {}
             }
         }
 
@@ -1290,7 +1298,7 @@ pub fn format_awk_printf(
             b'f' | b'e' | b'E' | b'g' | b'G' => {
                 format_awk_float(&mut out, spec, arg, width, precision, flag_minus, rem, max_bytes, b, work)?;
             }
-            _ => unreachable!(),
+            _ => {}
         }
     }
 

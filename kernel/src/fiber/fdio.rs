@@ -40,6 +40,30 @@ impl FdIo {
     }
 }
 
+/// A parked command's I/O bookkeeping (L9a-2 §3.1): the command name its diagnostics name and
+/// the write-error flags, held while a nested command owns them, then restored once.
+pub(super) struct ParkedIo {
+    cmd: ActiveCmd,
+    out_err: bool,
+    err_err: bool,
+}
+
+impl FdIo {
+    pub(super) fn park(&mut self) -> ParkedIo {
+        ParkedIo {
+            cmd: core::mem::replace(&mut self.active_cmd, ActiveCmd::None),
+            out_err: core::mem::take(&mut self.stdout_write_err),
+            err_err: core::mem::take(&mut self.stderr_write_err),
+        }
+    }
+
+    pub(super) fn unpark(&mut self, io: ParkedIo) {
+        self.active_cmd = io.cmd;
+        self.stdout_write_err |= io.out_err;
+        self.stderr_write_err |= io.err_err;
+    }
+}
+
 impl Fiber {
     /// Slow path of `write_out`: handles pipes, files, `<>` read-write, `/dev/null`, and closed/input fds.
     #[inline(never)]

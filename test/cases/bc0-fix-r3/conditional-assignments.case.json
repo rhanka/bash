@@ -1,0 +1,12 @@
+{
+  "id": "bc0-fix-r3/conditional-assignments",
+  "title": "Separate statements with conditional assignments",
+  "steps": [
+    {
+      "script": "true && a=x; true && b=x; true && c=x\ntrue && d=x; true && e=x; true && f=x\ntrue && g=x; true && h=x; true && i=x\ntrue && j=x; true && k=x; true && l=x\necho ok"
+    }
+  ],
+  "capture": {
+    "fs": true
+  }
+}

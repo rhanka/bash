@@ -352,6 +352,20 @@ impl<'a> Parser<'a> {
         self.rec -= 1;
         res
     }
+    /// The `$` operand: one bounded primary continuation, charged to the depth
+    /// and stack guards before it is pushed (section 5.8).
+    fn field_operand(&mut self) -> PRes<u32> {
+        if self.rec >= 512 {
+            self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
+            return Err(());
+        }
+        self.enter()?;
+        self.rec += 1;
+        let res = self.parse_primary();
+        self.rec -= 1;
+        self.depth -= 1;
+        res
+    }
     fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> PRes<u32> {
         use lex::Kind::*;
         let mut lhs = if min_bp < 21 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
@@ -469,7 +483,7 @@ impl<'a> Parser<'a> {
             }
             Dollar => {
                 self.op_adv()?;
-                let inner = self.parse_primary()?;
+                let inner = self.field_operand()?;
                 self.push_expr(Expr::Field(inner))
             }
             Other => { self.op_adv()?; self.push_expr(Expr::Uninit) }
@@ -788,6 +802,37 @@ mod tests {
             ("{ $0 += 1; print $0, NF }", "5 6\n", (0, "6 1\n", "")),
             ("BEGIN { $0 = \"hello world\"; print; print $1, $2 }", "", (0, "hello world\nhello world\n", "")),
         ])
+    }
+
+    #[test]
+    fn review_r1_zero_width_fs() -> Result<(), String> {
+        check_in(&[
+            ("BEGIN { FS=\"\\\\b\" } { print NF }", " a \n", (0, "3\n", "")),
+            ("BEGIN { FS=\"\\\\b\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\", \"[\" $4 \"]\" }", " a \n", (0, "3 [ ] [a] [ ] []\n", "")),
+            ("BEGIN { FS=\"\\\\B\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\" }", "ab cd\n", (0, "3 [a] [b c] [d]\n", "")),
+            ("BEGIN { FS=\"o*\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\" }", "foo bar\n", (2, "", "awk: start index out of bounds: 8\n")),
+            ("BEGIN { FS=\"\\\\b\" } { print NF }", "ab\n", (2, "", "awk: start index out of bounds: 3\n")),
+        ])
+    }
+
+    #[test]
+    fn review_r1_field_depth() -> Result<(), String> {
+        check_in(&[
+            ("{ print $$1 }", "2 x y\n", (0, "x\n", "")),
+            ("{ print $$$1 }", "2 1 zero\n", (0, "2\n", "")),
+            ("{ print $$(1+1), $NF }", "2 3 4\n", (0, "4 4\n", "")),
+        ])?;
+        let dep1 = Caps { tokens: u64::MAX, depth: 1, ops: u64::MAX };
+        eq("{ print $1 }", &dep1, (126, "", "bash: awk: parser depth limit exceeded (1)\n"))?;
+        eq("{ print $$1 }", &dep1, (126, "", "bash: awk: parser depth limit exceeded (1)\n"))?;
+        let dep2 = Caps { tokens: u64::MAX, depth: 2, ops: u64::MAX };
+        eq("{ print $1 }", &dep2, (0, "", ""))?;
+        eq("{ print $$1 }", &dep2, (126, "", "bash: awk: parser depth limit exceeded (2)\n"))?;
+        let dep3 = Caps { tokens: u64::MAX, depth: 3, ops: u64::MAX };
+        eq("{ print $$1 }", &dep3, (0, "", ""))?;
+        let deep = format!("{{ print {}1 }}", "$".repeat(300));
+        eq(&deep, &Caps { tokens: u64::MAX, depth: 256, ops: u64::MAX }, (126, "", "bash: awk: parser depth limit exceeded (256)\n"))?;
+        Ok(())
     }
 
     #[test]

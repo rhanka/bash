@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-03-p-d-upper",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed '$!N;P;D'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed -n '1{N;N};P;D'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed -n 'N;=;D'"
+    },
+    {
+      "script": "printf 'a\\n\\n\\nb\\n' | sed '/^$/N;/\\n$/D'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "P and D work on the first line of a multiline pattern space"
+}
