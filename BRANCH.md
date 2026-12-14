@@ -36,6 +36,8 @@ the thresholds file and the track file are committed. The shipped default build 
 - **BC0-EX1 (conductor-owned)**: The review measured 401 insertions plus deletions across the seven BC-0
   commits after `fd9978f01` and 397 in their combined diff, excluding the 14 replayed C0 commits.
   The 300-line cap was exceeded by 101 lines across commits (97 in the combined diff) before round 1.
+  Round 1 added 213 changed lines across six commits. Round 2 addresses the two remaining Stage A
+  rejection findings and refreshes the release measurements.
   Rationale: keep the required stage split, frozen inputs and review corrections together. Impact: extra
   authoring and review cost, with the 150-line limit on each authored non-merge commit. Rollback: the
   conductor can revoke this exception and split the BC-0 work into separately reviewed lots.
