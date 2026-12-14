@@ -248,6 +248,22 @@ impl<T> KVec<T> {
         self.budget.release((old_bytes - new_bytes) as u64);
     }
 
+    /// Gives the vector back and drops its budget handle, leaving an empty vector on the
+    /// transfer account. For a caller that releases its state by hand and then overwrites or
+    /// forgets the value (rule R10): `clear` drops every element, and the handle is read out
+    /// and dropped by hand instead of dropping the whole container.
+    pub(crate) fn release(&mut self) {
+        self.clear();
+        self.shrink_to_fit();
+        let idle = super::headroom();
+        // SAFETY: the vector is empty and holds no allocation, so overwriting it without
+        // dropping it leaks nothing; the read-out handle is the one dropped, exactly once.
+        unsafe {
+            drop(core::ptr::read(self.budget()));
+            core::ptr::write(self, KVec::new_in(&idle));
+        }
+    }
+
     /// Number of elements.
     pub fn len(&self) -> usize {
         self.len
