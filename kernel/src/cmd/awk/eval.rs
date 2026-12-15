@@ -995,7 +995,7 @@ fn eval_match_dyn(st: &mut Ctx<'_>, lhs: Val, rhs: Val, neg: bool) -> ERes<Val> 
         s.tmp_rec.try_extend_from_slice(hay).map_err(Fail::Mem)?;
         let pat = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, rhs, &mut s.tmp_b)?;
         match cached_regex(&mut s.dyn_re, &mut s.dyn_pat, &mut s.dyn_set, pat, budget)? {
-            Some(re) => regex::is_match(re, s.tmp_rec.as_slice(), budget, st.work),
+            Some(re) => regex::is_match(re, s.tmp_rec.as_slice(), budget, &mut |u| st.runner.work(u)),
             None => Ok(false),
         }
     })();
@@ -1025,52 +1025,86 @@ fn eval_expr(st: &mut Ctx<'_>, root: u32) -> ERes<Val> {
     let mut tasks = core::mem::replace(&mut st.st.tasks, KVec::new_in(budget));
     vals.clear(); tasks.clear();
     let r = eval_loop(st, &mut vals, &mut tasks, root);
+    for &v in vals.iter() { st.st.drop_val(v); }
     vals.clear(); tasks.clear();
     core::mem::forget(core::mem::replace(&mut st.st.vals, vals));
     core::mem::forget(core::mem::replace(&mut st.st.tasks, tasks));
     r
 }
 
-fn arith_rhs(st: &mut State, prog: &Program, bop: BinOp, old: Val, rhs: Val) -> Val {
-    let v = Val::Num(apply_arith(bop, to_num(st, prog, old), to_num(st, prog, rhs)));
-    st.drop_val(rhs);
-    v
+fn apply_assign(st: &mut State, prog: &Program, op: AssignOp, old: Val, rhs: Val) -> Val {
+    match op {
+        AssignOp::Eq => rhs,
+        AssignOp::Bin(bop) => { let v = Val::Num(apply_arith(bop, to_num(st, prog, old), to_num(st, prog, rhs))); st.drop_val(rhs); v }
+    }
+}
+
+fn inc_step(st: &State, prog: &Program, old_v: Val, is_inc: bool, is_post: bool) -> (Val, Val) {
+    let old = to_num(st, prog, old_v);
+    let new = if is_inc { old + 1.0 } else { old - 1.0 };
+    (Val::Num(new), Val::Num(if is_post { old } else { new }))
 }
 
 #[inline(never)]
-fn eval_field_or_match(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()> {
+fn val_to_tmp_rec(s: &mut State, prog: &Program, budget: &Budget, v: Val) -> Res<()> {
+    let k = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), prog.strs.as_slice(), budget, v, &mut s.tmp_a)?;
+    s.tmp_rec.clear(); s.tmp_rec.try_extend_from_slice(k).map_err(Fail::Mem)
+}
+
+#[inline(never)]
+fn pop_key(st: &mut Ctx<'_>, vals: &mut KVec<Val>) -> ERes<()> {
+    let v = st.pop_v(vals)?; let r = val_to_tmp_rec(&mut st.st, st.prog, st.budget, v); st.st.drop_val(v); st.res(r)
+}
+
+#[inline(never)]
+fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()> {
     let budget = st.budget;
     match task {
-        Task::MatchLit(op, rid) => {
-            let v = st.pop_v(vals)?;
-            let s = &mut *st.st;
-            s.tmp_rec.clear();
-            let r = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), st.prog.strs.as_slice(), budget, v, &mut s.tmp_a)
-                .and_then(|xs| s.tmp_rec.try_extend_from_slice(xs).map_err(Fail::Mem));
-            s.drop_val(v);
-            st.res(r)?;
-            let hit = st.match_lit(rid, true)?;
-            st.push_bool(vals, if matches!(op, BinOp::NotMatch) { !hit } else { hit })
+        Task::ArrRead(vid) => { pop_key(st, vals)?; let r = st.st.arr_get_tmp(vid); let out = st.res(r)?; st.push_v(vals, out) }
+        Task::InKey(vid) => { pop_key(st, vals)?; let hit = st.st.arr_has(vid, st.st.tmp_rec.as_slice()); st.push_bool(vals, hit) }
+        Task::InTuple(vid, count) => {
+            let (n, base) = (count as usize, vals.len().saturating_sub(count as usize));
+            let r = (|| -> Res<bool> {
+                let (s, strs) = (&mut *st.st, st.prog.strs.as_slice()); s.tmp_rec.clear();
+                for k in 0..n { for is_sep in [true, false] {
+                    if is_sep && k == 0 { continue; }
+                    let (val, buf) = if is_sep { (s.vars[super::VAR_SUBSEP], &mut s.tmp_b) } else { (vals[base + k], &mut s.tmp_a) };
+                    let sl = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, val, buf)?;
+                    check_str(s.tmp_rec.len().saturating_add(sl.len()), s.limits.max_str, budget)?;
+                    s.tmp_rec.try_extend_from_slice(sl).map_err(Fail::Mem)?;
+                } }
+                Ok(s.arr_has(vid, s.tmp_rec.as_slice()))
+            })();
+            for _ in 0..n { if let Some(v) = vals.pop() { st.st.drop_val(v); } }
+            let hit = st.res(r)?; st.push_bool(vals, hit)
         }
-        Task::AssignFieldVal(op, idx) => {
-            let rhs = st.pop_v(vals)?;
-            let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
-            let out = match op {
-                AssignOp::Eq => rhs,
-                AssignOp::Bin(bop) => { let fv = st.read_field(idx); arith_rhs(&mut st.st, st.prog, bop, fv, rhs) }
+        Task::AssignArrApply(op, vid) => {
+            let (idx_v, rhs) = (st.pop_v(vals)?, st.pop_v(vals)?);
+            let r = val_to_tmp_rec(&mut st.st, st.prog, budget, idx_v); st.st.drop_val(idx_v);
+            if let Err(f) = r { st.st.drop_val(rhs); return Err(st.set_fail(f)); }
+            let out = if matches!(op, AssignOp::Eq) { rhs } else {
+                let old = match st.st.arr_get_tmp(vid) { Ok(v) => v, Err(f) => { st.st.drop_val(rhs); return Err(st.set_fail(f)); } };
+                let v = apply_assign(&mut st.st, st.prog, op, old, rhs); st.st.drop_val(old); v
             };
-            // Pin a record-span result: the store rebuilds the record under the span.
-            let r = st.st.pin_one(out); let out = st.res(r)?;
-            st.write_field_val(idx, out)?;
+            if let Err(f) = st.st.arr_set_tmp(vid, out) { st.st.drop_val(out); return Err(st.set_fail(f)); }
             st.push_v(vals, out)
         }
+        Task::IncArr(vid, is_inc, is_post) => {
+            pop_key(st, vals)?; let r = st.st.arr_get_tmp(vid); let old_v = st.res(r)?;
+            let (new_v, ret_v) = inc_step(&st.st, st.prog, old_v, is_inc, is_post); st.st.drop_val(old_v);
+            let r = st.st.arr_set_tmp(vid, new_v); st.res(r)?; st.push_v(vals, ret_v)
+        }
+        Task::MatchLit(op, rid) => { st.hit(Cov::Regex as u8)?; pop_key(st, vals)?; let hit = st.match_lit(rid, true)?; st.push_bool(vals, if matches!(op, BinOp::NotMatch) { !hit } else { hit }) }
+        Task::AssignFieldVal(op) => {
+            let (rhs, idx) = (st.pop_v(vals)?, st.pop_num(vals)?); let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
+            let fv = st.read_field(idx); let out = apply_assign(&mut st.st, st.prog, op, fv, rhs);
+            // Pin a record-span result: the store rebuilds the record under the span.
+            let r = st.st.pin_one(out); let out = st.res(r)?; st.write_field_val(idx, out)?; st.push_v(vals, out)
+        }
         Task::IncField(is_inc, is_post) => {
-            let idx = st.pop_num(vals)?;
-            let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
-            let fv = st.read_field(idx); let old = to_num(&st.st, st.prog, fv);
-            let new = if is_inc { old + 1.0 } else { old - 1.0 };
-            st.write_field_val(idx, Val::Num(new))?;
-            st.push_v(vals, Val::Num(if is_post { old } else { new }))
+            let idx = st.pop_num(vals)?; let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
+            let (new_v, ret_v) = inc_step(&st.st, st.prog, st.read_field(idx), is_inc, is_post);
+            st.write_field_val(idx, new_v)?; st.push_v(vals, ret_v)
         }
         _ => Ok(()),
     }
