@@ -31,7 +31,7 @@ Complete the `env [OPTION]... [NAME=VALUE]... [COMMAND [ARG]...]` command form o
   - Declare exception ID `L9a2S3-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
 
 ## Feedback Loop
-- Note on `L6a-3` (`Dispatch::Script`): `origin/main` does not yet include `L6a-3` (`exec_script` / `Frame::ScriptEnd`), so `Dispatch::Script` still returns 127; non-executable `./run` (126 `Permission denied`) and missing `./missing` (127 `No such file or directory`) are covered in case 18, while executable script dispatch (`chmod +x run`) remains blocked on `L6a-3` landing on `main`.
+- L6a-3 supplies the executable-file loader and `Frame::ScriptEnd`. Case 18 records the original path errors and both successful executable lookups, by explicit path and by `PATH`. Each script receives the resolved absolute `$0` and returns its status to `env`.
 - `P-L9b1-2` and `P-L9b1-16` case 17 is recorded against `just-bash` 3.6.0, excluded locally in `test/parity/l9a2-s3.test.mjs` (keeping `test/parity/exclusions.json` untouched), and asserted directly for stdout, stderr, exitCode, env, and coverage.
 
 ## Plan / Todo (lot-based)

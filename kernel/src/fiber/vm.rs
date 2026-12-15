@@ -4058,7 +4058,10 @@ impl Fiber {
             let base = path.rsplit(|&c| c == b'/').next().unwrap_or_default();
             let reported = match outcome {
                 ResolveOutcome::File(mode) => match self.file_dispatch(&path, base, mode) {
-                    Some(command) => return Ok(NLook::Run(command)),
+                    Some(command) => {
+                        search.resolve_cache = Some((path, outcome));
+                        return Ok(NLook::Run(command));
+                    }
                     None => 126,
                 },
                 ResolveOutcome::Missing => 127,
@@ -4313,12 +4316,16 @@ impl Fiber {
                         NLook::Run(command) => {
                             let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                             let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
+                            let path = search.resolve_cache.take().map(|(path, _)| path);
                             self.park_marker(frame, argv, name, source, search, env, stdin, io, empty, depth, cmd_hit, script, N_END)?;
-                            // A nested command has no program boundary of its own to replace: an
-                            // executable file stays unresolved here (§4.4).
                             let flow = if matches!(command, Dispatch::Script) {
-                                self.command_error(&word, b"command not found", 127)?;
-                                Flow::Next
+                                if cmd_hit {
+                                    let path = path.ok_or(Fail::Mem(MemError::Ceiling))?;
+                                    self.exec_script(bytes_in(&path, &self.live)?, path, args)?
+                                } else {
+                                    self.command_error(&word, b"command not found", 127)?;
+                                    Flow::Next
+                                }
                             } else {
                                 self.invoke_resolved(false, command, &word, args, None)?
                             };
