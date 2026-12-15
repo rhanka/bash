@@ -119,7 +119,8 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:unexpand:-a", "cmd:flag:uniq:-c", "cmd:flag:uniq:-d", "cmd:flag:uniq:-u",
     "cmd:flag:uniq:-i", "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c",
     "cmd:flag:wc:-m", "cmd:flag:which:-a", "cmd:flag:which:-s",
-    "cmd:flag:unalias:-a",
+    "cmd:flag:xargs:-I", "cmd:flag:xargs:-d", "cmd:flag:xargs:-n", "cmd:flag:xargs:-0", "cmd:flag:xargs:-t",
+    "cmd:flag:xargs:-r", "cmd:flag:unalias:-a",
   ]);
   const fs = engine.Vfs.create(128n << 20n);
   const shell = engine.Shell.create(fs, {
