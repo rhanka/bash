@@ -1,0 +1,14 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4/24-cli-help-and-program",
+  "steps": [
+    { "script": "awk" },
+    { "script": "awk -" },
+    { "script": "awk ''" },
+    { "script": "awk --help" },
+    { "script": "awk --bogus --help" },
+    { "script": "awk -Z --help" },
+    { "script": "awk 'BEGIN { print \"hi\" }' --help" }
+  ],
+  "title": "missing program, lone dash program, empty program, and --help pre-scan"
+}

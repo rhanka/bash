@@ -1,7 +1,4 @@
-// L14a S2 parity replay: recorded oracle cases stay pending until S4 registers
-// the `awk` command (spec L14a sections 2 and 7). S2 verifies the same groups
-// in-crate through the native test entry; this file activates at S4 by dropping
-// the pending map below.
+// L14a S2 parity replay (activated at S4 when `awk` registers).
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
@@ -16,8 +13,7 @@ const reportPath = path("../../tmp/parity-report-l14a-s2.json");
 
 if (existsSync(casesDir)) {
   const { cases, invalid } = loadCases(casesDir);
-  const pending = Object.fromEntries(cases.map((c) => [c.id, "pending until S4: awk command registration (L14a S2 is test-only)"]));
-  const exclusions = { divergences: {}, cases: pending };
+  const exclusions = { divergences: {}, cases: {} };
   const outcomes = [];
   for (const entry of cases) {
     test(entry.id, async (t) => {

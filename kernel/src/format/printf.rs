@@ -909,6 +909,7 @@ pub(crate) fn resume_printf(
     }))
 }
 
+#[inline(never)]
 fn awk_num(arg: Option<&AwkArg<'_>>, work: &mut dyn FnMut(u64) -> Result<(), ()>, cap: usize) -> Result<f64, FormatLimitKind> {
     Ok(match arg {
         Some(AwkArg::Num(n)) => {
@@ -927,6 +928,7 @@ fn awk_num(arg: Option<&AwkArg<'_>>, work: &mut dyn FnMut(u64) -> Result<(), ()>
     })
 }
 
+#[inline(never)]
 fn awk_str(
     arg: Option<&AwkArg<'_>>,
     precision: Option<usize>,
@@ -995,12 +997,108 @@ fn strip_awk_g_zeros(s: &str, b: &Budget) -> Result<KString, FormatLimitKind> {
     Ok(out)
 }
 
+#[inline(never)]
 fn awk_step(steps: &mut usize, work: &mut dyn FnMut(u64) -> Result<(), ()>, max_bytes: usize) -> Result<(), FormatLimitKind> {
     if *steps % 64 == 0 && work(1).is_err() {
         return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
     }
     *steps += 1;
     Ok(())
+}
+
+fn parse_awk_dec(
+    fmt: &[u8],
+    j: &mut usize,
+    steps: &mut usize,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    cap: usize,
+    max_bytes: usize,
+    is_prec: bool,
+) -> Result<(usize, bool), FormatLimitKind> {
+    let start = *j;
+    let mut val = 0usize;
+    let err = || if is_prec { FormatLimitKind::Precision { limit_bytes: cap } } else { FormatLimitKind::Width { limit_bytes: cap } };
+    while *j < fmt.len() && fmt[*j].is_ascii_digit() {
+        awk_step(steps, work, max_bytes)?;
+        val = val.checked_mul(10).and_then(|v| v.checked_add((fmt[*j] - b'0') as usize)).ok_or_else(err)?;
+        if val > cap { return Err(err()); }
+        *j += 1;
+    }
+    Ok((val, *j > start))
+}
+
+#[inline(never)]
+fn push_awk_bytes(
+    out: &mut KVec<u8>,
+    mut slice: &[u8],
+    steps: &mut usize,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    max_bytes: usize,
+) -> Result<(), FormatLimitKind> {
+    if out.len().saturating_add(slice.len()) > max_bytes {
+        return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
+    }
+    while !slice.is_empty() {
+        awk_step(steps, work, max_bytes)?;
+        let (cp, len) = next_utf8_recovery(slice);
+        let mut buf = [0; 4];
+        let bytes = char::from_u32(cp).unwrap_or('\u{FFFD}').encode_utf8(&mut buf).as_bytes();
+        if out.len().saturating_add(bytes.len()) > max_bytes {
+            return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
+        }
+        out.try_extend_from_slice(bytes)?;
+        slice = &slice[len..];
+    }
+    Ok(())
+}
+
+fn map_awk_float_err(e: FloatFmtError) -> FormatLimitKind {
+    match e {
+        FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
+        FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
+        FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
+    }
+}
+
+#[inline(never)]
+fn finish_awk_num(
+    out: &mut KVec<u8>, prefix: &'static [u8], prec: usize, digits: KVec<u8>, width: usize,
+    flag_minus: bool, zero_pad: bool, rem: usize, max_bytes: usize, work: &mut dyn FnMut(u64) -> Result<(), ()>,
+) -> Result<(), FormatLimitKind> {
+    push_padded_numeric(prefix, prec, digits, width, flag_minus, zero_pad, rem)
+        .map_err(|e| match e {
+            FormatLimitKind::FormattedValueSize { .. } => FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes },
+            other => other,
+        })?
+        .finish(out, work)
+}
+
+#[inline(never)]
+fn format_awk_float(
+    out: &mut KVec<u8>, spec: u8, arg: Option<&AwkArg<'_>>, width: usize, precision: Option<usize>,
+    flag_minus: bool, rem: usize, max_bytes: usize, b: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>,
+) -> Result<(), FormatLimitKind> {
+    let prec = precision.unwrap_or(6);
+    if prec > 100 { return Err(FormatLimitKind::AwkFloatPrecision); }
+    let raw_val = awk_num(arg, work, max_bytes)?;
+    let val = if raw_val.is_nan() || raw_val == 0.0 { 0.0 } else { raw_val };
+    let prefix: &'static [u8] = if val < 0.0 { b"-" } else { b"" };
+    let body = match spec {
+        b'f' => fmt_f64_fixed(val.abs(), prec, b).map_err(map_awk_float_err)?,
+        b'e' | b'E' => fmt_f64_exp(val.abs(), prec, spec == b'E', false, b).map_err(map_awk_float_err)?,
+        _ if val == 0.0 => KString::try_from_str_in("0", b)?,
+        _ => {
+            let p = prec.max(1);
+            let exp = exact_decimal_exp(val.abs());
+            let raw_s = if exp < -4 || exp >= p as i32 {
+                fmt_f64_exp(val.abs(), p - 1, spec == b'G', false, b)
+            } else {
+                fmt_f64_prec(val.abs(), p, spec == b'G', true, false, b)
+            }.map_err(map_awk_float_err)?;
+            strip_awk_g_zeros(raw_s.as_str(), b)?
+        }
+    };
+    finish_awk_num(out, prefix, 0, body.into_bytes(), width, flag_minus, false, rem, max_bytes, work)
 }
 
 pub fn format_awk_printf(
@@ -1017,24 +1115,6 @@ pub fn format_awk_printf(
     let mut i = 0usize;
     let mut steps = 0usize;
 
-    let push_bytes = |out: &mut KVec<u8>, mut slice: &[u8], steps: &mut usize, work: &mut dyn FnMut(u64) -> Result<(), ()>| -> Result<(), FormatLimitKind> {
-        if out.len().saturating_add(slice.len()) > max_bytes {
-            return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
-        }
-        while !slice.is_empty() {
-            awk_step(steps, work, max_bytes)?;
-            let (cp, len) = next_utf8_recovery(slice);
-            let mut buf = [0; 4];
-            let bytes = char::from_u32(cp).unwrap_or('\u{FFFD}').encode_utf8(&mut buf).as_bytes();
-            if out.len().saturating_add(bytes.len()) > max_bytes {
-                return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
-            }
-            out.try_extend_from_slice(bytes)?;
-            slice = &slice[len..];
-        }
-        Ok(())
-    };
-
     while i < fmt.len() {
         awk_step(&mut steps, work, max_bytes)?;
 
@@ -1048,15 +1128,15 @@ pub fn format_awk_printf(
                     other => other,
                 };
                 if fmt[i + 1].is_ascii() {
-                    push_bytes(&mut out, &[ch], &mut steps, work)?;
+                    push_awk_bytes(&mut out, &[ch], &mut steps, work, max_bytes)?;
                     i += 2;
                 } else {
                     let (_, len) = next_utf8_recovery(&fmt[i + 1..]);
-                    push_bytes(&mut out, &fmt[i + 1..i + 1 + len], &mut steps, work)?;
+                    push_awk_bytes(&mut out, &fmt[i + 1..i + 1 + len], &mut steps, work, max_bytes)?;
                     i += 1 + len;
                 }
             } else {
-                push_bytes(&mut out, b"\\", &mut steps, work)?;
+                push_awk_bytes(&mut out, b"\\", &mut steps, work, max_bytes)?;
                 i += 1;
             }
             continue;
@@ -1064,18 +1144,18 @@ pub fn format_awk_printf(
 
         if fmt[i] != b'%' {
             let (_, len) = next_utf8_recovery(&fmt[i..]);
-            push_bytes(&mut out, &fmt[i..i + len], &mut steps, work)?;
+            push_awk_bytes(&mut out, &fmt[i..i + len], &mut steps, work, max_bytes)?;
             i += len;
             continue;
         }
 
         if i + 1 >= fmt.len() {
-            push_bytes(&mut out, b"%", &mut steps, work)?;
+            push_awk_bytes(&mut out, b"%", &mut steps, work, max_bytes)?;
             i += 1;
             continue;
         }
         if fmt[i + 1] == b'%' {
-            push_bytes(&mut out, b"%", &mut steps, work)?;
+            push_awk_bytes(&mut out, b"%", &mut steps, work, max_bytes)?;
             i += 2;
             continue;
         }
@@ -1116,32 +1196,17 @@ pub fn format_awk_printf(
             j += 1;
         }
 
-        let mut width = 0usize;
-        if j < fmt.len() && fmt[j] == b'*' {
+        let width = if j < fmt.len() && fmt[j] == b'*' {
             j += 1;
             let w_val = f64_floor(awk_num(args.get(value_idx), work, max_bytes)?);
             value_idx += 1;
             let abs_w = w_val.abs();
-            if abs_w > (cap as f64) {
-                return Err(FormatLimitKind::Width { limit_bytes: cap });
-            }
-            if w_val < 0.0 {
-                flag_minus = true;
-            }
-            width = abs_w as usize;
+            if abs_w > (cap as f64) { return Err(FormatLimitKind::Width { limit_bytes: cap }); }
+            if w_val < 0.0 { flag_minus = true; }
+            abs_w as usize
         } else {
-            while j < fmt.len() && fmt[j].is_ascii_digit() {
-                awk_step(&mut steps, work, max_bytes)?;
-                width = width
-                    .checked_mul(10)
-                    .and_then(|v| v.checked_add((fmt[j] - b'0') as usize))
-                    .ok_or(FormatLimitKind::Width { limit_bytes: cap })?;
-                if width > cap {
-                    return Err(FormatLimitKind::Width { limit_bytes: cap });
-                }
-                j += 1;
-            }
-        }
+            parse_awk_dec(fmt, &mut j, &mut steps, work, cap, max_bytes, false)?.0
+        };
 
         let mut precision: Option<usize> = None;
         if j < fmt.len() && fmt[j] == b'.' {
@@ -1151,28 +1216,12 @@ pub fn format_awk_printf(
                 let p_val = f64_floor(awk_num(args.get(value_idx), work, max_bytes)?);
                 value_idx += 1;
                 if p_val >= 0.0 {
-                    if p_val > (cap as f64) {
-                        return Err(FormatLimitKind::Precision { limit_bytes: cap });
-                    }
+                    if p_val > (cap as f64) { return Err(FormatLimitKind::Precision { limit_bytes: cap }); }
                     precision = Some(p_val as usize);
                 }
             } else {
-                let p_start = j;
-                let mut p = 0usize;
-                while j < fmt.len() && fmt[j].is_ascii_digit() {
-                    awk_step(&mut steps, work, max_bytes)?;
-                    p = p
-                        .checked_mul(10)
-                        .and_then(|v| v.checked_add((fmt[j] - b'0') as usize))
-                        .ok_or(FormatLimitKind::Precision { limit_bytes: cap })?;
-                    if p > cap {
-                        return Err(FormatLimitKind::Precision { limit_bytes: cap });
-                    }
-                    j += 1;
-                }
-                if j > p_start {
-                    precision = Some(p);
-                }
+                let (p, seen) = parse_awk_dec(fmt, &mut j, &mut steps, work, cap, max_bytes, true)?;
+                if seen { precision = Some(p); }
             }
         }
 
@@ -1183,7 +1232,7 @@ pub fn format_awk_printf(
         }
 
         if j >= fmt.len() {
-            push_bytes(&mut out, &fmt[dir_start..], &mut steps, work)?;
+            push_awk_bytes(&mut out, &fmt[dir_start..], &mut steps, work, max_bytes)?;
             break;
         }
 
@@ -1195,7 +1244,7 @@ pub fn format_awk_printf(
             spec,
             b's' | b'd' | b'i' | b'o' | b'x' | b'X' | b'f' | b'e' | b'E' | b'g' | b'G' | b'c'
         ) {
-            push_bytes(&mut out, &fmt[dir_start..dir_end], &mut steps, work)?;
+            push_awk_bytes(&mut out, &fmt[dir_start..dir_end], &mut steps, work, max_bytes)?;
             i = dir_end;
             continue;
         }
@@ -1222,133 +1271,32 @@ pub fn format_awk_printf(
             }
             b'c' => {
                 let mut tmp = KVec::new_in(b);
-                match arg {
-                    Some(AwkArg::Num(n)) => {
-                        let unit = ((f64_trunc(*n) as i64 as u32) & 0xffff) as u32;
-                        let ch = char::from_u32(unit).unwrap_or('\u{FFFD}');
-                        let mut buf = [0u8; 4];
-                        tmp.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
-                    }
-                    Some(AwkArg::Str(s)) => {
-                        if !s.is_empty() {
-                            let (cp, _) = next_utf8_recovery(s);
-                            let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
-                            let mut buf = [0u8; 4];
-                            tmp.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
-                        }
-                    }
-                    None => {}
-                }
+                let cp = match arg {
+                    Some(AwkArg::Num(n)) => Some((f64_trunc(*n) as i64 as u32) & 0xffff),
+                    Some(AwkArg::Str(s)) if !s.is_empty() => Some(next_utf8_recovery(s).0),
+                    _ => None,
+                };
+                if let Some(cp) = cp { crate::cmd::support::push_cp_utf8(&mut tmp, cp)?; }
                 let units = utf16_units_len(&tmp);
                 push_padded_utf16(tmp, units, width, flag_minus, rem)?.finish(&mut out, work)?;
             }
-            b'd' | b'i' => {
+            b'd' | b'i' | b'o' | b'x' | b'X' => {
                 let num = f64_floor(awk_num(arg, work, max_bytes)?);
                 let val = if num == 0.0 { 0.0 } else { num };
-                let prefix: &[u8] = if val < 0.0 {
-                    b"-"
-                } else if flag_plus {
-                    b"+"
-                } else if flag_space {
-                    b" "
-                } else {
-                    b""
+                let is_dec = spec == b'd' || spec == b'i';
+                let prefix: &[u8] = if val < 0.0 { b"-" }
+                    else if is_dec && flag_plus { b"+" }
+                    else if is_dec && flag_space { b" " }
+                    else { b"" };
+                let digits = if is_dec { js_text(val.abs(), b)? } else {
+                    let mut d = KString::new_in(b);
+                    fmt_f64_abs_radix(val, if spec == b'o' { 8 } else { 16 }, spec == b'X', &mut d)?;
+                    d
                 };
-                let abs_str = js_text(val.abs(), b)?;
-                push_padded_numeric(
-                    prefix,
-                    precision.unwrap_or(0),
-                    abs_str.into_bytes(),
-                    width,
-                    flag_minus,
-                    zero_eff,
-                    rem,
-                ).map_err(|e| match e {
-                    FormatLimitKind::FormattedValueSize { .. } => {
-                        FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes }
-                    }
-                    other => other,
-                })?.finish(&mut out, work)?;
-            }
-            b'o' | b'x' | b'X' => {
-                let num = f64_floor(awk_num(arg, work, max_bytes)?);
-                let val = if num == 0.0 { 0.0 } else { num };
-                let prefix: &[u8] = if val < 0.0 { b"-" } else { b"" };
-                let mut digits = KString::new_in(b);
-                let radix = if spec == b'o' { 8 } else { 16 };
-                fmt_f64_abs_radix(val, radix, spec == b'X', &mut digits)?;
-                push_padded_numeric(
-                    prefix,
-                    precision.unwrap_or(0),
-                    digits.into_bytes(),
-                    width,
-                    flag_minus,
-                    zero_eff,
-                    rem,
-                ).map_err(|e| match e {
-                    FormatLimitKind::FormattedValueSize { .. } => {
-                        FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes }
-                    }
-                    other => other,
-                })?.finish(&mut out, work)?;
+                finish_awk_num(&mut out, prefix, precision.unwrap_or(0), digits.into_bytes(), width, flag_minus, zero_eff, rem, max_bytes, work)?;
             }
             b'f' | b'e' | b'E' | b'g' | b'G' => {
-                let prec = precision.unwrap_or(6);
-                if prec > 100 {
-                    return Err(FormatLimitKind::AwkFloatPrecision);
-                }
-                let raw_val = awk_num(arg, work, max_bytes)?;
-                let val = if raw_val.is_nan() || raw_val == 0.0 {
-                    0.0
-                } else {
-                    raw_val
-                };
-                let prefix: &[u8] = if val < 0.0 { b"-" } else { b"" };
-                let body = match spec {
-                    b'f' => fmt_f64_fixed(val.abs(), prec, b).map_err(|e| match e {
-                        FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
-                        FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
-                        FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
-                    })?,
-                    b'e' | b'E' => fmt_f64_exp(val.abs(), prec, spec == b'E', false, b).map_err(|e| match e {
-                        FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
-                        FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
-                        FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
-                    })?,
-                    _ => {
-                        if val == 0.0 {
-                            KString::try_from_str_in("0", b)?
-                        } else {
-                            let p = prec.max(1);
-                            let exp = exact_decimal_exp(val.abs());
-                            let raw_s = if exp < -4 || exp >= p as i32 {
-                                fmt_f64_exp(val.abs(), p - 1, spec == b'G', false, b)
-                            } else {
-                                fmt_f64_prec(val.abs(), p, spec == b'G', true, false, b)
-                            }
-                            .map_err(|e| match e {
-                                FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
-                                FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
-                                FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
-                            })?;
-                            strip_awk_g_zeros(raw_s.as_str(), b)?
-                        }
-                    }
-                };
-                push_padded_numeric(
-                    prefix,
-                    0,
-                    body.into_bytes(),
-                    width,
-                    flag_minus,
-                    false,
-                    rem,
-                ).map_err(|e| match e {
-                    FormatLimitKind::FormattedValueSize { .. } => {
-                        FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes }
-                    }
-                    other => other,
-                })?.finish(&mut out, work)?;
+                format_awk_float(&mut out, spec, arg, width, precision, flag_minus, rem, max_bytes, b, work)?;
             }
             _ => {}
         }

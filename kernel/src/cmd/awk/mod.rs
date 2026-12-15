@@ -1,5 +1,6 @@
 //! AWK core (spec L14a): lexer, parser, rule phases, fields and regex.
 //! S1-S3 are test-only native entries; the command registers in `awk.rs` at S4.
+pub(crate) use crate::fiber::Fail;
 use crate::limits::Resolved;
 use crate::mem::{Budget, KBytes, KVec, MemError};
 
@@ -13,7 +14,7 @@ use crate::util::bytes_in;
 use lex::Token;
 
 pub(crate) const VAR_OFS: usize = 0; pub(crate) const VAR_ORS: usize = 1; pub(crate) const VAR_OFMT: usize = 2;
-pub(crate) const VAR_FS: usize = 3; pub(crate) const VAR_SUBSEP: usize = 4; pub(crate) const VAR_RSTART: usize = 5;
+pub(crate) const VAR_FS: usize = 3; #[allow(dead_code)] pub(crate) const VAR_SUBSEP: usize = 4; pub(crate) const VAR_RSTART: usize = 5;
 pub(crate) const VAR_RLENGTH: usize = 6; pub(crate) const VAR_ARGC: usize = 7; pub(crate) const VAR_NR: usize = 8;
 pub(crate) const VAR_FNR: usize = 9; pub(crate) const VAR_NF: usize = 10; pub(crate) const VAR_FILENAME: usize = 11;
 
@@ -35,85 +36,29 @@ impl Caps {
     }
 }
 
-/// A parse failure: a diagnostic line, or a parser budget with its cap value.
-pub(crate) enum Fail {
-    Diag(KBytes),
-    Token(u64),
-    Depth(u64),
-    Ops(u64),
-    Mem(MemError),
-}
+pub(crate) type Res<T> = Result<T, Fail>;
 
-type Res<T> = Result<T, Fail>;
-
-fn push_u64(out: &mut KBytes, mut n: u64) -> Res<()> {
+#[inline(never)]
+pub(crate) fn push_u64(out: &mut KBytes, n: u64) -> Res<()> {
     let mut buf = [0u8; 20];
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    out.try_extend_from_slice(&buf[i..]).map_err(Fail::Mem)
+    out.try_extend_from_slice(super::support::fmt_u64(n, &mut buf)).map_err(Fail::Mem)
 }
 
-/// The exact stderr line (with its LF) for a failure, per sections 5.2 and 5.8.
-pub(crate) fn fail_line(budget: &Budget, fail: &Fail) -> Res<KBytes> {
-    let mut out = KBytes::new_in(budget);
-    let map = |r: Result<(), MemError>| r.map_err(Fail::Mem);
-    match fail {
-        Fail::Diag(text) => {
-            map(out.try_extend_from_slice(text))?;
-        }
-        Fail::Token(cap) => {
-            map(out.try_extend_from_slice(b"bash: awk: token limit exceeded ("))?;
-            push_u64(&mut out, *cap)?;
-            map(out.try_push(b')'))?;
-        }
-        Fail::Depth(cap) => {
-            map(out.try_extend_from_slice(b"bash: awk: parser depth limit exceeded ("))?;
-            push_u64(&mut out, *cap)?;
-            map(out.try_push(b')'))?;
-        }
-        Fail::Ops(cap) => {
-            map(out.try_extend_from_slice(b"bash: awk: parser operation limit exceeded ("))?;
-            push_u64(&mut out, *cap)?;
-            map(out.try_push(b')'))?;
-        }
-        Fail::Mem(e) => return Err(Fail::Mem(*e)),
-    }
-    map(out.try_push(b'\n'))?;
-    Ok(out)
+#[inline(never)]
+pub(crate) fn raw_limit(budget: &Budget, head: &[u8], cap: u64, bytes: bool, limit: &'static str) -> Fail {
+    let what = head.strip_prefix(b"awk: ").unwrap_or(head);
+    super::support::build_limit(budget, b"awk", what, cap, bytes, limit, true)
 }
 
-fn status(fail: &Fail) -> i32 {
-    match fail {
-        Fail::Diag(_) => 1,
-        Fail::Mem(_) => 1,
-        _ => 126,
-    }
+#[inline(never)]
+fn cmd_limit(budget: &Budget, what: &[u8], cap: u64, limit: &'static str) -> Fail {
+    super::support::build_limit(budget, b"awk", what, cap, false, limit, false)
 }
+
+const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR";
 
 pub(crate) fn token_name(tok: &Token) -> &str {
-    use lex::Kind::*;
-    match tok.kind {
-        Eof => "EOF", Newline => "NEWLINE", Semicolon => "SEMICOLON", LBrace => "LBRACE",
-        RBrace => "RBRACE", LParen => "LPAREN", RParen => "RPAREN", LBracket => "LBRACKET",
-        RBracket => "RBRACKET", Comma => "COMMA",
-        Begin => "BEGIN", End => "END", Print => "PRINT", Printf => "PRINTF",
-        Name => "NAME", Number => "NUMBER", Str => "STRING", Regex => "REGEX", Other => "OTHER",
-        Dollar => "DOLLAR", Match => "MATCH", NotMatch => "NOT_MATCH",
-        Plus => "PLUS", Minus => "MINUS", Star => "MULTIPLY", Slash => "DIVIDE",
-        Percent => "MODULO", Caret | StarStar => "POWER", Inc => "INCREMENT", Dec => "DECREMENT",
-        Assign => "ASSIGN", PlusEq => "PLUS_ASSIGN", MinusEq => "MINUS_ASSIGN",
-        StarEq => "MUL_ASSIGN", SlashEq => "DIV_ASSIGN", PercentEq => "MOD_ASSIGN",
-        CaretEq => "POW_ASSIGN", Lt => "LT", Le => "LE", Eq => "EQ", Ne => "NE",
-        Ge => "GE", Gt => "GT", And => "AND", Or => "OR", Not => "NOT",
-        Question => "QUESTION", Colon => "COLON",
-    }
+    TOKEN_NAMES.split('\0').nth(tok.kind as usize).unwrap_or("")
 }
 
 // --------------------------------------------------------------------- program
@@ -164,16 +109,44 @@ pub(crate) enum Pat { All, Expr(u32), Range(u32, u32) }
 pub(crate) struct Rule { pub pat: Pat, pub action: Option<(u32, u16)> }
 
 pub(crate) struct Program {
+    pub var_count: u32,
     pub vars: KVec<KBytes>,
     pub strs: KVec<KBytes>,
     pub regexes: KVec<KBytes>,
     pub exprs: KVec<Expr>,
     pub print_args: KVec<u32>,
     pub stmts: KVec<Stmt>,
-    pub begins: KVec<(u32, u16)>,
+    pub begins: KVec<u64>,
     pub rules: KVec<Rule>,
-    pub ends: KVec<(u32, u16)>,
+    pub ends: KVec<u64>,
 }
+
+pub(crate) fn pack_u64(a: u32, b: u32) -> u64 { (u64::from(a) << 32) | u64::from(b) }
+pub(crate) fn unpack_u64(v: u64) -> (u32, u32) { ((v >> 32) as u32, v as u32) }
+
+impl Program {
+    #[inline(never)]
+    pub(crate) fn empty(budget: &Budget) -> Self {
+        Self {
+            var_count: BUILTIN_VARS.len() as u32,
+            vars: KVec::new_in(budget), strs: KVec::new_in(budget), regexes: KVec::new_in(budget),
+            exprs: KVec::new_in(budget), print_args: KVec::new_in(budget), stmts: KVec::new_in(budget),
+            begins: KVec::new_in(budget), rules: KVec::new_in(budget), ends: KVec::new_in(budget),
+        }
+    }
+    #[inline(never)]
+    pub(crate) fn release(&mut self) {
+        self.var_count = BUILTIN_VARS.len() as u32;
+        for v in [&mut self.vars, &mut self.strs, &mut self.regexes] { v.clear(); v.shrink_to_fit(); }
+        self.exprs.clear(); self.exprs.shrink_to_fit();
+        self.print_args.clear(); self.print_args.shrink_to_fit();
+        self.stmts.clear(); self.stmts.shrink_to_fit();
+        for v in [&mut self.begins, &mut self.ends] { v.clear(); v.shrink_to_fit(); }
+        self.rules.clear(); self.rules.shrink_to_fit();
+    }
+}
+
+type PRes<T> = Result<T, ()>;
 
 struct Parser<'a> {
     lex: lex::Lexer<'a>,
@@ -181,117 +154,80 @@ struct Parser<'a> {
     budget: &'a Budget,
     caps: &'a Caps,
     cur: Token,
+    cur_text: KBytes,
     tokens: u64,
     ops: u64,
     depth: u64,
     rec: u16,
-    prog: Program,
+    prog: &'a mut Program,
+    work: &'a mut dyn FnMut(u64) -> Res<()>,
+    fail: &'a mut Fail,
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a [u8], budget: &'a Budget, caps: &'a Caps) -> Res<Self> {
-        let mut lex = lex::Lexer::new(src, budget);
-        let cur = lex.next_token().map_err(Fail::Mem)?;
-        let mut vars = KVec::new_in(budget);
-        for name in [
-            b"OFS".as_slice(), b"ORS".as_slice(), b"OFMT".as_slice(), b"FS".as_slice(),
-            b"SUBSEP".as_slice(), b"RSTART".as_slice(), b"RLENGTH".as_slice(),
-            b"ARGC".as_slice(), b"NR".as_slice(), b"FNR".as_slice(), b"NF".as_slice(),
-            b"FILENAME".as_slice(),
-        ] {
-            vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
-        }
-        let prog = Program {
-            vars,
-            strs: KVec::new_in(budget),
-            regexes: KVec::new_in(budget),
-            exprs: KVec::new_in(budget),
-            print_args: KVec::new_in(budget),
-            stmts: KVec::new_in(budget),
-            begins: KVec::new_in(budget),
-            rules: KVec::new_in(budget),
-            ends: KVec::new_in(budget),
-        };
-        Ok(Self { lex, src, budget, caps, cur, tokens: 0, ops: 0, depth: 0, rec: 0, prog })
-    }
-    fn op(&mut self, n: u64) -> Res<()> {
-        if self.ops.saturating_add(n) > self.caps.ops {
-            return Err(Fail::Ops(self.caps.ops));
-        }
+    #[inline(never)]
+    fn set_fail(&mut self, f: Fail) { *self.fail = f; }
+    fn mem<T>(&mut self, r: Result<T, MemError>) -> PRes<T> { r.map_err(|e| self.set_fail(Fail::Mem(e))) }
+    fn res<T>(&mut self, r: Res<T>) -> PRes<T> { r.map_err(|f| self.set_fail(f)) }
+    #[inline(never)]
+    fn op(&mut self, n: u64) -> PRes<()> {
+        if self.ops.saturating_add(n) > self.caps.ops { self.set_fail(cmd_limit(self.budget, b"parser operation", self.caps.ops, "maxAwkParserOperations")); return Err(()); }
         self.ops += n;
         Ok(())
     }
     /// Consumes the current token, charging the token and operation budgets first.
-    fn advance(&mut self) -> Res<Token> {
-        if self.tokens >= self.caps.tokens {
-            return Err(Fail::Token(self.caps.tokens));
-        }
+    #[inline(never)]
+    fn advance(&mut self) -> PRes<Token> {
+        if self.tokens >= self.caps.tokens { self.set_fail(cmd_limit(self.budget, b"token", self.caps.tokens, "maxAwkParserTokens")); return Err(()); }
         self.tokens += 1;
+        if self.tokens & 15 == 0 { let r = (self.work)(1); self.res(r)?; }
         self.op(1)?;
-        let old = core::mem::replace(&mut self.cur, self.lex.next_token().map_err(Fail::Mem)?);
-        Ok(old)
+        let next = self.lex.next_token(&mut self.cur_text);
+        let tok = self.mem(next)?;
+        Ok(core::mem::replace(&mut self.cur, tok))
     }
-    fn enter(&mut self) -> Res<()> {
-        if self.depth >= self.caps.depth {
-            return Err(Fail::Depth(self.caps.depth));
-        }
+    fn enter(&mut self) -> PRes<()> {
+        if self.depth >= self.caps.depth { self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth")); return Err(()); }
         self.depth += 1;
         Ok(())
     }
-    /// Builds `awk: <head> at line <l>:<c>`; an `Expected` head gains `, got <NAME>`
-    /// and an `Unexpected token` head gains `: <NAME>` before the position.
-    fn diag(&self, head: &[u8], tok: &Token) -> Fail {
+    #[inline(never)]
+    fn diag(&mut self, a: &[u8], b: &[u8], tok: &Token) {
         let mut out = KBytes::new_in(self.budget);
         let build = (|| {
-            out.try_extend_from_slice(b"awk: ").map_err(Fail::Mem)?;
-            out.try_extend_from_slice(head).map_err(Fail::Mem)?;
-            if head.starts_with(b"Expected") {
-                out.try_extend_from_slice(b", got ").map_err(Fail::Mem)?;
-                out.try_extend_from_slice(token_name(tok).as_bytes()).map_err(Fail::Mem)?;
-            } else if head.starts_with(b"Unexpected") {
-                out.try_extend_from_slice(b": ").map_err(Fail::Mem)?;
-                out.try_extend_from_slice(token_name(tok).as_bytes()).map_err(Fail::Mem)?;
-            }
-            out.try_extend_from_slice(b" at line ").map_err(Fail::Mem)?;
-            push_u64(&mut out, u64::from(tok.line))?;
-            out.try_push(b':').map_err(Fail::Mem)?;
-            push_u64(&mut out, u64::from(tok.col))
+            for s in [b"awk: ", a, b, token_name(tok).as_bytes(), b" at line "] { out.try_extend_from_slice(s).map_err(Fail::Mem)?; }
+            push_u64(&mut out, u64::from(tok.line))?; out.try_push(b':').map_err(Fail::Mem)?; push_u64(&mut out, u64::from(tok.col))
         })();
-        match build {
-            Ok(()) => Fail::Diag(out),
-            Err(e) => e,
-        }
+        self.set_fail(match build { Ok(()) => Fail::Arith(out), Err(e) => e });
     }
-    fn expected(&self, want: &str, tok: &Token) -> Fail {
-        let mut head = [0u8; 24];
-        let wh = want.as_bytes();
-        head[..9].copy_from_slice(b"Expected ");
-        let n = wh.len().min(head.len() - 9);
-        head[9..9 + n].copy_from_slice(&wh[..n]);
-        self.diag(&head[..9 + n], tok)
-    }
-    fn unexpected(&self, tok: &Token) -> Fail {
-        self.diag(b"Unexpected token", tok)
-    }
-    fn static_diag(&self, msg: &[u8]) -> Fail {
-        match bytes_in(msg, self.budget) {
-            Ok(b) => Fail::Diag(b),
-            Err(e) => Fail::Mem(e),
-        }
-    }
-    fn push_expr(&mut self, e: Expr) -> Res<u32> {
-        let idx = u32::try_from(self.prog.exprs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-        self.prog.exprs.try_push(e).map_err(Fail::Mem)?;
+    fn expected<T>(&mut self, want: &str, tok: &Token) -> PRes<T> { self.diag(b"Expected ", want.as_bytes(), tok); Err(()) }
+    fn unexpected<T>(&mut self, tok: &Token) -> PRes<T> { self.diag(b"Unexpected token: ", b"", tok); Err(()) }
+    fn static_diag<T>(&mut self, msg: &[u8]) -> PRes<T> { self.set_fail(bytes_in(msg, self.budget).map_or_else(Fail::Mem, Fail::Arith)); Err(()) }
+    #[inline(never)]
+    fn push_expr(&mut self, e: Expr) -> PRes<u32> {
+        let idx = self.mem(u32::try_from(self.prog.exprs.len()).map_err(|_| MemError::Overflow))?;
+        let r = self.prog.exprs.try_push(e);
+        self.mem(r)?;
         Ok(idx)
     }
-    fn intern_var(&mut self, span: (usize, usize)) -> Res<u32> {
-        let name = &self.src[span.0..span.1];
-        if let Some(pos) = self.prog.vars.iter().position(|v| v.as_slice() == name) {
-            return u32::try_from(pos).map_err(|_| Fail::Mem(MemError::Overflow));
-        }
-        let idx = u32::try_from(self.prog.vars.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-        self.prog.vars.try_push(bytes_in(name, self.budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
-        Ok(idx)
+    fn op_adv(&mut self) -> PRes<Token> {
+        self.op(1)?;
+        self.advance()
+    }
+    #[inline(never)]
+    fn push_cur_text(&mut self, is_re: bool) -> PRes<u32> {
+        let text = core::mem::replace(&mut self.cur_text, KBytes::new_in(self.budget));
+        let _ = self.op_adv()?;
+        let dst = if is_re { &mut self.prog.regexes } else { &mut self.prog.strs };
+        let idx = match u32::try_from(dst.len()) { Ok(i) => i, Err(_) => { self.set_fail(Fail::Mem(MemError::Overflow)); return Err(()); } };
+        let r = dst.try_push(text);
+        self.mem(r)?;
+        self.op(1)?;
+        self.push_expr(if is_re { Expr::Regex(idx) } else { Expr::Str(idx) })
+    }
+    fn intern_var(&mut self, span: (usize, usize)) -> PRes<u32> {
+        let r = intern_var_name(self.prog, &self.src[span.0..span.1], self.budget);
+        self.res(r)
     }
     fn lvalue(&self, id: u32) -> Option<LValue> {
         match self.prog.exprs.get(id as usize) {
@@ -300,7 +236,8 @@ impl<'a> Parser<'a> {
             _ => None,
         }
     }
-    fn skip_newlines(&mut self) -> Res<()> {
+    #[inline(never)]
+    fn skip_newlines(&mut self) -> PRes<()> {
         while self.cur.is(lex::Kind::Newline) {
             self.advance()?;
             self.op(1)?;
@@ -308,7 +245,8 @@ impl<'a> Parser<'a> {
         Ok(())
     }
     /// Parses a whole AWK program: BEGIN rules, pattern/action rules, and END rules.
-    fn program(&mut self) -> Res<()> {
+    #[inline(never)]
+    fn program(&mut self) -> PRes<()> {
         use lex::Kind::*;
         loop {
             while matches!(self.cur.kind, Newline | Semicolon) { self.advance()?; self.op(1)?; }
@@ -317,79 +255,82 @@ impl<'a> Parser<'a> {
                 Begin => {
                     self.advance()?; self.op(1)?; self.skip_newlines()?;
                     let block = self.block()?;
-                    self.prog.begins.try_push(block).map_err(Fail::Mem)?;
+                    let r = self.prog.begins.try_push(pack_u64(block.0, u32::from(block.1))); self.mem(r)?;
                 }
                 End => {
                     self.advance()?; self.op(1)?; self.skip_newlines()?;
                     let block = if self.cur.is(LBrace) { self.block()? } else {
-                        let start = u32::try_from(self.prog.stmts.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                        self.prog.stmts.try_push(Stmt::Print(0, 0)).map_err(Fail::Mem)?;
+                        let start = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
+                        let r = self.prog.stmts.try_push(Stmt::Print(0, 0)); self.mem(r)?;
                         (start, 1)
                     };
-                    self.prog.ends.try_push(block).map_err(Fail::Mem)?;
+                    let r = self.prog.ends.try_push(pack_u64(block.0, u32::from(block.1))); self.mem(r)?;
                 }
                 LBrace => {
                     let block = self.block()?;
-                    self.prog.rules.try_push(Rule { pat: Pat::All, action: Some(block) }).map_err(Fail::Mem)?;
+                    let r = self.prog.rules.try_push(Rule { pat: Pat::All, action: Some(block) }); self.mem(r)?;
                 }
                 _ => {
                     let p1 = self.parse_expr(0, false)?;
                     let pat = if self.cur.is(Comma) { self.advance()?; self.skip_newlines()?; Pat::Range(p1, self.parse_expr(0, false)?) } else { Pat::Expr(p1) };
                     self.skip_newlines()?;
                     let action = if self.cur.is(LBrace) { Some(self.block()?) } else { None };
-                    self.prog.rules.try_push(Rule { pat, action }).map_err(Fail::Mem)?;
+                    let r = self.prog.rules.try_push(Rule { pat, action }); self.mem(r)?;
                 }
             }
         }
     }
-    fn block(&mut self) -> Res<(u32, u16)> {
+    fn block(&mut self) -> PRes<(u32, u16)> {
         use lex::Kind::*;
-        if !self.cur.is(LBrace) {
-            return Err(self.unexpected(&self.cur));
+        let tok = self.cur;
+        if !tok.is(LBrace) {
+            return self.unexpected(&tok);
         }
         self.enter()?;
         self.advance()?;
         self.op(1)?;
-        let start = u32::try_from(self.prog.stmts.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        let start = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
         let mut count = 0u16;
         loop {
             while matches!(self.cur.kind, Newline | Semicolon) {
                 self.advance()?;
                 self.op(1)?;
             }
-            match self.cur.kind {
+            let tok = self.cur;
+            match tok.kind {
                 RBrace => {
                     self.advance()?;
                     self.op(1)?;
                     self.depth -= 1;
                     return Ok((start, count));
                 }
-                Eof => return Err(self.expected("RBRACE", &self.cur)),
+                Eof => return self.expected("RBRACE, got ", &tok),
                 _ => {
                     let stmt = self.stmt()?;
-                    self.prog.stmts.try_push(stmt).map_err(Fail::Mem)?;
-                    count = count.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
+                    let r = self.prog.stmts.try_push(stmt); self.mem(r)?;
+                    count = self.mem(count.checked_add(1).ok_or(MemError::Overflow))?;
                 }
             }
         }
     }
-    fn stmt(&mut self) -> Res<Stmt> {
+    fn stmt(&mut self) -> PRes<Stmt> {
         if self.cur.is(lex::Kind::Print) {
             return self.print_stmt();
         }
         Ok(Stmt::Expr(self.parse_expr(0, false)?))
     }
-    fn print_stmt(&mut self) -> Res<Stmt> {
+    #[inline(never)]
+    fn print_stmt(&mut self) -> PRes<Stmt> {
         use lex::Kind::*;
         self.advance()?;
         self.op(1)?;
-        let start = u32::try_from(self.prog.print_args.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+        let start = self.mem(u32::try_from(self.prog.print_args.len()).map_err(|_| MemError::Overflow))?;
         let mut count = 0u16;
         if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
             loop {
                 let e = self.parse_expr(0, true)?;
-                self.prog.print_args.try_push(e).map_err(Fail::Mem)?;
-                count = count.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
+                let r = self.prog.print_args.try_push(e); self.mem(r)?;
+                count = self.mem(count.checked_add(1).ok_or(MemError::Overflow))?;
                 if self.cur.is(Comma) {
                     self.advance()?;
                     self.skip_newlines()?;
@@ -401,9 +342,10 @@ impl<'a> Parser<'a> {
         self.op(1)?;
         Ok(Stmt::Print(start, count))
     }
-    fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
+    fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> PRes<u32> {
         if self.rec >= 512 {
-            return Err(Fail::Depth(self.caps.depth));
+            self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
+            return Err(());
         }
         self.rec += 1;
         let res = self.parse_expr_inner(min_bp, in_print);
@@ -412,9 +354,10 @@ impl<'a> Parser<'a> {
     }
     /// The `$` operand: one bounded primary continuation, charged to the depth
     /// and stack guards before it is pushed (section 5.8).
-    fn field_operand(&mut self) -> Res<u32> {
+    fn field_operand(&mut self) -> PRes<u32> {
         if self.rec >= 512 {
-            return Err(Fail::Depth(self.caps.depth));
+            self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
+            return Err(());
         }
         self.enter()?;
         self.rec += 1;
@@ -423,7 +366,7 @@ impl<'a> Parser<'a> {
         self.depth -= 1;
         res
     }
-    fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> Res<u32> {
+    fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> PRes<u32> {
         use lex::Kind::*;
         let mut lhs = if min_bp < 21 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
             let k = self.cur.kind;
@@ -449,7 +392,7 @@ impl<'a> Parser<'a> {
             if matches!(self.cur.kind, Inc | Dec) {
                 if 23 < min_bp { break; }
                 let Some(lv) = self.lvalue(lhs) else {
-                    return Err(self.static_diag(b"awk: Invalid increment operand"));
+                    return self.static_diag(b"awk: Invalid increment operand");
                 };
                 let is_inc = self.cur.is(Inc);
                 self.advance()?;
@@ -461,8 +404,9 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 self.skip_newlines()?;
                 let t = self.parse_expr(1, in_print)?;
-                if !self.cur.is(Colon) {
-                    return Err(self.expected("COLON", &self.cur));
+                let tok = self.cur;
+                if !tok.is(Colon) {
+                    return self.expected("COLON, got ", &tok);
                 }
                 self.advance()?;
                 self.skip_newlines()?;
@@ -473,7 +417,7 @@ impl<'a> Parser<'a> {
             if let Some(op) = assign_op(self.cur.kind) {
                 if 2 < min_bp { break; }
                 let Some(lv) = self.lvalue(lhs) else {
-                    return Err(self.static_diag(b"awk: Invalid assignment target"));
+                    return self.static_diag(b"awk: Invalid assignment target");
                 };
                 self.advance()?;
                 let rhs = self.parse_expr(1, in_print)?;
@@ -488,7 +432,7 @@ impl<'a> Parser<'a> {
                 lhs = self.push_expr(Expr::Binary(op, lhs, rhs))?;
                 continue;
             }
-            if matches!(self.cur.kind, Number | Str | Name | LParen | Not | Inc | Dec | Dollar | Regex | Other) {
+            if (CONCAT_MASK & (1u64 << (self.cur.kind as u8))) != 0 {
                 if 13 < min_bp { break; }
                 let rhs = self.parse_expr(14, in_print)?;
                 lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
@@ -498,129 +442,138 @@ impl<'a> Parser<'a> {
         }
         Ok(lhs)
     }
-    fn parse_primary(&mut self) -> Res<u32> {
+    #[inline(never)]
+    fn parse_paren(&mut self) -> PRes<u32> {
+        self.enter()?;
+        self.op(2)?;
+        self.advance()?;
+        let mut e = self.parse_expr(0, false)?;
+        while self.cur.is(lex::Kind::Comma) {
+            self.advance()?;
+            self.skip_newlines()?;
+            let rhs = self.parse_expr(0, false)?;
+            e = self.push_expr(Expr::Comma(e, rhs))?;
+        }
+        let tok = self.cur;
+        if !tok.is(lex::Kind::RParen) {
+            return self.expected("RPAREN, got ", &tok);
+        }
+        self.advance()?;
+        self.op(2)?;
+        self.depth -= 1;
+        Ok(e)
+    }
+    #[inline(never)]
+    fn parse_primary(&mut self) -> PRes<u32> {
         use lex::Kind::*;
-        match self.cur.kind {
-            Str => {
-                self.op(1)?;
-                let tok = self.advance()?;
-                let idx = u32::try_from(self.prog.strs.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                self.prog.strs.try_push(tok.text).map_err(Fail::Mem)?;
-                self.op(1)?;
-                self.push_expr(Expr::Str(idx))
-            }
-            Regex => {
-                self.op(1)?;
-                let tok = self.advance()?;
-                let idx = u32::try_from(self.prog.regexes.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-                self.prog.regexes.try_push(tok.text).map_err(Fail::Mem)?;
-                self.op(1)?;
-                self.push_expr(Expr::Regex(idx))
-            }
+        let tok = self.cur;
+        match tok.kind {
+            Str | Regex => self.push_cur_text(tok.is(Regex)),
             Number => {
-                self.op(1)?;
-                let tok = self.advance()?;
+                let tok = self.op_adv()?;
                 let v = parse_f64_prefix(&self.src[tok.span.0..tok.span.1]).unwrap_or(0.0);
                 self.op(1)?;
                 self.push_expr(Expr::Num(v))
             }
             Name => {
-                self.op(1)?;
-                let tok = self.advance()?;
+                let tok = self.op_adv()?;
                 let vid = self.intern_var(tok.span)?;
                 self.op(1)?;
                 self.push_expr(Expr::Var(vid))
             }
             Dollar => {
-                self.op(1)?;
-                self.advance()?;
+                self.op_adv()?;
                 let inner = self.field_operand()?;
                 self.push_expr(Expr::Field(inner))
             }
-            Other => {
-                self.op(1)?;
-                self.advance()?;
-                self.push_expr(Expr::Uninit)
-            }
-            LParen => {
-                self.enter()?;
-                self.op(2)?;
-                self.advance()?;
-                let mut e = self.parse_expr(0, false)?;
-                while self.cur.is(Comma) {
-                    self.advance()?;
-                    self.skip_newlines()?;
-                    let rhs = self.parse_expr(0, false)?;
-                    e = self.push_expr(Expr::Comma(e, rhs))?;
-                }
-                if !self.cur.is(RParen) {
-                    return Err(self.expected("RPAREN", &self.cur));
-                }
-                self.advance()?;
-                self.op(2)?;
-                self.depth -= 1;
-                Ok(e)
-            }
-            _ => Err(self.unexpected(&self.cur)),
+            Other => { self.op_adv()?; self.push_expr(Expr::Uninit) }
+            LParen => self.parse_paren(),
+            _ => self.unexpected(&tok),
         }
     }
 }
 
+const CONCAT_MASK: u64 = (1u64 << lex::Kind::Name as u8) | (1u64 << lex::Kind::Number as u8)
+    | (1u64 << lex::Kind::Str as u8) | (1u64 << lex::Kind::Regex as u8) | (1u64 << lex::Kind::Other as u8)
+    | (1u64 << lex::Kind::Inc as u8) | (1u64 << lex::Kind::Dec as u8) | (1u64 << lex::Kind::LParen as u8)
+    | (1u64 << lex::Kind::Dollar as u8) | (1u64 << lex::Kind::Not as u8);
+
+const ASSIGN_OPS: [AssignOp; 7] = [
+    AssignOp::Eq, AssignOp::Bin(BinOp::Add), AssignOp::Bin(BinOp::Sub),
+    AssignOp::Bin(BinOp::Mul), AssignOp::Bin(BinOp::Div), AssignOp::Bin(BinOp::Mod), AssignOp::Bin(BinOp::Pow),
+];
+
 fn assign_op(k: lex::Kind) -> Option<AssignOp> {
-    use lex::Kind::*;
-    Some(match k {
-        Assign => AssignOp::Eq,
-        PlusEq => AssignOp::Bin(BinOp::Add),
-        MinusEq => AssignOp::Bin(BinOp::Sub),
-        StarEq => AssignOp::Bin(BinOp::Mul),
-        SlashEq => AssignOp::Bin(BinOp::Div),
-        PercentEq => AssignOp::Bin(BinOp::Mod),
-        CaretEq => AssignOp::Bin(BinOp::Pow),
-        _ => return None,
-    })
+    ASSIGN_OPS.get((k as usize).wrapping_sub(lex::Kind::Assign as usize)).copied()
 }
 
+const INFIX_OPS: [(BinOp, u8, u8, bool); 17] = [
+    (BinOp::Pow, 22, 21, false), (BinOp::Pow, 22, 21, false), (BinOp::Mul, 17, 18, false), (BinOp::Div, 17, 18, false),
+    (BinOp::Mod, 17, 18, false), (BinOp::Add, 15, 16, false), (BinOp::Sub, 15, 16, false), (BinOp::Lt, 11, 12, false),
+    (BinOp::Le, 11, 12, false), (BinOp::Eq, 11, 12, false), (BinOp::Ne, 11, 12, false), (BinOp::Ge, 11, 12, false),
+    (BinOp::Gt, 11, 12, false), (BinOp::Match, 9, 10, false), (BinOp::NotMatch, 9, 10, false), (BinOp::And, 7, 8, true), (BinOp::Or, 5, 6, true),
+];
+
 fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
-    use lex::Kind::*;
-    Some(match k {
-        Caret | StarStar => (BinOp::Pow, 22, 21, false),
-        Star => (BinOp::Mul, 17, 18, false),
-        Slash => (BinOp::Div, 17, 18, false),
-        Percent => (BinOp::Mod, 17, 18, false),
-        Plus => (BinOp::Add, 15, 16, false),
-        Minus => (BinOp::Sub, 15, 16, false),
-        Lt => (BinOp::Lt, 11, 12, false),
-        Le => (BinOp::Le, 11, 12, false),
-        Eq => (BinOp::Eq, 11, 12, false),
-        Ne => (BinOp::Ne, 11, 12, false),
-        Ge => (BinOp::Ge, 11, 12, false),
-        Gt if !in_print => (BinOp::Gt, 11, 12, false),
-        Match => (BinOp::Match, 9, 10, false),
-        NotMatch => (BinOp::NotMatch, 9, 10, false),
-        And => (BinOp::And, 7, 8, true),
-        Or => (BinOp::Or, 5, 6, true),
-        _ => return None,
-    })
+    if in_print && k == lex::Kind::Gt { return None; }
+    INFIX_OPS.get((k as usize).wrapping_sub(lex::Kind::Caret as usize)).copied()
+}
+
+const BUILTIN_VARS: &[&[u8]] = &[
+    b"OFS", b"ORS", b"OFMT", b"FS", b"SUBSEP", b"RSTART", b"RLENGTH", b"ARGC", b"NR", b"FNR", b"NF", b"FILENAME",
+];
+
+pub(crate) fn intern_var_name(prog: &mut Program, name: &[u8], budget: &Budget) -> Res<u32> {
+    if let Some(pos) = BUILTIN_VARS.iter().position(|&v| v == name) {
+        return Ok(pos as u32);
+    }
+    if let Some(pos) = prog.vars.iter().position(|v| v.as_slice() == name) {
+        return Ok(BUILTIN_VARS.len() as u32 + pos as u32);
+    }
+    let idx = prog.var_count;
+    prog.var_count = idx.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
+    prog.vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
+    Ok(idx)
+}
+
+#[inline(never)]
+pub(crate) fn parse_program(src: &[u8], budget: &Budget, caps: &Caps, prog: &mut Program, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+    work((src.len() as u64).div_ceil(256).max(1))?;
+    let mut lex = lex::Lexer::new(src);
+    let mut cur_text = KBytes::new_in(budget);
+    let cur = lex.next_token(&mut cur_text).map_err(Fail::Mem)?;
+    prog.var_count = BUILTIN_VARS.len() as u32;
+    let mut fail = Fail::Output;
+    let mut p = Parser { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, prog, work, fail: &mut fail };
+    let r = p.program();
+    if r.is_err() { return Err(fail); }
+    Ok(())
 }
 
 /// Temporary native test entry for S1-S3 (spec section 2): parse and run `src`
 /// over named preloaded `sources`, returning `(status, stdout, stderr)`.
+#[cfg(test)]
 pub(crate) fn run_sources(src: &[u8], sources: &[(&[u8], &[u8])], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
-    let run = |b: &Budget| -> Res<(i32, KBytes, KBytes)> {
-        let mut p = Parser::new(src, b, caps)?;
-        p.program()?;
-        eval::execute(b, &p.prog, sources)
-    };
-    match run(budget) {
+    let mut prog = Program::empty(budget);
+    let mut noop = |_: u64| Ok(());
+    let run = parse_program(src, budget, caps, &mut prog, &mut noop)
+        .and_then(|()| eval::execute(budget, &prog, sources));
+    match run {
         Ok(res) => res,
         Err(fail) => {
-            let code = status(&fail);
-            let line = fail_line(budget, &fail).unwrap_or_else(|_| KBytes::new_in(budget));
+            let mut line = KBytes::new_in(budget);
+            let code = match fail {
+                Fail::Arith(m) => { line = m; let _ = line.try_push(b'\n'); 1 }
+                Fail::CmdLimit { text, .. } => { let _ = line.try_extend_from_slice(b"bash: "); let _ = line.try_extend_from_slice(&text); let _ = line.try_push(b'\n'); 126 }
+                Fail::RawLimit { text, .. } => { let _ = line.try_extend_from_slice(&text); let _ = line.try_push(b'\n'); 126 }
+                _ => 1,
+            };
             (code, KBytes::new_in(budget), line)
         }
     }
 }
 
+#[cfg(test)]
 pub(crate) fn run_begin(src: &[u8], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
     run_sources(src, &[], budget, caps)
 }

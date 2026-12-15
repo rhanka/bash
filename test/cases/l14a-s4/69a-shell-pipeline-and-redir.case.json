@@ -1,0 +1,12 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/ascii": "abc\ndef\n" },
+  "id": "l14a-s4/69a-shell-pipeline-and-redir",
+  "steps": [
+    { "script": "printf 'one\\ntwo\\nthree\\n' | awk '/two/ { print NR, $0 }' > out.txt; cat out.txt" },
+    { "script": "awk '/abc/, /xyz/ { print $0 }' < ascii" },
+    { "script": "printf 'def\\n' | awk '/abc/, /xyz/ { print $0 }'" }
+  ],
+  "title": "shell input pipeline, outer fd redirection, and independent range state across invocations"
+}

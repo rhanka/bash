@@ -1,0 +1,16 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4/25-unknown-options",
+  "steps": [
+    { "script": "awk --version" },
+    { "script": "awk --" },
+    { "script": "awk --field-separator=: 'BEGIN{}'" },
+    { "script": "awk -f prog.awk" },
+    { "script": "awk -fprog.awk 'BEGIN{}'" },
+    { "script": "awk -f - 'BEGIN{}'" },
+    { "script": "awk -h" },
+    { "script": "awk -Wposix 'BEGIN{}'" },
+    { "script": "awk -e 'BEGIN{}'" }
+  ],
+  "title": "unrecognized long options, --, and invalid short options including -f"
+}
