@@ -16,6 +16,7 @@ const PS: u8 = 1 << 3; // POSIX prefix-assign persistence (12 names; excludes un
 pub(super) const ID_EVAL: u8 = 12;
 pub(super) const ID_SOURCE: u8 = 21;
 pub(super) const ID_DOT: u8 = 22;
+pub(super) const ID_COMMAND: u8 = 30;
 
 /// Flags indexed by `COVERAGE_FEATURES[12 + id]` (`bash:builtin:<name>`), zero duplicated strings.
 static BUILTIN_FLAGS: [u8; BUILTIN_COUNT] = [

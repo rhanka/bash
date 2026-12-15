@@ -274,7 +274,15 @@ fn loop_and_command_limits_hold_inside_function_bodies() {
 
 #[test]
 fn dropping_a_fiber_suspended_10000_calls_deep_never_recurses() {
-    let sh = shell(&[("maxCallDepth", 20_000), ("maxCommandCount", 1_000_000), ("maxWorkUnits", 100_000_000)]);
+    // A call frame holds four `Frame` slots plus the per-`local` restore credit, whose worst-case
+    // split-node bound scales with the cap: 10,000 calls need ~69 MB, so the 64 MiB default stops
+    // the run at ~9,500 calls and the drop target is never reached.
+    let sh = shell(&[
+        ("maxCallDepth", 20_000),
+        ("maxCommandCount", 1_000_000),
+        ("maxWorkUnits", 100_000_000),
+        ("maxLiveBytes", 128 * 1024 * 1024),
+    ]);
     let mut f = Fiber::spawn(sh, None, &Opts { script: b"f(){ local a=$1; f x; }; f", ..Opts::default() }).unwrap();
     while f.vm.call_depth < 10_000 {
         assert!(matches!(f.run(1_000), Step::OutOfFuel));

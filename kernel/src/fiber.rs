@@ -424,6 +424,8 @@ pub struct Fiber {
     stderr_tail: KBytes,
     pub(crate) script: Option<KBytes>,
     pub(crate) script_mode: u8,
+    pub(crate) nested_cmd_hit: bool,
+    pub(crate) nested_env: Option<Env>,
     vm: Vm,
     pub(crate) active: Option<KBox<dyn CmdFrame>>,
     #[cfg(feature = "test-commands")]
@@ -613,6 +615,8 @@ impl Fiber {
             raw_script: o.raw_script,
             script: Some(script),
             script_mode: 0,
+            nested_cmd_hit: false,
+            nested_env: None,
             active: None,
             #[cfg(feature = "test-commands")]
             active_test: None,

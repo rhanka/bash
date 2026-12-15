@@ -14,30 +14,14 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 
 const HELP: &str = "env - run a program in a modified environment\n\nUsage: env [OPTION]... [NAME=VALUE]... [COMMAND [ARG]...]\n\nOptions:\n  -i, --ignore-environment  start with an empty environment\n  -u NAME, --unset=NAME     remove NAME from the environment\n      --help                display this help and exit\n";
 
-fn wants_env_help(args: &[KBytes]) -> bool {
-    let mut i = 0usize;
-    while let Some(arg) = args.get(i) {
-        let w = arg.as_slice();
-        if w == b"--help" { return true; }
-        if w == b"-u" {
-            i = i.saturating_add(1);
-            if args.get(i).is_some_and(|a| a.as_slice() == b"--help") { return true; }
-        } else if !w.starts_with(b"-") && !w.contains(&b'=') {
-            return false;
-        }
-        i = i.saturating_add(1);
-    }
-    false
-}
-
-fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    if wants_env_help(&args) { return support::help(ctx, HELP); }
+fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    if support::wants_help(&args) { return support::help(ctx, HELP); }
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
-    let budget = ctx.live_budget();
+    let budget = ctx.live_budget().clone();
     let mut ignore_env = false;
-    let mut removals = KVec::<(usize, usize)>::new_in(budget);
-    let mut assigns = KVec::<(usize, usize)>::new_in(budget);
-    let mut has_command = false;
+    let mut removals = KVec::<(usize, usize)>::new_in(&budget);
+    let mut assigns = KVec::<(usize, usize)>::new_in(&budget);
+    let mut cmd_at: Option<usize> = None;
     let mut i = 0usize;
     while let Some(arg) = args.get(i) {
         let w = arg.as_slice();
@@ -58,14 +42,11 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             }
             ignore_env |= has_i;
         } else if let Some(eq) = w.iter().position(|&b| b == b'=') { assigns.try_push((i, eq))?; }
-        else { has_command = true; break; }
+        else { cmd_at = Some(i); break; }
         i = i.saturating_add(1);
     }
-    if has_command {
-        return support::usage_error(ctx, "env", b"command execution not supported in this context", 1);
-    }
 
-    let mut set = Env::new_in(ctx.live_budget());
+    let mut set = Env::new_in(&budget);
     if !ignore_env {
         let env_units = (ctx.env().len() as u64).max(1);
         ctx.charge_work(env_units)?;
@@ -84,6 +65,14 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
                 set.set(k, v, true)?;
             }
         }
+    }
+
+    if let Some(pos) = cmd_at {
+        let mut cmd_args = KVec::with_capacity_in(args.len().saturating_sub(pos), &budget)?;
+        for arg in args.as_mut_slice().get_mut(pos..).unwrap_or(&mut []) {
+            cmd_args.try_push(core::mem::replace(arg, KBytes::new_in(&budget)))?;
+        }
+        return Ok(ctx.env_poll(set, cmd_args));
     }
 
     let mut total: u64 = 0;

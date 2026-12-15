@@ -842,3 +842,117 @@ fn bash_deferred_syntax_error_stays_in_the_child() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// S3-17: `env COMMAND` applies exact replacement `Env`, isolates child state, and enforces limits.
+#[test]
+fn env_command_replacement_and_limits() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run_fuel(
+        sh,
+        "U=unexp; export X=outer; \
+         env A=1 sh -c 'echo \"[$A][$U][$X]\"'; \
+         env -i A=1 env; \
+         env -u X sh -c 'echo \"u=[$X]\"'; \
+         env - sh -c 'echo \"dash=[$X]\"'; \
+         env -i pwd; \
+         env cd /; env exit 5; echo \"after=$?:$X\"",
+        1,
+    );
+    eq_or(r.exit, 0, "env exit")?;
+    eq_or(r.err.as_str(), "", "env err")?;
+    eq_or(r.out.as_str(), "[1][][outer]\nA=1\nu=[]\ndash=[]\n/\nafter=5:outer\n", "env out")?;
+
+    let (sh, _) = shell(&[], &[("maxExecDepth", 1)], 0);
+    let r = run(sh, "env env echo no; echo after");
+    eq_or((r.status, r.exit, r.limit.as_deref()), (Status::LimitExceeded, 126, Some("maxExecDepth")), "env depth")?;
+    eq_or(r.out.as_str(), "", "env depth out")?;
+
+    let (sh, _) = shell(&[], &[("maxCommandCount", 2)], 0);
+    let r = run(sh, "env echo ok; env echo no");
+    eq_or((r.status, r.exit, r.limit.as_deref()), (Status::LimitExceeded, 126, Some("maxCommandCount")), "env cmd cap")?;
+    eq_or(r.out.as_str(), "ok\n", "env cmd cap out")
+}
+
+/// S3-18: `env COMMAND` forwards host-mount I/O at fuel 1 and 100k with monotonic epochs.
+#[test]
+fn env_command_host_mount_and_fuel_one() -> Result<(), String> {
+    static PAYLOAD: &[u8] = b"host-env-data\n";
+    let hstat = || host_file(PAYLOAD.len() as u64);
+    for fuel in [100_000u64, 1] {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+        let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?;
+        let vfs = KRc::try_new_in(vfs, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+        vfs.mount_host(b"/m", 1).map_err(|e| std::format!("{e:?}"))?;
+        let cfg = Config { profile: 1, grants: G_HOST_FS, env: &[(b"PATH", b"/usr/bin:/bin", true)], ..Config::default() };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?, &meta)
+            .map_err(|(_, e)| std::format!("{e:?}"))?;
+        let mut f = Fiber::spawn(sh, None, &Opts { script: b"env -i cat < /m/f; echo st=$?", ..Opts::default() })
+            .map_err(|e| std::format!("{e:?}"))?;
+        let (mut epochs, mut step) = (Vec::new(), f.run(fuel));
+        let res = loop {
+            match step {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => step = f.run(fuel),
+                Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                    epochs.push(epoch);
+                    let replies: Vec<BatchResult<'static>> = ops.as_slice().iter().map(|op| match op {
+                        BatchOp::Stat(_) => Ok(BatchOk::Info(hstat())),
+                        BatchOp::ReadFile { offset, len, .. } => {
+                            let s = (*offset as usize).min(PAYLOAD.len());
+                            let e = (s + *len as usize).min(PAYLOAD.len());
+                            Ok(BatchOk::Data(&PAYLOAD[s..e]))
+                        }
+                        _ => Err((crate::fs::Code::Unsupported, b"".as_slice())),
+                    }).collect();
+                    step = f.resume(epoch, Outcome::Fs(&HostList(replies))).map_err(|e| std::format!("{e:?}"))?;
+                }
+                Step::Host { .. } => return Err(String::from("unexpected non-fs host call")),
+            }
+        };
+        let o = collect(&mut f, res);
+        eq_or((o.out.as_str(), o.err.as_str(), o.exit), ("host-env-data\nst=0\n", "", 0), "host out")?;
+        eq_or(!epochs.is_empty() && epochs.windows(2).all(|w| w[0] < w[1]), true, "host epochs strictly increase")?;
+    }
+    Ok(())
+}
+
+/// S3-19: `env COMMAND` emits `bash:builtin:command` and `EXT`/registered hits in exact order.
+#[test]
+fn env_command_nested_coverage_hits() -> Result<(), String> {
+    eq_or(
+        crate::cmd::COVERAGE_FEATURES.get(usize::from(super::builtins::cov_id(super::builtins::ID_COMMAND))).copied(),
+        Some("bash:builtin:command"),
+        "ID_COMMAND cov slot",
+    )?;
+    crate::mem::testing::reset(CEIL);
+    let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+    let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?, &meta)
+        .map_err(|(_, e)| std::format!("{e:?}"))?;
+    let cfg = Config { profile: 1, coverage: true, env: &[(b"PATH", b"/usr/bin:/bin", true)], ..Config::default() };
+    let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?, &meta)
+        .map_err(|(_, e)| std::format!("{e:?}"))?;
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"env -i echo -n hi", ..Opts::default() })
+        .map_err(|e| std::format!("{e:?}"))?;
+    let res = loop {
+        match f.run(1) {
+            Step::Done(r) => break r,
+            Step::OutOfFuel => {}
+            Step::Host { .. } => return Err(String::from("unexpected host call")),
+        }
+    };
+    let o = collect(&mut f, res);
+    eq_or((o.out.as_str(), o.exit), ("hi", 0), "cov out")?;
+    let names: Vec<&str> = f.coverage.iter()
+        .filter_map(|&id| crate::cmd::COVERAGE_FEATURES.get(usize::from(id)).copied())
+        .collect();
+    eq_or(
+        names.as_slice(),
+        &[
+            "bash:cmd:SimpleCommand", "bash:expansion:word_glob", "bash:expansion:word_glob",
+            "bash:expansion:word_glob", "bash:expansion:word_glob", "cmd:flag:env:-i",
+            "bash:cmd:SimpleCommand", "bash:builtin:command", "bash:builtin:echo", "cmd:flag:echo:-n",
+        ],
+        "env nested coverage",
+    )
+}

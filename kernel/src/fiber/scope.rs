@@ -329,6 +329,8 @@ impl Fiber {
                         // that never entered a scope (`N_UNENTERED`) owns no save there, so
                         // it takes nothing and the enclosing shell keeps its own.
                         let (env, stdin) = if phase == N_INIT || phase == N_UNENTERED {
+                            // A pending `env COMMAND` replacement for this marker dies with it.
+                            self.nested_env = None;
                             (None, None)
                         } else {
                             match self.vm.nested_state.last_mut() {
