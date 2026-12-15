@@ -1521,9 +1521,9 @@ impl Fiber {
         self.active.is_some()
     }
 
-    /// Hands the suspended frame's buffers back before the fibre discards a frame it will never
-    /// resume again (a reset or a cancellation through `finish`, and the fibre's own drop). A
-    /// frame that keeps its buffers in `ManuallyDrop` to stay off the R10 drop-glue count relies
+    /// §4.1: hands the suspended frame's buffers back before the fibre discards a frame it will
+    /// never resume again (a reset or a cancellation through `finish`, and the fibre's own drop).
+    /// A frame that keeps its buffers in `ManuallyDrop` to stay off the R10 drop-glue count relies
     /// on this.
     #[inline(never)]
     fn release_frame(&mut self) {

@@ -10,7 +10,6 @@ use crate::util::Env;
 pub(crate) mod awk;
 pub(crate) mod sed_core;
 pub(crate) mod support;
-#[cfg(test)]
 mod diff {
     pub(crate) mod edit;
     pub(crate) mod input;
@@ -54,7 +53,7 @@ pub trait CmdFrame {
         outcome: Option<Outcome<'_>>,
     ) -> Result<CmdPoll, Fail>;
 
-    /// Hands the frame's buffers back before the fibre discards it. A frame that owns them
+    /// §4.1: hands the frame's buffers back before the fibre discards it. A frame that owns them
     /// through the ordinary drop glue needs nothing here; one that keeps them in `ManuallyDrop`
     /// to stay off the R10 drop-glue count overrides this, because a fibre that is reset,
     /// cancelled or dropped while the command is suspended never resumes the frame again.
@@ -77,8 +76,8 @@ pub(crate) fn finish_frame<T: CmdFrame + 'static>(
     if !matches!(poll, CmdPoll::Done(_)) {
         match KBox::try_new_in(frame, ctx.live_budget()) {
             Ok(boxed) => ctx.suspend(dyn_frame(boxed)),
-            // The first resume may already have taken stdin, a read cursor or input, and the
-            // frame is dropped here instead of reaching `Fiber::active`, so the release hook
+            // §4.1: the first resume may already have taken stdin, a read cursor or input, and
+            // the frame is dropped here instead of reaching `Fiber::active`, so the release hook
             // runs before the limit stops the command.
             Err((mut back, e)) => {
                 back.release();
@@ -195,7 +194,6 @@ enum Req {
     ReadDir(bool),
     Walk(u32, u32),
     Read(u64),
-    #[allow(dead_code)]
     ReadChunk(u64, u32),
     Write { append: bool, auto_parents: bool, mode: Option<u32>, mtime_ms: Option<i64> },
     Excl(u32, bool),
@@ -229,7 +227,6 @@ pub enum VfsReply {
     Info(Stat),
     Path(KBytes),
     Bytes(KChunks),
-    #[allow(dead_code)]
     Chunk(KBytes, bool),
     Entries(KVec<(KBytes, Kind)>),
     EntriesPlus(KVec<(KBytes, Stat)>),
@@ -292,7 +289,6 @@ impl VfsAccess {
         Self::new(ctx, Req::Walk(max_depth, max_entries), root, None, b"")
     }
     pub fn read_all(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64) -> MemResult<Self> { Self::new(ctx, Req::Read(max_bytes), path, None, b"") }
-    #[allow(dead_code)]
     pub fn read_chunk(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64, chunk_len: u32) -> MemResult<Self> {
         Self::new(ctx, Req::ReadChunk(max_bytes, chunk_len), path, None, b"")
     }
@@ -590,7 +586,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 337);
+        assert_eq!(COVERAGE_FEATURES.len(), 350);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
