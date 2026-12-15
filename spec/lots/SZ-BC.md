@@ -1257,12 +1257,23 @@ The ceilings from this point are 1,150 lines through KA, 3,600 through A, 4,650 
 additional lines. P adds 1,850 for a maximum of 10,100. Release each stage only after its checks.
 The existing lot reports remain part of the cost record (7.1).
 
+**Sizing of the raised caps.** Revision 8 raises BC-6 (with BC-6a) from 1,000 to 1,500 lines, BC-7
+from 800 to 1,200 and BC-8a/b from 1,400 to 1,850. The only measured cost ratio on this track is
+the spike record above: BC-2b used 684 lines for a 600 cap (1.14x) and BC-4a used 1,583 for a 900
+cap (1.76x). The raised caps apply about 1.3x to 1.5x to the revision 7 estimates, between those two
+readings, because C, D and P repeat the A grammar pattern of BC-4a in smaller steps. They are
+ceilings, not allocations: KB, KC and the per-lot exit checks still stop a track that overruns.
+
+**Measured status (14/12).** BC-2r ran on the spike branch `spike/sz-bc2r` (`7044f114`, not
+merged): `gzip(K0u)` 562,327 B, `gzip(K0r)` 568,708 B, paired cost 6,381 B against a 1 % allowance
+of 5,623.67 B. **KR fails**, so both tracks hold until the control is repaired (7.3).
+
 ### 7.3 Checkpoints: preliminary stops
 
 | Id | When | Stop if | Tracks stopped | Cumulative new cap |
 |---|---|---|---|---:|
 | KR | BC-2r | paired cost above 1 % of `K0` (5.3) | both, repair the control first | 300 |
-| KA | BC-2c | any increment below 6,000 B, `c_full <= c_D` or coverage below 20 % (5.3) | both | 1,150 |
+| KA | BC-2c | KR fails on its repeat reading (5.3), any increment below 6,000 B, `c_full <= c_D` or coverage below 20 % (5.3) | both | 1,150 |
 | KS | BC-5a | `G_A < 0` or `n_A >= c_full - 171,000` | both | 3,600 |
 | KS repeat | BC-5 | A trips KS again, `n_B > c_B`, `n_B <= n_A` or `U_B <= 171,000 B` | both | 4,200 |
 | KB | BC-3 | V1 or V2 form F ratio above 1.30 | both | 4,650 |
