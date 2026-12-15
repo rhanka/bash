@@ -582,6 +582,109 @@ impl State {
         let old = self.vars[VAR_NF]; self.vars[VAR_NF] = Val::Num(nf_out); self.drop_val(old);
         Ok(())
     }
+    fn arr_hash(aid: u32, key: &[u8]) -> u32 {
+        key.iter().fold(2166136261u32 ^ aid.wrapping_mul(16777619), |h, &b| (h ^ u32::from(b)).wrapping_mul(16777619))
+    }
+    #[inline(never)]
+    fn arr_find(&self, aid: u32, key: &[u8]) -> Option<usize> {
+        if self.arr_buckets.is_empty() { return None; }
+        let mut idx = self.arr_buckets[Self::arr_hash(aid, key) as usize & (self.arr_buckets.len() - 1)];
+        while idx != u32::MAX {
+            let e = self.ents[idx as usize];
+            if e.aid == aid && self.str_pool[e.key as usize].as_slice() == key { return Some(idx as usize); }
+            idx = e.next;
+        }
+        None
+    }
+    #[inline(never)]
+    fn arr_rehash(&mut self, new_cap: usize) -> Res<()> {
+        self.arr_buckets.clear();
+        for _ in 0..new_cap { self.arr_buckets.try_push(u32::MAX).map_err(Fail::Mem)?; }
+        for i in 0..self.ents.len() {
+            let aid = self.ents[i].aid;
+            if aid == u32::MAX { continue; }
+            let b = Self::arr_hash(aid, self.str_pool[self.ents[i].key as usize].as_slice()) as usize & (new_cap - 1);
+            self.ents[i].next = self.arr_buckets[b]; self.arr_buckets[b] = i as u32;
+        }
+        Ok(())
+    }
+    #[inline(never)]
+    fn arr_put(&mut self, aid: u32, key: &[u8], val: Val, counted: bool) -> Res<()> {
+        if let Some(i) = self.arr_find(aid, key) {
+            let (kept, old) = (self.retain_val(val)?, self.ents[i].val); self.ents[i].val = kept; self.drop_val(old); return Ok(());
+        }
+        if counted && self.arr_total >= self.limits.max_elems { return Err(raw_limit(&self.budget, b"awk: array element", self.limits.max_elems, false, "maxArrayElements")); }
+        if (self.arr_live as usize) * 2 >= self.arr_buckets.len() { self.arr_rehash((self.arr_buckets.len() * 2).max(32))?; }
+        let kept = self.retain_val(val)?;
+        let kid = match self.alloc_slot(key) { Ok(k) => k, Err(e) => { self.drop_val(kept); return Err(e); } };
+        let seq = self.arr_seq; self.arr_seq = seq.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
+        let ent = ArrEnt { aid, key: kid, seq, next: u32::MAX, val: kept };
+        let idx = if self.free_head != u32::MAX {
+            let i = self.free_head; self.free_head = self.ents[i as usize].next; self.ents[i as usize] = ent; i
+        } else {
+            let i = u32::try_from(self.ents.len()).map_err(|_| Fail::Mem(MemError::Overflow))?; self.ents.try_push(ent).map_err(Fail::Mem)?; i
+        };
+        let b = Self::arr_hash(aid, key) as usize & (self.arr_buckets.len() - 1);
+        self.ents[idx as usize].next = self.arr_buckets[b]; self.arr_buckets[b] = idx;
+        self.arr_live += 1; if counted { self.arr_total += 1; }
+        Ok(())
+    }
+    fn arr_insert_raw(&mut self, aid: u32, key: &[u8], val: &[u8]) -> Res<()> {
+        let sid = self.alloc_slot(val)?; let r = self.arr_put(aid, key, Val::Str(sid), false); self.drop_val(Val::Str(sid)); r
+    }
+    fn view_aid(vid: u32) -> u32 { if vid == VAR_ARGV as u32 || vid == VAR_ENVIRON as u32 { vid | VIEW_BIT } else { vid } }
+    #[inline(never)]
+    fn arr_get_tmp(&mut self, vid: u32) -> Res<Val> { match self.arr_find(Self::view_aid(vid), self.tmp_rec.as_slice()) { Some(i) => self.retain_val(self.ents[i].val), None => Ok(Val::Uninit) } }
+    fn arr_has(&self, vid: u32, key: &[u8]) -> bool { self.arr_find(Self::view_aid(vid), key).is_some() }
+    fn arr_set_tmp(&mut self, vid: u32, val: Val) -> Res<()> {
+        let key = core::mem::replace(&mut self.tmp_rec, KBytes::new_in(&self.budget));
+        let r = self.arr_put(vid, key.as_slice(), val, true); self.tmp_rec = key; r
+    }
+    #[inline(never)]
+    fn arr_del(&mut self, vid: u32, single: bool) {
+        if self.arr_live == 0 || self.arr_buckets.is_empty() { return; }
+        let (b0, b1) = if single { let b = Self::arr_hash(vid, self.tmp_rec.as_slice()) as usize & (self.arr_buckets.len() - 1); (b, b + 1) } else { (0, self.arr_buckets.len()) };
+        for b in b0..b1 {
+            let (mut prev, mut idx) = (None::<usize>, self.arr_buckets[b]);
+            while idx != u32::MAX {
+                let (i, e) = (idx as usize, self.ents[idx as usize]);
+                if e.aid == vid && (!single || self.str_pool[e.key as usize].as_slice() == self.tmp_rec.as_slice()) {
+                    match prev { Some(p) => self.ents[p].next = e.next, None => self.arr_buckets[b] = e.next }
+                    self.free_slot(e.key); self.drop_val(e.val);
+                    self.ents[i] = ArrEnt { aid: u32::MAX, key: 0, seq: 0, next: self.free_head, val: Val::Uninit };
+                    self.free_head = idx; self.arr_live -= 1; self.arr_total -= 1; if single { return; }
+                } else { prev = Some(i); }
+                idx = e.next;
+            }
+        }
+    }
+    #[inline(never)]
+    fn canonical_u32(s: &[u8]) -> Option<u32> {
+        if s == b"0" { return Some(0); }
+        if s.is_empty() || s[0] < b'1' || s[0] > b'9' || s.len() > 10 { return None; }
+        let mut n = 0u64; for &b in s { if !b.is_ascii_digit() { return None; } n = n * 10 + u64::from(b - b'0'); }
+        (n < u64::from(u32::MAX)).then_some(n as u32)
+    }
+    #[inline(never)]
+    fn arr_snap(&mut self, vid: u32, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<(usize, usize)> {
+        let start = self.for_in_keys.len(); if self.arr_live == 0 { return Ok((start, 0)); }
+        for pass in 0..2 {
+            self.tmp_spans.clear();
+            for i in 0..self.ents.len() {
+                let e = self.ents[i]; if e.aid != vid { continue; }
+                let k = match (pass, Self::canonical_u32(self.str_pool[e.key as usize].as_slice())) { (0, Some(n)) => n, (1, None) => e.seq, _ => continue };
+                self.tmp_spans.try_push((u64::from(k) << 32) | u64::from(e.key)).map_err(Fail::Mem)?;
+            }
+            sort_u64(self.tmp_spans.as_mut_slice());
+            for ix in 0..self.tmp_spans.len() {
+                let kid = self.tmp_spans[ix] as u32;
+                if let Err(e) = self.for_in_keys.try_push(kid) { self.pop_for_in(start, self.for_in_keys.len() - start); return Err(Fail::Mem(e)); }
+                self.str_rc[kid as usize] += 1;
+            }
+        }
+        let len = self.for_in_keys.len() - start; if len > 0 { work((len as u64).div_ceil(16))?; } Ok((start, len))
+    }
+    fn pop_for_in(&mut self, start: usize, len: usize) { for i in start..start + len { self.free_slot(self.for_in_keys[i]); } self.for_in_keys.truncate(start); }
     fn print_rec0(&mut self, prog: &Program) -> Res<()> {
         let ors = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_ORS], &mut self.tmp_a)?;
         push_out(&mut self.out, self.rec0.as_slice(), self.limits.max_out)?;
@@ -593,18 +696,19 @@ type ERes<T> = Result<T, ()>;
 
 impl State {
     #[inline(never)]
-    pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[u64], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+    pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[u64], runner: &mut dyn Runner, cov_on: bool) -> Res<()> {
         let (b, mut fail) = (self.budget.clone(), Fail::Output);
-        let mut cx = Ctx { st: self, prog, budget: &b, work, fail: &mut fail };
+        let mut cx = Ctx { st: self, prog, budget: &b, runner, cov_on, fail: &mut fail };
         for &blk in blocks {
+            cx.st.next_rec = false; cx.st.next_file = false;
             let (s, c) = unpack_u64(blk);
             if cx.run_block(s, c as u16).is_err() { return Err(fail); }
-            if cx.err_code != 0 { break; }
+            if cx.err_code != 0 || cx.exiting { break; }
         }
         Ok(())
     }
     #[inline(never)]
-    pub(crate) fn step_record(&mut self, prog: &Program, raw_rec: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+    pub(crate) fn step_record(&mut self, prog: &Program, raw_rec: &[u8], runner: &mut dyn Runner, cov_on: bool) -> Res<()> {
         if self.recs >= self.limits.max_iters {
             return Err(raw_limit(&self.budget, b"awk: record", self.limits.max_iters, false, "maxAwkIterations"));
         }
@@ -614,22 +718,37 @@ impl State {
         check_str(self.rec0.len(), self.limits.max_str, &b)?;
         self.vars[VAR_NR] = Val::Num(to_num(self, prog, self.vars[VAR_NR]) + 1.0);
         self.vars[VAR_FNR] = Val::Num(to_num(self, prog, self.vars[VAR_FNR]) + 1.0);
-        self.split_fields(prog, work)?;
+        self.split_fields(prog, &mut |u| runner.work(u))?;
         if self.err_code != 0 { return Ok(()); }
         let mut fail = Fail::Output;
-        let r = Ctx { st: self, prog, budget: &b, work, fail: &mut fail }.run_record_rules();
+        let r = Ctx { st: self, prog, budget: &b, runner, cov_on, fail: &mut fail }.run_record_rules();
+        self.next_rec = false;
         if r.is_err() { return Err(fail); }
         Ok(())
     }
 }
 
-struct Ctx<'a> { st: &'a mut State, prog: &'a Program, budget: &'a Budget, work: &'a mut dyn FnMut(u64) -> Res<()>, fail: &'a mut Fail }
+struct Ctx<'a> { st: &'a mut State, prog: &'a Program, budget: &'a Budget, runner: &'a mut dyn Runner, cov_on: bool, fail: &'a mut Fail }
 impl<'a> core::ops::Deref for Ctx<'a> { type Target = State; fn deref(&self) -> &State { self.st } }
 impl<'a> core::ops::DerefMut for Ctx<'a> { fn deref_mut(&mut self) -> &mut State { self.st } }
 
 impl<'a> Ctx<'a> {
     #[inline(never)]
     fn set_fail(&mut self, f: Fail) { *self.fail = f; }
+    fn work_u(&mut self, u: u64) -> ERes<()> { let r = self.runner.work(u); self.res(r) }
+    #[inline(always)]
+    fn hit(&mut self, idx: u8) -> ERes<()> { if self.cov_on { self.hit_slow(idx)?; } Ok(()) }
+    #[inline(never)]
+    fn hit_slow(&mut self, idx: u8) -> ERes<()> {
+        let (bytes, mut i, mut pos) = (COV_NAMES.as_bytes(), 0u8, 0usize);
+        while pos < bytes.len() && i < idx { if bytes[pos] == 0 { i += 1; } pos += 1; }
+        let end = bytes[pos..].iter().position(|&b| b == 0).map_or(bytes.len(), |d| pos + d);
+        let pfx = if idx < Cov::Num as u8 { b"awk:stmt:".as_slice() } else { b"awk:expr:".as_slice() };
+        let (mut buf, len) = ([0u8; 32], pfx.len() + (end - pos));
+        buf[..pfx.len()].copy_from_slice(pfx); buf[pfx.len()..len].copy_from_slice(&bytes[pos..end]);
+        if let Ok(s) = core::str::from_utf8(&buf[..len]) { if let Err(f) = self.runner.cov(s) { *self.fail = f; return Err(()); } }
+        Ok(())
+    }
     fn mem<T>(&mut self, r: Result<T, MemError>) -> ERes<T> { r.map_err(|e| self.set_fail(Fail::Mem(e))) }
     fn res<T>(&mut self, r: Res<T>) -> ERes<T> { r.map_err(|f| self.set_fail(f)) }
     fn pop_v(&mut self, vals: &mut KVec<Val>) -> ERes<Val> {
