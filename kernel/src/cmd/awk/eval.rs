@@ -31,7 +31,6 @@ fn raw_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], v: Val)
     }
 }
 
-#[inline(never)]
 fn val_num_slice<'a>(n: f64, budget: &Budget, buf: &'a mut KBytes) -> Res<&'a [u8]> {
     let s = f64_to_js_text(n, budget).map_err(Fail::Mem)?;
     buf.clear(); buf.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem)?;
@@ -279,7 +278,6 @@ fn check_str(len: usize, max_str: u64, budget: &Budget) -> Res<()> {
 }
 
 /// The float-precision row ends in `digits`, so it does not fit the shared `bytes` builder.
-#[inline(never)]
 fn float_precision_limit(budget: &Budget, limit: &'static str) -> Fail {
     match bytes_in(b"awk: printf floating-point precision limit exceeded (100 digits)", budget) {
         Ok(text) => Fail::RawLimit { text, limit },
@@ -374,8 +372,14 @@ impl State {
         }
     }
     fn drop_val(&mut self, v: Val) { if let Val::Str(id) = v { self.free_slot(id); } }
+    // Pin one caller-owned value only when it is a record span. Every other value is
+    // already owned once and dropped once by its consumer, so retaining it would leak
+    // one pooled-string reference per operation.
+    fn pin_one(&mut self, v: Val) -> Res<Val> {
+        if matches!(v, Val::Rec(_, _)) { self.retain_val(v) } else { Ok(v) }
+    }
     fn pin_recs(&mut self, vals: &mut [Val]) -> Res<()> {
-        for v in vals { if matches!(*v, Val::Rec(_, _)) { *v = self.retain_val(*v)?; } }
+        for v in vals { *v = self.pin_one(*v)?; }
         Ok(())
     }
     pub(crate) fn set_var_bytes(&mut self, vid: usize, bytes: &[u8]) -> Res<()> {
@@ -607,8 +611,9 @@ impl<'a> Ctx<'a> {
             for j in 0..pcount as usize {
                 let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
                 if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
-                // Pin every argument: a later one may rewrite the record under an earlier span.
-                let r = self.st.retain_val(v); let v = self.res(r)?;
+                // Pin record spans only: a later argument may rewrite the record under an
+                // earlier span. Other values keep their single caller ownership.
+                let r = self.st.pin_one(v); let v = self.res(r)?;
                 let r = evaluated.try_push(v); self.mem(r)?;
             }
             let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
@@ -786,8 +791,8 @@ fn eval_field_or_match(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ER
                 AssignOp::Eq => rhs,
                 AssignOp::Bin(bop) => { let fv = st.read_field(idx); arith_rhs(&mut st.st, st.prog, bop, fv, rhs) }
             };
-            // Pin the result: the store rebuilds the record under the span it was given.
-            let r = st.st.retain_val(out); let out = st.res(r)?;
+            // Pin a record-span result: the store rebuilds the record under the span.
+            let r = st.st.pin_one(out); let out = st.res(r)?;
             st.write_field_val(idx, out)?;
             st.push_v(vals, out)
         }
@@ -838,7 +843,7 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, roo
                 };
                 // An NF store rebuilds the record: pin the result and the live stack first.
                 if vid as usize == VAR_NF {
-                    let r = st.st.retain_val(out); out = st.res(r)?;
+                    let r = st.st.pin_one(out); out = st.res(r)?;
                     let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
                 }
                 let r = st.st.write_var(st.prog, vid as usize, out); st.res(r)?;
@@ -928,6 +933,34 @@ mod tests {
         }
         if !exp_f64(709.7828).is_infinite() {
             return Err("exp_f64(709.7828) should overflow to infinity");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pin_one_keeps_the_string_pool_bounded_over_10000_operations() -> Result<(), &'static str> {
+        let budget = crate::mem::Budget::root(crate::mem::LimitId::HEADROOM, 1 << 30).map_err(|_| "budget")?;
+        let mut st = State::idle(&budget);
+        let payload = [b'a'; 4096];
+        st.rec0.try_extend_from_slice(&payload).map_err(|_| "record bytes")?;
+        // Each operation mirrors a pin site: the caller owns one pooled string (or one
+        // record span), the site pins it, and the consumer drops the result once. Ten
+        // thousand such operations must reuse the same slot instead of leaking one
+        // reference (and its 4096 bytes) per operation.
+        for _ in 0..10_000 {
+            let owned = st.alloc_slot(&payload).map_err(|_| "alloc owned string")?;
+            let pinned = st.pin_one(Val::Str(owned)).map_err(|_| "pin owned string")?;
+            st.drop_val(pinned);
+            let pinned = st.pin_one(Val::Rec(0, payload.len() as u32)).map_err(|_| "pin record span")?;
+            st.drop_val(pinned);
+        }
+        if st.str_pool.len() != 1 {
+            return Err("string pool grew over 10000 pin operations");
+        }
+        for &rc in st.str_rc.iter() {
+            if rc != 0 {
+                return Err("a pooled string kept a surplus reference over 10000 pin operations");
+            }
         }
         Ok(())
     }
