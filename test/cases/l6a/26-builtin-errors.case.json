@@ -1,0 +1,12 @@
+{
+  "id": "l6a/26-builtin-errors",
+  "title": "builtin errors",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/w/.keep":"","/w/s.sh":{"content":":\n","mode":493}},
+  "steps": [
+    {"script":"fn(){ :; }; builtin ls; echo a:$?; builtin fn; echo b:$?; builtin ./s.sh; echo c:$?; builtin -n; echo d:$?","cwd":"/w"},
+    {"script":"builtin caller; echo e:$?; builtin ulimit; echo f:$?","cwd":"/w"}
+  ]
+}

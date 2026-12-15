@@ -24,7 +24,7 @@ static BUILTIN_FLAGS: [u8; BUILTIN_COUNT] = [
     PRE | SP | PS, PRE | SP | PS, PRE | SP | PS, PRE | SP | PS,        // 8..11:  set break continue return
     PRE_POSIX | SP, PRE | SP | PS, PRE, PRE,                           // 12..15: eval shift getopts compgen
     PRE, PRE, PRE, PRE,                                                // 16..19: complete compopt pushd popd
-    PRE, PRE | PS, PRE | SP | PS, PRE,                                 // 20..23: dirs source . read
+    PRE, PRE, PRE | SP | PS, PRE,                                 // 20..23: dirs source . read
     PRE, PRE, PRE, PRE,                                                // 24..27: mapfile readarray declare typeset
     PRE | SP | PS, POST, POST, POST,                                   // 28..31: readonly let command shopt
     POST | SP, POST, POST, EXT,                                        // 32..35: exec test [ echo
