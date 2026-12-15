@@ -19,6 +19,8 @@
     "l5/81-div-rematch-array-cap": "V26",
     "l5/84-dispatch-posix-special-fndef": "V77",
     "l6a/13-unset-scoping-cells-tempenv": "V37",
+    "l6a/33-read-timeout-prompt-and-flags": "V37",
+    "l6a/37-mapfile-sparse-origin-and-ignored-flags": "V37",
     "l6b1/test-bracket-invalid-integer": "V47",
     "l6b1/test-file-symlink": "pending-fs-fixture: symlink fixtures land with the conductor fixture shape",
     "l6b1/test-file-unary-matrix": "V46",
@@ -75,7 +77,6 @@
     "V61": "upstream-defect",
     "V62": "sandbox",
     "V63": "upstream-defect",
-    "V72": "pending-l6a-4",
     "V73": "kernel-divergence",
     "V74": "upstream-defect",
     "V75": "upstream-defect",
@@ -87,6 +88,12 @@
     "V81": "sandbox",
     "V82": "upstream-defect",
     "V83": "sandbox",
-    "V84": "sandbox"
+    "V84": "sandbox",
+    "V97": "upstream-defect",
+    "V98": "sandbox",
+    "V99": "upstream-defect",
+    "V100": "upstream-defect",
+    "V101": "upstream-defect",
+    "V102": "sandbox"
   }
 }

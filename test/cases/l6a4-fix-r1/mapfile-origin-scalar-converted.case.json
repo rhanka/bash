@@ -1,0 +1,10 @@
+{
+  "id": "l6a4-fix-r1/mapfile-origin-scalar-converted",
+  "title": "mapfile -O 2 on a scalar destination converts the scalar into element zero",
+  "tags": ["l6a-4", "fix-r1"],
+  "capture": {"coverage": true},
+  "divergence": null,
+  "steps": [
+    {"script": "a=old; mapfile -t -O 2 a <<< z; echo \"${a[0]-u}|${a[2]-u}|${#a[@]}|[$a]\""}
+  ]
+}

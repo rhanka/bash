@@ -3,7 +3,7 @@
     "TZ": "UTC"
   },
   "id": "l9a2-s1/nested-review-r3-deferred-builtins",
-  "divergence": "V72",
+  "divergence": null,
   "steps": [
     {
       "script": "( read R ); echo \"st=$?\""
@@ -13,5 +13,5 @@
     "fiber",
     "scope"
   ],
-  "title": "V72: deferred read builtin"
+  "title": "read inside a subshell reports the inherited input status"
 }
