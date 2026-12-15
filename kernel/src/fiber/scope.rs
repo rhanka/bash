@@ -331,7 +331,7 @@ impl Fiber {
                 }
                 (env, state)
             }
-            Frame::Nested { io, phase, depth, capture, .. } => {
+            Frame::Nested { io, phase, depth, script, timeout, .. } => {
                 // A loader that never entered and a flush that already restored its child
                 // have no save here. The top of nested_state then belongs to the caller.
                 let (env, stdin) = if nested_has_scope(phase) {
@@ -340,12 +340,18 @@ impl Fiber {
                         None => (None, None),
                     }
                 } else {
-                    if matches!(phase, N_INIT | N_UNENTERED) { self.nested_env = None; }
+                    if matches!(phase, N_INIT | N_UNENTERED) {
+                        self.nested_env = None;
+                        if script != 0 {
+                            self.script = None;
+                            self.script_mode = 0;
+                        }
+                    }
                     (None, None)
                 };
                 let swapped = env.is_some();
                 self.restore_nested(depth, env, stdin, io);
-                if capture { let _ = self.vm.pipes.pop(); let _ = self.vm.pipes.pop(); }
+                if timeout.captures(phase) { let _ = self.vm.pipes.pop(); let _ = self.vm.pipes.pop(); }
                 return swapped;
             }
             Frame::FdRestore(u) => { self.fds.restore(KBox::into_inner(u)); return false; }
@@ -387,13 +393,12 @@ impl Fiber {
                     self.unwind_one_frame(frame, true);
                 }
             }
-            if let Some(Frame::Nested { capture, phase, deadline, .. }) = self.vm.frames.as_mut_slice().get_mut(owner_idx) {
-                if *capture {
+            if let Some(Frame::Nested { timeout, phase, .. }) = self.vm.frames.as_mut_slice().get_mut(owner_idx) {
+                if timeout.captures(*phase) {
                     let _ = self.vm.pipes.pop();
                     let _ = self.vm.pipes.pop();
-                    *capture = false;
                 }
-                *deadline = None;
+                *timeout = NestedTimeout::None;
                 *phase = N_EXPIRED;
             }
             self.vm.exit_script = false;

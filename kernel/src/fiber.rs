@@ -422,6 +422,7 @@ pub struct Fiber {
     stdout_bytes: bool,
     stderr: KChunks,
     stderr_tail: KBytes,
+    /// Initial source, or source staged for a nested script while `script_mode` is nonzero.
     pub(crate) script: Option<KBytes>,
     pub(crate) script_mode: u8,
     pub(crate) nested_cmd_hit: bool,
@@ -1306,9 +1307,11 @@ impl Fiber {
         if let Some((pending, req)) = self.parked.take() {
             return self.host(pending, req);
         }
-        if let Some(source) = self.script.take() {
-            if let Some(step) = self.prepare(source) {
-                return step;
+        if self.script_mode == 0 {
+            if let Some(source) = self.script.take() {
+                if let Some(step) = self.prepare(source) {
+                    return step;
+                }
             }
         }
         if let Some(fail) = self.take_failure() {
