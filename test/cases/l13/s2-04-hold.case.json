@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-04-hold",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed 'h;d;x'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed -n 'H;${x;p}'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed '1!G;h;$!d'"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed x"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed G"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed '1h;2g'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "h H g G x move the pattern space to and from the hold space"
+}

@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-7",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-d07-flush",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\nc\\n' | sed 'a A\nn;i I'"
+    },
+    {
+      "script": "sed '1a A\nN' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "P-L13-7: n and N flush queued text first"
+}

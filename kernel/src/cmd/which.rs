@@ -160,8 +160,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
-impl CmdFrame for VfsAccess {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+impl VfsAccess {
+    pub(super) fn resume_which(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             let d = self.data.as_slice();
             let mut w = [0u64; 4];

@@ -40,44 +40,32 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
     let mut i = 0usize;
     while let Some(arg) = args.get(i) {
         let w = arg.as_slice();
-        if w == b"--preserve-status" || w == b"--foreground" {
-            i = i.saturating_add(1);
-        } else if w == b"--signal" || w == b"--kill-after" || w == b"-s" || w == b"-k" {
-            i = i.saturating_add(1);
-            if i >= args.len() {
-                return support::usage_error(ctx, "timeout", b"missing operand", 1);
-            }
-            i = i.saturating_add(1);
-        } else if w.starts_with(b"--signal=")
-            || w.starts_with(b"--kill-after=")
-            || ((w.starts_with(b"-s") || w.starts_with(b"-k")) && w.len() > 2)
-        {
-            i = i.saturating_add(1);
-        } else if w == b"--" || !w.starts_with(b"-") || w == b"-" {
-            break;
-        } else {
-            return support::unknown_option(ctx, "timeout", w);
-        }
+        i += match w {
+            b"--signal" | b"--kill-after" | b"-s" | b"-k" => 2,
+            b"--preserve-status" | b"--foreground" => 1,
+            b"--" | b"-" => break,
+            _ if !w.starts_with(b"-") => break,
+            _ if w.starts_with(b"--signal=") || w.starts_with(b"--kill-after=")
+                || w.starts_with(b"-s") || w.starts_with(b"-k") => 1,
+            _ => return support::unknown_option(ctx, "timeout", w),
+        };
     }
-    if i.saturating_add(1) >= args.len() {
+    let Some(duration) = args.get(i) else {
         return support::usage_error(ctx, "timeout", b"missing operand", 1);
-    }
-    let dur_word = args.get(i).map(KBytes::as_slice).unwrap_or(b"");
-    let Some(dur_ms) = parse_duration_ms(dur_word) else {
-        let mut msg = KBytes::with_capacity_in(dur_word.len() + 24, ctx.live_budget())?;
-        msg.try_extend_from_slice(b"invalid time interval '")?;
-        msg.try_extend_from_slice(dur_word)?;
-        msg.try_push(b'\'')?;
-        return support::usage_error(ctx, "timeout", &msg, 1);
     };
-    let cmd_at = i.saturating_add(1);
+    let Some(dur_ms) = parse_duration_ms(duration) else {
+        return super::cmd_sleep::invalid_interval(ctx, "timeout", duration);
+    };
+    let cmd_at = i + 1;
+    let Some(rest) = args.as_mut_slice().get_mut(cmd_at..).filter(|rest| !rest.is_empty()) else {
+        return support::usage_error(ctx, "timeout", b"missing operand", 1);
+    };
     let budget = ctx.live_budget().clone();
-    let mut cmd_args = KVec::with_capacity_in(args.len().saturating_sub(cmd_at), &budget)?;
-    for arg in args.as_mut_slice().get_mut(cmd_at..).unwrap_or(&mut []) {
+    let mut cmd_args = KVec::with_capacity_in(rest.len(), &budget)?;
+    for arg in rest {
         cmd_args.try_push(core::mem::replace(arg, KBytes::new_in(&budget)))?;
     }
-    let deadline = ctx.elapsed_ms().saturating_add(dur_ms);
-    Ok(ctx.timeout_poll(deadline, cmd_args))
+    Ok(ctx.timeout_poll(dur_ms, cmd_args))
 }
 
 #[cfg(test)]
@@ -147,6 +135,16 @@ mod tests {
             eq(parse_duration_ms(raw), want, "parse_duration_ms")?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn timeout_after_elapsed_crosses_u64_boundary() -> Res {
+        let (code, status, _, out, err) = run_script(
+            "sleep 18446744073709551615s; timeout 1 sleep 0.5; echo $?; timeout 1 sleep 1",
+            &[],
+            100_000,
+        )?;
+        eq((code, status, out.as_str(), err.as_str()), (124, Status::Completed, "0\n", ""), "deadline")
     }
 
     #[test]

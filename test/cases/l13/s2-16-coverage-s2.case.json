@@ -1,0 +1,38 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-16-coverage-s2",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n '1!G;h;$!d;x' a.txt"
+    },
+    {
+      "script": "sed -n 'n;p' a.txt"
+    },
+    {
+      "script": "sed -n '1{N;P;D};p' a.txt"
+    },
+    {
+      "script": "sed -n ':a;s/q/q/;ta;T x;:x;b;p' a.txt"
+    },
+    {
+      "script": "sed -e 'H;g;i I' -e 'a A' -e '1c C' -e 'y/a/b/;=;l;z' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "coverage of the S2 commands"
+}

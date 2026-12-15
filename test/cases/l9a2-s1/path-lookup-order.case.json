@@ -1,0 +1,28 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/echo": "#!/bin/sh\nprintf 'ext-echo\\n'\n",
+    "/work/plain": "plain\n"
+  },
+  "id": "l9a2-s1/path-lookup-order",
+  "title": "PATH hits and explicit executable files against the builtin set",
+  "steps": [
+    {
+      "script": "chmod +x /work/echo; PATH=/work:/usr/bin:/bin; echo hi"
+    },
+    {
+      "script": "PATH=/work:/usr/bin:/bin; type echo"
+    },
+    {
+      "script": "PATH=/work:/usr/bin:/bin; /work/echo explicit"
+    },
+    {
+      "script": "PATH=/work:/usr/bin:/bin; /work/plain; printf 'p=%s\\n' \"$?\""
+    },
+    {
+      "script": "PATH=/work:/usr/bin:/bin; export V=1; printf 'v=%s\\n' \"$V\""
+    }
+  ]
+}

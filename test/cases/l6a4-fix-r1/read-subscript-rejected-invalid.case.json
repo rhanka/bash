@@ -1,0 +1,10 @@
+{
+  "id": "l6a4-fix-r1/read-subscript-rejected-invalid",
+  "title": "read and mapfile reject a subscript destination before any write, as 3.6.0 does",
+  "tags": ["l6a-4", "fix-r1"],
+  "capture": {"coverage": true},
+  "divergence": null,
+  "steps": [
+    {"script": "a=old; read 'a[2]' <<< z; echo \"r:$?|$a\"; read 'x[0]' <<< y; echo \"s:$?|${x-u}\"; mapfile 'm[1]' <<< w; echo \"t:$?|${m-u}\""}
+  ]
+}

@@ -40,6 +40,12 @@ pub(crate) fn parse_interval(word: &[u8]) -> Option<f64> {
 }
 
 #[inline(never)]
+pub(crate) fn invalid_interval(ctx: &mut CmdCtx<'_>, cmd: &str, word: &[u8]) -> Result<CmdPoll, Fail> {
+    support::write_stderr_parts(ctx, &[cmd.as_bytes(), b": invalid time interval '", word, b"'\n"])?;
+    Ok(CmdPoll::Done(1))
+}
+
+#[inline(never)]
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     if args.is_empty() {
@@ -51,22 +57,14 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         let word = arg.as_slice();
         match parse_interval(word) {
             Some(seconds) => total += seconds,
-            None => {
-                let mut msg = KBytes::with_capacity_in(word.len() + 28, ctx.live_budget())?;
-                msg.try_extend_from_slice(b"invalid time interval '")?;
-                msg.try_extend_from_slice(word)?;
-                msg.try_push(b'\'')?;
-                return support::usage_error(ctx, "sleep", &msg, 1);
-            }
+            None => return invalid_interval(ctx, "sleep", word),
         }
     }
     // The total is never negative, so truncation is the floor; the cast saturates.
     let ms = (total * 1000.0) as u64;
-    let now = ctx.elapsed_ms();
-    let wake = now.saturating_add(ms);
-    let hit = ctx.fiber.earliest_timeout().filter(|&(_, dl)| wake >= dl);
+    let hit = ctx.fiber.earliest_timeout().filter(|&(_, remaining)| ms >= remaining);
     let (sleep_ms, expire) = match hit {
-        Some((_, dl)) => (dl.saturating_sub(now), true),
+        Some((_, remaining)) => (remaining, true),
         None => (ms, false),
     };
     if ctx.grants() & G_REAL_SLEEP != 0 {
@@ -74,7 +72,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         return finish_frame(ctx, frame);
     }
     ctx.advance_virt_ms(sleep_ms);
-    if let Some((owner, _)) = hit.filter(|_| expire) {
+    if let Some((owner, _)) = hit {
         ctx.fiber.set_timeout_owner(owner);
         return Ok(CmdPoll::Done(124));
     }

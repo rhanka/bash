@@ -1,0 +1,866 @@
+//! AWK core (spec L14a): lexer, parser, rule phases, fields and regex.
+//! S1-S3 are test-only native entries; the command registers in `awk.rs` at S4.
+pub(crate) use crate::fiber::Fail;
+use crate::limits::Resolved;
+use crate::mem::{Budget, KBytes, KVec, MemError};
+
+pub(crate) mod eval;
+pub(crate) mod lex;
+mod regex;
+mod regex_tbl;
+
+use crate::num::parse_f64_prefix;
+use crate::util::bytes_in;
+use lex::Token;
+
+pub(crate) const VAR_OFS: usize = 0; pub(crate) const VAR_ORS: usize = 1; pub(crate) const VAR_OFMT: usize = 2;
+pub(crate) const VAR_FS: usize = 3; #[allow(dead_code)] pub(crate) const VAR_SUBSEP: usize = 4; pub(crate) const VAR_RSTART: usize = 5;
+pub(crate) const VAR_RLENGTH: usize = 6; pub(crate) const VAR_ARGC: usize = 7; pub(crate) const VAR_NR: usize = 8;
+pub(crate) const VAR_FNR: usize = 9; pub(crate) const VAR_NF: usize = 10; pub(crate) const VAR_FILENAME: usize = 11;
+
+/// Parser budgets of section 5.8, read from the limit table by index:
+/// 14 `maxAwkParserTokens`, 15 `maxAwkParserDepth`, 16 `maxAwkParserOperations`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Caps {
+    pub tokens: u64,
+    pub depth: u64,
+    pub ops: u64,
+}
+
+impl Caps {
+    pub(crate) fn from_limits(lim: &Resolved) -> Self {
+        Self { tokens: lim.vals[14], depth: lim.vals[15], ops: lim.vals[16] }
+    }
+    pub(crate) fn roomy() -> Self {
+        Self { tokens: u64::MAX, depth: u64::MAX, ops: u64::MAX }
+    }
+}
+
+pub(crate) type Res<T> = Result<T, Fail>;
+
+#[inline(never)]
+pub(crate) fn push_u64(out: &mut KBytes, n: u64) -> Res<()> {
+    let mut buf = [0u8; 20];
+    out.try_extend_from_slice(super::support::fmt_u64(n, &mut buf)).map_err(Fail::Mem)
+}
+
+#[inline(never)]
+pub(crate) fn raw_limit(budget: &Budget, head: &[u8], cap: u64, bytes: bool, limit: &'static str) -> Fail {
+    let what = head.strip_prefix(b"awk: ").unwrap_or(head);
+    super::support::build_limit(budget, b"awk", what, cap, bytes, limit, true)
+}
+
+#[inline(never)]
+fn cmd_limit(budget: &Budget, what: &[u8], cap: u64, limit: &'static str) -> Fail {
+    super::support::build_limit(budget, b"awk", what, cap, false, limit, false)
+}
+
+const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR";
+
+pub(crate) fn token_name(tok: &Token) -> &str {
+    TOKEN_NAMES.split('\0').nth(tok.kind as usize).unwrap_or("")
+}
+
+// --------------------------------------------------------------------- program
+// Compact indexed AST nodes (`Expr` and `Stmt` are Copy; strings and var names
+// live in flat arenas on `Program`).
+
+#[derive(Clone, Copy)]
+pub(crate) enum UnOp { Plus, Neg, Not }
+
+#[derive(Clone, Copy)]
+pub(crate) enum BinOp {
+    Add, Sub, Mul, Div, Mod, Pow, Concat,
+    Lt, Le, Eq, Ne, Ge, Gt, Match, NotMatch, And, Or,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AssignOp { Eq, Bin(BinOp) }
+
+#[derive(Clone, Copy)]
+pub(crate) enum LValue { Var(u32), Field(u32) }
+
+#[derive(Clone, Copy)]
+pub(crate) enum Expr {
+    Uninit,
+    Num(f64),
+    Str(u32),
+    Regex(u32),
+    Var(u32),
+    Field(u32),
+    Unary(UnOp, u32),
+    Binary(BinOp, u32, u32),
+    Ternary(u32, u32, u32),
+    Assign(AssignOp, LValue, u32),
+    Inc(LValue, bool, bool),
+    Comma(u32, u32),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Stmt {
+    Expr(u32),
+    Print(u32, u16),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Pat { All, Expr(u32), Range(u32, u32) }
+
+#[derive(Clone, Copy)]
+pub(crate) struct Rule { pub pat: Pat, pub action: Option<(u32, u16)> }
+
+pub(crate) struct Program {
+    pub var_count: u32,
+    pub vars: KVec<KBytes>,
+    pub strs: KVec<KBytes>,
+    pub regexes: KVec<KBytes>,
+    pub exprs: KVec<Expr>,
+    pub print_args: KVec<u32>,
+    pub stmts: KVec<Stmt>,
+    pub begins: KVec<u64>,
+    pub rules: KVec<Rule>,
+    pub ends: KVec<u64>,
+}
+
+pub(crate) fn pack_u64(a: u32, b: u32) -> u64 { (u64::from(a) << 32) | u64::from(b) }
+pub(crate) fn unpack_u64(v: u64) -> (u32, u32) { ((v >> 32) as u32, v as u32) }
+
+impl Program {
+    #[inline(never)]
+    pub(crate) fn empty(budget: &Budget) -> Self {
+        Self {
+            var_count: BUILTIN_VARS.len() as u32,
+            vars: KVec::new_in(budget), strs: KVec::new_in(budget), regexes: KVec::new_in(budget),
+            exprs: KVec::new_in(budget), print_args: KVec::new_in(budget), stmts: KVec::new_in(budget),
+            begins: KVec::new_in(budget), rules: KVec::new_in(budget), ends: KVec::new_in(budget),
+        }
+    }
+    #[inline(never)]
+    pub(crate) fn release(&mut self) {
+        self.var_count = BUILTIN_VARS.len() as u32;
+        for v in [&mut self.vars, &mut self.strs, &mut self.regexes] { v.clear(); v.shrink_to_fit(); }
+        self.exprs.clear(); self.exprs.shrink_to_fit();
+        self.print_args.clear(); self.print_args.shrink_to_fit();
+        self.stmts.clear(); self.stmts.shrink_to_fit();
+        for v in [&mut self.begins, &mut self.ends] { v.clear(); v.shrink_to_fit(); }
+        self.rules.clear(); self.rules.shrink_to_fit();
+    }
+}
+
+type PRes<T> = Result<T, ()>;
+
+struct Parser<'a> {
+    lex: lex::Lexer<'a>,
+    src: &'a [u8],
+    budget: &'a Budget,
+    caps: &'a Caps,
+    cur: Token,
+    cur_text: KBytes,
+    tokens: u64,
+    ops: u64,
+    depth: u64,
+    rec: u16,
+    prog: &'a mut Program,
+    work: &'a mut dyn FnMut(u64) -> Res<()>,
+    fail: &'a mut Fail,
+}
+
+impl<'a> Parser<'a> {
+    #[inline(never)]
+    fn set_fail(&mut self, f: Fail) { *self.fail = f; }
+    fn mem<T>(&mut self, r: Result<T, MemError>) -> PRes<T> { r.map_err(|e| self.set_fail(Fail::Mem(e))) }
+    fn res<T>(&mut self, r: Res<T>) -> PRes<T> { r.map_err(|f| self.set_fail(f)) }
+    #[inline(never)]
+    fn op(&mut self, n: u64) -> PRes<()> {
+        if self.ops.saturating_add(n) > self.caps.ops { self.set_fail(cmd_limit(self.budget, b"parser operation", self.caps.ops, "maxAwkParserOperations")); return Err(()); }
+        self.ops += n;
+        Ok(())
+    }
+    /// Consumes the current token, charging the token and operation budgets first.
+    #[inline(never)]
+    fn advance(&mut self) -> PRes<Token> {
+        if self.tokens >= self.caps.tokens { self.set_fail(cmd_limit(self.budget, b"token", self.caps.tokens, "maxAwkParserTokens")); return Err(()); }
+        self.tokens += 1;
+        if self.tokens & 15 == 0 { let r = (self.work)(1); self.res(r)?; }
+        self.op(1)?;
+        let next = self.lex.next_token(&mut self.cur_text);
+        let tok = self.mem(next)?;
+        Ok(core::mem::replace(&mut self.cur, tok))
+    }
+    fn enter(&mut self) -> PRes<()> {
+        if self.depth >= self.caps.depth { self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth")); return Err(()); }
+        self.depth += 1;
+        Ok(())
+    }
+    #[inline(never)]
+    fn diag(&mut self, a: &[u8], b: &[u8], tok: &Token) {
+        let mut out = KBytes::new_in(self.budget);
+        let build = (|| {
+            for s in [b"awk: ", a, b, token_name(tok).as_bytes(), b" at line "] { out.try_extend_from_slice(s).map_err(Fail::Mem)?; }
+            push_u64(&mut out, u64::from(tok.line))?; out.try_push(b':').map_err(Fail::Mem)?; push_u64(&mut out, u64::from(tok.col))
+        })();
+        self.set_fail(match build { Ok(()) => Fail::Arith(out), Err(e) => e });
+    }
+    fn expected<T>(&mut self, want: &str, tok: &Token) -> PRes<T> { self.diag(b"Expected ", want.as_bytes(), tok); Err(()) }
+    fn unexpected<T>(&mut self, tok: &Token) -> PRes<T> { self.diag(b"Unexpected token: ", b"", tok); Err(()) }
+    fn static_diag<T>(&mut self, msg: &[u8]) -> PRes<T> { self.set_fail(bytes_in(msg, self.budget).map_or_else(Fail::Mem, Fail::Arith)); Err(()) }
+    #[inline(never)]
+    fn push_expr(&mut self, e: Expr) -> PRes<u32> {
+        let idx = self.mem(u32::try_from(self.prog.exprs.len()).map_err(|_| MemError::Overflow))?;
+        let r = self.prog.exprs.try_push(e);
+        self.mem(r)?;
+        Ok(idx)
+    }
+    fn op_adv(&mut self) -> PRes<Token> {
+        self.op(1)?;
+        self.advance()
+    }
+    #[inline(never)]
+    fn push_cur_text(&mut self, is_re: bool) -> PRes<u32> {
+        let text = core::mem::replace(&mut self.cur_text, KBytes::new_in(self.budget));
+        let _ = self.op_adv()?;
+        let dst = if is_re { &mut self.prog.regexes } else { &mut self.prog.strs };
+        let idx = match u32::try_from(dst.len()) { Ok(i) => i, Err(_) => { self.set_fail(Fail::Mem(MemError::Overflow)); return Err(()); } };
+        let r = dst.try_push(text);
+        self.mem(r)?;
+        self.op(1)?;
+        self.push_expr(if is_re { Expr::Regex(idx) } else { Expr::Str(idx) })
+    }
+    fn intern_var(&mut self, span: (usize, usize)) -> PRes<u32> {
+        let r = intern_var_name(self.prog, &self.src[span.0..span.1], self.budget);
+        self.res(r)
+    }
+    fn lvalue(&self, id: u32) -> Option<LValue> {
+        match self.prog.exprs.get(id as usize) {
+            Some(Expr::Var(vid)) => Some(LValue::Var(*vid)),
+            Some(Expr::Field(inner)) => Some(LValue::Field(*inner)),
+            _ => None,
+        }
+    }
+    #[inline(never)]
+    fn skip_newlines(&mut self) -> PRes<()> {
+        while self.cur.is(lex::Kind::Newline) {
+            self.advance()?;
+            self.op(1)?;
+        }
+        Ok(())
+    }
+    /// Parses a whole AWK program: BEGIN rules, pattern/action rules, and END rules.
+    #[inline(never)]
+    fn program(&mut self) -> PRes<()> {
+        use lex::Kind::*;
+        loop {
+            while matches!(self.cur.kind, Newline | Semicolon) { self.advance()?; self.op(1)?; }
+            match self.cur.kind {
+                Eof => { self.advance()?; return Ok(()); }
+                Begin => {
+                    self.advance()?; self.op(1)?; self.skip_newlines()?;
+                    let block = self.block()?;
+                    let r = self.prog.begins.try_push(pack_u64(block.0, u32::from(block.1))); self.mem(r)?;
+                }
+                End => {
+                    self.advance()?; self.op(1)?; self.skip_newlines()?;
+                    let block = if self.cur.is(LBrace) { self.block()? } else {
+                        let start = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
+                        let r = self.prog.stmts.try_push(Stmt::Print(0, 0)); self.mem(r)?;
+                        (start, 1)
+                    };
+                    let r = self.prog.ends.try_push(pack_u64(block.0, u32::from(block.1))); self.mem(r)?;
+                }
+                LBrace => {
+                    let block = self.block()?;
+                    let r = self.prog.rules.try_push(Rule { pat: Pat::All, action: Some(block) }); self.mem(r)?;
+                }
+                _ => {
+                    let p1 = self.parse_expr(0, false)?;
+                    let pat = if self.cur.is(Comma) { self.advance()?; self.skip_newlines()?; Pat::Range(p1, self.parse_expr(0, false)?) } else { Pat::Expr(p1) };
+                    self.skip_newlines()?;
+                    let action = if self.cur.is(LBrace) { Some(self.block()?) } else { None };
+                    let r = self.prog.rules.try_push(Rule { pat, action }); self.mem(r)?;
+                }
+            }
+        }
+    }
+    fn block(&mut self) -> PRes<(u32, u16)> {
+        use lex::Kind::*;
+        let tok = self.cur;
+        if !tok.is(LBrace) {
+            return self.unexpected(&tok);
+        }
+        self.enter()?;
+        self.advance()?;
+        self.op(1)?;
+        let start = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
+        let mut count = 0u16;
+        loop {
+            while matches!(self.cur.kind, Newline | Semicolon) {
+                self.advance()?;
+                self.op(1)?;
+            }
+            let tok = self.cur;
+            match tok.kind {
+                RBrace => {
+                    self.advance()?;
+                    self.op(1)?;
+                    self.depth -= 1;
+                    return Ok((start, count));
+                }
+                Eof => return self.expected("RBRACE, got ", &tok),
+                _ => {
+                    let stmt = self.stmt()?;
+                    let r = self.prog.stmts.try_push(stmt); self.mem(r)?;
+                    count = self.mem(count.checked_add(1).ok_or(MemError::Overflow))?;
+                }
+            }
+        }
+    }
+    fn stmt(&mut self) -> PRes<Stmt> {
+        if self.cur.is(lex::Kind::Print) {
+            return self.print_stmt();
+        }
+        Ok(Stmt::Expr(self.parse_expr(0, false)?))
+    }
+    #[inline(never)]
+    fn print_stmt(&mut self) -> PRes<Stmt> {
+        use lex::Kind::*;
+        self.advance()?;
+        self.op(1)?;
+        let start = self.mem(u32::try_from(self.prog.print_args.len()).map_err(|_| MemError::Overflow))?;
+        let mut count = 0u16;
+        if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
+            loop {
+                let e = self.parse_expr(0, true)?;
+                let r = self.prog.print_args.try_push(e); self.mem(r)?;
+                count = self.mem(count.checked_add(1).ok_or(MemError::Overflow))?;
+                if self.cur.is(Comma) {
+                    self.advance()?;
+                    self.skip_newlines()?;
+                    continue;
+                }
+                break;
+            }
+        }
+        self.op(1)?;
+        Ok(Stmt::Print(start, count))
+    }
+    fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> PRes<u32> {
+        if self.rec >= 512 {
+            self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
+            return Err(());
+        }
+        self.rec += 1;
+        let res = self.parse_expr_inner(min_bp, in_print);
+        self.rec -= 1;
+        res
+    }
+    /// The `$` operand: one bounded primary continuation, charged to the depth
+    /// and stack guards before it is pushed (section 5.8).
+    fn field_operand(&mut self) -> PRes<u32> {
+        if self.rec >= 512 {
+            self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
+            return Err(());
+        }
+        self.enter()?;
+        self.rec += 1;
+        let res = self.parse_primary();
+        self.rec -= 1;
+        self.depth -= 1;
+        res
+    }
+    fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> PRes<u32> {
+        use lex::Kind::*;
+        let mut lhs = if min_bp < 21 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
+            let k = self.cur.kind;
+            self.advance()?;
+            let rhs = self.parse_expr(19, in_print)?;
+            match k {
+                Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs))?,
+                Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs))?,
+                Not => self.push_expr(Expr::Unary(UnOp::Not, rhs))?,
+                _ => match self.lvalue(rhs) {
+                    Some(lv) => self.push_expr(Expr::Inc(lv, k == Inc, false))?,
+                    None => {
+                        let u = if k == Inc { UnOp::Plus } else { UnOp::Neg };
+                        let inner = self.push_expr(Expr::Unary(u, rhs))?;
+                        self.push_expr(Expr::Unary(u, inner))?
+                    }
+                },
+            }
+        } else {
+            self.parse_primary()?
+        };
+        loop {
+            if matches!(self.cur.kind, Inc | Dec) {
+                if 23 < min_bp { break; }
+                let Some(lv) = self.lvalue(lhs) else {
+                    return self.static_diag(b"awk: Invalid increment operand");
+                };
+                let is_inc = self.cur.is(Inc);
+                self.advance()?;
+                lhs = self.push_expr(Expr::Inc(lv, is_inc, true))?;
+                continue;
+            }
+            if self.cur.is(Question) {
+                if 4 < min_bp { break; }
+                self.advance()?;
+                self.skip_newlines()?;
+                let t = self.parse_expr(1, in_print)?;
+                let tok = self.cur;
+                if !tok.is(Colon) {
+                    return self.expected("COLON, got ", &tok);
+                }
+                self.advance()?;
+                self.skip_newlines()?;
+                let e = self.parse_expr(3, in_print)?;
+                lhs = self.push_expr(Expr::Ternary(lhs, t, e))?;
+                continue;
+            }
+            if let Some(op) = assign_op(self.cur.kind) {
+                if 2 < min_bp { break; }
+                let Some(lv) = self.lvalue(lhs) else {
+                    return self.static_diag(b"awk: Invalid assignment target");
+                };
+                self.advance()?;
+                let rhs = self.parse_expr(1, in_print)?;
+                lhs = self.push_expr(Expr::Assign(op, lv, rhs))?;
+                continue;
+            }
+            if let Some((op, l_bp, r_bp, skip_nl)) = infix_bin(self.cur.kind, in_print) {
+                if l_bp < min_bp { break; }
+                self.advance()?;
+                if skip_nl { self.skip_newlines()?; }
+                let rhs = self.parse_expr(r_bp, in_print)?;
+                lhs = self.push_expr(Expr::Binary(op, lhs, rhs))?;
+                continue;
+            }
+            if (CONCAT_MASK & (1u64 << (self.cur.kind as u8))) != 0 {
+                if 13 < min_bp { break; }
+                let rhs = self.parse_expr(14, in_print)?;
+                lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
+                continue;
+            }
+            break;
+        }
+        Ok(lhs)
+    }
+    #[inline(never)]
+    fn parse_paren(&mut self) -> PRes<u32> {
+        self.enter()?;
+        self.op(2)?;
+        self.advance()?;
+        let mut e = self.parse_expr(0, false)?;
+        while self.cur.is(lex::Kind::Comma) {
+            self.advance()?;
+            self.skip_newlines()?;
+            let rhs = self.parse_expr(0, false)?;
+            e = self.push_expr(Expr::Comma(e, rhs))?;
+        }
+        let tok = self.cur;
+        if !tok.is(lex::Kind::RParen) {
+            return self.expected("RPAREN, got ", &tok);
+        }
+        self.advance()?;
+        self.op(2)?;
+        self.depth -= 1;
+        Ok(e)
+    }
+    #[inline(never)]
+    fn parse_primary(&mut self) -> PRes<u32> {
+        use lex::Kind::*;
+        let tok = self.cur;
+        match tok.kind {
+            Str | Regex => self.push_cur_text(tok.is(Regex)),
+            Number => {
+                let tok = self.op_adv()?;
+                let v = parse_f64_prefix(&self.src[tok.span.0..tok.span.1]).unwrap_or(0.0);
+                self.op(1)?;
+                self.push_expr(Expr::Num(v))
+            }
+            Name => {
+                let tok = self.op_adv()?;
+                let vid = self.intern_var(tok.span)?;
+                self.op(1)?;
+                self.push_expr(Expr::Var(vid))
+            }
+            Dollar => {
+                self.op_adv()?;
+                let inner = self.field_operand()?;
+                self.push_expr(Expr::Field(inner))
+            }
+            Other => { self.op_adv()?; self.push_expr(Expr::Uninit) }
+            LParen => self.parse_paren(),
+            _ => self.unexpected(&tok),
+        }
+    }
+}
+
+const CONCAT_MASK: u64 = (1u64 << lex::Kind::Name as u8) | (1u64 << lex::Kind::Number as u8)
+    | (1u64 << lex::Kind::Str as u8) | (1u64 << lex::Kind::Regex as u8) | (1u64 << lex::Kind::Other as u8)
+    | (1u64 << lex::Kind::Inc as u8) | (1u64 << lex::Kind::Dec as u8) | (1u64 << lex::Kind::LParen as u8)
+    | (1u64 << lex::Kind::Dollar as u8) | (1u64 << lex::Kind::Not as u8);
+
+const ASSIGN_OPS: [AssignOp; 7] = [
+    AssignOp::Eq, AssignOp::Bin(BinOp::Add), AssignOp::Bin(BinOp::Sub),
+    AssignOp::Bin(BinOp::Mul), AssignOp::Bin(BinOp::Div), AssignOp::Bin(BinOp::Mod), AssignOp::Bin(BinOp::Pow),
+];
+
+fn assign_op(k: lex::Kind) -> Option<AssignOp> {
+    ASSIGN_OPS.get((k as usize).wrapping_sub(lex::Kind::Assign as usize)).copied()
+}
+
+const INFIX_OPS: [(BinOp, u8, u8, bool); 17] = [
+    (BinOp::Pow, 22, 21, false), (BinOp::Pow, 22, 21, false), (BinOp::Mul, 17, 18, false), (BinOp::Div, 17, 18, false),
+    (BinOp::Mod, 17, 18, false), (BinOp::Add, 15, 16, false), (BinOp::Sub, 15, 16, false), (BinOp::Lt, 11, 12, false),
+    (BinOp::Le, 11, 12, false), (BinOp::Eq, 11, 12, false), (BinOp::Ne, 11, 12, false), (BinOp::Ge, 11, 12, false),
+    (BinOp::Gt, 11, 12, false), (BinOp::Match, 9, 10, false), (BinOp::NotMatch, 9, 10, false), (BinOp::And, 7, 8, true), (BinOp::Or, 5, 6, true),
+];
+
+fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
+    if in_print && k == lex::Kind::Gt { return None; }
+    INFIX_OPS.get((k as usize).wrapping_sub(lex::Kind::Caret as usize)).copied()
+}
+
+const BUILTIN_VARS: &[&[u8]] = &[
+    b"OFS", b"ORS", b"OFMT", b"FS", b"SUBSEP", b"RSTART", b"RLENGTH", b"ARGC", b"NR", b"FNR", b"NF", b"FILENAME",
+];
+
+pub(crate) fn intern_var_name(prog: &mut Program, name: &[u8], budget: &Budget) -> Res<u32> {
+    if let Some(pos) = BUILTIN_VARS.iter().position(|&v| v == name) {
+        return Ok(pos as u32);
+    }
+    if let Some(pos) = prog.vars.iter().position(|v| v.as_slice() == name) {
+        return Ok(BUILTIN_VARS.len() as u32 + pos as u32);
+    }
+    let idx = prog.var_count;
+    prog.var_count = idx.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
+    prog.vars.try_push(bytes_in(name, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?;
+    Ok(idx)
+}
+
+#[inline(never)]
+pub(crate) fn parse_program(src: &[u8], budget: &Budget, caps: &Caps, prog: &mut Program, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+    work((src.len() as u64).div_ceil(256).max(1))?;
+    let mut lex = lex::Lexer::new(src);
+    let mut cur_text = KBytes::new_in(budget);
+    let cur = lex.next_token(&mut cur_text).map_err(Fail::Mem)?;
+    prog.var_count = BUILTIN_VARS.len() as u32;
+    let mut fail = Fail::Output;
+    let mut p = Parser { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, prog, work, fail: &mut fail };
+    let r = p.program();
+    if r.is_err() { return Err(fail); }
+    Ok(())
+}
+
+/// Temporary native test entry for S1-S3 (spec section 2): parse and run `src`
+/// over named preloaded `sources`, returning `(status, stdout, stderr)`.
+#[cfg(test)]
+pub(crate) fn run_sources(src: &[u8], sources: &[(&[u8], &[u8])], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
+    let mut prog = Program::empty(budget);
+    let mut noop = |_: u64| Ok(());
+    let run = parse_program(src, budget, caps, &mut prog, &mut noop)
+        .and_then(|()| eval::execute(budget, &prog, sources));
+    match run {
+        Ok(res) => res,
+        Err(fail) => {
+            let mut line = KBytes::new_in(budget);
+            let code = match fail {
+                Fail::Arith(m) => { line = m; let _ = line.try_push(b'\n'); 1 }
+                Fail::CmdLimit { text, .. } => { let _ = line.try_extend_from_slice(b"bash: "); let _ = line.try_extend_from_slice(&text); let _ = line.try_push(b'\n'); 126 }
+                Fail::RawLimit { text, .. } => { let _ = line.try_extend_from_slice(&text); let _ = line.try_push(b'\n'); 126 }
+                _ => 1,
+            };
+            (code, KBytes::new_in(budget), line)
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn run_begin(src: &[u8], budget: &Budget, caps: &Caps) -> (i32, KBytes, KBytes) {
+    run_sources(src, &[], budget, caps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::LimitId;
+
+    fn run(src: &str, caps: &Caps) -> Result<(i32, String, String), String> {
+        let budget = Budget::root(LimitId::HEADROOM, 1 << 30).map_err(|e| format!("budget: {e:?}"))?;
+        let (code, out, err) = run_begin(src.as_bytes(), &budget, caps);
+        Ok((code, String::from_utf8_lossy(out.as_slice()).into_owned(), String::from_utf8_lossy(err.as_slice()).into_owned()))
+    }
+
+    fn eq(src: &str, caps: &Caps, want: (i32, &str, &str)) -> Result<(), String> {
+        let got = run(src, caps)?;
+        let want = (want.0, want.1.to_owned(), want.2.to_owned());
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!("{src:?} caps {caps:?}: got {got:?}, want {want:?}"))
+        }
+    }
+
+    fn roomy() -> Caps {
+        Caps::roomy()
+    }
+
+    fn eq_src(src: &str, sources: &[(&[u8], &[u8])], want: (i32, &str, &str)) -> Result<(), String> {
+        let budget = Budget::root(LimitId::HEADROOM, 1 << 30).map_err(|e| format!("budget: {e:?}"))?;
+        let (code, out, err) = run_sources(src.as_bytes(), sources, &budget, &roomy());
+        let got = (code, String::from_utf8_lossy(out.as_slice()).into_owned(), String::from_utf8_lossy(err.as_slice()).into_owned());
+        let want = (want.0, want.1.to_owned(), want.2.to_owned());
+        if got == want { Ok(()) } else { Err(format!("{src:?}: got {got:?}, want {want:?}")) }
+    }
+
+    fn check_in(rows: &[(&str, &str, (i32, &str, &str))]) -> Result<(), String> {
+        for &(src, stdin, want) in rows { eq_src(src, &[(b"", stdin.as_bytes())], want)?; }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_whitespace_and_comments() -> Result<(), String> {
+        let caps = roomy();
+        eq("", &caps, (0, "", ""))?;
+        eq(" ", &caps, (0, "", ""))?;
+        eq("# comment only", &caps, (0, "", ""))?;
+        eq("BEGIN { # inline\nprint \"x\" }", &caps, (0, "x\n", ""))?;
+        eq("BEGIN {print \"a\"} BEGIN {print \"b\"}", &caps, (0, "a\nb\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn newlines_around_begin_and_groups() -> Result<(), String> {
+        let caps = roomy();
+        eq("BEGIN\n{print \"x\"}", &caps, (0, "x\n", ""))?;
+        eq("BEGIN {\nprint \"x\"\n}", &caps, (0, "x\n", ""))?;
+        eq("BEGIN { print (\n\"x\"\n) }", &caps, (1, "", "awk: Unexpected token: NEWLINE at line 1:16\n"))?;
+        eq("BEGIN{print \"x\"}\nBEGIN{print \"y\"}", &caps, (0, "x\ny\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn string_escapes() -> Result<(), String> {
+        let caps = roomy();
+        eq(r#"BEGIN{print "a\tb\nc\rd\be\ff\vg\ah\\i\"j"}"#, &caps, (0, "a\tb\nc\rd\u{8}e\u{c}f\u{b}g\u{7}h\\i\"j\n", ""))?;
+        eq(r#"BEGIN{print "\101\x42\q\x\xZ\x4\x414\777\0Z"}"#, &caps, (0, "ABqxxZ\u{4}A4\u{1ff}\u{0}Z\n", ""))?;
+        eq("BEGIN{print \"café ☃\"}", &caps, (0, "café ☃\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostics() -> Result<(), String> {
+        let caps = roomy();
+        eq("BEGIN {print 1", &caps, (1, "", "awk: Expected RBRACE, got EOF at line 1:15\n"))?;
+        eq("BEGIN { print \"abc }", &caps, (1, "", "awk: Expected RBRACE, got EOF at line 1:21\n"))?;
+        eq("BEGIN { print (\"x\" }", &caps, (1, "", "awk: Expected RPAREN, got RBRACE at line 1:20\n"))?;
+        eq("BEGIN { print @ }", &caps, (0, "\n", ""))?;
+        eq("BEGIN { print() }", &caps, (1, "", "awk: Unexpected token: RPAREN at line 1:15\n"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn parser_budgets() -> Result<(), String> {
+        let toks = Caps { tokens: 5, depth: u64::MAX, ops: u64::MAX };
+        eq("", &toks, (0, "", ""))?;
+        eq("\n", &toks, (0, "", ""))?;
+        eq("# c", &toks, (0, "", ""))?;
+        eq("BEGIN{print \"x\"}", &toks, (126, "", "bash: awk: token limit exceeded (5)\n"))?;
+        let ops = Caps { tokens: u64::MAX, depth: u64::MAX, ops: 12 };
+        eq("", &ops, (0, "", ""))?;
+        eq("\n", &ops, (0, "", ""))?;
+        eq("# c", &ops, (0, "", ""))?;
+        eq("BEGIN{print \"x\"}", &ops, (126, "", "bash: awk: parser operation limit exceeded (12)\n"))?;
+        let dep0 = Caps { tokens: u64::MAX, depth: 0, ops: u64::MAX };
+        eq("", &dep0, (0, "", ""))?;
+        eq("\n", &dep0, (0, "", ""))?;
+        eq("BEGIN{print \"x\"}", &dep0, (126, "", "bash: awk: parser depth limit exceeded (0)\n"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn deep_parser_then_fresh_run() -> Result<(), String> {
+        let dep3 = Caps { tokens: u64::MAX, depth: 3, ops: u64::MAX };
+        eq("BEGIN{print(((\"x\")))}", &dep3, (126, "", "bash: awk: parser depth limit exceeded (3)\n"))?;
+        eq("BEGIN{print(\"x\")}", &dep3, (0, "x\n", ""))?;
+        eq("BEGIN{print \"again\"}", &roomy(), (0, "again\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s2_newlines_and_numbers() -> Result<(), String> {
+        let c = roomy();
+        eq("BEGIN { print 1 +\n2 }", &c, (1, "", "awk: Unexpected token: NEWLINE at line 1:18\n"))?;
+        eq("BEGIN { x =\n4; print x }", &c, (1, "", "awk: Unexpected token: NEWLINE at line 1:12\n"))?;
+        eq("BEGIN { print 1\n+ 2 }", &c, (0, "1\n", ""))?;
+        eq("BEGIN { print (1 ?\n10 :\n20) }", &c, (0, "10\n", ""))?;
+        eq("BEGIN { print 1,\\\n2; print \"ab\\\ncd\" }", &c, (0, "1 2\nab\ncd\n", ""))?;
+        eq("BEGIN { print 1,\n2; print (1,\n2); print 1 &&\n2; print 0 ||\n2 }", &c, (0, "1 2\n2\n1\n1\n", ""))?;
+        eq("BEGIN { print 010, 1e2, 1E-2, 1e+2, .25, 3., 0.5, 0, 00 }", &c, (0, "10 100 0.01 100 0.25 3 0.5 0 0\n", ""))?;
+        eq("BEGIN { print 0x10, 0b10, 0xff, 1e, 1e+, 1E- }", &c, (0, "0 0 0 1 1 1\n", ""))?;
+        eq("BEGIN { print . }", &c, (0, "\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s2_arith_coercion_and_relations() -> Result<(), String> {
+        let c = roomy();
+        eq("BEGIN { print 1+2, 5-8, 3*4, 7/2, -5%3, 5%-3, -5%-3, 5.5%2 }", &c, (0, "3 -3 12 3.5 -2 2 -2 1.5\n", ""))?;
+        eq("BEGIN { print 2^3^2, -2^2, (-2)^2, 2**3, 2**(-1), +3, -(-3) }", &c, (0, "512 -4 4 8 0.5 3 3\n", ""))?;
+        eq("BEGIN { x = 10; x /= 2; print x, 1/0, 0/0, 1%0, 0%0 }", &c, (0, "5 0 0 0 0\n", ""))?;
+        eq("BEGIN { print 2^-1 }", &c, (1, "", "awk: Unexpected token: MINUS at line 1:17\n"))?;
+        eq("BEGIN { print \"a\" 1+2, 1+2 \"a\", \"x\" (1+2) }", &c, (0, "a3 3a x3\n", ""))?;
+        eq("BEGIN { print \"12xx\"+1, \"+3.5abc\"+0, \"  -1e2z\"*2, \"abc\"+1, \"\"+1, \".5x\"+1, \"0x10\"+1 }", &c, (0, "13 3.5 -200 1 1 1.5 1\n", ""))?;
+        eq("BEGIN { inf=1e308*10; ninf=-1e308*10; print x, x+1, \"a\" x \"b\", inf, ninf, inf-inf, (-1)^0.5, \"Infinity\"+1, \"inf\"+1 }", &c, (0, " 1 ab Infinity -Infinity 0 0 Infinity 1\n", ""))?;
+        eq("BEGIN { print (\"02\"==\"2\"), (\"02\"<\"10\"), (\"02\"==2), (\"2xx\"==2), (\"2xx\"==\"2\") }", &c, (0, "1 1 1 0 0\n", ""))?;
+        eq("BEGIN { print (\"0x0\"==0), (\"0x10\"==0), (\"0b10\"==0), (\"0x0\"==\"0\"), (\"\"==0), (\"  \"==0) }", &c, (0, "1 1 1 1 0 0\n", ""))?;
+        eq("BEGIN { print (u==0), (u==\"\"), (u<0), (u<\"a\"), (u!=0), (u<=0), (u>=0) }", &c, (0, "0 1 1 1 1 1 0\n", ""))?;
+        eq("BEGIN { print (\" 2 \"==2), (\" +2\"==2), (\"1e2\"==\"100\"), (\"-0\"==0), (\"+1.5e1\"==\"15\"), (\"1e2\"<\"99\") }", &c, (0, "1 1 1 1 1 0\n", ""))?;
+        eq("BEGIN { print (\"！\" > \"😀\"), (\"！\" < \"😀\"), (\"😀\" < \"𐀀\") }", &c, (0, "1 0 0\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s2_logic_assign_print_and_lvalues() -> Result<(), String> {
+        let c = roomy();
+        eq("BEGIN { a=b=c=d=0; print (0 && (a=1)), (1 && (b=1)), (1 || (c=1)), (0 || (d=1)), a, b, c, d }", &c, (0, "0 1 1 1 0 1 0 1\n", ""))?;
+        eq("BEGIN { e=f=g=h=0; print (1 ? (e=1) : (f=1)), (0 ? (g=1) : (h=1)), e, f, g, h }", &c, (0, "1 1 1 0 0 1\n", ""))?;
+        eq("BEGIN { print !0, !-0, !1, !\"\", !\"0\", !\"00\", !\"0.0\", !\" 0\", !\"-0\", !\"false\", !u }", &c, (0, "1 1 0 1 1 0 0 0 0 0 1\n", ""))?;
+        eq("BEGIN { a = b = 5; x = 10; x += 2; x -= 3; x *= 4; x /= 6; x %= 4; x ^= 3; print a, b, x }", &c, (0, "5 5 8\n", ""))?;
+        eq("BEGIN { x = 5; print ++x, x++, x, --x, x--, x, ++u, v--, u, v }", &c, (0, "6 6 7 6 6 5 1 0 1 -1\n", ""))?;
+        eq("BEGIN { x = 1; print (x += x += 2), x }", &c, (0, "6 6\n", ""))?;
+        eq("BEGIN { x = 1; print x++ + ++x, x }", &c, (0, "4 3\n", ""))?;
+        eq("BEGIN { x = 2; x **= 3 }", &c, (1, "", "awk: Unexpected token: ASSIGN at line 1:20\n"))?;
+        eq("BEGIN { (x+1) = 3 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { 1 = 2 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { \"a\" = 2 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { (a, b) = 1 }", &c, (1, "", "awk: Invalid assignment target\n"))?;
+        eq("BEGIN { 1++ }", &c, (1, "", "awk: Invalid increment operand\n"))?;
+        eq("BEGIN { (x+1)++ }", &c, (1, "", "awk: Invalid increment operand\n"))?;
+        eq("BEGIN { print ++1, --5, --\"a\", ++(x+1) }", &c, (0, "1 5 0 1\n", ""))?;
+        eq("BEGIN { print 1, 2, 3; print (1, 2); print (1, 2), 3; print (a=1, a+2), a }", &c, (0, "1 2 3\n2\n2 3\n3 1\n", ""))?;
+        eq("BEGIN { print 1 < 2, (2 > 1), (1 > 2) }", &c, (0, "1 1 0\n", ""))?;
+        eq("BEGIN { OFS=\",\"; ORS=\"|\"; print 1, 2; print 3; print \"\" }", &c, (0, "1,2|3||", ""))?;
+        eq("BEGIN { print 1.5, 2, 1/3, 1234567, 1e-5, 0.0001, 123456.789 }", &c, (0, "1.5 2 0.333333 1234567 1e-5 0.0001 123457\n", ""))?;
+        eq("BEGIN { OFMT=\"%.2f\"; print 1.5, 2, 1/3, -2.345, 0, -0 }", &c, (0, "1.50 2 0.33 -2.35 0 0\n", ""))?;
+        eq("BEGIN { OFMT=\"%d\"; print 3.7, 4; CONVFMT=\"%.1f\"; print 1.25, 1.25 \"\" }", &c, (0, "3 4\n1 1.25\n", ""))?;
+        eq("BEGIN { print (CONVFMT == \"\"), \"[\" CONVFMT \"]\" }", &c, (0, "1 []\n", ""))?;
+        eq("BEGIN { inf = 1e308 * 10; print (inf - inf) + 1, \"\" (inf - inf), !(inf - inf), ((inf - inf) == 0) }", &c, (0, "0 NaN 0 0\n", ""))?;
+        eq("BEGIN { inf = 1e308 * 10; print inf + (-inf), inf * 0, inf / inf, inf % 2, 1 ^ inf, (-1) ^ 0.5 }", &c, (0, "0 0 0 0 0 0\n", ""))?;
+        eq("BEGIN { print (0/0)+1, \"\" (0/0), !(0/0), ((0/0)==0); OFMT=\"%.2f\"; inf=1e308*10; print inf-inf, (-1)^0.5 + 1, \"\" ((-1)^0.5) }", &c, (0, "1 0 1 1\n0.00 0.00 NaN\n", ""))?;
+        eq("BEGIN { OFMT=\"%s\"; inf=1e308*10; print inf-inf; OFMT=\"%d\"; print inf-inf }", &c, (0, "NaN\n0\n", ""))?;
+        eq("BEGIN { print ((2 ^ 1023.6) > 1e308), ((2 ^ 1023.6) < 1e309) }", &c, (0, "1 1\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s3_phases_rules_and_ranges() -> Result<(), String> {
+        check_in(&[
+            ("BEGIN{print \"b1\"}BEGIN{print \"b2\"}", "", (0, "b1\nb2\n", "")),
+            ("END{print \"e1\"}END{print \"e2\"}", "x\n", (0, "e1\ne2\n", "")),
+            ("BEGIN{print \"b1\"}{print \"r:\" $0}END{print \"e1\"}BEGIN{print \"b2\"}END{print \"e2\"}", "one\ntwo\n", (0, "b1\nb2\nr:one\nr:two\ne1\ne2\n", "")),
+            ("END{print \"e_empty\"}", "", (0, "e_empty\n", "")),
+            ("BEGIN\n{\nprint 1\n}\nEND\n{\nprint 2\n}", "", (0, "1\n2\n", "")),
+            ("BEGIN { print \"b\" }\n\n/x/\n{ print \"a:\" $0 }\n\nEND { print \"e\" }", "x\ny\n", (0, "b\na:x\ne\n", "")),
+            ("END", "", (0, "\n", "")),
+            ("1", "one\ntwo\n", (0, "one\ntwo\n", "")),
+            ("0", "one\ntwo\n", (0, "", "")),
+            ("/b/", "a\nb\ncb\n", (0, "b\ncb\n", "")),
+            ("1 { print \"one:\" $0 } /b/ { print \"two:\" $0 } 1", "a\nb\n", (0, "one:a\na\none:b\ntwo:b\nb\n", "")),
+            ("{}", "x\n", (0, "", "")),
+            ("/start/, /end/ { print FNR, $0 }", "before\nstart end\nafter\nstart\nmid\nend\nstart2\n", (0, "2 start end\n4 start\n5 mid\n6 end\n7 start2\n", "")),
+            ("/x/, /y/ { print \"r1:\" $0 } /a/, /b/ { print \"r2:\" $0 }", "x\na\ny\nb\n", (0, "r1:x\nr1:a\nr2:a\nr1:y\nr2:y\nr2:b\n", "")),
+        ])?;
+        eq_src("/02/, /end/ { print FILENAME, FNR, NR, $0 }", &[(b"a", b" a  02\tZ\nb:3\n"), (b"b", b"x,y\nend")], (0, "a 1 1  a  02\tZ\na 2 2 b:3\nb 1 3 x,y\nb 2 4 end\n", ""))?;
+        eq_src("{ print NR, \"[\" $0 \"]\" }", &[(b"f", b"\xef\xbb\xbfa\xffb\r\n\nc")], (0, "1 [a\u{fffd}b\r]\n2 []\n3 [c]\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s3_fields_and_fs() -> Result<(), String> {
+        check_in(&[
+            ("{ print NF \"|\" $1 \"|\" $2 \"|\" $3 \"|\" $10 \"|\" $(-1) }", "  a   02\tZ \n   \t  \n\n", (0, "3|a|02|Z||\n0|||||\n0|||||\n", "")),
+            ("{ print NF \"|\" $1 \"|\" $2 \"|\" $3 }", "p\u{a0}q\x0br\x0cs\r\n", (0, "4|p|q|r\n", "")),
+            ("{ print NF, \"[\" $0 \"]\", \"[\" $1 \"]\" }", " \t\x0b\x0c\u{a0} ", (0, "0 [ \t\x0b\x0c\u{a0} ] []\n", "")),
+            ("BEGIN { FS=\":\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\", \"[\" $4 \"]\" }", ":a::b:\n\n", (0, "5 [] [a] [] [b]\n0 [] [] [] []\n", "")),
+            ("BEGIN { FS=\"[:]+\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\" }", "a::b:c:\n", (0, "4 [a] [b] [c]\n", "")),
+            ("BEGIN { FS=\".\" } { print NF, $1, $2 }", "a.b\ncxd\n", (0, "4  \n4  \n", "")),
+            ("BEGIN { FS=\"[\" } { print NF, $1, $2 }", "a[b\n", (0, "2 a b\n", "")),
+            ("BEGIN { FS=\"[a\" } { print NF, $1, $2 }", "x[ay\n", (0, "2 x y\n", "")),
+            ("BEGIN { FS=\"(a|b)\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\" }", "xaybz\n", (0, "3 [x] [y] [z]\n", "")),
+            ("BEGIN { FS=\"^\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\" }", "ab\n", (0, "2 [] [ab]\n", "")),
+            ("BEGIN { FS=\"x*\" } { print NF, $1 }", "ab\n", (2, "", "awk: start index out of bounds: 3\n")),
+            ("BEGIN { FS=\"\" } { print NF, $1 }", "ab\n", (2, "", "awk: start index out of bounds: 3\n")),
+            ("BEGIN { FS=\"\" } { print NF }", "\n", (0, "0\n", "")),
+            ("{ $2 = \"X\"; print $0 \"|\" NF }", "a  b   c\n", (0, "a X c|3\n", "")),
+            ("{ $5 = \"end\"; print NF, \"[\" $0 \"]\", \"[\" $3 \"]\", \"[\" $5 \"]\" }", "a b\n", (0, "5 [a b   end] [] [end]\n", "")),
+            ("{ FS = \":\"; print NF, $1, $2; $0 = \"u:v\"; print NF, $1, $2 }", "a:b c\n", (0, "2 a:b c\n2 u v\n", "")),
+            ("{ $1.9 = \"z\"; print $1, $2.7, NF; NF = 2.9; print NF, \"[\" $0 \"]\" }", "a b c\n", (0, "z b 3\n2 [z b]\n", "")),
+            ("{ NF = 5; print NF, \"[\" $0 \"]\"; NF = 1; print NF, \"[\" $0 \"]\"; NF = 0; print NF, \"[\" $0 \"]\" }", "a b c\n", (0, "5 [a b c  ]\n1 [a]\n0 []\n", "")),
+            ("{ $(-1) = \"z\"; print NF, $0, $(-1); NF = -1; print NF, \"[\" $0 \"]\", \"[\" $1 \"]\"; NF = -2; print NF, \"[\" $0 \"]\" }", "a b c\n", (0, "3 a b c \n-1 [a b] [a]\n-2 []\n", "")),
+            ("{ $1 += 5; $2 *= 2; $3 -= 1; $4 /= 2; $5 %= 3; $6 ^= 2; print $0 }", "10 3 5 9 7 3\n", (0, "15 6 4 4.5 1 9\n", "")),
+            ("{ print ++$1, $1++, --$2, $2--, $0 }", "4 8\n", (0, "5 5 7 7 6 6\n", "")),
+            ("{ $(1+1) += 10; print $0 }", "1 2 3\n", (0, "1 12 3\n", "")),
+            ("{ $0 += 1; print $0, NF }", "5 6\n", (0, "6 1\n", "")),
+            ("BEGIN { $0 = \"hello world\"; print; print $1, $2 }", "", (0, "hello world\nhello world\n", "")),
+        ])
+    }
+
+    #[test]
+    fn review_r1_zero_width_fs() -> Result<(), String> {
+        check_in(&[
+            ("BEGIN { FS=\"\\\\b\" } { print NF }", " a \n", (0, "3\n", "")),
+            ("BEGIN { FS=\"\\\\b\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\", \"[\" $4 \"]\" }", " a \n", (0, "3 [ ] [a] [ ] []\n", "")),
+            ("BEGIN { FS=\"\\\\B\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\", \"[\" $3 \"]\" }", "ab cd\n", (0, "3 [a] [b c] [d]\n", "")),
+            ("BEGIN { FS=\"o*\" } { print NF, \"[\" $1 \"]\", \"[\" $2 \"]\" }", "foo bar\n", (2, "", "awk: start index out of bounds: 8\n")),
+            ("BEGIN { FS=\"\\\\b\" } { print NF }", "ab\n", (2, "", "awk: start index out of bounds: 3\n")),
+        ])
+    }
+
+    #[test]
+    fn review_r1_field_depth() -> Result<(), String> {
+        check_in(&[
+            ("{ print $$1 }", "2 x y\n", (0, "x\n", "")),
+            ("{ print $$$1 }", "2 1 zero\n", (0, "2\n", "")),
+            ("{ print $$(1+1), $NF }", "2 3 4\n", (0, "4 4\n", "")),
+        ])?;
+        let dep1 = Caps { tokens: u64::MAX, depth: 1, ops: u64::MAX };
+        eq("{ print $1 }", &dep1, (126, "", "bash: awk: parser depth limit exceeded (1)\n"))?;
+        eq("{ print $$1 }", &dep1, (126, "", "bash: awk: parser depth limit exceeded (1)\n"))?;
+        let dep2 = Caps { tokens: u64::MAX, depth: 2, ops: u64::MAX };
+        eq("{ print $1 }", &dep2, (0, "", ""))?;
+        eq("{ print $$1 }", &dep2, (126, "", "bash: awk: parser depth limit exceeded (2)\n"))?;
+        let dep3 = Caps { tokens: u64::MAX, depth: 3, ops: u64::MAX };
+        eq("{ print $$1 }", &dep3, (0, "", ""))?;
+        let deep = format!("{{ print {}1 }}", "$".repeat(300));
+        eq(&deep, &Caps { tokens: u64::MAX, depth: 256, ops: u64::MAX }, (126, "", "bash: awk: parser depth limit exceeded (256)\n"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn s3_regex_unicode_and_counters() -> Result<(), String> {
+        check_in(&[
+            ("/a\\/b/ { print \"hit:\" $0 }", "a/b\na-b\n", (0, "hit:a/b\n", "")),
+            ("BEGIN { print (\"a/b\" ~ /a\\/b/), (\"a\\\\/b\" ~ /a\\\\\\/b/), (\"/tmp/x\" ~ /^\\/tmp\\/x$/) }", "", (0, "1 1 1\n", "")),
+            ("BEGIN { print (\"a/b\" ~ /[a\\/b]/), (\"/\" ~ /[/]/) }", "", (1, "", "awk: Expected RPAREN, got RBRACKET at line 1:45\n")),
+            ("BEGIN { x = /abc }", "", (1, "", "awk: Expected RBRACE, got EOF at line 1:19\n")),
+            ("/abc", "", (0, "", "")),
+            ("BEGIN { print @/re/ }", "", (1, "", "awk: Unexpected token: RBRACE at line 1:21\n")),
+            ("BEGIN { x = /a\nb/ }", "", (1, "", "awk: Unexpected token: RBRACE at line 2:4\n")),
+            ("BEGIN { r = @/foo/; print r }", "", (1, "", "awk: Unexpected token: SEMICOLON at line 1:19\n")),
+            ("{ a = 10 / 2; b = /foo/; c = 8; c /= 2; print a, b, c }", "foo\nbar\n", (0, "5 1 4\n5 0 4\n", "")),
+            ("{ print /a/, 6 / 2 }", "a\n", (0, "1 3\n", "")),
+            ("BEGIN { p = \"a[0-9]+\"; print (\"abc\" ~ /b/), (\"abc\" !~ /b/), (\"a12\" ~ p), (\"a12\" !~ p), (123 ~ 2), (\"123\" ~ 2) }", "", (0, "1 0 1 0 1 1\n", "")),
+            ("BEGIN { print (\"abc\" ~ \"[\"), (\"abc\" !~ \"[\"), (\"ab\" ~ /a(?=b)/), (\"aa\" ~ /(a)\\1/) }", "", (0, "0 1 0 0\n", "")),
+            ("BEGIN { print (\"a5\" ~ /[[:alpha:]][[:digit:]]/), (\"A\" ~ /[[:upper:]]/), (\"f\" ~ /[[:xdigit:]]/) }", "", (0, "1 1 1\n", "")),
+            ("BEGIN { print (\"α\" ~ /\\pL/), (\"α\" ~ /\\p{L}/), (\"5\" ~ /\\p{Nd}/), (\"é\" ~ /\\p{Latin}/), (\"a\" ~ /\\p{Letter}/), (\"😀\" ~ /\\p{Emoji}/) }", "", (0, "1 1 1 1 0 0\n", "")),
+            ("BEGIN { print (\"a1_ \" ~ /^\\w+\\s$/), (\"9\" ~ /\\d/), (\"x\" ~ /\\D/), (\"\\t\" ~ /\\s/), (\"x\" ~ /\\S/), (\"a\" ~ /\\W/) }", "", (0, "1 1 1 1 1 0\n", "")),
+            ("BEGIN { print (\"abab\" ~ /^(?:ab)+$/), (\"😀\" ~ /^.$/), (\"a\\rb\" ~ /^a.b$/), (\"a\\nb\" ~ /^a.b$/) }", "", (0, "1 1 1 0\n", "")),
+            ("BEGIN { print (\"ABC\" ~ /(?i)abc/), (\"ABC\" ~ /(?i:ab)c/), (\"foo bar\" ~ /\\bbar\\b/), (\"foobar\" ~ /\\bbar\\b/), (\"foobar\" ~ /\\Bbar\\b/), (\"a\\nb\" ~ /(?m)^b$/) }", "", (0, "1 0 1 0 1 1\n", "")),
+            ("BEGIN { print \"[\" FS \"]\", \"[\" OFS \"]\", (ORS == \"\\n\"), OFMT, (SUBSEP == \"\\x1c\"), RSTART, RLENGTH, \"[\" RS \"]\", \"[\" CONVFMT \"]\", \"[\" IGNORECASE \"]\", \"[\" RT \"]\", \"[\" ERRNO \"]\", ARGC, NR, FNR, NF, \"[\" FILENAME \"]\" }", "", (0, "[ ] [ ] 1 %.6g 1 0 -1 [] [] [] [] [] 1 0 0 0 []\n", "")),
+            ("BEGIN { RS = \":\"; IGNORECASE = 1; CONVFMT = \"%.1f\" } { print NR, $0, /abc/, (\"ABC\" ~ /abc/), 1.25 \"\" }", "a:b\nabc\nABC\n", (0, "1 a:b 0 0 1.25\n2 abc 1 0 1.25\n3 ABC 0 0 1.25\n", "")),
+            ("{ BEGINFILE = 1 } BEGINFILE { print \"hit:\", $0 } ENDFILE { print \"end:\", $0 }", "one\ntwo\n", (0, "hit: one\nhit: two\n", "")),
+        ])?;
+        eq_src("{ print FILENAME, FNR, NR, \"[\" $0 \"]\" } END { print \"END:\", FILENAME, FNR, NR, NF, \"[\" $0 \"]\", \"[\" $1 \"]\" }", &[(b"empty", b""), (b"a", b" a  02\tZ\nb:3\n"), (b"empty", b""), (b"b", b"x,y\nend"), (b"empty", b"")], (0, "a 1 1 [ a  02\tZ]\na 2 2 [b:3]\nb 1 3 [x,y]\nb 2 4 [end]\nEND: empty 0 4 1 [end] [end]\n", ""))?;
+        eq_src("NR == 1 { NR = 10; FNR = 5; FILENAME = \"custom\" } { print FILENAME, FNR, NR, $0 } END { print \"END:\", FILENAME, FNR, NR }", &[(b"a", b" a  02\tZ\nb:3\n"), (b"b", b"x,y\nend")], (0, "custom 5 10  a  02\tZ\ncustom 6 11 b:3\nb 1 12 x,y\nb 2 13 end\nEND: b 2 13\n", ""))?;
+        Ok(())
+    }
+}

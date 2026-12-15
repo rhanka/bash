@@ -1,0 +1,12 @@
+{
+  "id": "bc0-fix-r3/and-list-assignment",
+  "title": "Assignment on the only path to the last AND-list operand",
+  "steps": [
+    {
+      "script": "opt=-n\necho before && opt=plain && echo \"$opt\" hi"
+    }
+  ],
+  "capture": {
+    "fs": true
+  }
+}

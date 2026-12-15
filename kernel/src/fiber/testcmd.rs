@@ -1444,17 +1444,17 @@ impl Fiber {
         let write_res = match hasher {
             Hasher::Md5(h) => {
                 let hex = Md5::hex_lower(&h.finalize());
-                let hex_s = core::str::from_utf8(&hex).unwrap();
+                let hex_s = core::str::from_utf8(&hex).unwrap_or("");
                 write!(line, "{hex_s}  {label_str}\n")
             }
             Hasher::Sha1(h) => {
                 let hex = Sha1::hex_lower(&h.finalize());
-                let hex_s = core::str::from_utf8(&hex).unwrap();
+                let hex_s = core::str::from_utf8(&hex).unwrap_or("");
                 write!(line, "{hex_s}  {label_str}\n")
             }
             Hasher::Sha256(h) => {
                 let hex = Sha256::hex_lower(&h.finalize());
-                let hex_s = core::str::from_utf8(&hex).unwrap();
+                let hex_s = core::str::from_utf8(&hex).unwrap_or("");
                 write!(line, "{hex_s}  {label_str}\n")
             }
         };

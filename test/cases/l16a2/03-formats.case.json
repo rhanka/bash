@@ -1,0 +1,8 @@
+{ "id": "l16a2/03-formats", "title": "normal, unified and context on two separated replacements", "tags": ["l16a2","diff","format","--normal","-u","-c"], "cwd": "/"
+, "files": {"/a":"l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n","/b":"l1\nL2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nL10\n"}
+, "steps": [
+  {"script":"diff --normal a b"},
+  {"script":"diff -u a b"},
+  {"script":"diff -c a b"},
+  {"script":"diff a -u b"}
+]}

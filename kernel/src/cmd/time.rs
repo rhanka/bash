@@ -1,10 +1,10 @@
 use super::{
-    support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec,
-    NestedStdin, Outcome, VfsAccess, VfsPoll,
+    support, AccessMode, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec,
+    NestedStdin, Outcome, Req, VfsAccess, VfsPoll, Wait,
 };
 use crate::fiber::BYTE_CHUNK;
 use crate::limits::I_STRING_LENGTH;
-use crate::mem::Budget;
+use crate::mem::KChunks;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "time",
@@ -18,27 +18,13 @@ const MODE_POSIX: u8 = 1;
 const MODE_VERBOSE: u8 = 2;
 const MODE_FORMAT: u8 = 3;
 
-#[derive(Clone, Copy)]
-struct TimeFrame {
-    start_ms: u64,
-    mode: u8,
-    append: bool,
-    has_out: bool,
-    writing: bool,
-    status: i32,
-}
-
-fn push_digits(out: &mut KBytes, mut n: u64, min_width: usize) -> Result<(), Fail> {
-    let mut buf = [b'0'; 20];
-    let (mut i, mut digits) = (buf.len(), 0usize);
-    loop {
-        i = i.saturating_sub(1);
-        if let Some(slot) = buf.get_mut(i) { *slot = b'0' + (n % 10) as u8; }
-        digits = digits.saturating_add(1);
-        n /= 10;
-        if n == 0 && digits >= min_width { break; }
+fn push_digits(out: &mut KBytes, n: u64, min_width: usize) -> Result<(), Fail> {
+    let mut buf = [0; 20];
+    let digits = support::fmt_u64(n, &mut buf);
+    for _ in digits.len()..min_width {
+        out.try_push(b'0')?;
     }
-    out.try_extend_from_slice(buf.get(i..).unwrap_or(b"0"))?;
+    out.try_extend_from_slice(digits)?;
     Ok(())
 }
 
@@ -121,26 +107,6 @@ fn render_report(mode: u8, elapsed_ms: u64, fmt: &[u8], cmd: &[u8], cap: u64, ou
     }
 }
 
-fn pack3(a: &[u8], b: &[u8], c: &[u8], budget: &Budget) -> Result<KBytes, Fail> {
-    let total = 12usize.saturating_add(a.len()).saturating_add(b.len()).saturating_add(c.len());
-    let mut out = KBytes::with_capacity_in(total, budget)?;
-    for part in [a, b, c] { out.try_extend_from_slice(&(part.len() as u32).to_le_bytes())?; }
-    out.try_extend_from_slice(a)?;
-    out.try_extend_from_slice(b)?;
-    out.try_extend_from_slice(c)?;
-    Ok(out)
-}
-
-fn unpack3(buf: &[u8]) -> (&[u8], &[u8], &[u8]) {
-    let len_at = |off: usize| -> usize {
-        buf.get(off..off + 4).and_then(|s| <[u8; 4]>::try_from(s).ok()).map_or(0, |b| u32::from_le_bytes(b) as usize)
-    };
-    let (l0, l1, l2) = (len_at(0), len_at(4), len_at(8));
-    let (p0, p1) = (12usize, 12usize.saturating_add(l0));
-    let (p2, p3) = (p1.saturating_add(l1), p1.saturating_add(l1).saturating_add(l2));
-    (buf.get(p0..p1).unwrap_or(b""), buf.get(p1..p2).unwrap_or(b""), buf.get(p2..p3).unwrap_or(b""))
-}
-
 #[inline(never)]
 fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
@@ -178,51 +144,59 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
         }
         cmd_args.try_push(core::mem::replace(arg, KBytes::new_in(&budget)))?;
     }
-    if out_idx.is_some() || need_cmd_str {
-        let out_file = out_idx.and_then(|k| args.get(k)).map(KBytes::as_slice).unwrap_or(b"");
-        let fmt = if final_mode == MODE_FORMAT { fmt_idx.and_then(|k| args.get(k)).map(KBytes::as_slice).unwrap_or(b"") } else { b"" };
-        ctx.fiber.script = Some(pack3(out_file, fmt, &cmd_str, &budget)?);
-        ctx.fiber.script_mode = 0;
-    }
-    let frame = TimeFrame {
-        start_ms: ctx.elapsed_ms(), mode: final_mode, append, has_out: out_idx.is_some(), writing: false, status: 0,
+    let mut take_arg = |idx: Option<usize>| {
+        let empty = KBytes::new_in(&budget);
+        idx.and_then(|i| args.get_mut(i)).map_or(empty, |arg| {
+            core::mem::replace(arg, KBytes::new_in(&budget))
+        })
+    };
+    let output = take_arg(out_idx);
+    let format = take_arg(fmt_idx.filter(|_| final_mode == MODE_FORMAT));
+    let frame = VfsAccess {
+        req: Req::Stat(false),
+        a: output, b: format, data: cmd_str, out: KChunks::new_in(&budget),
+        pos: ctx.fiber.elapsed_ms, next: 0, wait: Wait::Idle,
+        mode: AccessMode::Time { format_mode: final_mode, append },
     };
     let boxed = KBox::try_new_in(frame, &budget).map_err(|(_, e)| e)?;
     ctx.suspend(super::dyn_frame(boxed));
     Ok(CmdPoll::Request { argv: cmd_args, stdin: NestedStdin::Forward })
 }
 
-impl CmdFrame for TimeFrame {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if self.writing {
-            let Some(mut vfs) = ctx.fiber.time_vfs.take() else { return Ok(CmdPoll::Done(self.status)); };
-            return match vfs.poll(ctx, outcome)? {
-                VfsPoll::Pending(p) => { ctx.fiber.time_vfs = Some(vfs); Ok(p) }
-                VfsPoll::Ready(res) => { drop(res); Ok(CmdPoll::Done(self.status)) }
-            };
+pub(super) fn finish_report(
+    access: &mut VfsAccess,
+    ctx: &mut CmdCtx<'_>,
+    outcome: Option<Outcome<'_>>,
+    mode: u8,
+    append: bool,
+) -> Result<CmdPoll, Fail> {
+    let code = match outcome { Some(Outcome::CommandExit(c)) => c, _ => 0 };
+    let elapsed = ctx.fiber.elapsed_ms.saturating_sub(access.pos);
+    let mut report = KBytes::new_in(ctx.live_budget());
+    render_report(mode, elapsed, &access.b, &access.data, ctx.limits().vals[I_STRING_LENGTH], &mut report)?;
+    ctx.charge_work((report.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+    if !access.a.is_empty() {
+        *access = VfsAccess::write_all(ctx, &access.a, &report, append, true, None, None)?;
+        access.mode = AccessMode::TimeWrite(code);
+        return poll_report_write(access, ctx, None, code);
+    }
+    support::check_out_len(ctx, "time", report.len() as u64)?;
+    ctx.stderr(&report)?;
+    Ok(CmdPoll::Done(code))
+}
+
+pub(super) fn poll_report_write(
+    access: &mut VfsAccess,
+    ctx: &mut CmdCtx<'_>,
+    outcome: Option<Outcome<'_>>,
+    status: i32,
+) -> Result<CmdPoll, Fail> {
+    match access.poll(ctx, outcome)? {
+        VfsPoll::Pending(poll) => Ok(poll),
+        VfsPoll::Ready(result) => {
+            drop(result);
+            Ok(CmdPoll::Done(status))
         }
-        let code = match outcome { Some(Outcome::CommandExit(c)) => c, _ => 0 };
-        let elapsed = ctx.elapsed_ms().saturating_sub(self.start_ms);
-        let packed = ctx.fiber.script.take();
-        let (out_file, fmt, cmd_str) = unpack3(packed.as_deref().unwrap_or(b""));
-        let mut report = KBytes::new_in(ctx.live_budget());
-        render_report(self.mode, elapsed, fmt, cmd_str, ctx.limits().vals[I_STRING_LENGTH], &mut report)?;
-        ctx.charge_work((report.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
-        if self.has_out && !out_file.is_empty() {
-            let mut vfs = VfsAccess::write_all(ctx, out_file, &report, self.append, true, None, None)?;
-            return match vfs.poll(ctx, None)? {
-                VfsPoll::Pending(p) => {
-                    ctx.fiber.time_vfs = Some(vfs);
-                    self.writing = true;
-                    self.status = code;
-                    Ok(p)
-                }
-                VfsPoll::Ready(res) => { drop(res); Ok(CmdPoll::Done(code)) }
-            };
-        }
-        support::check_out_len(ctx, "time", report.len() as u64)?;
-        ctx.stderr(&report)?;
-        Ok(CmdPoll::Done(code))
     }
 }
 

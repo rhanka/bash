@@ -1,0 +1,24 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-8",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-d08-backslash",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed 'a a\\\\b' b.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "P-L13-8: a doubled backslash in text is one backslash"
+}

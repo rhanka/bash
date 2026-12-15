@@ -1,0 +1,8 @@
+{ "id": "l16a2/15-context-windows", "title": "gap of six equal lines merges while seven splits in unified and context", "tags": ["l16a2","diff","context","windows","-u","-c"], "cwd": "/"
+, "files": {"/base":"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n","/gap6":"1X\n2\n3\n4\n5\n6\n7\n8X\n9\n10\n","/gap7":"1X\n2\n3\n4\n5\n6\n7\n8\n9X\n10\n"}
+, "steps": [
+  {"script":"diff -u base gap6"},
+  {"script":"diff -c base gap6"},
+  {"script":"diff -u base gap7"},
+  {"script":"diff -c base gap7"}
+]}

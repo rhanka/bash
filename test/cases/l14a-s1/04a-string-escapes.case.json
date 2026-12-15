@@ -1,0 +1,19 @@
+{
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s1/04a-string-escapes",
+  "steps": [
+    {
+      "script": "awk 'BEGIN{print \"a\\tb\\nc\\rd\\be\\ff\\vg\\ah\\\\i\\\"j\"}'"
+    },
+    {
+      "script": "awk 'BEGIN{print \"\\101\\x42\\q\\x\\xZ\\x4\\x414\\777\\0Z\"}'"
+    },
+    {
+      "script": "awk 'BEGIN{print \"café ☃\"}'"
+    }
+  ],
+  "title": "string control escapes, octal and hex, unknown and bare hex escapes, NUL and Unicode"
+}

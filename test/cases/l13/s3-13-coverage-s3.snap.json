@@ -1,0 +1,97 @@
+{
+  "case": "l13/s3-13-coverage-s3",
+  "caseHash": "65567de189f06952b896ac2755a01b6b246ce47af1a91d736c0ba8e34ceab6cb",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:sed:-n",
+    "cmd:flag:sed:-i",
+    "cmd:flag:sed:-e",
+    "cmd:flag:sed:-e",
+    "cmd:flag:sed:-e",
+    "cmd:flag:sed:-e",
+    "cmd:flag:sed:-e",
+    "cmd:flag:sed:-e",
+    "cmd:flag:sed:-e",
+    "sed:cmd:readFile",
+    "sed:cmd:readFileLine",
+    "sed:cmd:writeFile",
+    "sed:cmd:writeFirstLine",
+    "sed:cmd:version",
+    "sed:cmd:printFilename",
+    "sed:cmd:print",
+    "sed:cmd:readFile",
+    "sed:cmd:readFileLine",
+    "sed:cmd:writeFile",
+    "sed:cmd:writeFirstLine",
+    "sed:cmd:version",
+    "sed:cmd:printFilename",
+    "sed:cmd:print",
+    "sed:cmd:readFile",
+    "sed:cmd:readFileLine",
+    "sed:cmd:writeFile",
+    "sed:cmd:writeFirstLine",
+    "sed:cmd:version",
+    "sed:cmd:printFilename",
+    "sed:cmd:print"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/w/a.txt": {
+      "content": {
+        "base64": "YS50eHQKb25lCngKeQp4CmEudHh0CnR3bwp4CnkKeQphLnR4dAp0aHJlZQp4CnkKCg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/w/o": {
+      "content": {
+        "base64": "b25lCm9uZQp0d28KdHdvCnRocmVlCnRocmVlCg=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

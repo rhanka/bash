@@ -1,0 +1,12 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/k=1": "from-k\n", "/w/-": "from-dash\n" },
+  "id": "l14a-s4/29a-literal-operands",
+  "steps": [
+    { "script": "awk '{ print FILENAME, FNR, NR, ARGC, $0 } END { print \"END:\", FILENAME, FNR, NR, ARGC }' - k=1", "stdin": "ignored\n" },
+    { "script": "awk 'BEGIN { print ARGC } { print FILENAME, $0 }' missing-op" },
+    { "script": "awk 'BEGIN { print ARGC } { print FILENAME, $0 }' missing=1" }
+  ],
+  "title": "literal operands - and k=1 with and without VFS files, raw FILENAME and ARGC"
+}
