@@ -1,0 +1,23 @@
+{
+  "id": "l9a2-s5-fix/invalid-duration",
+  "title": "timeout validates a supplied duration before reporting a missing command",
+  "cwd": "/work",
+  "steps": [
+    { "script": "timeout bad" },
+    { "script": "timeout -- bad" },
+    { "script": "timeout --" },
+    { "script": "timeout --foreground bad" },
+    { "script": "timeout --preserve-status bad" },
+    { "script": "timeout -s TERM bad" },
+    { "script": "timeout -sTERM bad" },
+    { "script": "timeout --signal TERM bad" },
+    { "script": "timeout --signal=TERM bad" },
+    { "script": "timeout -k 1 bad" },
+    { "script": "timeout -k1 bad" },
+    { "script": "timeout --kill-after 1 bad" },
+    { "script": "timeout --kill-after=1 bad" },
+    { "script": "timeout ''" },
+    { "script": "timeout --foreground 1" },
+    { "script": "timeout --foreground" }
+  ]
+}
