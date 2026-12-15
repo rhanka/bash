@@ -1,0 +1,16 @@
+{
+  "id": "fix-r6/exec-alias-fdvar-rebind",
+  "title": "a rejected exec alias is not re-read after a {var} redirection rebinds BASH_ALIAS_exec",
+  "tags": [
+    "l6a-3",
+    "fix-r6"
+  ],
+  "capture": {
+    "fs": true
+  },
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias exec='echo \"x'; exec {BASH_ALIAS_exec}>/fd; echo \"st=$?\"; echo \"v=$BASH_ALIAS_exec\""
+    }
+  ]
+}

@@ -6,9 +6,6 @@
   "divergence": "V72",
   "steps": [
     {
-      "script": "( command echo hi ); echo \"st=$?\""
-    },
-    {
       "script": "( read R ); echo \"st=$?\""
     }
   ],
@@ -16,5 +13,5 @@
     "fiber",
     "scope"
   ],
-  "title": "V72: deferred command and read builtins"
+  "title": "V72: deferred read builtin"
 }

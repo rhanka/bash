@@ -1,0 +1,11 @@
+{
+  "id": "fix-r5/exec-alias-lex-fallback",
+  "title": "a rejected exec alias falls back to the builtin and keeps its redirections persistent",
+  "tags": ["l6a-3", "fix-r5"],
+  "capture": {"fs": true},
+  "steps": [
+    {"script": "shopt -s expand_aliases; alias exec='echo \"x'; exec >/out; echo outside"},
+    {"script": "shopt -s expand_aliases; alias exec='echo alias'; exec >/out2; echo after; cat /out2"},
+    {"script": "shopt -s expand_aliases; alias exec='echo \"x'; exec 3>/out3; echo three >&3; echo plain"}
+  ]
+}

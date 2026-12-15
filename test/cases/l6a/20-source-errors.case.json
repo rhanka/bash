@@ -1,0 +1,14 @@
+{
+  "id": "l6a/20-source-errors",
+  "title": "source errors",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/w/.keep":"","/w/bad.sh":"if then\n","/w/f":"x","/w/sub/k":""},
+  "steps": [
+    {"script":"source; echo $?; .; echo $?; source --; echo $?; . --; echo $?","cwd":"/w"},
+    {"script":"source -x; echo $?","cwd":"/w"},
+    {"script":"source /nosuch.sh; echo $?; source ./sub; echo $?; source /w/f/child; echo $?","cwd":"/w"},
+    {"script":"source ./bad.sh; echo after:$?","cwd":"/w"}
+  ]
+}

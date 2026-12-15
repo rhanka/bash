@@ -195,6 +195,7 @@ pub enum Fail {
     SourceDepth(u64),
     EvalDepth { trap: bool, cap: u64 },
     SourceBytes(u64),
+    ProgramLimit { name: KBytes, index: usize },
     LexerFatal { line: u32, msg: KBytes },
     Elements,
     Arguments,
@@ -247,6 +248,7 @@ impl Fail {
             | Self::SourceDepth(_)
             | Self::EvalDepth { .. }
             | Self::SourceBytes(_)
+            | Self::ProgramLimit { .. }
             | Self::Elements
             | Self::Arguments
             | Self::CommandCount
@@ -297,6 +299,8 @@ pub(crate) enum Pending {
     Glob,
     /// The content of a host-mount file for a `<` redirection.
     RedirRead,
+    SourceRead,
+    ScriptRead,
     #[allow(dead_code)]
     Test(u8, u64),
 }
@@ -1623,7 +1627,7 @@ impl Fiber {
             }
             Pending::ResolveStat => return self.complete_resolve(o),
             Pending::Glob => return self.complete_glob(o).map_err(CompleteError::Fail),
-            Pending::RedirRead => self.complete_read(o).map_err(CompleteError::Fail)?,
+            Pending::RedirRead | Pending::SourceRead | Pending::ScriptRead => self.complete_read(o).map_err(CompleteError::Fail)?,
             Pending::Kernel | Pending::Redirect => return Err(CompleteError::BadOutcome),
             Pending::Test(code, aux) => return self.complete_test(code, aux, o),
         }
@@ -1662,6 +1666,7 @@ impl Fiber {
     fn end_fail(&mut self, fail: Fail) -> Step {
         let lim = self.shell.lim.vals;
         let mut text = Diagnostic::new();
+        let runtime_depth = matches!(fail, Fail::SourceDepth(_) | Fail::EvalDepth { trap: false, .. });
         let label = match fail {
             Fail::Output => {
                 text.push(b"bash: ");
@@ -1699,6 +1704,21 @@ impl Fiber {
                 text.push_u64(cap);
                 text.push(b") exceeded, increase executionLimits.maxSourceDepth\n");
                 "maxSourceDepth"
+            }
+            Fail::ProgramLimit { name, index } => {
+                text.push(b": ");
+                if index == array::I_SOURCE_DEPTH {
+                    text.push(b"maximum nesting depth (");
+                    text.push_u64(lim[index]);
+                    text.push(b") exceeded, increase executionLimits.maxSourceDepth\n");
+                } else {
+                    text.push(if index == I_STRING_LENGTH { b"string length" } else { b"script input size" });
+                    text.push(b" limit exceeded (");
+                    text.push_u64(lim[index]);
+                    text.push(b" bytes)\n");
+                }
+                self.finish_msg(126, Status::LimitExceeded, Some(limits::name_of(limits::id_of_index(index))), false, &[b"bash: ", &name, text.bytes()]);
+                return self.done_step();
             }
             Fail::SourceBytes(cap) => {
                 text.push_lim(b"script input size", cap, b" bytes)");
@@ -1865,7 +1885,7 @@ impl Fiber {
             text.push(label.as_bytes());
             text.push(b" exceeded\n");
         }
-        self.finish_msg(126, Status::LimitExceeded, Some(label), true, &[text.bytes()]);
+        self.finish_msg(126, Status::LimitExceeded, Some(label), !runtime_depth, &[text.bytes()]);
         self.done_step()
     }
 
