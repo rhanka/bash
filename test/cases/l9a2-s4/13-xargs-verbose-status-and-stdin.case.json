@@ -1,0 +1,46 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s4/13-xargs-verbose-status-and-stdin",
+  "steps": [
+    {
+      "script": "printf 'plain\\0a b\\0\"q\"\\0s\\\\b\\0$v\\0`cmd`\\0' | xargs -0 -t printf '[%s]'"
+    },
+    {
+      "script": "printf \"a'b\\0*\\0?\\0[x]\\0(p)\\0{k}\\0<r\\0>w\\0p|q\\0a&b\\0s;t\\0!n\\0~t\\0#c\\0a=b\\0p%%q\\0a@b\\0a+b\\0a-b\\0a_b\\0a.b\\0a/b\\0a:b\\0a,b\\0x\\ty\\0\" | xargs -0 --verbose printf '[%s]'"
+    },
+    {
+      "script": "printf 'k\\n' | xargs -I {} -t printf '[%s]' '' {} 'a b' ''; echo"
+    },
+    {
+      "script": "printf 'z\\n' | xargs -0rt echo; printf 'z\\n' | xargs -tr0 echo; printf 'a' | xargs -t echo -n -0"
+    },
+    {
+      "script": "printf '1\\n0\\n' | xargs -n 1 sh -c 'exit \"$1\"' _; echo \"st1=$?\"; printf '1\\n7\\n0\\n' | xargs -n 1 sh -c 'exit \"$1\"' _; echo \"st2=$?\"; printf '255\\n0\\n' | xargs -n 1 sh -c 'exit \"$1\"' _; echo \"st3=$?\""
+    },
+    {
+      "script": "printf 'nosuch\\necho\\n' | xargs -n 1 -I CMD CMD ok; echo \"st4=$?\"; printf 'a\\n' | xargs ./run; echo \"st5=$?\"; printf 'a\\n' | xargs ./missing; echo \"st6=$?\""
+    },
+    {
+      "script": "printf 'a b' | xargs -; echo \"dash=$?\"; printf 'one\\ntwo\\n' | xargs -n 1 sh -c 'printf \"arg=%s stdin=[%s]\\n\" \"$1\" \"$(cat)\"' _"
+    },
+    {
+      "script": "printf '1\\n2\\n' | xargs -d '\\n' -n 1 -I {} -t -r sh -c 'echo \"$1\"' _; printf 'a\\0' | xargs -0 echo"
+    }
+  ],
+  "tags": [
+    "s4",
+    "xargs",
+    "coverage"
+  ],
+  "title": "xargs -t/--verbose quoting class, clusters, last nonzero statuses, empty child stdin and coverage"
+}

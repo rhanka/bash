@@ -1,0 +1,48 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s4/16-xargs-delim-partial-matches",
+  "steps": [
+    {
+      "script": "printf 'a::aa:::a' | xargs -d '::' -n 1 printf '[%s]\\n'"
+    },
+    {
+      "script": "printf '::::::::' | xargs -d ':::' -n 1 printf '{%s}'"
+    },
+    {
+      "script": "printf ':::::::x::::x' | xargs -d ':::x' -n 1 printf '<%s>\\n'"
+    },
+    {
+      "script": "printf 'abababad' | xargs -d 'abababab' echo pre"
+    },
+    {
+      "script": "printf 'abababab' | xargs -d 'abab' -n 1 printf '(%s)'"
+    },
+    {
+      "script": "printf 'xxxxxxxxxxx' | xargs -d 'xxx' -n 1 printf '[%s]\\n'"
+    },
+    {
+      "script": "printf 'a:::b::c' | xargs -d '::::' -n 1 printf '(%s)'"
+    },
+    {
+      "script": "printf 'one two three' | xargs -d 'two' echo pre"
+    },
+    {
+      "script": "printf 'k:kk:::k' | xargs -d ':::' -t printf '%s\\n'"
+    },
+    {
+      "script": "printf 'aXbXXc' | xargs -d 'XX' -I {} echo '<{}>'"
+    },
+    {
+      "script": "printf 'x' | xargs -d 'xx' echo solo; printf 'abc' | xargs -d 'abc' echo tail; echo \"s=$?\""
+    }
+  ],
+  "tags": [
+    "s4",
+    "xargs",
+    "fix-r1"
+  ],
+  "title": "xargs multi-character -d delimiters with repeated partial matches"
+}
