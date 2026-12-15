@@ -1,6 +1,6 @@
 {
   "case": "l6a/54-div-fdentry-read-permissions",
-  "caseHash": "f045e8a03cf886aee39052e2bb46ba72bfe5124740bd3161fc213292ef66a4be",
+  "caseHash": "a1d57350f3a879967eee1362eb2923cd7f10142bdaf6528fa2109a51ff652b35",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",

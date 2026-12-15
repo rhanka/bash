@@ -18,7 +18,7 @@ impl Fiber {
         for f in self.vm.frames.iter().rev() {
             match f {
                 Frame::PipelineEnd { in_cond, negated, .. } => return *in_cond || *negated,
-                Frame::StageEnd(e) => return e.in_cond, Frame::SubstEnd(_) | Frame::ScriptEnd(_) => return false, _ => {}
+                Frame::StageEnd(e) => return e.in_cond, Frame::SubstEnd(_) | Frame::ScriptEnd(_) | Frame::Nested { .. } => return false, _ => {}
             }
         }
         false
@@ -128,6 +128,9 @@ impl Fiber {
             Fail::LexerFatal { line, msg } if catch => {
                 let l = number(i64::from(line));
                 self.diag(&[b"line ", l.bytes(), b": ", &msg], 2)?; self.finish_scope_fail(2)
+            }
+            Fail::DeferredSyntax(msg) if catch => {
+                self.diag(&[b"syntax error: Parse error at 1:1: ", &msg], 2)?; self.finish_scope_fail(2)
             }
             other => Err(other),
         }

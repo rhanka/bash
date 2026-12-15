@@ -44,10 +44,9 @@ impl LineScan {
         Self { idx: 0, chunk: 0, off: 0, line: KBytes::new_in(budget) }
     }
 
-    /// Gives the line buffer back (rule R10: `sed` releases its state by hand).
+    /// Gives the line buffer and its budget handle back (rule R10: `sed` releases by hand).
     pub(crate) fn release(&mut self) {
-        self.line.clear();
-        self.line.shrink_to_fit();
+        self.line.release();
     }
 
     fn take_line(&mut self, ctx: &CmdCtx<'_>, operand: Option<usize>, newline: bool) -> LineOut {

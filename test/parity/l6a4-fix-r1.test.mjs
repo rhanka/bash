@@ -1,6 +1,6 @@
 // L6a-4 fix round 1: scalar destinations converted into arrays by `read`/`mapfile`.
 // The recorded cases pin the `3.6.0` shape of the stream-array conversion (a hidden scalar beside the
-// array is the authority's own behaviour, V89's sibling). The direct assertion covers the subscript
+// array is the authority's own behaviour, V101's sibling). The direct assertion covers the subscript
 // conversion instead: a nameref to `a[2]` is resolved in the kernel (P-L6a-6), so the conversion there
 // follows the assignment rule and drops the scalar it seeded element 0 from.
 import assert from "node:assert/strict";

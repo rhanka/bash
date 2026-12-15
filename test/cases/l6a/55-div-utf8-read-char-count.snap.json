@@ -1,6 +1,6 @@
 {
   "case": "l6a/55-div-utf8-read-char-count",
-  "caseHash": "35a9d0a1d548448cd1511e24e3525a013d9e0fc8c2566223b2b65d40b7532530",
+  "caseHash": "1327ac5cdaf2115e27458f0754d0ab7ecef7289b050cf5b6186c3e109615b8e8",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",

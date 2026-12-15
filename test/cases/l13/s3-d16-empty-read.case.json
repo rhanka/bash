@@ -1,0 +1,24 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-d16-empty-read",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": ": > e; sed 'r e' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "r of an empty file",
+  "divergence": "P-L13-16"
+}

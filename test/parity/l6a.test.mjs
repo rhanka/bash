@@ -228,7 +228,7 @@ test("L6a-4 scalar read updates an existing array's first element", async () => 
   assert.deepEqual(await run(script), ["[x|x|keep|2]\n[p|q|2]\n[y|y|2|3]\n", "", 0]);
 });
 
-test("l6a/38-mapfile-errors (V90): an origin whose last index passes MAX_SAFE_INT is rejected", async () => {
+test("l6a/38-mapfile-errors (V102): an origin whose last index passes MAX_SAFE_INT is rejected", async () => {
   // The safe bound is the last assigned index, so origin + records - 1 must stay within it.
   assert.deepEqual(
     await run('a=(keep); mapfile -t -O 9007199254740990 a <<< x; echo "s:$?:n:${#a[@]}:last:${a[9007199254740990]-u}:first:${a[0]-u}"'),

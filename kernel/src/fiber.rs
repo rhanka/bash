@@ -44,7 +44,8 @@ use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
 use fdtab::{FdEntry, FdTable};
 use trap::Traps;
 pub(crate) use expand::BYTE_CHUNK;
-use syntax::{utf16_len, Ast};
+pub(crate) fn utf16_len(bytes: &[u8]) -> u64 { syntax::utf16_len(bytes) }
+use syntax::Ast;
 use vm::{ResolveOutcome, Vm};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -418,7 +419,8 @@ pub struct Fiber {
     stdout_bytes: bool,
     stderr: KChunks,
     stderr_tail: KBytes,
-    script: Option<KBytes>,
+    pub(crate) script: Option<KBytes>,
+    pub(crate) script_mode: u8,
     vm: Vm,
     pub(crate) active: Option<KBox<dyn CmdFrame>>,
     #[cfg(feature = "test-commands")]
@@ -493,6 +495,7 @@ pub struct Opts<'a> {
 
 impl Drop for Fiber {
     fn drop(&mut self) {
+        self.release_frame();
         self.host_unwait();
     }
 }
@@ -606,6 +609,7 @@ impl Fiber {
             args,
             raw_script: o.raw_script,
             script: Some(script),
+            script_mode: 0,
             active: None,
             #[cfg(feature = "test-commands")]
             active_test: None,
@@ -1517,6 +1521,17 @@ impl Fiber {
         self.active.is_some()
     }
 
+    /// Hands the suspended frame's buffers back before the fibre discards a frame it will never
+    /// resume again (a reset or a cancellation through `finish`, and the fibre's own drop). A
+    /// frame that keeps its buffers in `ManuallyDrop` to stay off the R10 drop-glue count relies
+    /// on this.
+    #[inline(never)]
+    fn release_frame(&mut self) {
+        if let Some(frame) = self.active.as_mut() {
+            frame.release();
+        }
+    }
+
     #[inline(never)]
     fn resume_command(&mut self, outcome: Option<Outcome<'_>>) -> Result<Option<Step>, Fail> {
         #[cfg(feature = "test-commands")]
@@ -1557,7 +1572,7 @@ impl Fiber {
                 return Ok(None);
             }
             CmdPoll::Request { argv, stdin } => {
-                self.park_nested(frame, argv, stdin)?;
+                self.park_request(Some(frame), argv, stdin)?;
                 return Ok(None);
             }
             poll => {
@@ -1937,6 +1952,7 @@ impl Fiber {
         self.opts = ShellOpts::default();
         self.shopt = ShoptOpts::default();
         self.script = None;
+        self.release_frame();
         self.active = None;
         #[cfg(feature = "test-commands")]
         {

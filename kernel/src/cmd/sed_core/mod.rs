@@ -29,6 +29,8 @@ pub(crate) struct Sub {
     pub(crate) global: bool,
     pub(crate) nth: Option<u64>,
     pub(crate) print: bool,
+    /// Index in the file table of the `w` flag destination (`u32::MAX` when absent).
+    pub(crate) write: u32,
 }
 
 /// The two sets of a `y` command, as ranges in the program arena (§5.2).
@@ -71,6 +73,14 @@ pub(crate) enum Op {
     Translit(Translit),
     Number,
     List,
+    /// `r` (the whole file) or `R` (one line per execution) of a file table entry.
+    ReadFile { file: u32, all: bool },
+    /// `w` (the pattern space) or `W` (its first line) to a file table entry.
+    WriteFile { file: u32, first: bool },
+    /// `F`: the operand as typed, `-` for standard input.
+    PrintFile,
+    /// `v`: accepted, does nothing.
+    Version,
 }
 
 #[derive(Clone, Copy)]
@@ -91,6 +101,8 @@ pub(crate) struct Program {
     /// order. Commands hold ranges into it, so `Op` stays a plain `Copy` value.
     pub(crate) text: KBytes,
     pub(crate) icase: KVec<bool>,
+    /// The `r`, `R`, `w`, `W` and `s///w` names, deduplicated in parse order (§4.2).
+    pub(crate) files: KVec<KBytes>,
     pub(crate) slots: usize,
     /// Some address or `s` uses the empty regex.
     pub(crate) needs_empty: bool,
@@ -102,7 +114,8 @@ impl Program {
     pub(crate) fn empty(b: &Budget) -> Self {
         Self {
             cmds: KVec::new_in(b), pats: KVec::new_in(b), text: KBytes::new_in(b),
-            icase: KVec::new_in(b), slots: 0, needs_empty: false, quiet: false,
+            icase: KVec::new_in(b), files: KVec::new_in(b), slots: 0, needs_empty: false,
+            quiet: false,
         }
     }
 
@@ -112,16 +125,14 @@ impl Program {
         self.text.get(start..start.saturating_add(range.1 as usize)).unwrap_or(b"")
     }
 
-    /// Gives every owned buffer back (rule R10: the frame releases its state by hand).
+    /// Gives every owned buffer back, budget handles included (rule R10: the frame
+    /// releases its state by hand and forgets this value).
     pub(crate) fn release(&mut self) {
-        self.cmds.clear();
-        self.cmds.shrink_to_fit();
-        self.pats.clear();
-        self.pats.shrink_to_fit();
-        self.text.clear();
-        self.text.shrink_to_fit();
-        self.icase.clear();
-        self.icase.shrink_to_fit();
+        self.cmds.release();
+        self.pats.release();
+        self.text.release();
+        self.icase.release();
+        self.files.release();
     }
 }
 
