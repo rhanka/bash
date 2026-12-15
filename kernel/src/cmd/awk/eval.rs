@@ -1,57 +1,64 @@
 //! AWK scalar values, record state, FS splitting, regex ops, and rule execution.
 use super::regex;
 use super::{
-    push_u64, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program, Res, Stmt, UnOp,
-    VAR_ARGC, VAR_FILENAME, VAR_FNR, VAR_FS, VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS,
-    VAR_RLENGTH, VAR_RSTART, VAR_SUBSEP,
+    pack_u64, push_u64, raw_limit, unpack_u64, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program,
+    Res, Stmt, UnOp, VAR_ARGC, VAR_FILENAME, VAR_FNR, VAR_FS, VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS,
+    VAR_ORS, VAR_RLENGTH, VAR_RSTART,
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
+use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
 use crate::util::bytes_in;
 use core::cmp::Ordering;
 
+#[derive(Clone, Copy)]
 pub(crate) enum Val {
     Uninit,
     Num(f64),
-    Str(KBytes),
+    Str(u32),
+    Lit(u32),
+    Rec(u32, u32),
 }
 
-impl Val {
-    fn try_clone(&self, budget: &Budget) -> Res<Self> {
-        Ok(match self {
-            Self::Uninit => Self::Uninit,
-            Self::Num(n) => Self::Num(*n),
-            Self::Str(s) => Self::Str(bytes_in(s.as_slice(), budget).map_err(Fail::Mem)?),
-        })
+fn raw_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], v: Val) -> Option<&'a [u8]> {
+    match v {
+        Val::Str(id) => Some(pool[id as usize].as_slice()),
+        Val::Lit(id) => Some(strs[id as usize].as_slice()),
+        Val::Rec(s, e) => rec0.get(s as usize..e as usize),
+        Val::Uninit | Val::Num(_) => None,
     }
 }
 
-fn to_num(v: &Val) -> f64 {
+fn val_num_slice<'a>(n: f64, budget: &Budget, buf: &'a mut KBytes) -> Res<&'a [u8]> {
+    let s = f64_to_js_text(n, budget).map_err(Fail::Mem)?;
+    buf.clear(); buf.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem)?;
+    Ok(buf.as_slice())
+}
+
+fn val_slice<'a>(pool: &'a [KBytes], rec0: &'a [u8], strs: &'a [KBytes], budget: &Budget, v: Val, buf: &'a mut KBytes) -> Res<&'a [u8]> {
+    if let Some(s) = raw_slice(pool, rec0, strs, v) { return Ok(s); }
+    match v {
+        Val::Uninit => Ok(b""),
+        Val::Num(n) => val_num_slice(n, budget, buf),
+        _ => Ok(b""),
+    }
+}
+
+fn to_num(st: &State, prog: &Program, v: Val) -> f64 {
     match v {
         Val::Uninit => 0.0,
-        Val::Num(n) => *n,
-        Val::Str(s) => parse_f64_prefix(s.as_slice()).unwrap_or(0.0),
+        Val::Num(n) => n,
+        _ => raw_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), v).and_then(parse_f64_prefix).unwrap_or(0.0),
     }
 }
 
-fn to_bytes(v: &Val, budget: &Budget) -> Res<KBytes> {
-    match v {
-        Val::Uninit => Ok(KBytes::new_in(budget)),
-        Val::Str(s) => bytes_in(s.as_slice(), budget).map_err(Fail::Mem),
-        Val::Num(n) => {
-            let s = f64_to_js_text(*n, budget).map_err(Fail::Mem)?;
-            bytes_in(s.as_bytes(), budget).map_err(Fail::Mem)
-        }
-    }
-}
-
-fn is_truthy(v: &Val) -> bool {
+fn is_truthy(st: &State, prog: &Program, v: Val) -> bool {
     match v {
         Val::Uninit => false,
-        Val::Num(n) => *n != 0.0,
-        Val::Str(s) => !s.is_empty() && s.as_slice() != b"0",
+        Val::Num(n) => n != 0.0,
+        _ => raw_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), v).is_some_and(|s| !s.is_empty() && s != b"0"),
     }
 }
 
@@ -96,11 +103,12 @@ fn cmp_utf16(a: &[u8], b: &[u8]) -> Ordering {
     }
 }
 
-fn cmp_vals(op: BinOp, a: &Val, b: &Val, budget: &Budget) -> Res<bool> {
-    let as_num = |v: &Val| match v {
-        Val::Num(n) => Some(*n),
-        Val::Str(s) if is_numeric_text(s.as_slice()) => Some(parse_f64_prefix(s.as_slice()).unwrap_or(0.0)),
-        _ => None,
+#[inline(never)]
+fn cmp_vals(op: BinOp, st: &mut State, prog: &Program, a: Val, b: Val) -> Res<bool> {
+    let as_num = |v: Val| match v {
+        Val::Num(n) => Some(n),
+        _ => raw_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), v)
+            .filter(|s| is_numeric_text(s)).map(|s| parse_f64_prefix(s).unwrap_or(0.0)),
     };
     if let (Some(na), Some(nb)) = (as_num(a), as_num(b)) {
         return Ok(match op {
@@ -108,13 +116,12 @@ fn cmp_vals(op: BinOp, a: &Val, b: &Val, budget: &Budget) -> Res<bool> {
             BinOp::Ne => na != nb, BinOp::Ge => na >= nb, _ => na > nb,
         });
     }
-    let (sa, sb) = (to_bytes(a, budget)?, to_bytes(b, budget)?);
-    let ord = cmp_utf16(sa.as_slice(), sb.as_slice());
-    Ok(match op {
-        BinOp::Lt => ord == Ordering::Less, BinOp::Le => ord != Ordering::Greater,
-        BinOp::Eq => ord == Ordering::Equal, BinOp::Ne => ord != Ordering::Equal,
-        BinOp::Ge => ord != Ordering::Less, _ => ord == Ordering::Greater,
-    })
+    let xa = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, a, &mut st.tmp_a)?;
+    let xb = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, b, &mut st.tmp_b)?;
+    let ord = cmp_utf16(xa, xb);
+    let mask = match op { BinOp::Lt => 1u8, BinOp::Eq => 2, BinOp::Le => 3, BinOp::Gt => 4, BinOp::Ne => 5, _ => 6 };
+    let bit = match ord { Ordering::Less => 1u8, Ordering::Equal => 2, Ordering::Greater => 4 };
+    Ok((mask & bit) != 0)
 }
 
 const LN2_HI: f64 = 0.6931471803691238;
@@ -189,160 +196,310 @@ enum Task {
     IncField(bool, bool), CommaNext(u32),
 }
 
-fn pop_v(vals: &mut KVec<Val>) -> Res<Val> {
-    vals.pop().ok_or(Fail::Mem(MemError::Overflow))
+#[derive(Clone, Copy)]
+pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64 }
+impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX } } }
+impl RunLimits {
+    pub(crate) fn from_limits(lim: &Resolved) -> Self {
+        Self { max_iters: lim.vals[7], max_elems: lim.vals[I_ARRAY_ELEMENTS], max_str: lim.vals[I_STRING_LENGTH], max_out: lim.vals[I_OUTPUT_SIZE] }
+    }
 }
 
-struct State<'a> {
-    budget: &'a Budget,
-    prog: &'a Program,
-    vars: KVec<Val>,
+pub(crate) struct State {
+    budget: Budget,
+    pub(crate) vars: KVec<Val>,
     rec0: KBytes,
-    fields: KVec<(u32, u32)>,
-    lit_re: KVec<Option<Option<CompiledRegex>>>,
-    dyn_re: Option<(KBytes, Option<CompiledRegex>)>,
-    fs_re: Option<(KBytes, Option<CompiledRegex>)>,
-    out: KBytes,
-    err: Option<(i32, KBytes)>,
+    fields: KVec<u64>,
+    lit_re: KVec<CompiledRegex>,
+    lit_re_idx: KVec<u32>,
+    dyn_re: KVec<CompiledRegex>,
+    dyn_pat: KBytes,
+    dyn_set: bool,
+    fs_re: KVec<CompiledRegex>,
+    fs_pat: KBytes,
+    fs_set: bool,
+    range_on: KBytes,
+    vals: KVec<Val>,
+    tasks: KVec<Task>,
+    print_vals: KVec<Val>,
+    str_pool: KVec<KBytes>,
+    str_rc: KVec<u32>,
+    str_free: KVec<u32>,
+    tmp_spans: KVec<u64>,
+    tmp_rec: KBytes,
+    tmp_a: KBytes,
+    tmp_b: KBytes,
+    pub(crate) out: KBytes,
+    pub(crate) err_msg: KBytes,
+    pub(crate) err_code: i32,
+    limits: RunLimits,
+    recs: u64,
 }
 
 fn cached_regex<'a>(
-    slot: &'a mut Option<(KBytes, Option<CompiledRegex>)>,
+    re_slot: &'a mut KVec<CompiledRegex>,
+    pat_slot: &mut KBytes,
+    set: &mut bool,
     pat: &[u8],
     budget: &Budget,
-) -> Res<&'a mut Option<CompiledRegex>> {
-    if slot.as_ref().map_or(true, |(k, _)| k.as_slice() != pat) {
-        let re = regex::compile_awk(pat, budget)?;
-        *slot = Some((bytes_in(pat, budget).map_err(Fail::Mem)?, re));
+) -> Res<Option<&'a mut CompiledRegex>> {
+    if !*set || pat_slot.as_slice() != pat {
+        re_slot.clear();
+        pat_slot.clear();
+        pat_slot.try_extend_from_slice(pat).map_err(Fail::Mem)?;
+        *set = true;
+        if let Some(re) = regex::compile_awk(pat, budget)? {
+            re_slot.try_push(re).map_err(Fail::Mem)?;
+        }
     }
-    match slot {
-        Some((_, re)) => Ok(re),
-        None => Err(Fail::Mem(MemError::Overflow)),
+    Ok(re_slot.get_mut(0))
+}
+
+#[inline(never)]
+fn field_limit(max_e: u64, budget: &Budget) -> Fail {
+    raw_limit(budget, b"awk: field element", max_e, false, "maxArrayElements")
+}
+
+fn push_span(fields: &mut KVec<u64>, a: usize, b: usize, max_e: u64, budget: &Budget) -> Res<()> {
+    if (fields.len() as u64) >= max_e { return Err(field_limit(max_e, budget)); }
+    fields.try_push(pack_u64(a as u32, b as u32)).map_err(Fail::Mem)
+}
+
+fn push_out(out: &mut KBytes, s: &[u8], max_out: u64) -> Res<()> {
+    if (out.len() as u64).saturating_add(s.len() as u64) > max_out { return Err(Fail::Output); }
+    out.try_extend_from_slice(s).map_err(Fail::Mem)
+}
+
+fn check_str(len: usize, max_str: u64, budget: &Budget) -> Res<()> {
+    if (len as u64) > max_str {
+        return Err(raw_limit(budget, b"awk: awk: string concatenation size", max_str, true, "maxStringLength"));
+    }
+    Ok(())
+}
+
+/// The float-precision row ends in `digits`, so it does not fit the shared `bytes` builder.
+fn float_precision_limit(budget: &Budget, limit: &'static str) -> Fail {
+    match bytes_in(b"awk: printf floating-point precision limit exceeded (100 digits)", budget) {
+        Ok(text) => Fail::RawLimit { text, limit },
+        Err(m) => Fail::Mem(m),
     }
 }
 
-fn push_span(fields: &mut KVec<(u32, u32)>, a: usize, b: usize) -> Res<()> {
-    fields.try_push((a as u32, b as u32)).map_err(Fail::Mem)
-}
+#[inline(never)]
+pub(crate) fn rel_bytes(b: &mut KBytes) { b.clear(); b.shrink_to_fit(); }
 
-impl<'a> State<'a> {
-    fn match_lit(&mut self, rid: u32, hay: Option<&[u8]>) -> Res<bool> {
-        let idx = rid as usize;
-        if self.lit_re[idx].is_none() {
-            self.lit_re[idx] = Some(regex::compile_awk(self.prog.regexes[idx].as_slice(), self.budget)?);
-        }
-        let target = hay.unwrap_or(self.rec0.as_slice());
-        match &mut self.lit_re[idx] {
-            Some(Some(re)) => regex::is_match(re, target, self.budget),
-            _ => Ok(false),
+impl State {
+    #[inline(never)]
+    pub(crate) fn idle(budget: &Budget) -> Self {
+        Self {
+            budget: budget.clone(), vars: KVec::new_in(budget), rec0: KBytes::new_in(budget),
+            fields: KVec::new_in(budget), lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget),
+            dyn_re: KVec::new_in(budget), dyn_pat: KBytes::new_in(budget), dyn_set: false,
+            fs_re: KVec::new_in(budget), fs_pat: KBytes::new_in(budget), fs_set: false,
+            range_on: KBytes::new_in(budget), vals: KVec::new_in(budget), tasks: KVec::new_in(budget), print_vals: KVec::new_in(budget),
+            str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
+            tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget), tmp_b: KBytes::new_in(budget),
+            out: KBytes::new_in(budget),
+            err_msg: KBytes::new_in(budget), err_code: 0, limits: RunLimits::default(), recs: 0,
         }
     }
-    fn match_dyn(&mut self, pat: &[u8], hay: &[u8]) -> Res<bool> {
-        match cached_regex(&mut self.dyn_re, pat, self.budget)? {
-            Some(re) => regex::is_match(re, hay, self.budget),
-            None => Ok(false),
+    pub(crate) fn release(&mut self) {
+        self.vars.clear(); self.vars.shrink_to_fit();
+        self.fields.clear(); self.fields.shrink_to_fit(); self.lit_re.clear(); self.lit_re.shrink_to_fit();
+        self.lit_re_idx.clear(); self.lit_re_idx.shrink_to_fit(); self.dyn_re.clear(); self.dyn_re.shrink_to_fit();
+        self.fs_re.clear(); self.fs_re.shrink_to_fit();
+        self.vals.clear(); self.vals.shrink_to_fit(); self.tasks.clear(); self.tasks.shrink_to_fit();
+        self.print_vals.clear(); self.print_vals.shrink_to_fit();
+        while let Some(mut s) = self.str_pool.pop() { rel_bytes(&mut s); core::mem::forget(s); }
+        self.str_pool.shrink_to_fit(); self.str_rc.clear(); self.str_rc.shrink_to_fit(); self.str_free.clear(); self.str_free.shrink_to_fit();
+        self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit();
+        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg] {
+            rel_bytes(b);
         }
+    }
+    fn alloc_slot(&mut self, bytes: &[u8]) -> Res<u32> {
+        let id = if let Some(ix) = self.str_free.pop() { ix } else {
+            let ix = u32::try_from(self.str_pool.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+            self.str_pool.try_push(KBytes::new_in(&self.budget)).map_err(Fail::Mem)?;
+            self.str_rc.try_push(0).map_err(Fail::Mem)?;
+            ix
+        };
+        let slot = &mut self.str_pool[id as usize];
+        slot.clear(); slot.try_extend_from_slice(bytes).map_err(Fail::Mem)?;
+        self.str_rc[id as usize] = 1;
+        Ok(id)
+    }
+    #[inline(never)]
+    fn free_slot(&mut self, id: u32) {
+        let rc = &mut self.str_rc[id as usize];
+        if *rc > 1 { *rc -= 1; } else if *rc == 1 { *rc = 0; self.str_pool[id as usize].clear(); let _ = self.str_free.try_push(id); }
+    }
+    #[inline(never)]
+    pub(crate) fn init(&mut self, prog: &Program, argc: f64, limits: RunLimits) -> Res<()> {
+        self.limits = limits; self.recs = 0; self.err_code = 0; self.out.clear(); self.err_msg.clear();
+        self.vars.clear(); self.lit_re_idx.clear(); self.range_on.clear();
+        self.str_free.clear();
+        for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
+        let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
+        for i in 0..prog.var_count as usize {
+            let v = match i {
+                0..=4 => Val::Str(self.alloc_slot(init_strs[i])?),
+                VAR_RSTART | VAR_NR | VAR_FNR | VAR_NF => Val::Num(0.0),
+                VAR_RLENGTH => Val::Num(-1.0),
+                VAR_ARGC => Val::Num(argc),
+                VAR_FILENAME => Val::Str(self.alloc_slot(b"")?),
+                _ => Val::Uninit,
+            };
+            self.vars.try_push(v).map_err(Fail::Mem)?;
+        }
+        for _ in 0..prog.regexes.len() { self.lit_re_idx.try_push(u32::MAX).map_err(Fail::Mem)?; }
+        for _ in 0..prog.rules.len() { self.range_on.try_push(0).map_err(Fail::Mem)?; }
+        Ok(())
+    }
+    #[inline(never)]
+    fn retain_val(&mut self, v: Val) -> Res<Val> {
+        match v {
+            Val::Str(id) => { self.str_rc[id as usize] += 1; Ok(v) }
+            Val::Rec(s, e) => {
+                let id = self.alloc_slot(b"")?;
+                if let Err(err) = self.str_pool[id as usize].try_extend_from_slice(self.rec0.as_slice().get(s as usize..e as usize).unwrap_or_default()) {
+                    self.free_slot(id);
+                    return Err(Fail::Mem(err));
+                }
+                Ok(Val::Str(id))
+            }
+            _ => Ok(v),
+        }
+    }
+    fn drop_val(&mut self, v: Val) { if let Val::Str(id) = v { self.free_slot(id); } }
+    // Pin one caller-owned value only when it is a record span. Every other value is
+    // already owned once and dropped once by its consumer, so retaining it would leak
+    // one pooled-string reference per operation.
+    fn pin_one(&mut self, v: Val) -> Res<Val> {
+        if matches!(v, Val::Rec(_, _)) { self.retain_val(v) } else { Ok(v) }
+    }
+    fn pin_recs(&mut self, vals: &mut [Val]) -> Res<()> {
+        for v in vals { *v = self.pin_one(*v)?; }
+        Ok(())
+    }
+    pub(crate) fn set_var_bytes(&mut self, vid: usize, bytes: &[u8]) -> Res<()> {
+        while self.vars.len() <= vid { self.vars.try_push(Val::Uninit).map_err(Fail::Mem)?; }
+        let old = self.vars[vid]; self.vars[vid] = Val::Str(self.alloc_slot(bytes)?); self.drop_val(old); Ok(())
+    }
+    pub(crate) fn set_filename(&mut self, name: &[u8]) -> Res<()> {
+        self.set_var_bytes(VAR_FILENAME, name)?;
+        self.vars[VAR_FNR] = Val::Num(0.0);
+        Ok(())
     }
     fn set_oob_err(&mut self) -> Res<()> {
         let (mut count, mut i, s) = (1u64, 0usize, self.rec0.as_slice());
         while i < s.len() { let (cp, len) = next_utf8_recovery(&s[i..]); count += if cp > 0xffff { 2 } else { 1 }; i += len; }
-        let mut msg = bytes_in(b"awk: start index out of bounds: ", self.budget).map_err(Fail::Mem)?;
-        push_u64(&mut msg, count)?;
-        msg.try_push(b'\n').map_err(Fail::Mem)?;
-        self.err = Some((2, msg));
+        self.err_msg.clear();
+        self.err_msg.try_extend_from_slice(b"awk: start index out of bounds: ").map_err(Fail::Mem)?;
+        push_u64(&mut self.err_msg, count)?;
+        self.err_msg.try_push(b'\n').map_err(Fail::Mem)?;
+        self.err_code = 2;
         Ok(())
     }
-    fn split_fields(&mut self) -> Res<()> {
+    fn split_fields(&mut self, prog: &Program, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         self.fields.clear();
+        let (b, max_e) = (self.budget.clone(), self.limits.max_elems);
         if !self.rec0.is_empty() {
-            let fs = to_bytes(&self.vars[VAR_FS], self.budget)?;
+            let fs = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &b, self.vars[VAR_FS], &mut self.tmp_a)?;
             if fs.is_empty() { return self.set_oob_err(); }
-            if fs.as_slice() == b" " {
-                let mut i = 0usize;
-                while i < self.rec0.len() {
-                    let (cp, len) = next_utf8_recovery(&self.rec0.as_slice()[i..]);
-                    if is_js_space(cp) { i += len; continue; }
-                    let start = i;
+            if fs == b" " {
+                let (s, mut i, mut in_w, mut start) = (self.rec0.as_slice(), 0usize, false, 0usize);
+                while i < s.len() {
+                    let (cp, len) = if s[i] < 0x80 { (s[i] as u32, 1) } else { next_utf8_recovery(&s[i..]) };
+                    if is_js_space(cp) {
+                        if in_w { push_span(&mut self.fields, start, i, max_e, &b)?; in_w = false; }
+                    } else if !in_w { start = i; in_w = true; }
                     i += len;
-                    while i < self.rec0.len() {
-                        let (cp2, len2) = next_utf8_recovery(&self.rec0.as_slice()[i..]);
-                        if is_js_space(cp2) { break; }
-                        i += len2;
-                    }
-                    push_span(&mut self.fields, start, i)?;
                 }
-            } else if let Some(re) = cached_regex(&mut self.fs_re, fs.as_slice(), self.budget)? {
-                let (mut last_end, mut search_at, mut noop) = (0usize, 0usize, |_: u64| Ok(()));
+                if in_w { push_span(&mut self.fields, start, s.len(), max_e, &b)?; }
+            } else if let Some(re) = cached_regex(&mut self.fs_re, &mut self.fs_pat, &mut self.fs_set, fs, &b)? {
+                let (mut last_end, mut search_at, mut werr) = (0usize, 0usize, None);
+                let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
                 loop {
                     let hay = self.rec0.as_slice();
                     if search_at > hay.len() { return self.set_oob_err(); }
-                    match re.find_at(hay, search_at, self.budget, &mut noop).map_err(|e| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Mem(MemError::Overflow) })? {
-                        None => { push_span(&mut self.fields, last_end, hay.len())?; break; }
-                        Some(sp) => {
+                    match re.find_at(hay, search_at, &b, &mut fwork) {
+                        Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                        Ok(None) => { push_span(&mut self.fields, last_end, hay.len(), max_e, &b)?; break; }
+                        Ok(Some(sp)) => {
                             search_at = if sp.end > sp.start { sp.end }
                                 else if sp.end == hay.len() { hay.len() + 1 }
                                 else { sp.end + next_utf8_recovery(&hay[sp.end..]).1 };
-                            push_span(&mut self.fields, last_end, sp.start)?;
+                            push_span(&mut self.fields, last_end, sp.start, max_e, &b)?;
                             last_end = sp.end;
                         }
                     }
                 }
             } else {
-                let sep = fs.as_slice();
                 let mut start = 0usize;
-                while let Some(pos) = self.rec0.as_slice()[start..].windows(sep.len()).position(|w| w == sep) {
-                    push_span(&mut self.fields, start, start + pos)?;
-                    start += pos + sep.len();
+                while let Some(pos) = self.rec0.as_slice()[start..].windows(fs.len()).position(|w| w == fs) {
+                    push_span(&mut self.fields, start, start + pos, max_e, &b)?;
+                    start += pos + fs.len();
                 }
-                push_span(&mut self.fields, start, self.rec0.len())?;
+                push_span(&mut self.fields, start, self.rec0.len(), max_e, &b)?;
             }
         }
-        self.vars[VAR_NF] = Val::Num(self.fields.len() as f64);
+        let old = self.vars[VAR_NF]; self.vars[VAR_NF] = Val::Num(self.fields.len() as f64); self.drop_val(old);
         Ok(())
     }
-    fn rebuild_fields(&mut self, new_len: usize, replace: Option<(usize, &[u8])>) -> Res<()> {
-        let ofs = to_bytes(&self.vars[VAR_OFS], self.budget)?;
-        let mut new_rec = KBytes::new_in(self.budget);
-        let mut new_spans: KVec<(u32, u32)> = KVec::with_capacity_in(new_len, self.budget).map_err(Fail::Mem)?;
+    fn rebuild_fields(&mut self, prog: &Program, new_len: usize, replace_idx: Option<usize>) -> Res<()> {
+        let ofs = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_OFS], &mut self.tmp_b)?;
+        self.tmp_rec.clear(); self.tmp_spans.clear();
         for k in 0..new_len {
-            if k > 0 { new_rec.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
-            let s = u32::try_from(new_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-            match replace {
-                Some((idx, bytes)) if k == idx => new_rec.try_extend_from_slice(bytes).map_err(Fail::Mem)?,
-                _ => if let Some(&(fs, fe)) = self.fields.get(k) {
-                    new_rec.try_extend_from_slice(&self.rec0.as_slice()[fs as usize..fe as usize]).map_err(Fail::Mem)?;
+            if k > 0 { self.tmp_rec.try_extend_from_slice(ofs).map_err(Fail::Mem)?; }
+            let s = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+            match replace_idx {
+                Some(idx) if k == idx => self.tmp_rec.try_extend_from_slice(self.tmp_a.as_slice()).map_err(Fail::Mem)?,
+                _ => if let Some(&p) = self.fields.get(k) {
+                    let (fs, fe) = unpack_u64(p);
+                    self.tmp_rec.try_extend_from_slice(&self.rec0.as_slice()[fs as usize..fe as usize]).map_err(Fail::Mem)?;
                 }
             }
-            let e = u32::try_from(new_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-            new_spans.try_push((s, e)).map_err(Fail::Mem)?;
+            let e = u32::try_from(self.tmp_rec.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+            self.tmp_spans.try_push(pack_u64(s, e)).map_err(Fail::Mem)?;
         }
-        self.rec0 = new_rec;
-        self.fields = new_spans;
+        core::mem::swap(&mut self.rec0, &mut self.tmp_rec);
+        core::mem::swap(&mut self.fields, &mut self.tmp_spans);
         Ok(())
     }
-    fn read_field(&self, idx: f64) -> Res<Val> {
+    fn read_field(&self, idx: f64) -> Val {
         let t = f64_trunc(idx);
-        if t.is_nan() || t < 0.0 { return Ok(Val::Uninit); }
-        if t == 0.0 { return Ok(Val::Str(bytes_in(self.rec0.as_slice(), self.budget).map_err(Fail::Mem)?)); }
-        if t > (usize::MAX as f64) { return Ok(Val::Uninit); }
-        Ok(match self.fields.get((t as usize) - 1) {
-            Some(&(s, e)) => Val::Str(bytes_in(&self.rec0.as_slice()[s as usize..e as usize], self.budget).map_err(Fail::Mem)?),
-            None => Val::Uninit,
-        })
+        if t.is_nan() || t < 0.0 { return Val::Uninit; }
+        if t == 0.0 { return Val::Rec(0, self.rec0.len() as u32); }
+        if t > (usize::MAX as f64) { return Val::Uninit; }
+        match self.fields.get((t as usize) - 1) { Some(&p) => { let (s, e) = unpack_u64(p); Val::Rec(s, e) } None => Val::Uninit }
     }
-    fn write_field(&mut self, idx: f64, val: &Val) -> Res<()> {
+    fn write_field(&mut self, prog: &Program, idx: f64, val: Val, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let t = f64_trunc(idx);
         if t.is_nan() || t < 0.0 { return Ok(()); }
-        if t == 0.0 { self.rec0 = to_bytes(val, self.budget)?; return self.split_fields(); }
+        self.tmp_a.clear();
+        if let Some(xs) = raw_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), val) {
+            self.tmp_a.try_extend_from_slice(xs).map_err(Fail::Mem)?;
+        } else {
+            let _ = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, val, &mut self.tmp_a)?;
+        }
+        if t == 0.0 {
+            core::mem::swap(&mut self.rec0, &mut self.tmp_a);
+            return self.split_fields(prog, work);
+        }
         if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
-        let (n, vb) = (t as usize, to_bytes(val, self.budget)?);
-        self.rebuild_fields(n.max(self.fields.len()), Some((n - 1, vb.as_slice())))?;
-        self.vars[VAR_NF] = Val::Num(self.fields.len() as f64);
+        let (n, new_len) = (t as usize, (t as usize).max(self.fields.len()));
+        if (new_len as u64) > self.limits.max_elems { return Err(field_limit(self.limits.max_elems, &self.budget)); }
+        self.rebuild_fields(prog, new_len, Some(n - 1))?;
+        let old = self.vars[VAR_NF]; self.vars[VAR_NF] = Val::Num(self.fields.len() as f64); self.drop_val(old);
         Ok(())
     }
-    fn write_var(&mut self, vid: usize, val: Val) -> Res<()> {
-        if vid != VAR_NF { self.vars[vid] = val; return Ok(()); }
-        let t = f64_trunc(to_num(&val));
+    fn write_var(&mut self, prog: &Program, vid: usize, val: Val) -> Res<()> {
+        if vid != VAR_NF {
+            let kept = self.retain_val(val)?;
+            let old = self.vars[vid]; self.vars[vid] = kept; self.drop_val(old); return Ok(());
+        }
+        let t = f64_trunc(to_num(self, prog, val));
         let t = if t.is_nan() { 0.0 } else { t };
         let (keep, nf_out) = if t < 0.0 {
             let drop_n = if -t >= self.fields.len() as f64 { self.fields.len() } else { (-t) as usize };
@@ -351,255 +508,413 @@ impl<'a> State<'a> {
             if t > (usize::MAX as f64) { return Err(Fail::Mem(MemError::Overflow)); }
             (t as usize, (t as usize) as f64)
         };
-        self.rebuild_fields(keep, None)?;
-        self.vars[VAR_NF] = Val::Num(nf_out);
+        if (keep as u64) > self.limits.max_elems { return Err(field_limit(self.limits.max_elems, &self.budget)); }
+        self.rebuild_fields(prog, keep, None)?;
+        let old = self.vars[VAR_NF]; self.vars[VAR_NF] = Val::Num(nf_out); self.drop_val(old);
         Ok(())
     }
-    fn print_rec0(&mut self) -> Res<()> {
-        let ors = to_bytes(&self.vars[VAR_ORS], self.budget)?;
-        self.out.try_extend_from_slice(self.rec0.as_slice()).map_err(Fail::Mem)?;
-        self.out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)
+    fn print_rec0(&mut self, prog: &Program) -> Res<()> {
+        let ors = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_ORS], &mut self.tmp_a)?;
+        push_out(&mut self.out, self.rec0.as_slice(), self.limits.max_out)?;
+        push_out(&mut self.out, ors, self.limits.max_out)
     }
-    fn run_block(&mut self, start: u32, count: u16) -> Res<()> {
-        for i in 0..count as usize {
-            if self.err.is_some() { return Ok(()); }
-            match self.prog.stmts.as_slice()[start as usize + i] {
-                Stmt::Expr(eid) => { let _ = eval_expr(self, eid)?; }
-                Stmt::Print(pstart, pcount) => {
-                    if pcount == 0 { self.print_rec0()?; continue; }
-                    let mut evaluated: KVec<Val> = KVec::with_capacity_in(pcount as usize, self.budget).map_err(Fail::Mem)?;
-                    for j in 0..pcount as usize {
-                        let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
-                        if self.err.is_some() { return Ok(()); }
-                        evaluated.try_push(v).map_err(Fail::Mem)?;
-                    }
-                    let (ofs, ors, ofmt) = (to_bytes(&self.vars[VAR_OFS], self.budget)?, to_bytes(&self.vars[VAR_ORS], self.budget)?, to_bytes(&self.vars[VAR_OFMT], self.budget)?);
-                    for (idx, v) in evaluated.iter().enumerate() {
-                        if idx > 0 { self.out.try_extend_from_slice(ofs.as_slice()).map_err(Fail::Mem)?; }
-                        print_val(v, ofmt.as_slice(), &mut self.out, self.budget)?;
-                    }
-                    self.out.try_extend_from_slice(ors.as_slice()).map_err(Fail::Mem)?;
+}
+
+type ERes<T> = Result<T, ()>;
+
+impl State {
+    #[inline(never)]
+    pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[u64], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+        let (b, mut fail) = (self.budget.clone(), Fail::Output);
+        let mut cx = Ctx { st: self, prog, budget: &b, work, fail: &mut fail };
+        for &blk in blocks {
+            let (s, c) = unpack_u64(blk);
+            if cx.run_block(s, c as u16).is_err() { return Err(fail); }
+            if cx.err_code != 0 { break; }
+        }
+        Ok(())
+    }
+    #[inline(never)]
+    pub(crate) fn step_record(&mut self, prog: &Program, raw_rec: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+        if self.recs >= self.limits.max_iters {
+            return Err(raw_limit(&self.budget, b"awk: record", self.limits.max_iters, false, "maxAwkIterations"));
+        }
+        self.recs += 1;
+        let b = self.budget.clone();
+        decode_into(&mut self.rec0, raw_rec)?;
+        check_str(self.rec0.len(), self.limits.max_str, &b)?;
+        self.vars[VAR_NR] = Val::Num(to_num(self, prog, self.vars[VAR_NR]) + 1.0);
+        self.vars[VAR_FNR] = Val::Num(to_num(self, prog, self.vars[VAR_FNR]) + 1.0);
+        self.split_fields(prog, work)?;
+        if self.err_code != 0 { return Ok(()); }
+        let mut fail = Fail::Output;
+        let r = Ctx { st: self, prog, budget: &b, work, fail: &mut fail }.run_record_rules();
+        if r.is_err() { return Err(fail); }
+        Ok(())
+    }
+}
+
+struct Ctx<'a> { st: &'a mut State, prog: &'a Program, budget: &'a Budget, work: &'a mut dyn FnMut(u64) -> Res<()>, fail: &'a mut Fail }
+impl<'a> core::ops::Deref for Ctx<'a> { type Target = State; fn deref(&self) -> &State { self.st } }
+impl<'a> core::ops::DerefMut for Ctx<'a> { fn deref_mut(&mut self) -> &mut State { self.st } }
+
+impl<'a> Ctx<'a> {
+    #[inline(never)]
+    fn set_fail(&mut self, f: Fail) { *self.fail = f; }
+    fn mem<T>(&mut self, r: Result<T, MemError>) -> ERes<T> { r.map_err(|e| self.set_fail(Fail::Mem(e))) }
+    fn res<T>(&mut self, r: Res<T>) -> ERes<T> { r.map_err(|f| self.set_fail(f)) }
+    fn pop_v(&mut self, vals: &mut KVec<Val>) -> ERes<Val> {
+        match vals.pop() { Some(v) => Ok(v), None => { self.set_fail(Fail::Mem(MemError::Overflow)); Err(()) } }
+    }
+    fn push_v(&mut self, vals: &mut KVec<Val>, v: Val) -> ERes<()> { let r = vals.try_push(v); self.mem(r) }
+    fn push_t(&mut self, tasks: &mut KVec<Task>, t: Task) -> ERes<()> { let r = tasks.try_push(t); self.mem(r) }
+    fn push_eval(&mut self, tasks: &mut KVec<Task>, t: Task, eid: u32) -> ERes<()> {
+        self.push_t(tasks, t)?;
+        self.push_t(tasks, Task::Eval(eid))
+    }
+    #[inline(never)]
+    fn pop_num(&mut self, vals: &mut KVec<Val>) -> ERes<f64> {
+        let v = self.pop_v(vals)?;
+        let n = to_num(&self.st, self.prog, v);
+        self.st.drop_val(v);
+        Ok(n)
+    }
+    #[inline(never)]
+    fn pop_bool(&mut self, vals: &mut KVec<Val>) -> ERes<bool> {
+        let v = self.pop_v(vals)?;
+        let b = is_truthy(&self.st, self.prog, v);
+        self.st.drop_val(v);
+        Ok(b)
+    }
+    fn push_bool(&mut self, vals: &mut KVec<Val>, b: bool) -> ERes<()> { self.push_v(vals, Val::Num(b as u8 as f64)) }
+    fn match_lit(&mut self, rid: u32, use_tmp: bool) -> ERes<bool> {
+        let idx = rid as usize;
+        if self.st.lit_re_idx[idx] == u32::MAX {
+            let r = regex::compile_awk(self.prog.regexes[idx].as_slice(), self.budget);
+            if let Some(re) = self.res(r)? {
+                let pos = self.mem(u32::try_from(self.st.lit_re.len()).map_err(|_| MemError::Overflow))?;
+                let r = self.st.lit_re.try_push(re); self.mem(r)?;
+                self.st.lit_re_idx[idx] = pos;
+            } else { self.st.lit_re_idx[idx] = u32::MAX - 1; }
+        }
+        let target = if use_tmp { self.st.tmp_rec.as_slice() } else { self.st.rec0.as_slice() };
+        let ri = self.st.lit_re_idx[idx];
+        if ri < u32::MAX - 1 { let r = regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, self.work); self.res(r) } else { Ok(false) }
+    }
+    fn write_field_val(&mut self, idx: f64, val: Val) -> ERes<()> { let r = self.st.write_field(self.prog, idx, val, self.work); self.res(r) }
+    #[inline(never)]
+    fn run_print(&mut self, pstart: u32, pcount: u16) -> ERes<()> {
+        if pcount == 0 { let r = self.st.print_rec0(self.prog); return self.res(r); }
+        let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
+        evaluated.clear();
+        let r = (|| -> ERes<()> {
+            for j in 0..pcount as usize {
+                let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
+                if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
+                // Pin record spans only: a later argument may rewrite the record under an
+                // earlier span. Other values keep their single caller ownership.
+                let r = self.st.pin_one(v); let v = self.res(r)?;
+                let r = evaluated.try_push(v); self.mem(r)?;
+            }
+            let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
+            let ofmt = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFMT], &mut s.tmp_b);
+            let ofmt = match ofmt { Ok(x) => x, Err(f) => { *self.fail = f; return Err(()); } };
+            for (idx, &v) in evaluated.iter().enumerate() {
+                if idx > 0 {
+                    let r = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFS], &mut s.tmp_a)
+                        .and_then(|ofs| push_out(&mut s.out, ofs, s.limits.max_out));
+                    if let Err(f) = r { *self.fail = f; return Err(()); }
                 }
+                let r = print_val(s.str_pool.as_slice(), s.rec0.as_slice(), strs, &mut s.out, s.limits, b, v, ofmt, self.work);
+                if let Err(f) = r { *self.fail = f; return Err(()); }
+            }
+            let r = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_ORS], &mut s.tmp_a)
+                .and_then(|ors| push_out(&mut s.out, ors, s.limits.max_out));
+            if let Err(f) = r { *self.fail = f; return Err(()); }
+            Ok(())
+        })();
+        for &v in evaluated.iter() { self.st.drop_val(v); }
+        evaluated.clear();
+        core::mem::forget(core::mem::replace(&mut self.st.print_vals, evaluated));
+        r
+    }
+    fn run_block(&mut self, start: u32, count: u16) -> ERes<()> {
+        for i in 0..count as usize {
+            if self.err_code != 0 { return Ok(()); }
+            match self.prog.stmts.as_slice()[start as usize + i] {
+                Stmt::Expr(eid) => { let v = eval_expr(self, eid)?; self.st.drop_val(v); }
+                Stmt::Print(pstart, pcount) => self.run_print(pstart, pcount)?,
             }
         }
         Ok(())
     }
-    fn run_record_rules(&mut self, range_on: &mut [bool]) -> Res<()> {
-        for (ri, &rule) in self.prog.rules.as_slice().iter().enumerate() {
-            if self.err.is_some() { return Ok(()); }
+    fn eval_cond(&mut self, e: u32) -> ERes<bool> {
+        let v = eval_expr(self, e)?; let b = is_truthy(&self.st, self.prog, v); self.st.drop_val(v); Ok(b)
+    }
+    fn run_record_rules(&mut self) -> ERes<()> {
+        for ri in 0..self.prog.rules.len() {
+            let rule = self.prog.rules.as_slice()[ri];
+            if self.err_code != 0 { return Ok(()); }
             let matched = match rule.pat {
                 Pat::All => true,
-                Pat::Expr(eid) => is_truthy(&eval_expr(self, eid)?),
-                Pat::Range(s_eid, e_eid) => if !range_on[ri] {
-                    let hit = is_truthy(&eval_expr(self, s_eid)?);
-                    if hit { range_on[ri] = !is_truthy(&eval_expr(self, e_eid)?); }
+                Pat::Expr(eid) => self.eval_cond(eid)?,
+                Pat::Range(s_eid, e_eid) => if self.range_on[ri] == 0 {
+                    let hit = self.eval_cond(s_eid)?;
+                    if hit { self.range_on[ri] = u8::from(!self.eval_cond(e_eid)?); }
                     hit
                 } else {
-                    if is_truthy(&eval_expr(self, e_eid)?) { range_on[ri] = false; }
+                    if self.eval_cond(e_eid)? { self.range_on[ri] = 0; }
                     true
                 },
             };
-            if self.err.is_some() { return Ok(()); }
-            if matched { match rule.action { Some((s, c)) => self.run_block(s, c)?, None => self.print_rec0()? } }
+            if self.err_code != 0 { return Ok(()); }
+            if matched { match rule.action { Some((s, c)) => self.run_block(s, c)?, None => { let r = self.st.print_rec0(self.prog); self.res(r)?; } } }
         }
         Ok(())
     }
 }
 
-fn eval_expr(st: &mut State<'_>, root: u32) -> Res<Val> {
-    let budget = st.budget;
-    let (mut vals, mut tasks): (KVec<Val>, KVec<Task>) = (KVec::new_in(budget), KVec::new_in(budget));
-    let push_t = |t: &mut KVec<Task>, v: Task| t.try_push(v).map_err(Fail::Mem);
-    let push_v = |s: &mut KVec<Val>, v: Val| s.try_push(v).map_err(Fail::Mem);
-    push_t(&mut tasks, Task::Eval(root))?;
-    while let Some(task) = tasks.pop() {
-        if st.err.is_some() { return Ok(Val::Uninit); }
-        match task {
-            Task::Eval(id) => match st.prog.exprs[id as usize] {
-                Expr::Uninit => push_v(&mut vals, Val::Uninit)?,
-                Expr::Num(n) => push_v(&mut vals, Val::Num(n))?,
-                Expr::Str(sid) => push_v(&mut vals, Val::Str(bytes_in(st.prog.strs[sid as usize].as_slice(), budget).map_err(Fail::Mem)?))?,
-                Expr::Regex(rid) => { let m = st.match_lit(rid, None)?; push_v(&mut vals, Val::Num(m as u8 as f64))?; }
-                Expr::Var(vid) => push_v(&mut vals, st.vars[vid as usize].try_clone(budget)?)?,
-                Expr::Field(inner) => { push_t(&mut tasks, Task::FieldRead)?; push_t(&mut tasks, Task::Eval(inner))?; }
-                Expr::Unary(op, inner) => { push_t(&mut tasks, Task::Unary(op))?; push_t(&mut tasks, Task::Eval(inner))?; }
-                Expr::Binary(op @ (BinOp::Match | BinOp::NotMatch), l, r) => {
-                    if let Expr::Regex(rid) = st.prog.exprs[r as usize] { push_t(&mut tasks, Task::MatchLit(op, rid))?; }
-                    else { push_t(&mut tasks, Task::BinaryRhs(op, r))?; }
-                    push_t(&mut tasks, Task::Eval(l))?;
-                }
-                Expr::Binary(op, l, r) => { push_t(&mut tasks, Task::BinaryRhs(op, r))?; push_t(&mut tasks, Task::Eval(l))?; }
-                Expr::Ternary(c, t, e) => { push_t(&mut tasks, Task::TernaryBranch(t, e))?; push_t(&mut tasks, Task::Eval(c))?; }
-                Expr::Assign(op, LValue::Var(vid), rhs) => { push_t(&mut tasks, Task::AssignVar(op, vid))?; push_t(&mut tasks, Task::Eval(rhs))?; }
-                Expr::Assign(op, LValue::Field(idx_e), rhs) => { push_t(&mut tasks, Task::AssignFieldIdx(op, rhs))?; push_t(&mut tasks, Task::Eval(idx_e))?; }
-                Expr::Inc(LValue::Var(vid), is_inc, is_post) => {
-                    let old = to_num(&st.vars[vid as usize]);
-                    let new = if is_inc { old + 1.0 } else { old - 1.0 };
-                    st.write_var(vid as usize, Val::Num(new))?;
-                    push_v(&mut vals, Val::Num(if is_post { old } else { new }))?;
-                }
-                Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { push_t(&mut tasks, Task::IncField(is_inc, is_post))?; push_t(&mut tasks, Task::Eval(idx_e))?; }
-                Expr::Comma(l, r) => { push_t(&mut tasks, Task::CommaNext(r))?; push_t(&mut tasks, Task::Eval(l))?; }
-            },
-            Task::FieldRead => { let idx = pop_v(&mut vals)?; let v = st.read_field(to_num(&idx))?; push_v(&mut vals, v)?; }
-            Task::Unary(op) => {
-                let v = pop_v(&mut vals)?;
-                let n = match op { UnOp::Plus => to_num(&v), UnOp::Neg => -to_num(&v), UnOp::Not => if is_truthy(&v) { 0.0 } else { 1.0 } };
-                push_v(&mut vals, Val::Num(n))?;
-            }
-            Task::BinaryRhs(op @ (BinOp::And | BinOp::Or), rhs) => {
-                let lhs = pop_v(&mut vals)?;
-                let want = matches!(op, BinOp::Or);
-                if is_truthy(&lhs) == want { push_v(&mut vals, Val::Num(if want { 1.0 } else { 0.0 }))?; }
-                else { push_t(&mut tasks, Task::ToBool)?; push_t(&mut tasks, Task::Eval(rhs))?; }
-            }
-            Task::BinaryRhs(op, rhs) => { push_t(&mut tasks, Task::BinaryApply(op))?; push_t(&mut tasks, Task::Eval(rhs))?; }
-            Task::ToBool => { let v = pop_v(&mut vals)?; push_v(&mut vals, Val::Num(if is_truthy(&v) { 1.0 } else { 0.0 }))?; }
-            Task::MatchLit(op, rid) => {
-                let hay = to_bytes(&pop_v(&mut vals)?, budget)?;
-                let hit = st.match_lit(rid, Some(hay.as_slice()))?;
-                push_v(&mut vals, Val::Num((if matches!(op, BinOp::NotMatch) { !hit } else { hit }) as u8 as f64))?;
-            }
-            Task::BinaryApply(op) => {
-                let (rhs, lhs) = (pop_v(&mut vals)?, pop_v(&mut vals)?);
-                let out = match op {
-                    BinOp::Concat => {
-                        let (mut a, b) = (to_bytes(&lhs, budget)?, to_bytes(&rhs, budget)?);
-                        a.try_extend_from_slice(b.as_slice()).map_err(Fail::Mem)?;
-                        Val::Str(a)
-                    }
-                    BinOp::Match | BinOp::NotMatch => {
-                        let (hay, pat) = (to_bytes(&lhs, budget)?, to_bytes(&rhs, budget)?);
-                        let hit = st.match_dyn(pat.as_slice(), hay.as_slice())?;
-                        Val::Num((if matches!(op, BinOp::NotMatch) { !hit } else { hit }) as u8 as f64)
-                    }
-                    BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne | BinOp::Ge | BinOp::Gt => Val::Num(cmp_vals(op, &lhs, &rhs, budget)? as u8 as f64),
-                    _ => Val::Num(apply_arith(op, to_num(&lhs), to_num(&rhs))),
-                };
-                push_v(&mut vals, out)?;
-            }
-            Task::TernaryBranch(t, e) => { let c = pop_v(&mut vals)?; push_t(&mut tasks, Task::Eval(if is_truthy(&c) { t } else { e }))?; }
-            Task::AssignVar(op, vid) => {
-                let rhs = pop_v(&mut vals)?;
-                let out = match op {
-                    AssignOp::Eq => { st.write_var(vid as usize, rhs.try_clone(budget)?)?; rhs }
-                    AssignOp::Bin(bop) => { let r = apply_arith(bop, to_num(&st.vars[vid as usize]), to_num(&rhs)); st.write_var(vid as usize, Val::Num(r))?; Val::Num(r) }
-                };
-                push_v(&mut vals, out)?;
-            }
-            Task::AssignFieldIdx(op, rhs) => { let idx = to_num(&pop_v(&mut vals)?); push_t(&mut tasks, Task::AssignFieldVal(op, idx))?; push_t(&mut tasks, Task::Eval(rhs))?; }
-            Task::AssignFieldVal(op, idx) => {
-                let rhs = pop_v(&mut vals)?;
-                let out = match op {
-                    AssignOp::Eq => { st.write_field(idx, &rhs)?; rhs }
-                    AssignOp::Bin(bop) => { let v = Val::Num(apply_arith(bop, to_num(&st.read_field(idx)?), to_num(&rhs))); st.write_field(idx, &v)?; v }
-                };
-                push_v(&mut vals, out)?;
-            }
-            Task::IncField(is_inc, is_post) => {
-                let idx = to_num(&pop_v(&mut vals)?);
-                let old = to_num(&st.read_field(idx)?);
-                let new = if is_inc { old + 1.0 } else { old - 1.0 };
-                st.write_field(idx, &Val::Num(new))?;
-                push_v(&mut vals, Val::Num(if is_post { old } else { new }))?;
-            }
-            Task::CommaNext(r) => { let _ = vals.pop(); push_t(&mut tasks, Task::Eval(r))?; }
+#[inline(never)]
+fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id: u32) -> ERes<()> {
+    let (t, next) = match st.prog.exprs[id as usize] {
+        Expr::Uninit => return st.push_v(vals, Val::Uninit),
+        Expr::Num(n) => return st.push_v(vals, Val::Num(n)),
+        Expr::Str(sid) => return st.push_v(vals, Val::Lit(sid)),
+        Expr::Regex(rid) => { let m = st.match_lit(rid, false)?; return st.push_bool(vals, m); }
+        Expr::Var(vid) => { let r = st.st.retain_val(st.vars[vid as usize]); let v = st.res(r)?; return st.push_v(vals, v); }
+        Expr::Inc(LValue::Var(vid), is_inc, is_post) => {
+            let old = to_num(&st.st, st.prog, st.vars[vid as usize]);
+            let new = if is_inc { old + 1.0 } else { old - 1.0 };
+            if vid as usize == VAR_NF { let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?; }
+            let r = st.st.write_var(st.prog, vid as usize, Val::Num(new)); st.res(r)?;
+            return st.push_v(vals, Val::Num(if is_post { old } else { new }));
         }
-    }
-    pop_v(&mut vals)
+        Expr::Field(i) => (Task::FieldRead, i),
+        Expr::Unary(op, i) => (Task::Unary(op), i),
+        Expr::Binary(op @ (BinOp::Match | BinOp::NotMatch), l, r) => (
+            if let Expr::Regex(rid) = st.prog.exprs[r as usize] { Task::MatchLit(op, rid) } else { Task::BinaryRhs(op, r) },
+            l,
+        ),
+        Expr::Binary(op, l, r) => (Task::BinaryRhs(op, r), l),
+        Expr::Ternary(c, t, e) => (Task::TernaryBranch(t, e), c),
+        Expr::Assign(op, LValue::Var(vid), rhs) => (Task::AssignVar(op, vid), rhs),
+        Expr::Assign(op, LValue::Field(idx_e), rhs) => (Task::AssignFieldIdx(op, rhs), idx_e),
+        Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => (Task::IncField(is_inc, is_post), idx_e),
+        Expr::Comma(l, r) => (Task::CommaNext(r), l),
+    };
+    st.push_eval(tasks, t, next)
 }
 
-fn decode_line(mut raw: &[u8], budget: &Budget) -> Res<KBytes> {
-    let mut out = KBytes::new_in(budget);
-    while !raw.is_empty() {
-        match core::str::from_utf8(raw) {
-            Ok(s) => { out.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem)?; break; }
-            Err(e) => {
-                out.try_extend_from_slice(&raw[..e.valid_up_to()]).map_err(Fail::Mem)?;
-                out.try_extend_from_slice("\u{fffd}".as_bytes()).map_err(Fail::Mem)?;
-                raw = &raw[e.valid_up_to() + e.error_len().unwrap_or(raw.len() - e.valid_up_to())..];
-            }
+#[inline(never)]
+fn eval_concat(st: &mut State, prog: &Program, lhs: Val, rhs: Val) -> Res<Val> {
+    let a = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, lhs, &mut st.tmp_a)?;
+    let b = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, rhs, &mut st.tmp_b)?;
+    check_str(a.len().saturating_add(b.len()), st.limits.max_str, &st.budget)?;
+    st.tmp_rec.clear();
+    st.tmp_rec.try_extend_from_slice(a).map_err(Fail::Mem)?;
+    st.tmp_rec.try_extend_from_slice(b).map_err(Fail::Mem)?;
+    let id = st.alloc_slot(b"")?;
+    core::mem::swap(&mut st.str_pool[id as usize], &mut st.tmp_rec);
+    Ok(Val::Str(id))
+}
+
+#[inline(never)]
+fn eval_match_dyn(st: &mut Ctx<'_>, lhs: Val, rhs: Val, neg: bool) -> ERes<Val> {
+    let (s, strs, budget) = (&mut *st.st, st.prog.strs.as_slice(), st.budget);
+    let r = (|| -> Res<bool> {
+        let hay = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, lhs, &mut s.tmp_a)?;
+        s.tmp_rec.clear();
+        s.tmp_rec.try_extend_from_slice(hay).map_err(Fail::Mem)?;
+        let pat = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, rhs, &mut s.tmp_b)?;
+        match cached_regex(&mut s.dyn_re, &mut s.dyn_pat, &mut s.dyn_set, pat, budget)? {
+            Some(re) => regex::is_match(re, s.tmp_rec.as_slice(), budget, st.work),
+            None => Ok(false),
         }
-    }
+    })();
+    let hit = st.res(r)?;
+    Ok(Val::Num((if neg { !hit } else { hit }) as u8 as f64))
+}
+
+#[inline(never)]
+fn eval_binary(st: &mut Ctx<'_>, op: BinOp, lhs: Val, rhs: Val) -> ERes<Val> {
+    let out = match op {
+        BinOp::Concat => { let r = eval_concat(&mut st.st, st.prog, lhs, rhs); st.res(r)? }
+        BinOp::Match | BinOp::NotMatch => eval_match_dyn(st, lhs, rhs, matches!(op, BinOp::NotMatch))?,
+        BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne | BinOp::Ge | BinOp::Gt => {
+            let r = cmp_vals(op, &mut st.st, st.prog, lhs, rhs);
+            Val::Num(st.res(r)? as u8 as f64)
+        }
+        _ => Val::Num(apply_arith(op, to_num(&st.st, st.prog, lhs), to_num(&st.st, st.prog, rhs))),
+    };
+    st.st.drop_val(lhs); st.st.drop_val(rhs);
     Ok(out)
 }
 
-fn print_val(v: &Val, ofmt: &[u8], out: &mut KBytes, budget: &Budget) -> Res<()> {
-    match v {
-        Val::Uninit => Ok(()),
-        Val::Str(s) => out.try_extend_from_slice(s.as_slice()).map_err(Fail::Mem),
-        Val::Num(n) => {
-            if n.is_infinite() {
-                return out.try_extend_from_slice(if *n > 0.0 { b"Infinity" } else { b"-Infinity" }).map_err(Fail::Mem);
-            }
-            if *n == f64_trunc(*n) && n.abs() < 1e16 {
-                let s = f64_to_js_text(if *n == 0.0 { 0.0 } else { *n }, budget).map_err(Fail::Mem)?;
-                return out.try_extend_from_slice(s.as_bytes()).map_err(Fail::Mem);
-            }
-            let mut noop = |_: u64| Ok(());
-            let formatted = format_awk_printf(ofmt, &[AwkArg::Num(*n)], 16 << 20, budget, &mut noop).map_err(|e| match e {
-                FormatLimitKind::Mem(m) => Fail::Mem(m),
-                _ => Fail::Mem(MemError::Overflow),
-            })?;
-            out.try_extend_from_slice(formatted.as_slice()).map_err(Fail::Mem)
+#[inline(never)]
+fn eval_expr(st: &mut Ctx<'_>, root: u32) -> ERes<Val> {
+    let budget = st.budget;
+    let mut vals = core::mem::replace(&mut st.st.vals, KVec::new_in(budget));
+    let mut tasks = core::mem::replace(&mut st.st.tasks, KVec::new_in(budget));
+    vals.clear(); tasks.clear();
+    let r = eval_loop(st, &mut vals, &mut tasks, root);
+    vals.clear(); tasks.clear();
+    core::mem::forget(core::mem::replace(&mut st.st.vals, vals));
+    core::mem::forget(core::mem::replace(&mut st.st.tasks, tasks));
+    r
+}
+
+fn arith_rhs(st: &mut State, prog: &Program, bop: BinOp, old: Val, rhs: Val) -> Val {
+    let v = Val::Num(apply_arith(bop, to_num(st, prog, old), to_num(st, prog, rhs)));
+    st.drop_val(rhs);
+    v
+}
+
+#[inline(never)]
+fn eval_field_or_match(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()> {
+    let budget = st.budget;
+    match task {
+        Task::MatchLit(op, rid) => {
+            let v = st.pop_v(vals)?;
+            let s = &mut *st.st;
+            s.tmp_rec.clear();
+            let r = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), st.prog.strs.as_slice(), budget, v, &mut s.tmp_a)
+                .and_then(|xs| s.tmp_rec.try_extend_from_slice(xs).map_err(Fail::Mem));
+            s.drop_val(v);
+            st.res(r)?;
+            let hit = st.match_lit(rid, true)?;
+            st.push_bool(vals, if matches!(op, BinOp::NotMatch) { !hit } else { hit })
         }
+        Task::AssignFieldVal(op, idx) => {
+            let rhs = st.pop_v(vals)?;
+            let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
+            let out = match op {
+                AssignOp::Eq => rhs,
+                AssignOp::Bin(bop) => { let fv = st.read_field(idx); arith_rhs(&mut st.st, st.prog, bop, fv, rhs) }
+            };
+            // Pin a record-span result: the store rebuilds the record under the span.
+            let r = st.st.pin_one(out); let out = st.res(r)?;
+            st.write_field_val(idx, out)?;
+            st.push_v(vals, out)
+        }
+        Task::IncField(is_inc, is_post) => {
+            let idx = st.pop_num(vals)?;
+            let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
+            let fv = st.read_field(idx); let old = to_num(&st.st, st.prog, fv);
+            let new = if is_inc { old + 1.0 } else { old - 1.0 };
+            st.write_field_val(idx, Val::Num(new))?;
+            st.push_v(vals, Val::Num(if is_post { old } else { new }))
+        }
+        _ => Ok(()),
     }
 }
 
-fn run_blocks(st: &mut State<'_>, blocks: &[(u32, u16)], budget: &Budget) -> Res<Option<(i32, KBytes, KBytes)>> {
-    for &(s, c) in blocks {
-        st.run_block(s, c)?;
-        if let Some((code, msg)) = st.err.take() {
-            return Ok(Some((code, core::mem::replace(&mut st.out, KBytes::new_in(budget)), msg)));
+#[inline(never)]
+fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, root: u32) -> ERes<Val> {
+    let mut ticks = 0u64;
+    st.push_t(tasks, Task::Eval(root))?;
+    while let Some(task) = tasks.pop() {
+        ticks += 1;
+        if ticks == 64 { let r = (st.work)(64); st.res(r)?; ticks = 0; }
+        if st.err_code != 0 { return Ok(Val::Uninit); }
+        match task {
+            Task::Eval(id) => eval_push(st, vals, tasks, id)?,
+            Task::FieldRead => { let n = st.pop_num(vals)?; st.push_v(vals, st.read_field(n))?; }
+            Task::Unary(UnOp::Not) => { let b = !st.pop_bool(vals)?; st.push_bool(vals, b)?; }
+            Task::Unary(op) => { let n = st.pop_num(vals)?; st.push_v(vals, Val::Num(if matches!(op, UnOp::Neg) { -n } else { n }))?; }
+            Task::BinaryRhs(op @ (BinOp::And | BinOp::Or), rhs) => {
+                let want = matches!(op, BinOp::Or);
+                if st.pop_bool(vals)? == want { st.push_bool(vals, want)?; }
+                else { st.push_eval(tasks, Task::ToBool, rhs)?; }
+            }
+            Task::BinaryRhs(op, rhs) => st.push_eval(tasks, Task::BinaryApply(op), rhs)?,
+            Task::ToBool => { let b = st.pop_bool(vals)?; st.push_bool(vals, b)?; }
+            Task::MatchLit(_, _) | Task::AssignFieldVal(_, _) | Task::IncField(_, _) => eval_field_or_match(st, vals, task)?,
+            Task::BinaryApply(op) => {
+                let (rhs, lhs) = (st.pop_v(vals)?, st.pop_v(vals)?);
+                let out = eval_binary(st, op, lhs, rhs)?;
+                st.push_v(vals, out)?;
+            }
+            Task::TernaryBranch(t, e) => { let b = st.pop_bool(vals)?; st.push_t(tasks, Task::Eval(if b { t } else { e }))?; }
+            Task::AssignVar(op, vid) => {
+                let rhs = st.pop_v(vals)?;
+                let mut out = match op {
+                    AssignOp::Eq => rhs,
+                    AssignOp::Bin(bop) => { let old = st.vars[vid as usize]; arith_rhs(&mut st.st, st.prog, bop, old, rhs) }
+                };
+                // An NF store rebuilds the record: pin the result and the live stack first.
+                if vid as usize == VAR_NF {
+                    let r = st.st.pin_one(out); out = st.res(r)?;
+                    let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
+                }
+                let r = st.st.write_var(st.prog, vid as usize, out); st.res(r)?;
+                st.push_v(vals, out)?;
+            }
+            Task::AssignFieldIdx(op, rhs) => { let idx = st.pop_num(vals)?; st.push_eval(tasks, Task::AssignFieldVal(op, idx), rhs)?; }
+            Task::CommaNext(r) => { if let Some(v) = vals.pop() { st.st.drop_val(v); } st.push_t(tasks, Task::Eval(r))?; }
         }
     }
-    Ok(None)
+    if ticks > 0 { let r = (st.work)(ticks); st.res(r)?; }
+    st.pop_v(vals)
+}
+
+fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
+    out.clear();
+    if raw.is_ascii() { return out.try_extend_from_slice(raw).map_err(Fail::Mem); }
+    for c in raw.utf8_chunks() {
+        out.try_extend_from_slice(c.valid().as_bytes()).map_err(Fail::Mem)?;
+        if !c.invalid().is_empty() { out.try_extend_from_slice("\u{fffd}".as_bytes()).map_err(Fail::Mem)?; }
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, lim: RunLimits, budget: &Budget, v: Val, ofmt: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+    if let Some(s) = raw_slice(pool, rec0, strs, v) { return push_out(out, s, lim.max_out); }
+    let Val::Num(n) = v else { return Ok(()); };
+    if n.is_infinite() { return push_out(out, if n > 0.0 { b"Infinity" } else { b"-Infinity" }, lim.max_out); }
+    if n == f64_trunc(n) && n.abs() < 1e16 {
+        let s = f64_to_js_text(if n == 0.0 { 0.0 } else { n }, budget).map_err(Fail::Mem)?;
+        return push_out(out, s.as_bytes(), lim.max_out);
+    }
+    let cap = lim.max_str.min(lim.max_out).min(usize::MAX as u64) as usize;
+    let fmt_lim = if lim.max_str <= lim.max_out { "maxStringLength" } else { "maxOutputSize" };
+    let mut werr = None;
+    let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+    let formatted = format_awk_printf(ofmt, &[AwkArg::Num(n)], cap, budget, &mut fwork).map_err(|e| werr.take().unwrap_or_else(|| {
+        let (what, val, bytes): (&[u8], u64, bool) = match e {
+            FormatLimitKind::Mem(m) => return Fail::Mem(m),
+            FormatLimitKind::Width { limit_bytes } => (b"awk: printf width", limit_bytes as u64, true),
+            FormatLimitKind::Precision { limit_bytes } => (b"awk: printf precision", limit_bytes as u64, true),
+            FormatLimitKind::FormattedValueSize { limit_bytes } => (b"awk: formatted string size", limit_bytes as u64, true),
+            FormatLimitKind::AwkFloatPrecision => return float_precision_limit(budget, fmt_lim),
+            _ => return Fail::Output,
+        };
+        raw_limit(budget, what, val, bytes, fmt_lim)
+    }))?;
+    push_out(out, formatted.as_slice(), lim.max_out)
 }
 
 pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])]) -> Res<(i32, KBytes, KBytes)> {
-    let mut vars: KVec<Val> = KVec::with_capacity_in(prog.vars.len(), budget).map_err(Fail::Mem)?;
     let argc = if sources.is_empty() || (sources.len() == 1 && sources[0].0.is_empty()) { 1.0 } else { (sources.len() + 1) as f64 };
-    for i in 0..prog.vars.len() {
-        let v = match i {
-            VAR_OFS | VAR_FS => Val::Str(bytes_in(b" ", budget).map_err(Fail::Mem)?),
-            VAR_ORS => Val::Str(bytes_in(b"\n", budget).map_err(Fail::Mem)?),
-            VAR_OFMT => Val::Str(bytes_in(b"%.6g", budget).map_err(Fail::Mem)?),
-            VAR_SUBSEP => Val::Str(bytes_in(b"\x1c", budget).map_err(Fail::Mem)?),
-            VAR_RSTART | VAR_NR | VAR_FNR | VAR_NF => Val::Num(0.0),
-            VAR_RLENGTH => Val::Num(-1.0),
-            VAR_ARGC => Val::Num(argc),
-            VAR_FILENAME => Val::Str(KBytes::new_in(budget)),
-            _ => Val::Uninit,
-        };
-        vars.try_push(v).map_err(Fail::Mem)?;
-    }
-    let mut lit_re: KVec<Option<Option<CompiledRegex>>> = KVec::with_capacity_in(prog.regexes.len(), budget).map_err(Fail::Mem)?;
-    for _ in 0..prog.regexes.len() { lit_re.try_push(None).map_err(Fail::Mem)?; }
-    let mut st = State { budget, prog, vars, rec0: KBytes::new_in(budget), fields: KVec::new_in(budget), lit_re, dyn_re: None, fs_re: None, out: KBytes::new_in(budget), err: None };
-    if let Some(r) = run_blocks(&mut st, prog.begins.as_slice(), budget)? { return Ok(r); }
+    let (mut st, mut noop) = (State::idle(budget), |_: u64| Ok(()));
+    st.init(prog, argc, RunLimits::default())?;
+    st.run_blocks(prog, prog.begins.as_slice(), &mut noop)?;
+    if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
     if !prog.rules.is_empty() || !prog.ends.is_empty() {
-        let mut range_on: KVec<bool> = KVec::with_capacity_in(prog.rules.len(), budget).map_err(Fail::Mem)?;
-        for _ in 0..prog.rules.len() { range_on.try_push(false).map_err(Fail::Mem)?; }
         let empty_stdin: [(&[u8], &[u8]); 1] = [(b"", b"")];
         for &(name, raw) in if sources.is_empty() { empty_stdin.as_slice() } else { sources } {
-            st.vars[VAR_FILENAME] = Val::Str(bytes_in(name, budget).map_err(Fail::Mem)?);
-            st.vars[VAR_FNR] = Val::Num(0.0);
+            st.set_filename(name)?;
             let (data, mut pos) = (raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw), 0usize);
             while pos < data.len() {
                 let end = data[pos..].iter().position(|&b| b == b'\n').map_or(data.len(), |i| pos + i);
-                st.rec0 = decode_line(&data[pos..end], budget)?;
+                st.step_record(prog, &data[pos..end], &mut noop)?;
                 pos = if end < data.len() { end + 1 } else { data.len() };
-                st.vars[VAR_NR] = Val::Num(to_num(&st.vars[VAR_NR]) + 1.0);
-                st.vars[VAR_FNR] = Val::Num(to_num(&st.vars[VAR_FNR]) + 1.0);
-                st.split_fields()?;
-                if let Some((c, m)) = st.err { return Ok((c, st.out, m)); }
-                st.run_record_rules(range_on.as_mut_slice())?;
-                if let Some((c, m)) = st.err { return Ok((c, st.out, m)); }
+                if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
             }
         }
     }
-    if let Some(r) = run_blocks(&mut st, prog.ends.as_slice(), budget)? { return Ok(r); }
-    Ok((0, st.out, KBytes::new_in(budget)))
+    st.run_blocks(prog, prog.ends.as_slice(), &mut noop)?;
+    Ok((st.err_code, st.out, st.err_msg))
 }
 
 #[cfg(test)]
@@ -618,6 +933,34 @@ mod tests {
         }
         if !exp_f64(709.7828).is_infinite() {
             return Err("exp_f64(709.7828) should overflow to infinity");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pin_one_keeps_the_string_pool_bounded_over_10000_operations() -> Result<(), &'static str> {
+        let budget = crate::mem::Budget::root(crate::mem::LimitId::HEADROOM, 1 << 30).map_err(|_| "budget")?;
+        let mut st = State::idle(&budget);
+        let payload = [b'a'; 4096];
+        st.rec0.try_extend_from_slice(&payload).map_err(|_| "record bytes")?;
+        // Each operation mirrors a pin site: the caller owns one pooled string (or one
+        // record span), the site pins it, and the consumer drops the result once. Ten
+        // thousand such operations must reuse the same slot instead of leaking one
+        // reference (and its 4096 bytes) per operation.
+        for _ in 0..10_000 {
+            let owned = st.alloc_slot(&payload).map_err(|_| "alloc owned string")?;
+            let pinned = st.pin_one(Val::Str(owned)).map_err(|_| "pin owned string")?;
+            st.drop_val(pinned);
+            let pinned = st.pin_one(Val::Rec(0, payload.len() as u32)).map_err(|_| "pin record span")?;
+            st.drop_val(pinned);
+        }
+        if st.str_pool.len() != 1 {
+            return Err("string pool grew over 10000 pin operations");
+        }
+        for &rc in st.str_rc.iter() {
+            if rc != 0 {
+                return Err("a pooled string kept a surplus reference over 10000 pin operations");
+            }
         }
         Ok(())
     }

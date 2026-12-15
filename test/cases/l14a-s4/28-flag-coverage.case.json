@@ -1,0 +1,14 @@
+{
+  "capture": { "coverage": true },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4/28-flag-coverage",
+  "steps": [
+    { "script": "awk -F : -v a=1 ''" },
+    { "script": "awk -F: -va=1 ''" },
+    { "script": "awk -F" },
+    { "script": "awk -v" },
+    { "script": "awk -F : --help" },
+    { "script": "awk '' -F : -v a=1" }
+  ],
+  "title": "ordered flag coverage hits on standalone, attached, missing args, help bypass, and late operands"
+}

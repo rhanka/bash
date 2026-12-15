@@ -1,0 +1,15 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": {
+    "/w/a": " a  02\tZ\nb:3\n",
+    "/w/d/file": "member\n"
+  },
+  "id": "l14a-s4/31a-unreadable-operands",
+  "steps": [
+    { "script": "awk 'BEGIN { print \"begin-only\" }' nope" },
+    { "script": "awk 'BEGIN { print \"begin-drop\" } { print \"rec:\", $0 } END { print \"end-drop\" }' a nope" },
+    { "script": "awk 'BEGIN { print \"begin-dir\" } { print \"rec:\", $0 } END { print \"end-dir\" }' a d" }
+  ],
+  "title": "BEGIN-only ignores unreadable operands; missing and directory operands discard buffered stdout"
+}

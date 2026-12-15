@@ -233,6 +233,8 @@ pub enum Fail {
     /// A limit raised by a command with its own text. `end_fail` writes `bash: <text>\n` to stderr, ends the
     /// exec with exit code 126 and `Status::LimitExceeded`, and reports `limit` as the limit name.
     CmdLimit { text: KBytes, limit: &'static str },
+    /// Like `CmdLimit`, without the `"bash: "` prefix (AWK runtime limits, spec L14a §5.8).
+    RawLimit { text: KBytes, limit: &'static str },
     Mem(MemError),
 }
 
@@ -264,6 +266,7 @@ impl Fail {
             | Self::SubstDepth { .. }
             | Self::ProcSubstCap(_)
             | Self::CmdLimit { .. }
+            | Self::RawLimit { .. }
             | Self::Mem(_) => true,
             Self::GlobHost
             | Self::SyntaxFatal(_)
@@ -1888,11 +1891,11 @@ impl Fiber {
                 return self.done_step();
             }
             Fail::CmdLimit { text: msg, limit } => {
-                let msg = core::str::from_utf8(&msg).unwrap_or("?");
-                let msg = msg.get(..msg.floor_char_boundary(msg.len().min(96))).unwrap_or(msg);
-                text.push(b"bash: ");
-                text.push(msg.as_bytes());
-                text.push(b"\n");
+                push_cmd_limit(&mut text, &msg, true);
+                limit
+            }
+            Fail::RawLimit { text: msg, limit } => {
+                push_cmd_limit(&mut text, &msg, false);
                 limit
             }
             Fail::Mem(MemError::Limit(id)) => limits::name_of(id),
@@ -2050,6 +2053,17 @@ impl Fiber {
 }
 
 static NEXT_FD_NS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+#[inline(never)]
+fn push_cmd_limit(text: &mut Diagnostic, msg: &[u8], bash_prefix: bool) {
+    let msg = core::str::from_utf8(msg).unwrap_or("?");
+    let msg = msg.get(..msg.floor_char_boundary(msg.len().min(128))).unwrap_or(msg);
+    if bash_prefix {
+        text.push(b"bash: ");
+    }
+    text.push(msg.as_bytes());
+    text.push(b"\n");
+}
 
 fn first_chunk(buf: &KChunks, max: usize) -> &[u8] {
     let first = buf.chunks().next().unwrap_or_default();

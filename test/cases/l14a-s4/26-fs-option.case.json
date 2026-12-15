@@ -1,0 +1,17 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4/26-fs-option",
+  "steps": [
+    { "script": "awk -F : '{ print NF, $1, $2 }'", "stdin": "a:b\n" },
+    { "script": "awk -F: '{ print NF, $1, $2 }'", "stdin": "a:b\n" },
+    { "script": "awk -F \"\" '{ print NF }'", "stdin": "\n" },
+    { "script": "awk -F -- '{ print NF, $1, $2 }'", "stdin": "a--b\n" },
+    { "script": "awk -F : -F , '{ print NF, $1, $2 }'", "stdin": "a:b,c\n" },
+    { "script": "awk -v FS=: -F , '{ print NF, $1, $2 }'", "stdin": "a:b,c\n" },
+    { "script": "awk -F , -v FS=: '{ print NF, $1, $2 }'", "stdin": "a:b,c\n" },
+    { "script": "awk -F '\\t' '{ print NF, $1, $2 }'", "stdin": "a\tb\n" },
+    { "script": "awk -F" },
+    { "script": "awk -F :" }
+  ],
+  "title": "-F separate, attached, empty, dash-starting, repeated, precedence over -v FS, and missing program"
+}
