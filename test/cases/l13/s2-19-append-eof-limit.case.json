@@ -1,0 +1,13 @@
+{
+  "cwd": "/w",
+  "engine": { "executionLimitProfile": "normal", "executionLimits": { "maxStringLength": 64 } },
+  "files": { "/w/f": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", "/w/g": "abc\n" },
+  "id": "l13/s2-19-append-eof-limit",
+  "profile": "normal",
+  "steps": [
+    { "script": "sed N f" },
+    { "script": "sed N g" }
+  ],
+  "tags": ["l13", "s2", "sed"],
+  "title": "N at the end of input reaches the output limit"
+}

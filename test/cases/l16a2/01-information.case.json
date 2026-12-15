@@ -1,0 +1,7 @@
+{ "id": "l16a2/01-information", "title": "help, version and global help precedence", "tags": ["l16a2","diff","help","--help","--version"], "cwd": "/"
+, "steps": [
+  {"script":"diff --help"},
+  {"script":"diff --version"},
+  {"script":"diff --bad --version -- --help"},
+  {"script":"diff --version=x"}
+]}

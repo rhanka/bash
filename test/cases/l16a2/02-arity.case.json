@@ -1,0 +1,8 @@
+{ "id": "l16a2/02-arity", "title": "missing operand, first two files, option scan after operands", "tags": ["l16a2","diff","operand"], "cwd": "/"
+, "files": {"/a":"same\n","/b":"same\n"}
+, "steps": [
+  {"script":"diff"},
+  {"script":"diff a"},
+  {"script":"diff a b extra"},
+  {"script":"diff a b --bad"}
+]}

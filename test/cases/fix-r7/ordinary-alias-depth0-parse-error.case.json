@@ -1,0 +1,22 @@
+{
+  "id": "fix-r7/ordinary-alias-depth0-parse-error",
+  "title": "Expected divergence (V76): at maxSourceDepth 0 a parser-rejected alias exits 126 on the depth limit before reparsing",
+  "divergence": "V76",
+  "tags": [
+    "l6a-3",
+    "fix-r7"
+  ],
+  "capture": {
+    "fs": true
+  },
+  "engine": {
+    "executionLimits": {
+      "maxSourceDepth": 0
+    }
+  },
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias a='if'; a"
+    }
+  ]
+}

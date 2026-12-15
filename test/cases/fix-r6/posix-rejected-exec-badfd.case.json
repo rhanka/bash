@@ -1,0 +1,25 @@
+{
+  "id": "fix-r6/posix-rejected-exec-badfd",
+  "title": "a POSIX exec redirection failure is recoverable after a rejected alias and for the plain builtin",
+  "tags": [
+    "l6a-3",
+    "fix-r6"
+  ],
+  "capture": {
+    "fs": true
+  },
+  "steps": [
+    {
+      "script": "set -o posix; shopt -s expand_aliases; alias exec='echo \"x'; exec 3>&99; echo \"st=$?\""
+    },
+    {
+      "script": "set -o posix; exec 3>&99; echo \"st=$?\""
+    },
+    {
+      "script": "set -o posix; exec echo hi 3>&99; echo \"st=$?\""
+    },
+    {
+      "script": "set -o posix; shopt -s expand_aliases; alias exec='echo \"x'; exec >/out; echo after; cat /out"
+    }
+  ]
+}

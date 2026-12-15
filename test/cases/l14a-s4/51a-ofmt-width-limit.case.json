@@ -1,0 +1,9 @@
+{
+  "engine": { "executionLimits": { "maxStringLength": 100 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4/51a-ofmt-width-limit",
+  "steps": [
+    { "script": "awk 'BEGIN { print \"prior\"; OFMT = \"%200.2f\"; print 1.5 } END { print \"end\" }'; echo follow" }
+  ],
+  "title": "OFMT width exceeding maxStringLength preserves prior output and omits END"
+}

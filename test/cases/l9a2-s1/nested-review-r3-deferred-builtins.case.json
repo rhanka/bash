@@ -1,0 +1,17 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s1/nested-review-r3-deferred-builtins",
+  "divergence": null,
+  "steps": [
+    {
+      "script": "( read R ); echo \"st=$?\""
+    }
+  ],
+  "tags": [
+    "fiber",
+    "scope"
+  ],
+  "title": "read inside a subshell reports the inherited input status"
+}

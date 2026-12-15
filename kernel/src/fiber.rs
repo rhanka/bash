@@ -30,6 +30,9 @@ mod param_tests;
 #[cfg(test)]
 mod subst_tests;
 mod prompt;
+#[cfg(feature = "sh2")]
+#[allow(dead_code)] // no caller until the selector and driver hook of lot BC-4a
+mod sh2;
 mod split;
 mod syntax;
 mod trap;
@@ -185,6 +188,7 @@ pub enum Fail {
     Output,
     Input,
     StringLength,
+    StreamCap { map: bool, elements: bool },
     /// A redirection target over the 1,024-byte pilot word cap.
     TargetLength,
     /// Open descriptors exceeded `maxFileDescriptors` (L5-3a, §4.4).
@@ -192,6 +196,7 @@ pub enum Fail {
     SourceDepth(u64),
     EvalDepth { trap: bool, cap: u64 },
     SourceBytes(u64),
+    ProgramLimit { name: KBytes, index: usize },
     LexerFatal { line: u32, msg: KBytes },
     Elements,
     Arguments,
@@ -208,6 +213,10 @@ pub enum Fail {
     SubstDepth { proc: bool, cap: u64 },
     ProcSubstCap(u64),
     DeferredSyntax(KBytes),
+    /// A malformed alias expansion at a non-containing site: exit 2 with stdout
+    /// cleared and `bash: syntax error: <msg>` where `<msg>` is the full
+    /// `Parse error at L:C: ...` text (review-131-r2 B3).
+    SyntaxFatal(KBytes),
     BadSubstitution(KBytes),
     Nounset(KBytes),
     ParamExit(KBytes),
@@ -224,6 +233,8 @@ pub enum Fail {
     /// A limit raised by a command with its own text. `end_fail` writes `bash: <text>\n` to stderr, ends the
     /// exec with exit code 126 and `Status::LimitExceeded`, and reports `limit` as the limit name.
     CmdLimit { text: KBytes, limit: &'static str },
+    /// Like `CmdLimit`, without the `"bash: "` prefix (AWK runtime limits, spec L14a §5.8).
+    RawLimit { text: KBytes, limit: &'static str },
     Mem(MemError),
 }
 
@@ -235,11 +246,13 @@ impl Fail {
             Self::Output
             | Self::Input
             | Self::StringLength
+            | Self::StreamCap { .. }
             | Self::TargetLength
             | Self::FdLimit(_)
             | Self::SourceDepth(_)
             | Self::EvalDepth { .. }
             | Self::SourceBytes(_)
+            | Self::ProgramLimit { .. }
             | Self::Elements
             | Self::Arguments
             | Self::CommandCount
@@ -253,8 +266,10 @@ impl Fail {
             | Self::SubstDepth { .. }
             | Self::ProcSubstCap(_)
             | Self::CmdLimit { .. }
+            | Self::RawLimit { .. }
             | Self::Mem(_) => true,
             Self::GlobHost
+            | Self::SyntaxFatal(_)
             | Self::DeferredSyntax(_)
             | Self::BadSubstitution(_)
             | Self::Nounset(_)
@@ -289,6 +304,9 @@ pub(crate) enum Pending {
     Glob,
     /// The content of a host-mount file for a `<` redirection.
     RedirRead,
+    SourceRead,
+    ScriptRead,
+    FdRead,
     #[allow(dead_code)]
     Test(u8, u64),
 }
@@ -484,6 +502,7 @@ pub struct Opts<'a> {
 
 impl Drop for Fiber {
     fn drop(&mut self) {
+        self.release_frame();
         self.host_unwait();
     }
 }
@@ -836,12 +855,16 @@ impl Fiber {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn coverage_hits(&self, max: usize) -> &[u16] {
-        &self.coverage[..self.coverage.len().min(max)]
+        // Never publish hits whose alias reorder is unresolved (B7): the host
+        // consumes exactly the returned prefix, so held hits stay unpublished.
+        let limit = max.min(self.coverage.len()).min(self.coverage_barrier());
+        &self.coverage[..limit]
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn consume_coverage(&mut self, n: usize) {
         let n = n.min(self.coverage.len());
+        self.shift_coverage_indices(n);
         if n == 0 {
             return;
         }
@@ -1509,6 +1532,17 @@ impl Fiber {
         self.active.is_some()
     }
 
+    /// §4.1: hands the suspended frame's buffers back before the fibre discards a frame it will
+    /// never resume again (a reset or a cancellation through `finish`, and the fibre's own drop).
+    /// A frame that keeps its buffers in `ManuallyDrop` to stay off the R10 drop-glue count relies
+    /// on this.
+    #[inline(never)]
+    fn release_frame(&mut self) {
+        if let Some(frame) = self.active.as_mut() {
+            frame.release();
+        }
+    }
+
     #[inline(never)]
     fn resume_command(&mut self, outcome: Option<Outcome<'_>>) -> Result<Option<Step>, Fail> {
         #[cfg(feature = "test-commands")]
@@ -1606,7 +1640,12 @@ impl Fiber {
             }
             Pending::ResolveStat => return self.complete_resolve(o),
             Pending::Glob => return self.complete_glob(o).map_err(CompleteError::Fail),
-            Pending::RedirRead => self.complete_read(o).map_err(CompleteError::Fail)?,
+            Pending::RedirRead | Pending::SourceRead | Pending::ScriptRead => self.complete_read(o).map_err(CompleteError::Fail)?,
+            Pending::FdRead => {
+                let result = self.complete_fd_input(o);
+                self.vm.stream_limit = result.as_ref().is_err_and(|fail| fail.is_limit());
+                return result.map_err(CompleteError::Fail);
+            }
             Pending::Kernel | Pending::Redirect => return Err(CompleteError::BadOutcome),
             Pending::Test(code, aux) => return self.complete_test(code, aux, o),
         }
@@ -1645,6 +1684,7 @@ impl Fiber {
     fn end_fail(&mut self, fail: Fail) -> Step {
         let lim = self.shell.lim.vals;
         let mut text = Diagnostic::new();
+        let runtime_depth = matches!(fail, Fail::SourceDepth(_) | Fail::EvalDepth { trap: false, .. });
         let label = match fail {
             Fail::Output => {
                 text.push(b"bash: ");
@@ -1664,6 +1704,16 @@ impl Fiber {
                 text.push_lim(b"word expansion: string length", lim[I_STRING_LENGTH], b" bytes)");
                 "maxStringLength"
             }
+            Fail::StreamCap { map, elements } => {
+                if elements {
+                    text.push_lim(b"mapfile: array element", lim[I_ARRAY_ELEMENTS], b")");
+                    "maxArrayElements"
+                } else {
+                    let prefix = if map { &b"mapfile: string length"[..] } else { b"read: string length" };
+                    text.push_lim(prefix, lim[I_STRING_LENGTH], b" bytes)");
+                    "maxStringLength"
+                }
+            }
             Fail::TargetLength => {
                 text.push_lim(b"redirection target: length", 1024, b" bytes)");
                 "maxStringLength"
@@ -1682,6 +1732,21 @@ impl Fiber {
                 text.push_u64(cap);
                 text.push(b") exceeded, increase executionLimits.maxSourceDepth\n");
                 "maxSourceDepth"
+            }
+            Fail::ProgramLimit { name, index } => {
+                text.push(b": ");
+                if index == array::I_SOURCE_DEPTH {
+                    text.push(b"maximum nesting depth (");
+                    text.push_u64(lim[index]);
+                    text.push(b") exceeded, increase executionLimits.maxSourceDepth\n");
+                } else {
+                    text.push(if index == I_STRING_LENGTH { b"string length" } else { b"script input size" });
+                    text.push(b" limit exceeded (");
+                    text.push_u64(lim[index]);
+                    text.push(b" bytes)\n");
+                }
+                self.finish_msg(126, Status::LimitExceeded, Some(limits::name_of(limits::id_of_index(index))), false, &[b"bash: ", &name, text.bytes()]);
+                return self.done_step();
             }
             Fail::SourceBytes(cap) => {
                 text.push_lim(b"script input size", cap, b" bytes)");
@@ -1799,6 +1864,13 @@ impl Fiber {
                 self.finish_msg(2, Status::Completed, None, true, &[b"bash: syntax error: Parse error at 1:1: ", msg.as_bytes(), b"\n"]);
                 return self.done_step();
             }
+            Fail::SyntaxFatal(msg) => {
+                self.stdout.clear();
+                self.out_total = 0;
+                let msg = core::str::from_utf8(&msg).unwrap_or("syntax error");
+                self.finish_msg(2, Status::Completed, None, true, &[b"bash: syntax error: ", msg.as_bytes(), b"\n"]);
+                return self.done_step();
+            }
             Fail::Mem(MemError::Limit(id)) if id == limits::id_of_index(I_LIVE_BYTES) => {
                 text.push_lim(b"execution: live byte", lim[I_LIVE_BYTES], b" bytes)");
                 "maxLiveBytes"
@@ -1826,11 +1898,11 @@ impl Fiber {
                 return self.done_step();
             }
             Fail::CmdLimit { text: msg, limit } => {
-                let msg = core::str::from_utf8(&msg).unwrap_or("?");
-                let msg = msg.get(..msg.floor_char_boundary(msg.len().min(96))).unwrap_or(msg);
-                text.push(b"bash: ");
-                text.push(msg.as_bytes());
-                text.push(b"\n");
+                push_cmd_limit(&mut text, &msg, true);
+                limit
+            }
+            Fail::RawLimit { text: msg, limit } => {
+                push_cmd_limit(&mut text, &msg, false);
                 limit
             }
             Fail::Mem(MemError::Limit(id)) => limits::name_of(id),
@@ -1841,7 +1913,7 @@ impl Fiber {
             text.push(label.as_bytes());
             text.push(b" exceeded\n");
         }
-        self.finish_msg(126, Status::LimitExceeded, Some(label), true, &[text.bytes()]);
+        self.finish_msg(126, Status::LimitExceeded, Some(label), !runtime_depth && !self.vm.stream_limit, &[text.bytes()]);
         self.done_step()
     }
 
@@ -1883,6 +1955,10 @@ impl Fiber {
         if !early {
             self.unwind_scopes(exit);
         }
+        // An early finish discards the VM (and its alias records) without
+        // running `AliasPop`: finalize completed coverage rotations here so
+        // the published order does not depend on earlier drains (B7).
+        self.finish_coverage_reorders();
         self.vm = Vm::new(&self.live);
         self.fds = FdTable::new_in(&self.live);
         self.traps = Traps::new_in(&self.live);
@@ -1891,6 +1967,7 @@ impl Fiber {
         self.shopt = ShoptOpts::default();
         self.script = None;
         self.nested_deadline = None;
+        self.release_frame();
         self.active = None;
         #[cfg(feature = "test-commands")]
         {
@@ -1985,6 +2062,17 @@ impl Fiber {
 
 static NEXT_FD_NS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
+#[inline(never)]
+fn push_cmd_limit(text: &mut Diagnostic, msg: &[u8], bash_prefix: bool) {
+    let msg = core::str::from_utf8(msg).unwrap_or("?");
+    let msg = msg.get(..msg.floor_char_boundary(msg.len().min(128))).unwrap_or(msg);
+    if bash_prefix {
+        text.push(b"bash: ");
+    }
+    text.push(msg.as_bytes());
+    text.push(b"\n");
+}
+
 fn first_chunk(buf: &KChunks, max: usize) -> &[u8] {
     let first = buf.chunks().next().unwrap_or_default();
     first.get(..first.len().min(max)).unwrap_or_default()
@@ -2012,6 +2100,7 @@ mod let_builtin;
 mod history_tests;
 mod predicate;
 mod test_builtin;
+mod alias;
 
 #[cfg(not(feature = "test-commands"))]
 impl Fiber {

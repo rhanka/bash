@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-04-i-repeat-link",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -i p b.txt b.txt; cat b.txt"
+    },
+    {
+      "script": "ln -s a.txt l; sed -i s/o/0/ l; cat l a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "-i on a repeated operand and on a symbolic link"
+}

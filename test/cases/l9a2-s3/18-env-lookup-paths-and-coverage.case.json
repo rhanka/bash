@@ -28,6 +28,12 @@
       "script": "env ./missing; echo \"st=$?\""
     },
     {
+      "script": "chmod +x run; export PATH=/work:$PATH; env ./run 'one two'"
+    },
+    {
+      "script": "export PATH=/work:$PATH; env run 'one two'"
+    },
+    {
       "script": "env exit 3; echo \"after:$?\""
     },
     {

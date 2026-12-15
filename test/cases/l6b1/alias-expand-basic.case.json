@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/alias-expand-basic",
+  "steps": [
+    {
+      "script": "alias pf='printf'; pf '[%s]' hi; echo off:$?; shopt -s expand_aliases; pf '[%s]' 'x  y' z; echo rc:$?; 'pf' '[%s]' hi; echo rc:$?; alias e1='echo $V'; V=one; e1; V=two; e1; alias e2='echo PIPE'; e2 | cat; e2 > out28; cat out28; x=$(e2); echo \"x:$x\""
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "alias expansion: off by default, same-line definition, arguments preserved, quoted name, pipeline, redirection, substitution"
+}

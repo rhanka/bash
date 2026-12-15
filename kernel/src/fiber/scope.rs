@@ -296,6 +296,8 @@ impl Fiber {
     fn unwind_one_frame(&mut self, frame: Frame, full: bool) -> bool {
         let saved = match frame {
             Frame::Func(f) => { let _ = self.restore_frame(f, false); return false; }
+            Frame::AliasPop => { self.alias_cov_finish(); drop(self.vm.alias_active.pop()); return false; }
+            Frame::ScriptEnd(e) => { self.restore_script(e); return true; }
             Frame::ProgEnd(pe) => { let _ = self.end_program(pe, false); return false; }
             Frame::Restore { undo, mut credit, .. } => {
                 credit.release_all();
@@ -329,16 +331,22 @@ impl Fiber {
                 }
                 (env, state)
             }
-            Frame::Nested { env, stdin, io, depth, capture, .. } if full => {
-                if depth { self.exec_depth = self.exec_depth.saturating_sub(1); }
-                if let Some(vars) = env {
-                    self.env = vars;
-                    if let Some(st) = self.vm.nested_state.pop() { self.restore_state(st); }
-                }
-                if let Some(held) = stdin { self.stdin = held; }
-                self.vm.io.unpark(io);
+            Frame::Nested { io, phase, depth, capture, .. } => {
+                // A loader that never entered and a flush that already restored its child
+                // have no save here. The top of nested_state then belongs to the caller.
+                let (env, stdin) = if nested_has_scope(phase) {
+                    match self.vm.nested_state.last_mut() {
+                        Some(top) => (top.nested_env.take(), top.nested_stdin.take()),
+                        None => (None, None),
+                    }
+                } else {
+                    if matches!(phase, N_INIT | N_UNENTERED) { self.nested_env = None; }
+                    (None, None)
+                };
+                let swapped = env.is_some();
+                self.restore_nested(depth, env, stdin, io);
                 if capture { let _ = self.vm.pipes.pop(); let _ = self.vm.pipes.pop(); }
-                return true;
+                return swapped;
             }
             Frame::FdRestore(u) => { self.fds.restore(KBox::into_inner(u)); return false; }
             Frame::BareFdEnd(st) | Frame::RedirSetup(st) if full => {
@@ -379,15 +387,14 @@ impl Fiber {
                     self.unwind_one_frame(frame, true);
                 }
             }
-            if let Some(Frame::Nested { code, capture, phase, deadline, .. }) = self.vm.frames.as_mut_slice().get_mut(owner_idx) {
+            if let Some(Frame::Nested { capture, phase, deadline, .. }) = self.vm.frames.as_mut_slice().get_mut(owner_idx) {
                 if *capture {
                     let _ = self.vm.pipes.pop();
                     let _ = self.vm.pipes.pop();
                     *capture = false;
                 }
                 *deadline = None;
-                *code = 124;
-                *phase = super::N_END;
+                *phase = N_EXPIRED;
             }
             self.vm.exit_script = false;
             self.vm.early_exit = false;
@@ -540,6 +547,7 @@ impl Fiber {
         let mut prog = self.vm.cur.as_deref();
         for frame in self.vm.frames.iter().rev() {
             match frame {
+                Frame::ScriptEnd(_) => break,
                 Frame::ProgEnd(pe) => prog = Some(&pe.prior),
                 Frame::Xtrace(st) => prog = Some(&st.prior_prog),
                 Frame::Func(f) => {
@@ -694,8 +702,12 @@ impl Fiber {
         for p in tail_src { next_tail.try_push(bytes_in(p, &self.live)?)?; }
         let prior_tail = core::mem::replace(&mut self.vm.source_tail, next_tail);
         let prior_params = core::mem::replace(&mut self.params, args);
-        self.sync_source_pos_env()?;
-        Ok(super::program::SavedSourceParams { prior_params, prior_tail })
+        let saved = super::program::SavedSourceParams { prior_params, prior_tail };
+        if let Err(error) = self.sync_source_pos_env() {
+            let _ = reserve_scope(|| self.exit_source_params(saved));
+            return Err(error);
+        }
+        Ok(saved)
     }
 
     pub(super) fn exit_source_params(&mut self, sp: super::program::SavedSourceParams) -> Result<(), Fail> {

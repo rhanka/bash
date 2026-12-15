@@ -1,0 +1,28 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {},
+  "id": "l9a2-s2/12-unset-stops-at-the-script-boundary",
+  "steps": [
+    {
+      "script": "X=orig; X=temp bash -c 'unset X; echo \"child:[$X]\"'; echo \"parent:[$X]\""
+    },
+    {
+      "script": "export X=global; f() { local X=loc; g() { bash -c 'unset X; echo \"child:[$X]\"'; }; g; }; f; echo \"after:[$X]\""
+    },
+    {
+      "script": "X=orig; X=temp bash -c 'echo \"child:[$X]\"'; echo \"parent:[$X]\""
+    },
+    {
+      "script": "unset X; export X=kept; f() { local X=loc; bash -c 'unset X; echo \"child:[$X]\"'; echo \"local:[$X]\"; }; f; echo \"after:[$X]\""
+    }
+  ],
+  "tags": [
+    "s2",
+    "bash",
+    "unset"
+  ],
+  "title": "unset inside bash -c affects the child script scope only, never the caller's bindings"
+}

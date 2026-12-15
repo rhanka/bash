@@ -1,0 +1,14 @@
+{
+  "id": "l6a/71-div-exec-builtin-inner-failure",
+  "title": "div exec builtin inner failure",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": "V77",
+  "files": {"/w/.keep":""},
+  "steps": [
+    {"script":"shopt -s execfail; exec builtin nosuch; echo after:$?","cwd":"/w"},
+    {"script":"trap 'echo NO_EXIT' EXIT; trap 'echo NO_ERR' ERR; exec builtin nosuch; echo no","cwd":"/w"},
+    {"script":"exec builtin caller; echo after:$?","cwd":"/w"},
+    {"script":"exec command nosuch; echo after:$?","cwd":"/w"}
+  ]
+}

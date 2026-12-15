@@ -1,0 +1,15 @@
+{
+  "id": "l6a/27-vfs-script-path-and-shebang",
+  "title": "vfs script path and shebang",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/w/.keep":"","/mybin/greet":{"content":"echo \"0=$0|#=$#|args=$*\"\ncd /\nexport EX=child\nexit 7\n","mode":493},"/mybin/ls":{"content":"#!/usr/bin/python3\necho shadowed-ls\n","mode":493},"/mybin/oneliner":{"content":"#!/bin/bash","mode":493},"/w/plain.sh":{"content":"echo no\n","mode":420},"/w/f":"x"},
+  "steps": [
+    {"script":"PATH=/mybin:/usr/bin; export EX=parent; greet a \"b c\"; echo \"st:$?|EX=$EX|pwd=$PWD\"","cwd":"/w"},
+    {"script":"PATH=/mybin:/usr/bin; ls","cwd":"/w"},
+    {"script":"PATH=/mybin:/usr/bin; oneliner; echo o:$?","cwd":"/w"},
+    {"script":"./plain.sh; echo p:$?; /mybin; echo d:$?","cwd":"/w"},
+    {"script":"./missing.sh; echo m:$?; /w/f/sub; echo n:$?","cwd":"/w"}
+  ]
+}

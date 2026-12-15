@@ -1,0 +1,10 @@
+{
+  "id": "l6a4-fix-r1/read-subscript-nameref",
+  "title": "read through a nameref to a subscript destination converts the destination scalar",
+  "tags": ["l6a-4", "fix-r1"],
+  "capture": {"coverage": true},
+  "divergence": "V32",
+  "steps": [
+    {"script": "a=old; declare -n r='a[2]'; read r <<< z; echo \"$a|${a[0]}|${a[2]}|${#a[@]}\"; a[0]=new; echo \"$a|${a[0]}|${a[2]}\""}
+  ]
+}

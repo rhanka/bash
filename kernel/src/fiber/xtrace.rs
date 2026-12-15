@@ -3,8 +3,14 @@ use super::super::super::expand::number;
 use super::super::super::syntax::{RedirTarget, Span, WordId};
 use super::super::*;
 
-pub(in super::super::super) struct TraceBuf { pub(in super::super) done: bool, pub(in super::super) ps4: Option<Option<KBytes>>, pub(in super::super) lines: KVec<KBytes> }
-impl TraceBuf { pub(in super::super) fn new(live: &Budget) -> Self { Self { done: false, ps4: None, lines: KVec::new_in(live) } } }
+pub(in super::super::super) struct TraceBuf {
+    pub(in super::super) done: bool,
+    /// Captured `PS4` (`None`: unset), valid only once `ps4_seen` is set.
+    pub(in super::super) ps4: Option<KBytes>,
+    pub(in super::super) ps4_seen: bool,
+    pub(in super::super) lines: KVec<KBytes>,
+}
+impl TraceBuf { pub(in super::super) fn new(live: &Budget) -> Self { Self { done: false, ps4: None, ps4_seen: false, lines: KVec::new_in(live) } } }
 pub(in super::super) struct XtraceState {
     pub(in super::super) prior_prog: KRc<Program>, ps4_word: WordId, raw_ps4: KBytes,
     saved_exit: i32, saved_subst_exit: Option<i32>, lines: KVec<KBytes>, ev: Option<KBox<WordEval>>,
@@ -49,7 +55,7 @@ impl Fiber {
     #[inline(never)]
     pub(in super::super) fn after_scalar_assign(&mut self, trace: &mut TraceBuf, name: &[u8], val: &[u8]) -> Result<(), Fail> {
         if self.opts.xtrace {
-            if trace.ps4.is_none() { trace.ps4 = Some(self.capture_ps4()?); }
+            if !trace.ps4_seen { trace.ps4 = self.capture_ps4()?; trace.ps4_seen = true; }
             let mut line = KBytes::with_capacity_in(name.len().saturating_add(val.len()).saturating_add(2), &self.live)?;
             for p in [name, b"=", val, b"\n"] { line.try_extend_from_slice(p)?; }
             trace.lines.try_push(line)?;
@@ -62,7 +68,7 @@ impl Fiber {
         self.last_arg = None;
         if self.opts.xtrace && !s.trace.lines.is_empty() {
             let lines = core::mem::replace(&mut s.trace.lines, KVec::new_in(&self.live));
-            let ps4 = match s.trace.ps4.take() { Some(p) => p, None => self.capture_ps4()? };
+            let ps4 = if s.trace.ps4_seen { s.trace.ps4.take() } else { self.capture_ps4()? };
             if !redirs.is_empty() { self.vm.opt.bare_ps4 = ps4; self.vm.opt.bare_lines = lines; self.push_bare_redirs(redirs)?; return Ok(Some(Flow::Next)); }
             self.last_exit = self.vm.last_subst_exit.unwrap_or(0);
             if let Some(st) = self.prepare_xtrace(ps4, lines)? { self.vm.frames.try_push(Frame::Xtrace(st))?; }
@@ -81,7 +87,7 @@ impl Fiber {
         }
         if s.trace.lines.is_empty() { return Ok(true); }
         let lines = core::mem::replace(&mut s.trace.lines, KVec::new_in(&self.live));
-        let ps4 = match s.trace.ps4.take() { Some(p) => p, None => self.capture_ps4()? };
+        let ps4 = if s.trace.ps4_seen { s.trace.ps4.take() } else { self.capture_ps4()? };
         if let Some(st) = self.prepare_xtrace(ps4, lines)? { self.vm.opt.xtrace_req = Some(st); return Ok(false); }
         Ok(true)
     }
