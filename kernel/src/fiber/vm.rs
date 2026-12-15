@@ -49,6 +49,8 @@ mod cond_ops;
 #[path = "builtins.rs"] mod builtins;
 #[path = "dispatch_builtins.rs"] mod dispatch_builtins;
 use dispatch_builtins::DispatchMode;
+#[path = "read_builtin.rs"] mod read_builtin;
+#[cfg(test)] #[path = "read_tests.rs"] mod read_tests;
 #[path = "program.rs"] mod program;
 #[path = "source_io.rs"] mod source_io;
 #[path = "trap_cmd.rs"] mod trap_cmd;
@@ -163,6 +165,7 @@ pub(super) struct Vm {
     pub(super) cur: Option<KRc<Program>>,
     /// Set when a frame switched `cur`: `run_vm` re-enters with the new program.
     switched: bool,
+    pub(super) stream_limit: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
     /// Completion specs in registration order (L6b-1 S6): flat alternating
@@ -221,6 +224,7 @@ impl Vm {
             frames: KVec::new_in(live),
             cur: None,
             switched: false,
+            stream_limit: false,
             simple: None,
             functions: KMap::new_in(live),
             comps: KVec::new_in(live),
@@ -301,7 +305,10 @@ pub(super) enum Frame {
         pipeline_idx: usize,
         stage_idx: usize,
         input: Option<KChunks>,
-        snapshot: Option<(Env, Option<usize>)>,
+        /// The stage's env copy while it is built; `None` before it starts.
+        snapshot: Option<Env>,
+        /// The pay estimate still owed for the env entry being copied.
+        snapshot_left: Option<usize>,
         in_cond: bool,
     },
     StageEnd(KBox<StageEnd>),
@@ -338,6 +345,9 @@ pub(super) enum Frame {
     ProcCleanup { fd: u8, path: KBytes, body: Option<Span> },
     /// `$(<file)` on a host mount, waiting on `vm.host_read`.
     ShorthandRead,
+    /// `read`/`mapfile` streaming a host descriptor, waiting on a `Pending::FdRead`. The job is
+    /// boxed so the 400-byte stream state never widens the budgeted frame stack (§3.1).
+    FdStream(KBox<read_builtin::FdStream>),
     Define {
         def: CmdId,
         remaining: usize,
@@ -562,7 +572,7 @@ pub(super) struct Simple {
     alias_pending: bool,
     /// The expansion prepared once before redirections; `None` until prepared
     /// or when the command is not an alias call (§4.4).
-    alias_prep: Option<super::alias::AliasPrep>,
+    alias_prep: super::alias::AliasPrep,
     alias_bounds: KVec<usize>,
     cov_mark: usize,
     /// Coverage length at each argument word start (parallel to `alias_bounds`).
@@ -771,6 +781,7 @@ impl Fiber {
                                 stage_idx: 0,
                                 input: None,
                                 snapshot: None,
+                                snapshot_left: None,
                                 in_cond: in_cond || pipe.negated,
                             })?;
                         } else {
@@ -835,6 +846,7 @@ impl Fiber {
                     stage_idx,
                     input,
                     mut snapshot,
+                    mut snapshot_left,
                     in_cond,
                 } => {
                     let pipe = ast.pipelines[pipeline_idx];
@@ -850,6 +862,7 @@ impl Fiber {
                                 stage_idx,
                                 input,
                                 snapshot,
+                                snapshot_left,
                                 in_cond,
                             })?;
                             return Ok(Some(Step::OutOfFuel));
@@ -862,10 +875,12 @@ impl Fiber {
                         if input.is_some() || has_next {
                             let mut env = Env::new_in(&self.live);
                             env.reserve_entries(self.env.len())?;
-                            snapshot = Some((env, None));
+                            snapshot = Some(env);
+                            snapshot_left = None;
                         }
                     }
-                    if let Some((mut env, mut remaining)) = snapshot {
+                    if let Some(mut env) = snapshot {
+                        let mut remaining = snapshot_left;
                         while let Some((name, entry)) = self.env.entry(env.len()) {
                             let left = remaining.get_or_insert_with(|| {
                                 Self::name_work(name.bytes().len(), env.len(), 2)
@@ -875,7 +890,8 @@ impl Fiber {
                                     pipeline_idx,
                                     stage_idx,
                                     input,
-                                    snapshot: Some((env, remaining)),
+                                    snapshot: Some(env),
+                                    snapshot_left: remaining,
                                     in_cond,
                                 })?;
                                 return Ok(Some(Step::OutOfFuel));
@@ -968,6 +984,7 @@ impl Fiber {
                             stage_idx,
                             input: Some(input),
                             snapshot: None,
+                            snapshot_left: None,
                             in_cond,
                         })?;
                     }
@@ -1027,7 +1044,7 @@ impl Fiber {
                         ev: None,
                         trace: opts::TraceBuf::new(&self.live),
                         alias_pending: false,
-                        alias_prep: None,
+                        alias_prep: super::alias::AliasPrep::Idle,
                         alias_bounds: KVec::new_in(&self.live),
                         cov_mark: 0,
                         alias_cov_bounds: KVec::new_in(&self.live),
@@ -2143,14 +2160,14 @@ impl Fiber {
                 match self.prepare_alias(ast, cmd_word, name, &s.args, &s.alias_bounds, arg_words)? {
                     super::alias::AliasPrepOutcome::Aborted => return Ok(Some(Flow::Next)),
                     super::alias::AliasPrepOutcome::NotAlias => {}
-                    super::alias::AliasPrepOutcome::Prep(prep) => s.alias_prep = Some(prep),
+                    super::alias::AliasPrepOutcome::Prep(prep) => s.alias_prep = prep,
                 }
             }
             if !scmd.redirs.is_empty() {
                 // An entered `exec` alias wins dispatch over the builtin (§4.4): the redirection wraps
                 // the aliased command and stays scoped instead of persisting on the shell. A rejected
                 // expansion still runs the builtin, whose redirections are persistent.
-                let entered = matches!(s.alias_prep, Some(super::alias::AliasPrep::Entered(_)));
+                let entered = matches!(s.alias_prep, super::alias::AliasPrep::Entered(_));
                 let exec_builtin = self.unshadowed_exec(s.name.as_deref()) || is_redir_exec(s.name.as_deref(), &s.args);
                 let persistent = exec_builtin && !entered;
                 let policy = if persistent { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
@@ -2161,7 +2178,7 @@ impl Fiber {
         // Step 6: redirection-only `exec` is the POSIX special builtin, ahead of any `exec` function.
         // An entered alias of that name wins dispatch and runs in its place (§4.4); a rejected
         // alias leaves the fast path to the builtin.
-        if !matches!(s.alias_prep, Some(super::alias::AliasPrep::Entered(_))) && is_redir_exec(s.name.as_deref(), &s.args) {
+        if !matches!(s.alias_prep, super::alias::AliasPrep::Entered(_)) && is_redir_exec(s.name.as_deref(), &s.args) {
             self.last_exit = 0;
             return Ok(Some(Flow::Next));
         }
@@ -2181,7 +2198,7 @@ impl Fiber {
             )?;
         }
         self.vm.call_line = scmd.line;
-        if let Some(super::alias::AliasPrep::Entered(entered)) = s.alias_prep.take() {
+        if let super::alias::AliasPrep::Entered(entered) = core::mem::replace(&mut s.alias_prep, super::alias::AliasPrep::Idle) {
             self.enter_alias(entered, cmd_word.0, s.cov_mark, &s.alias_bounds, &s.alias_cov_bounds, &s.args, arg_words.len())?;
             return Ok(Some(Flow::Next));
         }
@@ -2312,7 +2329,12 @@ impl Fiber {
         &mut self, replace: bool, id: u8, name: &[u8], args: &mut KVec<KBytes>, last_arg: &mut KBytes,
     ) -> Result<Option<Flow>, Fail> {
         if replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
-        let flow = self.dispatch_builtin(id, name, args, last_arg)?;
+        let flow = if matches!(name, b"read" | b"mapfile" | b"readarray") {
+            let args = self.finish_dispatch(args, last_arg)?;
+            self.run_builtin_io(name, &args)?
+        } else {
+            self.dispatch_builtin(id, name, args, last_arg)?
+        };
         if replace && flow.is_none() { self.vm.frames.pop(); }
         Ok(flow)
     }
@@ -2603,6 +2625,11 @@ impl Fiber {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
             b"unset" => return self.exec_unset(args).map(|()| Some(Flow::Next)),
+            b"read" | b"mapfile" | b"readarray" => {
+                let result = self.exec_stream_input(name, args);
+                self.vm.stream_limit = result.as_ref().is_err_and(|fail| fail.is_limit());
+                return result.map(Some);
+            }
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
             b"return" => return self.exec_return(args).map(Some),

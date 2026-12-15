@@ -316,7 +316,7 @@ fn coverage_drain_shifts_suspended_alias_indices() {
             ev: None,
             trace: super::opts::TraceBuf::new(live),
             alias_pending: true,
-            alias_prep: None,
+            alias_prep: super::alias::AliasPrep::Idle,
             alias_bounds: KVec::new_in(live),
             cov_mark: mark,
             alias_cov_bounds: cov_bounds,
