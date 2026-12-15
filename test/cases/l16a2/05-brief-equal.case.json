@@ -1,0 +1,8 @@
+{ "id": "l16a2/05-brief-equal", "title": "brief status, silent equality and identical reports", "tags": ["l16a2","diff","brief","-q","--brief","-s","--report-identical-files"], "cwd": "/"
+, "files": {"/a":"a1\na2\n","/b":"b1\nb2\n"}
+, "steps": [
+  {"script":"diff -q a b"},
+  {"script":"diff --brief a a"},
+  {"script":"diff -s a a"},
+  {"script":"diff --report-identical-files a a"}
+]}

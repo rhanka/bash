@@ -1,0 +1,13 @@
+{
+  "id": "l6a/67-command-bare-dash-and-empty-queries",
+  "title": "command bare dash and empty queries",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"command -; echo c:$?"},
+    {"script":"command - echo hi; echo c:$?; command -v -; echo v:$?"},
+    {"script":"command -v; echo a:$?; command -pv; echo b:$?; command -V; echo d:$?; command -vV; echo e:$?"},
+    {"script":"command -- -; echo f:$?; command -x echo hi; echo g:$?"}
+  ]
+}

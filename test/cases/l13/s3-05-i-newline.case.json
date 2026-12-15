@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-05-i-newline",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb' > f; sed -i s/a/c/ f; cat f"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "-i keeps a missing final newline"
+}

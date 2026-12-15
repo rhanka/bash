@@ -1,0 +1,10 @@
+{
+  "id": "l6a/37-mapfile-sparse-origin-and-ignored-flags",
+  "title": "mapfile sparse origin and ignored flags",
+  "tags": ["l6a-4"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"printf 'p\\nq\\n' | { mapfile -t -O 4000000000 -C cb -c 1 -z -- ignored big; echo \"${#big[@]}|${!big[*]}|${big[4000000000]}|${big[4000000001]}\"; declare -A assoc=([k]=keep); mapfile -t assoc <<< 'hi'; declare -p assoc; }"}
+  ]
+}

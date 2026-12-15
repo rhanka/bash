@@ -307,6 +307,7 @@ impl Fiber {
                 let saved = match frame {
                     Frame::Func(f) => { let _ = self.restore_frame(f, false); continue; }
                     Frame::ProgEnd(pe) => { let _ = self.end_program(pe, false); continue; }
+                    Frame::AliasPop => { self.alias_cov_finish(); drop(self.vm.alias_active.pop()); continue; }
                     Frame::Restore { undo, mut credit, .. } => {
                         credit.release_all();
                         self.restore_undo(undo);
@@ -319,8 +320,28 @@ impl Fiber {
                         continue;
                     }
                     Frame::SubshellEnd(e) => { let SubshellEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
+                    Frame::ScriptEnd(e) => { self.restore_script(e); swapped = true; continue; }
                     Frame::StageEnd(e) => { let StageEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
+                    Frame::Nested { io, phase, depth, .. } => {
+                        // Past `N_INIT` the wrapper's env and stdin sit on the saved scope
+                        // at the top of `nested_state`, restored innermost first. A marker
+                        // that never entered a scope (`N_UNENTERED`) owns no save there, so
+                        // it takes nothing and the enclosing shell keeps its own.
+                        let (env, stdin) = if phase == N_INIT || phase == N_UNENTERED {
+                            // A pending `env COMMAND` replacement for this marker dies with it.
+                            self.nested_env = None;
+                            (None, None)
+                        } else {
+                            match self.vm.nested_state.last_mut() {
+                                Some(top) => (top.nested_env.take(), top.nested_stdin.take()),
+                                None => (None, None),
+                            }
+                        };
+                        swapped |= env.is_some();
+                        self.restore_nested(depth, env, stdin, io);
+                        continue;
+                    }
                     _ => continue,
                 };
                 self.env = saved.0;
@@ -458,6 +479,7 @@ impl Fiber {
         let mut prog = self.vm.cur.as_deref();
         for frame in self.vm.frames.iter().rev() {
             match frame {
+                Frame::ScriptEnd(_) => break,
                 Frame::ProgEnd(pe) => prog = Some(&pe.prior),
                 Frame::Xtrace(st) => prog = Some(&st.prior_prog),
                 Frame::Func(f) => {
@@ -612,8 +634,12 @@ impl Fiber {
         for p in tail_src { next_tail.try_push(bytes_in(p, &self.live)?)?; }
         let prior_tail = core::mem::replace(&mut self.vm.source_tail, next_tail);
         let prior_params = core::mem::replace(&mut self.params, args);
-        self.sync_source_pos_env()?;
-        Ok(super::program::SavedSourceParams { prior_params, prior_tail })
+        let saved = super::program::SavedSourceParams { prior_params, prior_tail };
+        if let Err(error) = self.sync_source_pos_env() {
+            let _ = reserve_scope(|| self.exit_source_params(saved));
+            return Err(error);
+        }
+        Ok(saved)
     }
 
     pub(super) fn exit_source_params(&mut self, sp: super::program::SavedSourceParams) -> Result<(), Fail> {

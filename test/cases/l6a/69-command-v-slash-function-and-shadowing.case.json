@@ -1,0 +1,14 @@
+{
+  "id": "l6a/69-command-v-slash-function-and-shadowing",
+  "title": "command v slash function and shadowing",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/w/.keep":"","/w/tool.sh":{"content":"echo ok\n","mode":493}},
+  "steps": [
+    {"script":"a/b(){ :; }; command -v a/b; command -V a/b; echo s:$?","cwd":"/w"},
+    {"script":"true(){ :; }; echo(){ :; }; sed(){ :; }; command -v true echo sed; command -V true echo sed","cwd":"/w"},
+    {"script":"fn(){ :; }; command -pv fn; echo p:$?; command -pV fn; echo q:$?","cwd":"/w"},
+    {"script":"command -v ./tool.sh; command -V ./tool.sh; command -v missing/x; echo m:$?","cwd":"/w"}
+  ]
+}

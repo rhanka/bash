@@ -1,0 +1,25 @@
+{
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s1/01a-empty-and-comments",
+  "steps": [
+    {
+      "script": "awk ''"
+    },
+    {
+      "script": "awk ' '"
+    },
+    {
+      "script": "awk '# comment only'"
+    },
+    {
+      "script": "awk 'BEGIN { # inline comment\nprint \"x\" }'"
+    },
+    {
+      "script": "awk 'BEGIN {print \"a\"} BEGIN {print \"b\"}'"
+    }
+  ],
+  "title": "empty, whitespace, comment-only programs, comment in an action, adjacent BEGINs"
+}

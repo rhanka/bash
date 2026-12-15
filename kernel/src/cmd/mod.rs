@@ -1,5 +1,5 @@
 //! Registered kernel commands and their resumable execution contract.
-use crate::fiber::{Chan, Fail, Fiber, HostReq, Outcome};
+use crate::fiber::{Chan, Fail, Fiber, HostReq, Outcome, BYTE_CHUNK};
 pub use crate::fiber::{FindTraceStats, TraceDetail, TraceEvent, TraceValue};
 use crate::fs::{push_dec, BatchOk, BatchOp, Code, HostKind, HostStat, Kind, Ok_, Op, Stat, Vfs};
 use crate::limits::Resolved;
@@ -9,6 +9,11 @@ use crate::util::Env;
 
 pub(crate) mod sed_core;
 pub(crate) mod support;
+mod diff {
+    pub(crate) mod edit;
+    pub(crate) mod input;
+    pub(crate) mod render;
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CommandKind {
@@ -46,6 +51,12 @@ pub trait CmdFrame {
         ctx: &mut CmdCtx<'_>,
         outcome: Option<Outcome<'_>>,
     ) -> Result<CmdPoll, Fail>;
+
+    /// §4.1: hands the frame's buffers back before the fibre discards it. A frame that owns them
+    /// through the ordinary drop glue needs nothing here; one that keeps them in `ManuallyDrop`
+    /// to stay off the R10 drop-glue count overrides this, because a fibre that is reset,
+    /// cancelled or dropped while the command is suspended never resumes the frame again.
+    fn release(&mut self) {}
 }
 
 /// Unsizes a boxed frame to `dyn CmdFrame`, so `fiber` stays under `#![forbid(unsafe_code)]`.
@@ -62,8 +73,16 @@ pub(crate) fn finish_frame<T: CmdFrame + 'static>(
 ) -> Result<CmdPoll, Fail> {
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
+        match KBox::try_new_in(frame, ctx.live_budget()) {
+            Ok(boxed) => ctx.suspend(dyn_frame(boxed)),
+            // §4.1: the first resume may already have taken stdin, a read cursor or input, and
+            // the frame is dropped here instead of reaching `Fiber::active`, so the release hook
+            // runs before the limit stops the command.
+            Err((mut back, e)) => {
+                back.release();
+                return Err(Fail::Mem(e));
+            }
+        }
     }
     Ok(poll)
 }
@@ -179,6 +198,7 @@ enum Req {
     ReadDir(bool),
     Walk(u32, u32),
     Read(u64),
+    ReadChunk(u64, u32),
     Write { append: bool, auto_parents: bool, mode: Option<u32>, mtime_ms: Option<i64> },
     Excl(u32, bool),
     Mkdir(bool, Option<u32>),
@@ -196,6 +216,8 @@ enum Wait {
     Host,
     /// A stub on this shell's volume or a kernel mount: the host streams the body back.
     Lazy(KBytes),
+    /// Metered copy of a streamed lazy body onto the destination volume's budget.
+    LazyCopy { token: KBytes, staged: KChunks, off: u64 },
     /// A stub on a kernel volume behind a host mount: published there by the host, then requested again.
     HostLazy,
 }
@@ -211,6 +233,7 @@ pub enum VfsReply {
     Info(Stat),
     Path(KBytes),
     Bytes(KChunks),
+    Chunk(KBytes, bool),
     Entries(KVec<(KBytes, Kind)>),
     EntriesPlus(KVec<(KBytes, Stat)>),
 }
@@ -226,9 +249,10 @@ pub struct VfsAccess {
     data: KBytes,
     out: KChunks,
     pos: u64,
-    /// End of the write chunk in flight.
+    /// End of the write chunk in flight, or requested read size in metered mode.
     next: u64,
     wait: Wait,
+    metered: bool,
 }
 
 /// The error of a lazy file the host did not publish: refused, over the cap (`failed("ENOSPC")`), failed.
@@ -261,7 +285,7 @@ impl VfsAccess {
             (_, Some(b)) => absolute(ctx, b)?,
             (_, None) => KBytes::new_in(budget),
         };
-        Ok(Self { req, a: absolute(ctx, a)?, b, data: bytes_in(data, budget)?, out: KChunks::new_in(budget), pos: 0, next: 0, wait: Wait::Idle })
+        Ok(Self { req, a: absolute(ctx, a)?, b, data: bytes_in(data, budget)?, out: KChunks::new_in(budget), pos: 0, next: 0, wait: Wait::Idle, metered: false })
     }
     pub fn stat(ctx: &CmdCtx<'_>, path: &[u8], follow: bool) -> MemResult<Self> { Self::new(ctx, Req::Stat(follow), path, None, b"") }
     pub fn exists(ctx: &CmdCtx<'_>, path: &[u8]) -> MemResult<Self> { Self::new(ctx, Req::Exists, path, None, b"") }
@@ -272,6 +296,16 @@ impl VfsAccess {
         Self::new(ctx, Req::Walk(max_depth, max_entries), root, None, b"")
     }
     pub fn read_all(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64) -> MemResult<Self> { Self::new(ctx, Req::Read(max_bytes), path, None, b"") }
+    /// Opt-in metered read (spec L14a §4.2): bounds local and host reads to `BYTE_CHUNK`, charges work,
+    /// checks `should_yield`, and meters lazy body publication.
+    pub fn read_all_metered(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64) -> MemResult<Self> {
+        let mut access = Self::new(ctx, Req::Read(max_bytes), path, None, b"")?;
+        access.metered = true;
+        Ok(access)
+    }
+    pub fn read_chunk(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64, chunk_len: u32) -> MemResult<Self> {
+        Self::new(ctx, Req::ReadChunk(max_bytes, chunk_len), path, None, b"")
+    }
     pub fn write_all(
         ctx: &CmdCtx<'_>, path: &[u8], data: &[u8], append: bool, auto_parents: bool, mode: Option<u32>, mtime_ms: Option<i64>,
     ) -> MemResult<Self> {
@@ -307,6 +341,19 @@ impl VfsAccess {
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<VfsPoll<VfsReply>, Fail> {
         match core::mem::replace(&mut self.wait, Wait::Idle) {
             Wait::Lazy(token) => {
+                if self.metered && matches!(outcome, Some(Outcome::Completed)) {
+                    let len = ctx.fiber.body.len();
+                    match ctx.fiber.shell.root.lazy_budget_routed(&token, len) {
+                        Ok(vfs_budget) => {
+                            self.wait = Wait::LazyCopy { token, staged: KChunks::new_in(&vfs_budget), off: 0 };
+                            return self.poll(ctx, None);
+                        }
+                        Err(c) => {
+                            ctx.fiber.body.clear();
+                            return Ok(VfsPoll::Ready(Err(c)));
+                        }
+                    }
+                }
                 let fiber = &mut *ctx.fiber;
                 let r = match outcome {
                     Some(Outcome::Completed) => fiber.shell.root.materialize_routed(&token, &mut fiber.body),
@@ -317,6 +364,11 @@ impl VfsAccess {
                     return Ok(VfsPoll::Ready(Err(c)));
                 }
             }
+            Wait::LazyCopy { token, mut staged, mut off } => {
+                if let Some(poll) = self.lazy_copy_step(ctx, token, &mut staged, &mut off)? {
+                    return Ok(poll);
+                }
+            }
             Wait::Host => return self.host_reply(ctx, outcome),
             Wait::HostLazy => {
                 if !matches!(outcome, Some(Outcome::Completed)) {
@@ -325,6 +377,9 @@ impl VfsAccess {
             }
             Wait::Idle => {}
         }
+        if self.metered && ctx.should_yield() {
+            return Ok(VfsPoll::Pending(CmdPoll::Yield));
+        }
         match self.host_request(ctx)? {
             Some(Ok(req)) => {
                 self.wait = Wait::Host;
@@ -332,6 +387,11 @@ impl VfsAccess {
             }
             Some(Err(code)) => return Ok(VfsPoll::Ready(Err(code))),
             None => {}
+        }
+        if self.metered {
+            if let Req::Read(max) = self.req {
+                return self.local_metered(ctx, max);
+            }
         }
         let r = self.local(ctx.vfs())?;
         match r {
@@ -346,20 +406,94 @@ impl VfsAccess {
         }
     }
 
+    #[inline(never)]
+    fn lazy_copy_step(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        token: KBytes,
+        staged: &mut KChunks,
+        off: &mut u64,
+    ) -> Result<Option<VfsPoll<VfsReply>>, Fail> {
+        let mut buf = [0u8; BYTE_CHUNK];
+        loop {
+            if ctx.should_yield() {
+                let budget = staged.budget().clone();
+                let owned = core::mem::replace(staged, KChunks::new_in(&budget));
+                self.wait = Wait::LazyCopy { token, staged: owned, off: *off };
+                return Ok(Some(VfsPoll::Pending(CmdPoll::Yield)));
+            }
+            if let Err(e) = ctx.charge_work(1) {
+                ctx.fiber.body.clear();
+                return Err(e);
+            }
+            let n = ctx.fiber.body.read_at(*off, &mut buf);
+            if n > 0 {
+                if staged.try_append(&buf[..n]).is_err() {
+                    ctx.fiber.body.clear();
+                    return Ok(Some(VfsPoll::Ready(Err(Code::NoSpace))));
+                }
+                *off = off.saturating_add(n as u64);
+            }
+            if *off >= ctx.fiber.body.len() || n == 0 {
+                ctx.fiber.body.clear();
+                if let Err(c) = ctx.fiber.shell.root.commit_lazy_routed(&token, staged) {
+                    return Ok(Some(VfsPoll::Ready(Err(c))));
+                }
+                return Ok(None);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn local_metered(&mut self, ctx: &mut CmdCtx<'_>, max: u64) -> Result<VfsPoll<VfsReply>, Fail> {
+        loop {
+            if ctx.should_yield() {
+                return Ok(VfsPoll::Pending(CmdPoll::Yield));
+            }
+            ctx.charge_work(1)?;
+            let ask = max.saturating_sub(self.pos).saturating_add(1).min(BYTE_CHUNK as u64) as u32;
+            match ctx.vfs().op_detailed(Op::ReadFile { path: self.a.as_slice(), offset: self.pos, len: ask }) {
+                Ok(Ok_::Data(d)) => {
+                    if self.pos.saturating_add(d.len() as u64) > max {
+                        return Ok(VfsPoll::Ready(Err(Code::TooLarge)));
+                    }
+                    self.out.try_append(&d)?;
+                    self.pos += d.len() as u64;
+                    if d.len() < ask as usize {
+                        return Ok(VfsPoll::Ready(Ok(self.reply(Ok_::None))));
+                    }
+                }
+                Ok(_) => return Ok(VfsPoll::Ready(Err(Code::Io))),
+                Err((Code::Unsupported, token)) if !token.is_empty() => {
+                    ctx.fiber.body.clear();
+                    let req = HostReq::LazyFile(bytes_in(&token, ctx.live_budget())?);
+                    self.wait = Wait::Lazy(token);
+                    return Ok(VfsPoll::Pending(CmdPoll::Host(req)));
+                }
+                Err((c, _)) => return Ok(VfsPoll::Ready(Err(c))),
+            }
+        }
+    }
+
+    #[inline(never)]
     fn local(&mut self, vfs: &Vfs) -> Result<Result<Ok_, (Code, KBytes)>, Fail> {
         let (a, b) = (self.a.as_slice(), self.b.as_slice());
         let budget = self.out.budget().clone();
         let err = move |c| Err((c, KBytes::new_in(&budget)));
         Ok(match self.req {
-            Req::Read(max) => loop {
-                match vfs.op_detailed(Op::ReadFile { path: a, offset: self.pos, len: VFS_CHUNK as u32 }) {
-                    Ok(Ok_::Data(d)) if self.pos + d.len() as u64 > max => break err(Code::TooLarge),
+            Req::Read(max) | Req::ReadChunk(max, _) => loop {
+                let want = match self.req { Req::ReadChunk(_, c) => c.clamp(1, VFS_CHUNK as u32), _ => VFS_CHUNK as u32 };
+                match vfs.op_detailed(Op::ReadFile { path: a, offset: self.pos, len: want }) {
+                    Ok(Ok_::Data(d)) if d.len() as u64 > max.saturating_sub(self.pos) => break err(Code::TooLarge),
                     Ok(Ok_::Data(d)) => {
-                        self.out.try_append(&d)?;
-                        self.pos += d.len() as u64;
-                        if d.len() < VFS_CHUNK {
-                            break Ok(Ok_::None);
+                        self.pos = self.pos.saturating_add(d.len() as u64);
+                        let done = d.len() < want as usize;
+                        if matches!(self.req, Req::ReadChunk(_, _)) {
+                            self.next = u64::from(done);
+                            break Ok(Ok_::Data(d));
                         }
+                        self.out.try_append(&d)?;
+                        if done { break Ok(Ok_::None); }
                     }
                     Ok(_) => break err(Code::Io),
                     Err(e) => break Err(e),
@@ -378,11 +512,12 @@ impl VfsAccess {
     }
 
     /// A host-mount request for the next step, or `None` when the path is served by the kernel.
+    #[inline(never)]
     fn host_request(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<Result<HostReq, Code>>, Fail> {
         let root = ctx.vfs();
         let Some((id, rel)) = root.resolve_host_mount(&self.a) else { return Ok(None) };
-        let budget = ctx.live_budget();
-        let p = |x: &[u8]| bytes_in(x, budget);
+        let budget = ctx.live_budget().clone();
+        let p = |x: &[u8]| bytes_in(x, &budget);
         let op = match self.req {
             Req::Stat(true) => BatchOp::Stat(p(rel)?),
             Req::Stat(false) => BatchOp::Lstat(p(rel)?),
@@ -392,7 +527,19 @@ impl VfsAccess {
             Req::ReadDir(false) => BatchOp::ReadDir(p(rel)?),
             Req::ReadDir(true) => BatchOp::ReadDirPlus(p(rel)?),
             Req::Walk(max_depth, max_entries) => BatchOp::Walk { root: p(rel)?, max_depth, max_entries },
-            Req::Read(_) => BatchOp::ReadFile { path: p(rel)?, offset: self.pos, len: HOST_READ as u32 },
+            Req::Read(max) | Req::ReadChunk(max, _) => {
+                let len = if let Req::ReadChunk(_, c) = self.req {
+                    c.clamp(1, HOST_READ as u32)
+                } else if self.metered {
+                    ctx.charge_work(1)?;
+                    let ask = max.saturating_sub(self.pos).saturating_add(1).min(BYTE_CHUNK as u64);
+                    self.next = ask;
+                    ask as u32
+                } else {
+                    HOST_READ as u32
+                };
+                BatchOp::ReadFile { path: p(rel)?, offset: self.pos, len }
+            }
             Req::Write { append, mode, mtime_ms, .. } => {
                 let start = self.pos as usize;
                 let end = (start + VFS_CHUNK - HOST_REQ_FIXED - rel.len()).min(self.data.len());
@@ -419,11 +566,12 @@ impl VfsAccess {
                 }
             }
         };
-        let mut ops = KVec::new_in(budget);
+        let mut ops = KVec::new_in(&budget);
         ops.try_push(op)?;
         Ok(Some(ctx.fiber.host_fs_batch(id, ops)))
     }
 
+    #[inline(never)]
     fn host_reply(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<VfsPoll<VfsReply>, Fail> {
         let first = match outcome {
             Some(Outcome::Fs(list)) if list.len() == 1 => list.at(0),
@@ -452,16 +600,28 @@ impl VfsAccess {
             size: s.size, mode: s.mode, mtime_ms: s.mtime_ms, dev: s.dev, ino: s.ino,
         };
         let reply = match (&self.req, ok) {
-            (Req::Read(max), BatchOk::Data(d)) => {
-                if self.pos + d.len() as u64 > *max {
+            (Req::Read(max) | Req::ReadChunk(max, _), BatchOk::Data(d)) => {
+                let want = match self.req {
+                    Req::ReadChunk(_, c) => c.clamp(1, HOST_READ as u32) as u64,
+                    _ => if self.metered { self.next } else { HOST_READ as u64 },
+                };
+                // A reply past the requested chunk breaks the per-poll bound the bounded read promises:
+                // refuse it before the copy and before the cursor moves.
+                if d.len() as u64 > want {
+                    return Ok(VfsPoll::Ready(Err(Code::Io)));
+                }
+                if self.pos.saturating_add(d.len() as u64) > *max {
                     return Ok(VfsPoll::Ready(Err(Code::TooLarge)));
                 }
-                self.out.try_append(d)?;
-                self.pos += d.len() as u64;
-                if d.len() == HOST_READ {
-                    return self.poll(ctx, None);
+                self.pos = self.pos.saturating_add(d.len() as u64);
+                let done = (d.len() as u64) < want;
+                if matches!(self.req, Req::ReadChunk(_, _)) {
+                    VfsReply::Chunk(bytes_in(d, &budget)?, done)
+                } else {
+                    self.out.try_append(d)?;
+                    if !done { return self.poll(ctx, None); }
+                    VfsReply::Bytes(core::mem::replace(&mut self.out, KChunks::new_in(&budget)))
                 }
-                VfsReply::Bytes(core::mem::replace(&mut self.out, KChunks::new_in(&budget)))
             }
             (Req::Write { .. }, BatchOk::None) => {
                 self.pos = self.next;
@@ -514,7 +674,7 @@ impl VfsAccess {
             Req::HardLink => Op::HardLink { source: a, target: b },
             Req::Chmod(mode) => Op::Chmod { path: a, mode },
             Req::Utimes(atime_ms, mtime_ms) => Op::Utimes { path: a, atime_ms, mtime_ms },
-            Req::Read(_) | Req::Write { .. } => Op::AllPaths,
+            Req::Read(_) | Req::ReadChunk(_, _) | Req::Write { .. } => Op::AllPaths,
         }
     }
 
@@ -529,6 +689,7 @@ impl VfsAccess {
             Ok_::Path(p) => VfsReply::Path(p),
             Ok_::Entries(e) => VfsReply::Entries(e),
             Ok_::EntriesPlus(e) => VfsReply::EntriesPlus(e),
+            Ok_::Data(d) if matches!(self.req, Req::ReadChunk(_, _)) => VfsReply::Chunk(d, self.next != 0),
             Ok_::None | Ok_::Data(_) | Ok_::Paths(_) => VfsReply::None,
         }
     }
@@ -538,17 +699,144 @@ include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 
 #[cfg(test)]
 mod tests {
+    use super::diff::input::tests::fiber_with;
     use super::*;
+    use crate::fs::{BatchList, BatchResult};
+    use crate::shell::G_HOST_FS;
+    use std::{format, string::String};
 
     #[test]
     fn registry_is_sorted_and_unique() {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 342);
+        assert_eq!(COVERAGE_FEATURES.len(), 357);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
         assert_eq!(coverage_id("bash:cmd:NoSuchFeature"), None);
+    }
+
+    #[test]
+    fn read_all_metered_local_mount_host_and_lazy() -> Result<(), String> {
+        use crate::fiber::{Fiber, Opts, Status, Step};
+        use crate::fs::{BatchList, BatchOk, BatchResult};
+        use crate::mem::{KRc, LimitId};
+        use crate::shell::{Config, Shell, G_HOST_FS};
+        struct DummyList<'a>(&'a [u8]);
+        impl<'a> BatchList<'a, BatchResult<'a>> for DummyList<'a> {
+            fn len(&self) -> usize { 1 }
+            fn at(&self, i: usize) -> Option<BatchResult<'a>> {
+                (i == 0).then(|| Ok(BatchOk::Data(self.0)))
+            }
+        }
+        struct Probe { acc: Option<VfsAccess>, out: Option<Result<usize, Code>> }
+        impl CmdFrame for Probe {
+            fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                let Some(a) = self.acc.as_mut() else { return Ok(CmdPoll::Done(0)); };
+                match a.poll(ctx, o)? {
+                    VfsPoll::Pending(p) => Ok(p),
+                    VfsPoll::Ready(r) => { self.out = Some(r.map(|rep| match rep { VfsReply::Bytes(c) => c.len() as usize, _ => 0 })); Ok(CmdPoll::Done(0)) }
+                }
+            }
+        }
+        crate::mem::testing::reset(1 << 30);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| format!("{e:?}"))?;
+        let sub = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| format!("{e:?}"))?, &meta).map_err(|(_, e)| format!("{e:?}"))?;
+        let payload = [b'x'; 700];
+        sub.op(Op::WriteFile { path: b"/m.txt", data: &payload, offset: Some(0), truncate: true, mode: None, mtime_ms: None }).map_err(|e| format!("{e:?}"))?;
+        let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| format!("{e:?}"))?, &meta).map_err(|(_, e)| format!("{e:?}"))?;
+        vfs.op(Op::WriteFile { path: b"/a.txt", data: &payload, offset: Some(0), truncate: true, mode: None, mtime_ms: None }).map_err(|e| format!("{e:?}"))?;
+        vfs.op(Op::WriteLazy { path: b"/lz.txt", mode: 0o644, mtime_ms: None }).map_err(|e| format!("{e:?}"))?;
+        vfs.mount_vfs(b"/mnt", sub).map_err(|e| format!("{e:?}"))?;
+        vfs.mount_host(b"/host", 1).map_err(|e| format!("{e:?}"))?;
+        let cfg = Config { profile: 1, overrides: &[], grants: G_HOST_FS, ..Config::default() };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, 1 << 30).map_err(|e| format!("{e:?}"))?, &meta).map_err(|(_, e)| format!("{e:?}"))?;
+        let run_case = |path: &[u8], max: u64, fuel: u64, lazy: Option<&[u8]>, chunks: &[&[u8]]| -> Result<(Option<Result<usize, Code>>, usize), String> {
+            let mut f = Fiber::spawn(sh.clone(), None, &Opts { script: b":", ..Opts::default() }).map_err(|e| format!("{e:?}"))?;
+            let acc = VfsAccess::read_all_metered(&CmdCtx { fiber: &mut f, xpg_echo: false }, path, max).map_err(|e| format!("{e:?}"))?;
+            let out_rc = KRc::try_new_in(core::cell::Cell::new(None), &meta).map_err(|(_, e)| format!("{e:?}"))?;
+            struct Shared { p: Probe, out: KRc<core::cell::Cell<Option<Result<usize, Code>>>> }
+            impl CmdFrame for Shared {
+                fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                    let r = self.p.resume(ctx, o)?;
+                    if let Some(v) = self.p.out.take() { self.out.set(Some(v)); }
+                    Ok(r)
+                }
+            }
+            f.active = Some(dyn_frame(KBox::try_new_in(Shared { p: Probe { acc: Some(acc), out: None }, out: out_rc.clone() }, f.live_budget()).map_err(|(_, e)| format!("{e:?}"))?));
+            let (mut yields, mut hi, mut step) = (0usize, 0usize, f.run(fuel));
+            loop {
+                match step {
+                    Step::OutOfFuel => { yields += 1; step = f.run(fuel); }
+                    Step::Done(_) => return Ok((out_rc.get(), yields)),
+                    Step::Host { epoch, req: HostReq::LazyFile(_) } => {
+                        if let Some(b) = lazy { f.body.try_append(b).map_err(|e| format!("{e:?}"))?; }
+                        step = f.resume(epoch, Outcome::Completed).map_err(|e| format!("{e:?}"))?;
+                    }
+                    Step::Host { epoch, req: HostReq::FsBatch { .. } } => {
+                        let c = chunks.get(hi).copied().unwrap_or(b"");
+                        hi += 1;
+                        let dl = DummyList(c);
+                        step = f.resume(epoch, Outcome::Fs(&dl)).map_err(|e| format!("{e:?}"))?;
+                    }
+                    Step::Host { .. } => return Err("unexpected host req".into()),
+                }
+            }
+        };
+        if run_case(b"/a.txt", 700, 1, None, &[])?.0 != Some(Ok(700)) { return Err("local exact".into()); }
+        if run_case(b"/a.txt", 699, 10, None, &[])?.0 != Some(Err(Code::TooLarge)) { return Err("local over".into()); }
+        if run_case(b"/mnt/m.txt", 700, 10, None, &[])?.0 != Some(Ok(700)) { return Err("mnt".into()); }
+        if run_case(b"/host/h.txt", 300, 10, None, &[&[b'a'; 256], &[b'b'; 10]])?.0 != Some(Ok(266)) { return Err("host short".into()); }
+        if run_case(b"/host/h.txt", 260, 10, None, &[&[b'a'; 256], &[b'b'; 5]])?.0 != Some(Err(Code::TooLarge)) { return Err("host over".into()); }
+        let (lz, y) = run_case(b"/lz.txt", 700, 1, Some(&payload), &[])?;
+        if lz != Some(Ok(700)) || y == 0 { return Err(format!("lazy: {lz:?} y={y}")); }
+        let mut f = Fiber::spawn(sh, None, &Opts { script: b":", ..Opts::default() }).map_err(|e| format!("{e:?}"))?;
+        struct RawProbe;
+        impl CmdFrame for RawProbe {
+            fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                Err(Fail::RawLimit { text: bytes_in(b"awk: record limit exceeded (3)", ctx.live_budget())?, limit: "maxAwkIterations" })
+            }
+        }
+        f.active = Some(dyn_frame(KBox::try_new_in(RawProbe, f.live_budget()).map_err(|(_, e)| format!("{e:?}"))?));
+        let Step::Done(res) = f.run(10) else { return Err("expected Done".into()); };
+        if (res.exit, res.status, res.limit_name.as_deref()) != (126, Status::LimitExceeded, Some("maxAwkIterations")) { return Err("raw limit".into()); }
+        Ok(())
+    }
+
+    /// r2 B2: a host reply past the requested chunk is refused before the copy and the cursor move.
+    #[test]
+    fn host_read_refuses_a_reply_over_the_requested_chunk() -> Result<(), String> {
+        struct Reply(&'static [u8]);
+        impl<'a> BatchList<'a, BatchResult<'a>> for Reply {
+            fn len(&self) -> usize { 1 }
+            fn at(&'a self, i: usize) -> Option<BatchResult<'a>> { (i == 0).then_some(Ok(BatchOk::Data(self.0))) }
+        }
+        static OVER: [u8; 17] = [b'x'; 17];
+        static TAIL: [u8; 3] = [b'y'; 3];
+        let mut f = fiber_with(G_HOST_FS, &[], |v| v.mount_host(b"/m", 1))?;
+        let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut acc = VfsAccess::read_chunk(&ctx, b"/m/f", u64::MAX, 16).map_err(|e| format!("{e:?}"))?;
+        if !matches!(acc.poll(&mut ctx, None), Ok(VfsPoll::Pending(_))) {
+            return Err("the chunked read must reach the host".into());
+        }
+        let over = Reply(&OVER);
+        if !matches!(acc.poll(&mut ctx, Some(Outcome::Fs(&over))), Ok(VfsPoll::Ready(Err(Code::Io)))) {
+            return Err("a 17-byte reply to a 16-byte chunk must be refused".into());
+        }
+        if acc.pos != 0 {
+            return Err("the refused reply must not advance the cursor".into());
+        }
+        if !matches!(acc.poll(&mut ctx, None), Ok(VfsPoll::Pending(_))) {
+            return Err("the refusal must leave the read resumable".into());
+        }
+        let tail = Reply(&TAIL);
+        let Ok(VfsPoll::Ready(Ok(VfsReply::Chunk(chunk, true)))) = acc.poll(&mut ctx, Some(Outcome::Fs(&tail))) else {
+            return Err("an in-bound reply must end the chunked read".into());
+        };
+        if chunk.as_slice() != TAIL.as_slice() {
+            return Err("an in-bound reply is returned whole".into());
+        }
+        Ok(())
     }
 }

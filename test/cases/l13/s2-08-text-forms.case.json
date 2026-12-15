@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-08-text-forms",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed 'a hello' a.txt"
+    },
+    {
+      "script": "sed '1i\\  hi' a.txt"
+    },
+    {
+      "script": "sed '1a\\\ntwo\\\nlines' a.txt"
+    },
+    {
+      "script": "sed 'a  lead trail  ' b.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "a and i text in its three forms"
+}

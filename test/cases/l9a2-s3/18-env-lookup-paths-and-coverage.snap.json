@@ -1,6 +1,6 @@
 {
   "case": "l9a2-s3/18-env-lookup-paths-and-coverage",
-  "caseHash": "804a96d643c3ac80de8f93542e11c8835b8a3b9088f1a494cb385720b6887f01",
+  "caseHash": "cf84782dc0d852bf53089dbef3999a4ba05423844363fb41dfcf547793b309b4",
   "coverage": [
     "bash:cmd:FunctionDef",
     "bash:cmd:SimpleCommand",
@@ -39,6 +39,35 @@
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:export",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:command",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:exit",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:export",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:command",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:exit",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",
@@ -146,6 +175,13 @@
       },
       "kind": "file",
       "mode": 420
+    },
+    "/work/run": {
+      "content": {
+        "base64": "ZWNobyBzY3JpcHQ6IiQwIjoiJEAiOyBleGl0IDQ="
+      },
+      "kind": "file",
+      "mode": 493
     }
   },
   "status": "recorded",
@@ -259,6 +295,50 @@
       "exitCode": 0,
       "stderr": "bash: ./missing: No such file or directory\n",
       "stdout": "st=127\n"
+    },
+    {
+      "env": {
+        "?": "4",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/work:/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 4,
+      "stderr": "",
+      "stdout": "script:/work/run:one two\n"
+    },
+    {
+      "env": {
+        "?": "4",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/work:/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 4,
+      "stderr": "",
+      "stdout": "script:/work/run:one two\n"
     },
     {
       "env": {

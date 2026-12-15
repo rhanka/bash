@@ -16,7 +16,7 @@ impl Fiber {
     }
 
     pub(super) fn fail_fd_var_readonly(&mut self, st: RedirSetup, var: KBytes) -> Result<Option<Step>, Fail> {
-        if self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_))) {
+        if self.has_isolation_frame() {
             let w = self.diag(&[&var, b": readonly variable"], 1);
             self.restore_redir_setup(st);
             w?;

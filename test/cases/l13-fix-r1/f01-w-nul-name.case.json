@@ -1,0 +1,30 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/bad": {
+      "base64": "cy9hL2IvCncgYmFkAHBhdGgK"
+    },
+    "/w/f1": "a\n",
+    "/w/f2": "a\n"
+  },
+  "id": "l13-fix-r1/f01-w-nul-name",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -i.bak -f bad f1; echo $?; cat f1"
+    },
+    {
+      "script": "sed -i -f bad f2; echo $?; cat f2"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r1",
+    "sed"
+  ],
+  "title": "a NUL in a w name is a prepare error, even under -i",
+  "divergence": "P-L13-14"
+}
