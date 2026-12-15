@@ -347,7 +347,53 @@ mod tests {
         eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxOutputSize")), "out cap")?;
         let (c, st, _, _, err, _) = run_script("\"time\" -o /bin -f '%C' sh -c 'exit 7'", &[], 100)?;
         eq((c, st, err.as_str()), (7, Status::Completed, ""), "dir write fail")?;
+        // A format without `%C` never joins the command line, so a long command stays under the cap.
+        let (c, st, _, _, err, _) = run_script("\"time\" -f '%M' true 1234567890", &[("maxStringLength", 12)], 100)?;
+        eq((c, st, err.as_str()), (0, Status::Completed, "0\n"), "no cmd join")?;
+        let (c, st, _, _, err, _) = run_script("\"time\" -f '%%M' true 1234567890", &[("maxStringLength", 12)], 100)?;
+        eq((c, st, err.as_str()), (0, Status::Completed, "%0\n"), "escaped M")?;
+        // `%%` rescans its second `%`, so `%%C` does expand the command line.
+        let (c, st, _, _, err, _) = run_script("\"time\" -f '%%C' true", &[("maxStringLength", 12)], 100)?;
+        eq((c, st, err.as_str()), (0, Status::Completed, "%true\n"), "escaped C")?;
         Ok(())
     }
 
+    /// A 300-directive format, with fuel 1 so that the report resumes across many polls.
+    fn long_format(step: &str) -> String {
+        let mut fmt = String::new();
+        for _ in 0..300 {
+            fmt.push_str(step);
+        }
+        fmt
+    }
+
+    #[test]
+    fn long_formats_resume_across_polls_and_keep_their_bytes() -> Res {
+        let fmt = long_format("%e%M|");
+        let want = std::format!("{}0.500|\n", "0.500|".repeat(299));
+        let (c, st, _, _, err, _) = run_script(&std::format!("\"time\" -f '{fmt}' sleep 0.5"), &[], 1)?;
+        eq((c, st, err.as_str()), (0, Status::Completed, want.as_str()), "resumed")?;
+        let (c, st, _, _, err, vfs) = run_script(&std::format!("\"time\" -o /long.txt -f '{fmt}' sleep 0.5"), &[], 1)?;
+        eq((c, st, err.as_str()), (0, Status::Completed, ""), "resumed write")?;
+        let Ok(crate::fs::Ok_::Data(d)) = vfs.op(Op::ReadFile { path: b"/long.txt", offset: 0, len: 8192 }) else {
+            return Err(String::from("missing out"));
+        };
+        eq(String::from_utf8_lossy(&d).as_ref(), want.as_str(), "written")?;
+        Ok(())
+    }
+
+    #[test]
+    fn long_formats_are_metered_before_the_string_limit() -> Res {
+        let fmt = "%M".repeat(4096);
+        let (_, st, lim, _, _, _) = run_script(&std::format!("\"time\" -f '{fmt}' sleep 0"), &[("maxWorkUnits", 1_000)], 100)?;
+        eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxWorkUnits")), "metered")?;
+        // 500 `%E` directives format 3.5 KiB, then `%C` pushes a 600-byte command line past a 4 KiB cap.
+        let cmd = "x".repeat(600);
+        let script = std::format!("\"time\" -f '{}%C' true {cmd}", "%E".repeat(500));
+        let (_, st, lim, _, _, _) = run_script(&script, &[("maxStringLength", 4096), ("maxWorkUnits", 120)], 100)?;
+        eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxWorkUnits")), "charged first")?;
+        let (_, st, lim, _, _, _) = run_script(&script, &[("maxStringLength", 4096)], 100)?;
+        eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxStringLength")), "str cap")?;
+        Ok(())
+    }
 }
