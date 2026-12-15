@@ -4,6 +4,7 @@
   "cwd": "/work",
   "steps": [
     { "script": "timeout bad" },
+    { "script": "timeout .5" },
     { "script": "timeout -- bad" },
     { "script": "timeout --" },
     { "script": "timeout --foreground bad" },
