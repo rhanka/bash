@@ -96,6 +96,18 @@ impl FdTable {
         if fd < 3 { Some(&self.std[fd as usize]) }
         else { self.user.binary_search_by_key(&fd, |&(n, _)| n).ok().map(|i| &self.user[i].1) }
     }
+    pub(crate) fn register_proc(&mut self, fd: u32, entry: FdEntry) -> Result<(), Fail> {
+        let Err(i) = self.user.binary_search_by_key(&fd, |&(n, _)| n) else { return Ok(()); };
+        self.user.try_reserve(1 + self.undo_slots)?;
+        Ok(self.user.try_insert(i, (fd, entry))?)
+    }
+
+    pub(crate) fn unregister_proc(&mut self, fd: u32) {
+        if let Ok(i) = self.user.binary_search_by_key(&fd, |&(n, _)| n) {
+            self.user.remove(i);
+        }
+    }
+
     pub(crate) fn has_user(&self, fd: u32) -> bool {
         fd >= 3 && self.user.binary_search_by_key(&fd, |&(n, _)| n).is_ok()
     }

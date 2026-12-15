@@ -1,0 +1,21 @@
+{
+  "id": "fix-r6/ordinary-alias-depth0-badfd",
+  "title": "an ordinary alias redirection failure is reported before any alias depth check",
+  "tags": [
+    "l6a-3",
+    "fix-r6"
+  ],
+  "capture": {
+    "fs": true
+  },
+  "engine": {
+    "executionLimits": {
+      "maxSourceDepth": 0
+    }
+  },
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias a='echo ok'; a 3>&99; echo \"st=$?\""
+    }
+  ]
+}

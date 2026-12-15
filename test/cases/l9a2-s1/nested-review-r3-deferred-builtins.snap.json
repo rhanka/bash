@@ -1,6 +1,6 @@
 {
   "case": "l9a2-s1/nested-review-r3-deferred-builtins",
-  "caseHash": "2613d7f0f912496add54aea91c852989d0d5c9ed74fe43edfe10841fb0a8571d",
+  "caseHash": "8005fcb72fff1753ce7adb601096ee8d4850b856c2f74f969a6dc7a18e4fc101",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -8,27 +8,6 @@
   "fs": {},
   "status": "recorded",
   "steps": [
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
-        "TZ": "UTC"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "hi\nst=0\n"
-    },
     {
       "env": {
         "?": "0",

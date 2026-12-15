@@ -31,14 +31,12 @@ const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"
 const L5_EXCLUSIONS = {
   divergences: { V10: "upstream-defect", V16: "upstream-defect", V28: "sandbox", V29: "upstream-defect", V30: "sandbox", ...baseExclusions.divergences },
   cases: {
-    "l5/37-redir-loop-stdin-ownership": "pending-l6a: read lands in L6a",
     "l5/47-xtrace-format": "V17",
     "l5/62-dispatch-prefix-assign-special": "V22",
     "l5/72-div-trap-subset": "V29",
     "l5/72b-div-trap-depth": "V30",
     "l5/73-div-eval-depth": "V28",
     "l5/75-case-extglob-depth": "upstream-defect",
-    "l5/77-dispatch-command-builtin": "pending-l6a: command, builtin and read land in L6a",
     "l5/85-div-trap-options-and-reset": "V29",
     ...baseExclusions.cases,
   },

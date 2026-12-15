@@ -1,0 +1,11 @@
+{
+  "id": "l6a/53-div-nameref-readonly-read-mapfile",
+  "title": "div nameref readonly read mapfile",
+  "tags": ["l6a-4"],
+  "divergence": "V32",
+  "steps": [
+    {"script":"(readonly R=keep; declare -n nr=R; read nr <<< hack; echo no); echo rd:$?; (readonly -a RA=(keep); declare -n nr=RA; read -a nr <<< hack; echo no); echo ra:$?; (readonly -a RA=(keep); declare -n nr=RA; mapfile nr <<< hack; echo no); echo mf:$?; dest=old; declare -n nr=dest; read nr <<< new; echo \"dest=$dest\""},
+    {"script":"declare -n c1=c2 c2=c1; read c1 <<< x; echo r:$?; mapfile c1 <<< x; echo m:$?"},
+    {"script":"declare -n e=\"\"; read e <<< x; echo r:$?; mapfile e <<< x; echo m:$?"}
+  ]
+}
