@@ -31,6 +31,7 @@ Implement and register `timeout` (L9a-2 slice S5) on top of S1–S4's same-fiber
   - Declare exception ID `L9a2S5-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
 
 ## Feedback Loop
+- L9a2S5-EX1: The round-one review brief authorizes `test/cases/l9a2-s5-fix/**` and `test/parity/l9a2-s5-fix.test.mjs` for the two oracle regressions. Roll back by removing those fixtures and their runner.
 - Size measurements (`kernel.core.wasm` gzip-9): S4 baseline `544231` B -> pre-merge S5 `546924` B (`+2693` B) -> post-`origin/main`-merge S5 `547439` B (cap `570839` B; `+3208` B over S4).
 - `make size` caps & rules (merged `origin/main` vs PR): `core=547439/570839`, `eager=22473/23501`, `lazy=9510/9530`, `js-graph=31983/33031`, `p-total=658922/683370`, `p-cold=569912/594340`, `R4=3573/3599`, `r1=42/49`, `r3=41/61`, `r5=0/6`, `r6=21/21`, `r10=266/266` (`compareBase` fails against unmerged `origin/main` where S1–S4 are absent).
 - Validation: `cmd::cmd_timeout::tests` (2/2), `cmd::tests::registry_is_sorted_and_unique` (1/1), `fiber::vm::nested_tests` (24/24), `node --test` S1–S5 parity + registry/coverage/membrane (91 passed, 0 failed, 1 intentional S3 skip), `check-attribution`, `check-no-python`, `check-no-deps` OK.

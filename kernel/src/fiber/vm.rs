@@ -4381,7 +4381,7 @@ impl Fiber {
                             let path = search.resolve_cache.take().map(|(path, _)| path);
                             self.park_marker(frame, argv, name, source, search, env, stdin, io, empty, depth, cmd_hit, script, N_DISPATCH, deadline, capture)?;
                             let flow = if matches!(command, Dispatch::Script) {
-                                if cmd_hit {
+                                if cmd_hit || deadline.is_some() {
                                     let path = path.ok_or(Fail::Mem(MemError::Ceiling))?;
                                     self.exec_script(bytes_in(&path, &self.live)?, path, args)?
                                 } else {
