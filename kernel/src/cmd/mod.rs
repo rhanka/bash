@@ -246,8 +246,9 @@ pub enum VfsReply {
 enum AccessMode {
     Plain,
     Metered,
-    /// The path, format, command and initial clock occupy a, b, data and pos.
-    Time { format_mode: u8, append: bool },
+    /// The path, format, command, report and initial clock occupy a, b, data, report and pos; `next`
+    /// resumes a report that yielded and `code` keeps the timed status across that yield.
+    Time { format_mode: u8, append: bool, code: i32 },
     /// Retains the child status while a report write is suspended.
     TimeWrite(i32),
 }
@@ -261,6 +262,8 @@ pub struct VfsAccess {
     /// The second path (or a link's stored target).
     b: KBytes,
     data: KBytes,
+    /// The report of a `time` access, rendered in bounded steps.
+    report: KBytes,
     out: KChunks,
     pos: u64,
     /// End of the write chunk in flight, or requested read size in metered mode.
@@ -273,7 +276,7 @@ pub struct VfsAccess {
 impl CmdFrame for VfsAccess {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         match self.mode {
-            AccessMode::Time { format_mode, append } => cmd_time::finish_report(self, ctx, outcome, format_mode, append),
+            AccessMode::Time { format_mode, append, code } => cmd_time::finish_report(self, ctx, outcome, format_mode, append, code),
             AccessMode::TimeWrite(status) => cmd_time::poll_report_write(self, ctx, outcome, status),
             _ => self.resume_which(ctx, outcome),
         }
@@ -310,7 +313,7 @@ impl VfsAccess {
             (_, Some(b)) => absolute(ctx, b)?,
             (_, None) => KBytes::new_in(budget),
         };
-        Ok(Self { req, a: absolute(ctx, a)?, b, data: bytes_in(data, budget)?, out: KChunks::new_in(budget), pos: 0, next: 0, wait: Wait::Idle, mode: AccessMode::Plain })
+        Ok(Self { req, a: absolute(ctx, a)?, b, data: bytes_in(data, budget)?, report: KBytes::new_in(budget), out: KChunks::new_in(budget), pos: 0, next: 0, wait: Wait::Idle, mode: AccessMode::Plain })
     }
     pub fn stat(ctx: &CmdCtx<'_>, path: &[u8], follow: bool) -> MemResult<Self> { Self::new(ctx, Req::Stat(follow), path, None, b"") }
     pub fn exists(ctx: &CmdCtx<'_>, path: &[u8]) -> MemResult<Self> { Self::new(ctx, Req::Exists, path, None, b"") }

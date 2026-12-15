@@ -18,6 +18,10 @@ const MODE_POSIX: u8 = 1;
 const MODE_VERBOSE: u8 = 2;
 const MODE_FORMAT: u8 = 3;
 
+/// The `-v` and default percent formats of §4.5.
+const VERBOSE: &[u8] = b"Command being timed: %C\nElapsed (wall clock) time: %e seconds\nMaximum resident set size (kbytes): %M";
+const DEFAULT: &[u8] = b"%e %M";
+
 fn push_digits(out: &mut KBytes, n: u64, min_width: usize) -> Result<(), Fail> {
     let mut buf = [0; 20];
     let digits = support::fmt_u64(n, &mut buf);
@@ -28,19 +32,15 @@ fn push_digits(out: &mut KBytes, n: u64, min_width: usize) -> Result<(), Fail> {
     Ok(())
 }
 
-fn push_centis(out: &mut KBytes, elapsed_ms: u64) -> Result<(), Fail> {
+/// Appends `elapsed_ms` rounded to the centisecond as `<s>.<cc>` (`%e`) or `<m>:<ss>.<cc>` (`%E`).
+fn push_centis(out: &mut KBytes, elapsed_ms: u64, colon: bool) -> Result<(), Fail> {
     let cs = elapsed_ms.saturating_add(5) / 10;
-    push_digits(out, cs / 100, 1)?;
-    out.try_push(b'.')?;
-    push_digits(out, cs % 100, 2)
-}
-
-fn push_colon(out: &mut KBytes, elapsed_ms: u64) -> Result<(), Fail> {
-    let cs = elapsed_ms.saturating_add(5) / 10;
-    let (mins, rem) = (cs / 6000, cs % 6000);
-    push_digits(out, mins, 1)?;
-    out.try_push(b':')?;
-    push_digits(out, rem / 100, 2)?;
+    let (hi, rem) = if colon { (cs / 6000, cs % 6000) } else { (cs / 100, cs % 100) };
+    push_digits(out, hi, 1)?;
+    if colon {
+        out.try_push(b':')?;
+        push_digits(out, rem / 100, 2)?;
+    }
     out.try_push(b'.')?;
     push_digits(out, rem % 100, 2)
 }
@@ -50,7 +50,7 @@ fn push_colon(out: &mut KBytes, elapsed_ms: u64) -> Result<(), Fail> {
 pub(crate) fn push_pipeline_report(elapsed_ms: u64, posix: bool, out: &mut KBytes) -> Result<(), Fail> {
     if posix {
         out.try_extend_from_slice(b"real ")?;
-        push_centis(out, elapsed_ms)?;
+        push_centis(out, elapsed_ms, false)?;
         out.try_extend_from_slice(b"\nuser 0.00\nsys 0.00\n")?;
     } else {
         let (mins, rem) = (elapsed_ms / 60_000, elapsed_ms % 60_000);
@@ -72,39 +72,61 @@ fn push_bounded(out: &mut KBytes, src: &[u8], cap: u64) -> Result<(), Fail> {
     Ok(())
 }
 
-fn render_format(fmt: &[u8], elapsed_ms: u64, cmd: &[u8], cap: u64, out: &mut KBytes) -> Result<(), Fail> {
-    let mut i = 0usize;
-    while let Some(&b) = fmt.get(i) {
-        if b == b'%' {
-            match fmt.get(i + 1) {
-                Some(b'e') => { push_centis(out, elapsed_ms)?; i += 2; }
-                Some(b'E') => { push_colon(out, elapsed_ms)?; i += 2; }
-                Some(b'U' | b'S') => { out.try_extend_from_slice(b"0.00")?; i += 2; }
-                Some(b'M') => { out.try_push(b'0')?; i += 2; }
-                Some(b'P') => { out.try_extend_from_slice(b"0%")?; i += 2; }
-                Some(b'C') => { push_bounded(out, cmd, cap)?; i += 2; }
-                Some(&other) => { out.try_push(b'%')?; out.try_push(other)?; i += 2; }
-                None => { out.try_push(b'%')?; i += 1; }
-            }
-        } else {
-            out.try_push(b)?;
-            i += 1;
-        }
-        if (out.len() as u64) > cap { return Err(Fail::StringLength); }
-    }
-    push_bounded(out, b"\n", cap)
+/// Charges the work of `bytes` formatted bytes, at least one unit (as leaf commands do).
+fn charge(ctx: &mut CmdCtx<'_>, bytes: u64) -> Result<(), Fail> {
+    ctx.charge_work(bytes.div_ceil(BYTE_CHUNK as u64).max(1))
 }
 
-fn render_report(mode: u8, elapsed_ms: u64, fmt: &[u8], cmd: &[u8], cap: u64, out: &mut KBytes) -> Result<(), Fail> {
-    match mode {
-        MODE_POSIX => push_pipeline_report(elapsed_ms, true, out),
-        MODE_VERBOSE => render_format(
-            b"Command being timed: %C\nElapsed (wall clock) time: %e seconds\nMaximum resident set size (kbytes): %M",
-            elapsed_ms, cmd, cap, out,
-        ),
-        MODE_FORMAT => render_format(fmt, elapsed_ms, cmd, cap, out),
-        _ => render_format(b"%e %M", elapsed_ms, cmd, cap, out),
+/// True when `%C`, the joined command line, appears in the format.
+fn uses_cmd(fmt: &[u8]) -> bool {
+    let mut i = 0usize;
+    while let Some(&b) = fmt.get(i) {
+        i += 1;
+        if b == b'%' && fmt.get(i) != Some(&b'%') {
+            if fmt.get(i) == Some(&b'C') { return true; }
+            i += 1;
+        }
     }
+    false
+}
+
+/// Renders the percent format `fmt` of `elapsed_ms` into `out`, one directive or literal run of at
+/// most `BYTE_CHUNK` bytes per step, charging that step before formatting it and stopping at `cap`.
+/// Returns `false` when the report is incomplete: the caller resumes it from `*cur`.
+fn render_format(
+    fmt: &[u8], elapsed_ms: u64, cmd: &[u8], cap: u64, out: &mut KBytes, cur: &mut usize, ctx: &mut CmdCtx<'_>,
+) -> Result<bool, Fail> {
+    while let Some(&b) = fmt.get(*cur) {
+        if ctx.should_yield() { return Ok(false); }
+        if b != b'%' {
+            let rest = fmt.get(*cur..).unwrap_or(b"");
+            let run = rest.get(..rest.iter().position(|&c| c == b'%').unwrap_or(rest.len()).min(BYTE_CHUNK)).unwrap_or(rest);
+            charge(ctx, run.len() as u64)?;
+            push_bounded(out, run, cap)?;
+            *cur = cur.saturating_add(run.len());
+            continue;
+        }
+        // `%%` emits one `%` and rescans the second one; every other directive spans two bytes.
+        let next = fmt.get(*cur + 1).copied();
+        let step = if next.is_some() && next != Some(b'%') { 2 } else { 1 };
+        charge(ctx, if next == Some(b'C') { (cmd.len() as u64).saturating_add(1) } else { 1 })?;
+        match next {
+            Some(b'e') => push_centis(out, elapsed_ms, false)?,
+            Some(b'E') => push_centis(out, elapsed_ms, true)?,
+            Some(b'U' | b'S') => out.try_extend_from_slice(b"0.00")?,
+            Some(b'M') => out.try_push(b'0')?,
+            Some(b'P') => out.try_extend_from_slice(b"0%")?,
+            Some(b'C') => push_bounded(out, cmd, cap)?,
+            Some(b'%') => out.try_push(b'%')?,
+            Some(other) => out.try_extend_from_slice(&[b'%', other])?,
+            None => out.try_push(b'%')?,
+        }
+        *cur = cur.saturating_add(step);
+        if (out.len() as u64) > cap { return Err(Fail::StringLength); }
+    }
+    charge(ctx, 1)?;
+    push_bounded(out, b"\n", cap)?;
+    Ok(true)
 }
 
 #[inline(never)]
@@ -135,7 +157,8 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
     let budget = ctx.live_budget().clone();
     let mut cmd_args = KVec::with_capacity_in(args.len().saturating_sub(pos), &budget)?;
     let mut cmd_str = KBytes::new_in(&budget);
-    let need_cmd_str = final_mode == MODE_VERBOSE || final_mode == MODE_FORMAT;
+    let need_cmd_str = final_mode == MODE_VERBOSE
+        || (final_mode == MODE_FORMAT && fmt_idx.and_then(|i| args.get(i)).is_some_and(|f| uses_cmd(f.as_slice())));
     let cap = ctx.limits().vals[I_STRING_LENGTH];
     for (idx, arg) in args.as_mut_slice().get_mut(pos..).unwrap_or(&mut []).iter_mut().enumerate() {
         if need_cmd_str {
@@ -154,9 +177,9 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
     let format = take_arg(fmt_idx.filter(|_| final_mode == MODE_FORMAT));
     let frame = VfsAccess {
         req: Req::Stat(false),
-        a: output, b: format, data: cmd_str, out: KChunks::new_in(&budget),
+        a: output, b: format, data: cmd_str, report: KBytes::new_in(&budget), out: KChunks::new_in(&budget),
         pos: ctx.fiber.elapsed_ms, next: 0, wait: Wait::Idle,
-        mode: AccessMode::Time { format_mode: final_mode, append },
+        mode: AccessMode::Time { format_mode: final_mode, append, code: 0 },
     };
     let boxed = KBox::try_new_in(frame, &budget).map_err(|(_, e)| e)?;
     ctx.suspend(super::dyn_frame(boxed));
@@ -169,19 +192,33 @@ pub(super) fn finish_report(
     outcome: Option<Outcome<'_>>,
     mode: u8,
     append: bool,
+    prev: i32,
 ) -> Result<CmdPoll, Fail> {
-    let code = match outcome { Some(Outcome::CommandExit(c)) => c, _ => 0 };
+    let code = match outcome { Some(Outcome::CommandExit(c)) => c, _ => prev };
     let elapsed = ctx.fiber.elapsed_ms.wrapping_sub(access.pos);
-    let mut report = KBytes::new_in(ctx.live_budget());
-    render_report(mode, elapsed, &access.b, &access.data, ctx.limits().vals[I_STRING_LENGTH], &mut report)?;
-    ctx.charge_work((report.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+    let cap = ctx.limits().vals[I_STRING_LENGTH];
+    let mut cur = access.next as usize;
+    let done = if mode == MODE_POSIX {
+        charge(ctx, 1)?;
+        push_pipeline_report(elapsed, true, &mut access.report)?;
+        true
+    } else {
+        let fmt = match mode { MODE_VERBOSE => VERBOSE, MODE_FORMAT => access.b.as_slice(), _ => DEFAULT };
+        render_format(fmt, elapsed, access.data.as_slice(), cap, &mut access.report, &mut cur, ctx)?
+    };
+    if !done {
+        access.next = cur as u64;
+        access.mode = AccessMode::Time { format_mode: mode, append, code };
+        return Ok(CmdPoll::Yield);
+    }
     if !access.a.is_empty() {
-        *access = VfsAccess::write_all(ctx, &access.a, &report, append, true, None, None)?;
+        let write = VfsAccess::write_all(ctx, &access.a, &access.report, append, true, None, None)?;
+        *access = write;
         access.mode = AccessMode::TimeWrite(code);
         return poll_report_write(access, ctx, None, code);
     }
-    support::check_out_len(ctx, "time", report.len() as u64)?;
-    ctx.stderr(&report)?;
+    support::check_out_len(ctx, "time", access.report.len() as u64)?;
+    ctx.stderr(&access.report)?;
     Ok(CmdPoll::Done(code))
 }
 
@@ -312,4 +349,5 @@ mod tests {
         eq((c, st, err.as_str()), (7, Status::Completed, ""), "dir write fail")?;
         Ok(())
     }
+
 }
