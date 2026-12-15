@@ -2,16 +2,21 @@
 use super::regex;
 use super::{
     pack_u64, push_u64, raw_limit, unpack_u64, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program,
-    Res, Stmt, UnOp, VAR_ARGC, VAR_FILENAME, VAR_FNR, VAR_FS, VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS,
-    VAR_ORS, VAR_RLENGTH, VAR_RSTART,
+    Res, SigKind, Stmt, UnOp, VAR_ARGC, VAR_ARGV, VAR_ENVIRON, VAR_FILENAME, VAR_FNR, VAR_FS,
+    VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS, VAR_RLENGTH, VAR_RSTART,
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
 use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
-use crate::util::bytes_in;
+use crate::util::{bytes_in, Env};
 use core::cmp::Ordering;
+
+pub(crate) trait Runner {
+    fn work(&mut self, u: u64) -> Res<()>;
+    fn cov(&mut self, feat: &str) -> Res<()>;
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Val {
@@ -188,13 +193,26 @@ fn apply_arith(op: BinOp, a: f64, b: f64) -> f64 {
     }
 }
 
+const VIEW_BIT: u32 = 1 << 31;
+
 #[derive(Clone, Copy)]
 enum Task {
     Eval(u32), Unary(UnOp), BinaryRhs(BinOp, u32), BinaryApply(BinOp),
-    MatchLit(BinOp, u32), ToBool, TernaryBranch(u32, u32), FieldRead,
-    AssignVar(AssignOp, u32), AssignFieldIdx(AssignOp, u32), AssignFieldVal(AssignOp, f64),
-    IncField(bool, bool), CommaNext(u32),
+    MatchLit(BinOp, u32), ToBool, FieldRead, ArrRead(u32),
+    InKey(u32), InTuple(u32, u16), TupleKeep(u16), TernaryBranch(u32, u32),
+    AssignVar(AssignOp, u32), AssignFieldIdx(AssignOp, u32), AssignFieldVal(AssignOp),
+    AssignArrRhs(AssignOp, u32, u32), AssignArrApply(AssignOp, u32),
+    IncField(bool, bool), IncArr(u32, bool, bool),
 }
+
+#[derive(Clone, Copy)]
+struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, val: Val }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sig { None, Break, Continue, Return }
+
+const COV_NAMES: &str = "expr_stmt\0print\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple";
+#[repr(u8)] #[derive(Clone, Copy)]
+enum Cov { ExprStmt, Print, If, While, DoWhile, For, ForIn, Break, Del = 13, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple }
 
 #[derive(Clone, Copy)]
 pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64 }
@@ -208,6 +226,13 @@ impl RunLimits {
 pub(crate) struct State {
     budget: Budget,
     pub(crate) vars: KVec<Val>,
+    ents: KVec<ArrEnt>,
+    arr_buckets: KVec<u32>,
+    for_in_keys: KVec<u32>,
+    free_head: u32,
+    arr_live: u32,
+    arr_seq: u32,
+    arr_total: u64,
     rec0: KBytes,
     fields: KVec<u64>,
     lit_re: KVec<CompiledRegex>,
@@ -232,6 +257,10 @@ pub(crate) struct State {
     pub(crate) out: KBytes,
     pub(crate) err_msg: KBytes,
     pub(crate) err_code: i32,
+    pub(crate) next_rec: bool,
+    pub(crate) next_file: bool,
+    pub(crate) exiting: bool,
+    pub(crate) exit_code: i32,
     limits: RunLimits,
     recs: u64,
 }
@@ -286,32 +315,64 @@ fn float_precision_limit(budget: &Budget, limit: &'static str) -> Fail {
 }
 
 #[inline(never)]
+fn loop_limit(budget: &Budget, kind: &[u8], cap: u64) -> Fail {
+    let (mut text, mut buf) = (KBytes::new_in(budget), [0u8; 20]);
+    let num = super::super::support::fmt_u64(cap, &mut buf);
+    for s in [b"awk: awk: ".as_slice(), kind, b" loop exceeded maximum iterations (", num, b")"] {
+        if let Err(m) = text.try_extend_from_slice(s) { return Fail::Mem(m); }
+    }
+    Fail::RawLimit { text, limit: "maxAwkIterations" }
+}
+
+fn f64_floor_i32(n: f64) -> i32 {
+    if n.is_nan() { return 0; }
+    let t = f64_trunc(n); let f = if n < t { t - 1.0 } else { t };
+    if f >= i32::MAX as f64 { i32::MAX } else if f <= i32::MIN as f64 { i32::MIN } else { f as i32 }
+}
+
+#[inline(never)]
 pub(crate) fn rel_bytes(b: &mut KBytes) { b.clear(); b.shrink_to_fit(); }
+
+#[inline(never)]
+fn sort_u64(a: &mut [u64]) {
+    let mut gap = a.len() / 2;
+    while gap > 0 {
+        for i in gap..a.len() { let (v, mut j) = (a[i], i); while j >= gap && a[j - gap] > v { a[j] = a[j - gap]; j -= gap; } a[j] = v; }
+        gap /= 2;
+    }
+}
 
 impl State {
     #[inline(never)]
     pub(crate) fn idle(budget: &Budget) -> Self {
         Self {
-            budget: budget.clone(), vars: KVec::new_in(budget), rec0: KBytes::new_in(budget),
-            fields: KVec::new_in(budget), lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget),
-            dyn_re: KVec::new_in(budget), dyn_pat: KBytes::new_in(budget), dyn_set: false,
-            fs_re: KVec::new_in(budget), fs_pat: KBytes::new_in(budget), fs_set: false,
-            range_on: KBytes::new_in(budget), vals: KVec::new_in(budget), tasks: KVec::new_in(budget), print_vals: KVec::new_in(budget),
+            budget: budget.clone(), vars: KVec::new_in(budget),
+            ents: KVec::new_in(budget), arr_buckets: KVec::new_in(budget),
+            for_in_keys: KVec::new_in(budget), free_head: u32::MAX, arr_live: 0, arr_seq: 0, arr_total: 0,
+            rec0: KBytes::new_in(budget), fields: KVec::new_in(budget),
+            lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget), dyn_re: KVec::new_in(budget),
+            dyn_pat: KBytes::new_in(budget), dyn_set: false, fs_re: KVec::new_in(budget),
+            fs_pat: KBytes::new_in(budget), fs_set: false, range_on: KBytes::new_in(budget),
+            vals: KVec::new_in(budget), tasks: KVec::new_in(budget), print_vals: KVec::new_in(budget),
             str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
-            tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget), tmp_b: KBytes::new_in(budget),
-            out: KBytes::new_in(budget),
-            err_msg: KBytes::new_in(budget), err_code: 0, limits: RunLimits::default(), recs: 0,
+            tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget),
+            tmp_b: KBytes::new_in(budget), out: KBytes::new_in(budget), err_msg: KBytes::new_in(budget),
+            err_code: 0, next_rec: false, next_file: false, exiting: false, exit_code: 0,
+            limits: RunLimits::default(), recs: 0,
         }
     }
     pub(crate) fn release(&mut self) {
         self.vars.clear(); self.vars.shrink_to_fit();
+        for v in [&mut self.arr_buckets, &mut self.for_in_keys, &mut self.lit_re_idx, &mut self.str_rc, &mut self.str_free] {
+            v.clear(); v.shrink_to_fit();
+        }
+        self.ents.clear(); self.ents.shrink_to_fit();
         self.fields.clear(); self.fields.shrink_to_fit(); self.lit_re.clear(); self.lit_re.shrink_to_fit();
-        self.lit_re_idx.clear(); self.lit_re_idx.shrink_to_fit(); self.dyn_re.clear(); self.dyn_re.shrink_to_fit();
-        self.fs_re.clear(); self.fs_re.shrink_to_fit();
+        self.dyn_re.clear(); self.dyn_re.shrink_to_fit(); self.fs_re.clear(); self.fs_re.shrink_to_fit();
         self.vals.clear(); self.vals.shrink_to_fit(); self.tasks.clear(); self.tasks.shrink_to_fit();
         self.print_vals.clear(); self.print_vals.shrink_to_fit();
         while let Some(mut s) = self.str_pool.pop() { rel_bytes(&mut s); core::mem::forget(s); }
-        self.str_pool.shrink_to_fit(); self.str_rc.clear(); self.str_rc.shrink_to_fit(); self.str_free.clear(); self.str_free.shrink_to_fit();
+        self.str_pool.shrink_to_fit();
         self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit();
         for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg] {
             rel_bytes(b);
@@ -335,10 +396,12 @@ impl State {
         if *rc > 1 { *rc -= 1; } else if *rc == 1 { *rc = 0; self.str_pool[id as usize].clear(); let _ = self.str_free.try_push(id); }
     }
     #[inline(never)]
-    pub(crate) fn init(&mut self, prog: &Program, argc: f64, limits: RunLimits) -> Res<()> {
+    pub(crate) fn init(&mut self, prog: &Program, args: &[KBytes], env: &Env, limits: RunLimits) -> Res<()> {
         self.limits = limits; self.recs = 0; self.err_code = 0; self.out.clear(); self.err_msg.clear();
-        self.vars.clear(); self.lit_re_idx.clear(); self.range_on.clear();
-        self.str_free.clear();
+        self.next_rec = false; self.next_file = false; self.exiting = false; self.exit_code = 0;
+        self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
+        self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
+        self.lit_re_idx.clear(); self.range_on.clear(); self.str_free.clear();
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
         let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
         for i in 0..prog.var_count as usize {
@@ -346,12 +409,18 @@ impl State {
                 0..=4 => Val::Str(self.alloc_slot(init_strs[i])?),
                 VAR_RSTART | VAR_NR | VAR_FNR | VAR_NF => Val::Num(0.0),
                 VAR_RLENGTH => Val::Num(-1.0),
-                VAR_ARGC => Val::Num(argc),
+                VAR_ARGC => Val::Num((args.len() + 1) as f64),
                 VAR_FILENAME => Val::Str(self.alloc_slot(b"")?),
                 _ => Val::Uninit,
             };
             self.vars.try_push(v).map_err(Fail::Mem)?;
         }
+        let mut nbuf = [0u8; 20];
+        for ix in 0..=args.len() {
+            let v = if ix == 0 { b"awk".as_slice() } else { args[ix - 1].as_slice() };
+            self.arr_insert_raw(VAR_ARGV as u32 | VIEW_BIT, super::super::support::fmt_u64(ix as u64, &mut nbuf), v)?;
+        }
+        for (name, entry) in env.iter() { self.arr_insert_raw(VAR_ENVIRON as u32 | VIEW_BIT, name.bytes(), entry.value.as_slice())?; }
         for _ in 0..prog.regexes.len() { self.lit_re_idx.try_push(u32::MAX).map_err(Fail::Mem)?; }
         for _ in 0..prog.rules.len() { self.range_on.try_push(0).map_err(Fail::Mem)?; }
         Ok(())
