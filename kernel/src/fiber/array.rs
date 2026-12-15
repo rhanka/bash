@@ -142,6 +142,7 @@ pub(crate) struct ShoptOpts {
     pub expand_aliases: bool,
     pub lastpipe: bool,
     pub xpg_echo: bool,
+    pub execfail: bool,
 }
 
 impl Default for ShoptOpts {
@@ -158,6 +159,7 @@ impl Default for ShoptOpts {
             expand_aliases: false,
             lastpipe: false,
             xpg_echo: false,
+            execfail: false,
         }
     }
 }
@@ -168,7 +170,7 @@ impl ShoptOpts {
             0 => self.extglob = val, 1 => self.dotglob = val, 2 => self.nullglob = val, 3 => self.failglob = val,
             4 => self.globstar = val, 5 => self.globskipdots = val, 6 => self.nocaseglob = val,
             7 => self.nocasematch = val, 8 => self.expand_aliases = val, 9 => self.lastpipe = val,
-            10 => self.xpg_echo = val, _ => {}
+            10 => self.xpg_echo = val, 11 => self.execfail = val, _ => {}
         }
     }
 
@@ -176,7 +178,7 @@ impl ShoptOpts {
         match id {
             0 => self.extglob, 1 => self.dotglob, 2 => self.nullglob, 3 => self.failglob,
             4 => self.globstar, 5 => self.globskipdots, 6 => self.nocaseglob, 7 => self.nocasematch,
-            8 => self.expand_aliases, 9 => self.lastpipe, 10 => self.xpg_echo, _ => false,
+            8 => self.expand_aliases, 9 => self.lastpipe, 10 => self.xpg_echo, 11 => self.execfail, _ => false,
         }
     }
 
@@ -191,9 +193,10 @@ impl ShoptOpts {
     }
 
     pub fn format_bashopts(&self, out: &mut KBytes) -> MemResult<()> {
-        let entries: [(bool, &[u8]); 11] = [
+        let entries: [(bool, &[u8]); 12] = [
             (self.dotglob, b"dotglob"),
             (self.expand_aliases, b"expand_aliases"),
+            (self.execfail, b"execfail"),
             (self.extglob, b"extglob"),
             (self.failglob, b"failglob"),
             (self.globskipdots, b"globskipdots"),

@@ -188,6 +188,18 @@ fn alias_expansion_depth_cap_before_parse() {
 }
 
 #[test]
+fn expand_reparse_failure_at_depth_cap_reports_limit_first() {
+    // Case fix-r7/ordinary-alias-depth0-parse-error (V76): the depth cap is
+    // enforced before a reparse failure is reported, parser or lexer alike;
+    // an entered expansion still defers it until after its redirections
+    // (fix-r6/ordinary-alias-depth0-badfd, covered below).
+    let (r1, o1, e1) = run_with("shopt -s expand_aliases; alias a='if'; a", &[("maxSourceDepth", 0)]);
+    let (r2, o2, e2) = run_with("shopt -s expand_aliases; alias a='echo \"x'; a", &[("maxSourceDepth", 0)]);
+    let want = (126, Some("maxSourceDepth"), "", "bash: a: maximum nesting depth (0) exceeded, increase executionLimits.maxSourceDepth\n");
+    assert_eq!([(r1.exit, r1.limit_name.as_deref(), o1.as_str(), e1.as_str()), (r2.exit, r2.limit_name.as_deref(), o2.as_str(), e2.as_str())], [want, want]);
+}
+
+#[test]
 fn expand_syntax_error_value_is_fatal_at_top_level() {
     let (res, out, err) = run_with("shopt -s expand_aliases; alias bad='if'; bad; echo survived", &[]);
     assert_eq!((res.exit, out.as_str(), err.as_str()), (2, "", "bash: syntax error: Parse error at 1:3: Expected THEN, got EOF\n"));
@@ -214,6 +226,41 @@ fn expand_syntax_error_contained_in_eval_context() {
 fn expand_lexer_error_value_falls_back_to_unexpanded_word() {
     let (res, out, err) = run_with("shopt -s expand_aliases; alias bad='echo \"x'; bad; echo survived:$?", &[]);
     assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "survived:127\n", "bash: bad: command not found\n"));
+}
+
+#[test]
+fn expand_lexer_error_exec_alias_keeps_the_builtin_redirections() {
+    // Case fix-r5/exec-alias-lex-fallback: a rejected alias leaves `exec` to the builtin, whose
+    // redirections persist; an entering alias still scopes its redirection to the aliased command.
+    let (r1, o1, e1) = run_with("shopt -s expand_aliases; alias exec='echo \"x'; (exec >/out; echo outside); cat /out; echo st:$?; (exec 3>/out3; echo three >&3); echo plain; cat /out3", &[]);
+    assert_eq!((r1.exit, o1.as_str(), e1.as_str()), (0, "outside\nst:0\nplain\nthree\n", ""));
+    let (r2, o2, e2) = run_with("shopt -s expand_aliases; alias exec='echo aliased'; (exec >/out2; echo after); cat /out2; echo st:$?", &[]);
+    assert_eq!((r2.exit, o2.as_str(), e2.as_str()), (0, "after\naliased\nst:0\n", ""));
+}
+
+#[test]
+fn expand_once_rejected_exec_alias_recovers_from_bad_redirection() {
+    // Cases fix-r6/posix-rejected-exec-badfd and fix-r6/rejected-alias-redir-exec-fastpath:
+    // a POSIX redirection failure is recoverable, and a rejected alias leaves the
+    // redirection-only fast path ahead of an `exec` function.
+    let (r1, o1, e1) = run_with("set -o posix; shopt -s expand_aliases; alias exec='echo \"x'; exec 3>&99; echo \"st=$?\"", &[]);
+    let (r2, o2, e2) = run_with("set -o posix; exec 3>&99; echo \"st=$?\"", &[]);
+    let (r3, o3, e3) = run_with("exec(){ echo func; }; shopt -s expand_aliases; alias exec='echo \"x'; (exec >/out; echo after); cat /out", &[]);
+    let (r4, o4, e4) = run_with("shopt -s expand_aliases; alias a='echo ok'; a 3>&99; echo \"st=$?\"", &[("maxSourceDepth", 0)]);
+    let got = [(r1.exit, o1.as_str(), e1.as_str()), (r2.exit, o2.as_str(), e2.as_str()), (r3.exit, o3.as_str(), e3.as_str()), (r4.exit, o4.as_str(), e4.as_str())];
+    assert_eq!(got, [(0, "st=1\n", "bash: 99: Bad file descriptor\n"), (0, "st=1\n", "bash: 99: Bad file descriptor\n"), (0, "after\n", ""), (0, "st=1\n", "bash: 99: Bad file descriptor\n")]);
+}
+
+#[test]
+fn expand_once_fdvar_rebind_does_not_retarget_alias() {
+    // Cases fix-r6/*-fdvar*: the expansion prepared before redirections is the
+    // one entered, even when a {var} redirection rebinds BASH_ALIAS_<name>.
+    let (r1, o1, e1) = run_with("shopt -s expand_aliases; alias exec='echo \"x'; exec {BASH_ALIAS_exec}>/fd; echo \"st=$?\"; echo \"v=$BASH_ALIAS_exec\"", &[]);
+    let (r2, o2, e2) = run_with("shopt -s expand_aliases; alias exec='echo aliased'; exec {BASH_ALIAS_exec}>/fd; echo \"st=$?\"; echo \"v=$BASH_ALIAS_exec\"", &[]);
+    let (r3, o3, e3) = run_with("shopt -s expand_aliases; alias a='echo aliased'; a {BASH_ALIAS_a}>/fd; echo \"st=$?\"; echo \"v=$BASH_ALIAS_a\"", &[]);
+    let (r4, o4, e4) = run_with("shopt -s expand_aliases; alias bad='if'; (bad >/out; echo in-sub); echo survived:$?; cat /out; echo catst:$?", &[]);
+    let got = [(r1.exit, o1.as_str(), e1.as_str()), (r2.exit, o2.as_str(), e2.as_str()), (r3.exit, o3.as_str(), e3.as_str()), (r4.exit, o4.as_str(), e4.as_str())];
+    assert_eq!(got, [(0, "st=0\nv=10\n", ""), (0, "aliased\nst=0\nv=10\n", ""), (0, "aliased\nst=0\nv=10\n", ""), (0, "survived:1\ncatst:1\n", "Parse error at 1:3: Expected THEN, got EOF\ncat: /out: No such file or directory\n")]);
 }
 
 #[test]
@@ -269,6 +316,7 @@ fn coverage_drain_shifts_suspended_alias_indices() {
             ev: None,
             trace: super::opts::TraceBuf::new(live),
             alias_pending: true,
+            alias_prep: None,
             alias_bounds: KVec::new_in(live),
             cov_mark: mark,
             alias_cov_bounds: cov_bounds,
