@@ -475,9 +475,24 @@ impl<'a> Parser<'a> {
         } else {
             self.parse_primary()?
         };
+        self.parse_infix(lhs, min_bp, in_print)
+    }
+    #[inline(never)]
+    fn parse_infix_at(&mut self, lhs: u32, min_bp: u8, in_print: bool) -> PRes<u32> {
+        if self.rec >= 512 {
+            self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
+            return Err(());
+        }
+        self.rec += 1;
+        let res = self.parse_infix(lhs, min_bp, in_print);
+        self.rec -= 1;
+        res
+    }
+    fn parse_infix(&mut self, mut lhs: u32, min_bp: u8, in_print: bool) -> PRes<u32> {
+        use lex::Kind::*;
         loop {
             if matches!(self.cur.kind, Inc | Dec) {
-                if 23 < min_bp { break; }
+                if 25 < min_bp { break; }
                 let Some(lv) = self.lvalue(lhs) else {
                     return self.static_diag(b"awk: Invalid increment operand");
                 };
@@ -486,16 +501,22 @@ impl<'a> Parser<'a> {
                 lhs = self.push_expr(Expr::Inc(lv, is_inc, true))?;
                 continue;
             }
+            if self.cur.is(In) {
+                if 9 < min_bp { break; }
+                self.advance()?;
+                let tok = self.cur;
+                if !tok.is(Name) { return self.unexpected(&tok); }
+                self.advance()?;
+                let vid = self.intern_var(tok.span)?;
+                lhs = self.push_expr(Expr::In(lhs, vid))?;
+                continue;
+            }
             if self.cur.is(Question) {
                 if 4 < min_bp { break; }
                 self.advance()?;
                 self.skip_newlines()?;
                 let t = self.parse_expr(1, in_print)?;
-                let tok = self.cur;
-                if !tok.is(Colon) {
-                    return self.expected("COLON, got ", &tok);
-                }
-                self.advance()?;
+                self.need(Colon)?;
                 self.skip_newlines()?;
                 let e = self.parse_expr(3, in_print)?;
                 lhs = self.push_expr(Expr::Ternary(lhs, t, e))?;
@@ -520,8 +541,8 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if (CONCAT_MASK & (1u64 << (self.cur.kind as u8))) != 0 {
-                if 13 < min_bp { break; }
-                let rhs = self.parse_expr(14, in_print)?;
+                if 15 < min_bp { break; }
+                let rhs = self.parse_expr(16, in_print)?;
                 lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
                 continue;
             }
@@ -530,25 +551,33 @@ impl<'a> Parser<'a> {
         Ok(lhs)
     }
     #[inline(never)]
-    fn parse_paren(&mut self) -> PRes<u32> {
-        self.enter()?;
-        self.op(2)?;
-        self.advance()?;
-        let mut e = self.parse_expr(0, false)?;
+    fn parse_subscript(&mut self) -> PRes<u32> {
+        self.enter()?; self.advance()?;
+        let mut idx = self.parse_expr(0, false)?;
         while self.cur.is(lex::Kind::Comma) {
-            self.advance()?;
-            self.skip_newlines()?;
-            let rhs = self.parse_expr(0, false)?;
-            e = self.push_expr(Expr::Comma(e, rhs))?;
+            self.advance()?; self.skip_newlines()?;
+            let (rhs, sep) = (self.parse_expr(0, false)?, self.push_expr(Expr::Var(VAR_SUBSEP as u32))?);
+            idx = self.push_expr(Expr::Binary(BinOp::Concat, idx, sep))?;
+            idx = self.push_expr(Expr::Binary(BinOp::Concat, idx, rhs))?;
         }
-        let tok = self.cur;
-        if !tok.is(lex::Kind::RParen) {
-            return self.expected("RPAREN, got ", &tok);
-        }
-        self.advance()?;
-        self.op(2)?;
-        self.depth -= 1;
-        Ok(e)
+        self.need(lex::Kind::RBracket)?; self.depth -= 1; Ok(idx)
+    }
+    #[inline(never)]
+    fn parse_paren(&mut self) -> PRes<u32> {
+        self.enter()?; self.op(2)?; self.advance()?;
+        let first = self.parse_expr(0, false)?;
+        let out = if !self.cur.is(lex::Kind::Comma) { self.need(lex::Kind::RParen)?; first } else {
+            let mut items: KVec<u32> = KVec::new_in(self.budget);
+            let r = items.try_push(first); self.mem(r)?;
+            while self.cur.is(lex::Kind::Comma) {
+                self.advance()?; self.skip_newlines()?;
+                let rhs = self.parse_expr(0, false)?; let r = items.try_push(rhs); self.mem(r)?;
+            }
+            self.need(lex::Kind::RParen)?;
+            let (start, count) = self.push_args(items.as_slice())?;
+            self.push_expr(Expr::Tuple(start, count))?
+        };
+        self.op(2)?; self.depth -= 1; Ok(out)
     }
     #[inline(never)]
     fn parse_primary(&mut self) -> PRes<u32> {
@@ -566,7 +595,12 @@ impl<'a> Parser<'a> {
                 let tok = self.op_adv()?;
                 let vid = self.intern_var(tok.span)?;
                 self.op(1)?;
-                self.push_expr(Expr::Var(vid))
+                if self.cur.is(LBracket) {
+                    let idx = self.parse_subscript()?;
+                    self.push_expr(Expr::Arr(vid, idx))
+                } else {
+                    self.push_expr(Expr::Var(vid))
+                }
             }
             Dollar => {
                 self.op_adv()?;
@@ -595,10 +629,10 @@ fn assign_op(k: lex::Kind) -> Option<AssignOp> {
 }
 
 const INFIX_OPS: [(BinOp, u8, u8, bool); 17] = [
-    (BinOp::Pow, 22, 21, false), (BinOp::Pow, 22, 21, false), (BinOp::Mul, 17, 18, false), (BinOp::Div, 17, 18, false),
-    (BinOp::Mod, 17, 18, false), (BinOp::Add, 15, 16, false), (BinOp::Sub, 15, 16, false), (BinOp::Lt, 11, 12, false),
-    (BinOp::Le, 11, 12, false), (BinOp::Eq, 11, 12, false), (BinOp::Ne, 11, 12, false), (BinOp::Ge, 11, 12, false),
-    (BinOp::Gt, 11, 12, false), (BinOp::Match, 9, 10, false), (BinOp::NotMatch, 9, 10, false), (BinOp::And, 7, 8, true), (BinOp::Or, 5, 6, true),
+    (BinOp::Pow, 24, 23, false), (BinOp::Pow, 24, 23, false), (BinOp::Mul, 19, 20, false), (BinOp::Div, 19, 20, false),
+    (BinOp::Mod, 19, 20, false), (BinOp::Add, 17, 18, false), (BinOp::Sub, 17, 18, false), (BinOp::Lt, 13, 14, false),
+    (BinOp::Le, 13, 14, false), (BinOp::Eq, 13, 14, false), (BinOp::Ne, 13, 14, false), (BinOp::Ge, 13, 14, false),
+    (BinOp::Gt, 13, 14, false), (BinOp::Match, 11, 12, false), (BinOp::NotMatch, 11, 12, false), (BinOp::And, 7, 8, true), (BinOp::Or, 5, 6, true),
 ];
 
 fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
@@ -607,7 +641,7 @@ fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
 }
 
 const BUILTIN_VARS: &[&[u8]] = &[
-    b"OFS", b"ORS", b"OFMT", b"FS", b"SUBSEP", b"RSTART", b"RLENGTH", b"ARGC", b"NR", b"FNR", b"NF", b"FILENAME",
+    b"OFS", b"ORS", b"OFMT", b"FS", b"SUBSEP", b"RSTART", b"RLENGTH", b"ARGC", b"NR", b"FNR", b"NF", b"FILENAME", b"ARGV", b"ENVIRON",
 ];
 
 pub(crate) fn intern_var_name(prog: &mut Program, name: &[u8], budget: &Budget) -> Res<u32> {
