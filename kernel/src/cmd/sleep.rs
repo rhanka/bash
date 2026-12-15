@@ -62,11 +62,9 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     // The total is never negative, so truncation is the floor; the cast saturates.
     let ms = (total * 1000.0) as u64;
-    let now = ctx.elapsed_ms();
-    let wake = now.saturating_add(ms);
-    let hit = ctx.fiber.earliest_timeout().filter(|&(_, dl)| wake >= dl);
+    let hit = ctx.fiber.earliest_timeout().filter(|&(_, remaining)| ms >= remaining);
     let (sleep_ms, expire) = match hit {
-        Some((_, dl)) => (dl.saturating_sub(now), true),
+        Some((_, remaining)) => (remaining, true),
         None => (ms, false),
     };
     if ctx.grants() & G_REAL_SLEEP != 0 {
@@ -74,7 +72,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         return finish_frame(ctx, frame);
     }
     ctx.advance_virt_ms(sleep_ms);
-    if let Some((owner, _)) = hit.filter(|_| expire) {
+    if let Some((owner, _)) = hit {
         ctx.fiber.set_timeout_owner(owner);
         return Ok(CmdPoll::Done(124));
     }

@@ -341,7 +341,7 @@ pub(super) enum Frame {
         /// `0` for nested commands, `1` for `bash`, `2` for `sh` script entry.
         script: u8,
         phase: u8,
-        /// Absolute `Fiber::elapsed_ms` deadline for `timeout` (§4.4), if any.
+        /// Deadline on the wrapping `Fiber::elapsed_ms` clock for `timeout` (§4.4).
         deadline: Option<u64>,
         /// The two timeout output buffers are still on `vm.pipes`.
         capture: bool,
@@ -4505,12 +4505,15 @@ impl Fiber {
         Ok(None)
     }
 
+    /// Returns the owner and remaining milliseconds. Sleep clips every clock advance to the
+    /// earliest deadline, so all active deadlines are still ahead or due even across a wrap.
     pub(crate) fn earliest_timeout(&self) -> Option<(usize, u64)> {
         let mut best: Option<(usize, u64)> = None;
         for (idx, frame) in self.vm.frames.iter().enumerate() {
-            if let Frame::Nested { deadline: Some(dl), .. } = frame {
-                if best.is_none_or(|(_, b)| *dl < b) {
-                    best = Some((idx, *dl));
+            if let Frame::Nested { deadline: Some(deadline), .. } = frame {
+                let remaining = deadline.wrapping_sub(self.elapsed_ms);
+                if best.is_none_or(|(_, ms)| remaining < ms) {
+                    best = Some((idx, remaining));
                 }
             }
         }

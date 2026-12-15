@@ -65,8 +65,7 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
     for arg in rest {
         cmd_args.try_push(core::mem::replace(arg, KBytes::new_in(&budget)))?;
     }
-    let deadline = ctx.elapsed_ms().saturating_add(dur_ms);
-    Ok(ctx.timeout_poll(deadline, cmd_args))
+    Ok(ctx.timeout_poll(dur_ms, cmd_args))
 }
 
 #[cfg(test)]
@@ -136,6 +135,16 @@ mod tests {
             eq(parse_duration_ms(raw), want, "parse_duration_ms")?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn timeout_after_elapsed_crosses_u64_boundary() -> Res {
+        let (code, status, _, out, err) = run_script(
+            "sleep 18446744073709551615s; timeout 1 sleep 0.5; echo $?; timeout 1 sleep 1",
+            &[],
+            100_000,
+        )?;
+        eq((code, status, out.as_str(), err.as_str()), (124, Status::Completed, "0\n", ""), "deadline")
     }
 
     #[test]
