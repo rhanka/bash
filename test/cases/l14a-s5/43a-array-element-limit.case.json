@@ -1,0 +1,10 @@
+{
+  "engine": { "executionLimits": { "maxArrayElements": 3 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/43a-array-element-limit",
+  "steps": [
+    { "script": "awk 'BEGIN { a[1] = 1; a[2] = 2; a[3] = 3; a[2] = 20; delete a[1]; a[4] = 4; print a[2], a[3], a[4] }'" },
+    { "script": "awk 'BEGIN { print \"pre\"; a[1] = 1; a[2] = 2; a[3] = 3; a[4] = 4; print \"post\" } END { print \"end\" }'; echo follow" }
+  ],
+  "title": "array element limit 3: updates/reuses succeed, 4th distinct key fails"
+}
