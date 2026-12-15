@@ -3967,7 +3967,7 @@ enum NLook {
 impl Fiber {
     #[inline(never)]
     fn emit_pipeline_time(&mut self, time_posix: bool, start_ms: u64) -> Result<(), Fail> {
-        let elapsed = self.elapsed_ms.saturating_sub(start_ms);
+        let elapsed = self.elapsed_ms.wrapping_sub(start_ms);
         let mut summary = KBytes::new_in(&self.live);
         crate::cmd::cmd_time::push_pipeline_report(elapsed, time_posix, &mut summary)?;
         self.write_out(Chan::Stderr, &summary)

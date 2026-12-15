@@ -171,7 +171,7 @@ pub(super) fn finish_report(
     append: bool,
 ) -> Result<CmdPoll, Fail> {
     let code = match outcome { Some(Outcome::CommandExit(c)) => c, _ => 0 };
-    let elapsed = ctx.fiber.elapsed_ms.saturating_sub(access.pos);
+    let elapsed = ctx.fiber.elapsed_ms.wrapping_sub(access.pos);
     let mut report = KBytes::new_in(ctx.live_budget());
     render_report(mode, elapsed, &access.b, &access.data, ctx.limits().vals[I_STRING_LENGTH], &mut report)?;
     ctx.charge_work((report.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
@@ -286,6 +286,20 @@ mod tests {
             eq(String::from_utf8_lossy(&d).as_ref(), want, "nested file")?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn time_reports_after_elapsed_crosses_u64_boundary() -> Res {
+        let (code, status, _, _, stderr, _) = run_script(
+            "sleep 18446744073709551615s; \"time\" -f %e sh -c 'time -p sleep 0.05'",
+            &[],
+            100_000,
+        )?;
+        eq(
+            (code, status, stderr.as_str()),
+            (0, Status::Completed, "real 0.05\nuser 0.00\nsys 0.00\n0.05\n"),
+            "wraparound",
+        )
     }
 
     #[test]
