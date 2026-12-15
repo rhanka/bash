@@ -1,0 +1,12 @@
+{
+  "id": "l6a/36-mapfile-options-d-n-o-s",
+  "title": "mapfile options d n O s",
+  "tags": ["l6a-4"],
+  "divergence": null,
+  "steps": [
+    {"script":"printf 'a:b:c:' | { mapfile -d : keep; mapfile -d : -t trim <<< 'a:b:c:'; echo \"<${keep[0]}><${trim[1]}>\"; }"},
+    {"script":"printf 'z1\\0z2\\0' | { mapfile -d '' z; echo \"${#z[@]}:<${z[0]}><${z[1]}>\"; }"},
+    {"script":"printf '1\\n2\\n3\\n4\\n5\\n' | { mapfile -t -s 1 -n 2 sub; echo \"${sub[*]}\"; mapfile -t -s -1 -n abc all <<< $'p\\nq\\n'; echo \"${all[*]}\"; }"},
+    {"script":"a=([1]=keep1 [10]=keep10); mapfile -t -O 3 a <<< $'m3\\nm4\\n'; echo \"${!a[*]}:${a[*]}\"; mapfile -t -O 0 a <<< 'fresh'; echo \"${!a[*]}:${a[*]}\""}
+  ]
+}
