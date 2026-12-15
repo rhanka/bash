@@ -14,9 +14,10 @@ use crate::util::bytes_in;
 use lex::Token;
 
 pub(crate) const VAR_OFS: usize = 0; pub(crate) const VAR_ORS: usize = 1; pub(crate) const VAR_OFMT: usize = 2;
-pub(crate) const VAR_FS: usize = 3; #[allow(dead_code)] pub(crate) const VAR_SUBSEP: usize = 4; pub(crate) const VAR_RSTART: usize = 5;
+pub(crate) const VAR_FS: usize = 3; pub(crate) const VAR_SUBSEP: usize = 4; pub(crate) const VAR_RSTART: usize = 5;
 pub(crate) const VAR_RLENGTH: usize = 6; pub(crate) const VAR_ARGC: usize = 7; pub(crate) const VAR_NR: usize = 8;
 pub(crate) const VAR_FNR: usize = 9; pub(crate) const VAR_NF: usize = 10; pub(crate) const VAR_FILENAME: usize = 11;
+pub(crate) const VAR_ARGV: usize = 12; pub(crate) const VAR_ENVIRON: usize = 13;
 
 /// Parser budgets of section 5.8, read from the limit table by index:
 /// 14 `maxAwkParserTokens`, 15 `maxAwkParserDepth`, 16 `maxAwkParserOperations`.
@@ -55,11 +56,13 @@ fn cmd_limit(budget: &Budget, what: &[u8], cap: u64, limit: &'static str) -> Fai
     super::support::build_limit(budget, b"awk", what, cap, false, limit, false)
 }
 
-const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR";
+const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0IF\0ELSE\0WHILE\0DO\0FOR\0IN\0BREAK\0CONTINUE\0NEXT\0NEXTFILE\0EXIT\0RETURN\0DELETE\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR";
 
-pub(crate) fn token_name(tok: &Token) -> &str {
-    TOKEN_NAMES.split('\0').nth(tok.kind as usize).unwrap_or("")
+pub(crate) fn kind_name(k: lex::Kind) -> &'static str {
+    TOKEN_NAMES.split('\0').nth(k as usize).unwrap_or("")
 }
+
+pub(crate) fn token_name(tok: &Token) -> &str { kind_name(tok.kind) }
 
 // --------------------------------------------------------------------- program
 // Compact indexed AST nodes (`Expr` and `Stmt` are Copy; strings and var names
@@ -78,7 +81,7 @@ pub(crate) enum BinOp {
 pub(crate) enum AssignOp { Eq, Bin(BinOp) }
 
 #[derive(Clone, Copy)]
-pub(crate) enum LValue { Var(u32), Field(u32) }
+pub(crate) enum LValue { Var(u32), Field(u32), Array(u32, u32) }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Expr {
@@ -88,18 +91,25 @@ pub(crate) enum Expr {
     Regex(u32),
     Var(u32),
     Field(u32),
+    Arr(u32, u32),
     Unary(UnOp, u32),
     Binary(BinOp, u32, u32),
+    In(u32, u32),
     Ternary(u32, u32, u32),
     Assign(AssignOp, LValue, u32),
     Inc(LValue, bool, bool),
-    Comma(u32, u32),
+    Tuple(u32, u16),
 }
+
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub(crate) enum SigKind { Break = 0, Continue, Next, Nextfile, Exit, Return }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stmt {
-    Expr(u32),
-    Print(u32, u16),
+    Nop, Expr(u32), Print(u32, u16), Block(u32, u16),
+    If(u32, u32, u32), While(u32, u32), DoWhile(u32, u32), For(u32, u32), ForIn(u32, u32, u32),
+    Signal(SigKind, u32), Delete(u32, u32),
 }
 
 #[derive(Clone, Copy)]
@@ -186,22 +196,25 @@ impl<'a> Parser<'a> {
         let tok = self.mem(next)?;
         Ok(core::mem::replace(&mut self.cur, tok))
     }
+    #[inline(never)]
     fn enter(&mut self) -> PRes<()> {
         if self.depth >= self.caps.depth { self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth")); return Err(()); }
         self.depth += 1;
         Ok(())
     }
     #[inline(never)]
-    fn diag(&mut self, a: &[u8], b: &[u8], tok: &Token) {
+    fn diag(&mut self, a: &[u8], mid: &[u8], sep: &[u8], tok: &Token) {
         let mut out = KBytes::new_in(self.budget);
         let build = (|| {
-            for s in [b"awk: ", a, b, token_name(tok).as_bytes(), b" at line "] { out.try_extend_from_slice(s).map_err(Fail::Mem)?; }
+            for s in [b"awk: ", a, mid, sep, kind_name(tok.kind).as_bytes(), b" at line "] { out.try_extend_from_slice(s).map_err(Fail::Mem)?; }
             push_u64(&mut out, u64::from(tok.line))?; out.try_push(b':').map_err(Fail::Mem)?; push_u64(&mut out, u64::from(tok.col))
         })();
         self.set_fail(match build { Ok(()) => Fail::Arith(out), Err(e) => e });
     }
-    fn expected<T>(&mut self, want: &str, tok: &Token) -> PRes<T> { self.diag(b"Expected ", want.as_bytes(), tok); Err(()) }
-    fn unexpected<T>(&mut self, tok: &Token) -> PRes<T> { self.diag(b"Unexpected token: ", b"", tok); Err(()) }
+    #[inline(never)]
+    fn expected<T>(&mut self, want: lex::Kind, tok: &Token) -> PRes<T> { self.diag(b"Expected ", kind_name(want).as_bytes(), b", got ", tok); Err(()) }
+    #[inline(never)]
+    fn unexpected<T>(&mut self, tok: &Token) -> PRes<T> { self.diag(b"Unexpected token: ", b"", b"", tok); Err(()) }
     fn static_diag<T>(&mut self, msg: &[u8]) -> PRes<T> { self.set_fail(bytes_in(msg, self.budget).map_or_else(Fail::Mem, Fail::Arith)); Err(()) }
     #[inline(never)]
     fn push_expr(&mut self, e: Expr) -> PRes<u32> {
@@ -225,6 +238,7 @@ impl<'a> Parser<'a> {
         self.op(1)?;
         self.push_expr(if is_re { Expr::Regex(idx) } else { Expr::Str(idx) })
     }
+    #[inline(never)]
     fn intern_var(&mut self, span: (usize, usize)) -> PRes<u32> {
         let r = intern_var_name(self.prog, &self.src[span.0..span.1], self.budget);
         self.res(r)
@@ -233,8 +247,16 @@ impl<'a> Parser<'a> {
         match self.prog.exprs.get(id as usize) {
             Some(Expr::Var(vid)) => Some(LValue::Var(*vid)),
             Some(Expr::Field(inner)) => Some(LValue::Field(*inner)),
+            Some(Expr::Arr(vid, idx)) => Some(LValue::Array(*vid, *idx)),
             _ => None,
         }
+    }
+    #[inline(never)]
+    fn need(&mut self, k: lex::Kind) -> PRes<()> {
+        let tok = self.cur;
+        if !tok.is(k) { return self.expected(k, &tok); }
+        self.advance()?;
+        Ok(())
     }
     #[inline(never)]
     fn skip_newlines(&mut self) -> PRes<()> {
