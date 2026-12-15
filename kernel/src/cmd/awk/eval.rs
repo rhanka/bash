@@ -1116,7 +1116,7 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, roo
     st.push_t(tasks, Task::Eval(root))?;
     while let Some(task) = tasks.pop() {
         ticks += 1;
-        if ticks == 64 { let r = (st.work)(64); st.res(r)?; ticks = 0; }
+        if ticks == 64 { st.work_u(64)?; ticks = 0; }
         if st.err_code != 0 { return Ok(Val::Uninit); }
         match task {
             Task::Eval(id) => eval_push(st, vals, tasks, id)?,
@@ -1125,37 +1125,26 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, roo
             Task::Unary(op) => { let n = st.pop_num(vals)?; st.push_v(vals, Val::Num(if matches!(op, UnOp::Neg) { -n } else { n }))?; }
             Task::BinaryRhs(op @ (BinOp::And | BinOp::Or), rhs) => {
                 let want = matches!(op, BinOp::Or);
-                if st.pop_bool(vals)? == want { st.push_bool(vals, want)?; }
-                else { st.push_eval(tasks, Task::ToBool, rhs)?; }
+                if st.pop_bool(vals)? == want { st.push_bool(vals, want)?; } else { st.push_eval(tasks, Task::ToBool, rhs)?; }
             }
             Task::BinaryRhs(op, rhs) => st.push_eval(tasks, Task::BinaryApply(op), rhs)?,
             Task::ToBool => { let b = st.pop_bool(vals)?; st.push_bool(vals, b)?; }
-            Task::MatchLit(_, _) | Task::AssignFieldVal(_, _) | Task::IncField(_, _) => eval_field_or_match(st, vals, task)?,
-            Task::BinaryApply(op) => {
-                let (rhs, lhs) = (st.pop_v(vals)?, st.pop_v(vals)?);
-                let out = eval_binary(st, op, lhs, rhs)?;
-                st.push_v(vals, out)?;
-            }
+            Task::BinaryApply(op) => { let (rhs, lhs) = (st.pop_v(vals)?, st.pop_v(vals)?); let out = eval_binary(st, op, lhs, rhs)?; st.push_v(vals, out)?; }
             Task::TernaryBranch(t, e) => { let b = st.pop_bool(vals)?; st.push_t(tasks, Task::Eval(if b { t } else { e }))?; }
             Task::AssignVar(op, vid) => {
-                let rhs = st.pop_v(vals)?;
-                let mut out = match op {
-                    AssignOp::Eq => rhs,
-                    AssignOp::Bin(bop) => { let old = st.vars[vid as usize]; arith_rhs(&mut st.st, st.prog, bop, old, rhs) }
-                };
+                let (rhs, old) = (st.pop_v(vals)?, st.vars[vid as usize]);
+                let mut out = apply_assign(&mut st.st, st.prog, op, old, rhs);
                 // An NF store rebuilds the record: pin the result and the live stack first.
-                if vid as usize == VAR_NF {
-                    let r = st.st.pin_one(out); out = st.res(r)?;
-                    let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
-                }
-                let r = st.st.write_var(st.prog, vid as usize, out); st.res(r)?;
-                st.push_v(vals, out)?;
+                if vid as usize == VAR_NF { let r = st.st.pin_one(out); out = st.res(r)?; let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?; }
+                let r = st.st.write_var(st.prog, vid as usize, out); st.res(r)?; st.push_v(vals, out)?;
             }
-            Task::AssignFieldIdx(op, rhs) => { let idx = st.pop_num(vals)?; st.push_eval(tasks, Task::AssignFieldVal(op, idx), rhs)?; }
-            Task::CommaNext(r) => { if let Some(v) = vals.pop() { st.st.drop_val(v); } st.push_t(tasks, Task::Eval(r))?; }
+            Task::AssignFieldIdx(op, rhs) => { let idx = st.pop_num(vals)?; st.push_v(vals, Val::Num(idx))?; st.push_eval(tasks, Task::AssignFieldVal(op), rhs)?; }
+            Task::AssignArrRhs(op, vid, idx_e) => st.push_eval(tasks, Task::AssignArrApply(op, vid), idx_e)?,
+            Task::TupleKeep(c) => { let l = st.pop_v(vals)?; for _ in 1..c { let v = st.pop_v(vals)?; st.st.drop_val(v); } st.push_v(vals, l)?; }
+            _ => eval_task_slow(st, vals, task)?,
         }
     }
-    if ticks > 0 { let r = (st.work)(ticks); st.res(r)?; }
+    if ticks > 0 { st.work_u(ticks)?; }
     st.pop_v(vals)
 }
 
@@ -1196,27 +1185,42 @@ fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, li
     push_out(out, formatted.as_slice(), lim.max_out)
 }
 
+struct NoopRunner;
+impl Runner for NoopRunner {
+    fn work(&mut self, _: u64) -> Res<()> { Ok(()) }
+    fn cov(&mut self, _: &str) -> Res<()> { Ok(()) }
+}
+
 pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])]) -> Res<(i32, KBytes, KBytes)> {
-    let argc = if sources.is_empty() || (sources.len() == 1 && sources[0].0.is_empty()) { 1.0 } else { (sources.len() + 1) as f64 };
-    let (mut st, mut noop) = (State::idle(budget), |_: u64| Ok(()));
-    st.init(prog, argc, RunLimits::default())?;
-    st.run_blocks(prog, prog.begins.as_slice(), &mut noop)?;
+    let mut args = KVec::new_in(budget);
+    if !(sources.is_empty() || (sources.len() == 1 && sources[0].0.is_empty())) {
+        for &(n, _) in sources { args.try_push(bytes_in(n, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?; }
+    }
+    let env = Env::new_in(budget);
+    let (mut st, mut noop) = (State::idle(budget), NoopRunner);
+    st.init(prog, args.as_slice(), &env, RunLimits::default())?;
+    st.run_blocks(prog, prog.begins.as_slice(), &mut noop, false)?;
     if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
-    if !prog.rules.is_empty() || !prog.ends.is_empty() {
+    if !st.exiting && (!prog.rules.is_empty() || !prog.ends.is_empty()) {
         let empty_stdin: [(&[u8], &[u8]); 1] = [(b"", b"")];
         for &(name, raw) in if sources.is_empty() { empty_stdin.as_slice() } else { sources } {
             st.set_filename(name)?;
             let (data, mut pos) = (raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw), 0usize);
             while pos < data.len() {
                 let end = data[pos..].iter().position(|&b| b == b'\n').map_or(data.len(), |i| pos + i);
-                st.step_record(prog, &data[pos..end], &mut noop)?;
+                st.step_record(prog, &data[pos..end], &mut noop, false)?;
                 pos = if end < data.len() { end + 1 } else { data.len() };
                 if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
+                if st.exiting { break; }
+                if st.next_file { st.next_file = false; break; }
             }
+            if st.exiting { break; }
         }
     }
-    st.run_blocks(prog, prog.ends.as_slice(), &mut noop)?;
-    Ok((st.err_code, st.out, st.err_msg))
+    st.exiting = false;
+    st.run_blocks(prog, prog.ends.as_slice(), &mut noop, false)?;
+    let code = if st.err_code != 0 { st.err_code } else { st.exit_code };
+    Ok((code, st.out, st.err_msg))
 }
 
 #[cfg(test)]
