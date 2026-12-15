@@ -18,10 +18,10 @@
     { "id": "eager", "label": "Eager JS (browser.js + shared.js)", "files": ["dist/js/browser.js", "dist/js/shared.js"], "cap": 24013, "rawCap": 57999 },
     { "id": "lazy", "label": "Lazy JS (core/ext.js)", "files": ["dist/js/core/ext.js"], "cap": 9530, "rawCap": 24159 },
     { "id": "js-graph", "label": "JS browser graph", "derived": ["eager", "lazy"], "cap": 33543, "rawCap": 82158 },
-    { "id": "core", "label": "Core wasm", "files": ["dist/js/kernel/kernel.core.wasm"], "cap": 638679, "rawCap": 1041997 },
+    { "id": "core", "label": "Core wasm", "files": ["dist/js/kernel/kernel.core.wasm"], "cap": 639191, "rawCap": 1041997 },
     { "id": "reserve", "label": "Reserve (owner release only)", "files": [], "cap": 5000 },
-    { "id": "p-total", "label": "P_total = js-graph + core + families + reserve", "derived": ["js-graph", "core", "families", "reserve"], "cap": 751722 },
-    { "id": "p-cold", "label": "P_cold = eager + core", "derived": ["eager", "core"], "cap": 662692 }
+    { "id": "p-total", "label": "P_total = js-graph + core + families + reserve", "derived": ["js-graph", "core", "families", "reserve"], "cap": 752234 },
+    { "id": "p-cold", "label": "P_cold = eager + core", "derived": ["eager", "core"], "cap": 663204 }
   ],
   "families": [
     { "id": "fs", "cap": 7000, "rawCap": 17000, "files": [], "unbuilt": true, "names": ["cat", "ls", "mkdir", "rmdir", "rm", "cp", "mv", "ln", "chmod", "stat", "readlink", "mktemp", "tree", "du", "file"], "merged": [] },
@@ -76,8 +76,9 @@
     { "decision": "01M9VHJRHTWYMJ5PQ613DXM8JF", "node": "core", "bytes": 8192 },
     { "decision": "01M9VPF6RGP02ZN93Y3J6HXCPF", "node": "core", "bytes": 12288 },
     { "decision": "01M9VPF67XEGMFG89EH6H979HX", "node": "core", "bytes": 12288 },
-    { "decision": "01M9VPF6GJK2M65EF5WJ198V26", "node": "eager", "bytes": 256 }
+    { "decision": "01M9VPF6GJK2M65EF5WJ198V26", "node": "eager", "bytes": 256 },
+    { "decision": "01M9WAT9J10NSSZ959JJ2MQ51S", "node": "core", "bytes": 512 }
   ],
-  "raiseHistory": ["01M9HVTNWMRWCJFN9V2MMRQQM7", "01M9HNFDAFR35VQNE9D594S929", "01M9KD2MS17XNW329JZ8MVF1NW", "01M9KD2N1A105625JZ43PWDXK2", "01M9M25K8Z1GM62EEJR9K5RVJM", "01M9M7EXDETWV5R62G8W4QAJMF", "01M9N67Q3ABRD4BGSQZ0ZV0SB1", "01M9NE8XJY571XEWHP890EFKFH", "01M9PSPNN7ZDWMSJD7R5QDP2VV", "01M9PSPP2HTKYZRJFPGWAWD28Z", "01M9NE8ZMEMYXJ4A9C142PR4E5", "01M9RJMDDT33G3WWD9TJ5GGYQC", "01M9RGDQN6FS2K9WMNK13NAPAB", "01M9RJMER8ZSST9N2TS265FPG3", "01M9RJMJB1BGZ0SSDN2G04MGHM", "01M9RJMJPFGQ7725RTV8H1WMZD", "01M9TTQG3TC2Z5HASRZQBY14P8", "01M9TE3ZEYW8J3XMGM7JB8P7RM", "01M9VHJRHTWYMJ5PQ613DXM8JF", "01M9VPF6RGP02ZN93Y3J6HXCPF", "01M9VPF67XEGMFG89EH6H979HX", "01M9VPF6GJK2M65EF5WJ198V26"],
+  "raiseHistory": ["01M9HVTNWMRWCJFN9V2MMRQQM7", "01M9HNFDAFR35VQNE9D594S929", "01M9KD2MS17XNW329JZ8MVF1NW", "01M9KD2N1A105625JZ43PWDXK2", "01M9M25K8Z1GM62EEJR9K5RVJM", "01M9M7EXDETWV5R62G8W4QAJMF", "01M9N67Q3ABRD4BGSQZ0ZV0SB1", "01M9NE8XJY571XEWHP890EFKFH", "01M9PSPNN7ZDWMSJD7R5QDP2VV", "01M9PSPP2HTKYZRJFPGWAWD28Z", "01M9NE8ZMEMYXJ4A9C142PR4E5", "01M9RJMDDT33G3WWD9TJ5GGYQC", "01M9RGDQN6FS2K9WMNK13NAPAB", "01M9RJMER8ZSST9N2TS265FPG3", "01M9RJMJB1BGZ0SSDN2G04MGHM", "01M9RJMJPFGQ7725RTV8H1WMZD", "01M9TTQG3TC2Z5HASRZQBY14P8", "01M9TE3ZEYW8J3XMGM7JB8P7RM", "01M9VHJRHTWYMJ5PQ613DXM8JF", "01M9VPF6RGP02ZN93Y3J6HXCPF", "01M9VPF67XEGMFG89EH6H979HX", "01M9VPF6GJK2M65EF5WJ198V26", "01M9WAT9J10NSSZ959JJ2MQ51S"],
   "projectionEnforced": false
 }
