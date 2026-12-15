@@ -1,0 +1,12 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/a": " a  02\tZ\nb:3\n" },
+  "id": "l14a-s5/31b-exit-before-missing",
+  "steps": [
+    { "script": "awk 'BEGIN { print \"begin-exit\"; exit 0 } { print $0 } END { print \"end-ran\" }' missing" },
+    { "script": "awk 'BEGIN { print \"begin-exit\"; exit 3 } { print $0 } END { print \"end-ran\" }' missing" },
+    { "script": "awk 'BEGIN { print \"b\" } NR == 1 { print $0; exit 2 } END { print \"e\", NR }' a missing" }
+  ],
+  "title": "BEGIN or record exit before a missing operand skips opening it and runs END"
+}
