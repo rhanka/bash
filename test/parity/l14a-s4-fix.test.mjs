@@ -47,6 +47,23 @@ if (existsSync(casesDir)) {
       }
     }
   });
+  test("10,000 records through the three pin sites keep the string pool bounded", async () => {
+    // Each record runs one field store, one print argument and one NF store, each on a
+    // fresh 4,000-byte concatenation. Retaining those caller-owned strings (the r1 pin
+    // shape) leaked one pooled slot per operation and died on the live-byte limit
+    // within a few thousand records; pinning record spans only reuses the slots.
+    const concat20 = Array(20).fill("$2").join(" ");
+    const session = await sentropic.create({ engine: { executionLimits: { maxLiveBytes: 80 * 1024 * 1024 } } });
+    try {
+      const r = await session.exec({
+        script: `awk '{ ($1 = ${concat20}); print ${concat20}; (NF = ${concat20}) }' | wc -c`,
+        stdin: `${"h " + "a".repeat(200)}\n`.repeat(10_000),
+      });
+      assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "40010000\n", ""]);
+    } finally {
+      await session.dispose();
+    }
+  });
   test("l14a-s4-fix parity report", () => {
     const report = buildReport(outcomes, invalid);
     writeReport(report, reportPath);
