@@ -293,6 +293,119 @@ impl Fiber {
         }
     }
 
+    fn unwind_one_frame(&mut self, frame: Frame, full: bool) -> bool {
+        let saved = match frame {
+            Frame::Func(f) => { let _ = self.restore_frame(f, false); return false; }
+            Frame::AliasPop => { self.alias_cov_finish(); drop(self.vm.alias_active.pop()); return false; }
+            Frame::ScriptEnd(e) => { self.restore_script(e); return true; }
+            Frame::ProgEnd(pe) => { let _ = self.end_program(pe, false); return false; }
+            Frame::Restore { undo, mut credit, .. } => {
+                credit.release_all();
+                self.restore_undo(undo);
+                return false;
+            }
+            Frame::SimpleResume(_, s) => {
+                let mut s = KBox::into_inner(s);
+                s.undo_credit.release_all();
+                self.restore_undo(s.undo);
+                return false;
+            }
+            Frame::SubshellEnd(e) => {
+                let SubshellEnd { env, state, comps, comp_default, .. } = KBox::into_inner(e);
+                if full {
+                    self.vm.comps = comps;
+                    self.vm.comp_default = comp_default;
+                }
+                (env, state)
+            }
+            Frame::StageEnd(e) => {
+                let StageEnd { env, state, next_stage, .. } = KBox::into_inner(e);
+                if full && next_stage.is_some() { let _ = self.vm.pipes.pop(); }
+                (env, state)
+            }
+            Frame::SubstEnd(e) => {
+                let SubstEnd { env, state, kind } = KBox::into_inner(e);
+                if full && !matches!(kind, super::subst::SubstKind::Consumer(..)) {
+                    let _ = self.vm.pipes.pop();
+                    self.vm.subst_depth = self.vm.subst_depth.saturating_sub(1);
+                }
+                (env, state)
+            }
+            Frame::Nested { io, phase, depth, script, timeout, .. } => {
+                // A loader that never entered and a flush that already restored its child
+                // have no save here. The top of nested_state then belongs to the caller.
+                let (env, stdin) = if nested_has_scope(phase) {
+                    match self.vm.nested_state.last_mut() {
+                        Some(top) => (top.nested_env.take(), top.nested_stdin.take()),
+                        None => (None, None),
+                    }
+                } else {
+                    if matches!(phase, N_INIT | N_UNENTERED) {
+                        self.nested_env = None;
+                        if script != 0 {
+                            self.script = None;
+                            self.script_mode = 0;
+                        }
+                    }
+                    (None, None)
+                };
+                let swapped = env.is_some();
+                self.restore_nested(depth, env, stdin, io);
+                if timeout.captures(phase) { let _ = self.vm.pipes.pop(); let _ = self.vm.pipes.pop(); }
+                return swapped;
+            }
+            Frame::FdRestore(u) => { self.fds.restore(KBox::into_inner(u)); return false; }
+            Frame::BareFdEnd(st) | Frame::RedirSetup(st) if full => {
+                self.restore_redir_setup(KBox::into_inner(st));
+                return false;
+            }
+            Frame::Xtrace(st) if full => {
+                self.switch_program(st.prior_prog.clone());
+                return false;
+            }
+            Frame::PipelineEnd { pipe_kind: 2, .. } if full => {
+                if let Some(start) = self.vm.opt.pipe_starts.pop() {
+                    self.vm.opt.pipe_vals.truncate(start as usize);
+                }
+                return false;
+            }
+            Frame::ProcCleanup { fd, path, .. } if full => {
+                let _ = self.shell.root.op(crate::fs::Op::Remove { path: &path, recursive: false, force: true });
+                if self.vm.proc_fds == 1u64 << fd {
+                    let _ = self.shell.root.op(crate::fs::Op::Remove { path: b"/dev/fd", recursive: false, force: true });
+                }
+                self.vm.proc_fds &= !(1u64 << fd);
+                self.fd_enter();
+                return false;
+            }
+            _ => return false,
+        };
+        self.env = saved.0;
+        self.restore_state(saved.1);
+        true
+    }
+
+    #[inline(never)]
+    pub(in super::super) fn expire_timeout(&mut self, owner_idx: usize) {
+        reserve_scope(|| {
+            while self.vm.frames.len() > owner_idx + 1 {
+                if let Some(frame) = self.vm.frames.pop() {
+                    self.unwind_one_frame(frame, true);
+                }
+            }
+            if let Some(Frame::Nested { timeout, phase, .. }) = self.vm.frames.as_mut_slice().get_mut(owner_idx) {
+                if timeout.captures(*phase) {
+                    let _ = self.vm.pipes.pop();
+                    let _ = self.vm.pipes.pop();
+                }
+                *timeout = NestedTimeout::None;
+                *phase = N_EXPIRED;
+            }
+            self.vm.exit_script = false;
+            self.vm.early_exit = false;
+        });
+    }
+
     /// Pops every frame innermost first, restoring function scopes, subshells, stages,
     /// substitutions and prefix assignments so a fatal end leaves no leaked variable.
     #[inline(never)]
@@ -304,49 +417,9 @@ impl Fiber {
                 self.restore_undo(simple.undo);
             }
             while let Some(frame) = self.vm.frames.pop() {
-                let saved = match frame {
-                    Frame::Func(f) => { let _ = self.restore_frame(f, false); continue; }
-                    Frame::ProgEnd(pe) => { let _ = self.end_program(pe, false); continue; }
-                    Frame::AliasPop => { self.alias_cov_finish(); drop(self.vm.alias_active.pop()); continue; }
-                    Frame::Restore { undo, mut credit, .. } => {
-                        credit.release_all();
-                        self.restore_undo(undo);
-                        continue;
-                    }
-                    Frame::SimpleResume(_, s) => {
-                        let mut s = KBox::into_inner(s);
-                        s.undo_credit.release_all();
-                        self.restore_undo(s.undo);
-                        continue;
-                    }
-                    Frame::SubshellEnd(e) => { let SubshellEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
-                    Frame::ScriptEnd(e) => { self.restore_script(e); swapped = true; continue; }
-                    Frame::StageEnd(e) => { let StageEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
-                    Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
-                    Frame::Nested { io, phase, depth, .. } => {
-                        // Past `N_INIT` the wrapper's env and stdin sit on the saved scope
-                        // at the top of `nested_state`, restored innermost first. A marker
-                        // that never entered a scope (`N_UNENTERED`) owns no save there, so
-                        // it takes nothing and the enclosing shell keeps its own.
-                        let (env, stdin) = if phase == N_INIT || phase == N_UNENTERED {
-                            // A pending `env COMMAND` replacement for this marker dies with it.
-                            self.nested_env = None;
-                            (None, None)
-                        } else {
-                            match self.vm.nested_state.last_mut() {
-                                Some(top) => (top.nested_env.take(), top.nested_stdin.take()),
-                                None => (None, None),
-                            }
-                        };
-                        swapped |= env.is_some();
-                        self.restore_nested(depth, env, stdin, io);
-                        continue;
-                    }
-                    _ => continue,
-                };
-                self.env = saved.0;
-                self.restore_state(saved.1);
-                swapped = true;
+                if self.unwind_one_frame(frame, false) {
+                    swapped = true;
+                }
             }
             if swapped { self.last_exit = exit; let _ = self.update_status(); }
         });

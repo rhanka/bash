@@ -93,8 +93,9 @@ impl Fiber {
     #[inline(never)]
     fn finish_source_load(&mut self, st: KBox<SourceLoad>, data: KBytes) -> Result<(), Fail> {
         if st.script_mode != 0 {
-            if let Some(Frame::Nested { source, .. }) = self.vm.frames.as_mut_slice().last_mut() {
-                *source = Some(data);
+            if matches!(self.vm.frames.last(), Some(Frame::Nested { .. })) {
+                self.script = Some(data);
+                self.script_mode = st.script_mode;
             }
             return Ok(());
         }

@@ -422,10 +422,13 @@ pub struct Fiber {
     stdout_bytes: bool,
     stderr: KChunks,
     stderr_tail: KBytes,
+    /// Initial source, or source staged for a nested script while `script_mode` is nonzero.
     pub(crate) script: Option<KBytes>,
     pub(crate) script_mode: u8,
     pub(crate) nested_cmd_hit: bool,
     pub(crate) nested_env: Option<Env>,
+    pub(crate) nested_deadline: Option<u64>,
+    pub(crate) elapsed_ms: u64,
     vm: Vm,
     pub(crate) active: Option<KBox<dyn CmdFrame>>,
     #[cfg(feature = "test-commands")]
@@ -617,6 +620,8 @@ impl Fiber {
             script_mode: 0,
             nested_cmd_hit: false,
             nested_env: None,
+            nested_deadline: None,
+            elapsed_ms: 0,
             active: None,
             #[cfg(feature = "test-commands")]
             active_test: None,
@@ -1302,9 +1307,11 @@ impl Fiber {
         if let Some((pending, req)) = self.parked.take() {
             return self.host(pending, req);
         }
-        if let Some(source) = self.script.take() {
-            if let Some(step) = self.prepare(source) {
-                return step;
+        if self.script_mode == 0 {
+            if let Some(source) = self.script.take() {
+                if let Some(step) = self.prepare(source) {
+                    return step;
+                }
             }
         }
         if let Some(fail) = self.take_failure() {
@@ -1576,6 +1583,9 @@ impl Fiber {
             CmdPoll::Done(code) => {
                 if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
                 self.last_exit = self.finish_cmd_io(code);
+                if let Some(owner) = self.vm.timeout_owner.take() {
+                    self.expire_timeout(owner);
+                }
                 return Ok(None);
             }
             CmdPoll::Request { argv, stdin } => {
@@ -1959,6 +1969,7 @@ impl Fiber {
         self.opts = ShellOpts::default();
         self.shopt = ShoptOpts::default();
         self.script = None;
+        self.nested_deadline = None;
         self.release_frame();
         self.active = None;
         #[cfg(feature = "test-commands")]
