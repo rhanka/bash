@@ -136,3 +136,40 @@ owns it. The decided behavior (ASCII `\ud800` in JSON, U+FFFD in raw) is asserte
   named by spec §3 and mandated by the lane brief. Impact: one test file; it reports the S2 cases as not
   covered while `jq` is unregistered (S10) and replays them strictly once it is. Rollback: delete the
   file; the native replay in `jq_core::tests` is unaffected.
+
+## Slice S3a — query grammar and keyless selectors (stacked on S2)
+
+`feat/l15a1-s3a` opens slice S3 at its seam: the query lexer and parser, and the evaluation of the
+selectors that carry no key of their own (atom, dot field, iterate, recurse), with test-only linkage
+(the shipped core stays byte-identical to `main`).
+
+- **Added paths**: `kernel/src/cmd/jq_core/{query,eval}.rs`, `test/cases/l15a1-s3/**` (cases 06, 07 and
+  10 with their snapshots). `cmd/mod.rs` is unchanged: `jq_core` keeps the test-only declaration at the end.
+- **Grammar** (§5.3): one byte cursor with UTF-16 positions, `#` comments, adjacency (`.name` is a field,
+  `. name` is a call), digits with leading zeroes or a malformed exponent tail, strings with escapes, and the
+  diagnostics `Unexpected token KIND at position P`, `Expected '<closer>' at position P, got KIND` and
+  `Unexpected character '<unit>' at position P`. One flat arena, one lookahead token, one frame stack.
+- **Evaluation** (§5.4): one continuation stack; a selector spawns its base stream and folds it in its own
+  frame, so no filter or value depth reaches the Rust stack. Field on numbers and arrays fails as
+  `Cannot index …`, `.[]` walks arrays in order and objects by key order, `..` is preorder with index keys
+  ascending first. `Meter` gains `tokens`, `iterations` and `parse_depth`.
+- **Deferred to S3b**: the key of a bracket (`.["a"]`, `.[0]`, `.[-2:]`) and every expression-valued index,
+  field and slice, with the generator streams and comma chains they need; cases 08, 09 and the parity
+  surface land there. S3a refuses a bracket key instead of reading it as an iteration.
+- **Proof**: cases 06, 07 and 10 replayed natively, step by step, through the same decoder, parser and
+  evaluator (stdout bytes, `jq: parse error: …` and status 5); direct tests for fields, traversal, 20k
+  nested groups and the three typed query limits.
+
+## Plan / Todo (S3a)
+
+- [x] **Lot 1 — Grammar**: `Tok`/`Token`/`Lexer`, UTF-16 positions, comments, escapes, diagnostics.
+- [x] **Lot 2 — Arena and parser**: `Node`/`Program`, frame stack, groups, `.name` and `."name"`, `[]`,
+  `maxQueryTokens`/`maxQueryDepth`.
+- [x] **Lot 3 — Keyless execution**: atom, field, iterate and recurse, `Cannot index`, `maxJqIterations`.
+- [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
+  `node tools/build.mjs`, `node --test test/l1b-exec.test.mjs test/l2.test.mjs test/size-gate.test.mjs`,
+  0 B core delta.
+
+## Feedback Loop (S3a)
+
+- No exception raised: the branch touches no conditional path.
