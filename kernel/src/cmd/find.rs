@@ -252,6 +252,21 @@ fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bo
     Ok(true)
 }
 
+/// The `expected an expression after` diagnostic for one pending operator.
+fn diag_expected(ctx: &mut CmdCtx<'_>, op: u32) -> Result<bool, Fail> {
+    diag1(ctx, b"expected an expression after `", op_word(op), b"'")
+}
+
+/// The `missing closing ')'` diagnostic of an unclosed group.
+fn diag_missing(ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
+    diag1(ctx, b"missing closing `)'", b"", b"")
+}
+
+/// Whether the operator stack holds an open group barrier.
+fn has_open(ops: &KVec<u32>) -> bool {
+    ops.as_slice().iter().any(|op| *op == OPS_OPEN)
+}
+
 /// Expression token codes of §5.1 beyond the predicate opcodes: groups, negation, the two binary
 /// operators and the three depth globals.
 const T_OPEN: u32 = 9;
@@ -545,14 +560,14 @@ impl Find {
                     expect = true;
                 }
                 T_CLOSE => {
-                    if !ops.as_slice().iter().any(|op| *op == OPS_OPEN) {
+                    if !has_open(&ops) {
                         return match (expect, loosest(&ops)) {
-                            (true, Some(op)) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
+                            (true, Some(op)) => diag_expected(ctx, op),
                             _ => diag1(ctx, b"unexpected `)'", b"", b""),
                         };
                     }
                     if expect {
-                        return diag1(ctx, b"missing closing `)'", b"", b"");
+                        return diag_missing(ctx);
                     }
                     reduce_down(&mut ops, &mut parts, &mut self.prog, OPS_OR)?;
                     ops.pop();
@@ -561,10 +576,8 @@ impl Find {
                 T_AND | T_OR => {
                     if expect {
                         return match loosest(&ops) {
-                            Some(op) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
-                            None if ops.as_slice().iter().any(|op| *op == OPS_OPEN) => {
-                                diag1(ctx, b"missing closing `)'", b"", b"")
-                            }
+                            Some(op) => diag_expected(ctx, op),
+                            None if has_open(&ops) => diag_missing(ctx),
                             None => diag1(ctx, b"invalid expression", b"", b""),
                         };
                     }
@@ -598,15 +611,15 @@ impl Find {
             }
             i += 1;
         }
-        if ops.as_slice().iter().any(|op| *op == OPS_OPEN) {
+        if has_open(&ops) {
             return match loosest(&ops) {
-                Some(op) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
-                None => diag1(ctx, b"missing closing `)'", b"", b""),
+                Some(op) => diag_expected(ctx, op),
+                None => diag_missing(ctx),
             };
         }
         if expect {
             if let Some(op) = loosest(&ops) {
-                return diag1(ctx, b"expected an expression after `", op_word(op), b"'");
+                return diag_expected(ctx, op);
             }
         }
         reduce_down(&mut ops, &mut parts, &mut self.prog, OPS_OR)?;
@@ -1157,18 +1170,6 @@ fn push_and(
 ) -> Result<(), Fail> {
     reduce_down(ops, parts, prog, OPS_AND)?;
     Ok(ops.try_push(OPS_AND)?)
-}
-
-/// One `-name`/`-iname` match against the budgeted glob engine, charging its work units.
-fn glob_hit(ctx: &mut CmdCtx<'_>, glob: &CompiledGlob, subject: &[u8]) -> Result<bool, Fail> {
-    let b = ctx.live_budget().clone();
-    let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
-    match glob.is_match(subject, &b, &mut charge) {
-        Ok(hit) => Ok(hit),
-        Err(GlobError::Mem(err)) => Err(err.into()),
-        Err(GlobError::FuelExhausted) => Err(Fail::Work),
-        Err(_) => Ok(false),
-    }
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
