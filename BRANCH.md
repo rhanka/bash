@@ -1,22 +1,25 @@
-# Feature: L14a S5 — AWK associative arrays, branches, loops, and flow signals
+# Feat: L14a S6 — AWK user functions, `printf`, output redirection and `close`
 
 ## Objective
-Implement slice S5 of lot L14a (`spec/lots/L14a.md` §2 row S5 and §6 case groups `02d, 05c, 11c, 13, 20b, 23b, 29b, 31b, 33-40, 41b, 42c, 43, 73c`): associative arrays and tuple keys, `if/else`, loops (`while`, `do/while`, `for`, `for-in`), `delete`, flow signals (`break`, `continue`, `next`, `nextfile`, `exit`, `return`), and AWK coverage hits.
+Slice S6 of lot L14a (AWK core): user-defined functions with array parameters by reference and
+scalars by value, recursion with the `maxCallDepth` diagnostic, `printf`/`sprintf` argument lists
+through the shared formatter, output redirection `>`, `>>` and `|` as the spec allows, `close`,
+deferred writes through the sandbox VFS, and the `maxFileDescriptors` output-target cap.
 
 ## Scope / Guardrails
-- Scope limited to `kernel/src/cmd/awk.rs`, `kernel/src/cmd/awk/**`, and S5 tests/cases.
-- Every fixed behaviour is recorded from just-bash 3.6.0 (black box) before implementation.
-- Size: gzip of the shipped core reported before and after; `R4 <= 3599`, `R6 <= 21`, `R10 <= 266`; `size-budget.json` is read-only.
-- Release builds only, one cargo compilation machine-wide, no private Rust target.
-- Commits are atomic and <= 150 changed lines; no AI attribution. Zero Python. All new text in English.
+- Scope limited to slice S6 of `spec/lots/L14a.md` (row S6: groups `04c`, `05d`, `31c`, `42d`,
+  `44–50`, `51b`, `52`, `53a`, `54`, `70`) and the sections it cites (§9 limits, group tables).
+- Branch work in worktree `tmp/l14a-s6` (commits in `tmp/lane-clone`); no AI/agent attribution.
+- Zero Python. All new text in English.
+- Stop line: core gzip at most +2,100 B over `feat/l14a-s5`; `size-budget.json` is never edited.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/awk.rs`
   - `kernel/src/cmd/awk/**`
-  - `test/cases/l14a-s5/**`
-  - `test/parity/l14a-s5.test.mjs`
-  - `test/l14a-s5.test.mjs`
+  - `test/l14a-s6.test.mjs`
+  - `test/parity/l14a-s6.test.mjs`
+  - `test/cases/l14a-s6/**`
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -26,19 +29,30 @@ Implement slice S5 of lot L14a (`spec/lots/L14a.md` §2 row S5 and §6 case grou
   - `LICENSE`
   - `size-budget.json`
   - `tools/size-gate.mjs`
-  - `DIVERGENCES.md`
-  - `test/parity/exclusions.json`
-  - the frozen S1-S4 acceptance material: `test/cases/l14a-s1/**`, `test/cases/l14a-s2/**`, `test/cases/l14a-s3/**`, `test/cases/l14a-s4/**`, `test/parity/l14a-s1.test.mjs`, `test/parity/l14a-s2.test.mjs`, `test/parity/l14a-s3.test.mjs`, `test/parity/l14a-s4.test.mjs`, `test/l14a-s4.test.mjs`
-  - `kernel/src/fs.rs`, `kernel/src/fiber.rs`, `kernel/src/mem/**`, `kernel/src/glue/**`
-- **Conditional Paths (declared `BR14a-S5` exceptions below if needed)**:
+- **Conditional Paths (declared `BR14a6-EXn` exceptions below)**:
   - `kernel/src/cmd/mod.rs`
-- **Exception process**: declare `BRxx-EXn` in `## Feedback Loop` before touching a conditional or forbidden path.
+  - `kernel/src/limits.rs`
 
 ## Feedback Loop
-- None yet.
+- `BR14a6-EX1` (`kernel/src/cmd/mod.rs`): the shared `VfsAccess::write_all` truncating write stops
+  passing an explicit offset, so a whole command write follows the redirection path rules and
+  refuses to replace a directory (S-L14a-5). Affected callers: `sed`, `tee`, `time`, `uniq`,
+  `touch` keep their contract; only a directory target now fails with `Is a directory` instead of
+  being replaced, which matches GNU behaviour. Rollback: revert the `cmd/mod.rs` hunk.
+- `BR14a6-EX2` (`kernel/src/limits.rs`): add the `I_FILE_DESC` index so AWK reads the shared
+  `maxFileDescriptors` ceiling. Affected callers: none (new constant). Rollback: revert the hunk.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & oracle cases**: S4 base `591,894 B` gzip (`R4 3590`, `R1 43`, `R3 44`, `R5 0`, `R6 20`, `R10 265`); 21 S5 cases recorded from `just-bash@3.6.0` in `test/cases/l14a-s5/`.
-- [x] **Lot 1 — Lexer & parser**: S5 keywords, `if/else`, loops, `delete`, flow signals, `a[k]`, `a[k1,k2]`, `in`, and `Tuple`.
-- [x] **Lot 2 — Runtime**: flat associative array arena (zero new `drop_in_place`), `ARGV`/`ENVIRON` views, `for-in` snapshot/mutation, flow signals, `maxAwkIterations`, `maxArrayElements`, and coverage hits.
-- [x] **Lot 3 — Validation**: `cargo test`, `node tools/build.mjs`, size/rule gates, L14a suites, `test/size-gate`, `test/l5-security`, bundle and `tmp/REPORT.md`.
+- [x] **Lot 0 — Baseline & constraints**: confirm `feat/l14a-s6` from `feat/l14a-s5`, scope
+      boundaries, base core gzip 638,499 B (`dist/js/kernel/kernel.core.wasm`).
+- [x] **Lot 1 — Oracle cases**: record `04c`, `05d`, `31c`, `42d`, `44–50`, `51a`, `52`, `53a`,
+      `54`, `70` by running the adapter; `test/parity/l14a-s6.test.mjs` with one exclusion
+      (`54`, S-L14a-5).
+- [x] **Lot 2 — Parser and evaluator**: `function` definitions, call frames with array aliasing,
+      `printf` forms, redirect statements, the write queue and its VFS flush, the descriptor cap.
+- [x] **Lot 3 — Limits and safety**: `maxCallDepth` at user-function depth, `printf`
+      width/precision caps, empty/NUL/root/directory targets rejected with the tree preserved,
+      long-loop reference balance.
+- [x] **Lot 4 — Final validation**: `node tools/build.mjs`, kernel tests with and without
+      `test-commands`, parity and direct suites, `node tools/size-gate.mjs --base-root tmp/base`,
+      `tmp/lane.bundle`, `tmp/REPORT.md`.
