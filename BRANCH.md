@@ -154,11 +154,9 @@ selectors that carry no key of their own (atom, dot field, iterate, recurse), wi
   `Cannot index …`, `.[]` walks arrays in order and objects by key order, `..` is preorder with index keys
   ascending first. `Meter` gains `tokens`, `iterations` and `parse_depth`.
 - **Deferred to S3b**: the key of a bracket (`.["a"]`, `.[0]`, `.[-2:]`) and every expression-valued index,
-  field and slice, with the generator streams and comma chains they need; cases 08, 09 and the parity
-  surface land there. S3a refuses a bracket key instead of reading it as an iteration.
-- **Proof**: cases 06, 07 and 10 replayed natively, step by step, through the same decoder, parser and
-  evaluator (stdout bytes, `jq: parse error: …` and status 5); direct tests for fields, traversal, 20k
-  nested groups and the three typed query limits.
+  field and slice, with the streams and chains they need; cases 08, 09 and the parity surface land there.
+- **Proof**: cases 06, 07, 10 replayed natively through the same decoder, parser and evaluator (bytes,
+  `jq: parse error: …`, status 5); direct tests for fields, traversal, 20k groups and three query limits.
 
 ## Plan / Todo (S3a)
 
@@ -174,13 +172,7 @@ selectors that carry no key of their own (atom, dot field, iterate, recurse), wi
 
 - No exception raised: the branch touches no conditional path.
 
-Review round r1 (carried from S1a, S1b and S2): the excerpt cuts at ten UTF-16 units,
-`keys_in_order` ranks each key once and sorts those ranks under the work meter, the `-S` view sorts in
-place inside `Meter::sort`, the writer charges `maxQueryDepth` before a container frame and drains a
-key in bounded pieces, and `emit::put` checks the output cap on the length the append would reach.
-
 Review round r1 (S3a): an escape in a query string copies its whole scalar, so a backslash on an astral
-character keeps the two units the reference stores; a sign is a token of its own — it joins only the digits
-that follow it, and negates the term after it — so `-.5`, `.[-.5]` and `(-.5)` report the reference offsets
-and `-.`, `-.a`, `-true` and `--1` carry the reference values.
+character keeps the two units the reference stores; a sign is a token of its own, joining only the digits
+that follow, so `-.5`/`.[-.5]`/`(-.5)` report reference offsets and `-.`/`-true`/`--1` reference values.
 
