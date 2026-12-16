@@ -1,0 +1,29 @@
+{
+  "id": "l9b-s7-fix/05-recursive-link",
+  "title": "ls -R prints a directory symlink but never recurses below it (B4)",
+  "tags": ["ls", "fix-r3"],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/d/sub/f": "f\n",
+    "/home/user/d/sub/inner/g": "g\n",
+    "/home/user/e/one.txt": "1",
+    "/home/user/e/two.txt": "22"
+  },
+  "steps": [
+    { "script": "touch -d '1965-03-04 12:00:00' d d/sub d/sub/f d/sub/inner d/sub/inner/g e e/one.txt e/two.txt" },
+    { "script": "ln -s sub d/link" },
+    { "script": "ls -R d" },
+    { "script": "ls -FR d" },
+    { "script": "ls -lR d" },
+    { "script": "ln -s . d/self" },
+    { "script": "ls -R d" },
+    { "script": "ls -lR d" },
+    { "script": "ls -F d" },
+    { "script": "ln -s .. e/up" },
+    { "script": "ls -R e" },
+    { "script": "ln -s nowhere d/broken" },
+    { "script": "ls -R d" },
+    { "script": "ls -lR d" },
+    { "script": "ls -FR d" }
+  ]
+}

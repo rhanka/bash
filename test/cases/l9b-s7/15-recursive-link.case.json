@@ -1,0 +1,22 @@
+{
+  "files": {
+    "/home/user/sub/inner.txt": "inner\n",
+    "/home/user/sub/deep/leaf.txt": "leaf\n"
+  },
+  "id": "l9b-s7/15-recursive-link",
+  "steps": [
+    {
+      "script": "ln -s sub dirlink"
+    },
+    {
+      "script": "ls -R dirlink"
+    }
+  ],
+  "tags": [
+    "ls",
+    "divergence",
+    "pending-s6"
+  ],
+  "title": "Expected divergence (P-L9b-14): ls -R descends below a symlinked dir (pending ln, S6)",
+  "cwd": "/home/user"
+}
