@@ -83,8 +83,10 @@ fn position(src: &[u8], base: usize, at: usize) -> (u64, u64, u64) {
     (units, line, column)
 }
 
-/// Up to ten code units from `at`, through the first whitespace (§5.2 stream boundary).
-fn excerpt(src: &[u8], at: usize) -> &[u8] {
+/// Up to ten code units from `at`, through the first whitespace (§5.2 stream boundary). The boundary
+/// is counted in UTF-16 units, so it may cut an astral scalar in two: the slice then stops before it
+/// and the split carries the high surrogate just-bash keeps.
+fn excerpt(src: &[u8], at: usize) -> (&[u8], Option<u32>) {
     let mut end = at;
     let mut taken = 0u64;
     while end < src.len() && taken < 10 {
@@ -92,10 +94,13 @@ fn excerpt(src: &[u8], at: usize) -> &[u8] {
         if ws_cp(cp) {
             break;
         }
+        if taken + if cp >= 0x10000 { 2 } else { 1 } > 10 {
+            return (src.get(at..end).unwrap_or(&[]), Some(0xD800 + ((cp - 0x10000) >> 10)));
+        }
         taken += if cp >= 0x10000 { 2 } else { 1 };
         end += len;
     }
-    src.get(at..end).unwrap_or(&[])
+    (src.get(at..end).unwrap_or(&[]), None)
 }
 
 /// One scalar of valid UTF-8 at `pos`; the scanner's source is always valid UTF-8.
@@ -484,7 +489,7 @@ impl Reader {
         if self.done {
             return Ok(Next::End);
         }
-        let Some((start, end)) = self.candidate(values)? else {
+        let Some((start, end)) = self.candidate(values, meter)? else {
             self.done = true;
             return Ok(Next::End);
         };
@@ -508,13 +513,13 @@ impl Reader {
     }
 
     /// The byte range of the next candidate root, or `None` at the end of the source.
-    fn candidate(&mut self, values: &mut Values) -> Result<Option<(usize, usize)>, QueryFail> {
+    fn candidate(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Option<(usize, usize)>, QueryFail> {
         self.skip_ws();
         let budget = values.budget();
         let start = self.pos;
         let Some(&first) = self.src.as_slice().get(start) else { return Ok(None) };
         match first {
-            b'{' | b'[' => self.balanced(start, budget)?,
+            b'{' | b'[' => self.balanced(start, budget, meter)?,
             b'"' => self.string_end(),
             b'-' | b'0'..=b'9' => {
                 let run = b"0123456789+-.eE";
@@ -558,10 +563,12 @@ impl Reader {
         self.pos = self.src.len();
     }
 
-    /// Consumes a container root through its balanced closer.
-    fn balanced(&mut self, start: usize, budget: &Budget) -> Result<(), QueryFail> {
+    /// Consumes a container root through its balanced closer, charging depth per opener so an
+    /// unclosed over-deep source reports the typed limit and not the allocator (§7).
+    fn balanced(&mut self, start: usize, budget: &Budget, meter: &mut Meter) -> Result<(), QueryFail> {
         let mut delims = KVec::new_in(budget);
         let Some(&open) = self.src.as_slice().get(start) else { return Ok(()) };
+        meter.depth(1)?;
         delims.try_push(open)?;
         self.pos = start + 1;
         loop {
@@ -569,6 +576,7 @@ impl Reader {
             match b {
                 b'"' => self.string_end(),
                 b'{' | b'[' => {
+                    meter.depth(delims.len() as u64 + 1)?;
                     delims.try_push(b)?;
                     self.pos += 1;
                 }
@@ -600,11 +608,15 @@ impl Reader {
     fn invalid(&self, start: usize, budget: &Budget) -> QueryFail {
         let src = self.src.as_slice();
         let units = position(src, 0, start).0;
+        let (head, split) = excerpt(src, start);
         build(budget, |p| {
             p.bytes(b"Invalid JSON at position ")?;
             p.number(units)?;
             p.bytes(b": unexpected '")?;
-            p.bytes(excerpt(src, start))?;
+            p.bytes(head)?;
+            if let Some(high) = split {
+                push_cp(&mut p.out, high)?;
+            }
             p.bytes(b"'")
         })
     }

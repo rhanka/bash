@@ -63,7 +63,8 @@ fn decode(src: &[u8]) -> Result<(Values, Vec<Value>), Bad> {
 fn keys_of(values: &Values, value: Value) -> Result<Vec<Vec<u8>>, Bad> {
     let Value::Object(id) = value else { return Err(bad("not an object")) };
     let mut keys = KVec::new_in(values.budget());
-    values.keys_in_order(id, &mut keys).map_err(|_| bad("keys"))?;
+    let mut meter = Meter::new(caps(&[]), values.budget());
+    values.keys_in_order(id, &mut keys, &mut meter).map_err(|_| bad("keys"))?;
     Ok(keys.as_slice().iter().map(|k| values.text(*k).to_vec()).collect())
 }
 
@@ -195,7 +196,7 @@ fn parse_error(src: &[u8]) -> Result<Vec<u8>, Bad> {
 
 #[test]
 fn stream_diagnostics() -> T {
-    let cases: [(&[u8], &[u8]); 7] = [
+    let cases: [(&[u8], &[u8]); 9] = [
         (b"01", b"Unexpected number in JSON at position 1 (line 1 column 2)"),
         (b"1.", b"Unterminated fractional number in JSON at position 2 (line 1 column 3)"),
         (b"1e", b"Exponent part is missing a number in JSON at position 2 (line 1 column 3)"),
@@ -203,11 +204,34 @@ fn stream_diagnostics() -> T {
         (b"+1", b"Invalid JSON at position 0: unexpected '+1'"),
         (b"1,2", b"Invalid JSON at position 1: unexpected ',2'"),
         (b"1\nz abc", b"Invalid JSON at position 2: unexpected 'z'"),
+        // The ten-unit boundary counts UTF-16 units and may cut an astral scalar in two (just-bash
+        // keeps the lone high surrogate; a whole pair at unit eight stays whole).
+        (b"zzzzzzzzz\xF0\x9F\x98\x80zz", b"Invalid JSON at position 0: unexpected 'zzzzzzzzz\xED\xA0\xBD'"),
+        (b"zzzzzzzz\xF0\x9F\x98\x80zz", b"Invalid JSON at position 0: unexpected 'zzzzzzzz\xF0\x9F\x98\x80'"),
     ];
     for (src, want) in cases {
         ok(parse_error(src)?.as_slice() == want, "recorded diagnostic")?;
     }
     Ok(())
+}
+
+#[test]
+fn index_order_is_sorted_and_metered() -> T {
+    let mut src = Vec::from(*b"{");
+    for n in (0..4_096).rev() {
+        src.extend_from_slice(format!("\"{n}\":0,").as_bytes());
+    }
+    src.extend_from_slice(b"\"x\":0}");
+    let (values, roots) = decode(&src)?;
+    let keys = keys_of(&values, roots[0])?;
+    ok(keys.len() == 4_097 && keys[0] == b"0" && keys[4_095] == b"4095" && keys[4_096] == b"x", "reverse keys")?;
+    let Value::Object(id) = roots[0] else { return Err(bad("object")) };
+    let mut keys = KVec::new_in(values.budget());
+    let mut meter = Meter::new(caps(&[("maxWorkUnits", 1_000)]), values.budget());
+    match values.keys_in_order(id, &mut keys, &mut meter) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit.to_string() == "maxWorkUnits", "sort work"),
+        _ => Err(bad("the sort is not metered")),
+    }
 }
 
 fn limit_name(src: &[u8], mode: JsonMode, name: &str, cap: u64) -> Result<String, Bad> {
@@ -225,6 +249,8 @@ fn typed_limits_and_modes() -> T {
     ok(limit_name(b"[1,2,3]", JsonMode::Stream, "maxArrayElements", 2)? == "maxArrayElements", "array")?;
     ok(limit_name(b"\"abc\"", JsonMode::Stream, "maxStringLength", 2)? == "maxStringLength", "string")?;
     ok(limit_name(b"[1,2,3]", JsonMode::Stream, "maxWorkUnits", 0)? == "maxWorkUnits", "work")?;
+    // The scan of an unclosed root is charged as well, so depth refuses it too (§7).
+    ok(limit_name(b"[[[", JsonMode::Stream, "maxQueryDepth", 2)? == "maxQueryDepth", "unclosed")?;
     let caps = caps(&[]);
     ok(run(b"  1  ", JsonMode::Single, caps).is_ok(), "outer whitespace")?;
     match run(b"1 2", JsonMode::Single, caps) {
@@ -402,8 +428,8 @@ fn raw_and_join_framing() -> T {
 fn escapes_and_order() -> T {
     ok(rendered(b"\"\\u0000\\u0001\\b\\f\\n\\r\\t\\u007f\\\"\\\\/\"", compact())? == b"\"\\u0000\\u0001\\b\\f\\n\\r\\t\x7f\\\"\\\\/\"\n", "escape table")?;
     ok(rendered("\"caf\u{e9} \u{1f600}\"".as_bytes(), compact())? == "\"caf\u{e9} \u{1f600}\"\n".as_bytes(), "valid Unicode stays literal")?;
-    ok(rendered(b"\"\\ud83d\"", compact())? == b"\"\\ud83d\"\n", "isolated surrogate is an ASCII escape")?;
-    ok(rendered(b"\"\\ud83d\"", Style { raw: true, ..Style::default() })? == [0xEF, 0xBF, 0xBD, b'\n'], "raw surrogate is U+FFFD")?;
+    ok(rendered(b"\"\\ud83d\"", compact())? == b"\"\xED\xA0\xBD\"\n", "isolated surrogate keeps its bytes")?;
+    ok(rendered(b"\"\\ud83d\"", Style { raw: true, ..Style::default() })? == [0xED, 0xA0, 0xBD, b'\n'], "raw surrogate keeps its bytes")?;
     ok(text_cmp(b"a", b"ab") == core::cmp::Ordering::Less, "prefix sorts first")?;
     let astral = "\u{1f600}".as_bytes();
     let private = "\u{e000}".as_bytes();
@@ -412,9 +438,16 @@ fn escapes_and_order() -> T {
     let (values, roots) = decode(b"{\"2\":\"a\",\"1\":\"b\",\"x\":\"c\"}")?;
     let Value::Object(id) = roots[0] else { return Err(bad("object")) };
     let mut keys = KVec::new_in(values.budget());
-    values.keys_view(id, true, &mut keys).map_err(|_| bad("keys"))?;
+    let mut meter = Meter::new(caps(&[]), values.budget());
+    values.keys_view(id, true, &mut keys, &mut meter).map_err(|_| bad("keys"))?;
     let sorted: Vec<Vec<u8>> = keys.as_slice().iter().map(|k| values.text(*k).to_vec()).collect();
     ok(sorted == [b"1".to_vec(), b"2".to_vec(), b"x".to_vec()], "sorted view of index keys")?;
+    // The `-S` sort reserves its comparisons, so a crafted object meets `maxWorkUnits` (§7).
+    let mut tight = Meter::new(caps(&[("maxWorkUnits", 1)]), values.budget());
+    match values.keys_view(id, true, &mut keys, &mut tight) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == "maxWorkUnits", "sorted work")?,
+        _ => return Err(bad("the -S sort is not metered")),
+    }
     Ok(())
 }
 
@@ -441,6 +474,14 @@ fn rendering_is_iterative_and_bounded() -> T {
     let (values, roots) = decode(&long)?;
     let (bytes, staged) = render(&values, &roots, compact(), caps(&[])).map_err(|_| bad("long render"))?;
     ok(bytes.len() == 40_003 && staged <= 8_192 + 512, "bounded staging")?;
+    // An object key is spelled in the same bounded pieces, one poll at a time.
+    let mut object = Vec::from(*b"{\"");
+    object.extend(std::iter::repeat(b'x').take(40_000));
+    object.extend_from_slice(b"\":1}");
+    let (values, roots) = decode(&object)?;
+    let (bytes, staged) = render(&values, &roots, compact(), caps(&[])).map_err(|_| bad("long key"))?;
+    ok(bytes.len() == 40_007 && bytes.first() == Some(&b'{') && bytes.get(2) == Some(&b'x'), "bounded key")?;
+    ok(staged <= 8_192 + 512, "key staging is bounded")?;
     Ok(())
 }
 
@@ -454,6 +495,11 @@ fn render_limits_are_typed() -> T {
             _ => return Err(bad(format!("{name}: no typed limit"))),
         }
     }
+    // A refused append stages nothing: the cap is checked on the length it would reach (§7).
+    let budget = values.budget();
+    let mut out = KChunks::new_in(budget);
+    let mut meter = Meter::new(caps(&[("maxOutputSize", 4)]), budget);
+    ok(super::emit::put(&mut out, &mut meter, b"12345").is_err() && out.len() == 0, "no staged overflow")?;
     Ok(())
 }
 
@@ -463,21 +509,15 @@ const S4: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s4");
 
 /// One recorded `jq` script as a shell word list: single quotes group, spaces separate.
 fn jq_words(script: &[u8]) -> Vec<Vec<u8>> {
-    let (mut words, mut word, mut quoted) = (Vec::new(), Vec::new(), false);
+    let (mut words, mut quoted) = (vec![Vec::new()], false);
     for &byte in script {
         match byte {
             b'\'' => quoted = !quoted,
-            b' ' if !quoted => {
-                if !word.is_empty() {
-                    words.push(core::mem::take(&mut word));
-                }
-            }
-            _ => word.push(byte),
+            b' ' if !quoted => words.push(Vec::new()),
+            _ => if let Some(word) = words.last_mut() { word.push(byte) },
         }
     }
-    if !word.is_empty() {
-        words.push(word);
-    }
+    words.retain(|word| !word.is_empty());
     words
 }
 
@@ -503,10 +543,7 @@ fn jq_step(script: &[u8]) -> Result<(Style, Vec<u8>), Bad> {
             return Err(bad(format!("two filters in {}", show(script))));
         }
     }
-    match filter {
-        Some(filter) => Ok((style, filter)),
-        None => Ok((style, Vec::new())),
-    }
+    Ok((style, filter.unwrap_or_default()))
 }
 
 /// Every result of `filter` on the roots of `src`, rendered with `style`.
@@ -533,6 +570,8 @@ fn recorded_query_cases_replay() -> T {
         "08-index-values-and-context",
         "09-slice-bounds-and-units",
         "10-iterate-and-recurse",
+        "11-signs-and-escaped-scalars",
+        "12-astral-split-pairs",
     ] {
         replay_query(S3, case)?;
     }
@@ -589,11 +628,10 @@ fn replay_query(dir: &str, case: &str) -> T {
 
 /// The diagnostic text of one query over `src`, or the bytes it printed.
 fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
-    match query_bytes(src, filter, compact()) {
-        Ok(bytes) => Ok(bytes),
-        Err(QueryFail::Parse(detail)) => Err(detail.as_slice().to_vec()),
-        Err(_) => Err(b"<failure>".to_vec()),
-    }
+    query_bytes(src, filter, compact()).map_err(|fail| match fail {
+        QueryFail::Parse(detail) => detail.as_slice().to_vec(),
+        _ => b"<failure>".to_vec(),
+    })
 }
 
 #[test]
@@ -605,7 +643,7 @@ fn query_selectors_and_slices() -> T {
     ok(query_of(b"[7,8,9]", b".[-9]") == Ok(b"null\n".to_vec()), "past the end is null")?;
     ok(query_of(b"[7,8,9]", b".[2.9]") == Ok(b"9\n".to_vec()), "index truncates")?;
     ok(query_of(b"[0,1,2,3]", b".[2:1]") == Ok(b"[]\n".to_vec()), "an inverted slice is empty")?;
-    ok(query_of("\"a\u{1f600}b\"".as_bytes(), b".[2:4]") == Ok(b"\"\\ude00b\"\n".to_vec()), "astral units slice")?;
+    ok(query_of("\"a\u{1f600}b\"".as_bytes(), b".[2:4]") == Ok(b"\"\xED\xB8\x80b\"\n".to_vec()), "astral units slice")?;
     ok(query_of(b"5", b".[]") == Ok(Vec::new()), "iteration of a scalar is empty")?;
     ok(query_of(b"{\"2\":\"a\",\"1\":\"b\"}", b"..") == Ok(b"{\"1\":\"b\",\"2\":\"a\"}\n\"b\"\n\"a\"\n".to_vec()), "preorder")?;
     ok(query_of(b"1", b"1e+") == Ok(b"null\n".to_vec()), "a malformed exponent is nonfinite")?;

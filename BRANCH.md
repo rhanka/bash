@@ -174,6 +174,16 @@ selectors that carry no key of their own (atom, dot field, iterate, recurse), wi
 
 - No exception raised: the branch touches no conditional path.
 
+Review round r1 (carried from S1a, S1b and S2): the excerpt cuts at ten UTF-16 units,
+`keys_in_order` ranks each key once and sorts those ranks under the work meter, the `-S` view sorts in
+place inside `Meter::sort`, the writer charges `maxQueryDepth` before a container frame and drains a
+key in bounded pieces, and `emit::put` checks the output cap on the length the append would reach.
+
+Review round r1 (S3a): an escape in a query string copies its whole scalar, so a backslash on an astral
+character keeps the two units the reference stores; a sign is a token of its own — it joins only the digits
+that follow it, and negates the term after it — so `-.5`, `.[-.5]` and `(-.5)` report the reference offsets
+and `-.`, `-.a`, `-true` and `--1` carry the reference values.
+
 ## Slice S3b — the bracket key and the dynamic selectors (stacked on S3a)
 
 `feat/l15a1-s3b` closes slice S3: the bracket also takes a key, an index, a field name and the bounds
@@ -191,8 +201,8 @@ linkage; the shipped core is byte-identical to `main`.
   or value depth reaches the Rust stack. A bound reads as a number (null and false 0, true 1, a numeric
   string its value), a slice floors its start, ceils its stop and counts UTF-16 units on text (WTF-8 on a
   split pair), an index truncates towards zero and reads negatives from the end.
-- **Proof**: cases 08 and 09 replayed natively with cases 06, 07 and 10; direct tests for the index
-  matrix, the inverted and astral slices; the parity file gates all five snapshots.
+- **Proof**: cases 08, 09 and 12 replayed natively with cases 06, 07, 10 and 11; direct tests for the
+  index matrix, the inverted and astral slices; the parity file gates every S3 snapshot.
 
 ## Plan / Todo (S3b)
 
@@ -200,8 +210,8 @@ linkage; the shipped core is byte-identical to `main`.
   `close_index`, omitted bounds, the comma chain.
 - [x] **Lot 6 — Dynamic execution**: the key and bound streams, their cross product, `bound`, `span`,
   the text unit slice and `Cannot slice`.
-- [x] **Lot 7 — Recorded evidence**: cases 08 and 09 recorded by running the oracle adapter and
-  replayed natively; `test/parity/l15a1-s3.test.mjs` gates the five snapshots.
+- [x] **Lot 7 — Recorded evidence**: cases 08, 09 and 12 recorded by running the oracle adapter and
+  replayed natively; `test/parity/l15a1-s3.test.mjs` gates every S3 snapshot.
 - [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
   `node tools/build.mjs`, `node --test test/l1b-exec.test.mjs test/l2.test.mjs test/size-gate.test.mjs`,
   0 B core delta.
@@ -212,6 +222,12 @@ linkage; the shipped core is byte-identical to `main`.
   surface, named by spec §3 and mandated by the lane brief. Impact: one test file; it reports the S3
   cases as not covered while `jq` is unregistered (S10) and replays them strictly once it is. Rollback:
   delete the file; the native replay in `jq_core::tests` is unaffected.
+
+Review round r1 (S3b): `unit_of` returned the whole scalar for index 0 of an astral pair, so a bound that
+cut at the lead half wrote an out-of-range byte; the lead half is now `0xD800 + ((cp - 0x10000) >> 10)`,
+which makes `.[0:1]`, `.[:1]`, `.[1:2]`, `.[0:2]` and `.[1:3]` replay case 12 against the oracle. An
+isolated surrogate is also written as the three WTF-8 bytes the reference keeps, under `-c` and `-r`
+alike, instead of the `\uXXXX` escape and the U+FFFD replacement the renderer used to emit.
 
 ## Slice S4 — pipe, comma precedence and the value builders (stacked on S3b)
 

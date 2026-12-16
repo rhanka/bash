@@ -26,6 +26,8 @@ pub(crate) enum Node {
     Join { inner: u32 },
     /// Two single-result concatenands in order.
     Cat { left: u32, right: u32 },
+    /// A sign before a term (§5.4).
+    Neg { base: u32 },
 }
 
 /// One object entry: the filter that gives its key and the one that gives its value (§5.4).
@@ -65,6 +67,7 @@ enum Tok {
     Number,
     Text,
     Ident,
+    Neg,
     Op,
     /// The frame an interpolation opens; never a token of the source.
     Interp,
@@ -72,9 +75,10 @@ enum Tok {
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 17] = [
+        const NAMES: [&[u8]; 18] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
-            b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"OP", b"INTERP",
+            b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"NEG",
+            b"OP", b"INTERP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -83,7 +87,8 @@ impl Tok {
     fn starts_term(self) -> bool {
         matches!(
             self,
-            Tok::Dot | Tok::Recurse | Tok::Open | Tok::Bracket | Tok::Brace | Tok::Number | Tok::Text | Tok::Ident
+            Tok::Dot | Tok::Recurse | Tok::Open | Tok::Bracket | Tok::Brace | Tok::Number | Tok::Text
+                | Tok::Ident | Tok::Neg
         )
     }
 
@@ -143,14 +148,19 @@ impl<'a> Lexer<'a> {
         self.src.get(self.at.saturating_add(ahead)).copied()
     }
 
+    /// The byte width of the scalar that starts with this lead byte.
+    fn width(byte: u8) -> usize {
+        match byte {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xFF => 4,
+            _ => 1,
+        }
+    }
+
     /// Steps over one scalar, counting its UTF-16 units.
     fn step(&mut self) {
-        let len = match self.peek() {
-            Some(0xC0..=0xDF) => 2,
-            Some(0xE0..=0xEF) => 3,
-            Some(0xF0..=0xF7) => 4,
-            _ => 1,
-        };
+        let len = Self::width(self.peek().unwrap_or(0));
         self.at = self.at.saturating_add(len);
         self.unit = self.unit.saturating_add(if len == 4 { 2 } else { 1 });
     }
@@ -159,18 +169,11 @@ impl<'a> Lexer<'a> {
     fn skip(&mut self) {
         loop {
             match self.peek() {
-                Some(b' ' | b'\t' | b'\n' | b'\r') => {
-                    self.gap = true;
-                    self.step();
-                }
-                Some(b'#') => {
-                    self.gap = true;
-                    while !matches!(self.peek(), None | Some(b'\n')) {
-                        self.step();
-                    }
-                }
+                Some(b' ' | b'\t' | b'\n' | b'\r') => self.step(),
+                Some(b'#') => while !matches!(self.peek(), None | Some(b'\n')) { self.step(); },
                 _ => return,
             }
+            self.gap = true;
         }
     }
 
@@ -178,12 +181,12 @@ impl<'a> Lexer<'a> {
     /// One punctuation token, or the kind the byte spells. Parentheses are counted here, because the `)`
     /// that returns to a paused string is the one that closes its interpolation (§5.3).
     fn punct(&mut self, b: u8) -> Option<Tok> {
+        if b == b'.' && self.peek_at(1) == Some(b'.') {
+            self.step();
+            self.step();
+            return Some(Tok::Recurse);
+        }
         let kind = match b {
-            b'.' if self.peek_at(1) == Some(b'.') => {
-                self.step();
-                self.step();
-                return Some(Tok::Recurse);
-            }
             b'.' => Tok::Dot,
             b'(' => {
                 self.depth = self.depth.saturating_add(1);
@@ -206,7 +209,8 @@ impl<'a> Lexer<'a> {
             b':' => Tok::Colon,
             b',' => Tok::Comma,
             b'|' => Tok::Pipe,
-            _ if b"+-*/%=<>!&".contains(&b) => Tok::Op,
+            b'-' => Tok::Neg,
+            _ if b"+*/%=<>!&".contains(&b) => Tok::Op,
             _ => return None,
         };
         self.step();
@@ -233,23 +237,15 @@ impl<'a> Lexer<'a> {
     /// strict parser reads as no number and so renders `null`.
     fn number(&mut self) -> f64 {
         let start = self.at;
-        while matches!(self.peek(), Some(b'0'..=b'9')) {
-            self.step();
-        }
+        while matches!(self.peek(), Some(b'0'..=b'9')) { self.step(); }
         if self.peek() == Some(b'.') {
             self.step();
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.step();
-            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) { self.step(); }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
             self.step();
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.step();
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.step();
-            }
+            if matches!(self.peek(), Some(b'+' | b'-')) { self.step() }
+            while matches!(self.peek(), Some(b'0'..=b'9')) { self.step(); }
         }
         crate::num::parse_f64_strict(self.src.get(start..self.at).unwrap_or(&[])).unwrap_or(f64::NAN)
     }
@@ -283,15 +279,17 @@ impl<'a> Lexer<'a> {
                     return Ok((values.try_text(payload.as_slice(), units)?, true));
                 }
                 self.step();
-                let Some(escaped) = self.peek() else { break };
-                payload.try_push(match escaped {
-                    b'n' => b'\n',
-                    b'r' => b'\r',
-                    b't' => b'\t',
-                    other => other,
-                })?;
+                let start = self.at;
+                if self.peek().is_none() { break }
                 self.step();
-                units = units.saturating_add(1);
+                let bytes = self.src.get(start..self.at).unwrap_or(&[]);
+                match bytes {
+                    [b'n'] => payload.try_push(b'\n')?,
+                    [b'r'] => payload.try_push(b'\r')?,
+                    [b't'] => payload.try_push(b'\t')?,
+                    _ => payload.try_extend_from_slice(bytes)?,
+                }
+                units = units.saturating_add(if self.at.saturating_sub(start) == 4 { 2 } else { 1 });
                 continue;
             }
             let start = self.at;
@@ -306,12 +304,7 @@ impl<'a> Lexer<'a> {
     /// `Unexpected character '<unit>' at position P`.
     fn bad_char(&self, values: &Values) -> QueryFail {
         let (at, unit) = (self.at, self.unit);
-        let len = match self.peek() {
-            Some(0xC0..=0xDF) => 2,
-            Some(0xE0..=0xEF) => 3,
-            Some(0xF0..=0xFF) => 4,
-            _ => 1,
-        };
+        let len = Self::width(self.peek().unwrap_or(0));
         let budget = values.budget().clone();
         build(&budget, |p| {
             p.bytes(b"Unexpected character '")?;
@@ -347,7 +340,7 @@ impl<'a> Lexer<'a> {
                 Tok::Text
             }
             // A sign directly on the digits is part of the literal: `.[-1]` and `.[-2:]` both parse.
-            b'-' if matches!(self.peek_at(1), Some(b'0'..=b'9' | b'.')) => {
+            b'-' if matches!(self.peek_at(1), Some(b'0'..=b'9')) => {
                 self.step();
                 token.num = -self.number();
                 Tok::Number
@@ -383,13 +376,14 @@ struct Frame {
     colon: bool,
 }
 
-/// The parser state: one token of lookahead, the arenas and the frame stack.
+/// The parser state: one token of lookahead, the arena, the frame stack, and the signs read so far.
 struct Parser<'a> {
     lex: Lexer<'a>,
     cur: Token,
     nodes: KVec<Node>,
     entries: KVec<Entry>,
     frames: KVec<Frame>,
+    signs: u32,
 }
 
 impl<'a> Parser<'a> {
@@ -398,7 +392,7 @@ impl<'a> Parser<'a> {
         nodes.try_push(Node::Identity)?;
         let frames = KVec::new_in(values.budget());
         let entries = KVec::new_in(values.budget());
-        Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), nodes, entries, frames })
+        Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), nodes, entries, frames, signs: 0 })
     }
 
     fn node(&mut self, node: Node) -> Result<u32, QueryFail> {
@@ -639,6 +633,12 @@ impl<'a> Parser<'a> {
         loop {
             let token = self.cur;
             let ready = cur != NONE;
+            // A term is final once the token in hand cannot extend it; the signs read before it wrap it.
+            if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
+                for _ in 0..core::mem::take(&mut self.signs) {
+                    cur = self.node(Node::Neg { base: cur })?;
+                }
+            }
             // An object entry starts with a bare name or a parenthesised key, and `{}` is the only
             // form without one (§5.4).
             if self.key_state() && !ready {
@@ -739,6 +739,13 @@ impl<'a> Parser<'a> {
                         self.advance_name(values, meter)?;
                         continue;
                     }
+                    // A sign belongs to the term that follows it, so it is read before that term (§5.4).
+                    Tok::Neg => {
+                        self.advance(values, meter)?;
+                        if !self.cur.kind.starts_term() { return Err(self.error(self.cur, values)) }
+                        self.signs = self.signs.saturating_add(1);
+                        continue;
+                    }
                     _ if !token.kind.starts_term() => return Err(self.error(token, values)),
                     _ => {}
                 }
@@ -809,7 +816,7 @@ impl<'a> Parser<'a> {
                 }
                 // S5 owns every operator: parse the right term so the diagnostic points where the
                 // reference points, then refuse the operator itself.
-                Tok::Op => {
+                Tok::Op | Tok::Neg => {
                     self.advance(values, meter)?;
                     if !self.cur.kind.starts_term() {
                         return Err(self.error(self.cur, values));

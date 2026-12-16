@@ -1,0 +1,84 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s4/15-builders-slices-and-surrogate-joins",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(2):empty}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:empty,(2):3}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(empty):3}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(1,2):empty}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:empty}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[0], .[1]]'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[:]'",
+      "stdin": "[0,1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[:2]'",
+      "stdin": "[0,1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1:]'",
+      "stdin": "[0,1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[:]'",
+      "stdin": "\"abc\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[:2]'",
+      "stdin": "\"abc\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[-1:]'",
+      "stdin": "[0,1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(.[0])\\(.[1])\"'",
+      "stdin": "[\"\\ud83d\",\"\\ude00\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(.[])\"'",
+      "stdin": "[\"\\ud83d\",\"\\ude00\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(.[0])-\\(.[1])\"'",
+      "stdin": "[\"\\ud83d\",\"\\ude00\"]"
+    }
+  ],
+  "title": "Builders and slices under the oracle: an empty entry stream still validates the keys it reached, an omitted slice bound stays, and a split pair joins across concatenands"
+}
