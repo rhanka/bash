@@ -987,9 +987,16 @@ impl Find {
         self.root_disp.try_extend_from_slice(display_of(raw))?;
         self.stack.clear();
         self.stack_tags.clear();
+        self.stack_meta.clear();
         self.entries.clear();
         self.levels.clear();
         self.pending = None;
+        self.meta_size = 0;
+        self.meta_mode = 0;
+        self.meta_mtime = 0;
+        self.pre_done = false;
+        self.cur_pre = PRE_DESCEND;
+        self.fallback_prune = false;
         self.start_ns = 0;
         self.stats = FindTraceStats::default();
         self.phase = PH_CLOCK;
@@ -1075,6 +1082,12 @@ impl Find {
         self.pending_tag = tag;
         self.stat_done = false;
         self.read_done = false;
+        self.meta_size = 0;
+        self.meta_mode = 0;
+        self.meta_mtime = 0;
+        self.pre_done = false;
+        self.cur_pre = PRE_DESCEND;
+        self.fallback_prune = false;
         self.phase = PH_NODE;
         Ok(())
     }
@@ -1088,7 +1101,7 @@ impl Find {
         };
         let tag = self.pending_tag;
         let (kind, depth) = (tag_kind(tag), tag_depth(tag));
-        if self.has_empty && !self.stat_done {
+        if self.needs_stat && !self.stat_done {
             let path = self.vpath(display.as_slice(), ctx.live_budget())?;
             let access = VfsAccess::stat(ctx, path.as_slice(), false)?;
             self.probe = Some(access);
@@ -1335,7 +1348,10 @@ impl Find {
                 self.stats.eval_calls = 0;
                 self.stats.results_found = 0;
                 self.count_node(ctx, 0)?;
-                if self.has_empty {
+                self.meta_size = stat.size;
+                self.meta_mode = stat.mode;
+                self.meta_mtime = stat.mtime_ms;
+                if self.needs_stat {
                     self.stat_done = true;
                     let empty = stat.kind != Kind::Dir && stat.size == 0;
                     self.pending_tag = node_tag(0, stat.kind, empty, false);
@@ -1360,6 +1376,9 @@ impl Find {
         self.stats.stat_calls = self.stats.stat_calls.saturating_add(1);
         self.stat_done = true;
         if let (Ok(VfsReply::Info(stat)), true) = (reply, self.pending.is_some()) {
+            self.meta_size = stat.size;
+            self.meta_mode = stat.mode;
+            self.meta_mtime = stat.mtime_ms;
             let empty = stat.kind != Kind::Dir && stat.size == 0;
             let depth = tag_depth(self.pending_tag);
             self.pending_tag = node_tag(depth, stat.kind, empty, false);
