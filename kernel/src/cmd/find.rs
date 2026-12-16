@@ -506,6 +506,7 @@ struct Meta {
 struct Owned {
     prog: KVec<u32>,
     globs: KVec<CompiledGlob>,
+    glob_pats: KVec<KBytes>,
     regexes: KVec<crate::regex::CompiledRegex>,
     sizes: KVec<SizeSpec>,
     mtimes: KVec<MtimeSpec>,
@@ -576,6 +577,7 @@ impl Find {
             owned: ManuallyDrop::new(Owned {
                 prog: KVec::new_in(b),
                 globs: KVec::new_in(b),
+                glob_pats: KVec::new_in(b),
                 regexes: KVec::new_in(b),
                 sizes: KVec::new_in(b),
                 mtimes: KVec::new_in(b),
@@ -630,6 +632,8 @@ impl Find {
         owned.prog.shrink_to_fit();
         owned.globs.clear();
         owned.globs.shrink_to_fit();
+        owned.glob_pats.clear();
+        owned.glob_pats.shrink_to_fit();
         owned.regexes.clear();
         owned.regexes.shrink_to_fit();
         owned.sizes.clear();
@@ -934,11 +938,12 @@ impl Find {
         let b = ctx.live_budget().clone();
         let depth = ctx.limits().vals[I_CALL_DEPTH].min(u64::from(u32::MAX)) as u32;
         let opts = GlobOptions { extglob: false, nocase, pathname: false, dotglob: true, max_extglob_depth: depth };
-        let pattern = Self::glob_escape(pattern, &b)?;
-        match CompiledGlob::compile(pattern.as_slice(), opts, &b) {
+        let escaped = Self::glob_escape(pattern, &b)?;
+        match CompiledGlob::compile(escaped.as_slice(), opts, &b) {
             Ok(glob) => {
                 let index = self.globs.len() as u32;
                 self.globs.try_push(glob)?;
+                self.glob_pats.try_push(bytes_in(pattern, &b)?)?;
                 Ok(index)
             }
             Err(GlobError::Mem(err)) => Err(err.into()),
@@ -1416,6 +1421,67 @@ fn glob_hit(ctx: &mut CmdCtx<'_>, glob: &CompiledGlob, subject: &[u8]) -> Result
         Err(GlobError::FuelExhausted) => Err(Fail::Work),
         Err(_) => Ok(false),
     }
+}
+
+/// One `-regex`/`-iregex` match against the shared extended engine, searching anywhere in
+/// the display path and charging its work units; engine limits fail loudly (§5.2).
+fn regex_hit(ctx: &mut CmdCtx<'_>, re: &mut crate::regex::CompiledRegex, subject: &[u8]) -> Result<bool, Fail> {
+    let b = ctx.live_budget().clone();
+    let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
+    match re.is_match(subject, &b, &mut charge) {
+        Ok(hit) => Ok(hit),
+        Err(crate::regex::MatchError::Mem(e)) => Err(e.into()),
+        Err(_) => Err(Fail::Work),
+    }
+}
+
+/// One `-size` comparison (§5.2 case 36): less/greater compare the raw byte count against
+/// `n * unit`; exact is byte equality for `c`/`k`/`M`/`G` and a 512-byte ceiling for `b`/bare.
+fn size_hit(spec: &SizeSpec, bytes: u64) -> bool {
+    let b = u128::from(bytes);
+    let t = u128::from(spec.n) * u128::from(spec.unit);
+    match spec.rel {
+        -1 => b < t,
+        1 => b > t,
+        _ => {
+            if spec.cls == 1 && bytes > 0 {
+                (bytes - 1) / u64::from(spec.unit) + 1 == spec.n
+            } else if spec.cls == 1 {
+                spec.n == 0
+            } else {
+                b == t
+            }
+        }
+    }
+}
+
+/// One `-mtime` comparison (§5.2 case 37): the floored day age against the bound, where
+/// `+n` admits age `n` itself and `-n` is a strict bound.
+fn mtime_hit(spec: &MtimeSpec, now_ms: u64, mtime_ms: i64) -> bool {
+    let age = (i128::from(now_ms) - i128::from(mtime_ms)).div_euclid(86_400_000);
+    let n = i128::from(spec.n);
+    match spec.rel {
+        -1 => age < n,
+        1 => age >= n,
+        _ => age == n,
+    }
+}
+
+/// The bare-root literal-prefix quirk of `-path`/`-ipath` (case 34): under a root that does not
+/// start with `.` or `/`, a pattern beginning with the display root itself never matches.
+fn path_anomaly(root_disp: &[u8], pattern: &[u8], nocase: bool) -> bool {
+    if root_disp.is_empty() || matches!(root_disp.first(), Some(b'.') | Some(b'/')) {
+        return false;
+    }
+    let Some(head) = pattern.get(..root_disp.len()) else {
+        return false;
+    };
+    let same = if nocase {
+        head.eq_ignore_ascii_case(root_disp)
+    } else {
+        head == root_disp
+    };
+    same && (root_disp.ends_with(b"/") || pattern.get(root_disp.len()) == Some(&b'/'))
 }
 
 /// Evaluates the prefix program of one entry with an explicit work stack (short-circuit, no
