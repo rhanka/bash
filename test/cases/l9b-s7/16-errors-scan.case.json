@@ -1,0 +1,42 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/-l": "dashl\n",
+    "/home/user/sub/inner.txt": "inner\n"
+  },
+  "id": "l9b-s7/16-errors-scan",
+  "steps": [
+    {
+      "script": "ls --bogus; echo rc:$?"
+    },
+    {
+      "script": "ls -x; echo rc:$?"
+    },
+    {
+      "script": "ls -s; echo rc:$?"
+    },
+    {
+      "script": "ls -i; echo rc:$?"
+    },
+    {
+      "script": "ls -L; echo rc:$?"
+    },
+    {
+      "script": "ls --format=long; echo rc:$?"
+    },
+    {
+      "script": "ls -- -l"
+    },
+    {
+      "script": "ls missing.txt banana.txt; echo rc:$?"
+    },
+    {
+      "script": "ls -z; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls option scan errors and status split",
+  "cwd": "/home/user"
+}

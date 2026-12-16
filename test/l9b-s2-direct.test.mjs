@@ -111,7 +111,7 @@ test("registry: new names, coverage tail and restricted shells", async () => {
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.equal(names.length, 371);
+  assert.equal(names.length, 382);
   for (const id of [
     "cmd:flag:bash:-c",
     "cmd:flag:sh:-c",

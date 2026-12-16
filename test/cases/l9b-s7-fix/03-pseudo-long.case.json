@@ -1,0 +1,55 @@
+{
+  "id": "l9b-s7-fix/03-pseudo-long",
+  "title": "ls long format: . and .. carry synthetic directory metadata dated the epoch (B2)",
+  "tags": [
+    "ls",
+    "fix-r3"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/d/f": "x",
+    "/home/user/d/g": "0123456789",
+    "/home/user/d/sub2/x": "x"
+  },
+  "steps": [
+    {
+      "script": "touch -d '1965-03-04 12:00:00' d d/f d/g d/sub2 d/sub2/x"
+    },
+    {
+      "script": "ls -al d"
+    },
+    {
+      "script": "ls -aSl d"
+    },
+    {
+      "script": "ls -alS d"
+    },
+    {
+      "script": "ls -alr d"
+    },
+    {
+      "script": "ls -alh d"
+    },
+    {
+      "script": "ls -al d/"
+    },
+    {
+      "script": "ls -alt d"
+    },
+    {
+      "script": "chmod 700 d"
+    },
+    {
+      "script": "ls -al d"
+    },
+    {
+      "script": "ls -aR d"
+    },
+    {
+      "script": "ls -alRr d"
+    },
+    {
+      "script": "ls -aSlr d"
+    }
+  ]
+}

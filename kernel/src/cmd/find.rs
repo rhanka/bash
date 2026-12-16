@@ -1,3 +1,4 @@
+use super::cmd_ls::name_cmp;
 use super::support;
 use super::support::fs_err;
 use super::{
@@ -48,10 +49,14 @@ const PRE_EARLY: u8 = 1;
 const PRE_INCONCLUSIVE: u8 = 2;
 
 /// Operator stack codes and their precedence (higher binds tighter); `OPS_OPEN` is a group barrier.
+/// The implicit adjacency AND reduces like `OPS_AND` but never counts as a pending operator for
+/// the `expected an expression after` diagnostic: `\( -name a \) \( -name b` at end of input
+/// reports the missing parenthesis, not the adjacency before the second group.
 const OPS_OPEN: u32 = 3;
 const OPS_NOT: u32 = 2;
 const OPS_AND: u32 = 1;
 const OPS_OR: u32 = 0;
+const OPS_AND_IMPLICIT: u32 = 4;
 
 /// Evaluation work items.
 const W_EVAL: u32 = 0;
@@ -75,7 +80,10 @@ const PH_NODE: u8 = 4;
 const PH_WALK: u8 = 5;
 const PH_END: u8 = 6;
 const PH_END_WAIT: u8 = 7;
-const PH_REF: u8 = 8;
+const PH_COPY: u8 = 8;
+const PH_REF: u8 = 9;
+const PH_PUSH: u8 = 10;
+const PH_EVAL: u8 = 11;
 
 /// Tags of the one pending filesystem access.
 const PT_ROOT: u8 = 0;
@@ -170,81 +178,98 @@ fn basename(display: &[u8]) -> &[u8] {
     }
 }
 
-/// The UTF-16 code-unit rank of one scalar (§5.1): a BMP scalar keeps its value, a supplementary
-/// scalar reports the high surrogate of its pair, so U+10000 sorts before U+E000.
-fn rank(c: u32) -> u32 {
-    if c < 0x10000 { c } else { 0xD800 + ((c - 0x10000) >> 10) }
+/// The resumable heapsort state of one directory listing (§5.1): the heap bound `hi`, the next
+/// build root `i`, the sift cursor (`usize::MAX` between sifts) and its bound.
+#[derive(Clone, Copy)]
+struct Sort {
+    hi: usize,
+    i: usize,
+    sift: usize,
+    bound: usize,
+    build: bool,
 }
 
-/// One scalar of a UTF-8 name at `at`, with its encoded length.
-fn scalar(s: &[u8], at: usize) -> (u32, usize) {
-    let lead = s.get(at).copied().unwrap_or(0);
-    let (len, mut v) = match lead {
-        0xC0..=0xDF => (2, u32::from(lead & 0x1F)),
-        0xE0..=0xEF => (3, u32::from(lead & 0x0F)),
-        0xF0..=0xFF => (4, u32::from(lead & 0x07)),
-        _ => (1, u32::from(lead)),
-    };
-    let mut k = 1;
-    while k < len {
-        v = (v << 6) | (u32::from(s.get(at + k).copied().unwrap_or(0)) & 0x3F);
-        k += 1;
+impl Sort {
+    fn new(n: usize) -> Self {
+        Self { hi: n, i: n / 2, sift: usize::MAX, bound: n, build: true }
     }
-    (v, len)
 }
 
-/// §5.1 order: the UTF-16 code units of the name, then its raw bytes. A name that is not UTF-8
-/// contributes no code unit at all (the oracle's iterator is empty), so it sorts before any name.
-fn cmp_names(oa: &[u8], ob: &[u8]) -> Ordering {
-    let (a, b) = (
-        core::str::from_utf8(oa).map_or(b"".as_slice(), str::as_bytes),
-        core::str::from_utf8(ob).map_or(b"".as_slice(), str::as_bytes),
-    );
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        let ((ca, la), (cb, lb)) = (scalar(a, i), scalar(b, j));
-        let (ra, rb) = ((rank(ca), ca), (rank(cb), cb));
-        if ra != rb {
-            return ra.cmp(&rb);
+/// One heapsort step over the entry list: a single sift comparison, one job pick, or the final
+/// extraction check. Returns true when the list is ordered. Each step is O(1), so a 50,000-entry
+/// listing costs O(n log n) comparisons in bounded slices between yields, charged per step.
+fn sort_step(entries: &mut [(KBytes, Kind)], st: &mut Sort) -> bool {
+    if st.sift != usize::MAX {
+        let p = st.sift;
+        let left = p.saturating_mul(2).saturating_add(1);
+        if left >= st.bound {
+            st.sift = usize::MAX;
+            return false;
         }
-        i += la;
-        j += lb;
-    }
-    if (i < a.len()) != (j < b.len()) {
-        return a.len().cmp(&b.len());
-    }
-    oa.cmp(ob)
-}
-
-/// Orders one directory's entries by name (§5.1). An insertion sort keeps the entry list off
-/// `core::slice::sort`, whose generic instantiation would cost a second ipnsort in the core.
-fn sort_entries(entries: &mut [(KBytes, Kind)]) {
-    for i in 1..entries.len() {
-        let mut j = i;
-        while j > 0 {
-            let (Some(hi), Some(lo)) = (entries.get(j), entries.get(j - 1)) else { break };
-            if cmp_names(lo.0.as_slice(), hi.0.as_slice()) != Ordering::Greater {
-                break;
+        let mut child = left;
+        if left + 1 < st.bound {
+            if let (Some(a), Some(b)) = (entries.get(left + 1), entries.get(left)) {
+                if name_cmp(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater {
+                    child = left + 1;
+                }
             }
-            entries.swap(j - 1, j);
-            j -= 1;
         }
+        let grow = match (entries.get(child), entries.get(p)) {
+            (Some(a), Some(b)) => name_cmp(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater,
+            _ => false,
+        };
+        if grow {
+            entries.swap(p, child);
+            st.sift = child;
+        } else {
+            st.sift = usize::MAX;
+        }
+        return false;
     }
+    if st.build {
+        if st.i == 0 {
+            st.build = false;
+            st.hi = entries.len();
+            return false;
+        }
+        st.i -= 1;
+        st.sift = st.i;
+        st.bound = entries.len();
+        return false;
+    }
+    if st.hi > 1 {
+        st.hi -= 1;
+        entries.swap(0, st.hi);
+        st.sift = 0;
+        st.bound = st.hi;
+        return false;
+    }
+    true
 }
 
-/// A `-maxdepth`/`-mindepth` value: one or more decimal digits fitting an `u32` (§5.1).
+/// A `-maxdepth`/`-mindepth` value: one or more decimal digits within the safe-integer bound the
+/// oracle accepts (2^53-1), clamped to `u32::MAX` for the walk's own depth arithmetic (§5.1).
 fn depth_value(v: &[u8]) -> Option<u32> {
     if v.is_empty() {
         return None;
     }
-    let mut n = 0u32;
+    let mut n = 0u64;
     for &c in v {
         if !c.is_ascii_digit() {
             return None;
         }
-        n = n.checked_mul(10)?.checked_add(u32::from(c - b'0'))?;
+        n = n.checked_mul(10)?.checked_add(u64::from(c - b'0'))?;
+        if n > 9_007_199_254_740_991 {
+            return None;
+        }
     }
-    Some(n)
+    Some(n.min(u64::from(u32::MAX)) as u32)
+}
+
+/// Writes a `find: <pre><arg><post>` diagnostic line and reports that the scan stopped.
+fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bool, Fail> {
+    support::write_stderr_parts(ctx, &[b"find: ", pre, arg, post, b"\n"])?;
+    Ok(true)
 }
 
 /// The largest numeric bound the oracle accepts for `-size`/`-mtime`: 2^53-1 (§5.2 cases 36-37).
@@ -332,10 +357,19 @@ fn invalid_arg(ctx: &mut CmdCtx<'_>, val: &[u8], word: &[u8]) -> Result<bool, Fa
     Ok(true)
 }
 
-/// Writes a `find: <pre><arg><post>` diagnostic line and reports that the scan stopped.
-fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bool, Fail> {
-    support::write_stderr_parts(ctx, &[b"find: ", pre, arg, post, b"\n"])?;
-    Ok(true)
+/// The `expected an expression after` diagnostic for one pending operator.
+fn diag_expected(ctx: &mut CmdCtx<'_>, op: u32) -> Result<bool, Fail> {
+    diag1(ctx, b"expected an expression after `", op_word(op), b"'")
+}
+
+/// The `missing closing ')'` diagnostic of an unclosed group.
+fn diag_missing(ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
+    diag1(ctx, b"missing closing `)'", b"", b"")
+}
+
+/// Whether the operator stack holds an open group barrier.
+fn has_open(ops: &KVec<u32>) -> bool {
+    ops.as_slice().iter().any(|op| *op == OPS_OPEN)
 }
 
 /// Expression token codes of §5.1 beyond the predicate opcodes: groups, negation, the two binary
@@ -384,10 +418,14 @@ fn word_of(w: &[u8]) -> Option<(u32, u8)> {
     WORDS.iter().find(|(name, _, _)| *name == w).map(|&(_, code, step)| (code, step))
 }
 
-/// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan (§5.1).
-fn depth_globals(ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
+/// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan, and
+/// applies a `-depth` word wherever it stands — even as another predicate's operand (§5.1).
+fn depth_globals(ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize, post: &mut bool) -> Result<bool, Fail> {
     let mut i = from;
     while let Some(w) = args.get(i).map(KBytes::as_slice) {
+        if w == b"-depth" {
+            *post = true;
+        }
         if w == b"-maxdepth" || w == b"-mindepth" {
             match args.get(i + 1) {
                 None => return diag1(ctx, b"missing argument to `", w, b"'"),
@@ -431,7 +469,7 @@ fn reduce(
     };
     let code = match op {
         OPS_NOT => OP_NOT,
-        OPS_AND => OP_AND,
+        OPS_AND | OPS_AND_IMPLICIT => OP_AND,
         _ => OP_OR,
     };
     push_node(prog, code, child)?;
@@ -454,12 +492,15 @@ fn reduce_down(
     Ok(())
 }
 
-/// The `fail` operand word of a malformed expression: the loosest-pending operator, for the
-/// `expected an expression after` body.
+/// The `fail` operand word of a malformed expression: the loosest operator pending below the
+/// first group barrier, for the `expected an expression after` body.
 fn loosest(ops: &KVec<u32>) -> Option<u32> {
     let mut found: Option<u32> = None;
     for op in ops.as_slice() {
         if *op == OPS_OPEN {
+            break;
+        }
+        if *op == OPS_AND_IMPLICIT {
             continue;
         }
         found = match found {
@@ -509,6 +550,16 @@ struct Meta {
 struct Owned {
     prog: KVec<u32>,
     globs: KVec<CompiledGlob>,
+    roots: KVec<KBytes>,
+    stack: KVec<KBytes>,
+    stack_tags: KVec<u32>,
+    stack_meta: KVec<Meta>,
+    levels: KVec<u32>,
+    entries: KVec<(KBytes, Kind)>,
+    list: KVec<(KBytes, Kind)>,
+    eval_work: KVec<u32>,
+    eval_vals: KVec<u8>,
+    eval_actions: KVec<u32>,
     glob_pats: KVec<KBytes>,
     regexes: KVec<crate::regex::CompiledRegex>,
     sizes: KVec<SizeSpec>,
@@ -517,12 +568,6 @@ struct Owned {
     newer_times: KVec<(bool, i64)>,
     spans: KVec<u32>,
     alts: KVec<u32>,
-    roots: KVec<KBytes>,
-    stack: KVec<KBytes>,
-    stack_tags: KVec<u32>,
-    stack_meta: KVec<Meta>,
-    levels: KVec<u32>,
-    entries: KVec<(KBytes, Kind)>,
     probe: Option<VfsAccess>,
     pending: Option<KBytes>,
     root_raw: KBytes,
@@ -541,6 +586,9 @@ struct Find {
     phase: u8,
     status: i32,
     start_ns: u64,
+    sort: Sort,
+    sorting: bool,
+    push_marked: bool,
     stat_done: bool,
     read_done: bool,
     post: bool,
@@ -552,6 +600,8 @@ struct Find {
     fallback_prune: bool,
     refs_done: bool,
     ref_idx: u32,
+    eval_collect: bool,
+    eval_pruned: bool,
     meta_size: u64,
     meta_mode: u32,
     meta_mtime: i64,
@@ -580,6 +630,16 @@ impl Find {
             owned: ManuallyDrop::new(Owned {
                 prog: KVec::new_in(b),
                 globs: KVec::new_in(b),
+                roots: KVec::new_in(b),
+                stack: KVec::new_in(b),
+                stack_tags: KVec::new_in(b),
+                stack_meta: KVec::new_in(b),
+                levels: KVec::new_in(b),
+                entries: KVec::new_in(b),
+                list: KVec::new_in(b),
+                eval_work: KVec::new_in(b),
+                eval_vals: KVec::new_in(b),
+                eval_actions: KVec::new_in(b),
                 glob_pats: KVec::new_in(b),
                 regexes: KVec::new_in(b),
                 sizes: KVec::new_in(b),
@@ -588,12 +648,6 @@ impl Find {
                 newer_times: KVec::new_in(b),
                 spans: KVec::new_in(b),
                 alts: KVec::new_in(b),
-                roots: KVec::new_in(b),
-                stack: KVec::new_in(b),
-                stack_tags: KVec::new_in(b),
-                stack_meta: KVec::new_in(b),
-                levels: KVec::new_in(b),
-                entries: KVec::new_in(b),
                 probe: None,
                 pending: None,
                 root_raw: KBytes::new_in(b),
@@ -602,11 +656,15 @@ impl Find {
             }),
             probe_tag: 0,
             pending_tag: 0,
-            maxdepth: u32::MAX,
+            // The walk tag encodes depth in 16 bits, so the effective bound never exceeds it.
+            maxdepth: TAG_DEPTH,
             mindepth: 0,
             phase: PH_ROOT,
             status: 0,
             start_ns: 0,
+            sort: Sort::new(0),
+            sorting: false,
+            push_marked: false,
             stat_done: false,
             read_done: false,
             post: false,
@@ -618,6 +676,8 @@ impl Find {
             fallback_prune: false,
             refs_done: false,
             ref_idx: 0,
+            eval_collect: true,
+            eval_pruned: false,
             meta_size: 0,
             meta_mode: 0,
             meta_mtime: 0,
@@ -627,49 +687,36 @@ impl Find {
         })
     }
 
-    /// Hands every buffer back to its budget: `Done` ends the walk, and so does an error. The frame
-    /// itself owns nothing that needs dropping (rule R10), so no destructor runs this.
+    /// Hands every buffer back to its budget, handle included: `Done` ends the walk, and so does
+    /// an error or a cancellation. The frame itself owns nothing that needs dropping (rule R10),
+    /// so no destructor runs this; each container also drops its cloned live-budget handle, which
+    /// `clear` alone would leave pinned on the fibre's budget tree.
     fn release(&mut self) {
         let owned = &mut *self.owned;
-        owned.prog.clear();
-        owned.prog.shrink_to_fit();
-        owned.globs.clear();
-        owned.globs.shrink_to_fit();
-        owned.glob_pats.clear();
-        owned.glob_pats.shrink_to_fit();
-        owned.regexes.clear();
-        owned.regexes.shrink_to_fit();
-        owned.sizes.clear();
-        owned.sizes.shrink_to_fit();
-        owned.mtimes.clear();
-        owned.mtimes.shrink_to_fit();
-        owned.newers.clear();
-        owned.newers.shrink_to_fit();
-        owned.newer_times.clear();
-        owned.newer_times.shrink_to_fit();
-        owned.spans.clear();
-        owned.spans.shrink_to_fit();
-        owned.alts.clear();
-        owned.alts.shrink_to_fit();
-        owned.roots.clear();
-        owned.roots.shrink_to_fit();
-        owned.stack.clear();
-        owned.stack.shrink_to_fit();
-        owned.stack_tags.clear();
-        owned.stack_tags.shrink_to_fit();
-        owned.stack_meta.clear();
-        owned.stack_meta.shrink_to_fit();
-        owned.levels.clear();
-        owned.levels.shrink_to_fit();
-        owned.entries.clear();
-        owned.entries.shrink_to_fit();
+        owned.prog.release();
+        owned.globs.release();
+        owned.roots.release();
+        owned.stack.release();
+        owned.stack_tags.release();
+        owned.stack_meta.release();
+        owned.levels.release();
+        owned.entries.release();
+        owned.list.release();
+        owned.eval_work.release();
+        owned.eval_vals.release();
+        owned.eval_actions.release();
+        owned.glob_pats.release();
+        owned.regexes.release();
+        owned.sizes.release();
+        owned.mtimes.release();
+        owned.newers.release();
+        owned.newer_times.release();
+        owned.spans.release();
+        owned.alts.release();
         owned.pending = None;
-        owned.root_raw.clear();
-        owned.root_raw.shrink_to_fit();
-        owned.root_disp.clear();
-        owned.root_disp.shrink_to_fit();
-        owned.root_res.clear();
-        owned.root_res.shrink_to_fit();
+        owned.root_raw.release();
+        owned.root_disp.release();
+        owned.root_res.release();
         owned.probe = None;
     }
 
@@ -678,7 +725,7 @@ impl Find {
     fn scan(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
         let b = ctx.live_budget().clone();
         // The depth globals are validated over the whole expression before the main scan (§5.1).
-        if depth_globals(ctx, args, from)? {
+        if depth_globals(ctx, args, from, &mut self.post)? {
             return Ok(true);
         }
         let mut ops = KVec::<u32>::new_in(&b);
@@ -704,14 +751,14 @@ impl Find {
                     expect = true;
                 }
                 T_CLOSE => {
-                    if !ops.as_slice().iter().any(|op| *op == OPS_OPEN) {
+                    if !has_open(&ops) {
                         return match (expect, loosest(&ops)) {
-                            (true, Some(op)) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
+                            (true, Some(op)) => diag_expected(ctx, op),
                             _ => diag1(ctx, b"unexpected `)'", b"", b""),
                         };
                     }
                     if expect {
-                        return diag1(ctx, b"missing closing `)'", b"", b"");
+                        return diag_missing(ctx);
                     }
                     reduce_down(&mut ops, &mut parts, &mut self.prog, OPS_OR)?;
                     ops.pop();
@@ -719,7 +766,11 @@ impl Find {
                 }
                 T_AND | T_OR => {
                     if expect {
-                        return diag1(ctx, b"invalid expression", b"", b"");
+                        return match loosest(&ops) {
+                            Some(op) => diag_expected(ctx, op),
+                            None if has_open(&ops) => diag_missing(ctx),
+                            None => diag1(ctx, b"invalid expression", b"", b""),
+                        };
                     }
                     let prec = if code == T_AND { OPS_AND } else { OPS_OR };
                     reduce_down(&mut ops, &mut parts, &mut self.prog, prec)?;
@@ -728,7 +779,7 @@ impl Find {
                 }
                 G_MAX | G_MIN => {
                     let v = args.get(i + 1).and_then(|a| depth_value(a.as_slice())).unwrap_or(0);
-                    if code == G_MAX { self.maxdepth = v } else { self.mindepth = v }
+                    if code == G_MAX { self.maxdepth = v.min(TAG_DEPTH) } else { self.mindepth = v }
                     i += 2;
                     continue;
                 }
@@ -751,12 +802,15 @@ impl Find {
             }
             i += 1;
         }
-        if ops.as_slice().iter().any(|op| *op == OPS_OPEN) {
-            return diag1(ctx, b"missing closing `)'", b"", b"");
+        if has_open(&ops) {
+            return match loosest(&ops) {
+                Some(op) => diag_expected(ctx, op),
+                None => diag_missing(ctx),
+            };
         }
         if expect {
             if let Some(op) = loosest(&ops) {
-                return diag1(ctx, b"expected an expression after `", op_word(op), b"'");
+                return diag_expected(ctx, op);
             }
         }
         reduce_down(&mut ops, &mut parts, &mut self.prog, OPS_OR)?;
@@ -936,7 +990,8 @@ impl Find {
         Ok(out)
     }
 
-    /// Compiles one `-name`/`-iname` pattern; an invalid pattern keeps `NO_GLOB` and never matches.
+    /// Compiles one `-name`/`-iname`/`-path`/`-ipath` pattern; an invalid pattern keeps `NO_GLOB`
+    /// and never matches. The source pattern is kept for the `-path` root quirk of §5.2.
     fn push_glob(&mut self, ctx: &CmdCtx<'_>, pattern: &[u8], nocase: bool) -> Result<u32, Fail> {
         let b = ctx.live_budget().clone();
         let depth = ctx.limits().vals[I_CALL_DEPTH].min(u64::from(u32::MAX)) as u32;
@@ -992,6 +1047,8 @@ impl Find {
         self.stack_tags.clear();
         self.stack_meta.clear();
         self.entries.clear();
+        self.list.clear();
+        self.sorting = false;
         self.levels.clear();
         self.pending = None;
         self.meta_size = 0;
@@ -1062,16 +1119,6 @@ impl Find {
         total
     }
 
-    fn push_node(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], tag: u32) -> Result<(), Fail> {
-        let mut slot = KBytes::new_in(ctx.live_budget());
-        slot.try_extend_from_slice(display)?;
-        self.stack.try_push(slot)?;
-        self.stack_tags.try_push(tag)?;
-        let meta = Meta { size: self.meta_size, mode: self.meta_mode, mtime: self.meta_mtime };
-        self.stack_meta.try_push(meta)?;
-        ctx.charge_work(1)
-    }
-
     /// Handles one popped entry: counts it, then asks the VFS for what the expression needs.
     fn pop_node(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, tag: u32, meta: Meta) -> Result<(), Fail> {
         if tag_post(tag) {
@@ -1099,6 +1146,162 @@ impl Find {
         self.fallback_prune = false;
         self.phase = PH_NODE;
         Ok(())
+    }
+
+    /// Advances the pending entry through its metadata and listing phases, then evaluates it.
+    #[inline(never)]
+    fn step_node(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        // The prune pre-check runs before any listing, so an early prune skips it (§5.4).
+        if !self.pre_done && !self.post && self.has_prune && self.pending.is_some() && !tag_post(self.pending_tag) {
+            self.cur_pre = self.precheck(ctx)?;
+            self.pre_done = true;
+        }
+        let Some(display) = self.pending.as_ref() else {
+            self.phase = PH_WALK;
+            return Ok(());
+        };
+        let tag = self.pending_tag;
+        let (kind, depth) = (tag_kind(tag), tag_depth(tag));
+        if self.needs_stat && !self.stat_done {
+            let path = self.vpath(display.as_slice(), ctx.live_budget())?;
+            let access = VfsAccess::stat(ctx, path.as_slice(), false)?;
+            self.probe = Some(access);
+            self.probe_tag = PT_STAT;
+            return Ok(());
+        }
+        let descend = kind == Kind::Dir && depth < self.maxdepth;
+        let early = self.cur_pre == PRE_EARLY && kind == Kind::Dir;
+        if kind == Kind::Dir && (descend || self.has_empty) && !self.read_done && !early {
+            let path = self.vpath(display.as_slice(), ctx.live_budget())?;
+            let access = VfsAccess::read_dir(ctx, path.as_slice(), false)?;
+            self.probe = Some(access);
+            self.probe_tag = PT_READ;
+            return Ok(());
+        }
+        if self.cur_pre == PRE_INCONCLUSIVE && kind == Kind::Dir && descend && !self.prog.is_empty() {
+            // The fallback descent decision: the full expression without its actions (§5.4).
+            let root = (self.prog.len() - 1) as u32;
+            let (_, pruned) = self.eval_sync(ctx, root)?;
+            self.fallback_prune = pruned;
+        }
+        self.finish_node(ctx)
+    }
+
+    /// Evaluates the pending entry in its result phase and queues its children (§5.1, §5.4).
+    #[inline(never)]
+    fn finish_node(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let Some(display) = self.pending.take() else {
+            self.phase = PH_WALK;
+            return Ok(());
+        };
+        let tag = self.pending_tag;
+        let (kind, depth) = (tag_kind(tag), tag_depth(tag));
+        let post = tag_post(tag);
+        let descend = kind == Kind::Dir && depth < self.maxdepth;
+        // `-depth` evaluates a descended directory once, at its post marker (§5.1).
+        let late = self.post && !post && descend;
+        // The §5.4 evaluation accounting of this entry, charged at its result visit.
+        if !self.prog.is_empty() {
+            let add = if late {
+                0
+            } else if self.post || !self.has_prune {
+                u64::from(depth >= self.mindepth)
+            } else if self.cur_pre == PRE_EARLY && kind == Kind::Dir {
+                u64::from(depth >= self.mindepth)
+            } else if depth >= self.mindepth {
+                2
+            } else {
+                1
+            };
+            self.stats.eval_calls = self.stats.eval_calls.saturating_add(add);
+            if !self.post && self.cur_pre == PRE_EARLY && kind == Kind::Dir && !post {
+                self.stats.early_prunes = self.stats.early_prunes.saturating_add(1);
+            }
+        }
+        if !late && depth >= self.mindepth {
+            if self.prog.is_empty() {
+                if !self.has_action {
+                    self.print(ctx, display.as_slice(), false)?;
+                }
+            } else {
+                self.eval_work.clear();
+                self.eval_vals.clear();
+                self.eval_actions.clear();
+                self.eval_collect = true;
+                self.eval_pruned = false;
+                let root = (self.prog.len() as u32).saturating_sub(1);
+                self.eval_work.try_push(word(W_EVAL, root))?;
+                self.pending = Some(display);
+                self.phase = PH_EVAL;
+                return Ok(());
+            }
+        }
+        if descend && !post {
+            // Children queue in PH_PUSH, one per yield check: the sorted entries still pop from
+            // the end, so the last name is queued first and the stack pops the first name first.
+            self.pending = Some(display);
+            self.push_marked = false;
+            self.phase = PH_PUSH;
+            return Ok(());
+        }
+        self.entries.clear();
+        self.phase = PH_WALK;
+        Ok(())
+    }
+
+    /// Queues the sorted children of the pending directory onto the walk stack, one per check.
+    #[inline(never)]
+    fn step_push(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            if self.fallback_prune {
+                // A pruned subtree drops its children without queueing them (§5.4).
+                self.entries.clear();
+                self.pending = None;
+                self.phase = PH_WALK;
+                return Ok(None);
+            }
+            if self.post && !self.push_marked {
+                // `-depth` marks a descended directory for its post visit before its children.
+                self.push_marked = true;
+                let tag = self.pending_tag;
+                let mark = node_tag(tag_depth(tag), tag_kind(tag), tag_empty(tag), true);
+                let mut slot = KBytes::new_in(ctx.live_budget());
+                {
+                    let Some(display) = self.pending.as_ref() else {
+                        self.phase = PH_WALK;
+                        return Ok(None);
+                    };
+                    slot.try_extend_from_slice(display.as_slice())?;
+                }
+                self.stack.try_push(slot)?;
+                self.stack_tags.try_push(mark)?;
+                let meta = Meta { size: self.meta_size, mode: self.meta_mode, mtime: self.meta_mtime };
+                self.stack_meta.try_push(meta)?;
+                ctx.charge_work(1)?;
+                continue;
+            }
+            let Some((name, kind)) = self.entries.pop() else {
+                self.pending = None;
+                self.phase = PH_WALK;
+                return Ok(None);
+            };
+            let b = ctx.live_budget().clone();
+            let child = {
+                let Some(display) = self.pending.as_ref() else {
+                    self.phase = PH_WALK;
+                    return Ok(None);
+                };
+                child_display(display.as_slice(), name.as_slice(), &b)?
+            };
+            let tag = self.pending_tag;
+            self.stack.try_push(child)?;
+            self.stack_tags.try_push(node_tag(tag_depth(tag) + 1, kind, false, false))?;
+            self.stack_meta.try_push(Meta { size: 0, mode: 0, mtime: 0 })?;
+            ctx.charge_work(1)?;
+        }
     }
 
     /// Whether one top-level OR alternative of §5.4 is eligible for the prune pre-check: its
@@ -1131,15 +1334,14 @@ impl Find {
 
     /// The §5.4 prune pre-check of one entry: follow the top-level OR alternatives in source
     /// order, stopping at the first true alternative, reached `-prune` or ineligible one.
-    fn precheck(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], kind: Kind) -> Result<u8, Fail> {
-        let mut sink = KVec::<u32>::new_in(ctx.live_budget());
+    fn precheck(&mut self, ctx: &mut CmdCtx<'_>) -> Result<u8, Fail> {
         for idx in 0..self.alts.len() {
             let alt = *self.alts.as_slice().get(idx).unwrap_or(&0);
             if !self.alt_eligible(alt) {
                 return Ok(PRE_INCONCLUSIVE);
             }
-            let (val, hit) = self.eval_at(ctx, alt, display, kind, false, false, &mut sink)?;
-            if hit {
+            let (val, pruned) = self.eval_sync(ctx, alt)?;
+            if pruned {
                 return Ok(PRE_EARLY);
             }
             if val {
@@ -1149,146 +1351,190 @@ impl Find {
         Ok(PRE_DESCEND)
     }
 
-    /// Advances the pending entry through its metadata and listing phases, then evaluates it.
-    #[inline(never)]
-    fn step_node(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        // The prune pre-check runs before any listing, so an early prune skips it (§5.4).
-        if !self.pre_done && !self.post && self.has_prune && self.pending.is_some() && !tag_post(self.pending_tag) {
-            if let Some(display) = self.pending.take() {
-                let kind = tag_kind(self.pending_tag);
-                let outcome = self.precheck(ctx, display.as_slice(), kind)?;
-                self.pending = Some(display);
-                self.cur_pre = outcome;
-                self.pre_done = true;
+    /// One bounded, charged evaluation of the subtree at `root` against the pending entry: the
+    /// §5.4 pre-check and fallback passes never record actions and charge one work unit per item,
+    /// so a wide expression still feeds the fuel meter.
+    fn eval_sync(&mut self, ctx: &mut CmdCtx<'_>, root: u32) -> Result<(bool, bool), Fail> {
+        self.eval_work.clear();
+        self.eval_vals.clear();
+        self.eval_actions.clear();
+        self.eval_collect = false;
+        self.eval_pruned = false;
+        self.eval_work.try_push(word(W_EVAL, root))?;
+        loop {
+            ctx.charge_work(1)?;
+            if let Some(matched) = self.eval_step(ctx)? {
+                let pruned = self.eval_pruned;
+                self.eval_collect = true;
+                return Ok((matched, pruned));
             }
         }
-        let Some(display) = self.pending.as_ref() else {
-            self.phase = PH_WALK;
-            return Ok(());
-        };
-        let tag = self.pending_tag;
-        let (kind, depth) = (tag_kind(tag), tag_depth(tag));
-        if self.needs_stat && !self.stat_done {
-            let path = self.vpath(display.as_slice(), ctx.live_budget())?;
-            let access = VfsAccess::stat(ctx, path.as_slice(), false)?;
-            self.probe = Some(access);
-            self.probe_tag = PT_STAT;
-            return Ok(());
-        }
-        let descend = kind == Kind::Dir && depth < self.maxdepth;
-        let early = self.cur_pre == PRE_EARLY && kind == Kind::Dir;
-        if kind == Kind::Dir && (descend || self.has_empty) && !self.read_done && !early {
-            let path = self.vpath(display.as_slice(), ctx.live_budget())?;
-            let access = VfsAccess::read_dir(ctx, path.as_slice(), false)?;
-            self.probe = Some(access);
-            self.probe_tag = PT_READ;
-            return Ok(());
-        }
-        if self.cur_pre == PRE_INCONCLUSIVE && kind == Kind::Dir && descend && !self.prog.is_empty() {
-            // The fallback descent decision: the full expression without its actions (§5.4).
-            let empty = tag_empty(tag);
-            if let Some(display) = self.pending.take() {
-                let mut sink = KVec::<u32>::new_in(ctx.live_budget());
-                let root = (self.prog.len() - 1) as u32;
-                let (_, hit) = self.eval_at(ctx, root, display.as_slice(), kind, empty, false, &mut sink)?;
-                self.fallback_prune = hit;
-                self.pending = Some(display);
-            }
-        }
-        self.finish_node(ctx)
     }
 
-    /// Evaluates the pending entry in its result phase and queues its children (§5.1, §5.4).
+    /// Runs the pending expression evaluation one charged work item per yield check; the frame
+    /// holds the stacks between checks, so a long expression resumes where it stopped.
     #[inline(never)]
-    fn finish_node(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        let Some(display) = self.pending.take() else {
-            self.phase = PH_WALK;
-            return Ok(());
-        };
-        let tag = self.pending_tag;
-        let (kind, depth) = (tag_kind(tag), tag_depth(tag));
-        let empty = tag_empty(tag);
-        let post = tag_post(tag);
-        let descend = kind == Kind::Dir && depth < self.maxdepth;
-        // `-depth` evaluates a descended directory once, at its post marker (§5.1).
-        let late = self.post && !post && descend;
-        // The §5.4 evaluation accounting of this entry, charged at its result visit.
-        if !self.prog.is_empty() {
-            let add = if late {
-                0
-            } else if self.post || !self.has_prune {
-                u64::from(depth >= self.mindepth)
-            } else if self.cur_pre == PRE_EARLY && kind == Kind::Dir {
-                u64::from(depth >= self.mindepth)
-            } else if depth >= self.mindepth {
-                2
-            } else {
-                1
+    fn step_eval(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            ctx.charge_work(1)?;
+            let Some(matched) = self.eval_step(ctx)? else {
+                continue;
             };
-            self.stats.eval_calls = self.stats.eval_calls.saturating_add(add);
-            if !self.post && self.cur_pre == PRE_EARLY && kind == Kind::Dir && !post {
-                self.stats.early_prunes = self.stats.early_prunes.saturating_add(1);
+            // The finished evaluation prints its recorded actions — or the implicit print on a
+            // match — and opens the child-queue phase of the pending entry.
+            let Some(display) = self.pending.take() else {
+                self.phase = PH_WALK;
+                return Ok(None);
+            };
+            if self.has_action {
+                let mut at = 0;
+                while at < self.eval_actions.len() {
+                    let zero = self.eval_actions.get(at).map_or(false, |a| op_of(*a) == OP_PRINT0);
+                    self.print(ctx, display.as_slice(), zero)?;
+                    at += 1;
+                }
+            } else if matched {
+                self.print(ctx, display.as_slice(), false)?;
             }
-        }
-        if !late {
-            self.eval_node(ctx, display.as_slice(), kind, depth, empty)?;
-        }
-        if descend && !post {
-            if self.post {
-                let tag = node_tag(depth, kind, empty, true);
-                self.push_node(ctx, display.as_slice(), tag)?;
+            let tag = self.pending_tag;
+            if tag_kind(tag) == Kind::Dir && tag_depth(tag) < self.maxdepth && !tag_post(tag) {
+                self.pending = Some(display);
+                self.push_marked = false;
+                self.phase = PH_PUSH;
+            } else {
+                self.entries.clear();
+                self.phase = PH_WALK;
             }
-            let b = ctx.live_budget().clone();
-            // The entries are sorted by name and popped from the end, so the last name is queued
-            // first and the stack pops the first name first. A fallback prune drops them (§5.4).
-            while !self.fallback_prune {
-                let Some((name, kind)) = self.entries.pop() else { break };
-                let child = child_display(display.as_slice(), name.as_slice(), &b)?;
-                let tag = node_tag(depth + 1, kind, false, false);
-                self.stack.try_push(child)?;
-                self.stack_tags.try_push(tag)?;
-                self.stack_meta.try_push(Meta { size: 0, mode: 0, mtime: 0 })?;
-                ctx.charge_work(1)?;
-            }
+            return Ok(None);
         }
-        self.entries.clear();
-        self.phase = PH_WALK;
-        Ok(())
     }
 
-    /// Runs the result phase of one entry: the compiled expression, then the implicit or explicit print.
+    /// One work item of the pending expression evaluation (short-circuit, no recursion): the work
+    /// stack, the value stack and the recorded actions live on the frame, so the state survives a
+    /// yield between items. `Some(matched)` is the finished evaluation.
     #[inline(never)]
-    fn eval_node(
-        &mut self,
-        ctx: &mut CmdCtx<'_>,
-        display: &[u8],
-        kind: Kind,
-        depth: u32,
-        empty: bool,
-    ) -> Result<(), Fail> {
-        if depth < self.mindepth {
-            return Ok(());
-        }
-        if self.prog.is_empty() {
-            if !self.has_action {
-                return self.print(ctx, display, false);
+    fn eval_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<bool>, Fail> {
+        let Some(item) = self.eval_work.pop() else {
+            return Ok(Some(self.eval_vals.pop() == Some(1)));
+        };
+        let tag = self.pending_tag;
+        let (kind, empty) = (tag_kind(tag), tag_empty(tag));
+        match op_of(item) {
+            W_EVAL => {
+                let at = aux_of(item) as usize;
+                let Some(node) = self.prog.get(at).copied() else {
+                    return Ok(Some(false));
+                };
+                match op_of(node) {
+                    OP_NOT => {
+                        self.eval_work.try_push(word(W_NOT, 0))?;
+                        self.eval_work.try_push(word(W_EVAL, aux_of(node)))?;
+                    }
+                    OP_AND | OP_OR => {
+                        let code = if op_of(node) == OP_AND { W_AND } else { W_OR };
+                        self.eval_work.try_push(word(code, at as u32))?;
+                        self.eval_work.try_push(word(W_EVAL, aux_of(node)))?;
+                    }
+                    op => {
+                        let hit = match op {
+                            OP_NAME | OP_INAME => {
+                                let index = aux_of(node);
+                                let name =
+                                    self.pending.as_ref().map_or(b"".as_slice(), |d| basename(d.as_slice()));
+                                match self.globs.get(index as usize) {
+                                    Some(glob) if index != NO_GLOB => glob_hit(ctx, glob, name)?,
+                                    _ => false,
+                                }
+                            }
+                            OP_PATH | OP_IPATH => {
+                                let index = aux_of(node);
+                                let pat = self
+                                    .glob_pats
+                                    .as_slice()
+                                    .get(index as usize)
+                                    .map(KBytes::as_slice)
+                                    .unwrap_or(b"");
+                                let blocked = index == NO_GLOB
+                                    || path_anomaly(self.root_disp.as_slice(), pat, op == OP_IPATH);
+                                let subject =
+                                    self.pending.as_ref().map_or(b"".as_slice(), |d| d.as_slice());
+                                match self.globs.get(index as usize) {
+                                    Some(glob) if !blocked => glob_hit(ctx, glob, subject)?,
+                                    _ => false,
+                                }
+                            }
+                            OP_REGEX | OP_IREGEX => {
+                                let index = aux_of(node);
+                                // The display and the pattern set are disjoint fields of the
+                                // owned bag, so the search reads one while the engine
+                                // state of the other is taken mutably.
+                                let owned = &mut *self.owned;
+                                let subject = owned.pending.as_ref().map_or(b"".as_slice(), |d| d.as_slice());
+                                match owned.regexes.as_mut_slice().get_mut(index as usize) {
+                                    Some(re) if index != NO_GLOB => regex_hit(ctx, re, subject)?,
+                                    _ => false,
+                                }
+                            }
+                            OP_TYPE => {
+                                let want = aux_of(node);
+                                u32::from(kind_code(kind)) == want && kind != Kind::Symlink
+                            }
+                            OP_EMPTY => empty,
+                            OP_PRUNE => {
+                                self.eval_pruned = true;
+                                true
+                            }
+                            OP_SIZE => match self.sizes.as_slice().get(aux_of(node) as usize) {
+                                Some(spec) => size_hit(spec, self.meta_size),
+                                None => false,
+                            },
+                            OP_PERM => {
+                                let aux = aux_of(node);
+                                let (kind, mask) = (aux >> 12, aux & 0xFFF);
+                                let bits = self.meta_mode & mask;
+                                match kind {
+                                    1 => bits == mask,
+                                    2 => bits != 0,
+                                    _ => (self.meta_mode & 0o7777) == mask,
+                                }
+                            }
+                            OP_MTIME => match self.mtimes.as_slice().get(aux_of(node) as usize) {
+                                Some(spec) => mtime_hit(spec, ctx.virt_ms(), self.meta_mtime),
+                                None => false,
+                            },
+                            OP_NEWER => match self.newer_times.as_slice().get(aux_of(node) as usize) {
+                                Some(&(true, t)) => self.meta_mtime > t,
+                                _ => false,
+                            },
+                            _ => {
+                                if self.eval_collect {
+                                    self.eval_actions.try_push(node)?;
+                                }
+                                true
+                            }
+                        };
+                        self.eval_vals.try_push(u8::from(hit))?;
+                    }
+                }
             }
-            return Ok(());
-        }
-        let mut actions = KVec::<u32>::new_in(ctx.live_budget());
-        let root = (self.prog.len() - 1) as u32;
-        let (matched, _) = self.eval_at(ctx, root, display, kind, empty, true, &mut actions)?;
-        if self.has_action {
-            for action in actions.as_slice() {
-                let zero = op_of(*action) == OP_PRINT0;
-                self.print(ctx, display, zero)?;
+            _ => {
+                let value = self.eval_vals.pop().unwrap_or(0);
+                if op_of(item) == W_NOT {
+                    self.eval_vals.try_push(u8::from(value == 0))?;
+                } else {
+                    let short = if op_of(item) == W_AND { value == 0 } else { value != 0 };
+                    if short {
+                        self.eval_vals.try_push(u8::from(value != 0))?;
+                    } else {
+                        self.eval_work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
+                    }
+                }
             }
-            return Ok(());
         }
-        if matched {
-            self.print(ctx, display, false)?;
-        }
-        Ok(())
+        Ok(None)
     }
 
     fn print(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], zero: bool) -> Result<(), Fail> {
@@ -1298,143 +1544,12 @@ impl Find {
         Ok(())
     }
 
-    /// Evaluates the subtree rooted at `root` with an explicit work stack (short-circuit, no
-    /// recursion), returning its value and whether `-prune` was reached. With `collect` the
-    /// explicit print actions are recorded in evaluation order; without it they count as true
-    /// and nothing is recorded (the §5.4 traversal and pre-check passes).
-    #[inline(never)]
-    fn eval_at(
-        &mut self,
-        ctx: &mut CmdCtx<'_>,
-        root: u32,
-        display: &[u8],
-        kind: Kind,
-        empty: bool,
-        collect: bool,
-        actions: &mut KVec<u32>,
-    ) -> Result<(bool, bool), Fail> {
-        let b = ctx.live_budget().clone();
-        let mut work = KVec::<u32>::new_in(&b);
-        let mut vals = KVec::<u8>::new_in(&b);
-        let mut pruned = false;
-        work.try_push(word(W_EVAL, root))?;
-        let name = basename(display);
-        while let Some(item) = work.pop() {
-            match op_of(item) {
-                W_EVAL => {
-                    let at = aux_of(item) as usize;
-                    let Some(&node) = self.prog.as_slice().get(at) else {
-                        return Ok((false, pruned));
-                    };
-                    match op_of(node) {
-                        OP_NOT => {
-                            work.try_push(word(W_NOT, 0))?;
-                            work.try_push(word(W_EVAL, aux_of(node)))?;
-                        }
-                        OP_AND | OP_OR => {
-                            let code = if op_of(node) == OP_AND { W_AND } else { W_OR };
-                            work.try_push(word(code, at as u32))?;
-                            work.try_push(word(W_EVAL, aux_of(node)))?;
-                        }
-                        op => {
-                            let hit = match op {
-                                OP_NAME | OP_INAME => {
-                                    let index = aux_of(node);
-                                    match self.globs.as_slice().get(index as usize) {
-                                        Some(glob) if index != NO_GLOB => glob_hit(ctx, glob, name)?,
-                                        _ => false,
-                                    }
-                                }
-                                OP_PATH | OP_IPATH => {
-                                    let index = aux_of(node);
-                                    let pat = self
-                                        .glob_pats
-                                        .as_slice()
-                                        .get(index as usize)
-                                        .map(KBytes::as_slice)
-                                        .unwrap_or(b"");
-                                    let blocked = index == NO_GLOB
-                                        || path_anomaly(self.root_disp.as_slice(), pat, op == OP_IPATH);
-                                    match self.globs.as_slice().get(index as usize) {
-                                        Some(glob) if !blocked => glob_hit(ctx, glob, display)?,
-                                        _ => false,
-                                    }
-                                }
-                                OP_REGEX | OP_IREGEX => {
-                                    let index = aux_of(node);
-                                    match self.regexes.as_mut_slice().get_mut(index as usize) {
-                                        Some(re) if index != NO_GLOB => regex_hit(ctx, re, display)?,
-                                        _ => false,
-                                    }
-                                }
-                                OP_TYPE => {
-                                    let want = aux_of(node);
-                                    u32::from(kind_code(kind)) == want && kind != Kind::Symlink
-                                }
-                                OP_EMPTY => empty,
-                                OP_PRUNE => {
-                                    pruned = true;
-                                    true
-                                }
-                                OP_SIZE => match self.sizes.as_slice().get(aux_of(node) as usize) {
-                                    Some(spec) => size_hit(spec, self.meta_size),
-                                    None => false,
-                                },
-                                OP_PERM => {
-                                    let aux = aux_of(node);
-                                    let (kind, mask) = (aux >> 12, aux & 0xFFF);
-                                    let bits = self.meta_mode & mask;
-                                    match kind {
-                                        1 => bits == mask,
-                                        2 => bits != 0,
-                                        _ => (self.meta_mode & 0o7777) == mask,
-                                    }
-                                }
-                                OP_MTIME => match self.mtimes.as_slice().get(aux_of(node) as usize) {
-                                    Some(spec) => mtime_hit(spec, ctx.virt_ms(), self.meta_mtime),
-                                    None => false,
-                                },
-                                OP_NEWER => {
-                                    match self.newer_times.as_slice().get(aux_of(node) as usize) {
-                                        Some(&(true, t)) => self.meta_mtime > t,
-                                        _ => false,
-                                    }
-                                }
-                                _ => {
-                                    if collect {
-                                        actions.try_push(node)?;
-                                    }
-                                    true
-                                }
-                            };
-                            vals.try_push(u8::from(hit))?;
-                        }
-                    }
-                }
-                W_NOT => {
-                    let value = vals.pop().unwrap_or(0);
-                    vals.try_push(u8::from(value == 0))?;
-                }
-                _ => {
-                    let value = vals.pop().unwrap_or(0);
-                    let short = if op_of(item) == W_AND { value == 0 } else { value != 0 };
-                    if short {
-                        vals.try_push(u8::from(value != 0))?;
-                    } else {
-                        work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
-                    }
-                }
-            }
-        }
-        Ok((vals.pop() == Some(1), pruned))
-    }
-
     #[inline(never)]
     fn root_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match reply {
             Ok(VfsReply::Info(stat)) => {
                 if stat.kind == Kind::Symlink {
-                    // A link root is visited with its no-follow metadata, but only when the
+                    // A link root is visited with its own no-follow metadata, but only when the
                     // followed target exists; a dangling link reports missing (§5.4). The
                     // existence stat is not counted in `statCalls`.
                     self.meta_size = stat.size;
@@ -1457,17 +1572,10 @@ impl Find {
                 self.stats.readdir_calls = 0;
                 self.stats.eval_calls = 0;
                 self.stats.results_found = 0;
-                self.count_node(ctx, 0)?;
                 self.meta_size = stat.size;
                 self.meta_mode = stat.mode;
                 self.meta_mtime = stat.mtime_ms;
-                if self.needs_stat {
-                    self.stat_done = true;
-                    let empty = stat.kind != Kind::Dir && stat.size == 0;
-                    self.pending_tag = node_tag(0, stat.kind, empty, false);
-                }
-                self.phase = PH_NODE;
-                Ok(())
+                self.root_ready(ctx)
             }
             Ok(_) => {
                 self.root_diag(ctx, Code::Io)?;
@@ -1480,6 +1588,19 @@ impl Find {
                 Ok(())
             }
         }
+    }
+
+    /// Counts the root node and applies the stat-gated `-empty` shortcut once its kind is settled.
+    fn root_ready(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        self.count_node(ctx, 0)?;
+        if self.needs_stat {
+            self.stat_done = true;
+            let kind = tag_kind(self.pending_tag);
+            let empty = kind != Kind::Dir && self.meta_size == 0;
+            self.pending_tag = node_tag(0, kind, empty, false);
+        }
+        self.phase = PH_NODE;
+        Ok(())
     }
 
     /// Accepts a link root whose followed target exists (its no-follow metadata is already
@@ -1545,25 +1666,55 @@ impl Find {
     }
 
     #[inline(never)]
-    fn read_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+    fn read_reply(&mut self, _ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         self.read_done = true;
         self.entries.clear();
         if let Ok(VfsReply::Entries(entries)) = reply {
             self.stats.readdir_calls = self.stats.readdir_calls.saturating_add(1);
-            ctx.charge_work(1 + entries.len() as u64)?;
-            for entry in entries.as_slice() {
-                self.entries.try_push((bytes_in(entry.0.as_slice(), ctx.live_budget())?, entry.1))?;
-            }
-            sort_entries(self.entries.as_mut_slice());
-            let empty = self.entries.is_empty();
-            if self.pending.is_some() {
-                let tag = self.pending_tag;
-                let (depth, kind) = (tag_depth(tag), tag_kind(tag));
-                self.pending_tag = node_tag(depth, kind, empty, tag_post(tag));
-            }
+            self.list = entries;
+            self.phase = PH_COPY;
+            return Ok(());
         }
         self.phase = PH_NODE;
         Ok(())
+    }
+
+    /// Copies the host listing into the frame's own budget, one entry per yield check, charging
+    /// each name for its copy and its ordering pass (the `ls` host-listing meter), then orders
+    /// the copy with one charged heapsort step per check.
+    #[inline(never)]
+    fn step_list(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            if !self.sorting {
+                let Some((name, kind)) = self.list.pop() else {
+                    let empty = self.entries.is_empty();
+                    if self.pending.is_some() {
+                        let tag = self.pending_tag;
+                        let (depth, kind) = (tag_depth(tag), tag_kind(tag));
+                        self.pending_tag = node_tag(depth, kind, empty, tag_post(tag));
+                    }
+                    self.sort = Sort::new(self.entries.len());
+                    self.sorting = true;
+                    continue;
+                };
+                let remaining = self.entries.len() + self.list.len() + 1;
+                let passes = u64::from(remaining.max(1).ilog2()) + 1;
+                ctx.charge_work((1 + name.len() as u64) * passes)?;
+                let owned = bytes_in(name.as_slice(), ctx.live_budget())?;
+                self.entries.try_push((owned, kind))?;
+                continue;
+            }
+            ctx.charge_work(1)?;
+            let owned = &mut *self.owned;
+            if sort_step(owned.entries.as_mut_slice(), &mut self.sort) {
+                self.sorting = false;
+                self.phase = PH_NODE;
+                return Ok(None);
+            }
+        }
     }
 }
 
@@ -1574,7 +1725,7 @@ fn push_and(
     prog: &mut KVec<u32>,
 ) -> Result<(), Fail> {
     reduce_down(ops, parts, prog, OPS_AND)?;
-    Ok(ops.try_push(OPS_AND)?)
+    Ok(ops.try_push(OPS_AND_IMPLICIT)?)
 }
 
 /// The anchored regex source the oracle builds for one glob pattern (§5.2 case 34): `*` and
@@ -1719,7 +1870,8 @@ fn glob_diag(ctx: &mut CmdCtx<'_>, pattern: &[u8]) -> Result<bool, Fail> {
     Ok(true)
 }
 
-/// One `-name`/`-iname` match against the budgeted glob engine, charging its work units.
+/// One `-name`/`-iname`/`-path`/`-ipath` match against the budgeted glob engine, charging its
+/// work units.
 fn glob_hit(ctx: &mut CmdCtx<'_>, glob: &CompiledGlob, subject: &[u8]) -> Result<bool, Fail> {
     let b = ctx.live_budget().clone();
     let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
@@ -1797,25 +1949,41 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         return support::help(ctx, HELP);
     }
     let mut frame = Find::new(ctx)?;
-    let mut i = 0usize;
-    while let Some(word) = args.get(i) {
-        let word = word.as_slice();
-        if starts_expression(word) {
-            break;
+    // Every startup exit releases the frame by hand: it sits in `ManuallyDrop`, so dropping it
+    // here would skip the buffers and their budget handles entirely.
+    match frame.prepare(ctx, args.as_slice()) {
+        Ok(true) => {
+            frame.release();
+            Ok(CmdPoll::Done(1))
         }
-        let root = bytes_in(word, ctx.live_budget())?;
-        frame.roots.try_push(root)?;
-        i += 1;
+        Ok(false) => finish_frame(ctx, frame),
+        Err(e) => {
+            frame.release();
+            Err(e)
+        }
     }
-    if frame.roots.is_empty() {
-        let root = bytes_in(b".", ctx.live_budget())?;
-        frame.roots.try_push(root)?;
+}
+
+impl Find {
+    /// Collects the root operands and scans the expression; `Ok(true)` is a written diagnostic.
+    fn prepare(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<bool, Fail> {
+        let mut i = 0usize;
+        while let Some(word) = args.get(i) {
+            let word = word.as_slice();
+            if starts_expression(word) {
+                break;
+            }
+            let root = bytes_in(word, ctx.live_budget())?;
+            self.roots.try_push(root)?;
+            i += 1;
+        }
+        if self.roots.is_empty() {
+            let root = bytes_in(b".", ctx.live_budget())?;
+            self.roots.try_push(root)?;
+        }
+        self.roots.as_mut_slice().reverse();
+        self.scan(ctx, args, i)
     }
-    frame.roots.as_mut_slice().reverse();
-    if frame.scan(ctx, args.as_slice(), i)? {
-        return Ok(CmdPoll::Done(1));
-    }
-    finish_frame(ctx, frame)
 }
 
 impl CmdFrame for Find {
@@ -1827,6 +1995,12 @@ impl CmdFrame for Find {
             Ok(_) => {}
         }
         poll
+    }
+
+    /// A cancelled or dropped fibre never resumes this frame again, so the hook frees the owned
+    /// bag, including the access in flight, before the fibre discards it.
+    fn release(&mut self) {
+        Find::release(self);
     }
 }
 
@@ -1858,12 +2032,12 @@ impl Find {
                 PH_ROOT => {
                     if !self.refs_done && !self.newers.is_empty() {
                         self.phase = PH_REF;
-                    } else {
-                        let Some(raw) = self.roots.pop() else {
-                            return Ok(CmdPoll::Done(self.status));
-                        };
-                        self.begin_root(raw.as_slice())?;
+                        continue;
                     }
+                    let Some(raw) = self.roots.pop() else {
+                        return Ok(CmdPoll::Done(self.status));
+                    };
+                    self.begin_root(raw.as_slice())?;
                 }
                 PH_REF => {
                     if (self.ref_idx as usize) >= self.newers.len() {
@@ -1917,6 +2091,16 @@ impl Find {
                     }
                     self.phase = PH_STAT;
                 }
+                PH_COPY | PH_PUSH | PH_EVAL => {
+                    let poll = match self.phase {
+                        PH_COPY => self.step_list(ctx),
+                        PH_PUSH => self.step_push(ctx),
+                        _ => self.step_eval(ctx),
+                    };
+                    if let Some(poll) = poll? {
+                        return Ok(poll);
+                    }
+                }
                 PH_NODE => self.step_node(ctx)?,
                 PH_WALK => {
                     if self.stack.is_empty() {
@@ -1941,10 +2125,11 @@ impl Find {
 #[cfg(test)]
 mod tests {
     use super::{
-        aux_of, basename, child_display, depth_value, display_of, glob_class_error, mtime_hit, mtime_spec, node_tag, op_of,
-        perm_spec, size_hit, size_spec, sort_entries, tag_depth, tag_empty, tag_kind, tag_post, word, word_of, MtimeSpec,
-        SizeSpec, OP_NAME, T_OR,
+        aux_of, basename, child_display, name_cmp, depth_value, display_of, glob_class_error, mtime_hit, mtime_spec,
+        node_tag, op_of, perm_spec, size_hit, size_spec, sort_step, tag_depth, tag_empty, tag_kind, tag_post, word,
+        word_of, MtimeSpec, SizeSpec, OP_NAME, Sort, T_OR,
     };
+    use core::cmp::Ordering;
     use crate::util::bytes_in;
     use crate::fiber::{Fiber, Opts, Step};
     use crate::fs::{Kind, Op, Vfs};
@@ -2027,7 +2212,11 @@ mod tests {
         eq(depth_value(b""), None, "no digits")?;
         eq(depth_value(b"1x"), None, "trailing letter")?;
         eq(depth_value(b"-1"), None, "sign")?;
-        eq(depth_value(b"99999999999"), None, "overflow")?;
+        eq(depth_value(b"99999999999"), Some(u32::MAX), "past u32 clamps")?;
+        eq(depth_value(b"4294967296"), Some(u32::MAX), "2^32 clamps")?;
+        eq(depth_value(b"9007199254740991"), Some(u32::MAX), "safe integer bound")?;
+        eq(depth_value(b"9007199254740993"), None, "past the safe integer bound")?;
+        eq(depth_value(b"99999999999999999999999999"), None, "overflow")?;
         eq((op_of(word(OP_NAME, 7)), aux_of(word(OP_NAME, 7))), (OP_NAME, 7), "instruction word")?;
         eq(word_of(b"-o").map(|(code, _)| code), Some(T_OR), "operator word")?;
         eq(word_of(b"-name").map(|(code, _)| code), Some(OP_NAME), "predicate word")
@@ -2041,7 +2230,8 @@ mod tests {
         for name in [b"\xf0\x90\x80\x80".as_slice(), b"a", b"B", b"\xef\xbf\xbf", b"."] {
             entries.push((bytes_in(name, &budget).map_err(|e| msg("name", e))?, Kind::File));
         }
-        sort_entries(&mut entries);
+        let mut state = Sort::new(entries.len());
+        while !sort_step(&mut entries, &mut state) {}
         let names: Vec<&[u8]> = entries.iter().map(|e| e.0.as_slice()).collect();
         let want: Vec<&[u8]> = std::vec![
             b".".as_slice(),
@@ -2050,7 +2240,22 @@ mod tests {
             b"\xf0\x90\x80\x80".as_slice(),
             b"\xef\xbf\xbf".as_slice(),
         ];
-        eq(names, want, "utf-16 code units put U+FFFF after the non-BMP name")
+        eq(names, want, "utf-16 code units put U+FFFF after the non-BMP name")?;
+        let mut reversed = Vec::new();
+        for n in (0..2000u32).rev() {
+            let name = format!("f{n:05}");
+            reversed.push((bytes_in(name.as_bytes(), &budget).map_err(|e| msg("name", e))?, Kind::File));
+        }
+        let mut state = Sort::new(reversed.len());
+        while !sort_step(&mut reversed, &mut state) {}
+        for pair in reversed.windows(2) {
+            let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else { continue };
+            if name_cmp(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater {
+                return Err(String::from("resumable heapsort left a descending pair"));
+            }
+        }
+        eq(reversed.first().map(|e| e.0.as_slice()), Some(b"f00000".as_slice()), "smallest first")?;
+        eq(reversed.last().map(|e| e.0.as_slice()), Some(b"f01999".as_slice()), "largest last")
     }
 
     #[test]
@@ -2069,7 +2274,93 @@ mod tests {
         let (_, shallow, _) = run("find . -maxdepth 1 -empty")?;
         eq(shallow, Vec::new(), "no empty entry at depth one")?;
         let (_, named, _) = run("find . -type f -name '*.txt'")?;
-        eq(named, Vec::from(&b"./dir/c.txt\n"[..]), "type and glob")
+        eq(named, Vec::from(&b"./dir/c.txt\n"[..]), "type and glob")?;
+        let (_, huge, _) = run("find a -maxdepth 4294967296")?;
+        eq(huge, Vec::from(&b"a\n"[..]), "maxdepth past u32 is accepted")?;
+        let (_, post, _) = run("find dir -name '-depth' -o -print")?;
+        eq(post, Vec::from(&b"dir/c.txt\ndir/sub/z\ndir/sub\ndir\n"[..]), "depth word as pattern still applies")
+    }
+
+    #[test]
+    fn find_release_returns_every_live_budget_handle() -> Res {
+        use super::{Find, FindTraceStats, KBytes, KVec, Owned};
+        use core::mem::ManuallyDrop;
+        crate::mem::testing::reset(CEIL);
+        let live = Budget::root(LimitId(99), 1 << 30).map_err(|e| msg("live", e))?;
+        let base = live.used();
+        let bag = |b: &Budget| Owned {
+            prog: KVec::new_in(b),
+            globs: KVec::new_in(b),
+            roots: KVec::new_in(b),
+            stack: KVec::new_in(b),
+            stack_tags: KVec::new_in(b),
+            stack_meta: KVec::new_in(b),
+            levels: KVec::new_in(b),
+            entries: KVec::new_in(b),
+            list: KVec::new_in(b),
+            eval_work: KVec::new_in(b),
+            eval_vals: KVec::new_in(b),
+            eval_actions: KVec::new_in(b),
+            glob_pats: KVec::new_in(b),
+            regexes: KVec::new_in(b),
+            sizes: KVec::new_in(b),
+            mtimes: KVec::new_in(b),
+            newers: KVec::new_in(b),
+            newer_times: KVec::new_in(b),
+            spans: KVec::new_in(b),
+            alts: KVec::new_in(b),
+            probe: None,
+            pending: None,
+            root_raw: KBytes::new_in(b),
+            root_disp: KBytes::new_in(b),
+            root_res: KBytes::new_in(b),
+        };
+        let mut frame = Find {
+            owned: ManuallyDrop::new(bag(&live)),
+            probe_tag: 0,
+            pending_tag: 0,
+            maxdepth: 0,
+            mindepth: 0,
+            phase: 0,
+            status: 0,
+            start_ns: 0,
+            sort: Sort::new(0),
+            sorting: false,
+            push_marked: false,
+            stat_done: false,
+            read_done: false,
+            post: false,
+            has_empty: false,
+            needs_stat: false,
+            has_prune: false,
+            pre_done: false,
+            cur_pre: 0,
+            fallback_prune: false,
+            refs_done: false,
+            ref_idx: 0,
+            eval_collect: true,
+            eval_pruned: false,
+            meta_size: 0,
+            meta_mode: 0,
+            meta_mtime: 0,
+            has_action: false,
+            stats: FindTraceStats::default(),
+            final_stats: FindTraceStats::default(),
+        };
+        frame.prog.try_push(7).map_err(|e| msg("prog", e))?;
+        frame.roots.try_push(bytes_in(b"./x", &live).map_err(|e| msg("root", e))?).map_err(|e| msg("roots", e))?;
+        frame.entries.try_push((bytes_in(b"a", &live).map_err(|e| msg("name", e))?, Kind::File)).map_err(|e| msg("entries", e))?;
+        frame.pending = Some(bytes_in(b"p", &live).map_err(|e| msg("pending", e))?);
+        frame.root_raw.try_extend_from_slice(b"raw").map_err(|e| msg("raw", e))?;
+        if live.used() <= base {
+            return Err(format!("nothing held: {} base {base}", live.used()));
+        }
+        frame.release();
+        eq(live.used(), base, "release returns every live charge")?;
+        for h in [frame.prog.budget(), frame.roots.budget(), frame.entries.budget(), frame.root_raw.budget()] {
+            eq(h.limit(), LimitId::HEADROOM, "handle back on the transfer account")?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -2083,11 +2374,16 @@ mod tests {
         eq(trailing, Vec::from(&b"find: expected an expression after `-a'\n"[..]), "dangling operator")?;
         let (_, _, bad) = run("find . \\( -name a")?;
         eq(bad, Vec::from(&b"find: missing closing `)'\n"[..]), "unclosed group")?;
+        let (_, _, second) = run("find . \\( -name a \\) \\( -name b")?;
+        eq(second, Vec::from(&b"find: missing closing `)'\n"[..]), "second unclosed group")?;
         let (_, _, globals) = run("find . -maxdepth x -name")?;
         eq(globals, Vec::from(&b"find: invalid argument `x' to `-maxdepth'\n"[..]), "global pre-pass wins")?;
         let (code, out, file) = run("find nope dir; echo \"m=$?\"")?;
         eq((code, out), (0, Vec::from(&b"dir\ndir/c.txt\ndir/sub\ndir/sub/z\nm=1\n"[..])), "missing root keeps walking")?;
-        eq(file, Vec::from(&b"find: nope: No such file or directory\n"[..]), "missing root diagnostic")
+        eq(file, Vec::from(&b"find: nope: No such file or directory\n"[..]), "missing root diagnostic")?;
+        let (code, out, dangling) = run("ln -s missing broken; find broken a; echo \"s=$?\"")?;
+        eq((code, out), (0, Vec::from(&b"a\ns=1\n"[..])), "dangling symlink root keeps walking")?;
+        eq(dangling, Vec::from(&b"find: broken: No such file or directory\n"[..]), "dangling root diagnostic")
     }
 
     #[test]
