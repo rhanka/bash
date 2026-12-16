@@ -581,3 +581,50 @@ fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
     }
 }
 
+#[test]
+fn query_fields_and_traversal() -> T {
+    ok(query_of(b"5", b".a") == Err(b"Cannot index number with string \"a\"".to_vec()), "field on a number")?;
+    ok(query_of(b"[[1]]", b".a") == Err(b"Cannot index array with string \"a\"".to_vec()), "field on an array")?;
+    ok(query_of(b"{\"a\":{\"b\":[1,2]}}", b".a.b") == Ok(b"[1,2]\n".to_vec()), "field chain")?;
+    ok(query_of(b"{\"a\":[1,2]}", b".a[]") == Ok(b"1\n2\n".to_vec()), "iterate after a field")?;
+    ok(query_of(b"5", b".[]") == Ok(Vec::new()), "iteration of a scalar is empty")?;
+    ok(query_of(b"{\"2\":\"a\",\"1\":\"b\"}", b"..") == Ok(b"{\"1\":\"b\",\"2\":\"a\"}\n\"b\"\n\"a\"\n".to_vec()), "preorder")?;
+    ok(query_of(b"[1]", b".[0]") == Err(b"Unexpected token RBRACKET at position 3".to_vec()), "a bracket key is S3b")?;
+    ok(query_of(b"1", b"1e+") == Ok(b"null\n".to_vec()), "a malformed exponent is nonfinite")?;
+    ok(query_of(b"1", b"# only a comment") == Err(b"Unexpected token EOF at position 16".to_vec()), "comment to EOF")?;
+    Ok(())
+}
+
+#[test]
+fn query_is_iterative_and_typed() -> T {
+    let mut filter = Vec::new();
+    filter.extend(std::iter::repeat(b'(').take(20_000));
+    filter.push(b'.');
+    filter.extend(std::iter::repeat(b')').take(20_000));
+    let deep = caps(&[("maxQueryDepth", 50_000), ("maxQueryTokens", 100_000)]);
+    let (mut values, roots) = decode(b"[1]")?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(deep, &budget);
+    let program = parse(&filter, &mut values, &mut meter).map_err(|_| bad("deep parse"))?;
+    let mut eval = Eval::new(&budget);
+    let results = eval.run(&program, program.root, roots[0], &mut values, &mut meter).map_err(|_| bad("deep eval"))?;
+    ok(results.len() == 1 && results.as_slice()[0] == roots[0], "20k nested groups parse and evaluate")?;
+    for (filter, name, cap) in [(&b"."[..], "maxQueryTokens", 1u64), (b"(((1)))", "maxQueryDepth", 2)] {
+        let (mut values, _roots) = decode(b"1")?;
+        let budget = values.budget().clone();
+        let mut meter = Meter::new(caps(&[(name, cap)]), &budget);
+        match parse(filter, &mut values, &mut meter) {
+            Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == name, name)?,
+            _ => return Err(bad(format!("{name}: no typed limit"))),
+        }
+    }
+    let (mut values, roots) = decode(b"[[[1]]]")?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(caps(&[("maxJqIterations", 3)]), &budget);
+    let program = parse(b"..", &mut values, &mut meter).map_err(|_| bad("recurse parse"))?;
+    let mut eval = Eval::new(&budget);
+    match eval.run(&program, program.root, roots[0], &mut values, &mut meter) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == "maxJqIterations", "iteration"), 
+        _ => Err(bad("maxJqIterations: no typed limit")),
+    }
+}
