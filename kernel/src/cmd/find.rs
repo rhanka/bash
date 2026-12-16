@@ -399,6 +399,9 @@ struct Owned {
     levels: KVec<u32>,
     entries: KVec<(KBytes, Kind)>,
     list: KVec<(KBytes, Kind)>,
+    eval_work: KVec<u32>,
+    eval_vals: KVec<u8>,
+    eval_actions: KVec<u32>,
     probe: Option<VfsAccess>,
     pending: Option<KBytes>,
     root_raw: KBytes,
@@ -455,6 +458,9 @@ impl Find {
                 levels: KVec::new_in(b),
                 entries: KVec::new_in(b),
                 list: KVec::new_in(b),
+                eval_work: KVec::new_in(b),
+                eval_vals: KVec::new_in(b),
+                eval_actions: KVec::new_in(b),
                 probe: None,
                 pending: None,
                 root_raw: KBytes::new_in(b),
@@ -496,6 +502,9 @@ impl Find {
         owned.levels.release();
         owned.entries.release();
         owned.list.release();
+        owned.eval_work.release();
+        owned.eval_vals.release();
+        owned.eval_actions.release();
         owned.pending = None;
         owned.root_raw.release();
         owned.root_disp.release();
@@ -876,19 +885,101 @@ impl Find {
             return Ok(());
         }
         self.stats.eval_calls = self.stats.eval_calls.saturating_add(1);
-        let mut actions = KVec::<u32>::new_in(ctx.live_budget());
-        let matched = eval_prog(self.prog.as_slice(), self.globs.as_slice(), ctx, display, kind, empty, &mut actions)?;
-        if self.has_action {
-            for action in actions.as_slice() {
-                let zero = op_of(*action) == OP_PRINT0;
-                self.print(ctx, display, zero)?;
+        self.eval_work.clear();
+        self.eval_vals.clear();
+        self.eval_actions.clear();
+        let root = (self.prog.len() as u32).saturating_sub(1);
+        self.eval_work.try_push(word(W_EVAL, root))?;
+        loop {
+            ctx.charge_work(1)?;
+            let Some(matched) = self.eval_step(ctx, display, kind, empty)? else {
+                continue;
+            };
+            if self.has_action {
+                let mut at = 0;
+                while at < self.eval_actions.len() {
+                    let zero = self.eval_actions.get(at).map_or(false, |a| op_of(*a) == OP_PRINT0);
+                    self.print(ctx, display, zero)?;
+                    at += 1;
+                }
+                return Ok(());
+            }
+            if matched {
+                self.print(ctx, display, false)?;
             }
             return Ok(());
         }
-        if matched {
-            self.print(ctx, display, false)?;
+    }
+
+    /// One work item of the pending expression evaluation (short-circuit, no recursion): the work
+    /// stack, the value stack and the recorded actions live on the frame, so the state survives a
+    /// yield between items. `Some(matched)` is the finished evaluation.
+    #[inline(never)]
+    fn eval_step(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        display: &[u8],
+        kind: Kind,
+        empty: bool,
+    ) -> Result<Option<bool>, Fail> {
+        let Some(item) = self.eval_work.pop() else {
+            return Ok(Some(self.eval_vals.pop() == Some(1)));
+        };
+        let name = basename(display);
+        match op_of(item) {
+            W_EVAL => {
+                let at = aux_of(item) as usize;
+                let Some(node) = self.prog.get(at).copied() else {
+                    return Ok(Some(false));
+                };
+                match op_of(node) {
+                    OP_NOT => {
+                        self.eval_work.try_push(word(W_NOT, 0))?;
+                        self.eval_work.try_push(word(W_EVAL, aux_of(node)))?;
+                    }
+                    OP_AND | OP_OR => {
+                        let code = if op_of(node) == OP_AND { W_AND } else { W_OR };
+                        self.eval_work.try_push(word(code, at as u32))?;
+                        self.eval_work.try_push(word(W_EVAL, aux_of(node)))?;
+                    }
+                    op => {
+                        let hit = match op {
+                            OP_NAME | OP_INAME => {
+                                let index = aux_of(node);
+                                match self.globs.get(index as usize) {
+                                    Some(glob) if index != NO_GLOB => glob_hit(ctx, glob, name)?,
+                                    _ => false,
+                                }
+                            }
+                            OP_TYPE => {
+                                let want = aux_of(node);
+                                u32::from(kind_code(kind)) == want && kind != Kind::Symlink
+                            }
+                            OP_EMPTY => empty,
+                            _ => {
+                                self.eval_actions.try_push(node)?;
+                                true
+                            }
+                        };
+                        self.eval_vals.try_push(u8::from(hit))?;
+                    }
+                }
+            }
+            W_NOT => {
+                let value = self.eval_vals.pop().unwrap_or(0);
+                self.eval_vals.try_push(u8::from(value == 0))?;
+            }
+            _ => {
+                let value = self.eval_vals.pop().unwrap_or(0);
+                let short = if op_of(item) == W_AND { value == 0 } else { value != 0 };
+                if short {
+                    self.eval_vals.try_push(u8::from(value != 0))?;
+                } else {
+                    self.eval_work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
+                }
+            }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn print(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], zero: bool) -> Result<(), Fail> {
@@ -1472,6 +1563,9 @@ mod tests {
             levels: KVec::new_in(b),
             entries: KVec::new_in(b),
             list: KVec::new_in(b),
+            eval_work: KVec::new_in(b),
+            eval_vals: KVec::new_in(b),
+            eval_actions: KVec::new_in(b),
             probe: None,
             pending: None,
             root_raw: KBytes::new_in(b),
