@@ -124,3 +124,41 @@ fn push_cp(out: &mut KBytes, cp: u32) -> MemResult<()> {
     }
     crate::cmd::support::push_cp_utf8(out, cp)
 }
+/// The parser of one candidate: `src[base..end]`, diagnostics relative to `base`.
+struct Parser<'a> {
+    src: &'a [u8],
+    base: usize,
+    pos: usize,
+    end: usize,
+}
+
+impl Parser<'_> {
+    fn ws(&mut self) {
+        while matches!(self.src.get(self.pos), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.src.get(self.pos).copied()
+    }
+
+    fn digit(&mut self) -> bool {
+        if matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+            return true;
+        }
+        false
+    }
+
+    fn token(&self, budget: &Budget) -> QueryFail {
+        let src = self.src;
+        let (_, len) = cp_at(src, self.pos).unwrap_or((0, 1));
+        build(budget, |p| {
+            p.bytes(b"Unexpected token '")?;
+            p.bytes(src.get(self.pos..self.pos + len).unwrap_or(&[]))?;
+            p.bytes(b"', \"")?;
+            p.bytes(src.get(self.base..self.end).unwrap_or(&[]))?;
+            p.bytes(b"\" is not valid JSON")
+        })
+    }}
