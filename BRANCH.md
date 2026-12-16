@@ -329,6 +329,8 @@ remainder is S5b (below). Still test-only linkage; the shipped core stays byte-i
 - [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
   `node tools/build.mjs`, `node --test test/l1b-exec.test.mjs test/l2.test.mjs
   test/l2-limits.test.mjs test/size-gate.test.mjs test/l5-security.test.mjs`, 0 B core delta.
+- [x] **Lot 15 — Review**: two independent legs (semantics, kernel hygiene) over the slice diff;
+  every blocking finding fixed and probed against the oracle, the rest logged below in the loop.
 
 ## Feedback Loop (S5a)
 
@@ -336,3 +338,44 @@ remainder is S5b (below). Still test-only linkage; the shipped core stays byte-i
   surface, named by spec §3 and mandated by the lane brief. Impact: one test file; it reports the S5
   cases as not covered while `jq` is unregistered (S10) and replays them strictly once it is. Rollback:
   delete the file; the native replay in `jq_core::tests` is unaffected.
+
+Review round r1 (S5a), two blind legs — semantics and kernel hygiene — over the slice diff.
+
+Fixed, each pinned by a probe of the oracle and by a direct test:
+
+- A key is a bare name or one group, so nothing may extend it. `{a+}` used to close `{}` with status 0
+  (the brace arm ignored the pending operator); an operator, a pipe or a comparison token in key state
+  now reports the diagnostic the reference reports: `Expected '}' at position 2, got PLUS` after a bare
+  name (`{a-1}`, `{a:1,b+}`, `{a*1}`) and `Expected ':' at position 4, got PLUS` after a group
+  (`{(1)+1:3}`). `{a:1+}` stays `Unexpected token RBRACE at position 5`, as recorded.
+- The minus token is named `MINUS`: `{a-1}` answered `got NEG` where the reference says `got MINUS`
+  (cases 06 and 11 only ever pinned the brace and the bracket, so no snapshot moved).
+- A concatenation joins a lead surrogate to a trail surrogate: `["\ud83d","\ude00"] | .[0] + .[1]` is
+  `"😀"`, one pair and two units (§8 V-L15a1-1 output spelling), where the byte copy kept two
+  halves; a half alone stays escaped, and a repetition joins its seam the same way.
+- The split search charged no work for the bytes it compared, so a long text against a long separator
+  bought quadratic work under one metered member; `find` now charges every candidate comparison (§7),
+  and the concatenation and the repetition charge the bytes they copy.
+- An array subtraction charges each item it keeps, like the concatenation builder next to it.
+- The pair product's own iteration charge was not isolated by the first test (a cap of 4 trips on node
+  entries): ten by three pairs now fit the cap while ten by ten cannot, measured at cap 150.
+- The frame dropped the operator count it duplicated (`floor` already bounds the level) and the
+  unreachable loop that restored it.
+
+Rejected, with the evidence:
+
+- `1e400 % 0` and `"ab" * 1e400` do not spell the implementation's own wording: both were recorded from
+  the oracle before the test was written (`pr5-arith` step 8, `pr7-direct2` step 3), and the infinite
+  dividend rule was probed past the single recorded datum (`-1e400 % 2`, `1e400 % 1e400`, `1e400 % -1`
+  all answer `0`).
+- `Op` keeps its `PartialEq`: S5b compares operators on the same ladder.
+
+Deferred, with an owner and a status:
+
+- A non-empty separator is searched at byte level, so a lone-surrogate separator cannot match inside an
+  astral scalar: the reference answers `["","\ude00"]` for `["😀","\ud83d"] | .[0] / .[1]` where the
+  slice answers `["😀"]`. Owner S5b: the fix needs a unit cursor that builds each piece from unit
+  ranges, which is the V-L15a1-1 work, not a byte slice.
+- The structural equality renders both sides through `compact`, so it can raise an output-size limit
+  where the reference answers a boolean, and it allocates two buffers per comparison. Owner S5b: the
+  comparison operators replace `equal` with a structural walk.
