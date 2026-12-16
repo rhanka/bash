@@ -9,7 +9,6 @@ use crate::util::Env;
 
 pub(crate) mod sed_core;
 pub(crate) mod support;
-#[cfg(test)]
 mod diff {
     pub(crate) mod edit;
     pub(crate) mod input;
@@ -53,7 +52,7 @@ pub trait CmdFrame {
         outcome: Option<Outcome<'_>>,
     ) -> Result<CmdPoll, Fail>;
 
-    /// Hands the frame's buffers back before the fibre discards it. A frame that owns them
+    /// §4.1: hands the frame's buffers back before the fibre discards it. A frame that owns them
     /// through the ordinary drop glue needs nothing here; one that keeps them in `ManuallyDrop`
     /// to stay off the R10 drop-glue count overrides this, because a fibre that is reset,
     /// cancelled or dropped while the command is suspended never resumes the frame again.
@@ -76,8 +75,8 @@ pub(crate) fn finish_frame<T: CmdFrame + 'static>(
     if !matches!(poll, CmdPoll::Done(_)) {
         match KBox::try_new_in(frame, ctx.live_budget()) {
             Ok(boxed) => ctx.suspend(dyn_frame(boxed)),
-            // The first resume may already have taken stdin, a read cursor or input, and the
-            // frame is dropped here instead of reaching `Fiber::active`, so the release hook
+            // §4.1: the first resume may already have taken stdin, a read cursor or input, and
+            // the frame is dropped here instead of reaching `Fiber::active`, so the release hook
             // runs before the limit stops the command.
             Err((mut back, e)) => {
                 back.release();
@@ -109,6 +108,15 @@ impl CmdCtx<'_> {
     ) -> CmdPoll {
         self.fiber.script = source;
         self.fiber.script_mode = if sh { 2 } else { 1 };
+        CmdPoll::Request { argv, stdin: NestedStdin::Forward }
+    }
+    pub(crate) fn env_poll(&mut self, env: Env, argv: KVec<KBytes>) -> CmdPoll {
+        self.fiber.nested_env = Some(env);
+        self.fiber.nested_cmd_hit = true;
+        CmdPoll::Request { argv, stdin: NestedStdin::Forward }
+    }
+    pub(crate) fn timeout_poll(&mut self, duration_ms: u64, argv: KVec<KBytes>) -> CmdPoll {
+        self.fiber.nested_deadline = Some(self.fiber.elapsed_ms.wrapping_add(duration_ms));
         CmdPoll::Request { argv, stdin: NestedStdin::Forward }
     }
     pub fn suspend(&mut self, frame: KBox<dyn CmdFrame>) {
@@ -168,6 +176,7 @@ impl CmdCtx<'_> {
     pub fn virt_ms(&self) -> u64 { self.fiber.shell.virt_ms.get() }
     pub fn advance_virt_ms(&mut self, ms: u64) {
         self.fiber.shell.virt_ms.set(self.fiber.shell.virt_ms.get().saturating_add(ms));
+        self.fiber.elapsed_ms = self.fiber.elapsed_ms.wrapping_add(ms);
     }
     /// The shell's deterministic generator (`Shell::next_random`, the `$RANDOM` xorshift64 on a fixed
     /// seed at shell creation). Draws advance the same sequence `$RANDOM` reads (§5.25).
@@ -194,7 +203,6 @@ enum Req {
     ReadDir(bool),
     Walk(u32, u32),
     Read(u64),
-    #[allow(dead_code)]
     ReadChunk(u64, u32),
     Write { append: bool, auto_parents: bool, mode: Option<u32>, mtime_ms: Option<i64> },
     Excl(u32, bool),
@@ -230,10 +238,19 @@ pub enum VfsReply {
     Info(Stat),
     Path(KBytes),
     Bytes(KChunks),
-    #[allow(dead_code)]
     Chunk(KBytes, bool),
     Entries(KVec<(KBytes, Kind)>),
     EntriesPlus(KVec<(KBytes, Stat)>),
+}
+
+enum AccessMode {
+    Plain,
+    Metered,
+    /// The path, format, command, report and initial clock occupy a, b, data, report and pos; `next`
+    /// resumes a report that yielded and `code` keeps the timed status across that yield.
+    Time { format_mode: u8, append: bool, code: i32 },
+    /// Retains the child status while a report write is suspended.
+    TimeWrite(i32),
 }
 
 /// A filesystem operation that runs on the shell's volume, its kernel mounts, its host mounts (in
@@ -245,12 +262,25 @@ pub struct VfsAccess {
     /// The second path (or a link's stored target).
     b: KBytes,
     data: KBytes,
+    /// The report of a `time` access, rendered in bounded steps.
+    report: KBytes,
     out: KChunks,
     pos: u64,
     /// End of the write chunk in flight, or requested read size in metered mode.
     next: u64,
     wait: Wait,
-    metered: bool,
+    mode: AccessMode,
+}
+
+// The boxed command continuations that use this access share its drop glue.
+impl CmdFrame for VfsAccess {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        match self.mode {
+            AccessMode::Time { format_mode, append, code } => cmd_time::finish_report(self, ctx, outcome, format_mode, append, code),
+            AccessMode::TimeWrite(status) => cmd_time::poll_report_write(self, ctx, outcome, status),
+            _ => self.resume_which(ctx, outcome),
+        }
+    }
 }
 
 /// The error of a lazy file the host did not publish: refused, over the cap (`failed("ENOSPC")`), failed.
@@ -283,7 +313,7 @@ impl VfsAccess {
             (_, Some(b)) => absolute(ctx, b)?,
             (_, None) => KBytes::new_in(budget),
         };
-        Ok(Self { req, a: absolute(ctx, a)?, b, data: bytes_in(data, budget)?, out: KChunks::new_in(budget), pos: 0, next: 0, wait: Wait::Idle, metered: false })
+        Ok(Self { req, a: absolute(ctx, a)?, b, data: bytes_in(data, budget)?, report: KBytes::new_in(budget), out: KChunks::new_in(budget), pos: 0, next: 0, wait: Wait::Idle, mode: AccessMode::Plain })
     }
     pub fn stat(ctx: &CmdCtx<'_>, path: &[u8], follow: bool) -> MemResult<Self> { Self::new(ctx, Req::Stat(follow), path, None, b"") }
     pub fn exists(ctx: &CmdCtx<'_>, path: &[u8]) -> MemResult<Self> { Self::new(ctx, Req::Exists, path, None, b"") }
@@ -298,10 +328,9 @@ impl VfsAccess {
     /// checks `should_yield`, and meters lazy body publication.
     pub fn read_all_metered(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64) -> MemResult<Self> {
         let mut access = Self::new(ctx, Req::Read(max_bytes), path, None, b"")?;
-        access.metered = true;
+        access.mode = AccessMode::Metered;
         Ok(access)
     }
-    #[allow(dead_code)]
     pub fn read_chunk(ctx: &CmdCtx<'_>, path: &[u8], max_bytes: u64, chunk_len: u32) -> MemResult<Self> {
         Self::new(ctx, Req::ReadChunk(max_bytes, chunk_len), path, None, b"")
     }
@@ -340,7 +369,7 @@ impl VfsAccess {
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<VfsPoll<VfsReply>, Fail> {
         match core::mem::replace(&mut self.wait, Wait::Idle) {
             Wait::Lazy(token) => {
-                if self.metered && matches!(outcome, Some(Outcome::Completed)) {
+                if matches!(self.mode, AccessMode::Metered) && matches!(outcome, Some(Outcome::Completed)) {
                     let len = ctx.fiber.body.len();
                     match ctx.fiber.shell.root.lazy_budget_routed(&token, len) {
                         Ok(vfs_budget) => {
@@ -376,7 +405,7 @@ impl VfsAccess {
             }
             Wait::Idle => {}
         }
-        if self.metered && ctx.should_yield() {
+        if matches!(self.mode, AccessMode::Metered) && ctx.should_yield() {
             return Ok(VfsPoll::Pending(CmdPoll::Yield));
         }
         match self.host_request(ctx)? {
@@ -387,7 +416,7 @@ impl VfsAccess {
             Some(Err(code)) => return Ok(VfsPoll::Ready(Err(code))),
             None => {}
         }
-        if self.metered {
+        if matches!(self.mode, AccessMode::Metered) {
             if let Req::Read(max) = self.req {
                 return self.local_metered(ctx, max);
             }
@@ -529,7 +558,7 @@ impl VfsAccess {
             Req::Read(max) | Req::ReadChunk(max, _) => {
                 let len = if let Req::ReadChunk(_, c) = self.req {
                     c.clamp(1, HOST_READ as u32)
-                } else if self.metered {
+                } else if matches!(self.mode, AccessMode::Metered) {
                     ctx.charge_work(1)?;
                     let ask = max.saturating_sub(self.pos).saturating_add(1).min(BYTE_CHUNK as u64);
                     self.next = ask;
@@ -602,7 +631,7 @@ impl VfsAccess {
             (Req::Read(max) | Req::ReadChunk(max, _), BatchOk::Data(d)) => {
                 let want = match self.req {
                     Req::ReadChunk(_, c) => c.clamp(1, HOST_READ as u32) as u64,
-                    _ => if self.metered { self.next } else { HOST_READ as u64 },
+                    _ => if matches!(self.mode, AccessMode::Metered) { self.next } else { HOST_READ as u64 },
                 };
                 // A reply past the requested chunk breaks the per-poll bound the bounded read promises:
                 // refuse it before the copy and before the cursor moves.
@@ -709,7 +738,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 339);
+        assert_eq!(COVERAGE_FEATURES.len(), 363);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }

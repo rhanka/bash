@@ -1,0 +1,8 @@
+{ "id": "l16a2/28-folded-longline", "title": "single lines longer than one step, equal under -i", "tags": ["l16a2","diff","fold","-i","longline"], "cwd": "/"
+, "files": {}
+, "steps": [
+  {"script":"yes AaBb | tr -d '\\n' | head -c 20000 > a"},
+  {"script":"yes aabb | tr -d '\\n' | head -c 20000 > b"},
+  {"script":"diff -i a b"},
+  {"script":"diff -q -i a b"}
+]}

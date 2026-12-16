@@ -188,6 +188,7 @@ pub enum Fail {
     Output,
     Input,
     StringLength,
+    StreamCap { map: bool, elements: bool },
     /// A redirection target over the 1,024-byte pilot word cap.
     TargetLength,
     /// Open descriptors exceeded `maxFileDescriptors` (L5-3a, §4.4).
@@ -195,6 +196,7 @@ pub enum Fail {
     SourceDepth(u64),
     EvalDepth { trap: bool, cap: u64 },
     SourceBytes(u64),
+    ProgramLimit { name: KBytes, index: usize },
     LexerFatal { line: u32, msg: KBytes },
     Elements,
     Arguments,
@@ -244,11 +246,13 @@ impl Fail {
             Self::Output
             | Self::Input
             | Self::StringLength
+            | Self::StreamCap { .. }
             | Self::TargetLength
             | Self::FdLimit(_)
             | Self::SourceDepth(_)
             | Self::EvalDepth { .. }
             | Self::SourceBytes(_)
+            | Self::ProgramLimit { .. }
             | Self::Elements
             | Self::Arguments
             | Self::CommandCount
@@ -300,6 +304,9 @@ pub(crate) enum Pending {
     Glob,
     /// The content of a host-mount file for a `<` redirection.
     RedirRead,
+    SourceRead,
+    ScriptRead,
+    FdRead,
     #[allow(dead_code)]
     Test(u8, u64),
 }
@@ -415,8 +422,13 @@ pub struct Fiber {
     stdout_bytes: bool,
     stderr: KChunks,
     stderr_tail: KBytes,
+    /// Initial source, or source staged for a nested script while `script_mode` is nonzero.
     pub(crate) script: Option<KBytes>,
     pub(crate) script_mode: u8,
+    pub(crate) nested_cmd_hit: bool,
+    pub(crate) nested_env: Option<Env>,
+    pub(crate) nested_deadline: Option<u64>,
+    pub(crate) elapsed_ms: u64,
     vm: Vm,
     pub(crate) active: Option<KBox<dyn CmdFrame>>,
     #[cfg(feature = "test-commands")]
@@ -606,6 +618,10 @@ impl Fiber {
             raw_script: o.raw_script,
             script: Some(script),
             script_mode: 0,
+            nested_cmd_hit: false,
+            nested_env: None,
+            nested_deadline: None,
+            elapsed_ms: 0,
             active: None,
             #[cfg(feature = "test-commands")]
             active_test: None,
@@ -1291,9 +1307,11 @@ impl Fiber {
         if let Some((pending, req)) = self.parked.take() {
             return self.host(pending, req);
         }
-        if let Some(source) = self.script.take() {
-            if let Some(step) = self.prepare(source) {
-                return step;
+        if self.script_mode == 0 {
+            if let Some(source) = self.script.take() {
+                if let Some(step) = self.prepare(source) {
+                    return step;
+                }
             }
         }
         if let Some(fail) = self.take_failure() {
@@ -1517,9 +1535,9 @@ impl Fiber {
         self.active.is_some()
     }
 
-    /// Hands the suspended frame's buffers back before the fibre discards a frame it will never
-    /// resume again (a reset or a cancellation through `finish`, and the fibre's own drop). A
-    /// frame that keeps its buffers in `ManuallyDrop` to stay off the R10 drop-glue count relies
+    /// §4.1: hands the suspended frame's buffers back before the fibre discards a frame it will
+    /// never resume again (a reset or a cancellation through `finish`, and the fibre's own drop).
+    /// A frame that keeps its buffers in `ManuallyDrop` to stay off the R10 drop-glue count relies
     /// on this.
     #[inline(never)]
     fn release_frame(&mut self) {
@@ -1565,6 +1583,9 @@ impl Fiber {
             CmdPoll::Done(code) => {
                 if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
                 self.last_exit = self.finish_cmd_io(code);
+                if let Some(owner) = self.vm.timeout_owner.take() {
+                    self.expire_timeout(owner);
+                }
                 return Ok(None);
             }
             CmdPoll::Request { argv, stdin } => {
@@ -1622,7 +1643,12 @@ impl Fiber {
             }
             Pending::ResolveStat => return self.complete_resolve(o),
             Pending::Glob => return self.complete_glob(o).map_err(CompleteError::Fail),
-            Pending::RedirRead => self.complete_read(o).map_err(CompleteError::Fail)?,
+            Pending::RedirRead | Pending::SourceRead | Pending::ScriptRead => self.complete_read(o).map_err(CompleteError::Fail)?,
+            Pending::FdRead => {
+                let result = self.complete_fd_input(o);
+                self.vm.stream_limit = result.as_ref().is_err_and(|fail| fail.is_limit());
+                return result.map_err(CompleteError::Fail);
+            }
             Pending::Kernel | Pending::Redirect => return Err(CompleteError::BadOutcome),
             Pending::Test(code, aux) => return self.complete_test(code, aux, o),
         }
@@ -1661,6 +1687,7 @@ impl Fiber {
     fn end_fail(&mut self, fail: Fail) -> Step {
         let lim = self.shell.lim.vals;
         let mut text = Diagnostic::new();
+        let runtime_depth = matches!(fail, Fail::SourceDepth(_) | Fail::EvalDepth { trap: false, .. });
         let label = match fail {
             Fail::Output => {
                 text.push(b"bash: ");
@@ -1680,6 +1707,16 @@ impl Fiber {
                 text.push_lim(b"word expansion: string length", lim[I_STRING_LENGTH], b" bytes)");
                 "maxStringLength"
             }
+            Fail::StreamCap { map, elements } => {
+                if elements {
+                    text.push_lim(b"mapfile: array element", lim[I_ARRAY_ELEMENTS], b")");
+                    "maxArrayElements"
+                } else {
+                    let prefix = if map { &b"mapfile: string length"[..] } else { b"read: string length" };
+                    text.push_lim(prefix, lim[I_STRING_LENGTH], b" bytes)");
+                    "maxStringLength"
+                }
+            }
             Fail::TargetLength => {
                 text.push_lim(b"redirection target: length", 1024, b" bytes)");
                 "maxStringLength"
@@ -1698,6 +1735,21 @@ impl Fiber {
                 text.push_u64(cap);
                 text.push(b") exceeded, increase executionLimits.maxSourceDepth\n");
                 "maxSourceDepth"
+            }
+            Fail::ProgramLimit { name, index } => {
+                text.push(b": ");
+                if index == array::I_SOURCE_DEPTH {
+                    text.push(b"maximum nesting depth (");
+                    text.push_u64(lim[index]);
+                    text.push(b") exceeded, increase executionLimits.maxSourceDepth\n");
+                } else {
+                    text.push(if index == I_STRING_LENGTH { b"string length" } else { b"script input size" });
+                    text.push(b" limit exceeded (");
+                    text.push_u64(lim[index]);
+                    text.push(b" bytes)\n");
+                }
+                self.finish_msg(126, Status::LimitExceeded, Some(limits::name_of(limits::id_of_index(index))), false, &[b"bash: ", &name, text.bytes()]);
+                return self.done_step();
             }
             Fail::SourceBytes(cap) => {
                 text.push_lim(b"script input size", cap, b" bytes)");
@@ -1864,7 +1916,7 @@ impl Fiber {
             text.push(label.as_bytes());
             text.push(b" exceeded\n");
         }
-        self.finish_msg(126, Status::LimitExceeded, Some(label), true, &[text.bytes()]);
+        self.finish_msg(126, Status::LimitExceeded, Some(label), !runtime_depth && !self.vm.stream_limit, &[text.bytes()]);
         self.done_step()
     }
 
@@ -1917,6 +1969,7 @@ impl Fiber {
         self.opts = ShellOpts::default();
         self.shopt = ShoptOpts::default();
         self.script = None;
+        self.nested_deadline = None;
         self.release_frame();
         self.active = None;
         #[cfg(feature = "test-commands")]

@@ -22,7 +22,7 @@ test("l9b1 S1 coverage: cases 6, 14 and consequences 1-5", async () => {
     ["basename --multiple --suffix=.c a.c", 0, []],
     ["basename a/b -a", 0, ["cmd:flag:basename:-a"]],
     ["env -i -iu A=1", 0, ["cmd:flag:env:-i"]],
-    ["env echo -i", 1, ["cmd:flag:env:-i"]],
+    ["env echo -i", 0, ["cmd:flag:env:-i"]],
     ["basename -as.c a.c", 0, []],
     ["basename -a -s .c -a x.c", 0, ["cmd:flag:basename:-a", "cmd:flag:basename:-s", "cmd:flag:basename:-a"]],
     ["env -i --help", 0, ["cmd:flag:env:-i"]],
@@ -89,4 +89,28 @@ test("l9b1 S3 coverage: wc and cut flags and consequences 1-5", async () => {
   }
   const lim = await hitsFor("cut -c 1-5 a", { files: { "/home/user/a": "123456789\n" }, cwd: "/home/user", executionLimits: { maxOutputSize: 4 } });
   assert.deepEqual([lim.r.exitCode, lim.flags], [126, ["cmd:flag:cut:-c"]]);
+});
+
+test("l9b1 S4 coverage: consequence 7 (env COMMAND nested hits)", async () => {
+  const c1 = await hitsFor("env -i echo -n hi");
+  assert.deepEqual(c1.r.stdout, "hi");
+  assert.deepEqual(c1.hits, [
+    "bash:cmd:SimpleCommand", "bash:expansion:word_glob", "bash:expansion:word_glob",
+    "bash:expansion:word_glob", "bash:expansion:word_glob", "cmd:flag:env:-i",
+    "bash:cmd:SimpleCommand", "bash:builtin:command", "bash:builtin:echo", "cmd:flag:echo:-n",
+  ]);
+  const c2 = await hitsFor("env nosuch");
+  assert.equal(c2.r.exitCode, 127);
+  assert.deepEqual(c2.hits, [
+    "bash:cmd:SimpleCommand", "bash:expansion:word_glob",
+    "bash:cmd:SimpleCommand", "bash:builtin:command",
+  ]);
+  const c3 = await hitsFor("env env echo nested");
+  assert.equal(c3.r.stdout, "nested\n");
+  assert.deepEqual(c3.hits, [
+    "bash:cmd:SimpleCommand", "bash:expansion:word_glob", "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:cmd:SimpleCommand", "bash:builtin:command",
+    "bash:cmd:SimpleCommand", "bash:builtin:command", "bash:builtin:echo",
+  ]);
 });

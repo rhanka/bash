@@ -1,0 +1,24 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s5/22-timeout-expiry-and-nested",
+  "steps": [
+    {
+      "script": "timeout 0.05 sh -c 'echo pre >before; echo drop; echo drop_err >&2; sleep 1; echo post >after' > outer.out 2> outer.err; echo \"st=$?\""
+    },
+    {
+      "script": "timeout 0.05 sh -c 'echo outer-out; echo outer-err >&2; echo outer > outer.before; timeout 0.05 sh -c \"echo inner-out; echo inner-err >&2; echo inner > inner.before; sleep 1; echo late > inner.after\"; echo late > outer.after'; printf 'parent:%s\\n' \"$?\"; echo parent > parent.after"
+    },
+    {
+      "script": "timeout 0.3 sh -c 'echo o; timeout 0.05 sh -c \"echo i; sleep 1; echo no > c.after\"; echo \"in=$?\" > c.tail; echo after-inner'; printf 'ctrl:%s\\n' \"$?\""
+    }
+  ],
+  "tags": [
+    "s5",
+    "timeout"
+  ],
+  "title": "timeout expiry, VFS diffs, no output leak, tied outermost nested deadline and earlier inner control"
+}

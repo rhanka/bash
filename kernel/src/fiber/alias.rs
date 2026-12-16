@@ -16,6 +16,42 @@ fn alias_key(name: &[u8], live: &Budget) -> Result<KBytes, Fail> {
     Ok(key)
 }
 
+/// The single expansion outcome computed before redirections (§4.4): every later
+/// decision (redirection policy, the redirection-only fast path, dispatch) reads
+/// this instead of the alias table again.
+pub(super) enum AliasPrep {
+    /// Nothing prepared: the command is not an alias call.
+    Idle,
+    /// The joined text failed lexing: run the unexpanded word.
+    Rejected,
+    /// The joined text parsed: enter it at dispatch.
+    Entered(AliasEntered),
+}
+
+/// Outcome of `prepare_alias`.
+pub(super) enum AliasPrepOutcome {
+    NotAlias,
+    Prep(AliasPrep),
+    /// A parser failure was contained by `alias_syntax_fail`; skip this command.
+    Aborted,
+}
+
+/// An entered expansion: the joined program text and the `value_shape` facts the
+/// coverage replay needs at entry time.
+pub(super) struct AliasEntered {
+    pub(super) text: KBytes,
+    pub(super) eff_name: KBytes,
+    pub(super) depth_name: KBytes,
+    pub(super) skip: usize,
+    pub(super) single: bool,
+    pub(super) lit_assign: bool,
+    pub(super) named: bool,
+    pub(super) argc: usize,
+    pub(super) target_key: u32,
+    pub(super) target_argc: usize,
+    pub(super) target_named: bool,
+}
+
 impl Fiber {
     fn alias_set(&mut self, name: &[u8], value: &[u8]) -> Result<(), Fail> {
         let key = alias_key(name, &self.live)?;
@@ -335,30 +371,29 @@ impl Fiber {
         Ok(())
     }
 
-    /// Exec-time alias expansion (§4.4): builds the joined program text from the alias
-    /// value and the already-expanded argument words, then enters it with the name on
-    /// the active set and an `AliasPop` frame below its program.
-    /// Returns `false` when the command is not an expandable alias call.
+    /// Exec-time alias expansion (§4.4), prepared once before redirections and
+    /// entered later from this stored result: dispatch never re-reads the alias
+    /// table, so a redirection that rebinds `BASH_ALIAS_<name>` cannot retarget it.
     #[inline(never)]
-    pub(super) fn try_expand_alias(
+    pub(super) fn prepare_alias(
         &mut self, ast: &Ast, cmd_word: WordId, name: &[u8], args: &[KBytes],
-        bounds: &[usize], arg_words: &[WordId], cov_mark: usize, cov_bounds: &[usize],
-    ) -> Result<bool, Fail> {
+        bounds: &[usize], arg_words: &[WordId],
+    ) -> Result<AliasPrepOutcome, Fail> {
         if !self.shopt.expand_aliases {
-            return Ok(false);
+            return Ok(AliasPrepOutcome::NotAlias);
         }
-        let Some(word) = ast.words.get(cmd_word.0 as usize) else { return Ok(false) };
+        let Some(word) = ast.words.get(cmd_word.0 as usize) else { return Ok(AliasPrepOutcome::NotAlias) };
         let parts = &ast.parts[word.parts.range()];
-        let [WordPart::Literal(span)] = parts else { return Ok(false) };
+        let [WordPart::Literal(span)] = parts else { return Ok(AliasPrepOutcome::NotAlias) };
         if ast.bytes(*span) != name {
-            return Ok(false);
+            return Ok(AliasPrepOutcome::NotAlias);
         }
         let mut eff_value = self.alias_value(name)?;
         if eff_value.is_empty() {
-            return Ok(false);
+            return Ok(AliasPrepOutcome::NotAlias);
         }
+        let depth_name = bytes_in(name, &self.live)?;
         let mut eff_name = bytes_in(name, &self.live)?;
-        self.alias_depth_check(&eff_name)?;
         let mut skip = 0usize;
         let mut shape = self.value_shape(&eff_value);
         // Recorded reference behaviour (§9.1 contrary to §5.4.3 text): a bare-name value
@@ -385,7 +420,6 @@ impl Fiber {
         if skip > 0 {
             shape = self.value_shape(&eff_value);
         }
-        let single = shape.single;
         let mut text = KBytes::new_in(&self.scratch);
         self.alias_push(&mut text, &eff_value, &eff_name)?;
         for wi in skip..arg_words.len() {
@@ -409,7 +443,10 @@ impl Fiber {
         }
         // Parse the joined text before entering it (B3): a parser failure
         // terminates or is contained like the reference; a lexer failure
-        // falls back to executing the unexpanded word.
+        // falls back to executing the unexpanded word. Either failure is
+        // reported only after the depth cap (V76), while an entered
+        // expansion still defers that cap to `enter_alias`, after its
+        // redirections have succeeded.
         {
             let fast = text.is_ascii()
                 && !text.contains(&b'\n')
@@ -438,25 +475,54 @@ impl Fiber {
                     Ok(_) => {}
                     Err(super::syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
                     Err(super::syntax::Error::Work) => return Err(Fail::Work),
-                    Err(super::syntax::Error::Lexer { .. }) => return Ok(false),
+                    Err(super::syntax::Error::Lexer { .. }) => {
+                        self.alias_depth_check(&depth_name)?;
+                        return Ok(AliasPrepOutcome::Prep(AliasPrep::Rejected));
+                    }
                     Err(super::syntax::Error::Parser { line, col, message }) => {
-                        return self.alias_syntax_fail(line, col, &message);
+                        self.alias_depth_check(&depth_name)?;
+                        self.alias_syntax_fail(line, col, &message)?;
+                        return Ok(AliasPrepOutcome::Aborted);
                     }
                 }
             }
         }
-        // Depth was already enforced before the classification parse (B4).
+        Ok(AliasPrepOutcome::Prep(AliasPrep::Entered(AliasEntered {
+            text: bytes_in(&text, &self.live)?,
+            eff_name,
+            depth_name,
+            skip,
+            single: shape.single,
+            lit_assign: shape.lit_assign,
+            named: shape.named,
+            argc: shape.argc,
+            target_key: shape.target_key,
+            target_argc: shape.target_argc,
+            target_named: shape.target_named,
+        })))
+    }
+
+    /// Enters a prepared expansion (§4.4): the depth cap applies here, after
+    /// redirections have succeeded, with the name on the active set and an
+    /// `AliasPop` frame below its program.
+    #[inline(never)]
+    pub(super) fn enter_alias(
+        &mut self, entered: AliasEntered, cmd_key: u32, cov_mark: usize,
+        bounds: &[usize], cov_bounds: &[usize], args: &[KBytes], arg_count: usize,
+    ) -> Result<(), Fail> {
+        self.alias_depth_check(&entered.depth_name)?;
+        let AliasEntered { text, eff_name, skip, single, lit_assign, named, argc, target_key: shape_target_key, target_argc, target_named, .. } = entered;
         // Assignment-builtin splices expand operands without the outer loop's
         // word_glob/word_split hits for assign-shaped operands, and the
         // trailing-blank shape consumes the first word as a command name: drop
         // only those consumed own hits and keep every expansion hit (B2).
-        if single && (shape.lit_assign || skip > 0) {
+        if single && (lit_assign || skip > 0) {
             let wg_id = crate::cmd::coverage_id("bash:expansion:word_glob");
             let ws_id = crate::cmd::coverage_id("bash:expansion:word_split");
             let cov_len = self.coverage.len();
             let args_at = cov_bounds.first().copied().unwrap_or(cov_len).min(cov_len);
             let mut write = args_at;
-            for seg in 0..arg_words.len() {
+            for seg in 0..arg_count {
                 let from = cov_bounds.get(seg).copied().unwrap_or(cov_len).clamp(args_at, cov_len);
                 let to = cov_bounds.get(seg + 1).copied().unwrap_or(cov_len).clamp(from, cov_len);
                 let f0 = bounds.get(seg).copied().unwrap_or(args.len());
@@ -466,7 +532,7 @@ impl Fiber {
                         super::syntax::identifier(lhs.strip_suffix(b"+").unwrap_or(lhs))
                     })
                 });
-                let drop_own = (skip > 0 && seg == 0) || (shape.lit_assign && assign_shaped);
+                let drop_own = (skip > 0 && seg == 0) || (lit_assign && assign_shaped);
                 let mut pos = from;
                 if drop_own && pos < to && Some(self.coverage[pos]) == wg_id {
                     pos += 1;
@@ -483,19 +549,18 @@ impl Fiber {
             }
             self.coverage.truncate(write);
         }
-        let multi_cov = if !single { self.alias_multi_cov(cov_mark, cov_bounds, shape.target_named && shape.target_key != u32::MAX)? } else { None };
-        let live_text = bytes_in(&text, &self.live)?;
+        let multi_cov = if !single { self.alias_multi_cov(cov_mark, cov_bounds, target_named && shape_target_key != u32::MAX)? } else { None };
         let (args_at, entered_at) = match multi_cov {
             Some(rec) => rec,
-            None if single && shape.named => (cov_bounds.first().copied().unwrap_or(self.coverage.len()), self.coverage.len()),
+            None if single && named => (cov_bounds.first().copied().unwrap_or(self.coverage.len()), self.coverage.len()),
             None => (self.coverage.len(), self.coverage.len()),
         };
         // One record per expansion, bound after entry to the spliced program and
         // its target simple; nested execution matches only its own record (B8).
-        let target_key = if single && shape.named {
-            shape.target_key
+        let target_key = if single && named {
+            shape_target_key
         } else if multi_cov.is_some() {
-            shape.target_key
+            shape_target_key
         } else {
             u32::MAX
         };
@@ -505,7 +570,7 @@ impl Fiber {
             dispatch_at: 0,
             prog: 0,
             target_key,
-            wg_from: if single { shape.argc } else { shape.target_argc },
+            wg_from: if single { argc } else { target_argc },
             single: single && target_key != u32::MAX,
             consumed: false,
             chained: false,
@@ -515,7 +580,7 @@ impl Fiber {
         // record to this expansion's eventual dispatch point (alias chains).
         let cur_prog = self.vm.cur.as_ref().map_or(0, |rc| &**rc as *const super::Program as usize);
         for parent in self.vm.alias_cov_stack.as_mut_slice().iter_mut().rev() {
-            if parent.prog == cur_prog && parent.target_key == cmd_word.0 {
+            if parent.prog == cur_prog && parent.target_key == cmd_key {
                 parent.chained = true;
                 break;
             }
@@ -525,13 +590,13 @@ impl Fiber {
         self.vm.alias_active.try_push(active)?;
         self.vm.frames.try_push(super::vm::Frame::AliasPop)?;
         let frames_before = self.vm.frames.len();
-        self.parse_and_enter(live_text, b"syntax error", None, None)?;
+        self.parse_and_enter(text, b"syntax error", None, None)?;
         if self.vm.frames.len() == frames_before + 2 {
             if let Some(top) = self.vm.alias_cov_stack.as_mut_slice().last_mut() {
                 top.prog = self.vm.cur.as_ref().map_or(0, |rc| &**rc as *const super::Program as usize);
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Eval-shaped (non-single) coverage replay (B2): emit the eval dispatch

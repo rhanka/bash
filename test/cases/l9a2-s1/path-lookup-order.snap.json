@@ -1,6 +1,6 @@
 {
   "case": "l9a2-s1/path-lookup-order",
-  "caseHash": "413eab5607562c550a6ec30eea6fab0cfac7226f67a786715c32468ba4eda164",
+  "caseHash": "e40d6eb43584297cf936446f62095f8c77bf34b3fc6791f14af71f7a9190c874",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"

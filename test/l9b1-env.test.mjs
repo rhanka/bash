@@ -55,7 +55,7 @@ test("env cases 4-5, 7-8: errors, --help, redirections, and stdin", async () => 
   assert.equal((await b.exec("env -i B=2; cat", { stdin: "s\n" })).stdout, "B=2\ns\n");
 });
 
-test("env case 51 & gate 5: exported-only listing, lone dash, and interim command form", async () => {
+test("env case 51 & L9b-1 S4: exported-only listing, lone dash, and command form", async () => {
   const b = new Bash();
   const opts = { env: { A: "1" }, replaceEnv: true };
   for (const [script, want] of [
@@ -67,11 +67,21 @@ test("env case 51 & gate 5: exported-only listing, lone dash, and interim comman
     const r = await b.exec(script, opts);
     assert.deepEqual([r.stdout, r.stderr, r.exitCode], [want, "", 0], script);
   }
-  const interim = "env: command execution not supported in this context\n";
-  for (const script of ["env echo hi", "env -i A=1 nosuch", "env A=1 -u B cat", "env echo --help"]) {
+  for (const [script, want] of [
+    ["env echo hi", ["hi\n", "", 0]],
+    ["env -i A=1 nosuch", ["", "bash: nosuch: command not found\n", 127]],
+    ["echo in | env A=1 -u B cat", ["in\n", "", 0]],
+    ["env echo --help", [WANT_HELP, "", 0]],
+    ["env A=1 bash -c 'echo \"[$A]\"'", ["[1]\n", "", 0]],
+    ["env -i A=1 env", ["A=1\n", "", 0]],
+    ["export Q=1; env - bash -c 'echo \"[$Q]\"'", ["[]\n", "", 0]],
+  ]) {
     const r = await b.exec(script);
-    assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["", interim, 1], script);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], want, script);
   }
+  const lim = await new Bash({ executionLimits: { maxExecDepth: 2 } }).exec("env env env echo x");
+  assert.equal(lim.exitCode, 126);
+  assert.equal(lim.stderr, "bash: maximum nested execution depth (2) exceeded\n");
   assert.deepEqual([(await b.exec("env --bogus echo")).stderr, (await b.exec("env --bogus echo")).exitCode], ["env: unrecognized option '--bogus'\n", 1]);
   const helpBefore = await b.exec("env --help echo");
   assert.equal(helpBefore.exitCode, 0);

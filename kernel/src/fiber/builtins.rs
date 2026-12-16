@@ -16,6 +16,7 @@ const PS: u8 = 1 << 3; // POSIX prefix-assign persistence (12 names; excludes un
 pub(super) const ID_EVAL: u8 = 12;
 pub(super) const ID_SOURCE: u8 = 21;
 pub(super) const ID_DOT: u8 = 22;
+pub(super) const ID_COMMAND: u8 = 30;
 
 /// Flags indexed by `COVERAGE_FEATURES[12 + id]` (`bash:builtin:<name>`), zero duplicated strings.
 static BUILTIN_FLAGS: [u8; BUILTIN_COUNT] = [
@@ -24,7 +25,7 @@ static BUILTIN_FLAGS: [u8; BUILTIN_COUNT] = [
     PRE | SP | PS, PRE | SP | PS, PRE | SP | PS, PRE | SP | PS,        // 8..11:  set break continue return
     PRE_POSIX | SP, PRE | SP | PS, PRE, PRE,                           // 12..15: eval shift getopts compgen
     PRE, PRE, PRE, PRE,                                                // 16..19: complete compopt pushd popd
-    PRE, PRE | PS, PRE | SP | PS, PRE,                                 // 20..23: dirs source . read
+    PRE, PRE, PRE | SP | PS, PRE,                                 // 20..23: dirs source . read
     PRE, PRE, PRE, PRE,                                                // 24..27: mapfile readarray declare typeset
     PRE | SP | PS, POST, POST, POST,                                   // 28..31: readonly let command shopt
     POST | SP, POST, POST, EXT,                                        // 32..35: exec test [ echo

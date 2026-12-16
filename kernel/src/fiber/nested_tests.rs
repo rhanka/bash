@@ -3,7 +3,7 @@
 //! module needs `--features test-commands`.
 use super::super::*;
 use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, HostKind, HostStat, Ok_, Op, Vfs};
-use crate::shell::{Config, Shell, G_HOST_FS};
+use crate::shell::{Config, Shell, G_HOST_FS, G_REAL_SLEEP};
 use super::super::vm::{Frame, N_UNENTERED};
 use std::{string::String, vec::Vec};
 
@@ -543,20 +543,19 @@ fn nested_child_exit_trap_runs_before_the_state_returns() {
     );
 }
 
-/// V71 (pending-L6a-3): a `PATH` hit or an explicit executable file answers `command not found`
-/// here instead of running the script, at the top level and in the child scope alike. A special
-/// builtin and a regular one both win in the two engines, and a non-executable file is no command
-/// in either, so the row stays narrow.
+/// V71 is closed by L6a-3: a `PATH` hit or an explicit executable file runs the script at the top
+/// level. The child scope of a nested command keeps resolving it as `command not found`, and a
+/// non-executable file is no command in either scope.
 #[test]
-fn div_v71_executable_files_wait_for_l6a_3() {
+fn nested_executable_files_stay_unresolved() {
     let files: [(&[u8], &[u8]); 2] = [
         (b"/work/echo", b"#!/bin/sh\nprintf 'ext-echo\\n'\n"),
         (b"/work/plain", b"plain\n"),
     ];
     let cases = [
-        ("chmod +x /work/echo; PATH=/work:$PATH; echo hi", "", "bash: echo: command not found\n", 127),
+        ("chmod +x /work/echo; PATH=/work:$PATH; echo hi", "ext-echo\n", "", 0),
         ("chmod +x /work/echo; PATH=/work:$PATH; __nested echo hi", "", "bash: echo: command not found\n", 127),
-        ("chmod +x /work/echo; PATH=/work:$PATH; /work/echo x", "", "bash: /work/echo: command not found\n", 127),
+        ("chmod +x /work/echo; PATH=/work:$PATH; /work/echo x", "ext-echo\n", "", 0),
         ("chmod +x /work/echo; PATH=/work:$PATH; __nested /work/echo x", "", "bash: /work/echo: command not found\n", 127),
         ("chmod +x /work/echo; PATH=/work:$PATH; type echo", "echo is a shell builtin\n", "", 0),
         ("PATH=/work:$PATH; export V=1; printf 'v=%s\\n' \"$V\"", "v=1\n", "", 0),
@@ -633,7 +632,7 @@ fn nested_review_r3_returns_the_child_status() -> Result<(), String> {
             "",
         ),
         ("__nested command echo hi; echo st=$?", "st=127\n", "bash: command: command not found\n"),
-        ("__nested read R; echo st=$?", "st=127\n", "bash: read: command not found\n"),
+        ("__nested read R; echo st=$?", "st=1\n", ""),
         ("__nested eval 'readonly R=1; R=2'; echo wrapper:$?", "wrapper:1\n", "bash: R: readonly variable\n"),
         (r#"__nested eval 'echo "${UNDEF?missing}"'; echo wrapper:$?"#, "wrapper:1\n", "bash: missing\n"),
         (
@@ -842,4 +841,233 @@ fn bash_deferred_syntax_error_stays_in_the_child() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// S3-17: `env COMMAND` applies exact replacement `Env`, isolates child state, and enforces limits.
+#[test]
+fn env_command_replacement_and_limits() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], 0);
+    let r = run_fuel(
+        sh,
+        "U=unexp; export X=outer; \
+         env A=1 sh -c 'echo \"[$A][$U][$X]\"'; \
+         env -i A=1 env; \
+         env -u X sh -c 'echo \"u=[$X]\"'; \
+         env - sh -c 'echo \"dash=[$X]\"'; \
+         env -i pwd; \
+         env cd /; env exit 5; echo \"after=$?:$X\"",
+        1,
+    );
+    eq_or(r.exit, 0, "env exit")?;
+    eq_or(r.err.as_str(), "", "env err")?;
+    eq_or(r.out.as_str(), "[1][][outer]\nA=1\nu=[]\ndash=[]\n/\nafter=5:outer\n", "env out")?;
+
+    let (sh, _) = shell(&[], &[("maxExecDepth", 1)], 0);
+    let r = run(sh, "env env echo no; echo after");
+    eq_or((r.status, r.exit, r.limit.as_deref()), (Status::LimitExceeded, 126, Some("maxExecDepth")), "env depth")?;
+    eq_or(r.out.as_str(), "", "env depth out")?;
+
+    let (sh, _) = shell(&[], &[("maxCommandCount", 2)], 0);
+    let r = run(sh, "env echo ok; env echo no");
+    eq_or((r.status, r.exit, r.limit.as_deref()), (Status::LimitExceeded, 126, Some("maxCommandCount")), "env cmd cap")?;
+    eq_or(r.out.as_str(), "ok\n", "env cmd cap out")
+}
+
+/// S3-18: `env COMMAND` forwards host-mount I/O at fuel 1 and 100k with monotonic epochs.
+#[test]
+fn env_command_host_mount_and_fuel_one() -> Result<(), String> {
+    static PAYLOAD: &[u8] = b"host-env-data\n";
+    let hstat = || host_file(PAYLOAD.len() as u64);
+    for fuel in [100_000u64, 1] {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+        let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?;
+        let vfs = KRc::try_new_in(vfs, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+        vfs.mount_host(b"/m", 1).map_err(|e| std::format!("{e:?}"))?;
+        let cfg = Config { profile: 1, grants: G_HOST_FS, env: &[(b"PATH", b"/usr/bin:/bin", true)], ..Config::default() };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?, &meta)
+            .map_err(|(_, e)| std::format!("{e:?}"))?;
+        let mut f = Fiber::spawn(sh, None, &Opts { script: b"env -i cat < /m/f; echo st=$?", ..Opts::default() })
+            .map_err(|e| std::format!("{e:?}"))?;
+        let (mut epochs, mut step) = (Vec::new(), f.run(fuel));
+        let res = loop {
+            match step {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => step = f.run(fuel),
+                Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                    epochs.push(epoch);
+                    let replies: Vec<BatchResult<'static>> = ops.as_slice().iter().map(|op| match op {
+                        BatchOp::Stat(_) => Ok(BatchOk::Info(hstat())),
+                        BatchOp::ReadFile { offset, len, .. } => {
+                            let s = (*offset as usize).min(PAYLOAD.len());
+                            let e = (s + *len as usize).min(PAYLOAD.len());
+                            Ok(BatchOk::Data(&PAYLOAD[s..e]))
+                        }
+                        _ => Err((crate::fs::Code::Unsupported, b"".as_slice())),
+                    }).collect();
+                    step = f.resume(epoch, Outcome::Fs(&HostList(replies))).map_err(|e| std::format!("{e:?}"))?;
+                }
+                Step::Host { .. } => return Err(String::from("unexpected non-fs host call")),
+            }
+        };
+        let o = collect(&mut f, res);
+        eq_or((o.out.as_str(), o.err.as_str(), o.exit), ("host-env-data\nst=0\n", "", 0), "host out")?;
+        eq_or(!epochs.is_empty() && epochs.windows(2).all(|w| w[0] < w[1]), true, "host epochs strictly increase")?;
+    }
+    Ok(())
+}
+
+/// S3-19: `env COMMAND` emits `bash:builtin:command` and `EXT`/registered hits in exact order.
+#[test]
+fn env_command_nested_coverage_hits() -> Result<(), String> {
+    eq_or(
+        crate::cmd::COVERAGE_FEATURES.get(usize::from(super::builtins::cov_id(super::builtins::ID_COMMAND))).copied(),
+        Some("bash:builtin:command"),
+        "ID_COMMAND cov slot",
+    )?;
+    crate::mem::testing::reset(CEIL);
+    let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+    let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?, &meta)
+        .map_err(|(_, e)| std::format!("{e:?}"))?;
+    let cfg = Config { profile: 1, coverage: true, env: &[(b"PATH", b"/usr/bin:/bin", true)], ..Config::default() };
+    let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?, &meta)
+        .map_err(|(_, e)| std::format!("{e:?}"))?;
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"env -i echo -n hi", ..Opts::default() })
+        .map_err(|e| std::format!("{e:?}"))?;
+    let res = loop {
+        match f.run(1) {
+            Step::Done(r) => break r,
+            Step::OutOfFuel => {}
+            Step::Host { .. } => return Err(String::from("unexpected host call")),
+        }
+    };
+    let o = collect(&mut f, res);
+    eq_or((o.out.as_str(), o.exit), ("hi", 0), "cov out")?;
+    let names: Vec<&str> = f.coverage.iter()
+        .filter_map(|&id| crate::cmd::COVERAGE_FEATURES.get(usize::from(id)).copied())
+        .collect();
+    eq_or(
+        names.as_slice(),
+        &[
+            "bash:cmd:SimpleCommand", "bash:expansion:word_glob", "bash:expansion:word_glob",
+            "bash:expansion:word_glob", "bash:expansion:word_glob", "cmd:flag:env:-i",
+            "bash:cmd:SimpleCommand", "bash:builtin:command", "bash:builtin:echo", "cmd:flag:echo:-n",
+        ],
+        "env nested coverage",
+    )
+}
+
+/// S5-20: tied outermost timeout unwind, wake-time equality, earlier-inner control and virtual clock at fuel 1.
+#[test]
+fn timeout_tied_outermost_equality_and_control_fuel_one() -> Result<(), String> {
+    let exists = |vfs: &Vfs, path: &[u8]| matches!(vfs.op(Op::Exists(path)), Ok(Ok_::Flag(true)));
+    for inner_sleep in ["1", "0.05"] {
+        let (sh, vfs) = shell(&[], &[], 0);
+        let script = std::format!(
+            "timeout 0.05 sh -c '\
+               echo outer-out; echo outer-err >&2; echo outer > outer.before; \
+               timeout 0.05 sh -c \"echo inner-out; echo inner-err >&2; echo inner > inner.before; sleep {inner_sleep}; echo late > inner.after\"; \
+               echo late > outer.after'; \
+             printf 'parent:%s\\n' \"$?\"; echo parent > parent.after"
+        );
+        let r = run_fuel(sh.clone(), &script, 1);
+        eq_or((r.exit, r.out.as_str(), r.err.as_str()), (0, "parent:124\n", ""), "tied out")?;
+        eq_or(sh.virt_ms.get(), 50, "tied virt_ms")?;
+        eq_or(
+            (read(&vfs, b"/outer.before").as_str(), read(&vfs, b"/inner.before").as_str(), read(&vfs, b"/parent.after").as_str()),
+            ("outer\n", "inner\n", "parent\n"),
+            "tied writes",
+        )?;
+        eq_or((exists(&vfs, b"/outer.after"), exists(&vfs, b"/inner.after")), (false, false), "tied late")?;
+    }
+
+    let (sh, vfs) = shell(&[], &[], 0);
+    let ctrl = "timeout 0.2 sh -c 'echo outer-ok; timeout 0.05 sh -c \"echo drop; sleep 0.05; echo no > c.after\"; echo in=$? > c.tail; echo outer-tail'; echo top=$?";
+    let r = run_fuel(sh.clone(), ctrl, 1);
+    eq_or((r.exit, r.out.as_str(), r.err.as_str()), (0, "outer-ok\nouter-tail\ntop=0\n", ""), "ctrl out")?;
+    eq_or((sh.virt_ms.get(), read(&vfs, b"/c.tail").as_str(), exists(&vfs, b"/c.after")), (50, "in=124\n", false), "ctrl vfs")
+}
+
+/// S5-21: `real-sleep` clipping, host-mount redirect flush, concurrent exec isolation and cancellation.
+#[test]
+fn timeout_real_sleep_host_flush_concurrent_and_cancel() -> Result<(), String> {
+    let (sh, _) = shell(&[], &[], G_REAL_SLEEP);
+    let mut f = Fiber::spawn(sh.clone(), None, &Opts { script: b"timeout 0.05 sleep 2; echo after=$?", ..Opts::default() })
+        .map_err(|e| std::format!("{e:?}"))?;
+    let mut step = f.run(1);
+    let mut sleeps = Vec::new();
+    let res = loop {
+        match step {
+            Step::Done(r) => break r,
+            Step::OutOfFuel => step = f.run(1),
+            Step::Host { epoch, req: HostReq::Sleep(ms) } => {
+                sleeps.push(ms);
+                step = f.resume(epoch, Outcome::Completed).map_err(|e| std::format!("{e:?}"))?;
+            }
+            Step::Host { .. } => return Err(String::from("unexpected host call")),
+        }
+    };
+    let o = collect(&mut f, res);
+    eq_or((sleeps, o.out.as_str(), o.exit, sh.virt_ms.get()), (std::vec![50], "after=124\n", 0, 50), "real-sleep clip")?;
+
+    let (sh2, _) = shell(&[], &[], G_REAL_SLEEP);
+    let mut fa = Fiber::spawn(sh2.clone(), None, &Opts { script: b"timeout 0.1 sh -c 'sleep 0.04; sleep 0.04; echo A'", ..Opts::default() })
+        .map_err(|e| std::format!("{e:?}"))?;
+    let mut fb = Fiber::spawn(sh2.clone(), None, &Opts { script: b"sleep 5; echo B", ..Opts::default() })
+        .map_err(|e| std::format!("{e:?}"))?;
+    let Step::Host { epoch: ea, req: HostReq::Sleep(40) } = (loop {
+        match fa.run(1) { Step::OutOfFuel => {} s => break s }
+    }) else { return Err(String::from("expected sleep 40")); };
+    let Step::Host { epoch: eb, req: HostReq::Sleep(5000) } = (loop {
+        match fb.run(1) { Step::OutOfFuel => {} s => break s }
+    }) else { return Err(String::from("expected sleep 5000")); };
+    let mut sb = fb.resume(eb, Outcome::Completed).map_err(|e| std::format!("{e:?}"))?;
+    let rb = loop {
+        match sb {
+            Step::Done(r) => break r, Step::OutOfFuel => sb = fb.run(1), Step::Host { .. } => return Err(String::from("b host")),
+        }
+    };
+    let mut sa = fa.resume(ea, Outcome::Completed).map_err(|e| std::format!("{e:?}"))?;
+    let ra = loop {
+        match sa {
+            Step::Done(r) => break r, Step::OutOfFuel => sa = fa.run(1),
+            Step::Host { epoch, req: HostReq::Sleep(40) } => sa = fa.resume(epoch, Outcome::Completed).map_err(|e| std::format!("{e:?}"))?,
+            Step::Host { .. } => return Err(String::from("a host")),
+        }
+    };
+    eq_or((collect(&mut fb, rb).out.as_str(), collect(&mut fa, ra).out.as_str()), ("B\n", "A\n"), "concurrent fiber isolation")?;
+
+    let mut fc = Fiber::spawn(sh2, None, &Opts { script: b"timeout 10 sleep 10", ..Opts::default() })
+        .map_err(|e| std::format!("{e:?}"))?;
+    let Step::Host { epoch: ec, req: HostReq::Sleep(10_000) } = (loop {
+        match fc.run(1) { Step::OutOfFuel => {} s => break s }
+    }) else { return Err(String::from("expected sleep 10000")); };
+    let cr = fc.cancel(CancelReason::Deadline);
+    eq_or((cr.status, cr.exit), (Status::Deadline, 124), "cancel deadline")?;
+    eq_or(fc.resume(ec, Outcome::Completed).err(), Some(CallError::BadState), "stale resume after cancel")?;
+
+    crate::mem::testing::reset(CEIL);
+    let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
+    let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?, &meta).map_err(|(_, e)| std::format!("{e:?}"))?;
+    vfs.mount_host(b"/m", 1).map_err(|e| std::format!("{e:?}"))?;
+    let cfg = Config { profile: 1, grants: G_HOST_FS, env: &[(b"PATH", b"/usr/bin:/bin", true)], ..Config::default() };
+    let sh3 = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?, &meta).map_err(|_| String::from("sh3"))?;
+    let mut fh = Fiber::spawn(sh3, None, &Opts { script: b"timeout 1 sh -c 'echo hok' > /m/out; echo $?", ..Opts::default() })
+        .map_err(|e| std::format!("{e:?}"))?;
+    let (mut wrote, mut step) = (Vec::new(), fh.run(1));
+    let rh = loop {
+        match step {
+            Step::Done(r) => break r, Step::OutOfFuel => step = fh.run(1),
+            Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                let mut rep = Vec::new();
+                for op in ops.as_slice() {
+                    if let BatchOp::WriteFile { data, .. } = op { wrote.extend_from_slice(data); }
+                    rep.push(Ok(BatchOk::None));
+                }
+                step = fh.resume(epoch, Outcome::Fs(&HostList(rep))).map_err(|e| std::format!("{e:?}"))?;
+            }
+            Step::Host { .. } => return Err(String::from("unexpected host op")),
+        }
+    };
+    eq_or((collect(&mut fh, rh).out.as_str(), wrote.as_slice()), ("0\n", b"hok\n".as_slice()), "host flush")
 }

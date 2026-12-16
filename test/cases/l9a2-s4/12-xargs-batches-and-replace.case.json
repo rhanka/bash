@@ -1,0 +1,42 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s4/12-xargs-batches-and-replace",
+  "steps": [
+    {
+      "script": "printf 'one   two\\nthree\\n' | xargs"
+    },
+    {
+      "script": "printf '' | xargs echo NEVER; echo \"e1:$?\"; printf '  \\t\\n ' | xargs echo NEVER; echo \"e2:$?\""
+    },
+    {
+      "script": "printf '' | xargs -r echo NEVER; printf '' | xargs --no-run-if-empty echo NEVER; printf 'a\\0' | xargs -0 -r printf '[%s]'"
+    },
+    {
+      "script": "printf '1 2 3 4 5' | xargs -n 2 printf '[%s,%s,%s]\\n' FIX; echo ---; printf '1 2 3' | xargs -n 10 echo; echo ---; printf '1 2 3 4' | xargs -n 2 -n 3 echo"
+    },
+    {
+      "script": "printf 'alpha\\nbeta\\n' | xargs -I {} printf '<{}:{}>\\n'"
+    },
+    {
+      "script": "printf 'a b\\nc d\\n' | xargs -I X echo pre-X-mid-X; echo ---; printf 'a b\\nc d\\n' | xargs -d '\\n' -I X echo pre-X-mid-X"
+    },
+    {
+      "script": "printf 'one\\ntwo\\n' | xargs -d '\\n' -I {} echo fixed-only"
+    },
+    {
+      "script": "printf 'echo\\n' | xargs -I CMD CMD ok; printf 'x\\ny\\nz\\n' | xargs -n 2 -I {} echo {}; printf 'x\\ny\\nz\\n' | xargs -I {} -n 2 echo {}"
+    },
+    {
+      "script": "printf 'a\\nb\\n' | xargs -I R1 -I R2 echo R1:R2"
+    }
+  ],
+  "tags": [
+    "s4",
+    "xargs"
+  ],
+  "title": "xargs default command, empty/no-run, -r aliases, -n batching and -I replacement priority"
+}

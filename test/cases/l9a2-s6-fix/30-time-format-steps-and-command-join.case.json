@@ -1,0 +1,29 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s6-fix/30-time-format-steps-and-command-join",
+  "steps": [
+    {
+      "script": "\"time\" -f '%M' true 1234567890; echo \"m=$?\""
+    },
+    {
+      "script": "\"time\" -f 'a%%Cb%C' echo hi"
+    },
+    {
+      "script": "\"time\" -f '%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|%e%M|' sleep 0.5"
+    },
+    {
+      "script": "\"time\" -o out/steps.txt -f '%M%M%M%M%M%M%M%M%M%M%M%M%M%M%M%M:%C' sleep 0.25; cat out/steps.txt"
+    },
+    {
+      "script": "\"time\" -a -o out/steps.txt -f '%C' echo more; cat out/steps.txt"
+    }
+  ],
+  "tags": [
+    "s6-fix",
+    "time"
+  ],
+  "title": "time renders long formats in bounded steps and joins the command line only for %C"
+}
