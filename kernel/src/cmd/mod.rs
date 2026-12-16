@@ -532,8 +532,9 @@ impl VfsAccess {
                 if !auto_parents && matches!(vfs.op(Op::Exists(parent)), Ok(Ok_::Flag(false))) {
                     return Ok(err(Code::NotFound));
                 }
-                let offset = if append { None } else { Some(0) };
-                vfs.op_detailed(Op::WriteFile { path: a, data: &self.data, offset, truncate: !append, mode, mtime_ms })
+                // No explicit offset: a whole write here is a redirection, so it refuses to
+                // replace a directory (an empty or `.`-like redirect target stays a directory).
+                vfs.op_detailed(Op::WriteFile { path: a, data: &self.data, offset: None, truncate: !append, mode, mtime_ms })
             }
             _ => vfs.op_detailed(self.op(a, b)),
         })
