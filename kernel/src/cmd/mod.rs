@@ -7,7 +7,8 @@ use crate::mem::{Budget, KBox, KBytes, KChunks, KVec, MemError, MemResult};
 use crate::util::bytes_in;
 use crate::util::Env;
 
-// jq core (lot L15a-1): test-only linkage until S10 registers the command, so it may stay unused.
+// jq core (lot L15a-1): compiled for tests only until S10 registers the command.
+#[cfg(test)]
 #[allow(dead_code)]
 pub(crate) mod jq_core;
 pub(crate) mod sed_core;
