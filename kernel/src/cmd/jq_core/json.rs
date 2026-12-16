@@ -297,4 +297,39 @@ impl Parser<'_> {
             Some(v) => Ok(v),
             None => Err(fail_pos(self.src, self.base, start, b"Unexpected number", budget)),
         }
-    }}
+    }
+
+    fn literal(&mut self, word: &[u8], value: Value, budget: &Budget) -> Result<Value, QueryFail> {
+        if self.src.get(self.pos..self.pos + word.len()) == Some(word) {
+            self.pos += word.len();
+            return Ok(value);
+        }
+        Err(self.token(budget))
+    }
+
+    /// Reads one complete scalar value; the container continuation lands with the container parser.
+    fn open(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Value, QueryFail> {
+        self.ws();
+        let Some(&b) = self.src.get(self.pos) else {
+            let budget = values.budget();
+            return Err(fail_pos(self.src, self.base, self.pos, b"Unexpected end of JSON input", budget));
+        };
+        match b {
+            b'"' => Ok(Value::Text(self.string(values, meter)?)),
+            b't' => self.literal(b"true", Value::Bool(true), values.budget()),
+            b'f' => self.literal(b"false", Value::Bool(false), values.budget()),
+            b'n' => self.literal(b"null", Value::Null, values.budget()),
+            b'-' | b'0'..=b'9' => Ok(Value::Num(self.number(values.budget())?)),
+            _ => Err(self.token(values.budget())),
+        }
+    }
+
+    fn parse(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Value, QueryFail> {
+        let value = self.open(values, meter)?;
+        if self.pos < self.end {
+            let budget = values.budget();
+            return Err(fail_pos(self.src, self.base, self.pos, b"Unexpected non-whitespace character after JSON", budget));
+        }
+        Ok(value)
+    }
+}
