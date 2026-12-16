@@ -63,3 +63,29 @@ this branch; S1–S9 have test-only linkage and the shipped core must not grow.
 Recorded-case replay is not on this branch: the three `.case.json`/`.snap.json` documents are JSON
 objects holding arrays, so replaying them needs the container decoder of S1b. The scalar stream
 diagnostics they pin are asserted byte for byte in `jq_core::tests::stream_diagnostics` instead.
+
+## Slice S1b — container decoding (stacked on S1a)
+
+`feat/l15a1-s1b` closes slice S1 at the seam the spec names: everything below is stacked on S1a and
+adds the container half.
+
+- **Added paths**: `test/cases/l15a1-s1/**` (cases 01–03 and their snapshots). The forbidden and
+  conditional paths of S1a are unchanged; no exception was raised.
+- **Value model**: `Value::Array`/`Value::Object`, the budgeted array and object pools, canonical
+  index keys and the observation order of object keys (§4.1).
+- **Meter**: one charge per decoded member (`maxQueryElements`, `maxArrayElements`) and one per open
+  container (`maxQueryDepth`), reserved before the growth they cover.
+- **Parser**: `Frame` stack, property names, array and object continuations; nesting never reaches
+  the Rust stack.
+- **Reader**: container roots through their balanced closer, with the mismatched-delimiter and
+  unclosed-root diagnostics.
+- **Proof**: the three recorded cases replayed step by step. The S1a note that they need containers
+  no longer applies: the case and snapshot documents are decoded by this branch's own decoder.
+
+## Plan / Todo (S1b)
+
+- [x] **Lot 4 — Containers**: pools, meter charges, explicit stack, balanced roots.
+- [x] **Lot 5 — Recorded evidence**: cases 01–03 replayed natively; value order and iterative nesting
+  pinned directly.
+- [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
+  `node --test test/l1b-exec.test.mjs test/l2.test.mjs test/size-gate.test.mjs`, 0 B core delta.
