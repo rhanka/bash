@@ -1,29 +1,33 @@
 //! Query evaluation (L15a-1 §5.4): one continuation stack over the node arena. A selector materialises
-//! the base stream it needs in its own frame, so no filter or value depth reaches the Rust stack and
-//! every result stays a value ID of the one pool. S3a evaluates the selectors that take no key of their
-//! own; S3b adds the index and the slice, whose key and bounds are streams.
+//! the child streams it needs in its own frame, so no filter or value depth reaches the Rust stack and
+//! every result stays a value ID of the one pool.
 use super::json::build;
 use super::query::{Node, Program};
 use super::render::{Style, Writer};
-use super::value::{TextId, Value, Values};
+use super::value::{scalar, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
 /// The phase of a frame whose value is complete.
 const DONE: u8 = 255;
 
-/// One node being evaluated: its input, the child stream it collected, and the values it builds.
+/// One node being evaluated: its input, the child streams it collected, and the value it builds.
 struct Frame {
     node: u32,
     input: Value,
     phase: u8,
+    cur: Value,
+    start: f64,
+    i: usize,
+    j: usize,
     lists: KVec<KVec<Value>>,
     acc: KVec<Value>,
 }
 
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
-        Frame { node, input, phase: 0, lists: KVec::new_in(budget), acc: KVec::new_in(budget) }
+        let lists = KVec::new_in(budget);
+        Frame { node, input, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, lists, acc: KVec::new_in(budget) }
     }
 }
 
@@ -34,7 +38,62 @@ pub(crate) struct Eval {
     budget: Budget,
     items: KVec<Value>,
     keys: KVec<TextId>,
+    text: KVec<u8>,
     chunks: KChunks,
+}
+
+/// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
+/// base cannot carry.
+fn get(values: &Values, base: Value, index: Value) -> Value {
+    match (base, index) {
+        (Value::Object(id), Value::Text(key)) => values.object_get(id, key).unwrap_or(Value::Null),
+        (Value::Array(id), Value::Num(num)) => element(values.array(id), num).unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+/// The element `num` names, negatives from the end, past either end nothing.
+fn element(items: &[Value], num: f64) -> Option<Value> {
+    let at = num.trunc();
+    let len = items.len() as f64;
+    let at = if at < 0.0 { at + len } else { at };
+    if !at.is_finite() || at < 0.0 || at >= len {
+        return None;
+    }
+    items.get(at as usize).copied()
+}
+
+/// An explicit slice bound as a number: null and false are 0, true is 1, a numeric string is its value
+/// and anything else has no offset (§5.4).
+fn bound(values: &Values, value: Value) -> f64 {
+    match value {
+        Value::Num(num) if !num.is_nan() => num,
+        Value::Bool(true) => 1.0,
+        Value::Text(id) => crate::num::parse_f64_strict(values.text(id)).unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+/// The half-open window `[start, end)` of `len` units: a negative start gains the length before it is
+/// floored, a negative stop never does, the stop is ceiled and both clamp into the collection (§5.4).
+fn span(start: f64, end: f64, len: usize) -> (usize, usize) {
+    let full = len as f64;
+    let low = start.floor();
+    let low = if low < 0.0 { low + full } else { low };
+    let high = end.ceil();
+    let high = if high < 0.0 { high + full } else { high };
+    let from = clamp(low, full);
+    (from, clamp(high, full).max(from))
+}
+
+fn clamp(at: f64, len: f64) -> usize {
+    if at.is_nan() || at <= 0.0 {
+        0
+    } else if at >= len {
+        len as usize
+    } else {
+        at as usize
+    }
 }
 
 /// The jq kind name a diagnostic spells.
@@ -49,6 +108,34 @@ fn kind(value: Value) -> &'static [u8] {
     }
 }
 
+/// The code unit at `index` of the scalar `cp` (one unit, or half of a pair).
+fn unit_of(cp: u32, index: usize) -> u32 {
+    if index == 0 || cp < 0x10000 {
+        return cp;
+    }
+    0xDC00 + ((cp - 0x10000) & 0x3FF)
+}
+
+/// One code unit appended in WTF-8, so an isolated surrogate survives a slice (§4.1).
+fn put_unit(unit: u32, out: &mut KVec<u8>) -> Result<(), QueryFail> {
+    let bytes = if unit < 0x80 {
+        [unit as u8, 0, 0]
+    } else if unit < 0x800 {
+        [0xC0 | (unit >> 6) as u8, 0x80 | (unit & 0x3F) as u8, 0]
+    } else {
+        [0xE0 | (unit >> 12) as u8, 0x80 | ((unit >> 6) & 0x3F) as u8, 0x80 | (unit & 0x3F) as u8]
+    };
+    let len = if unit < 0x80 {
+        1
+    } else if unit < 0x800 {
+        2
+    } else {
+        3
+    };
+    out.try_extend_from_slice(bytes.get(..len).unwrap_or_default())?;
+    Ok(())
+}
+
 impl Eval {
     pub(crate) fn new(budget: &Budget) -> Eval {
         Eval {
@@ -57,9 +144,11 @@ impl Eval {
             budget: budget.clone(),
             items: KVec::new_in(budget),
             keys: KVec::new_in(budget),
+            text: KVec::new_in(budget),
             chunks: KChunks::new_in(budget),
         }
     }
+
 
     fn len(&self, which: usize) -> usize {
         self.current.lists.as_slice().get(which).map_or(0, KVec::len)
@@ -68,6 +157,7 @@ impl Eval {
     fn get(&self, which: usize, at: usize) -> Option<Value> {
         self.current.lists.as_slice().get(which).and_then(|l| l.as_slice().get(at)).copied()
     }
+
 
     fn acc(&mut self, value: Value) -> Result<(), QueryFail> {
         self.current.acc.try_push(value)?;
@@ -78,11 +168,13 @@ impl Eval {
         self.current.phase = phase;
     }
 
+
     fn emit(&mut self, value: Value) -> Result<(), QueryFail> {
         self.acc(value)?;
         self.phase(DONE);
         Ok(())
     }
+
 
     /// Pushes the frame of `node` on `input` and moves this one to the phase that reads its stream.
     fn spawn(&mut self, node: u32, input: Value) -> Result<(), QueryFail> {
@@ -181,6 +273,7 @@ impl Eval {
         })
     }
 
+
     /// The compact rendering of a value, through the one writer, into a diagnostic part.
     fn compact(&mut self, values: &Values, value: Value, meter: &mut Meter) -> Result<KVec<u8>, QueryFail> {
         self.chunks.clear();
@@ -200,7 +293,6 @@ impl Eval {
         }
         Ok(out)
     }
-
     /// Every result of `root` on `input`, in order, through the explicit stack.
     pub(crate) fn run(
         &mut self,
@@ -233,6 +325,7 @@ impl Eval {
                 Node::Identity => self.emit(input)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
+
                 Node::Field { base, name } => {
                     if phase == 0 {
                         self.spawn(base, input)?;
@@ -260,7 +353,9 @@ impl Eval {
                     }
                     self.phase(DONE);
                 }
+
             }
         }
     }
 }
+
