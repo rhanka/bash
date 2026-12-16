@@ -47,6 +47,9 @@
     },
     {
       "script": "echo regexneg:; find . -maxdepth 1 ! -regex 'dir'; echo ---; find . -regex '[^a]' -maxdepth 1; echo ---; find . -regex 'b\\.txt|axy' -maxdepth 1; echo ---; find . -regex 'B\\.TXT' -iregex 'b\\.txt' -maxdepth 1"
+    },
+    {
+      "script": "echo closer:; printf x > ']'; printf x > '['; printf x > 'a]'; printf x > '!'; printf x > ']]'; find . -maxdepth 1 -name '[]]'; echo rc=$?; find . -maxdepth 1 -name '[^]]'; echo ---; find . -maxdepth 1 -iname '[]]'; echo ---; find . -path './[]]'; echo ---; find . -maxdepth 1 -name '[!]]'; echo ---; find . -maxdepth 1 -name '[]]]'; echo ---; find . -maxdepth 1 -name '[]a]'; echo ---; find . -maxdepth 1 -name '[a]]'; echo ---; find . -maxdepth 1 -name '[]-a]'; echo ---; find . -maxdepth 1 -name '[z-]'; echo ---; find . -maxdepth 1 -name '[!-a]'; echo ---; find . -maxdepth 1 -name '[]-]'; echo ---; find . -maxdepth 1 -name '[[]]'; echo ---; find . -maxdepth 1 -name '[]'; echo rc=$?; find . -maxdepth 1 -name '[a-'; echo rc=$?; find . -maxdepth 1 -name '[z-a]'; echo rc=$?; find . -maxdepth 1 -regex '[]]'; echo rc=$?"
     }
   ],
   "tags": [
