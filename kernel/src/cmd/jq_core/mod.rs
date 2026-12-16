@@ -6,7 +6,7 @@ pub(crate) mod value;
 mod tests;
 
 pub(crate) use json::{JsonMode, Reader};
-pub(crate) use value::{TextId, Value, Values};
+pub(crate) use value::{ArrayId, ObjectId, TextId, Value, Values};
 
 use crate::fiber::{Fail, BYTE_CHUNK};
 use crate::limits::Resolved;
