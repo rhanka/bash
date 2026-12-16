@@ -78,9 +78,11 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   form is born only in the compgen wordlist tokeniser (`push_lone_surrogate`);
   every escape-decoding creation point bears decoded bytes as Latin-1 scalars
   instead of raw bytes (ANSI-C `flush_byte_run`, printf format and `%b`, awk
-  escapes, and `echo -e` since round five), and custom-command byte output is
-  recovered the same way at every in-kernel byte store, not only at a pipe
-  destination (round six, `write_fd_slow`), so a raw `F5 80`–`F5 9F` pattern
+  escapes), and custom-command byte output is recovered the same way in a chunk
+  holding the sentinel pattern at every in-kernel byte store, not only at a pipe
+  destination (round six, `write_fd_slow`; the CI fix below narrows both this and
+  the round-five `echo -e` bearing to sentinel-pattern chunks and triples only,
+  with every ordinary byte passing unchanged), so a raw `F5 80`–`F5 9F` pattern
   made from escape text, variables, env, args or captured custom output decodes
   per byte (`F5 98 81` counts 6), never as a surrogate. Round six also gives a
   generated half the byte form a reference encoder substitutes for an unpaired
@@ -231,3 +233,25 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   through the shared `Fiber::sort_kbytes` (`rules.r1` 51 -> 44) and two
   allocation-failure paths no longer need their own drop glue (`rules.r10`
   268 -> 266). No ceiling was raised and `size-budget.json` is untouched.
+
+## PR #138 CI-fix follow-up (round-six raw-byte regression)
+
+- Close the CI failure on `l2/echo-escapes-bytes` (expected `é|é|A`, actual
+  `Ã©|Ã©|A`): the round-five `echo -e` bearing and the round-six unconditional
+  `recover_latin1` re-encoded ordinary bytes. Escape-decoded bytes and host byte
+  output now reach stdout, files and pipes unchanged, as in main; textualisation
+  applies only where the sentinel pattern can appear (an `echo -e` sentinel
+  triple, a host chunk holding the pattern in `write_fd_slow`). The round-six
+  sink encoders (`encode_surrogates` at file writes, here-doc/here-string bodies
+  and the pipeline handoff) are unchanged, so a generated half still takes the
+  `U+FFFD` byte form there and the reviewer file round-trip
+  (`rawb > f; v=$(cat f); echo "$v"`) keeps its round-six result.
+- Record the one remaining snapshot difference as `DIVERGENCES.md` V105 with a
+  `test/parity/exclusions.json` case entry: the `l6b1-r5` step-5 script also runs
+  `printf` with the identical hex pair and expects that pair borne per byte,
+  where the kernel (and the committed `l2` snapshots) render the scalar.
+  V104's four residuals are unchanged by this narrowing.
+- Allow `kernel/src/cmd/echo.rs`, `kernel/src/fiber.rs`,
+  `kernel/src/fiber/fdio.rs` and `kernel/src/fiber/tests.rs` (raw-byte bearing
+  plus its native test, under `BR06b1-EX3` as narrowed above),
+  `DIVERGENCES.md` (V105 row) and `test/parity/exclusions.json` (V105 entry).
