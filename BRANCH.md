@@ -63,3 +63,6 @@ this branch; S1–S9 have test-only linkage and the shipped core must not grow.
 Recorded-case replay is not on this branch: the three `.case.json`/`.snap.json` documents are JSON
 objects holding arrays, so replaying them needs the container decoder of S1b. The scalar stream
 diagnostics they pin are asserted byte for byte in `jq_core::tests::stream_diagnostics` instead.
+
+Review round r1 (#203 finding 1): the stream-boundary excerpt counts UTF-16 units and now cuts an astral
+scalar at the tenth unit, keeping the lone high surrogate just-bash keeps; pinned in `stream_diagnostics`.

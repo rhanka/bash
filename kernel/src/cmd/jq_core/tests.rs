@@ -93,7 +93,7 @@ fn text_payloads() -> T {
 
 #[test]
 fn stream_diagnostics() -> T {
-    let cases: [(&[u8], &[u8]); 7] = [
+    let cases: [(&[u8], &[u8]); 9] = [
         (b"01", b"Unexpected number in JSON at position 1 (line 1 column 2)"),
         (b"1.", b"Unterminated fractional number in JSON at position 2 (line 1 column 3)"),
         (b"1e", b"Exponent part is missing a number in JSON at position 2 (line 1 column 3)"),
@@ -101,6 +101,10 @@ fn stream_diagnostics() -> T {
         (b"+1", b"Invalid JSON at position 0: unexpected '+1'"),
         (b"1,2", b"Invalid JSON at position 1: unexpected ',2'"),
         (b"1\nz abc", b"Invalid JSON at position 2: unexpected 'z'"),
+        // The ten-unit boundary counts UTF-16 units and may cut an astral scalar in two (just-bash
+        // keeps the lone high surrogate; a whole pair at unit eight stays whole).
+        (b"zzzzzzzzz\xF0\x9F\x98\x80zz", b"Invalid JSON at position 0: unexpected 'zzzzzzzzz\xED\xA0\xBD'"),
+        (b"zzzzzzzz\xF0\x9F\x98\x80zz", b"Invalid JSON at position 0: unexpected 'zzzzzzzz\xF0\x9F\x98\x80'"),
     ];
     for (src, want) in cases {
         ok(parse_error(src)?.as_slice() == want, "recorded diagnostic")?;

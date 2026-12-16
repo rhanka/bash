@@ -82,8 +82,10 @@ fn position(src: &[u8], base: usize, at: usize) -> (u64, u64, u64) {
     (units, line, column)
 }
 
-/// Up to ten code units from `at`, through the first whitespace (§5.2 stream boundary).
-fn excerpt(src: &[u8], at: usize) -> &[u8] {
+/// Up to ten code units from `at`, through the first whitespace (§5.2 stream boundary). The boundary
+/// is counted in UTF-16 units, so it may cut an astral scalar in two: the slice then stops before it
+/// and the split carries the high surrogate just-bash keeps.
+fn excerpt(src: &[u8], at: usize) -> (&[u8], Option<u32>) {
     let mut end = at;
     let mut taken = 0u64;
     while end < src.len() && taken < 10 {
@@ -91,10 +93,13 @@ fn excerpt(src: &[u8], at: usize) -> &[u8] {
         if ws_cp(cp) {
             break;
         }
+        if taken + if cp >= 0x10000 { 2 } else { 1 } > 10 {
+            return (src.get(at..end).unwrap_or(&[]), Some(0xD800 + ((cp - 0x10000) >> 10)));
+        }
         taken += if cp >= 0x10000 { 2 } else { 1 };
         end += len;
     }
-    src.get(at..end).unwrap_or(&[])
+    (src.get(at..end).unwrap_or(&[]), None)
 }
 
 /// One scalar of valid UTF-8 at `pos`; the scanner's source is always valid UTF-8.
@@ -451,11 +456,15 @@ impl Reader {
     fn invalid(&self, start: usize, budget: &Budget) -> QueryFail {
         let src = self.src.as_slice();
         let units = position(src, 0, start).0;
+        let (head, split) = excerpt(src, start);
         build(budget, |p| {
             p.bytes(b"Invalid JSON at position ")?;
             p.number(units)?;
             p.bytes(b": unexpected '")?;
-            p.bytes(excerpt(src, start))?;
+            p.bytes(head)?;
+            if let Some(high) = split {
+                push_cp(&mut p.out, high)?;
+            }
             p.bytes(b"'")
         })
     }
