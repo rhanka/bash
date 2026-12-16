@@ -25,6 +25,7 @@ pub(crate) struct Writer {
     style: Style,
     walk: Walk,
     pending: Option<Value>,
+    colon: bool,
     started: bool,
     text: text::Text,
     indent: emit::Indent,
@@ -38,6 +39,7 @@ impl Writer {
             style,
             walk: Walk::new(budget),
             pending: None,
+            colon: false,
             started: false,
             text: text::Text::new(budget),
             indent: emit::Indent::new(style.tab, budget),
@@ -57,6 +59,9 @@ impl Writer {
         loop {
             if self.text.pending() {
                 self.text.step(values, out, meter)?;
+            } else if self.colon {
+                self.colon = false;
+                emit::put(out, meter, if self.style.compact { b":" } else { b": " })?;
             } else if self.pending.is_some() {
                 self.open(values, meter, out)?;
             } else if !self.advance(values, meter, out)? {
@@ -92,7 +97,7 @@ impl Writer {
                     return emit::put(out, meter, b"[]");
                 }
                 emit::put(out, meter, b"[")?;
-                self.walk.push_array(id)?;
+                self.walk.push_array(id, meter)?;
                 Ok(())
             }
             Value::Object(id) => {
@@ -100,7 +105,7 @@ impl Writer {
                     return emit::put(out, meter, b"{}");
                 }
                 emit::put(out, meter, b"{")?;
-                self.walk.push_object(id, values, self.style.sort, &self.budget)?;
+                self.walk.push_object(id, values, self.style.sort, &self.budget, meter)?;
                 Ok(())
             }
         }
@@ -127,14 +132,13 @@ impl Writer {
                     emit::put(out, meter, b"\n")?;
                     self.indent.write(depth, out, meter)?;
                 }
-                if let Some(key) = key {
-                    self.text.start(key, true, values, out, meter)?;
-                    while self.text.pending() {
-                        self.text.step(values, out, meter)?;
-                    }
-                    emit::put(out, meter, if self.style.compact { b":" } else { b": " })?;
-                }
                 self.pending = Some(value);
+                if let Some(key) = key {
+                    // The key drains one bounded piece per poll, so a long key yields at STAGE like a
+                    // value payload does; the separator follows it in `poll` (§4.1, §7).
+                    self.text.start(key, true, values, out, meter)?;
+                    self.colon = true;
+                }
                 Ok(true)
             }
         }

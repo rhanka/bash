@@ -438,9 +438,16 @@ fn escapes_and_order() -> T {
     let (values, roots) = decode(b"{\"2\":\"a\",\"1\":\"b\",\"x\":\"c\"}")?;
     let Value::Object(id) = roots[0] else { return Err(bad("object")) };
     let mut keys = KVec::new_in(values.budget());
-    values.keys_view(id, true, &mut keys).map_err(|_| bad("keys"))?;
+    let mut meter = Meter::new(caps(&[]), values.budget());
+    values.keys_view(id, true, &mut keys, &mut meter).map_err(|_| bad("keys"))?;
     let sorted: Vec<Vec<u8>> = keys.as_slice().iter().map(|k| values.text(*k).to_vec()).collect();
     ok(sorted == [b"1".to_vec(), b"2".to_vec(), b"x".to_vec()], "sorted view of index keys")?;
+    // The `-S` sort reserves its comparisons, so a crafted object meets `maxWorkUnits` (§7).
+    let mut tight = Meter::new(caps(&[("maxWorkUnits", 1)]), values.budget());
+    match values.keys_view(id, true, &mut keys, &mut tight) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == "maxWorkUnits", "sorted work")?,
+        _ => return Err(bad("the -S sort is not metered")),
+    }
     Ok(())
 }
 
@@ -467,6 +474,14 @@ fn rendering_is_iterative_and_bounded() -> T {
     let (values, roots) = decode(&long)?;
     let (bytes, staged) = render(&values, &roots, compact(), caps(&[])).map_err(|_| bad("long render"))?;
     ok(bytes.len() == 40_003 && staged <= 8_192 + 512, "bounded staging")?;
+    // An object key is spelled in the same bounded pieces, one poll at a time.
+    let mut object = Vec::from(*b"{\"");
+    object.extend(std::iter::repeat(b'x').take(40_000));
+    object.extend_from_slice(b"\":1}");
+    let (values, roots) = decode(&object)?;
+    let (bytes, staged) = render(&values, &roots, compact(), caps(&[])).map_err(|_| bad("long key"))?;
+    ok(bytes.len() == 40_007 && bytes.first() == Some(&b'{') && bytes.get(2) == Some(&b'x'), "bounded key")?;
+    ok(staged <= 8_192 + 512, "key staging is bounded")?;
     Ok(())
 }
 
@@ -480,5 +495,10 @@ fn render_limits_are_typed() -> T {
             _ => return Err(bad(format!("{name}: no typed limit"))),
         }
     }
+    // A refused append stages nothing: the cap is checked on the length it would reach (§7).
+    let budget = values.budget();
+    let mut out = KChunks::new_in(budget);
+    let mut meter = Meter::new(caps(&[("maxOutputSize", 4)]), budget);
+    ok(super::emit::put(&mut out, &mut meter, b"12345").is_err() && out.len() == 0, "no staged overflow")?;
     Ok(())
 }

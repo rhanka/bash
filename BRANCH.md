@@ -139,3 +139,9 @@ owns it. The decided behavior (ASCII `\ud800` in JSON, U+FFFD in raw) is asserte
 
 Review round r1 (carried from S1a and S1b): the excerpt cuts at ten UTF-16 units, `keys_in_order` ranks
 each key once and sorts those ranks under the work meter, and the balanced scan charges depth.
+
+Review round r1 (S2): `keys_sorted` collects the keys once and sorts them in place after `Meter::sort`
+reserves `n log n`, so the `-S` view is metered instead of an unmetered binary insertion; the writer
+charges `maxQueryDepth` before it opens an array or an object frame; a member key now drains one bounded
+piece per poll through its own separator state, and `emit::put` checks the output cap on the length the
+append would reach, so a refused append stages nothing.

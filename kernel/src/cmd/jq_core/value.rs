@@ -170,37 +170,31 @@ impl Values {
     }
 
     /// The keys of `id` in rendering order: `keys_in_order`, or the `-S` lexicographic UTF-16 view.
-    pub(crate) fn keys_view(&self, id: ObjectId, sorted: bool, out: &mut KVec<TextId>) -> MemResult<()> {
+    pub(crate) fn keys_view(
+        &self,
+        id: ObjectId,
+        sorted: bool,
+        out: &mut KVec<TextId>,
+        meter: &mut Meter,
+    ) -> Result<(), QueryFail> {
         if sorted {
-            self.keys_sorted(id, out)
+            self.keys_sorted(id, out, meter)
         } else {
-            self.keys_in_order(id, out)
+            self.keys_in_order(id, out, meter)
         }
     }
 
-    /// The keys of `id` ordered by UTF-16 units (§4.1 `-S`), whatever their shape. Binary insertion
-    /// keeps the comparisons at n log n and the moves inside one `copy_within` per key.
-    fn keys_sorted(&self, id: ObjectId, out: &mut KVec<TextId>) -> MemResult<()> {
+    /// The keys of `id` ordered by UTF-16 units (§4.1 `-S`), whatever their shape: one in-place sort of
+    /// the collected keys compares `n log n` times, moves nothing but a swap, and reserves its work
+    /// before it starts, so a crafted object meets `maxWorkUnits` instead of running unmetered (§7).
+    fn keys_sorted(&self, id: ObjectId, out: &mut KVec<TextId>, meter: &mut Meter) -> Result<(), QueryFail> {
         out.clear();
         let Some(map) = self.objects.as_slice().get(id.0 as usize) else { return Ok(()) };
         for (key, _) in map.iter() {
             out.try_push(*key)?;
         }
-        for i in 1..out.len() {
-            let key = out.as_slice()[i];
-            let (mut lo, mut hi) = (0usize, i);
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                if text_cmp(self.text(out.as_slice()[mid]), self.text(key)) == Ordering::Greater {
-                    hi = mid;
-                } else {
-                    lo = mid + 1;
-                }
-            }
-            let keys = out.as_mut_slice();
-            keys.copy_within(lo..i, lo + 1);
-            keys[lo] = key;
-        }
+        meter.sort(out.len())?;
+        out.as_mut_slice().sort_unstable_by(|a, b| text_cmp(self.text(*a), self.text(*b)));
         Ok(())
     }
 }
