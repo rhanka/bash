@@ -1,0 +1,52 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6-fix/05-signal-expression",
+  "steps": [
+    {
+      "script": "awk 'function f() { exit 3 } function g() { print \"G\"; return 1 } BEGIN { print f() + g(); print \"after\" } END { print \"END\" }' "
+    },
+    {
+      "script": "awk 'function f() { print \"F\"; exit 2 } function g() { print \"G\"; return 1 } BEGIN { x = f() + g() } END { print \"END\" }' "
+    },
+    {
+      "script": "awk 'function f() { next } function g() { print \"G\"; return 1 } { print f() + g() }' ",
+      "stdin": "r1\nr2\n"
+    },
+    {
+      "script": "awk 'function f() { exit 3 } function g() { return 7 } BEGIN { print \"[\" f() \"]\", g() } END { print \"END\" }' "
+    },
+    {
+      "script": "awk 'function f() { exit 3 } function g() { return 7 } BEGIN { x = f() + g() } END { print x }' "
+    },
+    {
+      "script": "awk 'function f() { exit 3 } BEGIN { print \"[\" f() \"]\" } END { print \"END\" }' "
+    },
+    {
+      "script": "awk 'function f() { next } function g() { return 7 } { print \"[\" f() \"]\", g() }' ",
+      "stdin": "r1\nr2\n"
+    },
+    {
+      "script": "awk 'function f() { exit 3 } function g() { return 7 } BEGIN { print f() + g() } END { print \"END\" }' "
+    },
+    {
+      "script": "awk 'function f() { exit 3 } function g() { print \"G\"; return 7 } function h() { print f() + g() } BEGIN { print \"[\" h() \"]\" } END { print \"END\" }' "
+    },
+    {
+      "script": "awk 'function f() { exit 3 } function g() { print \"G\" > \"o9\"; return 7 } BEGIN { print f() + g() } END { print \"END\" }' "
+    },
+    {
+      "script": "cat o9"
+    },
+    {
+      "script": "awk 'function f() { exit 3 } function g() { printf \"G\"; return 7 } BEGIN { print f() + g() } END { print \"END\" }' "
+    },
+    {
+      "script": "awk 'function f() { exit 3 } function g() { print \"G\"; return 7 } BEGIN { printf \"%d\\n\", f() + g() } END { print \"END\" }' "
+    }
+  ],
+  "title": "exit and next inside a call still evaluate the remaining operands of the calling expression"
+}

@@ -1,0 +1,41 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6-fix/06-special-formals",
+  "steps": [
+    {
+      "script": "awk 'function f(NR) { return NR } BEGIN { NR = 5; print f(9), NR }' "
+    },
+    {
+      "script": "awk 'function f(FS) { return FS } BEGIN { FS = \":\"; print f(\"x\"), FS }' "
+    },
+    {
+      "script": "awk 'function f(NF) { return NF } BEGIN { NF = 3; print f(9), NF }' "
+    },
+    {
+      "script": "awk 'function f(ARGC) { return ARGC } BEGIN { print f(9), ARGC }' "
+    },
+    {
+      "script": "awk 'function f(FILENAME) { return FILENAME } BEGIN { print \"[\" f(\"x\") \"]\", \"[\" FILENAME \"]\" }' "
+    },
+    {
+      "script": "awk 'function f(RS) { return RS } BEGIN { RS = \"a\"; print f(\"b\"), RS }' "
+    },
+    {
+      "script": "awk 'function f(CONVFMT) { return CONVFMT } BEGIN { CONVFMT = \"a\"; print f(\"b\"), CONVFMT }' "
+    },
+    {
+      "script": "awk 'function f(NR) { NR[1] = \"X\"; return NR } BEGIN { NR = 5; z[1] = \"z\"; print f(z), z[1], NR }' "
+    },
+    {
+      "script": "awk 'function f(OFS) { return OFS } BEGIN { OFS = \":\"; print f(\"x\"), OFS }' "
+    },
+    {
+      "script": "awk 'function f(NR) { NR = 8; return NR } BEGIN { NR = 5; print f(9), NR }' "
+    }
+  ],
+  "title": "formals named like special variables keep the global special value"
+}
