@@ -57,6 +57,11 @@ test("S6 Group D runtime limits: call depth 47, printf caps 51b, descriptors", a
   const rfd = await pfd.bash.exec("awk 'BEGIN { print \"a\" > \"o1\"; print \"b\" > \"o2\"; print \"c\" > \"o3\"; print \"done\" }'");
   assert.deepEqual([rfd.exitCode, pfd.last.status, pfd.last.limit, rfd.stdout, rfd.stderr],
     [126, "limit-exceeded", "maxFileDescriptors", "", "bash: awk: redirect target limit exceeded (2)\n"]);
+
+  const pw = probed({ maxCallDepth: 4 });
+  const rw = await pw.bash.exec("awk 'function f(n) { return f(n + 1) } BEGIN { print \"w\" > \"o\"; print f(0) }'; echo follow; cat o");
+  assert.deepEqual([rw.exitCode, pw.last.limit, rw.stdout, rw.stderr],
+    [126, "maxCallDepth", "follow\nw\n", "awk: awk: recursion depth exceeded maximum (4)\n"]);
 });
 
 test("S6 calls keep argument and result references balanced over a long loop", async () => {
