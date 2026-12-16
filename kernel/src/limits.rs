@@ -78,6 +78,7 @@ pub const I_WORK_UNITS: usize = 10;
 pub const I_TRAVERSAL_ENTRIES: usize = 19;
 pub const I_TRAVERSAL_DEPTH: usize = 20;
 pub const I_ARRAY_ELEMENTS: usize = 23;
+pub const I_FILE_DESC: usize = 25;
 pub const I_LIVE_BYTES: usize = 26;
 pub const I_INPUT_BYTES: usize = 27;
 pub const I_FS_BYTES: usize = 28;

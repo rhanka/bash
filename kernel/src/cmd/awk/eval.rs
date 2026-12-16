@@ -16,6 +16,8 @@ use core::cmp::Ordering;
 pub(crate) trait Runner {
     fn work(&mut self, u: u64) -> Res<()>;
     fn cov(&mut self, feat: &str) -> Res<()>;
+    /// Resolves one redirect path to its stable filesystem identity.
+    fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Res<()>;
 }
 
 #[derive(Clone, Copy)]
@@ -194,6 +196,9 @@ fn apply_arith(op: BinOp, a: f64, b: f64) -> f64 {
 }
 
 const VIEW_BIT: u32 = 1 << 31;
+
+/// Set in a queued write offset: the write appends instead of truncating.
+pub(crate) const WQ_APPEND: u32 = 1 << 31;
 
 #[derive(Clone, Copy)]
 enum Task {
@@ -1371,6 +1376,41 @@ fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
     Ok(())
 }
 
+/// Materialises one value as a redirect path in an owned buffer.
+#[inline(never)]
+fn path_bytes(st: &mut State, prog: &Program, v: Val) -> Res<KBytes> {
+    let mut out = KBytes::new_in(&st.budget);
+    let s = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, v, &mut st.tmp_a)?;
+    out.try_extend_from_slice(s).map_err(Fail::Mem)?;
+    Ok(out)
+}
+
+/// Queues one write to a redirect target: the first write to a path truncates and every
+/// later one appends (a `close` does not reset that). The path is resolved once, through
+/// the VFS, so aliases of one file share a single target.
+#[inline(never)]
+fn queue_write(st: &mut State, runner: &mut dyn Runner, path: &[u8], data: &[u8], append: bool) -> Res<()> {
+    let mut norm = KBytes::new_in(&st.budget);
+    runner.norm(path, &mut norm)?;
+    let mut tid = u32::MAX;
+    for i in 0..st.targets.len() {
+        if st.targets[i].as_slice() == norm.as_slice() { tid = i as u32; break; }
+    }
+    // A path already in `targets` has been written: later writes append.
+    let append = append || tid != u32::MAX;
+    if tid == u32::MAX {
+        if st.targets.len() as u64 >= st.limits.max_fd {
+            return Err(super::cmd_limit(&st.budget, b"redirect target", st.limits.max_fd, "maxFileDescriptors"));
+        }
+        tid = st.targets.len() as u32;
+        st.targets.try_push(norm).map_err(Fail::Mem)?;
+    }
+    let start = u32::try_from(st.wbuf.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
+    if start >= WQ_APPEND { return Err(super::cmd_limit(&st.budget, b"redirect target", u64::from(WQ_APPEND), "maxFileSystemBytes")); }
+    st.wbuf.try_extend_from_slice(data).map_err(Fail::Mem)?;
+    st.wq.try_push(pack_u64(tid, start | if append { WQ_APPEND } else { 0 })).map_err(Fail::Mem)
+}
+
 /// Formats one `printf` argument list with the shared formatter.
 #[inline(never)]
 fn fmt_printf(st: &mut State, prog: &Program, runner: &mut dyn Runner, vals: &[Val]) -> Res<KVec<u8>> {
@@ -1447,6 +1487,9 @@ struct NoopRunner;
 impl Runner for NoopRunner {
     fn work(&mut self, _: u64) -> Res<()> { Ok(()) }
     fn cov(&mut self, _: &str) -> Res<()> { Ok(()) }
+    fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Res<()> {
+        out.clear(); out.try_extend_from_slice(path).map_err(Fail::Mem)
+    }
 }
 
 pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])]) -> Res<(i32, KBytes, KBytes)> {

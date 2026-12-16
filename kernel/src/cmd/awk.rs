@@ -2,14 +2,14 @@
 #[path = "awk/mod.rs"]
 pub(crate) mod core;
 
-use self::core::eval::{rel_bytes, RunLimits, Runner, State};
+use self::core::eval::{rel_bytes, RunLimits, Runner, State, WQ_APPEND};
 use self::core::{intern_var_name, parse_program, raw_limit, Caps, Program, VAR_FS};
 use super::support;
 use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
 use crate::limits::{I_INPUT_BYTES, I_STRING_LENGTH};
-use crate::mem::{Budget, KBytes, KChunks, KVec};
+use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
 use ::core::mem::{replace, ManuallyDrop};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "awk", kind: CommandKind::Standard, flags: &["-F", "-v"], start }];
@@ -20,12 +20,12 @@ enum Phase { Begin, Open, Records, End, Flush }
 
 struct Owned {
     args: KVec<KBytes>, v_ixs: KVec<u32>, opt_buf: KBytes, line_buf: KBytes,
-    cur_src: KChunks, read: Option<VfsAccess>, prog: Program, st: State,
+    cur_src: KChunks, read: Option<VfsAccess>, wfile: Option<VfsAccess>, prog: Program, st: State,
 }
 
 struct Frame {
     owned: ManuallyDrop<Owned>, phase: Phase, op_ix: usize, chunk_ix: usize, chunk_off: usize,
-    rem_input: u64, max_input: u64, max_str: u64, written: usize, code: i32, err_sent: bool,
+    rem_input: u64, max_input: u64, max_str: u64, written: usize, wq_ix: usize, code: i32, err_sent: bool,
 }
 
 impl Frame {
@@ -34,7 +34,7 @@ impl Frame {
         let o = &mut *self.owned;
         o.args.clear(); o.args.shrink_to_fit(); o.v_ixs.clear(); o.v_ixs.shrink_to_fit();
         for b in [&mut o.opt_buf, &mut o.line_buf] { rel_bytes(b); }
-        o.cur_src.clear(); o.read = None; o.prog.release(); o.st.release();
+        o.cur_src.clear(); o.read = None; o.wfile = None; o.prog.release(); o.st.release();
     }
 }
 
@@ -108,6 +108,11 @@ fn parse_cli(
 impl Runner for CmdCtx<'_> {
     fn work(&mut self, u: u64) -> Result<(), Fail> { self.charge_work(u) }
     fn cov(&mut self, f: &str) -> Result<(), Fail> { self.hit_coverage(f) }
+    fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+        let p = self.vfs().resolve(self.cwd(), path).map_err(|_| Fail::Mem(MemError::Ceiling))?;
+        out.clear();
+        out.try_extend_from_slice(&p).map_err(Fail::Mem)
+    }
 }
 
 #[inline(never)]
@@ -131,10 +136,10 @@ pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll,
     let mut frame = Frame {
         owned: ManuallyDrop::new(Owned {
             args, v_ixs, opt_buf: KBytes::new_in(&b), line_buf: KBytes::new_in(&b),
-            cur_src: KChunks::new_in(&b), read: None, prog: Program::empty(&b), st: State::idle(&b),
+            cur_src: KChunks::new_in(&b), read: None, wfile: None, prog: Program::empty(&b), st: State::idle(&b),
         }),
         phase: Phase::Begin, op_ix: pix + 1, chunk_ix: 0, chunk_off: 0,
-        rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, code: 0, err_sent: false,
+        rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, wq_ix: 0, code: 0, err_sent: false,
     };
     match parse_and_init(ctx, &b, &mut frame, pix, fs_arg) {
         Ok(Some(p)) => { frame.release_all(); Ok(p) }
@@ -200,7 +205,14 @@ impl Frame {
                         Ok(None)
                     }
                     Err(Code::TooLarge) => Err(self.input_limit(&ctx.live_budget())),
-                    Err(_) => { o.st.out.clear(); Ok(Some(err_done(ctx, &[b"awk: ", o.args[self.op_ix].as_slice(), b": No such file or directory\n"])?)) }
+                    Err(_) => {
+                        // Keep the writes this run already queued, drop the AWK stdout.
+                        let parts = [b"awk: ".as_slice(), o.args[self.op_ix].as_slice(), b": No such file or directory\n"];
+                        o.st.out.clear(); o.st.err_msg.clear();
+                        for s in parts { o.st.err_msg.try_extend_from_slice(s).map_err(Fail::Mem)?; }
+                        self.code = 1; self.phase = Phase::Flush;
+                        Ok(None)
+                    }
                     _ => Ok(Some(CmdPoll::Done(1))),
                 }
             }
@@ -253,6 +265,32 @@ impl Frame {
             Err(e) => { drop(cur); Err(e) }
         }
     }
+    /// Applies the queued redirect writes, one `VfsAccess` at a time. A write that the
+    /// VFS refuses is dropped: the statement itself has already succeeded.
+    #[inline(never)]
+    fn flush_writes(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if self.owned.wfile.is_none() {
+                let access = {
+                    let o = &*self.owned;
+                    let Some(&entry) = o.st.wq.get(self.wq_ix) else { return Ok(None) };
+                    let start = (entry as u32 & !WQ_APPEND) as usize;
+                    // Writes are queued in one append-only buffer, so each slice ends
+                    // where the next one starts.
+                    let end = o.st.wq.get(self.wq_ix + 1).map_or(o.st.wbuf.len(), |n| (*n as u32 & !WQ_APPEND) as usize);
+                    let data = o.st.wbuf.as_slice().get(start..end).unwrap_or_default();
+                    let path = o.st.targets[(entry >> 32) as usize].as_slice();
+                    VfsAccess::write_all(ctx, path, data, entry as u32 & WQ_APPEND != 0, true, None, None).map_err(Fail::Mem)?
+                };
+                self.owned.wfile = Some(access);
+            }
+            let Some(r) = self.owned.wfile.as_mut() else { return Ok(None) };
+            match r.poll(ctx, outcome.take())? {
+                VfsPoll::Pending(p) => return Ok(Some(p)),
+                VfsPoll::Ready(reply) => { self.owned.wfile = None; self.wq_ix += 1; drop(reply); }
+            }
+        }
+    }
     #[inline(never)]
     fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         let (b, cov_on) = (ctx.live_budget().clone(), ctx.coverage_enabled());
@@ -283,6 +321,7 @@ impl Frame {
                     self.phase = Phase::Flush;
                 }
                 Phase::Flush => {
+                    if let Some(p) = self.flush_writes(ctx, outcome.take())? { return Ok(p); }
                     let o = &*self.owned;
                     if !self.err_sent {
                         if !ctx.fiber.out_len_ok(o.st.out.len() as u64) || !ctx.fiber.out_len_ok(o.st.err_msg.len() as u64) { return Err(Fail::Output); }
