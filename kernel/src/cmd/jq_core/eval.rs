@@ -41,6 +41,7 @@ pub(crate) struct Eval {
     text: KVec<u8>,
     chunks: KChunks,
     dims: KVec<u32>,
+    merges: KVec<(ObjectId, ObjectId, ObjectId)>,
 }
 
 /// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
@@ -164,6 +165,7 @@ impl Eval {
             text: KVec::new_in(budget),
             chunks: KChunks::new_in(budget),
             dims: KVec::new_in(budget),
+            merges: KVec::new_in(budget),
         }
     }
 
@@ -563,7 +565,8 @@ impl Eval {
         match op {
             Op::Add => self.add(values, left, right, meter),
             Op::Sub => self.sub(values, left, right, meter),
-            Op::Mul | Op::Div | Op::Rem => Ok(Value::Null),
+            Op::Mul => self.mul(values, left, right, meter),
+            Op::Div | Op::Rem => Ok(Value::Null),
         }
     }
 
@@ -574,7 +577,7 @@ impl Eval {
             (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a + b)),
             (Value::Text(a), Value::Text(b)) => self.join_text(values, a, b, meter),
             (Value::Array(a), Value::Array(b)) => self.concat_array(values, a, b, meter),
-            (Value::Object(a), Value::Object(b)) => self.merge(values, a, b, meter),
+            (Value::Object(a), Value::Object(b)) => self.merge(values, a, b, false, meter),
             _ => Ok(Value::Null),
         }
     }
@@ -692,36 +695,133 @@ impl Eval {
         })
     }
 
-    /// `a + b` on objects: one level, the right entry replacing in place and new keys appended (§5.4).
+    /// `*`: numbers multiply, text repeats by a truncated count, objects merge all the way down.
+    fn mul(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match (left, right) {
+            (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a * b)),
+            (Value::Text(id), Value::Num(count)) => self.repeat(values, id, count, meter),
+            (Value::Object(a), Value::Object(b)) => self.merge(values, a, b, true, meter),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// Text repeated `count` times, truncation first: a negative count is null and zero the empty text
+    /// (§5.4); a count with no finite value has no length to charge.
+    fn repeat(&mut self, values: &mut Values, id: TextId, count: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
+        let count = count.trunc();
+        if !count.is_finite() {
+            return Err(self.count_error(values, count, meter));
+        }
+        if count < 0.0 {
+            return Ok(Value::Null);
+        }
+        let times = if count >= f64::from(u32::MAX) { u32::MAX } else { count as u32 };
+        let units = values.units(id).saturating_mul(times as usize);
+        meter.string(units as u64)?;
+        if values.text(id).is_empty() {
+            return Ok(Value::Text(id));
+        }
+        let bytes = values.text(id);
+        self.text.clear();
+        let mut at = 0;
+        while at < times {
+            self.text.try_extend_from_slice(bytes)?;
+            at += 1;
+        }
+        let units = u32::try_from(units).unwrap_or(u32::MAX);
+        Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
+    }
+
+    /// `invalid string repetition count: Infinity` (§5.4).
+    fn count_error(&mut self, values: &Values, count: f64, meter: &mut Meter) -> QueryFail {
+        let shown = match self.number_text(values, count, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        build(values.budget(), |p| {
+            p.bytes(b"invalid string repetition count: ")?;
+            p.bytes(shown.as_slice())
+        })
+    }
+
+    /// A number as a diagnostic spells it: the compact rendering, or the name a nonfinite one takes.
+    fn number_text(&mut self, values: &Values, num: f64, meter: &mut Meter) -> Result<KVec<u8>, QueryFail> {
+        if num.is_finite() {
+            return self.compact(values, Value::Num(num), meter);
+        }
+        let name: &[u8] = if num.is_nan() {
+            b"NaN"
+        } else if num < 0.0 {
+            b"-Infinity"
+        } else {
+            b"Infinity"
+        };
+        let mut out = KVec::new_in(values.budget());
+        out.try_extend_from_slice(name)?;
+        Ok(out)
+    }
+
+    /// `a + b` merges two objects one level, `a * b` every entry that is an object on both sides. Both
+    /// keep the position of a replaced key and walk an explicit list of the pairs still to merge, so no
+    /// value depth reaches the Rust stack (§5.4).
     fn merge(
         &mut self,
         values: &mut Values,
         left: ObjectId,
         right: ObjectId,
+        deep: bool,
         meter: &mut Meter,
     ) -> Result<Value, QueryFail> {
         let out = values.try_object()?;
-        values.keys_in_order(left, &mut self.keys, meter)?;
-        let mut at = 0;
-        while at < self.keys.len() {
-            let key = self.keys.as_slice().get(at).copied();
-            at += 1;
-            let Some(key) = key else { break };
-            let value = values.object_get(left, key).unwrap_or(Value::Null);
-            meter.member(false, 0)?;
-            values.try_set(out, key, value)?;
-        }
-        values.keys_in_order(right, &mut self.keys, meter)?;
-        let mut at = 0;
-        while at < self.keys.len() {
-            let key = self.keys.as_slice().get(at).copied();
-            at += 1;
-            let Some(key) = key else { break };
-            let value = values.object_get(right, key).unwrap_or(Value::Null);
-            meter.member(false, 0)?;
-            values.try_set(out, key, value)?;
+        self.merges.clear();
+        self.merges.try_push((out, left, right))?;
+        while let Some((target, source, over)) = self.merges.pop() {
+            values.keys_in_order(source, &mut self.keys, meter)?;
+            let mut at = 0;
+            while at < self.keys.len() {
+                let key = self.keys.as_slice().get(at).copied();
+                at += 1;
+                let Some(key) = key else { break };
+                let value = values.object_get(source, key).unwrap_or(Value::Null);
+                let other = values.object_get(over, key);
+                self.pair(values, target, key, value, other, deep, meter)?;
+            }
+            values.keys_in_order(over, &mut self.keys, meter)?;
+            let mut at = 0;
+            while at < self.keys.len() {
+                let key = self.keys.as_slice().get(at).copied();
+                at += 1;
+                let Some(key) = key else { break };
+                if values.object_get(source, key).is_some() {
+                    continue;
+                }
+                let value = values.object_get(over, key).unwrap_or(Value::Null);
+                self.pair(values, target, key, value, None, deep, meter)?;
+            }
         }
         Ok(Value::Object(out))
+    }
+
+    /// One entry of a merge: the right value wins unless both sides are objects and the merge is deep.
+    fn pair(
+        &mut self,
+        values: &mut Values,
+        target: ObjectId,
+        key: TextId,
+        left: Value,
+        right: Option<Value>,
+        deep: bool,
+        meter: &mut Meter,
+    ) -> Result<(), QueryFail> {
+        if let (true, Value::Object(a), Some(Value::Object(b))) = (deep, left, right) {
+            let fresh = values.try_object()?;
+            values.try_set(target, key, Value::Object(fresh))?;
+            self.merges.try_push((fresh, a, b))?;
+            return Ok(());
+        }
+        meter.member(false, 0)?;
+        values.try_set(target, key, right.unwrap_or(left))?;
+        Ok(())
     }
 
     /// Every result of `root` on `input`, in order, through the explicit stack.
