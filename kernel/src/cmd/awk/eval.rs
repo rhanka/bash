@@ -1296,13 +1296,16 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
             let r = (|| -> Res<bool> {
                 let (s, strs) = (&mut *st.st, st.prog.strs.as_slice()); s.tmp_rec.clear();
                 // The SUBSEP join: a separator precedes every key but the first.
-                for k in 0..n { for is_sep in [true, false] {
-                    if is_sep && k == 0 { continue; }
-                    let (val, buf) = if is_sep { (s.vars[super::VAR_SUBSEP], &mut s.tmp_b) } else { (vals[base + k], &mut s.tmp_a) };
-                    let sl = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, val, buf)?;
+                for k in 0..n {
+                    if k > 0 {
+                        let sl = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, s.vars[super::VAR_SUBSEP], &mut s.tmp_b)?;
+                        check_str(s.tmp_rec.len().saturating_add(sl.len()), s.limits.max_str, budget)?;
+                        s.tmp_rec.try_extend_from_slice(sl).map_err(Fail::Mem)?;
+                    }
+                    let sl = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, vals[base + k], &mut s.tmp_a)?;
                     check_str(s.tmp_rec.len().saturating_add(sl.len()), s.limits.max_str, budget)?;
                     s.tmp_rec.try_extend_from_slice(sl).map_err(Fail::Mem)?;
-                } }
+                }
                 Ok(s.arr_has(vid, s.tmp_rec.as_slice()))
             })();
             for _ in 0..n { if let Some(v) = vals.pop() { st.st.drop_val(v); } }
