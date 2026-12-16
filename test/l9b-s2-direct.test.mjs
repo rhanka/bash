@@ -107,14 +107,15 @@ test("limits: seq iteration and output, yes caps", async () => {
 });
 
 test("registry: new names, coverage tail and restricted shells", async () => {
-  assert.deepEqual(getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
+  assert.deepEqual(getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.equal(names.length, 373);
+  assert.equal(names.length, 374);
   for (const id of [
     "cmd:flag:bash:-c",
     "cmd:flag:sh:-c",
+    "cmd:flag:time:-p",
     "cmd:flag:timeout:-k",
     "cmd:flag:timeout:-s",
     "cmd:flag:timeout:--preserve-status",

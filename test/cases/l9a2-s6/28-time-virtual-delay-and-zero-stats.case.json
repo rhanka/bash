@@ -1,0 +1,27 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s6/28-time-virtual-delay-and-zero-stats",
+  "steps": [
+    {
+      "script": "time -p sleep 0; echo \"sp=$?\""
+    },
+    {
+      "script": "\"time\" -f '%e|%E|%U|%S|%M|%P|%C' sleep 0; echo \"rf=$?\""
+    },
+    {
+      "script": "\"time\" -v sleep 0; echo \"rv=$?\""
+    },
+    {
+      "script": "{ time sleep 0; echo \"s=$?\"; } 2> t.err; sed 's/\\(real\\t0m0\\.\\)[0-9]\\{3\\}s/\\1XXXs/' t.err; rm t.err"
+    }
+  ],
+  "tags": [
+    "s6",
+    "time"
+  ],
+  "title": "time virtual delay and fixed zero CPU and RSS values"
+}
