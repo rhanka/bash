@@ -1818,6 +1818,10 @@ fn glob_class_error(conv: &[u8]) -> Option<(&'static [u8], usize, usize)> {
                 return Some((MISSING, start, conv.len()));
             }
             let (lo, raw) = class_char(conv, i);
+            if !first && lo == b']' && raw == 1 {
+                i += raw;
+                break;
+            }
             let first_close = first && lo == b']' && raw == 1;
             first = false;
             let after = i + raw;
@@ -2422,6 +2426,11 @@ mod tests {
         eq(glob_class_error(b"^[$"), Some((b"missing closing ]".as_slice(), 1, 3)), "unterminated class")?;
         eq(glob_class_error(b"^[z-a]x$"), Some((b"invalid character class range".as_slice(), 2, 5)), "bad range")?;
         eq(glob_class_error(b"^[]a]$"), None, "leading close is a member")?;
+        eq(glob_class_error(b"^[]]$"), None, "sole close member closes")?;
+        eq(glob_class_error(b"^[^]]$"), None, "negated sole close member")?;
+        eq(glob_class_error(b"^[!]]$"), None, "bang sole close member")?;
+        eq(glob_class_error(b"^[]]]$"), None, "sole close member plus literal")?;
+        eq(glob_class_error(b"^[]$"), Some((b"missing closing ]".as_slice(), 1, 4)), "empty class still missing")?;
         eq(glob_class_error(b"^[a-]$"), None, "trailing dash is a member")
     }
 
@@ -2442,6 +2451,8 @@ mod tests {
         let (_, pruned, _) = run("find . -name dir -prune -o -print")?;
         eq(pruned, Vec::from(&b".\n./a\n"[..]), "prune skips the subtree and its print")?;
         let (code, _, err) = run("find . -name '['")?;
-        eq((code, err), (1, Vec::from(&b"find: Invalid regular expression: /^[$/: error parsing regexp: missing closing ]: `[$`\n"[..])), "invalid glob diagnostic")
+        eq((code, err), (1, Vec::from(&b"find: Invalid regular expression: /^[$/: error parsing regexp: missing closing ]: `[$`\n"[..])), "invalid glob diagnostic")?;
+        let (code, closer, err) = run("printf x > ']'; find . -maxdepth 1 -name '[]]'; find . -maxdepth 1 -name '[^]]'")?;
+        eq((code, closer, err), (0, Vec::from(&b"./]\n.\n./a\n"[..]), Vec::new()), "sole close member classes")
     }
 }
