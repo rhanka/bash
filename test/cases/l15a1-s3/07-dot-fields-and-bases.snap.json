@@ -1,0 +1,84 @@
+{
+  "case": "l15a1-s3/07-dot-fields-and-bases",
+  "caseHash": "39af2f16e2208ef12862eeed2448fa7f25b55190b95365342bf04d2880669c90",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "2\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "3\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected token IDENT at position 2\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot index number with string \"a\"\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot index array with string \"a\"\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\n"
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s3/06-grammar-and-error-offsets",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq ''",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq '1e+'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq '01'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq '(.5)'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq '1.'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq '2 # comment to EOF'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq '\"\\ud83d\\ude00\" + )'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq '((1)'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Query grammar: empty filter, decimal forms, comments and the exact error offsets"
+}

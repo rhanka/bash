@@ -1,0 +1,461 @@
+//! Query lexing and parsing (L15a-1 §5.3): a byte lexer with UTF-16 positions and a flat node arena
+//! parsed through an explicit stack, so no filter depth reaches the Rust stack.
+use super::json::build;
+use super::value::{TextId, Value, Values};
+use super::{Meter, QueryFail};
+use crate::mem::KVec;
+
+/// A node of the flat arena (§4.2); a selector carries its own base, so one source node is one entry.
+#[derive(Clone, Copy)]
+pub(crate) enum Node {
+    Identity,
+    Recurse,
+    Literal(Value),
+    Field { base: u32, name: TextId },
+    Iterate { base: u32 },
+    Neg { base: u32 },
+}
+
+/// A parsed filter: the arena and its root, node 0 being the implicit input (`.`).
+pub(crate) struct Program {
+    pub(crate) nodes: KVec<Node>,
+    pub(crate) root: u32,
+}
+
+/// No node and no bound; `u32::MAX` is past the arena the meter already bounds.
+pub(crate) const NONE: u32 = u32::MAX;
+
+/// The token kinds, in the order `Tok::name` spells them for the diagnostics.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tok {
+    Eof,
+    Dot,
+    Recurse,
+    Open,
+    Close,
+    Bracket,
+    BracketEnd,
+    Colon,
+    Comma,
+    Pipe,
+    Number,
+    Text,
+    Ident,
+    Neg,
+    Op,
+}
+
+impl Tok {
+    fn name(self) -> &'static [u8] {
+        const NAMES: [&[u8]; 15] = [
+            b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"COLON",
+            b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"NEG", b"OP",
+        ];
+        NAMES.get(self as usize).copied().unwrap_or(b"EOF")
+    }
+
+    /// Whether the token starts a term (§5.3).
+    fn starts_term(self) -> bool {
+        matches!(self, Tok::Dot | Tok::Recurse | Tok::Open | Tok::Number | Tok::Text | Tok::Ident | Tok::Neg)
+    }
+
+    /// The closer a group opened with this token needs.
+    fn closer(self) -> &'static [u8] {
+        if self == Tok::Open { b")" } else { b"]" }
+    }
+}
+
+/// One lexed token: its kind, its start in UTF-16 units, whether nothing separates it from the token
+/// before (which makes `.name` a field and `. name` a call), and its payload.
+#[derive(Clone, Copy)]
+struct Token {
+    kind: Tok,
+    at: usize,
+    adjacent: bool,
+    num: f64,
+    text: TextId,
+}
+
+/// The token past the end of the source, and the seed of every lexed one.
+const EOF: Token = Token { kind: Tok::Eof, at: 0, adjacent: false, num: 0.0, text: TextId(NONE) };
+
+/// The byte cursor of the filter source, with the UTF-16 position bookkeeping of §5.3.
+struct Lexer<'a> {
+    src: &'a [u8],
+    at: usize,
+    unit: usize,
+    gap: bool,
+}
+
+impl<'a> Lexer<'a> {
+    fn new(src: &'a [u8]) -> Lexer<'a> { Lexer { src, at: 0, unit: 0, gap: true } }
+
+    /// The byte width of the scalar that starts with this lead byte.
+    fn width(byte: u8) -> usize {
+        match byte {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xFF => 4,
+            _ => 1,
+        }
+    }
+
+    fn peek(&self) -> Option<u8> { self.src.get(self.at).copied() }
+
+    fn peek_at(&self, ahead: usize) -> Option<u8> { self.src.get(self.at.saturating_add(ahead)).copied() }
+
+    /// Steps over one scalar, counting its UTF-16 units.
+    fn step(&mut self) {
+        let len = Self::width(self.peek().unwrap_or(0));
+        self.at = self.at.saturating_add(len);
+        self.unit = self.unit.saturating_add(if len == 4 { 2 } else { 1 });
+    }
+
+    /// Skips the spaces, tabs, newlines and `#` comments §5.3 ignores.
+    fn skip(&mut self) {
+        loop {
+            match self.peek() {
+                Some(b' ' | b'\t' | b'\n' | b'\r') => self.step(),
+                Some(b'#') => while !matches!(self.peek(), None | Some(b'\n')) { self.step(); },
+                _ => return,
+            }
+            self.gap = true;
+        }
+    }
+
+    /// One punctuation token, or the kind the byte spells.
+    fn punct(&mut self, b: u8) -> Option<Tok> {
+        if b == b'.' && self.peek_at(1) == Some(b'.') {
+            self.step();
+            self.step();
+            return Some(Tok::Recurse);
+        }
+        let kind = match b {
+            b'.' => Tok::Dot,
+            b'(' => Tok::Open,
+            b')' => Tok::Close,
+            b'[' => Tok::Bracket,
+            b']' => Tok::BracketEnd,
+            b':' => Tok::Colon,
+            b',' => Tok::Comma,
+            b'|' => Tok::Pipe,
+            b'-' => Tok::Neg,
+            _ if b"+*/%=<>!&".contains(&b) => Tok::Op,
+            _ => return None,
+        };
+        self.step();
+        Some(kind)
+    }
+
+    /// A bare name, interned as the text a literal or a call would carry.
+    fn ident(&mut self, values: &mut Values) -> Result<TextId, QueryFail> {
+        let start = self.at;
+        let mut units = 0;
+        while matches!(self.peek(), Some(b) if b.is_ascii_alphanumeric() || b == b'_') {
+            self.step();
+            units += 1;
+        }
+        Ok(values.try_text(self.src.get(start..self.at).unwrap_or(&[]), units)?)
+    }
+
+    /// The digits §5.3 accepts: leading zeroes, a trailing dot and a malformed exponent tail, which the
+    /// strict parser reads as no number and so renders `null`.
+    fn number(&mut self) -> f64 {
+        let start = self.at;
+        while matches!(self.peek(), Some(b'0'..=b'9')) { self.step(); }
+        if self.peek() == Some(b'.') {
+            self.step();
+            while matches!(self.peek(), Some(b'0'..=b'9')) { self.step(); }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.step();
+            if matches!(self.peek(), Some(b'+' | b'-')) { self.step() }
+            while matches!(self.peek(), Some(b'0'..=b'9')) { self.step(); }
+        }
+        crate::num::parse_f64_strict(self.src.get(start..self.at).unwrap_or(&[])).unwrap_or(f64::NAN)
+    }
+
+    /// A string literal: §5.3 keeps literal controls, drops the backslash of an escape it does not
+    /// spell, and lets EOF end the payload; `\(` stays two units until S4 owns interpolation.
+    fn string(&mut self, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
+        self.step();
+        let mut payload = KVec::new_in(values.budget());
+        let mut units = 0u32;
+        while let Some(b) = self.peek() {
+            if b == b'"' {
+                self.step();
+                break;
+            }
+            if b == b'\\' {
+                if self.peek_at(1) == Some(b'(') {
+                    payload.try_extend_from_slice(b"\\(")?;
+                    self.step();
+                    self.step();
+                    units = units.saturating_add(2);
+                    continue;
+                }
+                self.step();
+                let start = self.at;
+                if self.peek().is_none() { break }
+                self.step();
+                let bytes = self.src.get(start..self.at).unwrap_or(&[]);
+                match bytes {
+                    [b'n'] => payload.try_push(b'\n')?,
+                    [b'r'] => payload.try_push(b'\r')?,
+                    [b't'] => payload.try_push(b'\t')?,
+                    _ => payload.try_extend_from_slice(bytes)?,
+                }
+                units = units.saturating_add(if self.at.saturating_sub(start) == 4 { 2 } else { 1 });
+                continue;
+            }
+            let start = self.at;
+            self.step();
+            payload.try_extend_from_slice(self.src.get(start..self.at).unwrap_or(&[]))?;
+            units = units.saturating_add(if self.at.saturating_sub(start) == 4 { 2 } else { 1 });
+        }
+        meter.string(u64::from(units))?;
+        Ok(values.try_text(payload.as_slice(), units)?)
+    }
+
+    /// `Unexpected character '<unit>' at position P`.
+    fn bad_char(&self, values: &Values) -> QueryFail {
+        let (at, unit) = (self.at, self.unit);
+        let len = Self::width(self.peek().unwrap_or(0));
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Unexpected character '")?;
+            p.bytes(self.src.get(at..at.saturating_add(len)).unwrap_or(&[]))?;
+            p.bytes(b"' at position ")?;
+            p.number(unit as u64)
+        })
+    }
+    /// The next token, charging the token meter before it is emitted (§7).
+    fn next(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Token, QueryFail> {
+        self.skip();
+        let mut token = Token { at: self.unit, adjacent: !self.gap, ..EOF };
+        self.gap = false;
+        meter.token()?;
+        let Some(b) = self.peek() else { return Ok(token) };
+        token.kind = match b {
+            b'"' => {
+                token.text = self.string(values, meter)?;
+                Tok::Text
+            }
+            // A sign directly on the digits is part of the literal: `.[-1]` and `.[-2:]` both parse.
+            b'-' if matches!(self.peek_at(1), Some(b'0'..=b'9')) => {
+                self.step();
+                token.num = -self.number();
+                Tok::Number
+            }
+            b'0'..=b'9' => {
+                token.num = self.number();
+                Tok::Number
+            }
+            _ if b.is_ascii_alphabetic() || b == b'_' => {
+                token.text = self.ident(values)?;
+                Tok::Ident
+            }
+            _ => match self.punct(b) {
+                Some(kind) => kind,
+                None => return Err(self.bad_char(values)),
+            },
+        };
+        Ok(token)
+    }
+}
+
+/// One open group of the parser: the token that opened it, its base node and the signs its level read.
+#[derive(Clone, Copy)]
+struct Frame {
+    open: Tok,
+    base: u32,
+    signs: u32,
+}
+
+/// The parser state: one token of lookahead, the arena, the frame stack and the signs of the level.
+struct Parser<'a> {
+    lex: Lexer<'a>,
+    cur: Token,
+    ahead: Token,
+    nodes: KVec<Node>,
+    frames: KVec<Frame>,
+    signs: u32,
+}
+
+impl<'a> Parser<'a> {
+    fn new(src: &'a [u8], values: &Values) -> Result<Parser<'a>, QueryFail> {
+        let (mut nodes, frames) = (KVec::new_in(values.budget()), KVec::new_in(values.budget()));
+        nodes.try_push(Node::Identity)?;
+        Ok(Parser { lex: Lexer::new(src), cur: EOF, ahead: EOF, nodes, frames, signs: 0 })
+    }
+
+    fn node(&mut self, node: Node) -> Result<u32, QueryFail> {
+        let id = u32::try_from(self.nodes.len()).unwrap_or(NONE);
+        self.nodes.try_push(node)?;
+        Ok(id)
+    }
+
+    fn advance(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        (self.cur, self.ahead) = (self.ahead, self.lex.next(values, meter)?);
+        Ok(())
+    }
+
+    fn top(&self) -> Option<Frame> { self.frames.as_slice().last().copied() }
+
+    /// Opens a group: the signs the interrupted level read wait in the frame until it closes.
+    fn push(&mut self, mut frame: Frame, meter: &mut Meter) -> Result<(), QueryFail> {
+        meter.parse_depth(self.frames.len() as u64 + 1)?;
+        frame.signs = core::mem::take(&mut self.signs);
+        self.frames.try_push(frame)?;
+        Ok(())
+    }
+
+    /// The name a token spells after a `.`: only an adjacent name or string is a field (§5.3).
+    fn name_after(&self, token: Token) -> Option<TextId> {
+        match token.kind {
+            Tok::Ident | Tok::Text if token.adjacent => Some(token.text),
+            _ => None,
+        }
+    }
+
+    /// `true`, `false` and `null` are literals; S5 owns every other bare name and `not`.
+    fn ident_word(&self, values: &Values) -> Option<Value> {
+        match values.text(self.cur.text) {
+            b"true" => Some(Value::Bool(true)),
+            b"false" => Some(Value::Bool(false)),
+            b"null" => Some(Value::Null),
+            _ => None,
+        }
+    }
+
+    fn pop(&mut self, values: &Values) -> Result<Frame, QueryFail> {
+        let Some(frame) = self.frames.pop() else { return Err(self.error(self.cur, values)) };
+        self.signs = frame.signs;
+        Ok(frame)
+    }
+
+    /// `Unexpected token KIND at position P`.
+    fn error(&self, token: Token, values: &Values) -> QueryFail {
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Unexpected token ")?;
+            p.bytes(token.kind.name())?;
+            p.bytes(b" at position ")?;
+            p.number(token.at as u64)
+        })
+    }
+
+    /// `Expected '<closer>' at position P, got KIND`, or the plain unexpected form at the filter top.
+    fn expected(&self, token: Token, values: &Values) -> QueryFail {
+        let Some(open) = self.top().map(|f| f.open) else { return self.error(token, values) };
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Expected '")?;
+            p.bytes(open.closer())?;
+            p.bytes(b"' at position ")?;
+            p.number(token.at as u64)?;
+            p.bytes(b", got ")?;
+            p.bytes(token.kind.name())
+        })
+    }
+    /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
+    fn program(mut self, values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
+        self.cur = self.lex.next(values, meter)?;
+        self.ahead = self.lex.next(values, meter)?;
+        let mut cur = NONE;
+        loop {
+            let token = self.cur;
+            let ready = cur != NONE;
+            // A term is final once the token cannot extend it; the signs this level read wrap it here.
+            if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
+                for _ in 0..core::mem::take(&mut self.signs) {
+                    cur = self.node(Node::Neg { base: cur })?;
+                }
+            }
+            if token.kind == Tok::BracketEnd && self.top().is_some_and(|f| f.open == Tok::Bracket) {
+                if ready {
+                    // The key of a bracket is S3b: refuse it instead of reading it as an iteration.
+                    return Err(self.error(token, values));
+                }
+                let frame = self.pop(values)?;
+                cur = self.node(Node::Iterate { base: frame.base })?;
+                self.advance(values, meter)?;
+                continue;
+            }
+            if !ready {
+                match token.kind {
+                    Tok::Dot => {
+                        self.advance(values, meter)?;
+                        cur = match self.name_after(self.cur) {
+                            Some(name) => {
+                                self.advance(values, meter)?;
+                                self.node(Node::Field { base: 0, name })?
+                            }
+                            None => 0,
+                        };
+                        continue;
+                    }
+                    Tok::Recurse => cur = self.node(Node::Recurse)?,
+                    Tok::Number => cur = self.node(Node::Literal(Value::Num(token.num)))?,
+                    Tok::Text => cur = self.node(Node::Literal(Value::Text(token.text)))?,
+                    Tok::Ident => {
+                        let Some(value) = self.ident_word(values) else { return Err(self.error(token, values)) };
+                        cur = self.node(Node::Literal(value))?;
+                    }
+                    Tok::Open => {
+                        self.push(Frame { open: Tok::Open, base: NONE, signs: 0 }, meter)?;
+                        self.advance(values, meter)?;
+                        continue;
+                    }
+                    // A sign belongs to the term that follows it, so it is read before that term (§5.4).
+                    Tok::Neg => {
+                        self.advance(values, meter)?;
+                        if !self.cur.kind.starts_term() { return Err(self.error(self.cur, values)) }
+                        self.signs = self.signs.saturating_add(1);
+                        continue;
+                    }
+                    // The array builder belongs to S4: refuse its bracket where a term was due.
+                    _ if !token.kind.starts_term() => return Err(self.error(token, values)),
+                    _ => {}
+                }
+                self.advance(values, meter)?;
+                continue;
+            }
+            match token.kind {
+                Tok::Dot => {
+                    let Some(name) = self.name_after(self.ahead) else { return Err(self.error(token, values)) };
+                    self.advance(values, meter)?;
+                    cur = self.node(Node::Field { base: cur, name })?;
+                    self.advance(values, meter)?;
+                }
+                Tok::Bracket => {
+                    self.push(Frame { open: Tok::Bracket, base: cur, signs: 0 }, meter)?;
+                    cur = NONE;
+                    self.advance(values, meter)?;
+                }
+                // S5 owns every operator: parse the right term so the diagnostic points where the
+                // reference points, then refuse the operator itself.
+                Tok::Pipe | Tok::Op | Tok::Neg => {
+                    self.advance(values, meter)?;
+                    if !self.cur.kind.starts_term() {
+                        return Err(self.error(self.cur, values));
+                    }
+                    return Err(self.error(token, values));
+                }
+                Tok::Eof if self.frames.as_slice().is_empty() => {
+                    return Ok(Program { nodes: self.nodes, root: cur });
+                }
+                Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
+                    self.pop(values)?;
+                    self.advance(values, meter)?;
+                }
+                _ => return Err(self.expected(token, values)),
+            }
+        }
+    }
+}
+
+/// Parses one filter source; the arena charges the budget and the meter the §7 parse bounds.
+pub(crate) fn parse(src: &[u8], values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
+    Parser::new(src, values)?.program(values, meter)
+}

@@ -1,7 +1,8 @@
-//! Native proof of S1 and S2: the recorded oracle cases replayed through the decoder and the writer,
-//! the value model, the single-root mode, the renderer styles and the typed limits of §7.
+//! Native proof of S1, S2 and S3a: the recorded oracle cases replayed through the decoder, the writer,
+//! the query lexer and parser, the value model, the selectors that take no key, the renderer styles and
+//! the typed limits of §7.
 use super::value::{text_cmp, Value, Values};
-use super::{Caps, JsonMode, Meter, Next, QueryFail, Reader, Style, Writer};
+use super::{parse, Caps, Eval, JsonMode, Meter, Next, QueryFail, Reader, Style, Writer};
 use crate::fiber::Fail;
 use crate::limits::Resolved;
 use crate::mem::{Budget, KChunks, KVec, LimitId};
@@ -501,4 +502,170 @@ fn render_limits_are_typed() -> T {
     let mut meter = Meter::new(caps(&[("maxOutputSize", 4)]), budget);
     ok(super::emit::put(&mut out, &mut meter, b"12345").is_err() && out.len() == 0, "no staged overflow")?;
     Ok(())
+}
+
+/// The S3a recorded cases: the query grammar, the dot fields and the traversal orders.
+const S3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s3");
+
+/// One recorded `jq` script as a shell word list: single quotes group, spaces separate.
+fn jq_words(script: &[u8]) -> Vec<Vec<u8>> {
+    let (mut words, mut quoted) = (vec![Vec::new()], false);
+    for &byte in script {
+        match byte {
+            b'\'' => quoted = !quoted,
+            b' ' if !quoted => words.push(Vec::new()),
+            _ => if let Some(word) = words.last_mut() { word.push(byte) },
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    words
+}
+
+/// The style and the filter of one recorded `jq` step.
+fn jq_step(script: &[u8]) -> Result<(Style, Vec<u8>), Bad> {
+    let (mut style, mut filter) = (Style::default(), None);
+    for word in jq_words(script).iter().skip(1) {
+        if word.len() > 1 && word[0] == b'-' && word != b"--tab" {
+            for flag in word.iter().skip(1) {
+                match flag {
+                    b'c' => style.compact = true,
+                    b'r' => style.raw = true,
+                    b'j' => style.join = true,
+                    b'S' => style.sort = true,
+                    _ => return Err(bad(format!("unsupported flag {flag}"))),
+                }
+            }
+        } else if word == b"--tab" {
+            style.tab = true;
+        } else if filter.is_none() {
+            filter = Some(word.clone());
+        } else {
+            return Err(bad(format!("two filters in {}", show(script))));
+        }
+    }
+    Ok((style, filter.unwrap_or_default()))
+}
+
+/// Every result of `filter` on the roots of `src`, rendered with `style`.
+fn query_bytes(src: &[u8], filter: &[u8], style: Style) -> Result<Vec<u8>, QueryFail> {
+    let (mut values, roots) = run(src, JsonMode::Stream, caps(&[]))?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(caps(&[]), &budget);
+    let program = parse(filter, &mut values, &mut meter)?;
+    let mut eval = Eval::new(&budget);
+    let mut bytes = Vec::new();
+    for root in roots {
+        for value in eval.run(&program, program.root, root, &mut values, &mut meter)?.as_slice() {
+            bytes.extend_from_slice(&render(&values, &[*value], style, caps(&[]))?.0);
+        }
+    }
+    Ok(bytes)
+}
+
+#[test]
+fn recorded_query_cases_replay() -> T {
+    for case in [
+        "06-grammar-and-error-offsets",
+        "07-dot-fields-and-bases",
+        "10-iterate-and-recurse",
+        "11-signs-and-escaped-scalars",
+    ] {
+        replay_query(case)?;
+    }
+    Ok(())
+}
+
+/// Replays one S3 case: each step's stdin goes through the filter and the flags of its script and the
+/// bytes, the diagnostic and the status must match the recording.
+fn replay_query(case: &str) -> T {
+    let mut cases = Doc::load(&format!("{S3}/{case}.case.json"))?;
+    let mut snaps = Doc::load(&format!("{S3}/{case}.snap.json"))?;
+    let steps = cases.list("steps")?;
+    let recorded = snaps.list("steps")?;
+    if steps.len() != recorded.len() || steps.is_empty() {
+        return Err(bad(format!("{case}: step count")));
+    }
+    for (index, (step, snap)) in steps.iter().zip(recorded.iter()).enumerate() {
+        let script = cases.field(*step, "script").and_then(|v| cases.text(v)).unwrap_or_default();
+        let stdin = cases.field(*step, "stdin").and_then(|v| cases.text(v)).unwrap_or_default();
+        let want = snaps.field(*snap, "stdout").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let stderr = snaps.field(*snap, "stderr").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let status = match snaps.field(*snap, "exitCode") {
+            Some(Value::Num(code)) => code as i32,
+            _ => -1,
+        };
+        let at = format!("{case} step {index}");
+        let (style, filter) = jq_step(&script)?;
+        match query_bytes(&stdin, &filter, style) {
+            Ok(bytes) => {
+                ok(bytes == want, &format!("{at}: {} != {}", show(&bytes), show(&want)))?;
+                ok(stderr.is_empty() && status == 0, &format!("{at}: recorded failure"))?;
+            }
+            Err(QueryFail::Parse(detail)) => {
+                let mut expected = b"jq: parse error: ".to_vec();
+                expected.extend_from_slice(detail.as_slice());
+                expected.push(b'\n');
+                ok(stderr == expected, &format!("{at}: {} != {}", show(&stderr), show(&expected)))?;
+                ok(status == 5, &format!("{at}: status {status}"))?;
+            }
+            Err(_) => return Err(bad(format!("{at}: terminal failure"))),
+        }
+    }
+    Ok(())
+}
+
+/// The diagnostic text of one query over `src`, or the bytes it printed.
+fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
+    query_bytes(src, filter, compact()).map_err(|fail| match fail {
+        QueryFail::Parse(detail) => detail.as_slice().to_vec(),
+        _ => b"<failure>".to_vec(),
+    })
+}
+
+#[test]
+fn query_fields_and_traversal() -> T {
+    ok(query_of(b"5", b".a") == Err(b"Cannot index number with string \"a\"".to_vec()), "field on a number")?;
+    ok(query_of(b"[[1]]", b".a") == Err(b"Cannot index array with string \"a\"".to_vec()), "field on an array")?;
+    ok(query_of(b"{\"a\":{\"b\":[1,2]}}", b".a.b") == Ok(b"[1,2]\n".to_vec()), "field chain")?;
+    ok(query_of(b"{\"a\":[1,2]}", b".a[]") == Ok(b"1\n2\n".to_vec()), "iterate after a field")?;
+    ok(query_of(b"5", b".[]") == Ok(Vec::new()), "iteration of a scalar is empty")?;
+    ok(query_of(b"{\"2\":\"a\",\"1\":\"b\"}", b"..") == Ok(b"{\"1\":\"b\",\"2\":\"a\"}\n\"b\"\n\"a\"\n".to_vec()), "preorder")?;
+    ok(query_of(b"[1]", b".[0]") == Err(b"Unexpected token RBRACKET at position 3".to_vec()), "a bracket key is S3b")?;
+    ok(query_of(b"1", b"1e+") == Ok(b"null\n".to_vec()), "a malformed exponent is nonfinite")?;
+    ok(query_of(b"1", b"# only a comment") == Err(b"Unexpected token EOF at position 16".to_vec()), "comment to EOF")?;
+    Ok(())
+}
+
+#[test]
+fn query_is_iterative_and_typed() -> T {
+    let mut filter = Vec::new();
+    filter.extend(std::iter::repeat(b'(').take(20_000));
+    filter.push(b'.');
+    filter.extend(std::iter::repeat(b')').take(20_000));
+    let deep = caps(&[("maxQueryDepth", 50_000), ("maxQueryTokens", 100_000)]);
+    let (mut values, roots) = decode(b"[1]")?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(deep, &budget);
+    let program = parse(&filter, &mut values, &mut meter).map_err(|_| bad("deep parse"))?;
+    let mut eval = Eval::new(&budget);
+    let results = eval.run(&program, program.root, roots[0], &mut values, &mut meter).map_err(|_| bad("deep eval"))?;
+    ok(results.len() == 1 && results.as_slice()[0] == roots[0], "20k nested groups parse and evaluate")?;
+    for (filter, name, cap) in [(&b"."[..], "maxQueryTokens", 1u64), (b"(((1)))", "maxQueryDepth", 2)] {
+        let (mut values, _roots) = decode(b"1")?;
+        let budget = values.budget().clone();
+        let mut meter = Meter::new(caps(&[(name, cap)]), &budget);
+        match parse(filter, &mut values, &mut meter) {
+            Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == name, name)?,
+            _ => return Err(bad(format!("{name}: no typed limit"))),
+        }
+    }
+    let (mut values, roots) = decode(b"[[[1]]]")?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(caps(&[("maxJqIterations", 3)]), &budget);
+    let program = parse(b"..", &mut values, &mut meter).map_err(|_| bad("recurse parse"))?;
+    let mut eval = Eval::new(&budget);
+    match eval.run(&program, program.root, roots[0], &mut values, &mut meter) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == "maxJqIterations", "iteration"), 
+        _ => Err(bad("maxJqIterations: no typed limit")),
+    }
 }
