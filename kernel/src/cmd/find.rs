@@ -63,7 +63,6 @@ const PH_WALK: u8 = 5;
 const PH_END: u8 = 6;
 const PH_END_WAIT: u8 = 7;
 const PH_COPY: u8 = 8;
-const PH_SORT: u8 = 9;
 const PH_PUSH: u8 = 10;
 const PH_EVAL: u8 = 11;
 
@@ -422,8 +421,9 @@ struct Find {
     status: i32,
     start_ns: u64,
     root_size: u64,
-    list_i: usize,
     sort: Sort,
+    sorting: bool,
+    push_marked: bool,
     stat_done: bool,
     read_done: bool,
     post: bool,
@@ -477,8 +477,9 @@ impl Find {
             status: 0,
             start_ns: 0,
             root_size: 0,
-            list_i: 0,
             sort: Sort::new(0),
+            sorting: false,
+            push_marked: false,
             stat_done: false,
             read_done: false,
             post: false,
@@ -687,7 +688,7 @@ impl Find {
         self.stack_tags.clear();
         self.entries.clear();
         self.list.clear();
-        self.list_i = 0;
+        self.sorting = false;
         self.levels.clear();
         self.pending = None;
         self.start_ns = 0;
@@ -1097,7 +1098,6 @@ impl Find {
         if let Ok(VfsReply::Entries(entries)) = reply {
             self.stats.readdir_calls = self.stats.readdir_calls.saturating_add(1);
             self.list = entries;
-            self.list_i = 0;
             self.phase = PH_COPY;
             return Ok(());
         }
@@ -1106,45 +1106,37 @@ impl Find {
     }
 
     /// Copies the host listing into the frame's own budget, one entry per yield check, charging
-    /// each name for its copy and its ordering pass (the `ls` host-listing meter).
+    /// each name for its copy and its ordering pass (the `ls` host-listing meter), then orders
+    /// the copy with one charged heapsort step per check.
     #[inline(never)]
-    fn step_copy(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+    fn step_list(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         loop {
             if ctx.should_yield() {
                 return Ok(Some(CmdPoll::Yield));
             }
-            let Some(entry) = self.list.get(self.list_i) else {
-                self.list.clear();
-                self.list_i = 0;
-                let empty = self.entries.is_empty();
-                if self.pending.is_some() {
-                    let tag = self.pending_tag;
-                    let (depth, kind) = (tag_depth(tag), tag_kind(tag));
-                    self.pending_tag = node_tag(depth, kind, empty, tag_post(tag));
-                }
-                self.sort = Sort::new(self.entries.len());
-                self.phase = PH_SORT;
-                return Ok(None);
-            };
-            let (len, kind) = (entry.0.len(), entry.1);
-            let passes = u64::from(self.list.len().max(1).ilog2()) + 1;
-            ctx.charge_work((1 + len as u64) * passes)?;
-            let owned = bytes_in(entry.0.as_slice(), ctx.live_budget())?;
-            self.entries.try_push((owned, kind))?;
-            self.list_i += 1;
-        }
-    }
-
-    /// Orders the copied listing one heapsort step per yield check, charging each step.
-    #[inline(never)]
-    fn step_sort(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
-        loop {
-            if ctx.should_yield() {
-                return Ok(Some(CmdPoll::Yield));
+            if !self.sorting {
+                let Some((name, kind)) = self.list.pop() else {
+                    let empty = self.entries.is_empty();
+                    if self.pending.is_some() {
+                        let tag = self.pending_tag;
+                        let (depth, kind) = (tag_depth(tag), tag_kind(tag));
+                        self.pending_tag = node_tag(depth, kind, empty, tag_post(tag));
+                    }
+                    self.sort = Sort::new(self.entries.len());
+                    self.sorting = true;
+                    continue;
+                };
+                let remaining = self.entries.len() + self.list.len() + 1;
+                let passes = u64::from(remaining.max(1).ilog2()) + 1;
+                ctx.charge_work((1 + name.len() as u64) * passes)?;
+                let owned = bytes_in(name.as_slice(), ctx.live_budget())?;
+                self.entries.try_push((owned, kind))?;
+                continue;
             }
             ctx.charge_work(1)?;
             let owned = &mut *self.owned;
             if sort_step(owned.entries.as_mut_slice(), &mut self.sort) {
+                self.sorting = false;
                 self.phase = PH_NODE;
                 return Ok(None);
             }
@@ -1298,23 +1290,13 @@ impl Find {
                     }
                     self.phase = PH_STAT;
                 }
-                PH_COPY => {
-                    if let Some(poll) = self.step_copy(ctx)? {
-                        return Ok(poll);
-                    }
-                }
-                PH_SORT => {
-                    if let Some(poll) = self.step_sort(ctx)? {
-                        return Ok(poll);
-                    }
-                }
-                PH_PUSH => {
-                    if let Some(poll) = self.step_push(ctx)? {
-                        return Ok(poll);
-                    }
-                }
-                PH_EVAL => {
-                    if let Some(poll) = self.step_eval(ctx)? {
+                PH_COPY | PH_PUSH | PH_EVAL => {
+                    let poll = match self.phase {
+                        PH_COPY => self.step_list(ctx),
+                        PH_PUSH => self.step_push(ctx),
+                        _ => self.step_eval(ctx),
+                    };
+                    if let Some(poll) = poll? {
                         return Ok(poll);
                     }
                 }
@@ -1531,8 +1513,9 @@ mod tests {
             status: 0,
             start_ns: 0,
             root_size: 0,
-            list_i: 0,
             sort: Sort::new(0),
+            sorting: false,
+            push_marked: false,
             stat_done: false,
             read_done: false,
             post: false,
