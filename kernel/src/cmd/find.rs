@@ -2088,4 +2088,63 @@ mod tests {
         eq((code, out), (0, Vec::from(&b"dir\ndir/c.txt\ndir/sub\ndir/sub/z\nm=1\n"[..])), "missing root keeps walking")?;
         eq(file, Vec::from(&b"find: nope: No such file or directory\n"[..]), "missing root diagnostic")
     }
+
+    #[test]
+    fn find_size_perm_mtime_values() -> Res {
+        eq(size_spec(b"0c").map(|s| (s.n, s.unit, s.rel, s.cls)), Some((0, 1, 0, 0)), "size 0c")?;
+        eq(size_spec(b"-1k").map(|s| (s.n, s.unit, s.rel, s.cls)), Some((1, 1024, -1, 2)), "size -1k")?;
+        eq(size_spec(b"+2").map(|s| (s.n, s.unit, s.rel, s.cls)), Some((2, 512, 1, 1)), "bare size is 512")?;
+        eq(size_spec(b"1").map(|s| s.n), Some(1), "bare number without a suffix")?;
+        eq(size_spec(b"1M").map(|s| s.unit), Some(1 << 20), "size M")?;
+        eq(size_spec(b"1K").map(|s| s.n), None, "uppercase k invalid")?;
+        eq(size_spec(b"1T").map(|s| s.n), None, "suffix T invalid")?;
+        eq(size_spec(b"9007199254740991c").map(|s| s.n), Some(9007199254740991), "bound at 2^53-1")?;
+        eq(size_spec(b"9007199254740992c").map(|s| s.n), None, "bound above 2^53-1")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: 0, cls: 1 }, 511), true, "1b accepts 511")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: 0, cls: 1 }, 512), true, "1b accepts 512")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: 0, cls: 1 }, 513), false, "1b rejects 513")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: 0, cls: 1 }, 0), false, "1b rejects empty")?;
+        eq(size_hit(&SizeSpec { n: 0, unit: 512, rel: 0, cls: 1 }, 0), true, "0b accepts empty")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 1024, rel: 0, cls: 2 }, 513), false, "1k is exact multiples")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 1024, rel: 0, cls: 2 }, 1024), true, "1k accepts 1024")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: -1, cls: 1 }, 511), true, "-1b raw threshold")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: -1, cls: 1 }, 512), false, "-1b excludes 512")?;
+        eq(size_hit(&SizeSpec { n: 0, unit: 1, rel: 1, cls: 0 }, 0), false, "+0c excludes empty")?;
+        eq(perm_spec(b"640"), Some(0o640), "perm exact")?;
+        eq(perm_spec(b"-0640"), Some((1 << 12) | 0o640), "perm all")?;
+        eq(perm_spec(b"/777"), Some((2 << 12) | 0o777), "perm any")?;
+        eq(perm_spec(b"07777"), None, "perm five digits invalid")?;
+        eq(perm_spec(b"888"), None, "perm non-octal")?;
+        eq(perm_spec(b"-0"), Some(1 << 12), "perm minus zero")?;
+        eq(mtime_spec(b"+2").map(|s| (s.n, s.rel)), Some((2, 1)), "mtime plus")?;
+        eq(mtime_spec(b"x").map(|s| s.n), None, "mtime invalid")?;
+        eq(mtime_hit(&MtimeSpec { n: 1, rel: 0 }, 86_400_000, 0), true, "age one day exact")?;
+        eq(mtime_hit(&MtimeSpec { n: 1, rel: 1 }, 86_400_000, 0), true, "plus one admits one day")?;
+        eq(mtime_hit(&MtimeSpec { n: 0, rel: 1 }, 0, 1), false, "plus zero excludes the future")?;
+        eq(mtime_hit(&MtimeSpec { n: 0, rel: -1 }, 0, 1), true, "minus zero admits the future")?;
+        eq(glob_class_error(b"^[$"), Some((b"missing closing ]".as_slice(), 1, 3)), "unterminated class")?;
+        eq(glob_class_error(b"^[z-a]x$"), Some((b"invalid character class range".as_slice(), 2, 5)), "bad range")?;
+        eq(glob_class_error(b"^[]a]$"), None, "leading close is a member")?;
+        eq(glob_class_error(b"^[a-]$"), None, "trailing dash is a member")
+    }
+
+    #[test]
+    fn find_metadata_path_regex_prune_walk() -> Res {
+        let (_, sized, _) = run("find . -size 0c")?;
+        eq(sized, Vec::from(&b".\n./dir\n./dir/sub\n./dir/sub/z\n"[..]), "size zero includes dirs")?;
+        let (_, blocks, _) = run("find . -size 1b")?;
+        eq(blocks, Vec::from(&b"./a\n./dir/c.txt\n"[..]), "one block files")?;
+        let (_, pathed, _) = run("find . -path './dir/*'")?;
+        eq(pathed, Vec::from(&b"./dir/c.txt\n./dir/sub\n./dir/sub/z\n"[..]), "path glob crosses slashes")?;
+        let (_, re, _) = run("find . -regex 'c\\.txt'")?;
+        eq(re, Vec::from(&b"./dir/c.txt\n"[..]), "regex searches anywhere")?;
+        let (_, fresh, _) = run("find . -mtime 0")?;
+        eq(fresh, Vec::from(&b".\n./a\n./dir\n./dir/c.txt\n./dir/sub\n./dir/sub/z\n"[..]), "fixture files are fresh")?;
+        let (_, perms, _) = run("find . -perm -600 -type f")?;
+        eq(perms, Vec::from(&b"./a\n./dir/c.txt\n./dir/sub/z\n"[..]), "perm all bits")?;
+        let (_, pruned, _) = run("find . -name dir -prune -o -print")?;
+        eq(pruned, Vec::from(&b".\n./a\n"[..]), "prune skips the subtree and its print")?;
+        let (code, _, err) = run("find . -name '['")?;
+        eq((code, err), (1, Vec::from(&b"find: Invalid regular expression: /^[$/: error parsing regexp: missing closing ]: `[$`\n"[..])), "invalid glob diagnostic")
+    }
 }
