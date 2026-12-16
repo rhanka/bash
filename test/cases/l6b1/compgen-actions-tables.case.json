@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "A",
+    "/w/b.txt": "B",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/compgen-actions-tables",
+  "steps": [
+    {
+      "script": "compgen -k -- ''; echo ---; compgen -A shopt -- ''; echo ---; compgen -A user -- ''; echo ---; compgen -b -- ''; echo rc:$?; compgen -c -- e; echo rc:$?; compgen -a -- e; echo rc:$?; echo ---; compgen -A builtin -- hi; compgen -A helptopic -- hi; compgen -A builtin -- ec; echo ---; PATH= compgen -A command -- ec; echo ---; BASH_ALIAS_echotest='echo x'; echofn(){ :; }; PATH= compgen -A command -- echo; echo ---; compgen -A job; echo rc:$?; compgen -A setopt; echo rc:$?; compgen -A signal; echo rc:$?; compgen -A binding; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "title": "compgen table actions: keyword, shopt, user, builtin, command, empty actions"
+}

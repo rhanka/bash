@@ -30,7 +30,9 @@
     "l6b1/div-getopts-opterr": "V50",
     "l6b1/let-state": "V51",
     "l6b1/getopts-basic-loop": "pending-l6b2: shift coverage ids",
-    "l6b1/let-quote-adjacency": "V53"
+    "l6b1/let-quote-adjacency": "V53",
+    "l6b1/compgen-f-compopt": "pending-s5-s6: compopt not-executing diagnostic differs after the S6 merge; integration item",
+    "l6b1-r5/raw-sentinel-pattern": "V105"
   },
   "divergences": {
     "V11": "sandbox",
@@ -94,6 +96,8 @@
     "V99": "upstream-defect",
     "V100": "upstream-defect",
     "V101": "upstream-defect",
-    "V102": "sandbox"
+    "V102": "sandbox",
+    "V103": "sandbox",
+    "V105": "kernel-divergence"
   }
 }

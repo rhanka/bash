@@ -1,0 +1,16 @@
+{
+  "id": "l6b1-r5/raw-sentinel-pattern",
+  "title": "Raw F5 98 81 input bytes stay per-byte text while a generated astral piece keeps its lone surrogate (review 138 r5 B1)",
+  "cwd": "/w",
+  "tags": ["l6b1-s5", "compgen"],
+  "steps": [
+    { "script": "echo $'\\xf5\\x98\\x81'; echo rc:$?" },
+    { "script": "v=$'\\xf5\\x98\\x81'; echo $v; echo rc:$?" },
+    { "script": "compgen -W $'\\xf5\\x98\\x81 x'" },
+    { "script": "echo -e '\\xf5\\x98\\x81'" },
+    { "script": "printf '\\xf5\\x98\\x81\\n'; printf '%b\\n' '\\xf5\\x98\\x81'" },
+    { "script": "echo -e '\\xc3\\xa9'; echo $'\\xc3\\xa9'; printf '\\xc3\\xa9\\n'" },
+    { "script": "v=$(IFS=😀 compgen -W '😁😀x'); echo $v; echo rc:$?" },
+    { "script": "echo -e '\\xed\\xb8\\x81'" }
+  ]
+}
