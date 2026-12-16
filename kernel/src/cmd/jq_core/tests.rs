@@ -775,6 +775,11 @@ fn query_operator_ladder() -> T {
     ok(query_of(b"1", b"[1+]") == Err(b"Unexpected token RBRACKET at position 3".to_vec()), "a trailing operator")?;
     ok(query_of(b"1", b"1 +") == Err(b"Unexpected token EOF at position 3".to_vec()), "an operator at EOF")?;
     ok(query_of(b"1", b"1 2") == Err(b"Unexpected token NUMBER at position 2".to_vec()), "two terms")?;
+    ok(query_of(b"1", b"{a+}") == Err(b"Expected '}' at position 2, got PLUS".to_vec()), "an operator after a bare key")?;
+    ok(query_of(b"1", b"{a-1}") == Err(b"Expected '}' at position 2, got MINUS".to_vec()), "a subtraction after a bare key")?;
+    ok(query_of(b"1", b"{a:1,b+}") == Err(b"Expected '}' at position 6, got PLUS".to_vec()), "a bare key after a comma")?;
+    ok(query_of(b"1", b"{(1)+1:3}") == Err(b"Expected ':' at position 4, got PLUS".to_vec()), "an operator after a group key")?;
+    ok(query_of(b"1", b"{a:1+}") == Err(b"Unexpected token RBRACE at position 5".to_vec()), "a value left open")?;
     Ok(())
 }
 
@@ -785,15 +790,25 @@ fn query_pairs_are_left_major_and_bounded() -> T {
     ok(query_of(b"[1,2,3]", b".[]+.[]") == Ok(nine.to_vec()), "a nine pair product")?;
     ok(query_of(b"1", b"empty+1") == Ok(Vec::new()), "an empty left side")?;
     ok(query_of(b"1", b"1+empty") == Ok(Vec::new()), "an empty right side")?;
-    let (mut values, roots) = decode(b"[1,2,3]")?;
-    let budget = values.budget().clone();
-    let mut meter = Meter::new(caps(&[("maxJqIterations", 4)]), &budget);
-    let program = parse(b".[]+.[]", &mut values, &mut meter).map_err(|_| bad("pair parse"))?;
-    let mut eval = Eval::new(&budget);
-    match eval.run(&program, program.root, roots[0], &mut values, &mut meter) {
+    // One iteration per pair: ten by three fits the cap its steps need, ten by ten cannot.
+    match pair_product(b"(1,2,3,4,5,6,7,8,9,10)+(1,2,3)", 150) {
+        Ok(values) => ok(values.len() == 30, "thirty pairs fit the cap")?,
+        Err(_) => return Err(bad("thirty pairs tripped the iteration cap")),
+    }
+    match pair_product(b"(1,2,3,4,5,6,7,8,9,10)+(1,2,3,4,5,6,7,8,9,10)", 150) {
         Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == "maxJqIterations", "pair iteration"),
         _ => Err(bad("maxJqIterations: no typed limit on a pair product")),
     }
+}
+
+/// The values `filter` produces on `1` under `cap` iterations, decoded with the default limits.
+fn pair_product(filter: &[u8], cap: u64) -> Result<KVec<Value>, QueryFail> {
+    let (mut values, roots) = run(b"1", JsonMode::Stream, caps(&[]))?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(caps(&[("maxJqIterations", cap)]), &budget);
+    let program = parse(filter, &mut values, &mut meter)?;
+    let mut eval = Eval::new(&budget);
+    eval.run(&program, program.root, roots.first().copied().unwrap_or(Value::Null), &mut values, &mut meter)
 }
 
 #[test]
@@ -809,6 +824,11 @@ fn query_addition_and_subtraction() -> T {
     ok(query_of(b"\"a\"", b". + 1") == Ok(b"null\n".to_vec()), "text plus number")?;
     ok(query_of(b"[1]", b". + {}") == Ok(b"null\n".to_vec()), "array plus object")?;
     ok(query_of(b"1", b"1e400 + 1") == Ok(b"null\n".to_vec()), "a nonfinite sum is null")?;
+    let halves = b"[\"\\ud83d\",\"\\ude00\"]";
+    ok(query_of(halves, b".[0] + .[1]") == Ok("\"\u{1f600}\"\n".as_bytes().to_vec()), "a concat joins a split pair")?;
+    ok(query_of(halves, b".[0] + .[0]") == Ok(b"\"\\ud83d\\ud83d\"\n".to_vec()), "a lone half stays alone")?;
+    ok(query_of(b"[\"\\ud83d\",\"x\"]", b".[0] + .[1]") == Ok(b"\"\\ud83dx\"\n".to_vec()), "a lead half before a byte")?;
+    ok(query_of(b"[\"x\",\"\\ude00\"]", b".[0] + .[1]") == Ok(b"\"x\\ude00\"\n".to_vec()), "a trail half after a byte")?;
     ok(query_of(b"5", b". - 2") == Ok(b"3\n".to_vec()), "numbers subtract")?;
     ok(query_of(b"1", b"1 - null") == Ok(b"null\n".to_vec()), "a number minus null")?;
     ok(query_of(b"1", b"null - 1") == Ok(b"null\n".to_vec()), "null minus a number")?;
@@ -820,7 +840,7 @@ fn query_addition_and_subtraction() -> T {
     ok(query_of(b"[1,\"[1]\"]", b". - [\"[1]\"]") == Ok(b"[1]\n".to_vec()), "a text is not the array it spells")?;
     ok(query_of(b"[1,2]", b". - [1.0]") == Ok(b"[2]\n".to_vec()), "1 and 1.0 are equal")?;
     let swapped = br#"[{"a":1,"b":2}] - [{"b":2,"a":1}]"#;
-    ok(query_of(b"1", swapped) == Ok(b"[{\"a\":1,\"b\":2}]\n".to_vec()), "key order does not matter")?;
+    ok(query_of(b"1", swapped) == Ok(b"[{\"a\":1,\"b\":2}]\n".to_vec()), "a key order is part of the value")?;
     let deep = br#"[{"a":{"b":1}},{"a":{"b":1}}] - [{"a":{"b":1}}]"#;
     ok(query_of(b"1", deep) == Ok(b"[]\n".to_vec()), "a deep value is equal")?;
     Ok(())
@@ -870,9 +890,12 @@ fn query_division_and_remainder() -> T {
     ok(query_of(b"1", b"5 % 0.5") == Ok(b"0\n".to_vec()), "an exact divisor leaves nothing")?;
     ok(query_of(b"1", b"1e400 % 2") == Ok(b"0\n".to_vec()), "an infinite dividend")?;
     ok(query_of(b"1", b"2 % 1e400") == Ok(b"2\n".to_vec()), "an infinite divisor")?;
+    ok(query_of(b"1", b"-1e400 % 2") == Ok(b"0\n".to_vec()), "a negative infinite dividend")?;
+    ok(query_of(b"1", b"1e400 % 1e400") == Ok(b"0\n".to_vec()), "two infinite operands")?;
     let rem = b"number (1) and number (0) cannot be divided (remainder) because the divisor is zero";
     ok(query_of(b"1", b"1 % 0") == Err(rem.to_vec()), "a zero remainder divisor")?;
     let inf = b"number (Infinity) and number (0) cannot be divided (remainder) because the divisor is zero";
     ok(query_of(b"1", b"1e400 % 0") == Err(inf.to_vec()), "a nonfinite dividend")?;
     Ok(())
 }
+

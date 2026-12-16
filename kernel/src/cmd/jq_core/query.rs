@@ -103,7 +103,7 @@ impl Tok {
     fn name(self) -> &'static [u8] {
         const NAMES: [&[u8]; 22] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
-            b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"NEG", b"PLUS",
+            b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"OP", b"INTERP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
@@ -396,7 +396,7 @@ struct Pending {
 /// One open group of the parser: the value the enclosing level had accumulated (its comma chain, its
 /// pipe chain and the string it is building), and, for an index, the base node, the start bound a `:`
 /// introduced, and whether it did; for an object, the entry it is collecting; for any of them, the
-/// signs its level had read and the extent of its operator stack.
+/// signs its level had read and the floor its operators stay above.
 #[derive(Clone, Copy)]
 struct Frame {
     open: Tok,
@@ -408,7 +408,6 @@ struct Frame {
     colon: bool,
     signs: u32,
     floor: u32,
-    pending: u32,
 }
 
 /// The parser state: one token of lookahead, the arena, the frame stack, the pending operators of the
@@ -495,7 +494,6 @@ impl<'a> Parser<'a> {
         meter.parse_depth(self.frames.len() as u64 + 1)?;
         frame.signs = core::mem::take(&mut self.signs);
         frame.floor = u32::try_from(self.floor).unwrap_or(0);
-        frame.pending = u32::try_from(self.ops.len()).unwrap_or(0);
         self.floor = self.ops.len();
         self.frames.try_push(frame)?;
         Ok(())
@@ -538,9 +536,6 @@ impl<'a> Parser<'a> {
     fn pop(&mut self, values: &Values, cur: u32) -> Result<(Frame, u32), QueryFail> {
         let Some(frame) = self.frames.pop() else { return Err(self.error(self.cur, values)) };
         let cur = self.reduce(0, cur)?;
-        while self.ops.len() > frame.pending as usize {
-            self.ops.pop();
-        }
         self.floor = frame.floor as usize;
         self.signs = frame.signs;
         Ok((frame, cur))
@@ -599,7 +594,7 @@ impl<'a> Parser<'a> {
     /// One group frame: the level it interrupts is saved to be restored on close (§5.3).
     fn frame(open: Tok, base: u32, start: u32, level: (u32, u32, u32)) -> Frame {
         let (left, pipe, acc) = level;
-        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0, pending: 0 }
+        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0 }
     }
 
     /// Whether the innermost frame is an object entry that still wants its key (§5.4).
@@ -913,6 +908,13 @@ impl<'a> Parser<'a> {
                 }
                 // A binary operator after a complete term (§5.3): a looser one waits above a tighter
                 // one, and `-` here subtracts where a term slot would negate.
+                // A key is a bare name or one group: an operator or a pipe after it closes no entry (§5.4).
+                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Pipe | Tok::Op
+                    if self.key_state() =>
+                {
+                    let bare = self.top().is_some_and(|f| f.base != NONE);
+                    return Err(if bare { self.expected(token, values) } else { self.expected_colon(token, values) });
+                }
                 Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent => {
                     let Some(op) = Self::op_of(token.kind) else { return Err(self.error(token, values)) };
                     let left = self.reduce(op.bp(), cur)?;
