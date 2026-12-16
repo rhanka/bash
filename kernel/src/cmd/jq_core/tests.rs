@@ -588,6 +588,9 @@ fn recorded_query_cases_replay() -> T {
         "15a-plus-and-minus",
         "15b-multiply-divide-merge",
         "15c-string-split-and-mixed",
+        "19a-interpolation-diagnostics",
+        "19c-equality-budget",
+        "19d-equality-rules",
     ] {
         replay_query(S5, case)?;
     }
@@ -640,6 +643,22 @@ fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
         QueryFail::Parse(detail) => detail.as_slice().to_vec(),
         _ => b"<failure>".to_vec(),
     })
+}
+
+/// Every result of `filter` over the roots of `src` under `set`, rendered compactly, or the failure.
+fn query_limited(src: &[u8], filter: &[u8], set: Caps) -> Result<Vec<u8>, QueryFail> {
+    let (mut values, roots) = run(src, JsonMode::Stream, caps(&[]))?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(set, &budget);
+    let program = parse(filter, &mut values, &mut meter)?;
+    let mut eval = Eval::new(&budget);
+    let mut bytes = Vec::new();
+    for root in roots {
+        for value in eval.run(&program, program.root, root, &mut values, &mut meter)?.as_slice() {
+            bytes.extend_from_slice(&render(&values, &[*value], compact(), set)?.0);
+        }
+    }
+    Ok(bytes)
 }
 
 #[test]
@@ -847,6 +866,32 @@ fn query_addition_and_subtraction() -> T {
 }
 
 #[test]
+fn query_subtraction_is_charged_as_work() -> T {
+    // §5.4 asks a metered structural comparison, so the pair it drops costs work and stages nothing:
+    // the reference answers `[]` under a four-byte output cap (case 19c).
+    let pair = br#"["aaaaaaaaaaaa"] - ["aaaaaaaaaaaa"]"#;
+    let stages = caps(&[("maxOutputSize", 4)]);
+    let empty = match query_limited(b"null", pair, stages) {
+        Ok(bytes) => bytes,
+        Err(_) => return Err(bad("the comparison met the output cap")),
+    };
+    ok(empty == b"[]\n".to_vec(), "a comparison stages no output")?;
+    // The compared bytes are charged as work (§7): the cap this twelve-unit pair fits refuses the same
+    // comparison over a hundred thousand units, before either side is rendered.
+    let work = caps(&[("maxWorkUnits", 40)]);
+    let short = match query_limited(b"null", pair, work) {
+        Ok(bytes) => bytes,
+        Err(_) => return Err(bad("a small pair met the work cap")),
+    };
+    ok(short == b"[]\n".to_vec(), "a small pair fits the work cap")?;
+    let long = format!(r#"["{0}"] - ["{0}"]"#, "a".repeat(100_000));
+    match query_limited(b"null", long.as_bytes(), work) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == "maxWorkUnits", "compared bytes"),
+        _ => Err(bad("maxWorkUnits: the compared bytes were not charged")),
+    }
+}
+
+#[test]
 fn query_multiplication_and_merge() -> T {
     ok(query_of(b"3", b". * 2") == Ok(b"6\n".to_vec()), "numbers multiply")?;
     ok(query_of(b"\"ab\"", b". * 2.9") == Ok(b"\"abab\"\n".to_vec()), "a repetition truncates")?;
@@ -883,6 +928,13 @@ fn query_division_and_remainder() -> T {
     ok(query_of(b"\"a\"", b". / \"\"") == Ok(b"[\"a\"]\n".to_vec()), "one unit")?;
     let pair = b"[\"\\ud83d\",\"\\ude00\"]\n";
     ok(query_of(b"\"\\ud83d\\ude00\"", b". / \"\"") == Ok(pair.to_vec()), "a pair splits into its halves")?;
+    // The separator cuts by UTF-16 unit, so a lone surrogate splits the pair it belongs to; the
+    // reference spells the halves it cuts as U+FFFD where §8 V-L15a1-1 keeps them (§5.4).
+    let tail = b"[\"\",\"\\ude00\"]\n";
+    ok(query_of(b"[\"\\ud83d\\ude00\",\"\\ud83d\"]", b".[0] / .[1]") == Ok(tail.to_vec()), "a high separator cuts")?;
+    let head = b"[\"\\ud83d\",\"\"]\n";
+    ok(query_of(b"[\"\\ud83d\\ude00\",\"\\ude00\"]", b".[0] / .[1]") == Ok(head.to_vec()), "a low separator cuts")?;
+    ok(query_of(b"[\"aaa\",\"aa\"]", b".[0] / .[1]") == Ok(b"[\"\",\"a\"]\n".to_vec()), "the trailing piece")?;
     ok(query_of(b"[1]", b". / 1") == Ok(b"null\n".to_vec()), "only numbers and texts divide")?;
     ok(query_of(b"1", b"-7 % 3") == Ok(b"-1\n".to_vec()), "the sign of the dividend")?;
     ok(query_of(b"1", b"7 % -3") == Ok(b"1\n".to_vec()), "the divisor sign is dropped")?;

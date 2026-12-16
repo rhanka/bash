@@ -370,12 +370,33 @@ Rejected, with the evidence:
   all answer `0`).
 - `Op` keeps its `PartialEq`: S5b compares operators on the same ladder.
 
-Deferred, with an owner and a status:
+Review round r2 (S5a, fix lane): the three blocking findings of r1, each probed against the oracle.
 
-- A non-empty separator is searched at byte level, so a lone-surrogate separator cannot match inside an
-  astral scalar: the reference answers `["","\ude00"]` for `["😀","\ud83d"] | .[0] / .[1]` where the
-  slice answers `["😀"]`. Owner S5b: the fix needs a unit cursor that builds each piece from unit
-  ranges, which is the V-L15a1-1 work, not a byte slice.
-- The structural equality renders both sides through `compact`, so it can raise an output-size limit
-  where the reference answers a boolean, and it allocates two buffers per comparison. Owner S5b: the
-  comparison operators replace `equal` with a structural walk.
+- Interpolation diagnostics. A position inside `\(...)` was a whole-filter offset and the `)` that ends
+  an interpolation was a `RPAREN` token, so `"\(1+)"` answered `Unexpected token RPAREN at position 5`.
+  An interpolation now records where its content starts, so positions inside it are content-relative,
+  and the `)` that closes one reads as the EOF of that content: `"\(1+)"` and `"\(1,)"` are
+  `Unexpected token EOF at position 2`, `"abc\(1+)"` 2, `"\(1+ )"` 3, `"\(1|)"` 2, `{a:"\(1+)"}` 2,
+  `"\()"` 0. A group inside keeps its own closer (`"\((1+))"` is `RPAREN` at 3, `"\([1)"` is
+  `Expected ']' at position 2, got EOF`, `"\({a)"` is `Expected '}' at position 2, got EOF`), and an
+  `Interp` frame reports the plain unexpected form. A real EOF inside an interpolation recovers the
+  level instead of failing: `"\(1+"` is `"null"`, `"\(1,"` `"1"`, `"\(1|"` `""`, `"\(1|2,"` `"2"`,
+  `"\(1,2+"` `"1null"`, `"\("` `""`, `"a\("` `"a"`. Case 19a holds all 21 steps. Residuals, logged and
+  not pinned: `"\(1+2*"`, `"\(.a+"`, `"\(1+2,3+"`, `"\("a" 1)"`, `"\((1+"` (the reference says
+  `Expected ')' at position 4, got EOF`) and `"\(@)"` (it reads `@` as a call) keep their current
+  answers.
+- The text split compares UTF-16 units rather than bytes, so a lone-surrogate separator cuts the pair
+  it belongs to: `["😀","\ud83d"] | .[0] / .[1]` is `["","\ude00"]` and
+  `["\ud83d\ude00\ud83d\ude00","\ud83d"]` is `["","\ude00","\ude00"]`, where the byte search found no
+  separator at all. A piece that keeps both halves keeps its bytes; a half a cut leaves alone is
+  written as WTF-8 and spelled by the renderer. Asserted natively in `query_division_and_remainder`.
+  No recorded case holds it: the reference spells the halves it cuts as U+FFFD (its `stdout` carries
+  `ef bf bd`), where this slice keeps them per §8 V-L15a1-1 (ASCII escapes in JSON, U+FFFD only under
+  `-r`) — the same intended divergence, met through the split this time.
+- The structural equality is a metered worklist of pairs instead of two `compact` renderings: a
+  nonfinite number reads as null, a number compares by value (`-0` is `0`, `1` is `1.0`), an object
+  compares in iteration order (`{"1":1,"2":2}` equals `{"2":2,"1":1}` because index keys compare
+  ascending, `{"a":1,"b":2}` does not equal `{"b":2,"a":1}`), and the pair is charged as work instead
+  of staged output, so `["aaaaaaaaaaaa"] - ["aaaaaaaaaaaa"]` answers `[]` under `maxOutputSize=4`
+  (case 19c) and a hundred thousand units are refused by `maxWorkUnits` rather than rendered (direct
+  test). Case 19d holds the ten semantic steps.
