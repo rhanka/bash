@@ -65,6 +65,7 @@ const PH_END_WAIT: u8 = 7;
 const PH_COPY: u8 = 8;
 const PH_SORT: u8 = 9;
 const PH_PUSH: u8 = 10;
+const PH_EVAL: u8 = 11;
 
 /// Tags of the one pending filesystem access.
 const PT_ROOT: u8 = 0;
@@ -814,13 +815,26 @@ impl Find {
         };
         let tag = self.pending_tag;
         let (kind, depth) = (tag_kind(tag), tag_depth(tag));
-        let empty = tag_empty(tag);
         let post = tag_post(tag);
         let descend = kind == Kind::Dir && depth < self.maxdepth;
         // `-depth` evaluates a descended directory once, at its post marker (§5.1).
         let late = self.post && !post && descend;
-        if !late {
-            self.eval_node(ctx, display.as_slice(), kind, depth, empty)?;
+        if !late && depth >= self.mindepth {
+            if self.prog.is_empty() {
+                if !self.has_action {
+                    self.print(ctx, display.as_slice(), false)?;
+                }
+            } else {
+                self.stats.eval_calls = self.stats.eval_calls.saturating_add(1);
+                self.eval_work.clear();
+                self.eval_vals.clear();
+                self.eval_actions.clear();
+                let root = (self.prog.len() as u32).saturating_sub(1);
+                self.eval_work.try_push(word(W_EVAL, root))?;
+                self.pending = Some(display);
+                self.phase = PH_EVAL;
+                return Ok(());
+            }
         }
         self.begin_push(ctx, display, tag)
     }
@@ -873,50 +887,48 @@ impl Find {
         }
     }
 
-    /// Runs the result phase of one entry: the compiled expression, then the implicit or explicit print.
+    /// Runs the pending expression evaluation one charged work item per yield check; the frame
+    /// holds the stacks between checks, so a long expression resumes where it stopped.
     #[inline(never)]
-    fn eval_node(
-        &mut self,
-        ctx: &mut CmdCtx<'_>,
-        display: &[u8],
-        kind: Kind,
-        depth: u32,
-        empty: bool,
-    ) -> Result<(), Fail> {
-        if depth < self.mindepth {
-            return Ok(());
-        }
-        if self.prog.is_empty() {
-            if !self.has_action {
-                return self.print(ctx, display, false);
-            }
-            return Ok(());
-        }
-        self.stats.eval_calls = self.stats.eval_calls.saturating_add(1);
-        self.eval_work.clear();
-        self.eval_vals.clear();
-        self.eval_actions.clear();
-        let root = (self.prog.len() as u32).saturating_sub(1);
-        self.eval_work.try_push(word(W_EVAL, root))?;
+    fn step_eval(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         loop {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
             ctx.charge_work(1)?;
-            let Some(matched) = self.eval_step(ctx, display, kind, empty)? else {
-                continue;
+            let tag = self.pending_tag;
+            let (kind, empty) = (tag_kind(tag), tag_empty(tag));
+            let Some(display) = self.pending.take() else {
+                self.phase = PH_WALK;
+                return Ok(None);
             };
-            if self.has_action {
-                let mut at = 0;
-                while at < self.eval_actions.len() {
-                    let zero = self.eval_actions.get(at).map_or(false, |a| op_of(*a) == OP_PRINT0);
-                    self.print(ctx, display, zero)?;
-                    at += 1;
+            let matched = self.eval_step(ctx, display.as_slice(), kind, empty)?;
+            match matched {
+                Some(matched) => {
+                    self.finish_eval(ctx, display, matched)?;
+                    return Ok(None);
                 }
-                return Ok(());
+                None => self.pending = Some(display),
             }
-            if matched {
-                self.print(ctx, display, false)?;
-            }
-            return Ok(());
         }
+    }
+
+    /// Prints the finished evaluation of one entry — its recorded actions, or the implicit print
+    /// on a match — and opens its child-queue phase.
+    #[inline(never)]
+    fn finish_eval(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, matched: bool) -> Result<(), Fail> {
+        if self.has_action {
+            let mut at = 0;
+            while at < self.eval_actions.len() {
+                let zero = self.eval_actions.get(at).map_or(false, |a| op_of(*a) == OP_PRINT0);
+                self.print(ctx, display.as_slice(), zero)?;
+                at += 1;
+            }
+        } else if matched {
+            self.print(ctx, display.as_slice(), false)?;
+        }
+        let tag = self.pending_tag;
+        self.begin_push(ctx, display, tag)
     }
 
     /// One work item of the pending expression evaluation (short-circuit, no recursion): the work
@@ -1298,6 +1310,11 @@ impl Find {
                 }
                 PH_PUSH => {
                     if let Some(poll) = self.step_push(ctx)? {
+                        return Ok(poll);
+                    }
+                }
+                PH_EVAL => {
+                    if let Some(poll) = self.step_eval(ctx)? {
                         return Ok(poll);
                     }
                 }
