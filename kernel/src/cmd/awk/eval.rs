@@ -1028,8 +1028,10 @@ fn eval_expr(st: &mut Ctx<'_>, root: u32) -> ERes<Val> {
     let r = eval_loop(st, &mut vals, &mut tasks, root);
     for &v in vals.iter() { st.st.drop_val(v); }
     vals.clear(); tasks.clear();
-    core::mem::forget(core::mem::replace(&mut st.st.vals, vals));
-    core::mem::forget(core::mem::replace(&mut st.st.tasks, tasks));
+    // Same rule as `run_out`: the displaced buffers are dropped, because a user call reached
+    // from this expression swaps its own in and would otherwise leak one block per call.
+    drop(core::mem::replace(&mut st.st.vals, vals));
+    drop(core::mem::replace(&mut st.st.tasks, tasks));
     r
 }
 
