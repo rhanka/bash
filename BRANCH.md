@@ -48,6 +48,10 @@ classification, name/size/time ordering, plain and long layouts, recursion,
 - No exception declared.
 
 ## Plan / Todo (lot-based)
+- [ ] **Review round 3 — Fix hidden-flag precedence, pseudo-entries, operand ordering and `-R` links**
+  - [ ] `-a` beats `-A` in any order; `.`/`..` stay ahead of the sort with synthetic metadata.
+  - [ ] Explicit symlink operands sort by their own `lstat`; `-R` never follows a directory link.
+  - [ ] Case set `test/cases/l9b-s7-fix` with `test/parity/l9b-s7-fix.test.mjs`.
 - [ ] **Review round 2 — Fix filesystem polling, operand diagnostics, and traversal**
   - [ ] Restore the merged S6 mode helper byte-for-byte and treat it as read-only.
   - [ ] Run the direct regressions, S7 parity replay and main size gate.
