@@ -385,3 +385,74 @@ fn json_styles() -> T {
     Ok(())
 }
 
+#[test]
+fn raw_and_join_framing() -> T {
+    let raw = Style { raw: true, ..Style::default() };
+    ok(rendered(b"\"a\\nb\\u0000c\"", raw)? == b"a\nb\x00c\n", "raw keeps the bytes")?;
+    ok(rendered(b"[1,\"two\"]", raw)? == b"[\n  1,\n  \"two\"\n]\n", "containers stay JSON")?;
+    let join = Style { join: true, compact: true, ..Style::default() };
+    ok(rendered(b"1 2.5 true", join)? == b"12.5true", "join drops the result LF")?;
+    let both = Style { raw: true, join: true, ..Style::default() };
+    ok(rendered(b"\"a\" \"b\"", both)? == b"ab", "raw and join")?;
+    ok(rendered(b"\"\"", raw)? == b"\n", "an empty raw string is its LF")?;
+    Ok(())
+}
+
+#[test]
+fn escapes_and_order() -> T {
+    ok(rendered(b"\"\\u0000\\u0001\\b\\f\\n\\r\\t\\u007f\\\"\\\\/\"", compact())? == b"\"\\u0000\\u0001\\b\\f\\n\\r\\t\x7f\\\"\\\\/\"\n", "escape table")?;
+    ok(rendered("\"caf\u{e9} \u{1f600}\"".as_bytes(), compact())? == "\"caf\u{e9} \u{1f600}\"\n".as_bytes(), "valid Unicode stays literal")?;
+    ok(rendered(b"\"\\ud83d\"", compact())? == b"\"\\ud83d\"\n", "isolated surrogate is an ASCII escape")?;
+    ok(rendered(b"\"\\ud83d\"", Style { raw: true, ..Style::default() })? == [0xEF, 0xBF, 0xBD, b'\n'], "raw surrogate is U+FFFD")?;
+    ok(text_cmp(b"a", b"ab") == core::cmp::Ordering::Less, "prefix sorts first")?;
+    let astral = "\u{1f600}".as_bytes();
+    let private = "\u{e000}".as_bytes();
+    ok(text_cmp(astral, private) == core::cmp::Ordering::Less, "UTF-16 units order an astral pair before U+E000")?;
+    ok(text_cmp(b"10", b"9") == core::cmp::Ordering::Less, "keys compare as text")?;
+    let (values, roots) = decode(b"{\"2\":\"a\",\"1\":\"b\",\"x\":\"c\"}")?;
+    let Value::Object(id) = roots[0] else { return Err(bad("object")) };
+    let mut keys = KVec::new_in(values.budget());
+    values.keys_view(id, true, &mut keys).map_err(|_| bad("keys"))?;
+    let sorted: Vec<Vec<u8>> = keys.as_slice().iter().map(|k| values.text(*k).to_vec()).collect();
+    ok(sorted == [b"1".to_vec(), b"2".to_vec(), b"x".to_vec()], "sorted view of index keys")?;
+    Ok(())
+}
+
+#[test]
+fn rendering_is_iterative_and_bounded() -> T {
+    let mut src = Vec::new();
+    src.push(b'[');
+    for _ in 0..20_000 {
+        src.extend_from_slice(b"[");
+    }
+    src.extend_from_slice(b"1");
+    for _ in 0..20_000 {
+        src.extend_from_slice(b"]");
+    }
+    src.push(b']');
+    let (values, roots) = run(&src, JsonMode::Stream, caps(&[("maxQueryDepth", 50_000)])).map_err(|_| bad("deep"))?;
+    let (bytes, _) = render(&values, &roots, compact(), caps(&[("maxQueryDepth", 50_000)])).map_err(|_| bad("deep render"))?;
+    ok(bytes.len() == 40_004 && bytes.first() == Some(&b'[') && bytes.last() == Some(&b'\n'), "deep value renders iteratively")?;
+    // A payload longer than one piece yields to the caller and never stages more than one stage plus a piece.
+    let mut long = Vec::new();
+    long.push(b'"');
+    long.extend(std::iter::repeat(b'x').take(40_000));
+    long.push(b'"');
+    let (values, roots) = decode(&long)?;
+    let (bytes, staged) = render(&values, &roots, compact(), caps(&[])).map_err(|_| bad("long render"))?;
+    ok(bytes.len() == 40_003 && staged <= 8_192 + 512, "bounded staging")?;
+    Ok(())
+}
+
+#[test]
+fn render_limits_are_typed() -> T {
+    let (values, roots) = decode(b"[\"abcdef\",1]")?;
+    for (name, cap, want) in [("maxOutputSize", 8u64, "maxOutputSize"), ("maxWorkUnits", 0, "maxWorkUnits")] {
+        let got = render(&values, &roots, compact(), caps(&[(name, cap)]));
+        match got {
+            Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == want, name)?,
+            _ => return Err(bad(format!("{name}: no typed limit"))),
+        }
+    }
+    Ok(())
+}
