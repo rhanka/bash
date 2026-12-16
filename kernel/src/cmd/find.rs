@@ -1,4 +1,4 @@
-use super::cmd_ls::cmp_names;
+use super::cmd_ls::name_cmp;
 use super::support;
 use super::support::fs_err;
 use super::{
@@ -193,13 +193,13 @@ fn sort_step(entries: &mut [(KBytes, Kind)], st: &mut Sort) -> bool {
         let mut child = left;
         if left + 1 < st.bound {
             if let (Some(a), Some(b)) = (entries.get(left + 1), entries.get(left)) {
-                if cmp_names(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater {
+                if name_cmp(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater {
                     child = left + 1;
                 }
             }
         }
         let grow = match (entries.get(child), entries.get(p)) {
-            (Some(a), Some(b)) => cmp_names(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater,
+            (Some(a), Some(b)) => name_cmp(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater,
             _ => false,
         };
         if grow {
@@ -1336,7 +1336,7 @@ impl Find {
 #[cfg(test)]
 mod tests {
     use super::{
-        aux_of, basename, child_display, cmp_names, depth_value, display_of, node_tag, op_of, sort_step, Sort, tag_depth,
+        aux_of, basename, child_display, name_cmp, depth_value, display_of, node_tag, op_of, sort_step, Sort, tag_depth,
         tag_empty, tag_kind, tag_post, word, word_of, OP_NAME, T_OR,
     };
     use core::cmp::Ordering;
@@ -1460,7 +1460,7 @@ mod tests {
         while !sort_step(&mut reversed, &mut state) {}
         for pair in reversed.windows(2) {
             let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else { continue };
-            if cmp_names(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater {
+            if name_cmp(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater {
                 return Err(String::from("resumable heapsort left a descending pair"));
             }
         }

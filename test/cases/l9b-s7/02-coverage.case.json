@@ -1,0 +1,61 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/Apple.txt": "abc",
+    "/home/user/cherry.txt": "0123456789",
+    "/home/user/.dotfile": "dot\n",
+    "/home/user/.dotdir/x": "x\n",
+    "/home/user/sub/inner.txt": "inner\n",
+    "/home/user/sub/deep/leaf.txt": "leaf\n",
+    "/home/user/exec.sh": {
+      "content": "#!/bin/sh\n",
+      "mode": 493
+    },
+    "/home/user/small": "x",
+    "/home/user/onlydot/.hidden": "h\n"
+  },
+  "id": "l9b-s7/02-coverage",
+  "steps": [
+    {
+      "script": "ls -a"
+    },
+    {
+      "script": "ls -A"
+    },
+    {
+      "script": "ls -d sub"
+    },
+    {
+      "script": "ls -F"
+    },
+    {
+      "script": "ls -h"
+    },
+    {
+      "script": "ls -l onlydot"
+    },
+    {
+      "script": "ls -1"
+    },
+    {
+      "script": "ls -r"
+    },
+    {
+      "script": "ls -S banana.txt cherry.txt Apple.txt small"
+    },
+    {
+      "script": "ls -t banana.txt"
+    },
+    {
+      "script": "ls -R sub"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls flag coverage words",
+  "cwd": "/home/user"
+}

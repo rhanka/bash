@@ -213,6 +213,7 @@ function mountedRam(files, beforeRead = async () => {}, onRead = () => {}) {
   const ram = new InMemoryFs(files);
   return {
     stat: ram.stat.bind(ram),
+    lstat: ram.lstat.bind(ram),
     readdirWithFileTypes: ram.readdirWithFileTypes.bind(ram),
     async readFileBuffer(path) {
       await beforeRead(path);

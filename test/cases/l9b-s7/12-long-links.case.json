@@ -1,0 +1,42 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/sub/inner.txt": "inner\n",
+    "/home/user/sub/deep/leaf.txt": "leaf\n",
+    "/home/user/zero.txt": {
+      "content": "z\n",
+      "mode": 0
+    }
+  },
+  "id": "l9b-s7/12-long-links",
+  "steps": [
+    {
+      "script": "ln -s banana.txt link.txt; ln -s missing-target dangling.txt; ln -s sub dirlink"
+    },
+    {
+      "script": "touch -d '1965-03-04 12:00:00' banana.txt sub sub/inner.txt sub/deep sub/deep/leaf.txt"
+    },
+    {
+      "script": "ls -l"
+    },
+    {
+      "script": "ls -l dirlink"
+    },
+    {
+      "script": "ls -ld dirlink"
+    },
+    {
+      "script": "ls -l zero.txt"
+    },
+    {
+      "script": "ls -F"
+    }
+  ],
+  "tags": [
+    "ls",
+    "divergence",
+    "pending-s6"
+  ],
+  "title": "Expected divergence (P-L9b-15): ls -l true modes and link entries (pending ln, S6)",
+  "cwd": "/home/user"
+}
