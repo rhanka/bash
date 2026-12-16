@@ -885,23 +885,23 @@ impl Fiber {
                     (false, false) => cur.try_extend_from_slice(&list[i..i + width])?,
                     (true, true) => {
                         if !cur.is_empty() {
-                            toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                            self.compgen_flush_tok(&mut toks, &mut cur)?;
                         }
                     }
                     (true, false) => {
                         if !cur.is_empty() {
-                            toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                            self.compgen_flush_tok(&mut toks, &mut cur)?;
                         }
                         push_lone_surrogate(&mut cur, lo)?;
                     }
                     (false, true) => {
                         push_lone_surrogate(&mut cur, hi)?;
-                        toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                        self.compgen_flush_tok(&mut toks, &mut cur)?;
                     }
                 }
             } else if stack.is_empty() && is_delim((ch & 0xFFFF) as u16) {
                 if !cur.is_empty() {
-                    toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                    self.compgen_flush_tok(&mut toks, &mut cur)?;
                 }
             } else {
                 cur.try_extend_from_slice(&list[i..i + width])?;
@@ -1029,26 +1029,21 @@ impl Fiber {
 
     #[inline(never)]
     fn compgen_restore_comp(&mut self, c: &CompgenCollect) -> Result<(), Fail> {
-        for name in [&b"COMP_CWORD"[..], b"COMP_POINT", b"COMP_LINE", b"COMP_WORDS", b"COMPREPLY"].iter() {
-            let val = if *name == b"COMP_CWORD" {
-                c.sv_cword.clone()
-            } else if *name == b"COMP_POINT" {
-                c.sv_point.clone()
-            } else if *name == b"COMP_LINE" {
-                c.sv_line.clone()
-            } else if *name == b"COMP_WORDS" {
-                c.sv_words_env.clone()
-            } else {
-                c.sv_reply_env.clone()
-            };
-            match (self.env.position(name), val) {
+        for (name, saved) in [
+            (b"COMP_CWORD".as_slice(), &c.sv_cword),
+            (b"COMP_POINT".as_slice(), &c.sv_point),
+            (b"COMP_LINE".as_slice(), &c.sv_line),
+            (b"COMP_WORDS".as_slice(), &c.sv_words_env),
+            (b"COMPREPLY".as_slice(), &c.sv_reply_env),
+        ] {
+            match (self.env.position(name), saved.clone()) {
                 (Some(p), Some(v)) => {
                     self.env.replace_at(p, v);
                 }
                 (Some(p), None) => {
                     // A scalar COMPREPLY created by the completion function after unsetting
                     // the reply array is user state, not setup state: the reference leaves it.
-                    if *name != b"COMPREPLY" {
+                    if name != b"COMPREPLY" {
                         self.env.remove_at(p);
                     }
                 }
@@ -1087,16 +1082,14 @@ impl Fiber {
                 ShellArray::Indexed(v) if !v.is_empty() => {
                     let mut out = KVec::new_in(&self.live);
                     for (_, val) in v.iter() {
-                        self.charge_work(1 + (val.len() / BYTE_CHUNK) as u64)?;
-                        out.try_push(bytes_in(val, &self.live)?)?;
+                        self.compgen_push_charged(&mut out, val)?;
                     }
                     vals = Some(out);
                 }
                 ShellArray::Assoc(v) => {
                     let mut out = KVec::new_in(&self.live);
                     for (_, val) in v.iter() {
-                        self.charge_work(1 + (val.len() / BYTE_CHUNK) as u64)?;
-                        out.try_push(bytes_in(val, &self.live)?)?;
+                        self.compgen_push_charged(&mut out, val)?;
                     }
                     vals = Some(out);
                 }
@@ -1140,7 +1133,7 @@ impl Fiber {
                 if c.discard {
                     return Ok(None);
                 }
-                let mut st = core::mem::replace(&mut c, CompgenCollect::new(&self.live)?);
+                let mut st = self.compgen_swap(&mut c)?;
                 Ok(Self::compgen_step_of(self.compgen_advance(&mut st)?))
             }
             MODE_W => {
@@ -1155,7 +1148,7 @@ impl Fiber {
                         }
                     }
                     c.piece_idx += 1;
-                    let mut st = core::mem::replace(&mut c, CompgenCollect::new(&self.live)?);
+                    let mut st = self.compgen_swap(&mut c)?;
                     return Ok(Self::compgen_step_of(self.compgen_advance(&mut st)?));
                 }
                 c.slot = slot;
@@ -1191,7 +1184,7 @@ impl Fiber {
                     self.compgen_finish(&mut c, true)?;
                     return Ok(None);
                 }
-                let mut st = core::mem::replace(&mut c, CompgenCollect::new(&self.live)?);
+                let mut st = self.compgen_swap(&mut c)?;
                 Ok(Self::compgen_step_of(self.compgen_advance(&mut st)?))
             }
             _ => Ok(None),
