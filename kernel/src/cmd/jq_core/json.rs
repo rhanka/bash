@@ -192,4 +192,109 @@ impl Parser<'_> {
         }
         self.pos += 6;
         Some(cp)
+    }
+
+    fn string(&mut self, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
+        let mut out = KBytes::new_in(values.budget());
+        let mut units = 0u64;
+        self.pos += 1;
+        loop {
+            let Some(&b) = self.src.get(self.pos) else {
+                let budget = values.budget();
+                return Err(fail_pos(self.src, self.base, self.pos, b"Unterminated string", budget));
+            };
+            match b {
+                b'"' => {
+                    self.pos += 1;
+                    let len = u32::try_from(units).map_err(|_| QueryFail::Fail(Fail::Mem(MemError::Overflow)))?;
+                    return Ok(values.try_text(&out, len)?);
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    units += 1;
+                    meter.string(units)?;
+                    let Some(&e) = self.src.get(self.pos) else {
+                        let budget = values.budget();
+                        return Err(fail_pos(self.src, self.base, self.pos, b"Unterminated string", budget));
+                    };
+                    let byte = match e {
+                        b'"' | b'\\' | b'/' => e,
+                        b'b' => 8,
+                        b'f' => 12,
+                        b'n' => 10,
+                        b'r' => 13,
+                        b't' => 9,
+                        b'u' => {
+                            self.pos += 1;
+                            let cp = self.hex4(values.budget())?;
+                            let code = match self.low_surrogate() {
+                                Some(low) => {
+                                    units += 1;
+                                    meter.string(units)?;
+                                    0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00)
+                                }
+                                None => cp,
+                            };
+                            push_cp(&mut out, code)?;
+                            continue;
+                        }
+                        _ => {
+                            let budget = values.budget();
+                            return Err(fail_pos(self.src, self.base, self.pos, b"Bad escaped character", budget));
+                        }
+                    };
+                    out.try_push(byte)?;
+                    self.pos += 1;
+                }
+                _ => {
+                    let (_, len) = cp_at(self.src, self.pos).unwrap_or((0, 1));
+                    let add = if len == 4 { 2 } else { 1 };
+                    meter.string(units + add)?;
+                    out.try_extend_from_slice(self.src.get(self.pos..self.pos + len).unwrap_or(&[]))?;
+                    self.pos += len;
+                    units += add;
+                }
+            }
+        }
+    }
+
+    fn number(&mut self, budget: &Budget) -> Result<f64, QueryFail> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(fail_pos(self.src, self.base, self.pos, b"No number after minus sign", budget));
+            }
+        }
+        match self.peek() {
+            Some(b'0') => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err(fail_pos(self.src, self.base, self.pos, b"Unexpected number", budget));
+                }
+            }
+            Some(b'1'..=b'9') => while self.digit() {},
+            _ => return Err(fail_pos(self.src, self.base, self.pos, b"Unexpected number", budget)),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !self.digit() {
+                return Err(fail_pos(self.src, self.base, self.pos, b"Unterminated fractional number", budget));
+            }
+            while self.digit() {}
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !self.digit() {
+                return Err(fail_pos(self.src, self.base, self.pos, b"Exponent part is missing a number", budget));
+            }
+            while self.digit() {}
+        }
+        match crate::num::parse_f64_strict(self.src.get(start..self.pos).unwrap_or(&[])) {
+            Some(v) => Ok(v),
+            None => Err(fail_pos(self.src, self.base, start, b"Unexpected number", budget)),
+        }
     }}
