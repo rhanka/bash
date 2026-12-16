@@ -564,7 +564,12 @@ fn query_bytes(src: &[u8], filter: &[u8], style: Style) -> Result<Vec<u8>, Query
 
 #[test]
 fn recorded_query_cases_replay() -> T {
-    for case in ["06-grammar-and-error-offsets", "07-dot-fields-and-bases", "10-iterate-and-recurse"] {
+    for case in [
+        "06-grammar-and-error-offsets",
+        "07-dot-fields-and-bases",
+        "10-iterate-and-recurse",
+        "11-signs-and-escaped-scalars",
+    ] {
         replay_query(case)?;
     }
     Ok(())

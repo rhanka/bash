@@ -235,6 +235,20 @@ impl Eval {
                     }
                     self.phase(DONE);
                 }
+                Node::Neg { base } => {
+                    if phase == 0 {
+                        self.spawn(base, input)?;
+                        continue;
+                    }
+                    for at in 0..self.len(0) {
+                        let Some(value) = self.get(0, at) else { break };
+                        match value {
+                            Value::Num(num) => self.acc(Value::Num(-num))?,
+                            _ => self.acc(Value::Null)?,
+                        }
+                    }
+                    self.phase(DONE);
+                }
                 Node::Iterate { base } => {
                     if phase == 0 {
                         self.spawn(base, input)?;

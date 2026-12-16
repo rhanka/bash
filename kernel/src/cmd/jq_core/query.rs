@@ -13,6 +13,7 @@ pub(crate) enum Node {
     Literal(Value),
     Field { base: u32, name: TextId },
     Iterate { base: u32 },
+    Neg { base: u32 },
 }
 
 /// A parsed filter: the arena and its root, node 0 being the implicit input (`.`).
@@ -40,21 +41,22 @@ enum Tok {
     Number,
     Text,
     Ident,
+    Neg,
     Op,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 14] = [
+        const NAMES: [&[u8]; 15] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"COLON",
-            b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"OP",
+            b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"NEG", b"OP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
 
     /// Whether the token starts a term (§5.3).
     fn starts_term(self) -> bool {
-        matches!(self, Tok::Dot | Tok::Recurse | Tok::Open | Tok::Number | Tok::Text | Tok::Ident)
+        matches!(self, Tok::Dot | Tok::Recurse | Tok::Open | Tok::Number | Tok::Text | Tok::Ident | Tok::Neg)
     }
 
     /// The closer a group opened with this token needs.
@@ -141,7 +143,8 @@ impl<'a> Lexer<'a> {
             b':' => Tok::Colon,
             b',' => Tok::Comma,
             b'|' => Tok::Pipe,
-            _ if b"+-*/%=<>!&".contains(&b) => Tok::Op,
+            b'-' => Tok::Neg,
+            _ if b"+*/%=<>!&".contains(&b) => Tok::Op,
             _ => return None,
         };
         self.step();
@@ -170,7 +173,7 @@ impl<'a> Lexer<'a> {
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
             self.step();
-            if matches!(self.peek(), Some(b'+' | b'-')) { self.step(); }
+            if matches!(self.peek(), Some(b'+' | b'-')) { self.step() }
             while matches!(self.peek(), Some(b'0'..=b'9')) { self.step(); }
         }
         crate::num::parse_f64_strict(self.src.get(start..self.at).unwrap_or(&[])).unwrap_or(f64::NAN)
@@ -196,15 +199,17 @@ impl<'a> Lexer<'a> {
                     continue;
                 }
                 self.step();
-                let Some(escaped) = self.peek() else { break };
-                payload.try_push(match escaped {
-                    b'n' => b'\n',
-                    b'r' => b'\r',
-                    b't' => b'\t',
-                    other => other,
-                })?;
+                let start = self.at;
+                if self.peek().is_none() { break }
                 self.step();
-                units = units.saturating_add(1);
+                let bytes = self.src.get(start..self.at).unwrap_or(&[]);
+                match bytes {
+                    [b'n'] => payload.try_push(b'\n')?,
+                    [b'r'] => payload.try_push(b'\r')?,
+                    [b't'] => payload.try_push(b'\t')?,
+                    _ => payload.try_extend_from_slice(bytes)?,
+                }
+                units = units.saturating_add(if self.at.saturating_sub(start) == 4 { 2 } else { 1 });
                 continue;
             }
             let start = self.at;
@@ -241,7 +246,7 @@ impl<'a> Lexer<'a> {
                 Tok::Text
             }
             // A sign directly on the digits is part of the literal: `.[-1]` and `.[-2:]` both parse.
-            b'-' if matches!(self.peek_at(1), Some(b'0'..=b'9' | b'.')) => {
+            b'-' if matches!(self.peek_at(1), Some(b'0'..=b'9')) => {
                 self.step();
                 token.num = -self.number();
                 Tok::Number
@@ -270,13 +275,14 @@ struct Frame {
     base: u32,
 }
 
-/// The parser state: one token of lookahead, the arena, and the frame stack.
+/// The parser state: one token of lookahead, the arena, the frame stack, and the signs read so far.
 struct Parser<'a> {
     lex: Lexer<'a>,
     cur: Token,
     ahead: Token,
     nodes: KVec<Node>,
     frames: KVec<Frame>,
+    signs: u32,
 }
 
 impl<'a> Parser<'a> {
@@ -284,7 +290,7 @@ impl<'a> Parser<'a> {
         let mut nodes = KVec::new_in(values.budget());
         nodes.try_push(Node::Identity)?;
         let frames = KVec::new_in(values.budget());
-        Ok(Parser { lex: Lexer::new(src), cur: EOF, ahead: EOF, nodes, frames })
+        Ok(Parser { lex: Lexer::new(src), cur: EOF, ahead: EOF, nodes, frames, signs: 0 })
     }
 
     fn node(&mut self, node: Node) -> Result<u32, QueryFail> {
@@ -366,6 +372,12 @@ impl<'a> Parser<'a> {
         loop {
             let token = self.cur;
             let ready = cur != NONE;
+            // A term is final once the token in hand cannot extend it; the signs read before it wrap it.
+            if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
+                for _ in 0..core::mem::take(&mut self.signs) {
+                    cur = self.node(Node::Neg { base: cur })?;
+                }
+            }
             if token.kind == Tok::BracketEnd && self.top().is_some_and(|f| f.open == Tok::Bracket) {
                 if ready {
                     // The key of a bracket is S3b: refuse it instead of reading it as an iteration.
@@ -401,6 +413,13 @@ impl<'a> Parser<'a> {
                         self.advance(values, meter)?;
                         continue;
                     }
+                    // A sign belongs to the term that follows it, so it is read before that term (§5.4).
+                    Tok::Neg => {
+                        self.advance(values, meter)?;
+                        if !self.cur.kind.starts_term() { return Err(self.error(self.cur, values)) }
+                        self.signs = self.signs.saturating_add(1);
+                        continue;
+                    }
                     // The array builder belongs to S4: refuse its bracket where a term was due.
                     _ if !token.kind.starts_term() => return Err(self.error(token, values)),
                     _ => {}
@@ -422,7 +441,7 @@ impl<'a> Parser<'a> {
                 }
                 // S5 owns every operator: parse the right term so the diagnostic points where the
                 // reference points, then refuse the operator itself.
-                Tok::Pipe | Tok::Op => {
+                Tok::Pipe | Tok::Op | Tok::Neg => {
                     self.advance(values, meter)?;
                     if !self.cur.kind.starts_term() {
                         return Err(self.error(self.cur, values));
