@@ -1,6 +1,6 @@
 {
   "case": "l15a1-s4/11-pipe-comma-and-grouping",
-  "caseHash": "8702b8699137fd3eea38d40d712867f23bd63f9cd0c33750adfcba82f2d145a3",
+  "caseHash": "53c0f7c620b0b6bdb1988787c898d949b2144a74c183c587ae3f4f669edb2b43",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -119,6 +119,30 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "1\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "-1\n-2\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "-1\n-2\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "-1\n2\n"
     }
   ]
 }

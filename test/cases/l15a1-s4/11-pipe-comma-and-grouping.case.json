@@ -73,6 +73,21 @@
       "replaceEnv": true,
       "script": "jq -c 'empty,1'",
       "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-(1,2))'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-(.a,.b))'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-.a,.b)'",
+      "stdin": "{\"a\":1,\"b\":2}"
     }
   ],
   "title": "Pipe and comma: precedence, left association and grouping"
