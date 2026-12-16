@@ -411,7 +411,18 @@ impl Eval {
                 Node::Identity => self.emit(input)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
-
+                Node::Comma { left, right } => {
+                    if phase == 0 {
+                        self.spawn(left, input)?;
+                        continue;
+                    }
+                    self.absorb()?;
+                    if phase == 1 {
+                        self.spawn(right, input)?;
+                        continue;
+                    }
+                    self.phase(DONE);
+                }
                 Node::Field { base, name } => {
                     if phase == 0 {
                         self.spawn(base, input)?;
@@ -439,7 +450,79 @@ impl Eval {
                     }
                     self.phase(DONE);
                 }
-
+                Node::Index { base, index } => {
+                    if phase == 0 {
+                        self.spawn(base, input)?;
+                        continue;
+                    }
+                    if phase == 1 {
+                        let at = self.current.i;
+                        if at >= self.len(0) {
+                            self.phase(DONE);
+                            continue;
+                        }
+                        let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
+                        self.current.cur = value;
+                        self.current.i = at.saturating_add(1);
+                        self.cut(1);
+                        self.spawn(index, value)?;
+                        continue;
+                    }
+                    let base = self.current.cur;
+                    let mut at = 0;
+                    while at < self.last_len() {
+                        if let Some(index) = self.last(at) {
+                            let value = get(values, base, index);
+                            self.acc(value)?;
+                        }
+                        at += 1;
+                    }
+                    self.phase(1);
+                }
+                Node::Slice { base, start, end } => {
+                    if phase == 0 {
+                        self.spawn(base, input)?;
+                        continue;
+                    }
+                    if phase == 1 {
+                        let at = self.current.i;
+                        if at >= self.len(0) {
+                            self.phase(DONE);
+                            continue;
+                        }
+                        let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
+                        self.current.cur = value;
+                        self.current.i = at.saturating_add(1);
+                        self.cut(1);
+                        self.spawn(start, input)?;
+                        continue;
+                    }
+                    if phase == 2 {
+                        let at = self.current.j;
+                        if at >= self.len(1) {
+                            self.current.start = 0.0;
+                            self.phase(1);
+                            continue;
+                        }
+                        let Some(value) = self.get(1, at) else { self.phase(1); continue };
+                        self.current.start = bound(values, value);
+                        self.cut(2);
+                        self.spawn(end, input)?;
+                        continue;
+                    }
+                    let (base, low, at) = (self.current.cur, self.current.start, self.current.j);
+                    let mut k = 0;
+                    while k < self.last_len() {
+                        let high = self.last(k).map_or(0.0, |value| bound(values, value));
+                        let value = self.slice(values, base, low, high, meter)?;
+                        self.acc(value)?;
+                        k += 1;
+                    }
+                    self.current.start = low;
+                    self.current.j = at.saturating_add(1);
+                    self.cut(2);
+                    self.phase(2);
+                }
             }
         }
     }
