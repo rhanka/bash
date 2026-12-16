@@ -1120,6 +1120,62 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// Drives the control stack until it empties or the host slice ends. Every
+    /// handler step does bounded work and leaves resumable state in `ctrl`, so
+    /// a yield never replays a side effect. On error, retained snapshot keys
+    /// are released before the failure propagates.
+    #[inline(never)]
+    fn pump(&mut self) -> ERes<RunOut> {
+        let r = self.pump_inner();
+        if r.is_err() { self.unwind(); }
+        r
+    }
+    fn unwind(&mut self) {
+        while let Some(frame) = self.st.ctrl.pop() {
+            if let Ctrl::ForIn { start, phase, len, .. } = frame {
+                if phase >= 2 {
+                    let emitted = if phase >= 6 { len as usize } else { self.st.for_in_keys.len() - start as usize };
+                    self.st.pop_for_in(start as usize, emitted);
+                }
+            }
+        }
+    }
+    fn pump_inner(&mut self) -> ERes<RunOut> {
+        let mut child: Option<Sig> = None;
+        loop {
+            let Some(frame) = self.st.ctrl.last().copied() else { return Ok(RunOut::Done) };
+            if child.is_none() && self.runner.poll_yield() { return Ok(RunOut::Yield); }
+            let done = match frame {
+                Ctrl::Slice { .. } => self.step_slice(frame, child)?,
+                Ctrl::Rules { .. } => self.step_rules(frame, child)?,
+                Ctrl::Loop { .. } => self.step_loop(frame, child)?,
+                Ctrl::ForIn { .. } => self.step_for_in(frame, child)?,
+                Ctrl::Delete { .. } => self.step_delete(frame)?,
+            };
+            child = match done {
+                Some(sig) => { self.st.ctrl.pop(); Some(sig) }
+                None => None,
+            };
+        }
+    }
+    #[inline(never)]
+    fn step_slice(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
+        let Ctrl::Slice { start, mut idx, count } = frame else { return Ok(None) };
+        if let Some(sig) = child {
+            if sig != Sig::None { return Ok(Some(sig)); }
+            idx += 1;
+        }
+        if self.stop_flags() || idx >= count { return Ok(Some(Sig::None)); }
+        self.set_top(Ctrl::Slice { start, idx, count });
+        match self.dispatch(start + u32::from(idx))? {
+            None => Ok(None),
+            Some(Sig::None) => {
+                let next = idx + 1;
+                if next >= count { Ok(Some(Sig::None)) } else { self.set_top(Ctrl::Slice { start, idx: next, count }); Ok(None) }
+            }
+            Some(sig) => Ok(Some(sig)),
+        }
+    }
     #[inline(never)]
     fn run_block(&mut self, start: u32, count: u16) -> ERes<()> { self.exec_slice(start, count).map(|_| ()) }
     #[inline(never)]
