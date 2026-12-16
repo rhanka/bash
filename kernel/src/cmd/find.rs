@@ -35,10 +35,14 @@ const OP_AND: u32 = 7;
 const OP_OR: u32 = 8;
 
 /// Operator stack codes and their precedence (higher binds tighter); `OPS_OPEN` is a group barrier.
+/// The implicit adjacency AND reduces like `OPS_AND` but never counts as a pending operator for
+/// the `expected an expression after` diagnostic: `\( -name a \) \( -name b` at end of input
+/// reports the missing parenthesis, not the adjacency before the second group.
 const OPS_OPEN: u32 = 3;
 const OPS_NOT: u32 = 2;
 const OPS_AND: u32 = 1;
 const OPS_OR: u32 = 0;
+const OPS_AND_IMPLICIT: u32 = 4;
 
 /// Evaluation work items.
 const W_EVAL: u32 = 0;
@@ -355,7 +359,7 @@ fn reduce(
     };
     let code = match op {
         OPS_NOT => OP_NOT,
-        OPS_AND => OP_AND,
+        OPS_AND | OPS_AND_IMPLICIT => OP_AND,
         _ => OP_OR,
     };
     push_node(prog, code, child)?;
@@ -385,6 +389,9 @@ fn loosest(ops: &KVec<u32>) -> Option<u32> {
     for op in ops.as_slice() {
         if *op == OPS_OPEN {
             break;
+        }
+        if *op == OPS_AND_IMPLICIT {
+            continue;
         }
         found = match found {
             Some(prev) if prev <= *op => Some(prev),
@@ -1169,7 +1176,7 @@ fn push_and(
     prog: &mut KVec<u32>,
 ) -> Result<(), Fail> {
     reduce_down(ops, parts, prog, OPS_AND)?;
-    Ok(ops.try_push(OPS_AND)?)
+    Ok(ops.try_push(OPS_AND_IMPLICIT)?)
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -1557,6 +1564,8 @@ mod tests {
         eq(trailing, Vec::from(&b"find: expected an expression after `-a'\n"[..]), "dangling operator")?;
         let (_, _, bad) = run("find . \\( -name a")?;
         eq(bad, Vec::from(&b"find: missing closing `)'\n"[..]), "unclosed group")?;
+        let (_, _, second) = run("find . \\( -name a \\) \\( -name b")?;
+        eq(second, Vec::from(&b"find: missing closing `)'\n"[..]), "second unclosed group")?;
         let (_, _, globals) = run("find . -maxdepth x -name")?;
         eq(globals, Vec::from(&b"find: invalid argument `x' to `-maxdepth'\n"[..]), "global pre-pass wins")?;
         let (code, out, file) = run("find nope dir; echo \"m=$?\"")?;
