@@ -1,0 +1,7570 @@
+{
+  "case": "l9a2-s8/39-find-batches-depths",
+  "caseHash": "4df94da01143db9508fde0ae1f955f206e6302b6a7b952caf7ad43ef43dd566b",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/work/big": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/work/big/f0": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f1": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f10": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f100": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f101": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f102": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f103": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f104": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f105": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f106": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f107": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f108": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f109": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f11": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f110": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f111": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f112": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f113": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f114": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f115": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f116": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f117": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f118": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f119": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f12": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f120": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f121": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f122": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f123": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f124": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f125": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f126": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f127": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f128": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f129": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f13": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f130": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f131": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f132": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f133": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f134": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f135": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f136": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f137": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f138": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f139": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f14": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f140": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f141": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f142": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f143": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f144": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f145": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f146": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f147": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f148": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f149": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f15": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f150": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f151": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f152": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f153": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f154": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f155": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f156": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f157": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f158": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f159": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f16": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f160": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f161": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f162": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f163": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f164": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f165": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f166": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f167": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f168": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f169": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f17": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f170": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f171": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f172": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f173": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f174": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f175": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f176": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f177": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f178": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f179": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f18": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f180": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f181": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f182": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f183": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f184": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f185": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f186": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f187": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f188": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f189": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f19": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f190": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f191": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f192": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f193": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f194": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f195": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f196": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f197": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f198": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f199": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f2": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f20": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f200": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f201": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f202": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f203": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f204": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f205": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f206": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f207": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f208": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f209": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f21": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f210": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f211": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f212": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f213": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f214": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f215": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f216": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f217": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f218": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f219": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f22": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f220": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f221": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f222": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f223": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f224": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f225": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f226": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f227": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f228": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f229": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f23": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f230": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f231": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f232": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f233": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f234": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f235": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f236": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f237": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f238": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f239": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f24": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f240": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f241": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f242": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f243": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f244": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f245": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f246": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f247": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f248": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f249": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f25": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f250": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f251": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f252": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f253": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f254": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f255": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f256": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f257": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f258": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f259": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f26": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f260": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f261": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f262": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f263": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f264": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f265": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f266": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f267": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f268": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f269": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f27": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f270": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f271": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f272": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f273": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f274": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f275": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f276": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f277": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f278": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f279": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f28": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f280": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f281": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f282": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f283": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f284": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f285": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f286": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f287": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f288": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f289": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f29": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f290": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f291": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f292": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f293": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f294": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f295": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f296": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f297": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f298": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f299": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f3": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f30": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f300": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f301": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f302": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f303": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f304": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f305": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f306": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f307": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f308": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f309": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f31": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f310": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f311": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f312": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f313": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f314": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f315": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f316": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f317": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f318": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f319": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f32": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f320": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f321": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f322": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f323": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f324": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f325": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f326": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f327": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f328": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f329": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f33": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f330": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f331": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f332": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f333": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f334": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f335": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f336": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f337": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f338": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f339": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f34": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f340": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f341": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f342": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f343": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f344": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f345": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f346": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f347": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f348": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f349": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f35": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f350": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f351": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f352": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f353": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f354": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f355": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f356": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f357": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f358": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f359": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f36": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f360": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f361": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f362": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f363": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f364": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f365": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f366": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f367": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f368": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f369": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f37": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f370": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f371": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f372": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f373": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f374": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f375": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f376": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f377": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f378": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f379": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f38": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f380": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f381": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f382": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f383": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f384": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f385": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f386": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f387": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f388": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f389": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f39": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f390": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f391": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f392": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f393": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f394": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f395": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f396": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f397": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f398": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f399": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f4": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f40": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f400": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f401": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f402": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f403": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f404": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f405": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f406": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f407": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f408": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f409": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f41": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f410": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f411": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f412": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f413": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f414": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f415": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f416": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f417": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f418": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f419": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f42": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f420": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f421": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f422": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f423": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f424": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f425": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f426": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f427": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f428": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f429": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f43": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f430": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f431": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f432": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f433": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f434": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f435": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f436": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f437": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f438": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f439": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f44": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f440": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f441": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f442": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f443": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f444": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f445": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f446": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f447": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f448": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f449": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f45": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f450": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f451": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f452": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f453": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f454": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f455": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f456": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f457": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f458": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f459": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f46": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f460": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f461": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f462": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f463": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f464": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f465": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f466": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f467": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f468": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f469": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f47": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f470": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f471": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f472": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f473": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f474": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f475": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f476": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f477": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f478": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f479": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f48": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f480": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f481": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f482": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f483": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f484": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f485": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f486": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f487": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f488": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f489": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f49": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f490": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f491": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f492": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f493": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f494": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f495": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f496": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f497": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f498": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f499": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f5": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f50": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f500": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f51": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f52": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f53": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f54": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f55": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f56": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f57": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f58": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f59": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f6": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f60": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f61": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f62": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f63": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f64": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f65": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f66": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f67": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f68": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f69": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f7": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f70": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f71": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f72": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f73": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f74": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f75": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f76": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f77": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f78": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f79": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f8": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f80": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f81": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f82": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f83": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f84": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f85": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f86": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f87": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f88": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f89": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f9": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f90": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f91": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f92": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f93": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f94": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f95": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f96": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f97": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f98": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big/f99": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/work/big500/g0": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g1": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g10": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g100": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g101": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g102": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g103": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g104": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g105": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g106": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g107": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g108": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g109": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g11": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g110": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g111": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g112": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g113": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g114": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g115": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g116": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g117": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g118": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g119": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g12": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g120": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g121": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g122": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g123": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g124": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g125": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g126": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g127": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g128": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g129": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g13": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g130": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g131": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g132": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g133": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g134": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g135": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g136": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g137": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g138": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g139": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g14": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g140": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g141": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g142": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g143": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g144": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g145": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g146": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g147": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g148": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g149": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g15": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g150": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g151": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g152": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g153": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g154": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g155": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g156": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g157": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g158": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g159": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g16": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g160": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g161": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g162": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g163": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g164": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g165": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g166": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g167": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g168": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g169": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g17": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g170": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g171": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g172": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g173": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g174": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g175": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g176": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g177": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g178": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g179": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g18": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g180": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g181": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g182": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g183": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g184": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g185": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g186": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g187": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g188": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g189": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g19": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g190": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g191": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g192": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g193": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g194": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g195": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g196": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g197": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g198": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g199": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g2": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g20": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g200": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g201": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g202": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g203": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g204": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g205": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g206": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g207": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g208": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g209": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g21": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g210": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g211": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g212": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g213": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g214": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g215": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g216": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g217": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g218": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g219": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g22": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g220": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g221": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g222": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g223": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g224": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g225": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g226": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g227": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g228": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g229": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g23": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g230": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g231": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g232": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g233": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g234": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g235": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g236": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g237": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g238": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g239": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g24": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g240": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g241": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g242": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g243": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g244": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g245": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g246": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g247": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g248": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g249": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g25": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g250": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g251": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g252": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g253": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g254": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g255": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g256": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g257": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g258": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g259": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g26": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g260": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g261": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g262": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g263": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g264": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g265": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g266": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g267": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g268": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g269": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g27": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g270": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g271": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g272": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g273": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g274": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g275": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g276": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g277": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g278": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g279": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g28": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g280": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g281": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g282": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g283": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g284": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g285": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g286": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g287": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g288": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g289": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g29": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g290": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g291": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g292": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g293": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g294": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g295": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g296": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g297": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g298": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g299": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g3": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g30": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g300": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g301": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g302": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g303": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g304": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g305": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g306": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g307": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g308": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g309": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g31": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g310": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g311": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g312": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g313": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g314": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g315": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g316": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g317": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g318": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g319": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g32": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g320": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g321": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g322": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g323": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g324": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g325": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g326": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g327": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g328": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g329": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g33": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g330": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g331": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g332": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g333": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g334": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g335": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g336": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g337": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g338": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g339": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g34": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g340": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g341": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g342": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g343": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g344": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g345": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g346": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g347": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g348": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g349": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g35": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g350": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g351": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g352": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g353": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g354": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g355": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g356": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g357": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g358": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g359": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g36": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g360": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g361": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g362": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g363": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g364": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g365": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g366": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g367": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g368": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g369": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g37": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g370": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g371": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g372": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g373": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g374": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g375": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g376": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g377": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g378": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g379": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g38": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g380": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g381": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g382": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g383": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g384": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g385": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g386": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g387": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g388": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g389": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g39": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g390": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g391": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g392": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g393": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g394": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g395": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g396": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g397": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g398": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g399": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g4": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g40": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g400": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g401": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g402": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g403": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g404": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g405": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g406": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g407": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g408": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g409": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g41": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g410": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g411": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g412": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g413": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g414": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g415": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g416": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g417": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g418": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g419": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g42": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g420": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g421": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g422": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g423": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g424": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g425": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g426": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g427": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g428": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g429": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g43": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g430": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g431": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g432": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g433": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g434": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g435": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g436": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g437": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g438": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g439": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g44": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g440": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g441": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g442": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g443": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g444": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g445": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g446": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g447": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g448": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g449": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g45": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g450": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g451": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g452": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g453": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g454": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g455": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g456": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g457": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g458": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g459": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g46": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g460": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g461": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g462": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g463": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g464": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g465": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g466": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g467": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g468": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g469": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g47": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g470": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g471": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g472": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g473": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g474": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g475": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g476": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g477": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g478": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g479": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g48": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g480": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g481": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g482": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g483": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g484": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g485": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g486": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g487": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g488": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g489": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g49": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g490": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g491": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g492": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g493": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g494": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g495": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g496": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g497": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g498": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g499": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g5": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g50": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g51": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g52": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g53": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g54": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g55": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g56": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g57": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g58": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g59": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g6": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g60": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g61": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g62": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g63": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g64": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g65": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g66": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g67": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g68": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g69": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g7": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g70": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g71": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g72": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g73": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g74": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g75": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g76": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g77": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g78": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g79": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g8": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g80": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g81": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g82": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g83": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g84": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g85": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g86": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g87": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g88": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g89": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g9": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g90": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g91": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g92": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g93": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g94": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g95": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g96": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g97": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g98": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/big500/g99": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/deep": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/work/deep/a": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/work/deep/a/b": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/work/deep/a/b/c": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/work/deep/a/b/c/leaf": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/deep/a/mid": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/deep/top": {
+      "content": {
+        "base64": "eA=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "deep\ndeep/a\ndeep/a/b\ndeep/a/b/c\ndeep/a/b/c/leaf\ndeep/a/mid\ndeep/top\n---\ndeep/a/b/c/leaf\ndeep/a/b/c\ndeep/a/b\ndeep/a/mid\ndeep/a\ndeep/top\ndeep\n---\ndeep/a/b/c\ndeep/a/b/c/leaf\n---\ndeep\ndeep/a\ndeep/a/b\ndeep/a/mid\ndeep/top\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "deep/a/mid\n---\n---\ndeep/a/b/c/leaf\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer",
+        "i": "501"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "made=0\n501\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "rc=0\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "big/f50\nbig/f500\n---\nbig/f499\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer",
+        "i": "500"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "made=0\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "rc=0\nbig500/g499\n---\n"
+    }
+  ],
+  "trace": [
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 5,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 0,
+        "evalTimeMs": null,
+        "nodeCount": 7,
+        "otherTimeMs": null,
+        "readdirCalls": 4,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "deep",
+        "resultsFound": 7
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 5,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 0,
+        "evalTimeMs": null,
+        "nodeCount": 7,
+        "otherTimeMs": null,
+        "readdirCalls": 4,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "deep",
+        "resultsFound": 7
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 5,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 0,
+        "evalTimeMs": null,
+        "nodeCount": 7,
+        "otherTimeMs": null,
+        "readdirCalls": 4,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "deep",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 3,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 0,
+        "evalTimeMs": null,
+        "nodeCount": 5,
+        "otherTimeMs": null,
+        "readdirCalls": 2,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "deep",
+        "resultsFound": 5
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 4,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 3,
+        "evalTimeMs": null,
+        "nodeCount": 6,
+        "otherTimeMs": null,
+        "readdirCalls": 3,
+        "readdirTimeMs": null,
+        "statCalls": 6,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "deep",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 5,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 7,
+        "evalTimeMs": null,
+        "nodeCount": 7,
+        "otherTimeMs": null,
+        "readdirCalls": 4,
+        "readdirTimeMs": null,
+        "statCalls": 7,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "deep",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 5,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 7,
+        "evalTimeMs": null,
+        "nodeCount": 7,
+        "otherTimeMs": null,
+        "readdirCalls": 4,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "deep",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 3,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 502,
+        "evalTimeMs": null,
+        "nodeCount": 502,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "big",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 3,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 502,
+        "evalTimeMs": null,
+        "nodeCount": 502,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "big",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 3,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 502,
+        "evalTimeMs": null,
+        "nodeCount": 502,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "big",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 501,
+        "evalTimeMs": null,
+        "nodeCount": 501,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "big500",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 501,
+        "evalTimeMs": null,
+        "nodeCount": 501,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "big500",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    }
+  ]
+}
