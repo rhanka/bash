@@ -1,0 +1,17 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s6-fix/31-time-escaped-percent-m",
+  "steps": [
+    {
+      "script": "\"time\" -f '%%M' true; echo \"m=$?\""
+    }
+  ],
+  "tags": [
+    "s6-fix",
+    "time"
+  ],
+  "title": "time renders an escaped percent before M as a literal percent and the zero maximum resident set size"
+}

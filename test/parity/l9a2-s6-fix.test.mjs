@@ -38,3 +38,14 @@ test("l9a2-s6-fix direct: a long format charges work per directive and resumes i
   const capped = await metered.exec(`"time" -f '${"%M".repeat(4096)}' sleep 0`);
   assert.equal(capped.exitCode, 126);
 });
+
+test("l9a2-s6-fix direct: yields keep the timed status and the complete report", async () => {
+  const b = new Bash();
+  const literal = "a".repeat(600);
+  const lit = await b.exec(`"time" -f '${literal}' sh -c 'exit 7'`);
+  assert.deepEqual([lit.exitCode, lit.stdout, lit.stderr], [7, "", `${literal}\n`]);
+  const arg = "x".repeat(600);
+  const joined = `sh -c exit 7 ${arg}`;
+  const cmd = await b.exec(`"time" -f '%C%C' sh -c 'exit 7' ${arg}`);
+  assert.deepEqual([cmd.exitCode, cmd.stdout, cmd.stderr], [7, "", `${joined}${joined}\n`]);
+});
