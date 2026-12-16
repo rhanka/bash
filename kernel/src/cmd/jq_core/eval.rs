@@ -562,7 +562,7 @@ impl Eval {
     ) -> Result<Value, QueryFail> {
         match op {
             Op::Add => self.add(values, left, right, meter),
-            Op::Sub => Ok(Value::Null),
+            Op::Sub => self.sub(values, left, right, meter),
             Op::Mul | Op::Div | Op::Rem => Ok(Value::Null),
         }
     }
@@ -575,6 +575,18 @@ impl Eval {
             (Value::Text(a), Value::Text(b)) => self.join_text(values, a, b, meter),
             (Value::Array(a), Value::Array(b)) => self.concat_array(values, a, b, meter),
             (Value::Object(a), Value::Object(b)) => self.merge(values, a, b, meter),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// `-`: numbers subtract, arrays drop every item equal to one of the right side, texts refuse.
+    fn sub(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match (left, right) {
+            (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a - b)),
+            (Value::Array(a), Value::Array(b)) => self.without(values, a, b, meter),
+            (Value::Text(a), Value::Text(b)) => {
+                Err(self.sub_error(values, Value::Text(a), Value::Text(b), meter))
+            }
             _ => Ok(Value::Null),
         }
     }
@@ -616,6 +628,68 @@ impl Eval {
             at += 1;
         }
         Ok(Value::Array(out))
+    }
+
+    /// `a - b` on arrays: every item of `a` equal to an item of `b` is dropped (§5.4).
+    fn without(
+        &mut self,
+        values: &mut Values,
+        left: ArrayId,
+        right: ArrayId,
+        meter: &mut Meter,
+    ) -> Result<Value, QueryFail> {
+        let out = values.try_array()?;
+        let (len, others) = (values.array(left).len(), values.array(right).len());
+        let mut at = 0;
+        while at < len {
+            let Some(item) = values.array(left).get(at).copied() else { break };
+            let mut keep = true;
+            let mut other = 0;
+            while other < others {
+                let Some(candidate) = values.array(right).get(other).copied() else { break };
+                meter.iteration()?;
+                if self.equal(values, item, candidate, meter)? {
+                    keep = false;
+                    break;
+                }
+                other += 1;
+            }
+            if keep {
+                values.try_push(out, item)?;
+            }
+            at += 1;
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// The equality §5.4 asks of two values: the compact spelling of both sides, so object keys
+    /// compare in rendering order and a nonfinite number reads as null.
+    fn equal(&mut self, values: &Values, left: Value, right: Value, meter: &mut Meter) -> Result<bool, QueryFail> {
+        let a = self.compact(values, left, meter)?;
+        let b = self.compact(values, right, meter)?;
+        Ok(a.as_slice() == b.as_slice())
+    }
+
+    /// `string ("a") and string ("b") cannot be subtracted` (§5.4).
+    fn sub_error(&mut self, values: &Values, left: Value, right: Value, meter: &mut Meter) -> QueryFail {
+        let a = match self.compact(values, left, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        let b = match self.compact(values, right, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        build(values.budget(), |p| {
+            p.bytes(kind(left))?;
+            p.bytes(b" (")?;
+            p.bytes(a.as_slice())?;
+            p.bytes(b") and ")?;
+            p.bytes(kind(right))?;
+            p.bytes(b" (")?;
+            p.bytes(b.as_slice())?;
+            p.bytes(b") cannot be subtracted")
+        })
     }
 
     /// `a + b` on objects: one level, the right entry replacing in place and new keys appended (§5.4).
