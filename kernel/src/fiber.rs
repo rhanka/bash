@@ -48,6 +48,18 @@ pub(crate) fn utf16_len(bytes: &[u8]) -> u64 { syntax::utf16_len(bytes) }
 use syntax::Ast;
 use vm::{ResolveOutcome, Vm};
 
+/// True for a generated lone-surrogate sentinel window: lead `0xF5` (never a valid UTF-8 lead byte)
+/// and two continuation bytes carrying the UTF-16 half (see `compgen::push_lone_surrogate`).
+fn is_surrogate_sentinel(window: &[u8]) -> bool {
+    matches!(window, [0xF5, b, c] if (b & 0xE0) == 0x80 && (c & 0xC0) == 0x80)
+}
+
+/// True when `chunk` holds the sentinel pattern anywhere: the one byte shape whose later text
+/// reading could be mistaken for a generated lone-surrogate half.
+fn contains_surrogate_sentinel(chunk: &[u8]) -> bool {
+    chunk.windows(3).any(is_surrogate_sentinel)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
     Completed,
@@ -529,7 +541,7 @@ impl Fiber {
         let out_cap = shell.lim.vals[I_OUTPUT_SIZE];
         let out_budget = Budget::root(limits::id_of_index(I_OUTPUT_SIZE), u64::MAX)?;
         let scratch = Budget::root(LimitId::HEADROOM, u64::MAX)?;
-        let result = ExecResult {
+        let mut result = ExecResult {
             exit: 0,
             status: Status::Completed,
             limit_name: None,
@@ -567,11 +579,20 @@ impl Fiber {
                     }
                 }
             }
+            if failed.is_none() {
+                if let Some(initial) = KRc::get_mut(&mut result.env) {
+                    if let Err(e) = initial.merge_shared(&env) {
+                        failed = Some(Fail::Mem(e));
+                    }
+                }
+            }
         }
         let overflow = if simple_opts { None } else {
             o.overflow.or_else(|| (o.script.len() as u64 > shell.lim.vals[I_SOURCE_BYTES]).then(|| (utf16_len(o.script), o.script.len() as u64)))
         };
         let bypass = o.bypass_custom.map(|b| str_in(b, &scratch)).transpose()?;
+        let mut vm = Vm::new(&live);
+        vm.initial_env_from_shell = simple_opts;
         Ok(Self {
             in_cap: shell.lim.vals[I_INPUT_BYTES].min(shell.lim.vals[I_STRING_LENGTH]),
             stdout: KChunks::new_in(&out_budget),
@@ -587,7 +608,7 @@ impl Fiber {
             #[cfg(feature = "test-commands")]
             fs_write_data: None,
             kept: KVec::new_in(&live),
-            vm: Vm::new(&live),
+            vm,
             dirs: KVec::new_in(&live),
             params: KVec::new_in(&live),
             last_arg: None,
@@ -689,7 +710,7 @@ impl Fiber {
                 self.stdout_bytes |= channel == Chan::StdoutBytes;
                 Ok(())
             }
-            FdEntry::Stderr => {
+            FdEntry::Stderr if channel != Chan::StdoutBytes => {
                 if !self.out_len_ok(data.len() as u64) {
                     return Err(Fail::Output);
                 }
@@ -957,10 +978,35 @@ impl Fiber {
         end_ns: u64,
         stats: &FindTraceStats,
     ) -> Result<(), Fail> {
+        self.emit_find_trace_path(raw_search_path, start_ns, end_ns, stats, true)
+    }
+
+    /// Like `emit_find_trace`, with the search path the walk itself displays (§5.3): no `.` default and
+    /// no trailing-slash normalisation, the caller already applied `display_of`.
+    pub(crate) fn emit_find_trace_exact(
+        &mut self,
+        search_path: &[u8],
+        start_ns: u64,
+        end_ns: u64,
+        stats: &FindTraceStats,
+    ) -> Result<(), Fail> {
+        self.emit_find_trace_path(search_path, start_ns, end_ns, stats, false)
+    }
+
+    fn emit_find_trace_path(
+        &mut self,
+        raw_search_path: &[u8],
+        start_ns: u64,
+        end_ns: u64,
+        stats: &FindTraceStats,
+        normalise: bool,
+    ) -> Result<(), Fail> {
         if !self.shell.trace {
             return Ok(());
         }
-        let norm_path = if raw_search_path.is_empty() {
+        let norm_path = if !normalise {
+            raw_search_path
+        } else if raw_search_path.is_empty() {
             b".".as_slice()
         } else if raw_search_path.len() > 1 && raw_search_path.ends_with(b"/") {
             &raw_search_path[..raw_search_path.len() - 1]
@@ -1046,6 +1092,69 @@ impl Fiber {
             }
         }
         Ok(())
+    }
+
+    /// Bears host bytes as UTF-8 Latin-1 scalars, for a chunk holding the sentinel pattern only
+    /// (see `write_fd_slow`); ordinary bytes pass through unchanged.
+    fn recover_latin1(&self, chunk: &[u8]) -> Result<KBytes, Fail> {
+        let mut rec = KBytes::new_in(&self.live);
+        for &b in chunk {
+            if b < 0x80 {
+                rec.try_push(b).map_err(Fail::Mem)?;
+            } else {
+                // The UTF-8 form of the Latin-1 scalar U+00XX is these two bytes.
+                rec.try_extend_from_slice(&[0xC0 | (b >> 6), 0x80 | (b & 0x3F)]).map_err(Fail::Mem)?;
+            }
+        }
+        Ok(rec)
+    }
+
+    /// Gives each generated lone-surrogate sentinel of a text chunk its byte form, the UTF-8 `U+FFFD`
+    /// that a reference text encoder substitutes for an unpaired half, so no byte store (file, here-doc
+    /// body, command pipe) ever holds the sentinel pattern. A chunk is text when its sentinel-free runs
+    /// are valid UTF-8; any other non-UTF-8 byte makes it a byte stream, which passes verbatim so that a
+    /// copy of binary content keeps its bytes. `None` means "not text, or no sentinel": no allocation.
+    #[inline(never)]
+    fn encode_surrogates(&self, chunk: &[u8]) -> Result<Option<KBytes>, Fail> {
+        if !chunk.contains(&0xF5) {
+            return Ok(None);
+        }
+        let mut out = KBytes::with_capacity_in(chunk.len(), &self.live).map_err(Fail::Mem)?;
+        let mut run = 0;
+        for (at, window) in chunk.windows(3).enumerate() {
+            if !is_surrogate_sentinel(window) {
+                continue;
+            }
+            let Some(ok) = chunk.get(run..at) else { return Ok(None) };
+            if core::str::from_utf8(ok).is_err() {
+                return Ok(None);
+            }
+            out.try_extend_from_slice(ok).map_err(Fail::Mem)?;
+            out.try_extend_from_slice(&[0xEF, 0xBF, 0xBD]).map_err(Fail::Mem)?;
+            run = at + 3;
+        }
+        let Some(tail) = chunk.get(run..) else { return Ok(None) };
+        if core::str::from_utf8(tail).is_err() {
+            return Ok(None);
+        }
+        out.try_extend_from_slice(tail).map_err(Fail::Mem)?;
+        Ok(Some(out))
+    }
+
+    /// `encode_surrogates` over a whole stream: a command's stdin is a byte stream.
+    #[inline(never)]
+    pub(super) fn encode_surrogates_stream(&mut self, chunks: KChunks) -> Result<KChunks, Fail> {
+        if !chunks.chunks().any(|chunk| chunk.contains(&0xF5)) {
+            return Ok(chunks);
+        }
+        let mut out = KChunks::new_in(&self.live);
+        for chunk in chunks.chunks() {
+            match self.encode_surrogates(chunk)? {
+                Some(encoded) => out.try_append(&encoded)?,
+                None => out.try_append(chunk)?,
+            }
+        }
+        Ok(out)
     }
 
     pub fn assign_variable(
@@ -1958,6 +2067,8 @@ impl Fiber {
         if !early {
             self.unwind_scopes(exit);
         }
+        let initial_env = !early && status == Status::Completed && self.vm.report_initial_env;
+        let from_shell = initial_env && self.vm.initial_env_from_shell;
         // An early finish discards the VM (and its alias records) without
         // running `AliasPop`: finalize completed coverage rotations here so
         // the published order does not depend on earlier drains (B7).
@@ -1993,7 +2104,7 @@ impl Fiber {
         self.stdin_error = None;
         self.failed = None;
         let mut env = core::mem::replace(&mut self.env, Env::new_in(&self.scratch));
-        if early {
+        if early || from_shell {
             drop(env);
             env = reserve_scope(|| {
                 let mut env = Env::new_in(&self.scratch);
@@ -2018,10 +2129,12 @@ impl Fiber {
             limit.and_then(|name| str_in(name, &self.scratch).ok())
         });
         self.last_exit = exit;
-        if let Some(slot) = KRc::get_mut(&mut self.result.env) {
-            *slot = env;
-        } else if let Ok(replacement) = reserve_scope(|| KRc::try_new_in(env, &self.scratch)) {
-            self.result.env = replacement;
+        if !initial_env || from_shell {
+            if let Some(slot) = KRc::get_mut(&mut self.result.env) {
+                *slot = env;
+            } else if let Ok(replacement) = reserve_scope(|| KRc::try_new_in(env, &self.scratch)) {
+                self.result.env = replacement;
+            }
         }
         self.result.exit = exit;
         self.result.status = status;

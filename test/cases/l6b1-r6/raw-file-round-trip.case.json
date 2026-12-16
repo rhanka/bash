@@ -1,0 +1,12 @@
+{
+  "id": "l6b1-r6/raw-file-round-trip",
+  "title": "Raw sentinel-pattern bytes written to a file read back as per-byte text, never as a generated lone surrogate (review 138 r6 B1)",
+  "cwd": "/w",
+  "tags": ["l6b1-s5", "compgen"],
+  "steps": [
+    { "script": "printf '\\xf5\\x98\\x81' > /w/r; cat /w/r; echo rc:$?" },
+    { "script": "printf '\\xed\\xb8\\x81' > /w/s; cat /w/s; echo rc:$?" },
+    { "script": "printf '\\xf5\\x98\\x81\\n' > /w/r; cat /w/r | cat; echo rc:$?" },
+    { "script": "v=$(cat /w/r); echo \"$v\"; echo ${#v}" }
+  ]
+}
