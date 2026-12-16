@@ -2,9 +2,9 @@
 //! the child streams it needs in its own frame, so no filter or value depth reaches the Rust stack and
 //! every result stays a value ID of the one pool.
 use super::json::build;
-use super::query::{Node, Program, NONE};
+use super::query::{Node, Op, Program, NONE};
 use super::render::{Style, Writer};
-use super::value::{scalar, TextId, Value, Values};
+use super::value::{scalar, ArrayId, ObjectId, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
@@ -535,6 +535,121 @@ impl Eval {
         Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
     }
 
+    /// The values one binary node produces: every left result against every right result, left-major,
+    /// so `(1,2) + (10,20)` answers 11, 21, 12, 22 (§5.4).
+    fn binary(&mut self, op: Op, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let (lefts, rights) = (self.len(0), self.len(1));
+        for i in 0..lefts {
+            let Some(left) = self.get(0, i) else { break };
+            for j in 0..rights {
+                let Some(right) = self.get(1, j) else { break };
+                meter.iteration()?;
+                let value = self.arith(values, op, left, right, meter)?;
+                self.acc(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One operator applied to one pair of values (§5.4).
+    fn arith(
+        &mut self,
+        values: &mut Values,
+        op: Op,
+        left: Value,
+        right: Value,
+        meter: &mut Meter,
+    ) -> Result<Value, QueryFail> {
+        match op {
+            Op::Add => self.add(values, left, right, meter),
+            Op::Sub => Ok(Value::Null),
+            Op::Mul | Op::Div | Op::Rem => Ok(Value::Null),
+        }
+    }
+
+    /// `+`: null is the identity, numbers add, texts and arrays concatenate, objects merge one level.
+    fn add(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match (left, right) {
+            (Value::Null, other) | (other, Value::Null) => Ok(other),
+            (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a + b)),
+            (Value::Text(a), Value::Text(b)) => self.join_text(values, a, b, meter),
+            (Value::Array(a), Value::Array(b)) => self.concat_array(values, a, b, meter),
+            (Value::Object(a), Value::Object(b)) => self.merge(values, a, b, meter),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// The concatenation of two texts, charged by the units it holds (§5.4).
+    fn join_text(
+        &mut self,
+        values: &mut Values,
+        left: TextId,
+        right: TextId,
+        meter: &mut Meter,
+    ) -> Result<Value, QueryFail> {
+        let units = values.units(left).saturating_add(values.units(right));
+        meter.string(units as u64)?;
+        self.text.clear();
+        self.text.try_extend_from_slice(values.text(left))?;
+        self.text.try_extend_from_slice(values.text(right))?;
+        let units = u32::try_from(units).unwrap_or(u32::MAX);
+        Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
+    }
+
+    /// The concatenation of two arrays, charged element by element (§5.4).
+    fn concat_array(
+        &mut self,
+        values: &mut Values,
+        left: ArrayId,
+        right: ArrayId,
+        meter: &mut Meter,
+    ) -> Result<Value, QueryFail> {
+        self.items.clear();
+        self.items.try_extend_from_slice(values.array(left))?;
+        self.items.try_extend_from_slice(values.array(right))?;
+        let out = values.try_array()?;
+        let mut at = 0;
+        while at < self.items.len() {
+            let Some(item) = self.items.as_slice().get(at).copied() else { break };
+            meter.member(true, at)?;
+            values.try_push(out, item)?;
+            at += 1;
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// `a + b` on objects: one level, the right entry replacing in place and new keys appended (§5.4).
+    fn merge(
+        &mut self,
+        values: &mut Values,
+        left: ObjectId,
+        right: ObjectId,
+        meter: &mut Meter,
+    ) -> Result<Value, QueryFail> {
+        let out = values.try_object()?;
+        values.keys_in_order(left, &mut self.keys, meter)?;
+        let mut at = 0;
+        while at < self.keys.len() {
+            let key = self.keys.as_slice().get(at).copied();
+            at += 1;
+            let Some(key) = key else { break };
+            let value = values.object_get(left, key).unwrap_or(Value::Null);
+            meter.member(false, 0)?;
+            values.try_set(out, key, value)?;
+        }
+        values.keys_in_order(right, &mut self.keys, meter)?;
+        let mut at = 0;
+        while at < self.keys.len() {
+            let key = self.keys.as_slice().get(at).copied();
+            at += 1;
+            let Some(key) = key else { break };
+            let value = values.object_get(right, key).unwrap_or(Value::Null);
+            meter.member(false, 0)?;
+            values.try_set(out, key, value)?;
+        }
+        Ok(Value::Object(out))
+    }
+
     /// Every result of `root` on `input`, in order, through the explicit stack.
     pub(crate) fn run(
         &mut self,
@@ -623,7 +738,18 @@ impl Eval {
                     }
                     self.phase(DONE);
                 }
-                Node::Binary { .. } => self.phase(DONE),
+                Node::Binary { op, left, right } => {
+                    if phase == 0 {
+                        self.spawn(left, input)?;
+                        continue;
+                    }
+                    if phase == 1 {
+                        self.spawn(right, input)?;
+                        continue;
+                    }
+                    self.binary(op, values, meter)?;
+                    self.phase(DONE);
+                }
                 Node::Iterate { base } => {
                     if phase == 0 {
                         self.spawn(base, input)?;
