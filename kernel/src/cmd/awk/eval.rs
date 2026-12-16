@@ -862,7 +862,10 @@ impl<'a> Ctx<'a> {
         for pos in 0..len {
             if self.work_u(1).is_err() { res = Err(()); break; }
             let kid = self.st.for_in_keys[start + pos];
-            if let Err(f) = self.st.write_var(self.prog, var as usize, Val::Str(kid)) { res = Err(self.set_fail(f)); break; }
+            // Scalar builtins are never bound by for-in (B3).
+            if var > VAR_FILENAME as u32 {
+                if let Err(f) = self.st.write_var(self.prog, var as usize, Val::Str(kid)) { res = Err(self.set_fail(f)); break; }
+            }
             match self.exec_stmt(b) { Ok(Sig::None | Sig::Continue) => {} Ok(Sig::Break) => break, Ok(s) => { res = Ok(s); break; } Err(()) => { res = Err(()); break; } }
             if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { break; }
         }
