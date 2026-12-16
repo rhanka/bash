@@ -861,6 +861,34 @@ impl<'a> Ctx<'a> {
         core::mem::forget(core::mem::replace(&mut self.st.print_vals, evaluated));
         r
     }
+    fn push_ctrl(&mut self, c: Ctrl) -> ERes<()> { let r = self.st.ctrl.try_push(c); self.mem(r) }
+    fn set_top(&mut self, c: Ctrl) { if let Some(top) = self.st.ctrl.last_mut() { *top = c; } }
+    fn stop_flags(&self) -> bool { self.err_code != 0 || self.exiting || self.next_rec || self.next_file }
+    #[inline(never)]
+    fn step_loop(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
+        let Ctrl::Loop { body, cond, step, kind, await_body, iters } = frame else { return Ok(None) };
+        if await_body {
+            let Some(sig) = child else { return Ok(Some(Sig::None)) };
+            match sig {
+                Sig::Break => return Ok(Some(Sig::None)),
+                Sig::Return => return Ok(Some(Sig::Return)),
+                Sig::None | Sig::Continue => {
+                    if self.stop_flags() { return Ok(Some(Sig::None)); }
+                    if step != u32::MAX { let v = eval_expr(self, step)?; self.st.drop_val(v); }
+                    self.set_top(Ctrl::Loop { body, cond, step, kind: kind & 0x7f, await_body: false, iters });
+                    return Ok(None);
+                }
+            }
+        }
+        if kind & 0x80 == 0 && cond != u32::MAX && !self.eval_cond(cond)? { return Ok(Some(Sig::None)); }
+        if iters >= self.limits.max_iters {
+            let name = [b"while".as_slice(), b"do-while".as_slice(), b"for".as_slice()][(kind & 0x7f) as usize];
+            return Err(self.set_fail(loop_limit(self.budget, name, self.limits.max_iters)));
+        }
+        self.set_top(Ctrl::Loop { body, cond, step, kind: kind & 0x7f, await_body: true, iters: iters + 1 });
+        self.push_ctrl(Ctrl::Slice { start: body, idx: 0, count: 1 })?;
+        Ok(None)
+    }
     #[inline(never)]
     fn run_block(&mut self, start: u32, count: u16) -> ERes<()> { self.exec_slice(start, count).map(|_| ()) }
     #[inline(never)]
