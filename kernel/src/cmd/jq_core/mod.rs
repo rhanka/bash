@@ -2,6 +2,8 @@
 //! entries; `cmd/jq.rs` registers the command at S10.
 pub(crate) mod json;
 pub(crate) mod value;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use json::{JsonMode, Reader};
 pub(crate) use value::{TextId, Value, Values};
