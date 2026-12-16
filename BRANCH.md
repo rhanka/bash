@@ -283,3 +283,56 @@ Review round r2 (S4): the validation of the entries a product reached walks ever
 entry, not only its first, so `{("a",2):empty}`, `{("a",2):3,("b"):empty}` and
 `{("a",2,"c"):3,(empty):4}` all report `Cannot use number (2) as object key` while
 `{("a","b"):empty}` and `{a:empty,(2):3}` stay silent (case 13).
+
+## Slice S5a — the arithmetic operators (stacked on S4)
+
+`feat/l15a1-s5` opens slice S5 at its seam: the value operators `+ - * / %` and the precedence machinery
+they need, with the structural equality the array subtraction requires. S5 as a whole also carries the
+comparisons, the boolean policy, the conditionals, the error forms and the optional evaluation; that
+remainder is S5b (below). Still test-only linkage; the shipped core stays byte-identical to `main`.
+
+- **Added paths**: `test/cases/l15a1-s5/**` (cases 15a, 15b and 15c with their snapshots, plus cases
+  16–18 recorded in advance for S5b), `test/parity/l15a1-s5.test.mjs` (exception `BR15a1-S5a-EX1`). The
+  grammar and the evaluator stay in `kernel/src/cmd/jq_core/{query,eval}.rs`, which this branch
+  completes. `cmd/mod.rs` is unchanged: `jq_core` keeps the test-only declaration at the end.
+- **Grammar** (§5.3): the precedence ladder is pipe, comma, update, `//`, `or`, `and`, **one**
+  comparison, `+ -`, `* / %`; this slice adds the last two rungs. `+ * / %` join the lexer; `-` is at
+  once the sign of a term and the subtraction, so a term slot keeps the sign and a value slot takes the
+  operator. One pending-operator arena per parse, with a floor saved and restored by every frame, so a
+  group, bracket or builder reduces only what it opened. `= < > ! &` stay outside the grammar.
+- **Evaluation** (§5.4): a binary node spawns its left and right filters and enumerates the pairs
+  left-major (`(1,2) + (10,20)` is 11, 21, 12, 22). `+` is the identity of null, adds numbers,
+  concatenates text and arrays, and shallow-merges objects with the right entry replacing in place; `-`
+  subtracts numbers, removes every item of an array equal to the right side, refuses two texts as
+  `string ("a") and string ("b") cannot be subtracted` and is null otherwise; `*` multiplies, repeats
+  text by `trunc(n)` (negative null), and merges objects recursively where both entries are objects;
+  `/` divides or splits text, counting UTF-16 units on an empty separator, so a pair cut in half stays
+  two halves (§8 V-L15a1-1); `%` keeps the sign of the dividend and is 0 for a nonfinite dividend. A
+  zero divisor is `number (a) and number (0) cannot be divided [ (remainder)] because the divisor is
+  zero`, status 5. Equality is the compact JSON spelling, object keys in rendering order.
+- **Deferred to S5b**: `== != < <= > >=`; `and`, `or`, `//` and `not`; `if/then/elif/else/end`;
+  `error(…)` and the unknown call; `try/catch` and the postfix `?`. Their cases 16–18 are recorded here
+  by the oracle and their native replay opens S5b.
+- **Proof**: cases 15a, 15b and 15c replayed natively, step by step, through the same lexer, parser and
+  evaluator; direct tests for the precedence ladder, the `+` and `-` matrices, the shallow and the deep
+  merge, the repetition bounds, the split over a surrogate pair, the zero divisor, the infinite
+  remainder, the left-major pair order and its iteration bound.
+
+## Plan / Todo (S5a)
+
+- [x] **Lot 12 — Operator grammar**: `Tok::{Plus,Star,Slash,Percent}`, `Op`/`Pending`, the per-frame
+  floor, the sign that becomes a subtraction.
+- [x] **Lot 13 — Arithmetic execution**: `Node::Binary`, the pair product, `add/sub/mul/div/rem`,
+  the two merges, the repetition and the text split, the structural equality.
+- [x] **Lot 14 — Recorded evidence**: cases 15a–15c recorded by running the oracle adapter and replayed
+  natively; cases 16–18 recorded for S5b; `test/parity/l15a1-s5.test.mjs` gates every S5 snapshot.
+- [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
+  `node tools/build.mjs`, `node --test test/l1b-exec.test.mjs test/l2.test.mjs
+  test/l2-limits.test.mjs test/size-gate.test.mjs test/l5-security.test.mjs`, 0 B core delta.
+
+## Feedback Loop (S5a)
+
+- `BR15a1-S5a-EX1` — conditional path `test/parity/l15a1-s5.test.mjs`. Reason: the slice's parity
+  surface, named by spec §3 and mandated by the lane brief. Impact: one test file; it reports the S5
+  cases as not covered while `jq` is unregistered (S10) and replays them strictly once it is. Rollback:
+  delete the file; the native replay in `jq_core::tests` is unaffected.
