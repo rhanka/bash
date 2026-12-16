@@ -376,19 +376,25 @@ impl<'a> Parser<'a> {
     fn for_stmt(&mut self) -> PRes<Stmt> {
         use lex::Kind::*;
         self.enter()?; self.advance()?; self.need(LParen)?;
-        let init = if self.cur.is(Name) {
-            let sp = self.advance()?.span; let vid = self.intern_var(sp)?;
-            if self.cur.is(In) {
-                self.advance()?; let atok = self.cur; if !atok.is(Name) { return self.unexpected(&atok); }
-                self.advance()?; let aid = self.intern_var(atok.span)?; self.need(RParen)?;
-                let body = self.body_box()?; self.depth -= 1; return Ok(Stmt::ForIn(vid, aid, body));
+        // The init parses as an ordinary expression: `for (k in a)` arrives as one `in`
+        // expression whose key is a plain variable, so the for-in form needs no parse path.
+        let init = self.opt_expr(Semicolon)?;
+        if self.cur.is(RParen) {
+            if let Some((var, arr)) = self.for_in_pair(init) {
+                self.advance()?;
+                let body = self.body_box()?; self.depth -= 1;
+                return Ok(Stmt::ForIn(var, arr, body));
             }
-            let first = if self.cur.is(LBracket) { let idx = self.parse_subscript()?; self.push_expr(Expr::Arr(vid, idx))? } else { self.push_expr(Expr::Var(vid))? };
-            self.parse_infix_at(first, 0, false)?
-        } else { self.opt_expr(Semicolon)? };
+        }
         self.need(Semicolon)?; let cond = self.opt_expr(Semicolon)?;
         self.need(Semicolon)?; let step = self.opt_expr(RParen)?; self.need(RParen)?;
         let body = self.body_box()?; let (fidx, _) = self.push_args(&[init, cond, step])?; self.depth -= 1; Ok(Stmt::For(fidx, body))
+    }
+    fn for_in_pair(&self, init: u32) -> Option<(u32, u32)> {
+        match *self.prog.exprs.get(init as usize)? {
+            Expr::In(key, arr) => match *self.prog.exprs.get(key as usize)? { Expr::Var(var) => Some((var, arr)), _ => None },
+            _ => None,
+        }
     }
     #[inline(never)]
     fn delete_stmt(&mut self) -> PRes<Stmt> {
@@ -476,17 +482,6 @@ impl<'a> Parser<'a> {
             self.parse_primary()?
         };
         self.parse_infix(lhs, min_bp, in_print)
-    }
-    #[inline(never)]
-    fn parse_infix_at(&mut self, lhs: u32, min_bp: u8, in_print: bool) -> PRes<u32> {
-        if self.rec >= 512 {
-            self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
-            return Err(());
-        }
-        self.rec += 1;
-        let res = self.parse_infix(lhs, min_bp, in_print);
-        self.rec -= 1;
-        res
     }
     fn parse_infix(&mut self, mut lhs: u32, min_bp: u8, in_print: bool) -> PRes<u32> {
         use lex::Kind::*;
