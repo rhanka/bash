@@ -128,28 +128,30 @@ impl Tok {
     }
 }
 
-/// One lexed token: its kind, its start in UTF-16 units, whether nothing separates it from the token
-/// before (which makes `.name` a field and `. name` a call), whether an interpolation follows a string
-/// chunk, and its payload.
+/// One lexed token: its kind, its start in UTF-16 units from the filter top or from the interpolation
+/// content it sits in (§5.3), whether nothing separates it from the token before (which makes `.name` a
+/// field and `. name` a call), whether an interpolation follows a string chunk, whether it is the `)`
+/// that ends an interpolation, and its payload.
 #[derive(Clone, Copy)]
 struct Token {
     kind: Tok,
     at: usize,
     adjacent: bool,
     more: bool,
+    end: bool,
     num: f64,
     text: TextId,
 }
 
 impl Token {
     fn eof() -> Token {
-        Token { kind: Tok::Eof, at: 0, adjacent: false, more: false, num: 0.0, text: TextId(NONE) }
+        Token { kind: Tok::Eof, at: 0, adjacent: false, more: false, end: false, num: 0.0, text: TextId(NONE) }
     }
 }
 
 /// The byte cursor of the filter source, with the UTF-16 position bookkeeping of §5.3: the `\(` pauses
-/// of the open interpolations, the parenthesis depth that closes them, and whether the next token
-/// resumes the paused string.
+/// of the open interpolations, the content start of each (positions inside are relative to it), the
+/// parenthesis depth that closes them, and whether the next token resumes the paused string.
 struct Lexer<'a> {
     src: &'a [u8],
     at: usize,
@@ -157,13 +159,31 @@ struct Lexer<'a> {
     gap: bool,
     depth: usize,
     pauses: KVec<usize>,
+    starts: KVec<usize>,
     resume: bool,
+    closed: bool,
     name: bool,
 }
 
 impl<'a> Lexer<'a> {
     fn new(src: &'a [u8], values: &Values) -> Lexer<'a> {
-        Lexer { src, at: 0, unit: 0, gap: true, depth: 0, pauses: KVec::new_in(values.budget()), resume: false, name: false }
+        Lexer {
+            src,
+            at: 0,
+            unit: 0,
+            gap: true,
+            depth: 0,
+            pauses: KVec::new_in(values.budget()),
+            starts: KVec::new_in(values.budget()),
+            resume: false,
+            closed: false,
+            name: false,
+        }
+    }
+
+    /// The UTF-16 position the tokens of the innermost interpolation count from, 0 at the filter top.
+    fn base(&self) -> usize {
+        self.starts.as_slice().last().copied().unwrap_or(0)
     }
 
     fn peek(&self) -> Option<u8> {
@@ -222,6 +242,8 @@ impl<'a> Lexer<'a> {
                 // The ( of an interpolation was never counted, so its ) counts nothing either.
                 if self.pauses.as_slice().last() == Some(&self.depth) {
                     self.pauses.pop();
+                    self.starts.pop();
+                    self.closed = true;
                     self.resume = true;
                 } else {
                     self.depth = self.depth.saturating_sub(1);
@@ -305,6 +327,7 @@ impl<'a> Lexer<'a> {
                     self.step();
                     self.step();
                     self.pauses.try_push(self.depth)?;
+                    self.starts.try_push(self.unit)?;
                     meter.string(u64::from(units))?;
                     return Ok((values.try_text(payload.as_slice(), units)?, true));
                 }
@@ -333,7 +356,7 @@ impl<'a> Lexer<'a> {
 
     /// `Unexpected character '<unit>' at position P`.
     fn bad_char(&self, values: &Values) -> QueryFail {
-        let (at, unit) = (self.at, self.unit);
+        let (at, unit) = (self.at, self.unit.saturating_sub(self.base()));
         let len = Self::width(self.peek().unwrap_or(0));
         let budget = values.budget().clone();
         build(&budget, |p| {
@@ -347,7 +370,7 @@ impl<'a> Lexer<'a> {
     /// where its interpolation stopped, and a `$` starts a name.
     fn next(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Token, QueryFail> {
         let key = core::mem::take(&mut self.name);
-        let mut token = Token { at: self.unit, adjacent: !self.gap, ..Token::eof() };
+        let mut token = Token { at: self.unit.saturating_sub(self.base()), adjacent: !self.gap, ..Token::eof() };
         if self.resume {
             self.resume = false;
             self.gap = false;
@@ -356,7 +379,7 @@ impl<'a> Lexer<'a> {
             return Ok(Token { kind: Tok::Text, text, more, ..token });
         }
         self.skip();
-        token.at = self.unit;
+        token.at = self.unit.saturating_sub(self.base());
         token.adjacent = !self.gap;
         self.gap = false;
         meter.token()?;
@@ -382,6 +405,7 @@ impl<'a> Lexer<'a> {
                 None => return Err(self.bad_char(values)),
             },
         };
+        token.end = core::mem::take(&mut self.closed);
         Ok(token)
     }
 }
@@ -578,9 +602,12 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `Expected '<closer>' at position P, got KIND`, or the plain unexpected form at the filter top.
+    /// `Expected '<closer>' at position P, got KIND`, or the plain unexpected form at the filter top
+    /// and inside an interpolation, whose `)` is an EOF rather than a closer (§5.3).
     fn expected(&self, token: Token, values: &Values) -> QueryFail {
-        let Some(open) = self.top().map(|f| f.open) else { return self.error(token, values) };
+        let Some(open) = self.top().map(|f| f.open).filter(|open| *open != Tok::Interp) else {
+            return self.error(token, values);
+        };
         let budget = values.budget().clone();
         build(&budget, |p| {
             p.bytes(b"Expected '")?;
@@ -702,7 +729,10 @@ impl<'a> Parser<'a> {
         self.cur = self.lex.next(values, meter)?;
         let (mut cur, mut left, mut pipe, mut acc) = (NONE, NONE, NONE, NONE);
         loop {
-            let token = self.cur;
+            // The `)` that ends an interpolation reads as the EOF of its content (§5.3); `end` tells
+            // that EOF from the real one, which resumes nothing.
+            let end = self.cur.end;
+            let token = if end { Token { kind: Tok::Eof, ..self.cur } } else { self.cur };
             let ready = cur != NONE;
             // A term is final once the token cannot extend it; the signs this level read wrap it here.
             if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
@@ -719,15 +749,29 @@ impl<'a> Parser<'a> {
                     return Err(self.expected_key(token, values));
                 }
             }
-            // EOF inside an interpolation ends the string where it stopped (§5.3).
+            // A string stops where its interpolation stops: a real EOF ends it there, and an `)` ends
+            // its content and resumes it (§5.3). A level with nothing to close leaves its level empty.
             if token.kind == Tok::Eof && self.top().is_some_and(|f| f.open == Tok::Interp) {
                 if !ready {
-                    return Err(self.error(token, values));
+                    if end { return Err(self.error(token, values)) }
+                    if self.ops.len() > self.floor {
+                        self.ops.truncate(self.floor);
+                        cur = self.node(Node::Literal(Value::Null))?;
+                    } else if left == NONE {
+                        cur = self.node(Node::Empty)?;
+                    }
                 }
                 let (frame, done) = self.pop(values, cur)?;
                 let joined = self.join(pipe, left, done)?;
-                cur = self.cat(frame.acc, joined)?;
-                (left, pipe, acc) = (frame.left, frame.pipe, NONE);
+                if end {
+                    acc = self.cat(frame.acc, joined)?;
+                    cur = NONE;
+                    (left, pipe) = (frame.left, frame.pipe);
+                    self.advance(values, meter)?;
+                } else {
+                    cur = self.cat(frame.acc, joined)?;
+                    (left, pipe, acc) = (frame.left, frame.pipe, NONE);
+                }
                 continue;
             }
             // `]` closes an index or a builder; a trailing comma or operator leaves no value to close on.
@@ -881,14 +925,6 @@ impl<'a> Parser<'a> {
                 Tok::Bracket => {
                     self.push(Self::frame(Tok::Bracket, cur, NONE, (left, pipe, acc)), meter)?;
                     (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                Tok::Close if self.top().is_some_and(|f| f.open == Tok::Interp) => {
-                    let (frame, done) = self.pop(values, cur)?;
-                    let joined = self.join(pipe, left, done)?;
-                    acc = self.cat(frame.acc, joined)?;
-                    cur = NONE;
-                    (left, pipe) = (frame.left, frame.pipe);
                     self.advance(values, meter)?;
                 }
                 Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
