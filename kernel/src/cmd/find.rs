@@ -788,12 +788,45 @@ impl Find {
         Ok(Some(leaf))
     }
 
+    /// Doubles every backslash outside a character class: the oracle's glob conversion keeps a
+    /// backslash literal, so `a\*` is a backslash followed by a wildcard (§5.2 case 34).
+    fn glob_escape(pattern: &[u8], b: &Budget) -> Result<KBytes, Fail> {
+        let mut out = KBytes::new_in(b);
+        let mut in_class = false;
+        let mut fresh = false;
+        for &c in pattern {
+            if in_class {
+                out.try_push(c)?;
+                if c == b']' && !fresh {
+                    in_class = false;
+                } else if c != b'^' {
+                    fresh = false;
+                }
+                continue;
+            }
+            match c {
+                b'\\' => {
+                    out.try_push(b'\\')?;
+                    out.try_push(b'\\')?;
+                }
+                b'[' => {
+                    in_class = true;
+                    fresh = true;
+                    out.try_push(c)?;
+                }
+                _ => out.try_push(c)?,
+            }
+        }
+        Ok(out)
+    }
+
     /// Compiles one `-name`/`-iname` pattern; an invalid pattern keeps `NO_GLOB` and never matches.
     fn push_glob(&mut self, ctx: &CmdCtx<'_>, pattern: &[u8], nocase: bool) -> Result<u32, Fail> {
         let b = ctx.live_budget().clone();
         let depth = ctx.limits().vals[I_CALL_DEPTH].min(u64::from(u32::MAX)) as u32;
         let opts = GlobOptions { extglob: false, nocase, pathname: false, dotglob: true, max_extglob_depth: depth };
-        match CompiledGlob::compile(pattern, opts, &b) {
+        let pattern = Self::glob_escape(pattern, &b)?;
+        match CompiledGlob::compile(pattern.as_slice(), opts, &b) {
             Ok(glob) => {
                 let index = self.globs.len() as u32;
                 self.globs.try_push(glob)?;
