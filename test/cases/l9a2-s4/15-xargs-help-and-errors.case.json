@@ -1,0 +1,42 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s4/15-xargs-help-and-errors",
+  "steps": [
+    {
+      "script": "xargs --help"
+    },
+    {
+      "script": "xargs -n 1 --help | head -n 1; xargs echo --help | head -n 1; xargs -d --help | head -n 1; xargs --bogus --help | head -n 1"
+    },
+    {
+      "script": "xargs -d; echo \"e1=$?\"; xargs -I; echo \"e2=$?\"; xargs -n; echo \"e3=$?\"; xargs -P; echo \"e4=$?\""
+    },
+    {
+      "script": "xargs -d, echo; echo \"e5=$?\"; xargs -I{} echo; echo \"e6=$?\"; xargs -n2 echo; echo \"e7=$?\"; xargs -P2 echo; echo \"e8=$?\""
+    },
+    {
+      "script": "xargs -d '' echo; echo \"e9=$?\"; xargs -I '' echo; echo \"e10=$?\"; printf 'a\\n' | xargs -I '' echo; echo \"e10b=$?\""
+    },
+    {
+      "script": "xargs -n 0 echo; echo \"e11=$?\"; xargs -n -1 echo; echo \"e12=$?\"; xargs -n 1.5 echo; echo \"e13=$?\"; xargs -n abc echo; echo \"e14=$?\"; xargs -n '' echo; echo \"e15=$?\""
+    },
+    {
+      "script": "xargs -P -1 echo; echo \"e16=$?\"; xargs -P abc echo; echo \"e17=$?\"; xargs -P '' echo; echo \"e18=$?\"; xargs -P 1a echo; echo \"e19=$?\""
+    },
+    {
+      "script": "xargs -x; echo \"e20=$?\"; xargs -L 1; echo \"e21=$?\"; xargs -s 10; echo \"e22=$?\"; xargs -E EOF; echo \"e23=$?\"; xargs -a f; echo \"e24=$?\"; xargs -p; echo \"e25=$?\"; xargs -rx; echo \"e26=$?\"; xargs -0tL; echo \"e27=$?\""
+    },
+    {
+      "script": "xargs --; echo \"e28=$?\"; xargs --bogus; echo \"e29=$?\"; xargs --delimiter=,; echo \"e30=$?\"; xargs --replace={}; echo \"e31=$?\"; xargs --max-args=1; echo \"e32=$?\"; xargs --max-procs=1; echo \"e33=$?\""
+    }
+  ],
+  "tags": [
+    "s4",
+    "xargs"
+  ],
+  "title": "xargs help, pre-scan --help, missing/empty operands and rejected flags"
+}

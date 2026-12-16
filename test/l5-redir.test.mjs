@@ -84,7 +84,8 @@ for (const [name, script, stdout, stderr, execOpts] of CASES) {
 test("l5-3a: case40 step 4 Step-6 redirection-only exec beats exec() and emits no builtin:exec hit", async () => {
   const hits = [];
   const bash = new Bash({ executionLimitProfile: "normal", coverage: { hit: (f) => hits.push(f) } });
-  const r = await bash.exec("exec() { echo FN_EXEC; }; runner=exec; $runner >/r; echo via; exec -- echo ignored; exec >/dev/stderr; cat /r");
+  // `exec -- cmd` is the L6a replacement form (V77), asserted by the L6a dispatch tests.
+  const r = await bash.exec("exec() { echo FN_EXEC; }; runner=exec; $runner >/r; echo via; exec >/dev/stderr; cat /r");
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["", "via\n", 0]);
   assert.ok(!hits.includes("bash:builtin:exec"), `unexpected builtin:exec hit: ${hits}`);
 });

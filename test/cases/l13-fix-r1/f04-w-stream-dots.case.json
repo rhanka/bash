@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/f": "a\n"
+  },
+  "id": "l13-fix-r1/f04-w-stream-dots",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n 'w /dev/./stdout' f"
+    },
+    {
+      "script": "sed -n 'w /dev/stdout' f"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r1",
+    "sed"
+  ],
+  "title": "a normalized /dev/stdout write reaches the stream, not the VFS",
+  "divergence": "P-L13-15"
+}

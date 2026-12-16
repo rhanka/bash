@@ -1,0 +1,49 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s3/16-env-scan-help-and-stdin",
+  "steps": [
+    {
+      "script": "env -i Z=1 A=2 M=3 Z=4; env --ignore-environment A=1 B=2"
+    },
+    {
+      "script": "env -u X -i A=1 echo ok; env -uX echo ok2; env --unset=X echo ok3; env A=1 -u echo ok4; env -i -iu A=1 echo ok5"
+    },
+    {
+      "script": "env --help"
+    },
+    {
+      "script": "env echo --help"
+    },
+    {
+      "script": "env -u --help"
+    },
+    {
+      "script": "env --bogus echo hi; echo \"st1=$?\"; env -x echo hi; echo \"st2=$?\"; env -ix echo hi; echo \"st3=$?\"; env -- echo hi; echo \"st4=$?\"; env --unset X echo hi; echo \"st5=$?\"; env -C / echo hi; echo \"st6=$?\"; env -S 'echo hi'; echo \"st7=$?\""
+    },
+    {
+      "script": "env -i -u X echo -i -u"
+    },
+    {
+      "script": "echo hello | env cat; printf 'line1\\nline2\\n' | env sh -c 'cat'"
+    },
+    {
+      "script": "env cat",
+      "stdin": "from-stdin\n"
+    },
+    {
+      "script": "printf 'one\\ntwo\\n' | { env echo first; cat; }"
+    }
+  ],
+  "tags": [
+    "s3",
+    "env"
+  ],
+  "title": "env ordered assignments, aliases, clear/remove syntax, help, unknown options, flags and forward stdin"
+}

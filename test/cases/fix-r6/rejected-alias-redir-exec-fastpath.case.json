@@ -1,0 +1,19 @@
+{
+  "id": "fix-r6/rejected-alias-redir-exec-fastpath",
+  "title": "a rejected exec alias still takes the redirection-only builtin fast path ahead of the exec function",
+  "tags": [
+    "l6a-3",
+    "fix-r6"
+  ],
+  "capture": {
+    "fs": true
+  },
+  "steps": [
+    {
+      "script": "exec(){ echo func; }; shopt -s expand_aliases; alias exec='echo \"x'; exec >/out; echo after; cat /out"
+    },
+    {
+      "script": "exec(){ echo func; }; shopt -s expand_aliases; alias exec='echo aliased'; exec >/out2; echo after2; cat /out2"
+    }
+  ]
+}

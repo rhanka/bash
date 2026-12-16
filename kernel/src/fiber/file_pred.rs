@@ -27,7 +27,7 @@ pub(crate) struct FileBinProbe {
     access: Option<VfsAccess>,
 }
 
-fn valid_path(p: &[u8]) -> bool { !p.is_empty() && !p.contains(&0) }
+fn valid_path(p: &[u8]) -> bool { !p.contains(&0) }
 
 #[inline(never)]
 fn fallback_resolve(ctx: &CmdCtx<'_>, p: &[u8]) -> KBytes {

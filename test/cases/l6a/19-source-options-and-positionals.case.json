@@ -1,0 +1,14 @@
+{
+  "id": "l6a/19-source-options-and-positionals",
+  "title": "source options and positionals",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/w/.keep":"","/w/-f.sh":"echo dash:$1\n","/w/mut.sh":"echo seen:$#:$1\nset -- z\n"},
+  "steps": [
+    {"script":"source -- -f.sh arg1","cwd":"/w"},
+    {"script":"set -- a b; . ./mut.sh; echo caller:$#:$1","cwd":"/w"},
+    {"script":"set -- a b; . ./mut.sh x y; echo restored:$#:$1","cwd":"/w"},
+    {"script":"set -o posix; P=1 . ./-f.sh p; Q=2 source ./-f.sh q; echo \"$P|[${Q-u}]\"","cwd":"/w"}
+  ]
+}

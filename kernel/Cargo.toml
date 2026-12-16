@@ -13,3 +13,12 @@ default = []
 test-commands = []
 # Exports plain integer functions that run allocator workloads inside the wasm module (lot L1a-2 tests).
 mem-test-exports = []
+# Lot SZ-BC (spec/lots/SZ-BC.md §4.2): the sh2 interpreter and its cumulative stages, off by default.
+sh2 = []
+sh2-b = ["sh2"]
+sh2-c = ["sh2-b"]
+sh2-d = ["sh2-c"]
+sh2-p = ["sh2-c"]
+sh2-p-wc = ["sh2-p"]
+sh2-p-cut = ["sh2-p"]
+sh2-mem = []

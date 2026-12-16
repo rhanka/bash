@@ -1,0 +1,13 @@
+{
+  "id": "l6a/72-alias-exec-scoped-redirection",
+  "title": "an exec alias wins dispatch and keeps its redirections scoped to that command",
+  "tags": ["l6a-3"],
+  "capture": {"coverage": true},
+  "cwd": "/w",
+  "files": {"/w/show": {"content": "echo \"SHOW=$1\"\nexit 3\n", "mode": 493}},
+  "steps": [
+    {"script": "shopt -s expand_aliases; alias exec='echo alias'; exec operand >/out; echo \"rc:$?\"; cat /out"},
+    {"script": "shopt -s expand_aliases; PATH=/w:/usr/bin; alias exec='show'; exec arg >/out2; echo \"rc2:$?\"; cat /out2"},
+    {"script": "shopt -s expand_aliases; alias exec='echo alias'; exec >/out3; echo \"rc3:$?\"; cat /out3"}
+  ]
+}

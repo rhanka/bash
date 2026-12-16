@@ -1,0 +1,15 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": {
+    "/w/bin": { "base64": "77u/Yf9iDQoNCmM=" },
+    "/w/empty": "",
+    "/w/nl": "a\n\n\n"
+  },
+  "id": "l14a-s4/30-stdin-and-file-framing",
+  "steps": [
+    { "script": "awk '{ print NR, FNR, \"[\" $0 \"]\" }' bin nl empty" },
+    { "script": "awk '{ print NR, FNR, \"[\" $0 \"]\" }'", "stdin": "\ufeffx\r\n\ny" }
+  ],
+  "title": "stdin and VFS file framing: BOM, invalid UTF-8, CRLF, interior and trailing blanks, final fragment"
+}

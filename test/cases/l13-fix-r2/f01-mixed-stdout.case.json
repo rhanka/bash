@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-15",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/dev/stdout": "extra\n",
+    "/w/f": "a\n"
+  },
+  "id": "l13-fix-r2/f01-mixed-stdout",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -e 'r /dev/stdout' -e 'w /dev/stdout' f"
+    },
+    {
+      "script": "cat /dev/stdout"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r2",
+    "sed"
+  ],
+  "title": "one spelling read and written: r sees the VFS bytes while w writes the stream"
+}

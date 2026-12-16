@@ -1,0 +1,29 @@
+{
+  "case": "l6a/12-unset-basic-and-functions",
+  "caseHash": "ce9a94aec8c7ea2d37c125954d2a70f08b96dd08dd0a92a96c629efce5a5ab26",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "C": "3"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "z:0\n||3\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "hi\nhi\nmix:0:[u]\nu:0\nf:127\n"
+    }
+  ]
+}

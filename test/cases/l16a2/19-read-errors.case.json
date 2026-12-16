@@ -1,0 +1,8 @@
+{ "id": "l16a2/19-read-errors", "title": "first failing operand diagnostic, directory and empty path failures", "tags": ["l16a2","diff","errors"], "cwd": "/"
+, "files": {"/a":"a\n","/b":"b\n","/dir/f":"x\n"}
+, "steps": [
+  {"script":"diff missing other"},
+  {"script":"diff a dir"},
+  {"script":"diff \"\" b"},
+  {"script":"diff a missing extra"}
+]}

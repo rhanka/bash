@@ -1,0 +1,12 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l6b1/history-list",
+  "steps": [
+    {
+      "script": "BASH_HISTORY='[\"a1\",\"b2\",\"c3\"]'; history; echo rc:$?; history 99; echo rc:$?; history 1; echo rc:$?; history 0; echo rc:$?; history abc; echo rc:$?; history -3; echo rc:$?; history 1.5; echo rc:$?; history 2 extra; echo rc:$?; history -a; echo rc:$?; history -r; echo rc:$?; history -w; echo rc:$?; history -n; echo rc:$?; history -d; echo rc:$?; history -p; echo rc:$?; history -s; echo rc:$?; history -z; echo rc:$?; history --; echo rc:$?; echo v:$BASH_HISTORY"
+    }
+  ],
+  "title": "history listing forms and counts over a preset list"
+}

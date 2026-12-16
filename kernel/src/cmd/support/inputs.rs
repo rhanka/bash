@@ -26,6 +26,10 @@ pub(crate) struct Inputs {
     failed: KVec<(usize, Code)>,
     stdin_done: bool,
     repeat_stdin: bool,
+    /// `BR13-EX2`: count and bound drained standard input too.
+    counting: bool,
+    /// `BR13-EX2`: stop at the first unreadable operand instead of reading the rest.
+    stop_on_failure: bool,
     stdin_cache: Option<KChunks>,
 }
 
@@ -36,13 +40,37 @@ impl Inputs {
         Ok(Self {
             cmd, operands, dash, cursor: 0, in_flight: None, aggregate: 0,
             inputs: KVec::new_in(budget), failed: KVec::new_in(budget), stdin_done: false,
-            repeat_stdin: false, stdin_cache: None,
+            repeat_stdin: false, stdin_cache: None, counting: false, stop_on_failure: false,
         })
     }
 
     /// Opt-in: every `-` operand receives the full standard input (the reference behaviour
     /// of `comm` and `join`), instead of draining it at the first `-`.
     pub(crate) fn set_repeat_stdin(&mut self) { self.repeat_stdin = true; }
+
+    /// Opt-in (`BR13-EX2`): starts the aggregate byte count at `seeded`, and drains of standard
+    /// input are counted and bounded like any other input.
+    pub(crate) fn set_aggregate(&mut self, seeded: u64) {
+        self.aggregate = seeded;
+        self.counting = true;
+    }
+
+    /// Opt-in (`BR13-EX2`): the first unreadable operand ends acquisition, so a later read cannot
+    /// mask its diagnostic with a limit failure.
+    pub(crate) fn set_stop_on_failure(&mut self) { self.stop_on_failure = true; }
+
+    /// Gives every buffer back, for a caller that releases its state by hand (rule R10). Each
+    /// container owns a cloned `Budget` handle, so the release empties it, frees its block and drops
+    /// that handle in place, leaving an empty container on the transfer account instead of a live
+    /// node pinned behind an overwritten value. Assigning whole containers would instantiate their
+    /// drop glue (rule R10).
+    pub(crate) fn release(&mut self) {
+        self.operands.release();
+        self.inputs.release();
+        self.failed.release();
+        self.in_flight = None;
+        self.stdin_cache = None;
+    }
 
     fn take_stdin(&mut self, ctx: &mut CmdCtx<'_>, operand: Option<usize>) -> Result<(), Fail> {
         let budget = ctx.live_budget().clone();
@@ -58,6 +86,13 @@ impl Inputs {
         } else {
             core::mem::replace(ctx.stdin(), KChunks::new_in(&budget))
         };
+        if self.counting {
+            let max = ctx.limits().vals[I_INPUT_BYTES];
+            if self.aggregate.saturating_add(data.len()) > max {
+                return Err(limit(ctx, self.cmd, "aggregate input size", max, true, "maxInputBytes"));
+            }
+            self.aggregate = self.aggregate.saturating_add(data.len());
+        }
         let units = data.len().div_ceil(BYTE_CHUNK as u64);
         ctx.charge_work(if operand.is_none() { units.max(1) } else { units })?;
         self.inputs.try_push(Input { operand, data })?;
@@ -75,6 +110,9 @@ impl Inputs {
             return Ok(None);
         }
         while self.cursor < self.operands.len() {
+            if self.stop_on_failure && !self.failed.is_empty() {
+                return Ok(None);
+            }
             if let Some(vfs) = self.in_flight.as_mut() {
                 match vfs.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(Some(poll)),
@@ -138,6 +176,43 @@ impl Inputs {
         for &(idx, _) in self.failed.iter() {
             let op = self.operands[idx].as_slice();
             write_stderr_parts(ctx, &[self.cmd.as_bytes(), b": ", op, b": No such file or directory\n"])?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::{Budget, LimitId};
+    use crate::util::bytes_in;
+
+    /// `release` gives the containers back, not only their capacity: a caller that overwrites the
+    /// value afterwards (`sed` clearing its inputs between operands) would skip the container
+    /// destructors, so every container must already sit on the transfer account and the live
+    /// charges must be gone.
+    #[test]
+    fn release_returns_the_container_handles() -> Result<(), String> {
+        let live = Budget::root(LimitId(99), 1 << 30).map_err(|e| format!("{e:?}"))?;
+        let base = live.used();
+        let mut operands = KVec::new_in(&live);
+        operands.try_push(bytes_in(b"/w/f", &live).map_err(|e| format!("{e:?}"))?).map_err(|e| format!("{e:?}"))?;
+        let mut data = KChunks::new_in(&live);
+        data.try_append(b"a\n").map_err(|e| format!("{e:?}"))?;
+        let mut inputs = KVec::new_in(&live);
+        inputs.try_push(Input { operand: Some(0), data }).map_err(|e| format!("{e:?}"))?;
+        let mut failed = KVec::new_in(&live);
+        failed.try_push((1, Code::Io)).map_err(|e| format!("{e:?}"))?;
+        let mut ins = Inputs {
+            cmd: "sed", operands, dash: Dash::Path, cursor: 0, in_flight: None, aggregate: 0,
+            inputs, failed, stdin_done: false, repeat_stdin: false, counting: false,
+            stop_on_failure: false, stdin_cache: None,
+        };
+        if live.used() <= base { return Err(format!("nothing held: {} base {base}", live.used())); }
+        ins.release();
+        if live.used() != base { return Err(format!("live {} base {base}", live.used())); }
+        for h in [ins.operands.budget(), ins.inputs.budget(), ins.failed.budget()] {
+            if h.limit() != LimitId::HEADROOM { return Err(format!("still on the live budget: {:?}", h.limit())); }
         }
         Ok(())
     }

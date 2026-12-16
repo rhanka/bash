@@ -34,7 +34,7 @@ pub(super) fn char_slice(s: &[u8], start: usize, end: usize) -> &[u8] {
     if end < k { &s[from.min(to)..to] } else { &s[from..] }
 }
 
-fn push_char(out: &mut KBytes, c: char) -> Result<(), Fail> {
+pub(super) fn push_char(out: &mut KBytes, c: char) -> Result<(), Fail> {
     let mut b = [0u8; 4];
     Ok(out.try_extend_from_slice(c.encode_utf8(&mut b).as_bytes())?)
 }
@@ -169,6 +169,56 @@ fn octal(out: &mut KBytes, b: u8) -> Result<(), Fail> {
     Ok(out.try_extend_from_slice(&[b'\\', b'0' + (b >> 6), b'0' + ((b >> 3) & 7), b'0' + (b & 7)])?)
 }
 
+/// True when `s` needs no quoting under `quote_shell_word`'s bare rules (L6b-1 §4.7).
+pub(super) fn shell_word_bare(s: &[u8]) -> bool {
+    s.iter().all(|&b| b.is_ascii_alphanumeric() || b"_/.:-@%+,=".contains(&b))
+}
+
+/// Single-quoted rendering with `'\''` escapes (no bare or `$'...'` forms).
+pub(super) fn quote_single(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    out.try_push(b'\'')?;
+    for &b in s {
+        if b == b'\'' {
+            out.try_extend_from_slice(b"'\\''")?;
+        } else {
+            out.try_push(b)?;
+        }
+    }
+    Ok(out.try_push(b'\'')?)
+}
+
+/// Shell-word quoting (L6b-1 §4.7): bare when safe, else single-quoted with `'\''`,
+/// or `$'...'` ANSI-C when a control byte is present.
+pub(super) fn quote_shell_word(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    if s.is_empty() {
+        return Ok(out.try_extend_from_slice(b"''")?);
+    }
+    if !s.iter().any(|&b| ctrl(b)) {
+        if shell_word_bare(s) {
+            return Ok(out.try_extend_from_slice(s)?);
+        }
+        return quote_single(s, out);
+    }
+    out.try_extend_from_slice(b"$'")?;
+    for &b in s {
+        match b {
+            7 => out.try_extend_from_slice(b"\\a")?,
+            8 => out.try_extend_from_slice(b"\\b")?,
+            b'\t' => out.try_extend_from_slice(b"\\t")?,
+            b'\n' => out.try_extend_from_slice(b"\\n")?,
+            0x0b => out.try_extend_from_slice(b"\\v")?,
+            0x0c => out.try_extend_from_slice(b"\\f")?,
+            b'\r' => out.try_extend_from_slice(b"\\r")?,
+            0x1b => out.try_extend_from_slice(b"\\e")?,
+            b'\'' => out.try_extend_from_slice(b"\\'")?,
+            b'\\' => out.try_extend_from_slice(b"\\\\")?,
+            b if ctrl(b) => octal(out, b)?,
+            b => out.try_push(b)?,
+        }
+    }
+    Ok(out.try_push(b'\'')?)
+}
+
 /// `@Q`: `'...'`, or `$'...'` with `\'` and octal control bytes when needed.
 pub(super) fn quote_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     if s.is_empty() {
@@ -273,7 +323,7 @@ fn unescape(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
 impl Fiber {
     /// `@Q`, `@E`, `@P`, `@A`, `@K`, `@k`, `@a`, `@u`, `@U` and `@L`.
     pub(super) fn transform(&mut self, name: &[u8], op: u8) -> Result<PVal, Fail> {
-        let name = self.deref_name(name)?;
+        let name = if op == b'a' && identifier(name) && self.arrays.has_attr(name, VarAttrs::NAMEREF) { bytes_in(name, &self.live)? } else { self.deref_name(name)? };
         let list = target(&name);
         let base = match list {
             Target::Arr(b, _) => b,

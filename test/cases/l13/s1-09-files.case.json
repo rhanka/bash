@@ -1,0 +1,30 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n",
+    "/w/e": ""
+  },
+  "id": "l13/s1-09-files",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n '$p' a.txt b.txt"
+    },
+    {
+      "script": "sed -n 1p a.txt b.txt"
+    },
+    {
+      "script": "sed -n '$p' a.txt e"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "line numbers across input files"
+}

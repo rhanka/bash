@@ -1,0 +1,8 @@
+{ "id": "l16a2/07-conflicts", "title": "style conflicts before arity, repeated style, version precedence", "tags": ["l16a2","diff","conflict","-u"], "cwd": "/"
+, "files": {"/a":"a1\na2\n","/b":"b1\nb2\n"}
+, "steps": [
+  {"script":"diff -uc"},
+  {"script":"diff --normal -u a b"},
+  {"script":"diff -u -u a b"},
+  {"script":"diff -uc --version"}
+]}

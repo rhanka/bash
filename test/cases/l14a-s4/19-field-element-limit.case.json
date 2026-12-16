@@ -1,0 +1,13 @@
+{
+  "cwd": "/w",
+  "engine": { "executionLimits": { "maxArrayElements": 3 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4/19-field-element-limit",
+  "steps": [
+    { "script": "awk '{ print NF, $1, $2, $3 }'", "stdin": "a b c\n" },
+    { "script": "awk '{ $20 = \"x\"; print NF }'", "stdin": "a b\n" },
+    { "script": "awk '{ print NF }'", "stdin": "a b c d\n" },
+    { "script": "awk '{ NF = 4; print NF }'", "stdin": "a b\n" }
+  ],
+  "title": "field element limit at maxArrayElements 3 for record split, field store, and NF extension"
+}

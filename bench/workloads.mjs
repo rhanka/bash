@@ -170,3 +170,107 @@ export function m2xWarmProgram(url) {
     "console.log(JSON.stringify(samples));",
   ].join("\n");
 }
+
+/** Per-workload construct gate (owner decision 12/12: "la vraie comparaison est avec just bash").
+ * The L4 and L5 construct workloads used to be timed in test/l4-perf.test.mjs and
+ * test/l5-perf.test.mjs against an absolute latency and a JavaScript calibration loop; they now
+ * run here, where the pinned just-bash 3.6.0 is staged next to our packed build, and every
+ * workload is judged by ours/just-bash on the same runner. The check suite keeps the same
+ * scripts as plain functional cases, so this table is the single definition of a workload.
+ *
+ * Ceilings are derived from local measurements of main (this branch only touches bench/ and
+ * test/, so its kernel is main's): six campaigns of this module's program on a 32-CPU machine
+ * with node 22 (two batches of three, load average 16-38), each campaign giving ours/just-bash
+ * from the pooled medians. A ceiling is the WORST observed ratio times PERF_MARGIN, rounded up to
+ * three decimals, so the margin is the whole allowance over the worst local observation. The ratio
+ * is the steadier quantity: over the six campaigns the absolute medians moved by 1.4x-1.8x while
+ * the per-workload ratios moved by 1.15x-1.56x, which is what makes a shared runner judgeable at
+ * all. A 1.7x slowdown of ours, or a reference that runs 1.7x faster than the worst local one,
+ * still fails. `local:` on each row is that worst ratio and `ceiling` is exactly
+ * ceil(local x PERF_MARGIN) at three decimals, which test/bench-workload-gate.test.mjs recomputes per
+ * row; that rule is what corrected `l4-parameter-ops` from 0.433 to 0.434 (0.255 x 1.7 = 0.4335). */
+export const PERF_MARGIN = 1.7;
+/** Interleaved rounds over the two engines, and the discarded and kept iterations of each. */
+export const PERF_ROUNDS = 3;
+export const PERF_WARMUP = 2;
+export const PERF_SAMPLES = 5;
+
+/** 500 files across 25 directories: the globstar workload's tree. */
+function treeFiles() {
+  const files = {};
+  for (let d = 0; d < 25; d++) for (let f = 0; f < 20; f++) files[`/tree/d${d}/f${f}.txt`] = "x";
+  return files;
+}
+
+/** `big` holds `n` bytes of "ba" repeated: the pattern strip/replace subject. */
+const bigBytes = (n) => ({ env: { big: "ba".repeat(n) } });
+
+/** The construct workloads, per lot. `expect` is the oracle every engine must reproduce (the
+ * check suite asserts it too, and the bench re-checks it on every timed iteration). */
+export const PERF_WORKLOADS = Object.freeze([
+  { id: "l4-arithmetic", lot: "l4", title: "arithmetic, 1 000 loop turns",
+    script: "s=0; for ((i=0;i<1000;i++)); do (( s += (i * 3 + 7) ^ (i >> 1) )); done; echo $s",
+    expect: "1514300\n",
+    local: 0.378, ceiling: 0.643 },
+  { id: "l4-parameter-ops", lot: "l4", title: "parameter ops, 167 turns of six expansions",
+    script: "v=\"prefix-middle-suffix\"; for ((i=0;i<167;i++)); do x=${v:-d}${#v}${v:2:5}${v#pre}${v/mid/X}${v^^}; done; echo $x",
+    expect: "prefix-middle-suffix20efix-fix-middle-suffixprefix-Xdle-suffixPREFIX-MIDDLE-SUFFIX\n",
+    local: 0.255, ceiling: 0.434 },
+  { id: "l4-pattern-strip-50k", lot: "l4", title: "pattern strip/replace on 50 KiB",
+    script: "a=${big##*a}; b=${big%%a*}; c=${big//ab/XY}; echo ${#a} ${#b} ${#c}",
+    expect: "0 1 51200\n",
+    options: bigBytes(25600),
+    local: 0.0085, ceiling: 0.015 },
+  { id: "l4-pattern-strip-10k", lot: "l4", title: "pattern strip/replace on 10 KiB",
+    script: "a=${big##*a}; b=${big%%a*}; c=${big//ab/XY}; echo ${#a} ${#b} ${#c}",
+    expect: "0 1 10240\n",
+    options: bigBytes(5120),
+    local: 0.0153, ceiling: 0.027 },
+  { id: "l4-brace-sequence", lot: "l4", title: "brace sequence of 5 000 words",
+    script: "x=({1..5000}); echo ${#x[@]}",
+    expect: "5000\n",
+    local: 0.904, ceiling: 1.537 },
+  { id: "l4-pathname-globstar", lot: "l4", title: "pathname globstar over 500 files",
+    script: "shopt -s globstar; x=(/tree/**/*.txt); echo ${#x[@]}",
+    expect: "500\n",
+    options: { files: treeFiles() },
+    local: 0.351, ceiling: 0.597 },
+  { id: "l4-command-substitution", lot: "l4", title: "command substitution, 200 turns",
+    script: "for ((i=0;i<200;i++)); do x=$(echo \"$i\"); done; echo $x",
+    expect: "199\n",
+    local: 0.0757, ceiling: 0.129 },
+  { id: "l5-function-calls", lot: "l5", title: "1 000 function calls with 2 arguments and one local",
+    script: "f() { local x=$1; s=$x$2; }; for ((i=0;i<1000;i++)); do f a b; done; echo $s",
+    expect: "ab\n",
+    local: 0.174, ceiling: 0.296 },
+  { id: "l5-eval", lot: "l5", title: "1 000 eval 'x=$((x+1))'",
+    script: "x=0; for ((i=0;i<1000;i++)); do eval 'x=$((x+1))'; done; echo $x",
+    expect: "1000\n",
+    local: 0.312, ceiling: 0.531 },
+]);
+
+/** The L4 linearity requirement (50 KiB under 8x the 10 KiB median) as a ratio of two medians of
+ * ours: scale-invariant, so it carries no absolute latency and needs no reference term. */
+export const PERF_GROWTH = Object.freeze({ small: "l4-pattern-strip-10k", large: "l4-pattern-strip-50k", cap: 8 });
+
+/** One engine's program over every workload: a fresh shell per workload, PERF_WARMUP discarded
+ * iterations, then PERF_SAMPLES timed ones. The oracle is re-checked after the clock stops on
+ * every iteration, so a timed run that diverges fails closed instead of comparing two different
+ * programs. Prints one JSON object mapping each workload id to its sample array. */
+export function perfProgram(url) {
+  const table = JSON.stringify(PERF_WORKLOADS.map(({ id, script, expect, options }) => [id, script, expect, options ?? null]));
+  const check = "if (r.exitCode !== 0 || r.stderr !== \"\" || r.stdout !== expect) throw new Error(`${id}: oracle mismatch: ${JSON.stringify({ stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode })}`);";
+  return [
+    `const { Bash } = await import(${url});`,
+    `const table = ${table};`,
+    "const out = {};",
+    "for (const [id, script, expect, options] of table) {",
+    "  const bash = new Bash(options ?? undefined);",
+    `  for (let i = 0; i < ${PERF_WARMUP}; i++) { const r = await bash.exec(script); ${check} }`,
+    "  const xs = [];",
+    `  for (let i = 0; i < ${PERF_SAMPLES}; i++) { const t = performance.now(); const r = await bash.exec(script); xs.push(performance.now() - t); ${check} }`,
+    "  out[id] = xs;",
+    "}",
+    "console.log(JSON.stringify(out));",
+  ].join("\n");
+}

@@ -1,0 +1,18 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4/27-v-option",
+  "steps": [
+    { "script": "awk -v x=hello 'BEGIN { print \"[\" x \"]\" }'" },
+    { "script": "awk -v x= 'BEGIN { print \"[\" x \"]\" }'" },
+    { "script": "awk -v x=a=b=c 'BEGIN { print \"[\" x \"]\" }'" },
+    { "script": "awk -v x=1 -v x=2 'BEGIN { print x }'" },
+    { "script": "awk -v noeq 'BEGIN { print \"[\" noeq \"]\" }'" },
+    { "script": "awk -vx=1 'BEGIN { print \"[\" x \"]\" }'" },
+    { "script": "awk -v 'a=x\\ny\\tz\\r\\\\q\\101\\x42' 'BEGIN { print a }'" },
+    { "script": "awk -F '\\n\\t\\\\x\\101\\x42' 'BEGIN { print (FS == \"\\n\\t\\\\x\\\\101\\\\x42\"), \"[\" FS \"]\" }'" },
+    { "script": "awk -v n=02 -v f=1.500 'BEGIN { print n, (n == 2), (n == \"02\"), f, (f == 1.5) }'" },
+    { "script": "awk -v" },
+    { "script": "awk -v a=1" }
+  ],
+  "title": "-v standalone, attached, empty, first =, repeated, escapes, numeric-looking text, and missing program"
+}

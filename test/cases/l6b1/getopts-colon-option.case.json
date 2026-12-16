@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/getopts-colon-option",
+  "steps": [
+    {
+      "script": "set -- \"-:\"; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a:b\" o; echo \"1:$?:$o:$OPTARG:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- \"-::\"; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \":a:b\" o; echo \"2:$?:$o:$OPTARG:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- \"-:\"; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a::b\" o; echo \"3:$?:$o:$OPTARG:$OPTIND\"; set -- \"-:x\"; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a::b\" o; echo \"4:$?:$o:$OPTARG:$OPTIND\"; set -- \"-:\"; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \":\" o; echo \"5:$?:$o:$OPTARG:$OPTIND\"; set -- \"-:\"; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \":a\" o; echo \"6:$?:$o:$OPTARG:$OPTIND\"; set -- \"-a\" val; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a:\" o; echo \"7:$?:$o:$OPTARG:$OPTIND\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "getopts"
+  ],
+  "title": "getopts bundled colon character is looked up in the optstring remainder like any other scalar"
+}

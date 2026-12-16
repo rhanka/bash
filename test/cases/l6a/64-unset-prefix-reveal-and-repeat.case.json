@@ -1,0 +1,24 @@
+{
+  "id": "l6a/64-unset-prefix-reveal-and-repeat",
+  "title": "unset: a read local reveals the pre-call binding, and a retired cell stops the peel",
+  "tags": [
+    "l6a-2"
+  ],
+  "steps": [
+    {
+      "script": "x=G; f(){ local x=L; echo \"$x\"; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; f(){ local x=L; x=W; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; f(){ echo \"$x\"; local x=L; unset x; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; f(){ local x; echo \"[$x]\"; unset x; echo \"in:[${x-u}]\"; }; x=T f; echo \"out:$x\""
+    },
+    {
+      "script": "x=G; f(){ local x=L; echo \"$x\"; unset x; echo \"in:[${x-u}]\"; }; f; echo \"out:$x\""
+    }
+  ]
+}

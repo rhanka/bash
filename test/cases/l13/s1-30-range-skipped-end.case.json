@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-30-range-skipped-end",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -n '2!{1,2p}' a.txt"
+    },
+    {
+      "script": "sed -n '2!{/one/,2p}' a.txt"
+    },
+    {
+      "script": "sed -n '/two/,1p' a.txt"
+    },
+    {
+      "script": "sed -n '2~2,3p' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "ranges whose end line is skipped"
+}

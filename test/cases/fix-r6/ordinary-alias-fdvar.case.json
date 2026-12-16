@@ -1,0 +1,16 @@
+{
+  "id": "fix-r6/ordinary-alias-fdvar",
+  "title": "an ordinary alias enters from the text built before its {var} redirection rebinds BASH_ALIAS_a",
+  "tags": [
+    "l6a-3",
+    "fix-r6"
+  ],
+  "capture": {
+    "fs": true
+  },
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias a='echo aliased'; a {BASH_ALIAS_a}>/fd; echo \"st=$?\"; echo \"v=$BASH_ALIAS_a\"; cat /fd"
+    }
+  ]
+}

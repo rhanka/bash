@@ -1,0 +1,44 @@
+{
+  "case": "l9a2-s5-fix/path-script",
+  "caseHash": "ed5c2d949a323aea7acf21da44a435fd9c59f129d29122499c7a18e335ebb1ad",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/tmp": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/tmp/tt": {
+      "content": {
+        "base64": "ZXhpdCA4Cg=="
+      },
+      "kind": "file",
+      "mode": 493
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "127",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/tmp:/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 127,
+      "stderr": "bash: tt: command not found\n",
+      "stdout": ""
+    }
+  ]
+}

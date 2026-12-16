@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "",
+    "/w/b.txt": "",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/complete-scope",
+  "steps": [
+    {
+      "script": "complete -W outer outcmd; echo rc:$?; (complete -W inner incmd; complete -p incmd; echo rc:$?); echo rc:$?; complete -p incmd; echo rc:$?; complete -W pipe pipe1 | cat; echo rc:$?; complete -p pipe1; echo rc:$?; f(){ complete -W fnw fncmd; }; f; echo rc:$?; complete -p fncmd; echo rc:$?; x=$(complete -W sub subcmd; complete -p subcmd); echo \"sub:[$x]:$?\"; complete -p subcmd; echo rc:$?; complete -p outcmd; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s6",
+    "complete"
+  ],
+  "title": "complete registry isolation in subshell, pipeline and substitution; persistence from functions"
+}

@@ -12,10 +12,12 @@ pub(super) struct FuncFrame {
     name: KBytes,
     /// `BASH_LINENO[0]`.
     call_line: u32,
+    /// Caller's `source` trailing args saved if a function ran mid-`source` (§4.4).
+    prior_source_tail: KVec<KBytes>,
     /// The program active at the call site (§4.3).
     prior_prog: KRc<Program>,
     /// Locals declared in this frame, in declaration order, indexed by name for O(log N) lookup.
-    cells: OrderedNames<SavedCell>,
+    pub(super) cells: OrderedNames<SavedCell>,
 }
 
 /// Positional env mirrors in bit order (`1`..`9`, `#`, `@`, `*`), shared by frame entry and exit.
@@ -105,6 +107,14 @@ pub(super) struct SavedCell {
     pub(super) was_exported: bool,
     /// Prior `VarAttrs::DECLARED` bit before this local scope.
     pub(super) was_global_declared: bool,
+    /// The prefix temp-env binding of this name was materialised before the `local` (L6a §4.1):
+    /// a same-frame `unset` then reveals that binding instead of wiping the value (§5.5.1 item 3).
+    pub(super) temp_env_revealed: bool,
+    /// A declaration of this frame then gave the local its own value (`local name=value`). A
+    /// same-frame `unset` reveals the call prefix once a read or a write materialised that value.
+    pub(super) local_valued: Cell<bool>,
+    /// Non-restoring tombstone left by a cross-frame `unset` (L6a §4.1 item 5).
+    pub(super) fully_unset: bool,
 }
 
 impl Fiber {
@@ -146,9 +156,6 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn call_function(&mut self, name: &[u8], args: KVec<KBytes>, func: FuncBody) -> Result<(), Fail> {
         self.vm.frames.try_reserve(2)?;
-        if !self.vm.source_tail.is_empty() {
-            self.vm.saved_source_tails.try_reserve(1)?;
-        }
         let in_cond = self.cur_in_cond();
         let prog = func.prog.clone();
         let mut pos_env: u16 = 0;
@@ -157,19 +164,21 @@ impl Fiber {
                 pos_env |= 1u16 << bit;
             }
         }
+        let prior_source_tail = if self.vm.source_tail.is_empty() {
+            KVec::new_in(&self.live)
+        } else {
+            core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live))
+        };
         let frame = FuncFrame {
             prior_params: core::mem::replace(&mut self.params, args),
             pos_env,
             name: bytes_in(name, &self.live)?,
             call_line: self.vm.call_line,
+            prior_source_tail,
             prior_prog: self.switch_program(func.prog),
             cells: OrderedNames::new_in(&self.live),
         };
         let boxed = KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?;
-        if !self.vm.source_tail.is_empty() {
-            let tail = core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live));
-            self.vm.saved_source_tails.try_push((self.vm.call_depth, tail))?;
-        }
         self.vm.call_depth += 1;
         self.vm.frames.try_push(Frame::Func(boxed))?;
         if !func.redirs.is_empty() {
@@ -196,40 +205,46 @@ impl Fiber {
         }
     }
 
+    /// Applies one saved cell: scalar, array and declared/exported bits return to `name`.
+    pub(super) fn restore_cell(&mut self, name: &crate::util::Name, mut cell: SavedCell, check_budget: bool, err: &mut Option<MemError>) {
+        cell.restore_credit.release_all();
+        match cell.scalar {
+            Some(v) => self.restore_env_slot(name, Some(v), err),
+            None => if let Some(pos) = self.env.position(name.bytes()) { drop(self.env.remove_at(pos)); },
+        }
+        if check_budget {
+            match cell.array {
+                Some(a) => if let Some(s) = self.arrays.arrays.get_mut(name.bytes()) { *s = a; }
+                    else if let Err(e) = bytes_in(name.bytes(), &self.live).and_then(|k| self.arrays.arrays.try_insert(k, a)) { err.get_or_insert(e); },
+                None => drop(self.arrays.arrays.remove(name.bytes())),
+            }
+            for (was, bit) in [(cell.was_global_declared, VarAttrs::DECLARED), (cell.was_exported, VarAttrs::EXPORTED)] {
+                if was {
+                    if let Err(e) = self.arrays.set_attr(name.bytes(), bit, &self.live) { err.get_or_insert(e); }
+                } else {
+                    self.arrays.clear_attr(name.bytes(), bit);
+                }
+            }
+        }
+    }
+
     #[inline(never)]
     fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Result<(), Fail> {
-        let FuncFrame { prior_params, pos_env, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
+        let FuncFrame { prior_params, pos_env, name, prior_source_tail, prior_prog, mut cells, .. } =
+            KBox::into_inner(frame);
         let old_params = core::mem::replace(&mut self.params, prior_params).len();
         self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
         self.traps.clamp_err_depth(self.vm.call_depth);
-        if self.vm.saved_source_tails.last().is_some_and(|(d, _)| *d == self.vm.call_depth) {
-            if let Some((_, tail)) = self.vm.saved_source_tails.pop() {
-                self.vm.source_tail = tail;
-            }
+        if !prior_source_tail.is_empty() {
+            self.vm.source_tail = prior_source_tail;
         }
         drop(name);
         let mut err = None;
         reserve_scope(|| {
-            while let Some((name, mut cell)) = cells.pop() {
-                cell.restore_credit.release_all();
-                match cell.scalar {
-                    Some(v) => self.restore_env_slot(&name, Some(v), &mut err),
-                    None => if let Some(pos) = self.env.position(name.bytes()) { drop(self.env.remove_at(pos)); },
-                }
-                if check_budget {
-                    match cell.array {
-                        Some(a) => if let Some(s) = self.arrays.arrays.get_mut(name.bytes()) { *s = a; }
-                            else if let Err(e) = bytes_in(name.bytes(), &self.live).and_then(|k| self.arrays.arrays.try_insert(k, a)) { err.get_or_insert(e); },
-                        None => drop(self.arrays.arrays.remove(name.bytes())),
-                    }
-                    for (was, bit) in [(cell.was_global_declared, VarAttrs::DECLARED), (cell.was_exported, VarAttrs::EXPORTED)] {
-                        if was {
-                            if let Err(e) = self.arrays.set_attr(name.bytes(), bit, &self.live) { err.get_or_insert(e); }
-                        } else {
-                            self.arrays.clear_attr(name.bytes(), bit);
-                        }
-                    }
+            while let Some((name, cell)) = cells.pop() {
+                if !cell.fully_unset {
+                    self.restore_cell(&name, cell, check_budget, &mut err);
                 }
             }
         });
@@ -278,6 +293,119 @@ impl Fiber {
         }
     }
 
+    fn unwind_one_frame(&mut self, frame: Frame, full: bool) -> bool {
+        let saved = match frame {
+            Frame::Func(f) => { let _ = self.restore_frame(f, false); return false; }
+            Frame::AliasPop => { self.alias_cov_finish(); drop(self.vm.alias_active.pop()); return false; }
+            Frame::ScriptEnd(e) => { self.restore_script(e); return true; }
+            Frame::ProgEnd(pe) => { let _ = self.end_program(pe, false); return false; }
+            Frame::Restore { undo, mut credit, .. } => {
+                credit.release_all();
+                self.restore_undo(undo);
+                return false;
+            }
+            Frame::SimpleResume(_, s) => {
+                let mut s = KBox::into_inner(s);
+                s.undo_credit.release_all();
+                self.restore_undo(s.undo);
+                return false;
+            }
+            Frame::SubshellEnd(e) => {
+                let SubshellEnd { env, state, comps, comp_default, .. } = KBox::into_inner(e);
+                if full {
+                    self.vm.comps = comps;
+                    self.vm.comp_default = comp_default;
+                }
+                (env, state)
+            }
+            Frame::StageEnd(e) => {
+                let StageEnd { env, state, next_stage, .. } = KBox::into_inner(e);
+                if full && next_stage.is_some() { let _ = self.vm.pipes.pop(); }
+                (env, state)
+            }
+            Frame::SubstEnd(e) => {
+                let SubstEnd { env, state, kind } = KBox::into_inner(e);
+                if full && !matches!(kind, super::subst::SubstKind::Consumer(..)) {
+                    let _ = self.vm.pipes.pop();
+                    self.vm.subst_depth = self.vm.subst_depth.saturating_sub(1);
+                }
+                (env, state)
+            }
+            Frame::Nested { io, phase, depth, script, timeout, .. } => {
+                // A loader that never entered and a flush that already restored its child
+                // have no save here. The top of nested_state then belongs to the caller.
+                let (env, stdin) = if nested_has_scope(phase) {
+                    match self.vm.nested_state.last_mut() {
+                        Some(top) => (top.nested_env.take(), top.nested_stdin.take()),
+                        None => (None, None),
+                    }
+                } else {
+                    if matches!(phase, N_INIT | N_UNENTERED) {
+                        self.nested_env = None;
+                        if script != 0 {
+                            self.script = None;
+                            self.script_mode = 0;
+                        }
+                    }
+                    (None, None)
+                };
+                let swapped = env.is_some();
+                self.restore_nested(depth, env, stdin, io);
+                if timeout.captures(phase) { let _ = self.vm.pipes.pop(); let _ = self.vm.pipes.pop(); }
+                return swapped;
+            }
+            Frame::FdRestore(u) => { self.fds.restore(KBox::into_inner(u)); return false; }
+            Frame::BareFdEnd(st) | Frame::RedirSetup(st) if full => {
+                self.restore_redir_setup(KBox::into_inner(st));
+                return false;
+            }
+            Frame::Xtrace(st) if full => {
+                self.switch_program(st.prior_prog.clone());
+                return false;
+            }
+            Frame::PipelineEnd { pipe_kind: 2, .. } if full => {
+                if let Some(start) = self.vm.opt.pipe_starts.pop() {
+                    self.vm.opt.pipe_vals.truncate(start as usize);
+                }
+                return false;
+            }
+            Frame::ProcCleanup { fd, path, .. } if full => {
+                let _ = self.shell.root.op(crate::fs::Op::Remove { path: &path, recursive: false, force: true });
+                if self.vm.proc_fds == 1u64 << fd {
+                    let _ = self.shell.root.op(crate::fs::Op::Remove { path: b"/dev/fd", recursive: false, force: true });
+                }
+                self.vm.proc_fds &= !(1u64 << fd);
+                self.fd_enter();
+                return false;
+            }
+            _ => return false,
+        };
+        self.env = saved.0;
+        self.restore_state(saved.1);
+        true
+    }
+
+    #[inline(never)]
+    pub(in super::super) fn expire_timeout(&mut self, owner_idx: usize) {
+        reserve_scope(|| {
+            while self.vm.frames.len() > owner_idx + 1 {
+                if let Some(frame) = self.vm.frames.pop() {
+                    self.unwind_one_frame(frame, true);
+                }
+            }
+            if let Some(Frame::Nested { timeout, phase, .. }) = self.vm.frames.as_mut_slice().get_mut(owner_idx) {
+                if timeout.captures(*phase) {
+                    let _ = self.vm.pipes.pop();
+                    let _ = self.vm.pipes.pop();
+                }
+                *timeout = NestedTimeout::None;
+                *phase = N_EXPIRED;
+            }
+            self.vm.exit_script = false;
+            self.vm.early_exit = false;
+        });
+    }
+
     /// Pops every frame innermost first, restoring function scopes, subshells, stages,
     /// substitutions and prefix assignments so a fatal end leaves no leaked variable.
     #[inline(never)]
@@ -289,28 +417,9 @@ impl Fiber {
                 self.restore_undo(simple.undo);
             }
             while let Some(frame) = self.vm.frames.pop() {
-                let saved = match frame {
-                    Frame::Func(f) => { let _ = self.restore_frame(f, false); continue; }
-                    Frame::ProgEnd(pe) => { let _ = self.end_program(pe, false); continue; }
-                    Frame::Restore { undo, mut credit, .. } => {
-                        credit.release_all();
-                        self.restore_undo(undo);
-                        continue;
-                    }
-                    Frame::SimpleResume(_, s) => {
-                        let mut s = KBox::into_inner(s);
-                        s.undo_credit.release_all();
-                        self.restore_undo(s.undo);
-                        continue;
-                    }
-                    Frame::SubshellEnd(e) => { let SubshellEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
-                    Frame::StageEnd(e) => { let StageEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
-                    Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
-                    _ => continue,
-                };
-                self.env = saved.0;
-                self.restore_state(saved.1);
-                swapped = true;
+                if self.unwind_one_frame(frame, false) {
+                    swapped = true;
+                }
             }
             if swapped { self.last_exit = exit; let _ = self.update_status(); }
         });
@@ -332,11 +441,14 @@ impl Fiber {
             ))
             .any(|f| matches!(f, Frame::Restore { undo, .. } if undo.position(name).is_some()));
         let (exists, cells) = match &self.vm.frames[at] {
-            Frame::Func(frame) => (frame.cells.position(name).is_some(), frame.cells.len()),
+            Frame::Func(frame) => (frame.cells.get(name).is_some_and(|c| !c.fully_unset), frame.cells.len()),
             _ => (false, 0),
         };
         if exists {
             return Ok(());
+        }
+        if let Frame::Func(f) = &mut self.vm.frames[at] {
+            if let Some(p) = f.cells.position(name) { drop(f.cells.remove_at(p)); }
         }
         self.charge_work((1 + Self::name_work(name.len(), cells, 3) + 2 * Self::name_work(name.len(), self.env.len(), 3)) as u64)?;
         let pos = self.env.position(name);
@@ -347,9 +459,10 @@ impl Fiber {
         restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array) + extra_key)?;
         let was_exported = self.arrays.has_attr(name, VarAttrs::EXPORTED);
         let was_global_declared = self.arrays.has_attr(name, VarAttrs::DECLARED);
+        let temp_env_revealed = prefixed && pos.and_then(|p| self.env.entry(p)).is_some_and(|(_, v)| v.materialized.get());
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
         let slot = frame.cells.len();
-        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false };
+        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false, temp_env_revealed: false, local_valued: Cell::new(false), fully_unset: false };
         match &existing_name {
             Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
             None => { frame.cells.insert(name, placeholder)?; }
@@ -361,13 +474,22 @@ impl Fiber {
         };
         let array = self.arrays.arrays.remove(name);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
-        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared }));
+        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared, temp_env_revealed, local_valued: Cell::new(false), fully_unset: false }));
         Ok(())
+    }
+
+    /// Records that a declaration of this frame gave the local `name` its own value
+    /// (`local name=value`, §5.5.1 item 3): a same-frame `unset` then reveals the call prefix
+    /// again once a read or a write materialised that value.
+    pub(super) fn mark_local_valued(&self, name: &[u8]) {
+        if let Some(Frame::Func(fr)) = self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))) {
+            if let Some(c) = fr.cells.get(name) { c.local_valued.set(true); }
+        }
     }
 
     /// True when the innermost function frame already holds a cell for `name`.
     pub(super) fn innermost_has_cell(&self, name: &[u8]) -> bool {
-        matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.position(name).is_some())
+        matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.get(name).is_some_and(|c| !c.fully_unset))
     }
 
     /// `local` with no operand: the innermost frame's set scalar locals as sorted `name=value`.
@@ -430,6 +552,7 @@ impl Fiber {
         let mut prog = self.vm.cur.as_deref();
         for frame in self.vm.frames.iter().rev() {
             match frame {
+                Frame::ScriptEnd(_) => break,
                 Frame::ProgEnd(pe) => prog = Some(&pe.prior),
                 Frame::Xtrace(st) => prog = Some(&st.prior_prog),
                 Frame::Func(f) => {
@@ -442,6 +565,7 @@ impl Fiber {
                     out.try_push(self.copy_charged(item)?)?;
                     prog = Some(&f.prior_prog);
                 }
+                Frame::Nested { script: 1.., .. } => break,
                 _ => {}
             }
         }
@@ -452,7 +576,7 @@ impl Fiber {
 impl Fiber {
     /// Writes `bash: ` and `parts` as one stderr line and sets the status (§8.2 rule 1).
     #[inline(never)]
-    pub(super) fn diag(&mut self, parts: &[&[u8]], code: i32) -> Result<(), Fail> {
+    pub(in crate::fiber) fn diag(&mut self, parts: &[&[u8]], code: i32) -> Result<(), Fail> {
         let len = 7 + parts.iter().map(|p| p.len()).sum::<usize>();
         if !self.out_len_ok(len as u64) {
             return Err(Fail::Output);
@@ -532,6 +656,27 @@ impl Fiber {
         }
         Ok(())
     }
+
+    /// Stores formatted bytes for `printf -v`, returning false for a circular nameref.
+    pub(crate) fn assign_from_command(&mut self, name: &[u8], value: &[u8]) -> Result<bool, Fail> {
+        let Some(target) = self.ref_chain(name)? else { return Ok(false); };
+        let subscript = param::split_sub(&target);
+        let base = subscript.map_or(target.as_slice(), |(base, _)| base);
+        if self.is_readonly(base) {
+            return Err(Fail::Readonly(bytes_in(base, &self.live)?));
+        }
+        if let Some((_, subscript)) = subscript {
+            self.assign_subscript(base, subscript, value, false)?;
+        } else if self.arrays.has_attr(base, VarAttrs::NAMEREF)
+            && !self.arrays.has_attr(base, VarAttrs::INERT_NAMEREF)
+        {
+            self.assign_ref(base, bytes_in(value, &self.live)?, false)?;
+        } else {
+            let exported = self.env.get(base).is_some_and(|entry| entry.exported);
+            self.env.set(base, value, exported)?;
+        }
+        Ok(true)
+    }
 }
 
 /// Parses a leading signed base-10 integer matching JS `parseInt(arg, 10)` when `>= 1`.
@@ -562,8 +707,12 @@ impl Fiber {
         for p in tail_src { next_tail.try_push(bytes_in(p, &self.live)?)?; }
         let prior_tail = core::mem::replace(&mut self.vm.source_tail, next_tail);
         let prior_params = core::mem::replace(&mut self.params, args);
-        self.sync_source_pos_env()?;
-        Ok(super::program::SavedSourceParams { prior_params, prior_tail })
+        let saved = super::program::SavedSourceParams { prior_params, prior_tail };
+        if let Err(error) = self.sync_source_pos_env() {
+            let _ = reserve_scope(|| self.exit_source_params(saved));
+            return Err(error);
+        }
+        Ok(saved)
     }
 
     pub(super) fn exit_source_params(&mut self, sp: super::program::SavedSourceParams) -> Result<(), Fail> {

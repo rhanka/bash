@@ -1,0 +1,40 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/-s": "echo from-dash-s"
+  },
+  "id": "l9a2-s2/09-help-and-flag-fallback",
+  "steps": [
+    {
+      "script": "bash --help; echo \"st=$?\""
+    },
+    {
+      "script": "sh --help; echo \"st=$?\""
+    },
+    {
+      "script": "bash -c 'echo nope' --help; echo \"st=$?\""
+    },
+    {
+      "script": "sh -c --help; echo \"st=$?\""
+    },
+    {
+      "script": "bash somefile --help; echo \"st=$?\""
+    },
+    {
+      "script": "bash -c; echo \"st1=$?\"; sh -c; echo \"st2=$?\""
+    },
+    {
+      "script": "bash -s; echo \"s=$?\"; bash -e; echo \"e=$?\"; sh -x; echo \"x=$?\"; bash --; echo \"dd=$?\"; bash --version; echo \"ver=$?\""
+    }
+  ],
+  "tags": [
+    "s2",
+    "bash",
+    "sh"
+  ],
+  "title": "Help output, pre-scan --help in operands, missing -c operand, and unsupported flags mapped as files"
+}

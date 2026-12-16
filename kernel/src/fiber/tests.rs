@@ -620,7 +620,7 @@ fn vfs_file_predicates_agree_across_test_bracket_and_conditional() {
         let expected: std::string::String = want.iter().map(|w| std::format!("{w} {w} {w}\n")).collect();
         assert_eq!(out, expected, "{op}");
     }
-    // Empty path is always false; compound logic, parens, regex, and unknown flags work.
+    // Empty unary paths are false across the predicate forms.
     let (exit, out, err) = run_vfs(&sh,
         "[ -d \"\" ]; echo $?; [[ -d \"\" ]]; echo $?; \
          [ ! -d /missing -a -f /f ]; echo $?; [ \\( -d /missing -o -f /f \\) -a -x /x ]; echo $?; \
@@ -628,7 +628,7 @@ fn vfs_file_predicates_agree_across_test_bracket_and_conditional() {
          test -Q /; echo $?; [ -z a -a ]; echo $?; [[ 2 -lt 10 ]]; echo $?"
     );
     assert_eq!((exit, err.as_str()), (0, ""));
-    assert_eq!(out, "1\n1\n0\n0\n0\n2\n2\n0\n");
+    assert_eq!(out, "1\n1\n0\n0\n0\n1\n1\n0\n");
 }
 
 #[test]
