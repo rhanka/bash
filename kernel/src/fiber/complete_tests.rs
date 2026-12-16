@@ -171,6 +171,16 @@ fn scope_subshell_isolates_pipeline_and_substitution_leak() -> Result<(), String
 }
 
 #[test]
+fn dash_led_names_print_after_double_dash_separator() -> Result<(), String> {
+    check(
+        "complete -- -p; complete -p -- -p; complete -- -; complete -p -- -; complete -- -9x; complete -- '-a b'; complete -p -- '-a b'; complete -p; echo rc:$?",
+        0,
+        "complete -- -p\ncomplete -- -\ncomplete -- '-a b'\ncomplete -- -p\ncomplete -- -\ncomplete -- -9x\ncomplete -- '-a b'\nrc:0\n",
+        "",
+    )
+}
+
+#[test]
 fn multiple_a_actions_accumulate_in_scan_order() -> Result<(), String> {
     check(
         "complete -A file -A user -W w -A file multi; complete -p multi; complete -D -A file -A user; complete -p",

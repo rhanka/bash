@@ -182,6 +182,11 @@ impl Fiber {
         line.try_extend_from_slice(b"complete")?;
         line.try_extend_from_slice(blob)?;
         line.try_push(b' ')?;
+        // Oracle-pinned: a dash-led target name prints after a `--`
+        // separator (`complete -- -p`, `complete -- '-a b'`).
+        if name.as_slice().first() == Some(&b'-') {
+            line.try_extend_from_slice(b"-- ")?;
+        }
         quote_shell_word(name, line)?;
         line.try_push(b'\n')?;
         self.write_out(Chan::Stdout, line)
