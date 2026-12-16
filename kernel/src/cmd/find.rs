@@ -62,6 +62,7 @@ const PH_NODE: u8 = 4;
 const PH_WALK: u8 = 5;
 const PH_END: u8 = 6;
 const PH_END_WAIT: u8 = 7;
+const PH_COPY: u8 = 8;
 
 /// Tags of the one pending filesystem access.
 const PT_ROOT: u8 = 0;
@@ -342,6 +343,7 @@ struct Owned {
     stack_tags: KVec<u32>,
     levels: KVec<u32>,
     entries: KVec<(KBytes, Kind)>,
+    list: KVec<(KBytes, Kind)>,
     probe: Option<VfsAccess>,
     pending: Option<KBytes>,
     root_raw: KBytes,
@@ -361,6 +363,7 @@ struct Find {
     status: i32,
     start_ns: u64,
     root_size: u64,
+    list_i: usize,
     stat_done: bool,
     read_done: bool,
     post: bool,
@@ -395,6 +398,7 @@ impl Find {
                 stack_tags: KVec::new_in(b),
                 levels: KVec::new_in(b),
                 entries: KVec::new_in(b),
+                list: KVec::new_in(b),
                 probe: None,
                 pending: None,
                 root_raw: KBytes::new_in(b),
@@ -410,6 +414,7 @@ impl Find {
             status: 0,
             start_ns: 0,
             root_size: 0,
+            list_i: 0,
             stat_done: false,
             read_done: false,
             post: false,
@@ -433,6 +438,7 @@ impl Find {
         owned.stack_tags.release();
         owned.levels.release();
         owned.entries.release();
+        owned.list.release();
         owned.pending = None;
         owned.root_raw.release();
         owned.root_disp.release();
@@ -613,6 +619,8 @@ impl Find {
         self.stack.clear();
         self.stack_tags.clear();
         self.entries.clear();
+        self.list.clear();
+        self.list_i = 0;
         self.levels.clear();
         self.pending = None;
         self.start_ns = 0;
@@ -893,25 +901,48 @@ impl Find {
     }
 
     #[inline(never)]
-    fn read_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+    fn read_reply(&mut self, _ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         self.read_done = true;
         self.entries.clear();
         if let Ok(VfsReply::Entries(entries)) = reply {
             self.stats.readdir_calls = self.stats.readdir_calls.saturating_add(1);
-            ctx.charge_work(1 + entries.len() as u64)?;
-            for entry in entries.as_slice() {
-                self.entries.try_push((bytes_in(entry.0.as_slice(), ctx.live_budget())?, entry.1))?;
-            }
-            sort_entries(self.entries.as_mut_slice());
-            let empty = self.entries.is_empty();
-            if self.pending.is_some() {
-                let tag = self.pending_tag;
-                let (depth, kind) = (tag_depth(tag), tag_kind(tag));
-                self.pending_tag = node_tag(depth, kind, empty, tag_post(tag));
-            }
+            self.list = entries;
+            self.list_i = 0;
+            self.phase = PH_COPY;
+            return Ok(());
         }
         self.phase = PH_NODE;
         Ok(())
+    }
+
+    /// Copies the host listing into the frame's own budget, one entry per yield check, charging
+    /// each name for its copy and its ordering pass (the `ls` host-listing meter).
+    #[inline(never)]
+    fn step_copy(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            let Some(entry) = self.list.get(self.list_i) else {
+                self.list.clear();
+                self.list_i = 0;
+                sort_entries(self.entries.as_mut_slice());
+                let empty = self.entries.is_empty();
+                if self.pending.is_some() {
+                    let tag = self.pending_tag;
+                    let (depth, kind) = (tag_depth(tag), tag_kind(tag));
+                    self.pending_tag = node_tag(depth, kind, empty, tag_post(tag));
+                }
+                self.phase = PH_NODE;
+                return Ok(None);
+            };
+            let (len, kind) = (entry.0.len(), entry.1);
+            let passes = u64::from(self.list.len().max(1).ilog2()) + 1;
+            ctx.charge_work((1 + len as u64) * passes)?;
+            let owned = bytes_in(entry.0.as_slice(), ctx.live_budget())?;
+            self.entries.try_push((owned, kind))?;
+            self.list_i += 1;
+        }
     }
 }
 
@@ -1137,6 +1168,11 @@ impl Find {
                     }
                     self.phase = PH_STAT;
                 }
+                PH_COPY => {
+                    if let Some(poll) = self.step_copy(ctx)? {
+                        return Ok(poll);
+                    }
+                }
                 PH_NODE => self.step_node(ctx)?,
                 PH_WALK => {
                     if self.stack.is_empty() {
@@ -1313,6 +1349,7 @@ mod tests {
             stack_tags: KVec::new_in(b),
             levels: KVec::new_in(b),
             entries: KVec::new_in(b),
+            list: KVec::new_in(b),
             probe: None,
             pending: None,
             root_raw: KBytes::new_in(b),
@@ -1329,6 +1366,7 @@ mod tests {
             status: 0,
             start_ns: 0,
             root_size: 0,
+            list_i: 0,
             stat_done: false,
             read_done: false,
             post: false,
