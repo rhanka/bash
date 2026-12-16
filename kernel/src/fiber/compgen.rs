@@ -376,7 +376,16 @@ impl Fiber {
         let Some(part) = part else { return Ok(Advance::Yielded) };
         let prior = self.switch_program(prog.clone());
         self.vm.source_depth += 1;
-        let pe = KBox::try_new_in(ProgEnd { prior, kind: ProgKind::Eval }, &self.live).map_err(|(_, e)| e)?;
+        // A refused allocation hands the frame back. It is built with `ProgKind::Eval`, which owns
+        // nothing, so releasing the previous program is the whole cleanup and neither the `ProgEnd`
+        // nor the `ProgKind` drop glue is emitted (R10).
+        let pe = KBox::try_new_in(ProgEnd { prior, kind: ProgKind::Eval }, &self.live).map_err(
+            |(ProgEnd { prior, kind }, e)| {
+                drop(prior);
+                core::mem::forget(kind);
+                Fail::Mem(e)
+            },
+        )?;
         self.vm.frames.try_push(Frame::ProgEnd(pe))?;
         self.start_subst(&prog.ast, part, 1)?;
         Ok(Advance::Pushed)
@@ -483,7 +492,11 @@ impl Fiber {
         fargs.try_push(word2)?;
         fargs.try_push(bytes_in(b"", &self.live)?)?;
         let mut last = KBytes::new_in(&self.live);
-        self.try_call_function(&fname, &mut fargs, &mut last)?;
+        // A pushed call reports `Flow::Next`, which the continuation applies itself: the
+        // flow is consumed here instead of the whole `Option` being dropped (R10).
+        if let Some(flow) = self.try_call_function(&fname, &mut fargs, &mut last)? {
+            drop(flow);
+        }
         Ok(true)
     }
 
@@ -537,7 +550,7 @@ impl Fiber {
     fn compgen_emit_set(&mut self, st: &mut CompgenCollect, set: &mut KVec<KBytes>) -> Result<(), Fail> {
         self.compgen_charge_sort(set.len())?;
         self.charge_work(set.len() as u64)?;
-        set.as_mut_slice().sort_unstable();
+        Self::sort_kbytes(set.as_mut_slice());
         let mut previous = None;
         for cand in set.iter() {
             if previous == Some(cand) {
