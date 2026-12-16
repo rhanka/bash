@@ -82,6 +82,7 @@ const PT_ROOT: u8 = 0;
 const PT_STAT: u8 = 1;
 const PT_READ: u8 = 2;
 const PT_REF: u8 = 3;
+const PT_FOLLOW: u8 = 4;
 
 /// A walk entry's tag: depth, entry kind, known emptiness and the post-order marker.
 const TAG_DEPTH: u32 = 0xFFFF;
@@ -1432,6 +1433,18 @@ impl Find {
     fn root_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match reply {
             Ok(VfsReply::Info(stat)) => {
+                if stat.kind == Kind::Symlink {
+                    // A link root is visited with its no-follow metadata, but only when the
+                    // followed target exists; a dangling link reports missing (§5.4). The
+                    // existence stat is not counted in `statCalls`.
+                    self.meta_size = stat.size;
+                    self.meta_mode = stat.mode;
+                    self.meta_mtime = stat.mtime_ms;
+                    let access = VfsAccess::stat(ctx, self.root_res.as_slice(), true)?;
+                    self.probe = Some(access);
+                    self.probe_tag = PT_FOLLOW;
+                    return Ok(());
+                }
                 self.stats.stat_calls = self.stats.stat_calls.saturating_add(1);
                 let b = ctx.live_budget().clone();
                 let display = bytes_in(self.root_disp.as_slice(), &b)?;
@@ -1453,6 +1466,40 @@ impl Find {
                     let empty = stat.kind != Kind::Dir && stat.size == 0;
                     self.pending_tag = node_tag(0, stat.kind, empty, false);
                 }
+                self.phase = PH_NODE;
+                Ok(())
+            }
+            Ok(_) => {
+                self.root_diag(ctx, Code::Io)?;
+                self.phase = PH_ROOT;
+                Ok(())
+            }
+            Err(code) => {
+                self.root_diag(ctx, code)?;
+                self.phase = PH_ROOT;
+                Ok(())
+            }
+        }
+    }
+
+    /// Accepts a link root whose followed target exists (its no-follow metadata is already
+    /// sampled); a dangling link root reports missing without a trace (§5.4).
+    fn follow_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        match reply {
+            Ok(VfsReply::Info(_)) => {
+                self.stats.stat_calls = self.stats.stat_calls.saturating_add(1);
+                let b = ctx.live_budget().clone();
+                let display = bytes_in(self.root_disp.as_slice(), &b)?;
+                let empty = self.needs_stat && self.meta_size == 0;
+                self.pending = Some(display);
+                self.pending_tag = node_tag(0, Kind::Symlink, empty, false);
+                self.stat_done = self.needs_stat;
+                self.read_done = false;
+                self.stats.node_count = 0;
+                self.stats.readdir_calls = 0;
+                self.stats.eval_calls = 0;
+                self.stats.results_found = 0;
+                self.count_node(ctx, 0)?;
                 self.phase = PH_NODE;
                 Ok(())
             }
@@ -1802,6 +1849,7 @@ impl Find {
                     PT_ROOT => self.root_reply(ctx, reply)?,
                     PT_STAT => self.stat_reply(ctx, reply)?,
                     PT_REF => self.ref_reply(reply)?,
+                    PT_FOLLOW => self.follow_reply(ctx, reply)?,
                     _ => self.read_reply(ctx, reply)?,
                 }
                 continue;
