@@ -190,4 +190,96 @@ impl<'a> Lexer<'a> {
         }
         crate::num::parse_f64_strict(self.src.get(start..self.at).unwrap_or(&[])).unwrap_or(f64::NAN)
     }
+
+    /// A string literal: §5.3 keeps literal controls, drops the backslash of an escape it does not
+    /// spell, and lets EOF end the payload; `\(` stays two units until S4 owns interpolation.
+    fn string(&mut self, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
+        self.step();
+        let mut payload = KVec::new_in(values.budget());
+        let mut units = 0u32;
+        while let Some(b) = self.peek() {
+            if b == b'"' {
+                self.step();
+                break;
+            }
+            if b == b'\\' {
+                if self.peek_at(1) == Some(b'(') {
+                    payload.try_extend_from_slice(b"\\(")?;
+                    self.step();
+                    self.step();
+                    units = units.saturating_add(2);
+                    continue;
+                }
+                self.step();
+                let Some(escaped) = self.peek() else { break };
+                payload.try_push(match escaped {
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    other => other,
+                })?;
+                self.step();
+                units = units.saturating_add(1);
+                continue;
+            }
+            let start = self.at;
+            self.step();
+            payload.try_extend_from_slice(self.src.get(start..self.at).unwrap_or(&[]))?;
+            units = units.saturating_add(if self.at.saturating_sub(start) == 4 { 2 } else { 1 });
+        }
+        meter.string(u64::from(units))?;
+        Ok(values.try_text(payload.as_slice(), units)?)
+    }
+
+    /// `Unexpected character '<unit>' at position P`.
+    fn bad_char(&self, values: &Values) -> QueryFail {
+        let (at, unit) = (self.at, self.unit);
+        let len = match self.peek() {
+            Some(0xC0..=0xDF) => 2,
+            Some(0xE0..=0xEF) => 3,
+            Some(0xF0..=0xFF) => 4,
+            _ => 1,
+        };
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Unexpected character '")?;
+            p.bytes(self.src.get(at..at.saturating_add(len)).unwrap_or(&[]))?;
+            p.bytes(b"' at position ")?;
+            p.number(unit as u64)
+        })
+    }
+    /// The next token, charging the token meter before it is emitted (§7).
+    fn next(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Token, QueryFail> {
+        self.skip();
+        let mut token = Token { at: self.unit, adjacent: !self.gap, ..Token::eof() };
+        self.gap = false;
+        meter.token()?;
+        let Some(b) = self.peek() else { return Ok(token) };
+        token.kind = match b {
+            b'"' => {
+                token.text = self.string(values, meter)?;
+                Tok::Text
+            }
+            // A sign directly on the digits is part of the literal: `.[-1]` and `.[-2:]` both parse.
+            b'-' if matches!(self.peek_at(1), Some(b'0'..=b'9' | b'.')) => {
+                self.step();
+                token.num = -self.number();
+                Tok::Number
+            }
+            b'0'..=b'9' => {
+                token.num = self.number();
+                Tok::Number
+            }
+            _ if b.is_ascii_alphabetic() || b == b'_' => {
+                token.text = self.ident(values)?;
+                Tok::Ident
+            }
+            _ => match self.punct(b) {
+                Some(kind) => kind,
+                None => return Err(self.bad_char(values)),
+            },
+        };
+        Ok(token)
+    }
 }
+
