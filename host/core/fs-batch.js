@@ -62,7 +62,7 @@ async function walk(g, scope, root, depth, count, work, budget) {
       if (bytes.length > CHUNK || (entries.length + 1) * 56 > CHUNK || !consume(budget, 56 + bytes.length)) return entries;
       let info;
       try {
-        info = await lstat(g, path);
+        info = await g.lstat(path);
       } catch (error) {
         if (missing(error)) continue;
         throw error;
@@ -99,7 +99,7 @@ async function directory(g, scope, path, plus, limits, budget) {
     let info = entry;
     if (plus || entry.isDirectory === undefined) {
       try {
-        info = await lstat(g, resolvePath(path, entry.name));
+        info = await g.lstat(resolvePath(path, entry.name));
       } catch (error) {
         if (missing(error)) continue;
         throw error;
@@ -165,13 +165,10 @@ async function snapshot(g, scope, path, info, cap) {
   return Uint8Array.from(bytes);
 }
 
-// A mounted fs without lstat cannot hold symlinks, so its stat is the no-follow view.
-const lstat = (g, path) => (g.lstat ? g.lstat(path) : g.stat(path));
-
 async function runOp(g, scope, { tag, val }, path, limits, budget) {
   switch (tag) {
     case "stat": return ok("info", stat(await g.stat(path)));
-    case "lstat": return ok("info", stat(await lstat(g, path)));
+    case "lstat": return ok("info", stat(await g.lstat(path)));
     case "exists": return ok("flag", await g.exists(path));
     case "read-link":
     case "real-path": {
