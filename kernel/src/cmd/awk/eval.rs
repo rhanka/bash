@@ -359,14 +359,6 @@ fn f64_floor_i32(n: f64) -> i32 {
 #[inline(never)]
 pub(crate) fn rel_bytes(b: &mut KBytes) { b.clear(); b.shrink_to_fit(); }
 
-#[inline(never)]
-fn sort_u64(a: &mut [u64]) {
-    let mut gap = a.len() / 2;
-    while gap > 0 {
-        for i in gap..a.len() { let (v, mut j) = (a[i], i); while j >= gap && a[j - gap] > v { a[j] = a[j - gap]; j -= gap; } a[j] = v; }
-        gap /= 2;
-    }
-}
 
 impl State {
     #[inline(never)]
@@ -671,48 +663,11 @@ impl State {
         let r = self.arr_put(vid, key.as_slice(), val, true); self.tmp_rec = key; r
     }
     #[inline(never)]
-    fn arr_del(&mut self, vid: u32, single: bool) {
-        if self.arr_live == 0 || self.arr_buckets.is_empty() { return; }
-        let (b0, b1) = if single { let b = Self::arr_hash(vid, self.tmp_rec.as_slice()) as usize & (self.arr_buckets.len() - 1); (b, b + 1) } else { (0, self.arr_buckets.len()) };
-        for b in b0..b1 {
-            let (mut prev, mut idx) = (None::<usize>, self.arr_buckets[b]);
-            while idx != u32::MAX {
-                let (i, e) = (idx as usize, self.ents[idx as usize]);
-                if e.aid == vid && (!single || self.str_pool[e.key as usize].as_slice() == self.tmp_rec.as_slice()) {
-                    match prev { Some(p) => self.ents[p].next = e.next, None => self.arr_buckets[b] = e.next }
-                    self.free_slot(e.key); self.drop_val(e.val);
-                    self.ents[i] = ArrEnt { aid: u32::MAX, key: 0, seq: 0, next: self.free_head, val: Val::Uninit };
-                    self.free_head = idx; self.arr_live -= 1; self.arr_total -= 1; if single { return; }
-                } else { prev = Some(i); }
-                idx = e.next;
-            }
-        }
-    }
-    #[inline(never)]
     fn canonical_u32(s: &[u8]) -> Option<u32> {
         if s == b"0" { return Some(0); }
         if s.is_empty() || s[0] < b'1' || s[0] > b'9' || s.len() > 10 { return None; }
         let mut n = 0u64; for &b in s { if !b.is_ascii_digit() { return None; } n = n * 10 + u64::from(b - b'0'); }
         (n < u64::from(u32::MAX)).then_some(n as u32)
-    }
-    #[inline(never)]
-    fn arr_snap(&mut self, vid: u32, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<(usize, usize)> {
-        let start = self.for_in_keys.len(); if self.arr_live == 0 { return Ok((start, 0)); }
-        for pass in 0..2 {
-            self.tmp_spans.clear();
-            for i in 0..self.ents.len() {
-                let e = self.ents[i]; if e.aid != vid { continue; }
-                let k = match (pass, Self::canonical_u32(self.str_pool[e.key as usize].as_slice())) { (0, Some(n)) => n, (1, None) => e.seq, _ => continue };
-                self.tmp_spans.try_push((u64::from(k) << 32) | u64::from(e.key)).map_err(Fail::Mem)?;
-            }
-            sort_u64(self.tmp_spans.as_mut_slice());
-            for ix in 0..self.tmp_spans.len() {
-                let kid = self.tmp_spans[ix] as u32;
-                if let Err(e) = self.for_in_keys.try_push(kid) { self.pop_for_in(start, self.for_in_keys.len() - start); return Err(Fail::Mem(e)); }
-                self.str_rc[kid as usize] += 1;
-            }
-        }
-        let len = self.for_in_keys.len() - start; if len > 0 { work((len as u64).div_ceil(16))?; } Ok((start, len))
     }
     fn pop_for_in(&mut self, start: usize, len: usize) { for i in start..start + len { self.free_slot(self.for_in_keys[i]); } self.for_in_keys.truncate(start); }
     fn print_rec0(&mut self, prog: &Program) -> Res<()> {
@@ -1198,107 +1153,10 @@ impl<'a> Ctx<'a> {
             Some(sig) => Ok(Some(sig)),
         }
     }
-    #[inline(never)]
-    fn run_block(&mut self, start: u32, count: u16) -> ERes<()> { self.exec_slice(start, count).map(|_| ()) }
-    #[inline(never)]
-    fn exec_slice(&mut self, start: u32, count: u16) -> ERes<Sig> {
-        for i in 0..count as u32 {
-            if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { break; }
-            let sig = self.exec_stmt(start + i)?; if sig != Sig::None { return Ok(sig); }
-        }
-        Ok(Sig::None)
-    }
-    #[inline(never)]
-    fn run_loop(&mut self, body: u32, cond: u32, step: u32, mut do_now: bool, kind: &[u8]) -> ERes<Sig> {
-        let mut iters = 0u64;
-        loop {
-            if !do_now && cond != u32::MAX && !self.eval_cond(cond)? { break; }
-            do_now = false;
-            if iters >= self.st.limits.max_iters { return Err(self.set_fail(loop_limit(self.budget, kind, self.st.limits.max_iters))); }
-            iters += 1;
-            match self.exec_stmt(body)? { Sig::Break => break, Sig::Return => return Ok(Sig::Return), Sig::None | Sig::Continue => {} }
-            if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { break; }
-            if step != u32::MAX { let v = eval_expr(self, step)?; self.st.drop_val(v); }
-        }
-        Ok(Sig::None)
-    }
-    #[inline(never)]
-    fn run_for_in(&mut self, var: u32, arr: u32, b: u32) -> ERes<Sig> {
-        let r = self.st.arr_snap(arr, &mut |u| self.runner.work(u)); let (start, len) = self.res(r)?;
-        let mut res = Ok(Sig::None);
-        for pos in 0..len {
-            if self.work_u(1).is_err() { res = Err(()); break; }
-            let kid = self.st.for_in_keys[start + pos];
-            // Scalar builtins are never bound by for-in (B3).
-            if var > VAR_FILENAME as u32 {
-                if let Err(f) = self.st.write_var(self.prog, var as usize, Val::Str(kid)) { res = Err(self.set_fail(f)); break; }
-            }
-            match self.exec_stmt(b) { Ok(Sig::None | Sig::Continue) => {} Ok(Sig::Break) => break, Ok(s) => { res = Ok(s); break; } Err(()) => { res = Err(()); break; } }
-            if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { break; }
-        }
-        self.st.pop_for_in(start, len); res
-    }
-    #[inline(never)]
-    fn exec_stmt(&mut self, idx: u32) -> ERes<Sig> {
-        self.work_u(1)?;
-        match self.prog.stmts.as_slice()[idx as usize] {
-            Stmt::Nop => Ok(Sig::None),
-            Stmt::Expr(eid) => { self.hit(Cov::ExprStmt as u8)?; let v = eval_expr(self, eid)?; self.st.drop_val(v); Ok(Sig::None) }
-            Stmt::Print(ps, pc) => { self.hit(Cov::Print as u8)?; self.run_print(ps, pc)?; Ok(Sig::None) }
-            Stmt::Block(bs, bc) => { self.hit(Cov::Block as u8)?; self.exec_slice(bs, bc) }
-            Stmt::If(c, t, e) => { self.hit(Cov::If as u8)?; if self.eval_cond(c)? { self.exec_stmt(t) } else if e != u32::MAX { self.exec_stmt(e) } else { Ok(Sig::None) } }
-            Stmt::While(c, b) => { self.hit(Cov::While as u8)?; self.run_loop(b, c, u32::MAX, false, b"while") }
-            Stmt::DoWhile(b, c) => { self.hit(Cov::DoWhile as u8)?; self.run_loop(b, c, u32::MAX, true, b"do-while") }
-            Stmt::For(fidx, b) => {
-                self.hit(Cov::For as u8)?;
-                let pa = self.prog.print_args.as_slice();
-                let (init, cond, step) = (pa[fidx as usize], pa[fidx as usize + 1], pa[fidx as usize + 2]);
-                if init != u32::MAX { let v = eval_expr(self, init)?; self.st.drop_val(v); }
-                self.run_loop(b, cond, step, false, b"for")
-            }
-            Stmt::ForIn(var, arr, b) => { self.hit(Cov::ForIn as u8)?; self.run_for_in(var, arr, b) }
-            Stmt::Delete(vid, idx_e) => {
-                self.hit(Cov::Del as u8)?;
-                if idx_e != u32::MAX { let v = eval_expr(self, idx_e)?; let (strs, b) = (self.prog.strs.as_slice(), self.budget); let r = val_to_tmp_rec(&mut self.st, strs, b, v); self.st.drop_val(v); self.res(r)?; }
-                self.st.arr_del(vid, idx_e != u32::MAX); Ok(Sig::None)
-            }
-            Stmt::Signal(sig, e) => {
-                self.hit(Cov::Break as u8 + sig as u8)?;
-                let code = if e != u32::MAX { let v = eval_expr(self, e)?; let n = to_num(&self.st, self.prog, v); self.st.drop_val(v); f64_floor_i32(n) } else { 0 };
-                Ok(match sig {
-                    SigKind::Break => Sig::Break, SigKind::Continue => Sig::Continue, SigKind::Return => Sig::Return,
-                    SigKind::Next => { self.st.next_rec = true; Sig::Return }
-                    SigKind::Nextfile => { self.st.next_file = true; Sig::Return }
-                    SigKind::Exit => { self.st.exiting = true; self.st.exit_code = code; Sig::Return }
-                })
-            }
-        }
-    }
     fn eval_cond(&mut self, e: u32) -> ERes<bool> {
         let v = eval_expr(self, e)?; let b = is_truthy(&self.st, self.prog, v); self.st.drop_val(v); Ok(b)
     }
-    fn run_record_rules(&mut self) -> ERes<()> {
-        self.st.next_rec = false;
-        for ri in 0..self.prog.rules.len() {
-            let rule = self.prog.rules.as_slice()[ri];
-            if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { return Ok(()); }
-            let matched = match rule.pat {
-                Pat::All => true,
-                Pat::Expr(eid) => self.eval_cond(eid)?,
-                Pat::Range(s_eid, e_eid) => if self.range_on[ri] == 0 {
-                    let hit = self.eval_cond(s_eid)?;
-                    if hit { self.range_on[ri] = u8::from(!self.eval_cond(e_eid)?); }
-                    hit
-                } else {
-                    if self.eval_cond(e_eid)? { self.range_on[ri] = 0; }
-                    true
-                },
-            };
-            if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { return Ok(()); }
-            if matched { match rule.action { Some((s, c)) => self.run_block(s, c)?, None => { let r = self.st.print_rec0(self.prog); self.res(r)?; } } }
-        }
-        Ok(())
-    }
+
 }
 
 #[inline(never)]
