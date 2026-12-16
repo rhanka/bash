@@ -232,7 +232,7 @@ alike, instead of the `\uXXXX` escape and the U+FFFD replacement the renderer us
 ## Slice S4 — pipe, comma precedence and the value builders (stacked on S3b)
 
 `feat/l15a1-s4` closes slice S4 at the seam the spec names: the composition operators (pipe, comma,
-precedence), the array and object builders and string interpolation, with cases 11–14 recorded from
+precedence), the array and object builders and string interpolation, with cases 11–15 recorded from
 the oracle. Still test-only linkage; the shipped core stays byte-identical to `main`.
 
 - **Added paths**: `test/cases/l15a1-s4/**` (cases 11–14 and their snapshots),
@@ -250,7 +250,7 @@ the oracle. Still test-only linkage; the shipped core stays byte-identical to `m
   separator. Nesting never reaches the Rust stack: the product walks an explicit index vector.
 - **Deferred to S5**: the fixtures that spell `+` (`(1,2) | (.,.+10)`, `1|2,3|.+10`, `[(1,2)|.+1]`) are
   the operator slice's own cases; S4 records the same streams without them.
-- **Proof**: cases 11–14 replayed natively, step by step, through the same lexer, parser and evaluator;
+- **Proof**: cases 11–15 replayed natively, step by step, through the same lexer, parser and evaluator;
   direct tests for the precedence, the product order, the shorthand, the key diagnostic, a 4-way
   product bound, interpolation of empty/containers and 20k nested groups through a builder.
 
@@ -259,7 +259,7 @@ the oracle. Still test-only linkage; the shipped core stays byte-identical to `m
 - [x] **Lot 8 — Composition**: `Node::Pipe`, the pipe chain per level, the comma precedence.
 - [x] **Lot 9 — Builders**: `Node::{Array,Object}`, the entry arena, the key/value product.
 - [x] **Lot 10 — Interpolation**: chunked string lexing, `Node::{Join,Cat}`, `\(…)` in value strings.
-- [x] **Lot 11 — Recorded evidence**: cases 11–14 recorded by running the oracle adapter and replayed
+- [x] **Lot 11 — Recorded evidence**: cases 11–15 recorded by running the oracle adapter and replayed
   natively; `test/parity/l15a1-s4.test.mjs` gates the snapshots.
 - [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
   `node tools/build.mjs`, `node --test test/l1b-exec.test.mjs test/l2.test.mjs
@@ -271,3 +271,11 @@ the oracle. Still test-only linkage; the shipped core stays byte-identical to `m
   surface, named by spec §3 and mandated by the lane brief. Impact: one test file; it reports the S4
   cases as not covered while `jq` is unregistered (S10) and replays them strictly once it is. Rollback:
   delete the file; the native replay in `jq_core::tests` is unaffected.
+
+Review round r1 (S4): an object builder validates the keys of the entries it reached before an empty
+stream ends the product, so `{(2):empty}` reports `Cannot use number (2) as object key` while
+`{a:empty,(2):3}` stays silent; a colon that enters an index frame opens its stop bound whether or not a
+start was parsed, so `.[:]`, `.[:2]` and `.[1:]` no longer report an unexpected token; and a
+concatenand that starts with the trail half of a pair joins the lead half the buffer already ends with, so
+`"\(.[0])\(.[1])"` and `"\(.[])"` over `["\ud83d","\ude00"]` give the one scalar the reference
+keeps, under `Join` as well as `Cat`.

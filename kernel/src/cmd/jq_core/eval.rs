@@ -417,14 +417,23 @@ impl Eval {
     fn product(&mut self, len: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let pairs = (len as usize).saturating_mul(2);
         self.dims.clear();
-        let mut empty = false;
+        let mut stop = None;
         let mut at = 0;
         while at < pairs {
-            empty = empty || self.len(at) == 0;
+            if stop.is_none() && self.len(at) == 0 {
+                stop = Some(at);
+            }
             self.dims.try_push(0)?;
             at += 1;
         }
-        if empty {
+        // The reference validates the keys of the entries it reached before an empty stream ends the
+        // product, so `{(2):empty}` reports its key while `{a:empty,(2):3}` says nothing (§5.4).
+        let reached = stop.map_or(len as usize, |at| (at + 1) / 2);
+        for i in 0..reached {
+            let key = self.get(2 * i, 0).unwrap_or(Value::Null);
+            let Value::Text(_) = key else { return Err(self.key_error(values, key, meter)) };
+        }
+        if stop.is_some() {
             return Ok(());
         }
         loop {
@@ -467,7 +476,7 @@ impl Eval {
             Value::Text(id) => {
                 let bytes = values.text(id);
                 meter.charge(bytes.len() as u64)?;
-                self.text.try_extend_from_slice(bytes)?;
+                self.append(bytes)?;
                 values.units(id)
             }
             other => {
@@ -477,6 +486,30 @@ impl Eval {
             }
         };
         self.current.i = self.current.i.saturating_add(units);
+        Ok(())
+    }
+
+    /// Appends one text payload, joining the trail surrogate it starts with to the lead surrogate the
+    /// buffer already ends with: the reference keeps a split pair as one scalar (§5.3).
+    fn append(&mut self, bytes: &[u8]) -> Result<(), QueryFail> {
+        let end = self.text.len();
+        let head = self.text.as_slice().get(end.saturating_sub(3)..end).unwrap_or_default();
+        let (hi, _) = scalar(head, 0);
+        let (trail, len) = scalar(bytes, 0);
+        if (0xD800..0xDC00).contains(&hi) && (0xDC00..0xE000).contains(&trail) {
+            let cp = 0x10000 + ((hi - 0xD800) << 10) + (trail - 0xDC00);
+            self.text.truncate(end - 3);
+            let joined = [
+                0xF0 | (cp >> 18) as u8,
+                0x80 | ((cp >> 12) & 0x3F) as u8,
+                0x80 | ((cp >> 6) & 0x3F) as u8,
+                0x80 | (cp & 0x3F) as u8,
+            ];
+            self.text.try_extend_from_slice(&joined)?;
+            self.text.try_extend_from_slice(bytes.get(len..).unwrap_or_default())?;
+            return Ok(());
+        }
+        self.text.try_extend_from_slice(bytes)?;
         Ok(())
     }
 

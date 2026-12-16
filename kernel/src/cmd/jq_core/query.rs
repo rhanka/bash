@@ -691,6 +691,15 @@ impl<'a> Parser<'a> {
                 self.advance(values, meter)?;
                 continue;
             }
+            // A colon the index frame has not seen yet opens its stop bound, with or without a start
+            // (§5.4); the omitted start then closes as the literal the index frame owns.
+            if token.kind == Tok::Colon && self.index_top().is_some_and(|f| !f.colon) {
+                let start = if ready { self.fold(pipe, left, cur)? } else { NONE };
+                self.open_colon(start);
+                (cur, left, pipe) = (NONE, NONE, NONE);
+                self.advance(values, meter)?;
+                continue;
+            }
             if !ready {
                 match token.kind {
                     Tok::Dot => {
@@ -759,12 +768,6 @@ impl<'a> Parser<'a> {
                         frame.base = key;
                         frame.colon = true;
                     }
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                Tok::Colon if self.index_top().is_some_and(|f| !f.colon) => {
-                    let start = self.fold(pipe, left, cur)?;
-                    self.open_colon(start);
                     (cur, left, pipe) = (NONE, NONE, NONE);
                     self.advance(values, meter)?;
                 }

@@ -580,6 +580,7 @@ fn recorded_query_cases_replay() -> T {
         "12-array-builder",
         "13-object-builder",
         "14-interpolation-and-escapes",
+        "15-builders-slices-and-surrogate-joins",
     ] {
         replay_query(S4, case)?;
     }
