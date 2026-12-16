@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/04c-control-escapes-printf",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { printf \"a\\tb\\nc\\\\td\\ne\\001f\\ng\\x41h\\n\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%s|%s\\n\", \"x\\ty\", \"p\\\\q\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"q\\\"r\\n\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"[\\a\\b\\f\\v\\r]\\n\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%s\\n\", \"\\141\\142\\143\" }' "
+    }
+  ],
+  "title": "control escapes rendered by printf"
+}

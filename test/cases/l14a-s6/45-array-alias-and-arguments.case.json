@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/45-array-alias-and-arguments",
+  "steps": [
+    {
+      "script": "awk 'function f(a) { a[1] = 1 } BEGIN { x = 5; f(x); print x, x[1] }' "
+    },
+    {
+      "script": "awk 'function f(a) { a[\"k\"] = 2; delete a[\"j\"] } BEGIN { arr[\"j\"] = 1; f(arr); print (\"j\" in arr), arr[\"k\"] }' "
+    },
+    {
+      "script": "awk 'function f(a) { a[1] = \"new\" } BEGIN { f(z); print z[1], (1 in z) }' "
+    },
+    {
+      "script": "awk 'function f(a) { return a } BEGIN { n = 0; print \"[\" f(1, n++, n++) \"]\", \"n=\" n }' "
+    },
+    {
+      "script": "awk 'function f(a) { return a } BEGIN { x[1] = 5; print \"[\" f(x) \"]\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { n = 0; print \"[\" nosuch(n++) \"]\"; print \"n=\" n }' "
+    }
+  ],
+  "title": "array aliasing, ignored extra arguments, unknown calls"
+}

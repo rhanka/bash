@@ -1,0 +1,45 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/t1": "old\n",
+    "/w/t2": "keep\n"
+  },
+  "id": "l14a-s6/52-redirect-identity",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"new\" > \"t1\" }' "
+    },
+    {
+      "script": "cat t1"
+    },
+    {
+      "script": "awk 'BEGIN { print \"add\" >> \"t2\" }' "
+    },
+    {
+      "script": "cat t2"
+    },
+    {
+      "script": "awk 'BEGIN { print \"one\" > \"t3\"; print \"two\" > \"t3\" }' "
+    },
+    {
+      "script": "cat t3"
+    },
+    {
+      "script": "awk 'BEGIN { print \"a\" > \"t4\"; print \"b\" > \"./t4\"; print \"c\" > \"/w/t4\" }' "
+    },
+    {
+      "script": "cat t4"
+    },
+    {
+      "script": "awk 'BEGIN { ORS = \"!\"; OFS = \"-\"; print \"a\", \"b\" > \"t5\" }' "
+    },
+    {
+      "script": "cat t5"
+    }
+  ],
+  "title": "first truncate, initial append, normalized alias, repeated redirect and ORS bytes"
+}

@@ -1,0 +1,35 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/49-printf-width",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { printf \"[%5s][%-5s][%.2f][%8.3e][%g]\\n\", \"ab\", \"ab\", 3.14159, 1234.5, 0.0001 }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"[%*d][%-*d][%.*f]\\n\", 5, 42, 4, 42, 2, 3.14159 }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"[%+d][% d][%#o][%#x][%05d]\\n\", 7, 7, 8, 255, 42 }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%2$s %1$s\\n\", \"one\", \"two\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%o %x %X %ld %lld %hd\\n\", 64, 255, 255, 7, 8, 9 }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"[%c][%c]\\n\", \"\\303\\251\", 65 }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"[%.2s]\\n\", \"h\\303\\251llo\" }' "
+    }
+  ],
+  "title": "width, precision, stars, flags, positional arguments, qualifiers and %c"
+}
