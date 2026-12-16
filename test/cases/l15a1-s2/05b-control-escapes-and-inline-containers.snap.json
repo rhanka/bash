@@ -1,0 +1,44 @@
+{
+  "case": "l15a1-s2/05b-control-escapes-and-inline-containers",
+  "caseHash": "194da40dd3da9b1b1528a42971c3b6fd174419fdfd7595fa718477bf4417ab2b",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\"\\b\\f\\u000b/\\\"\\\\\"\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\n  \"a\": {},\n  \"b\": [\n    [],\n    {}\n  ],\n  \"c\": [\n    []\n  ]\n}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"\":1,\"-1\":3,\"0\":4,\"a\":2}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\n  \"b\": {\n    \"a\": {},\n    \"z\": []\n  }\n}\n"
+    }
+  ]
+}

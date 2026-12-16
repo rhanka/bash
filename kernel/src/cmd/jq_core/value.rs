@@ -2,6 +2,7 @@
 //! Rust recursion and one payload exists per distinct text.
 use super::{Meter, QueryFail};
 use crate::mem::{Budget, KInsertMap, KMap, KBytes, KVec, MemError, MemResult, TryClone};
+use core::cmp::Ordering;
 
 macro_rules! id {
     ($name:ident) => {
@@ -166,5 +167,108 @@ impl Values {
             out.try_push(*key)?;
         }
         Ok(())
+    }
+
+    /// The keys of `id` in rendering order: `keys_in_order`, or the `-S` lexicographic UTF-16 view.
+    pub(crate) fn keys_view(
+        &self,
+        id: ObjectId,
+        sorted: bool,
+        out: &mut KVec<TextId>,
+        meter: &mut Meter,
+    ) -> Result<(), QueryFail> {
+        if sorted {
+            self.keys_sorted(id, out, meter)
+        } else {
+            self.keys_in_order(id, out, meter)
+        }
+    }
+
+    /// The keys of `id` ordered by UTF-16 units (§4.1 `-S`), whatever their shape: one in-place sort of
+    /// the collected keys compares `n log n` times, moves nothing but a swap, and reserves its work
+    /// before it starts, so a crafted object meets `maxWorkUnits` instead of running unmetered (§7).
+    fn keys_sorted(&self, id: ObjectId, out: &mut KVec<TextId>, meter: &mut Meter) -> Result<(), QueryFail> {
+        out.clear();
+        let Some(map) = self.objects.as_slice().get(id.0 as usize) else { return Ok(()) };
+        for (key, _) in map.iter() {
+            out.try_push(*key)?;
+        }
+        meter.sort(out.len())?;
+        out.as_mut_slice().sort_unstable_by(|a, b| text_cmp(self.text(*a), self.text(*b)));
+        Ok(())
+    }
+}
+
+/// One code point of a WTF-8 payload at `i` and the bytes it occupies. An isolated surrogate comes
+/// back as its own unit value, so `0xD800..0xE000` identifies one (§4.1); a truncated sequence
+/// reports the replacement scalar.
+pub(crate) fn scalar(bytes: &[u8], i: usize) -> (u32, usize) {
+    let b = bytes.get(i).copied().unwrap_or(0xFF);
+    let len = match b {
+        0x00..=0x7F => 1,
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => return (0xFFFD, 1),
+    };
+    let Some(tail) = bytes.get(i + 1..i + len) else { return (0xFFFD, 1) };
+    let cp = match len {
+        1 => u32::from(b),
+        2 => (u32::from(b & 0x1F) << 6) | u32::from(tail[0] & 0x3F),
+        3 => (u32::from(b & 0x0F) << 12) | (u32::from(tail[0] & 0x3F) << 6) | u32::from(tail[1] & 0x3F),
+        _ => {
+            (u32::from(b & 0x07) << 18)
+                | (u32::from(tail[0] & 0x3F) << 12)
+                | (u32::from(tail[1] & 0x3F) << 6)
+                | u32::from(tail[2] & 0x3F)
+        }
+    };
+    (cp, len)
+}
+
+/// The UTF-16 code units of one WTF-8 payload, one at a time and without allocating.
+struct Units<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    low: Option<u32>,
+}
+
+impl<'a> Units<'a> {
+    fn new(bytes: &'a [u8]) -> Units<'a> {
+        Units { bytes, pos: 0, low: None }
+    }
+}
+
+impl Iterator for Units<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        if let Some(low) = self.low.take() {
+            return Some(low);
+        }
+        if self.pos >= self.bytes.len() {
+            return None;
+        }
+        let (cp, len) = scalar(self.bytes, self.pos);
+        self.pos += len;
+        if cp >= 0x10000 {
+            self.low = Some(0xDC00 + ((cp - 0x10000) & 0x3FF));
+            return Some(0xD800 + ((cp - 0x10000) >> 10));
+        }
+        Some(cp)
+    }
+}
+
+/// Lexicographic order of two texts by UTF-16 code units, the order `-S` sorts keys in (§4.1).
+pub(crate) fn text_cmp(a: &[u8], b: &[u8]) -> Ordering {
+    let (mut left, mut right) = (Units::new(a), Units::new(b));
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x != y => return x.cmp(&y),
+            _ => {}
+        }
     }
 }
