@@ -1,0 +1,100 @@
+{
+  "case": "l15a1-s1/03-strings-and-unicode",
+  "caseHash": "a062e280b02cc5204c6035316eaad1d454afcbdc6960caa32c766324e2176e0c",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected token ']', \"[1,]\" is not valid JSON\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Expected ':' after property name in JSON at position 5 (line 1 column 6)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\\tb\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"\\u0001\"]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Bad escaped character in JSON at position 3 (line 1 column 4)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Bad Unicode escape in JSON at position 6 (line 1 column 7)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":1}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\n2\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Expected ',' or ']' after array element in JSON at position 2 (line 1 column 3)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Expected ',' or ']' after array element in JSON at position 5 (line 1 column 6)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"😀\"]\n"
+    }
+  ]
+}

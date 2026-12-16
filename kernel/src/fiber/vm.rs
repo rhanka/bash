@@ -21,6 +21,8 @@ use crate::util::OrderedNames;
 
 #[path = "subst.rs"]
 mod subst;
+#[path = "compgen.rs"]
+mod compgen;
 #[path = "host_read.rs"]
 mod host_read;
 #[path = "redir.rs"]
@@ -193,6 +195,8 @@ pub(super) struct Vm {
     pub(super) io: FdIo,
     exit_script: bool,
     pub(super) early_exit: bool,
+    pub(super) report_initial_env: bool,
+    pub(super) initial_env_from_shell: bool,
     /// The substitution a suspended word waits on, and its captured output once it ran.
     pub(super) subst_req: Option<WordPart>,
     pub(super) subst_out: Option<KBytes>,
@@ -247,6 +251,8 @@ impl Vm {
             io: FdIo::new_in(live),
             exit_script: false,
             early_exit: false,
+            report_initial_env: false,
+            initial_env_from_shell: false,
             subst_req: None,
             subst_out: None,
             subst_depth: 0,
@@ -398,6 +404,7 @@ pub(super) enum Frame {
     Func(KBox<scope::FuncFrame>),
     ProgEnd(KBox<program::ProgEnd>),
     SourceLoad(KBox<source_io::SourceLoad>),
+    CompgenCollect(KBox<compgen::CompgenCollect>),
     /// Pushed below an alias expansion's program; pops its name from the active set.
     AliasPop,
 }
@@ -1007,6 +1014,9 @@ impl Fiber {
                         if abort {
                             return Ok(None);
                         }
+                        // The consumer reads a byte stream: a generated lone surrogate takes its byte
+                        // form here. A capture pipe is text and keeps the half (see `encode_surrogates`).
+                        let input = self.encode_surrogates_stream(input)?;
                         self.last_exit = previous_exit;
                         self.vm.frames.try_push(Frame::PipelineStage {
                             pipeline_idx,
@@ -1481,6 +1491,7 @@ impl Fiber {
                 }
                 Frame::Func(frame) => self.return_function(frame)?,
                 Frame::ProgEnd(pe) => self.end_program(pe, true)?,
+                Frame::CompgenCollect(c) => return self.compgen_continue(c),
                 Frame::SourceLoad(st) => return self.step_source_load(st),
                 Frame::BareFdEnd(st) => self.finish_bare_fd(st), Frame::Xtrace(st) => return self.step_xtrace(program, st), Frame::BodyCatch => {}
                 _ => unreachable!(),
@@ -2622,6 +2633,7 @@ impl Fiber {
                 }
             }
             b"test" => return self.exec_test_builtin(args, false).map(Some),
+            b"compgen" => return self.exec_compgen(args).map(Some),
             b"alias" => return self.exec_alias(args).map(|()| Some(Flow::Next)),
             b"unalias" => return self.exec_unalias(args).map(|()| Some(Flow::Next)),
             b"let" => return self.exec_let_builtin(args).map(Some),
@@ -3106,7 +3118,8 @@ impl Fiber {
                 undo.try_push(Frame::StageEnd(end))?;
             }
             Frame::Restore { .. } | Frame::FdRestore(_) | Frame::BareFdEnd(_)
-            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) | Frame::AliasPop => {
+            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_)
+            | Frame::CompgenCollect(_) | Frame::AliasPop => {
                 trap_exec::mark_trap_unwind(&mut frame);
                 undo.try_push(frame)?;
             }
@@ -3163,6 +3176,12 @@ impl Fiber {
                 2
             }
         };
+        if self.vm.frames.iter().any(|frame| matches!(frame, Frame::CompgenCollect(c) if c.is_command()))
+            && !self.vm.frames.iter().any(|frame| matches!(frame, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)))
+        {
+            // An explicit exit from a completion command terminates the whole exec.
+            self.vm.report_initial_env = true;
+        }
         self.unwind_scope_exit()
     }
 
@@ -3186,6 +3205,12 @@ impl Fiber {
                 }
                 Frame::Restore { .. } | Frame::FdRestore(_) | Frame::SetLastArg(_) | Frame::ProcCleanup { .. }
                 | Frame::Func(_) | Frame::ProgEnd(_) | Frame::AliasPop => {
+                    trap_exec::mark_trap_unwind(&mut frame);
+                    undo.try_push(frame)?;
+                }
+                Frame::CompgenCollect(mut c) => {
+                    c.discard = true;
+                    let mut frame = Frame::CompgenCollect(c);
                     trap_exec::mark_trap_unwind(&mut frame);
                     undo.try_push(frame)?;
                 }

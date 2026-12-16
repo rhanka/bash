@@ -1,0 +1,52 @@
+{
+  "case": "l15a1-s3/10-iterate-and-recurse",
+  "caseHash": "9952fb7dce4742ed9c8fbb157292ad2142a56eed98919f67c582141b67c9bb7d",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\nnull\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,{\"b\":2}]}\n[1,{\"b\":2}]\n1\n{\"b\":2}\n2\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\"b\"\n\"a\"\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[1],[2,{\"z\":{}}]]\n[1]\n1\n[2,{\"z\":{}}]\n2\n{\"z\":{}}\n{}\n"
+    }
+  ]
+}

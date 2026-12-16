@@ -1,0 +1,41 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/Apple.txt": "abc",
+    "/home/user/cherry.txt": "0123456789",
+    "/home/user/.dotfile": "dot\n",
+    "/home/user/.dotdir/x": "x\n",
+    "/home/user/sub/inner.txt": "inner\n",
+    "/home/user/sub/deep/leaf.txt": "leaf\n",
+    "/home/user/small": "x"
+  },
+  "id": "l9b-s7/04-hidden",
+  "steps": [
+    {
+      "script": "ls -a"
+    },
+    {
+      "script": "ls -A"
+    },
+    {
+      "script": "ls --all"
+    },
+    {
+      "script": "ls --almost-all"
+    },
+    {
+      "script": "ls -1"
+    },
+    {
+      "script": "ls -a sub"
+    },
+    {
+      "script": "ls -A .dotdir"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls hidden entry modes",
+  "cwd": "/home/user"
+}

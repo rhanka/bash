@@ -1,0 +1,30 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/Åland": "a\n",
+    "/home/user/é": "e\n",
+    "/home/user/😀": "g\n",
+    "/home/user/ﬀ": "f\n",
+    "/home/user/zzz": "z\n"
+  },
+  "id": "l9b-s7/06-sort",
+  "steps": [
+    {
+      "script": "ls -d Åland é 😀 ﬀ zzz"
+    },
+    {
+      "script": "ls -d zzz ﬀ 😀 é Åland"
+    },
+    {
+      "script": "ls -dr Åland é 😀 ﬀ zzz"
+    },
+    {
+      "script": "ls"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls UTF-16 name ordering and reverse",
+  "cwd": "/home/user"
+}

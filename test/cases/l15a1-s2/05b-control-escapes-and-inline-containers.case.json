@@ -1,0 +1,11 @@
+{
+  "env": { "TZ": "UTC" },
+  "id": "l15a1-s2/05b-control-escapes-and-inline-containers",
+  "steps": [
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "\"\\b\\f\\u000b\\u007f/\\\"\\\\\"" },
+    { "replaceEnv": true, "script": "jq .", "stdin": "{\"a\":{},\"b\":[[],{}],\"c\":[[]]}" },
+    { "replaceEnv": true, "script": "jq -cS .", "stdin": "{\"\":1,\"a\":2,\"-1\":3,\"0\":4}" },
+    { "replaceEnv": true, "script": "jq -S .", "stdin": "{\"b\":{\"z\":[],\"a\":{}}}" }
+  ],
+  "title": "Control-character escapes, literal slash, inline empty containers and sort order of an empty key"
+}

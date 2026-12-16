@@ -1,0 +1,40 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/Apple.txt": "abc",
+    "/home/user/cherry.txt": "0123456789",
+    "/home/user/sub/inner.txt": "inner\n",
+    "/home/user/sub/deep/leaf.txt": "leaf\n",
+    "/home/user/exec.sh": {
+      "content": "#!/bin/sh\n",
+      "mode": 493
+    },
+    "/home/user/small": "x"
+  },
+  "id": "l9b-s7/14-recursive",
+  "steps": [
+    {
+      "script": "ls -R"
+    },
+    {
+      "script": "ls -R sub"
+    },
+    {
+      "script": "ls -R ."
+    },
+    {
+      "script": "ls -R banana.txt sub"
+    },
+    {
+      "script": "ls -Ra sub"
+    },
+    {
+      "script": "ls -R sub/"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls -R recursive listing and headers",
+  "cwd": "/home/user"
+}

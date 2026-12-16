@@ -18,6 +18,9 @@ pub(crate) trait Runner {
     fn cov(&mut self, feat: &str) -> Res<()>;
     /// Resolves one redirect path to its stable filesystem identity.
     fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Res<()>;
+    /// True when the host slice is spent and execution must suspend at the next
+    /// statement-machine checkpoint. The default runner never suspends.
+    fn poll_yield(&mut self) -> bool { false }
 }
 
 #[derive(Clone, Copy)]
@@ -216,6 +219,22 @@ struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, val: Val }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sig { None, Break, Continue, Return }
 
+/// Outcome of one statement-machine pump: the control stack emptied, or the
+/// host slice ended with the stack preserved in `State` for a later resume.
+pub(crate) enum RunOut { Done, Yield }
+
+/// Heap control frames for statement execution. Loop, `for-in`, `delete` and
+/// record-rule state lives here (never on the native stack), so a pump can
+/// suspend at any checkpoint and resume without replaying side effects.
+#[derive(Clone, Copy)]
+enum Ctrl {
+    Slice { start: u32, idx: u16, count: u16 },
+    Rules { ri: u32 },
+    Loop { body: u32, cond: u32, step: u32, kind: u8, await_body: bool, iters: u64 },
+    ForIn { var: u32, arr: u32, body: u32, start: u32, len: u32, pos: u32, phase: u8 },
+    Delete { vid: u32, single: bool, bucket: u32, idx: u32, prev: u32 },
+}
+
 const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple\0call";
 #[repr(u8)] #[derive(Clone, Copy)]
 enum Cov { ExprStmt, Print, Prtf, If, While, DoWhile, For, ForIn, Break, Del = 14, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple, Call }
@@ -255,6 +274,12 @@ pub(crate) struct State {
     range_on: KBytes,
     vals: KVec<Val>,
     tasks: KVec<Task>,
+    ctrl: KVec<Ctrl>,
+    pub(crate) mid_record: bool,
+    pub(crate) blk_ix: usize,
+    // In-progress snapshot scratch (collect/sort phases of one for-in). Idle
+    // while any for-in body runs, so a nested for-in may reuse it safely.
+    snap_scan: u32, snap_gap: u32, snap_si: u32, snap_sj: u32, snap_sv: u64, snap_on: bool,
     print_vals: KVec<Val>,
     str_pool: KVec<KBytes>,
     str_rc: KVec<u32>,
@@ -365,14 +390,6 @@ fn f64_floor_i32(n: f64) -> i32 {
 #[inline(never)]
 pub(crate) fn rel_bytes(b: &mut KBytes) { b.clear(); b.shrink_to_fit(); }
 
-#[inline(never)]
-fn sort_u64(a: &mut [u64]) {
-    let mut gap = a.len() / 2;
-    while gap > 0 {
-        for i in gap..a.len() { let (v, mut j) = (a[i], i); while j >= gap && a[j - gap] > v { a[j] = a[j - gap]; j -= gap; } a[j] = v; }
-        gap /= 2;
-    }
-}
 
 impl State {
     #[inline(never)]
@@ -385,7 +402,9 @@ impl State {
             lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget), dyn_re: KVec::new_in(budget),
             dyn_pat: KBytes::new_in(budget), dyn_set: false, fs_re: KVec::new_in(budget),
             fs_pat: KBytes::new_in(budget), fs_set: false, range_on: KBytes::new_in(budget),
-            vals: KVec::new_in(budget), tasks: KVec::new_in(budget), print_vals: KVec::new_in(budget),
+            vals: KVec::new_in(budget), tasks: KVec::new_in(budget), ctrl: KVec::new_in(budget), mid_record: false, blk_ix: 0,
+            snap_scan: 0, snap_gap: 0, snap_si: 0, snap_sj: 0, snap_sv: 0, snap_on: false,
+            print_vals: KVec::new_in(budget),
             str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
             tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget),
             tmp_b: KBytes::new_in(budget), out: KBytes::new_in(budget), err_msg: KBytes::new_in(budget),
@@ -405,6 +424,7 @@ impl State {
         self.fields.clear(); self.fields.shrink_to_fit(); self.lit_re.clear(); self.lit_re.shrink_to_fit();
         self.dyn_re.clear(); self.dyn_re.shrink_to_fit(); self.fs_re.clear(); self.fs_re.shrink_to_fit();
         self.vals.clear(); self.vals.shrink_to_fit(); self.tasks.clear(); self.tasks.shrink_to_fit();
+        self.ctrl.clear(); self.ctrl.shrink_to_fit(); self.mid_record = false;
         self.print_vals.clear(); self.print_vals.shrink_to_fit();
         while let Some(mut s) = self.str_pool.pop() { rel_bytes(&mut s); core::mem::forget(s); }
         self.str_pool.shrink_to_fit();
@@ -439,6 +459,7 @@ impl State {
     #[inline(never)]
     pub(crate) fn init(&mut self, prog: &Program, args: &[KBytes], env: &Env, limits: RunLimits) -> Res<()> {
         self.limits = limits; self.recs = 0; self.err_code = 0; self.out.clear(); self.err_msg.clear();
+        self.ctrl.clear(); self.mid_record = false; self.blk_ix = 0;
         self.next_rec = false; self.next_file = false; self.exiting = false; self.exit_code = 0; self.pend_depth = 0; self.print_pend = 0;
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
         self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
@@ -505,7 +526,7 @@ impl State {
     }
     pub(crate) fn set_filename(&mut self, name: &[u8]) -> Res<()> {
         self.set_var_bytes(VAR_FILENAME, name)?;
-        self.vars[VAR_FNR] = Val::Num(0.0);
+        let old = self.vars[VAR_FNR]; self.vars[VAR_FNR] = Val::Num(0.0); self.drop_val(old);
         Ok(())
     }
     fn set_oob_err(&mut self) -> Res<()> {
@@ -716,32 +737,11 @@ impl State {
             }
         }
     }
-    #[inline(never)]
     fn canonical_u32(s: &[u8]) -> Option<u32> {
         if s == b"0" { return Some(0); }
         if s.is_empty() || s[0] < b'1' || s[0] > b'9' || s.len() > 10 { return None; }
         let mut n = 0u64; for &b in s { if !b.is_ascii_digit() { return None; } n = n * 10 + u64::from(b - b'0'); }
         (n < u64::from(u32::MAX)).then_some(n as u32)
-    }
-    #[inline(never)]
-    fn arr_snap(&mut self, vid: u32, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<(usize, usize)> {
-        let vid = self.aid(vid);
-        let start = self.for_in_keys.len(); if self.arr_live == 0 { return Ok((start, 0)); }
-        for pass in 0..2 {
-            self.tmp_spans.clear();
-            for i in 0..self.ents.len() {
-                let e = self.ents[i]; if e.aid != vid { continue; }
-                let k = match (pass, Self::canonical_u32(self.str_pool[e.key as usize].as_slice())) { (0, Some(n)) => n, (1, None) => e.seq, _ => continue };
-                self.tmp_spans.try_push((u64::from(k) << 32) | u64::from(e.key)).map_err(Fail::Mem)?;
-            }
-            sort_u64(self.tmp_spans.as_mut_slice());
-            for ix in 0..self.tmp_spans.len() {
-                let kid = self.tmp_spans[ix] as u32;
-                if let Err(e) = self.for_in_keys.try_push(kid) { self.pop_for_in(start, self.for_in_keys.len() - start); return Err(Fail::Mem(e)); }
-                self.str_rc[kid as usize] += 1;
-            }
-        }
-        let len = self.for_in_keys.len() - start; if len > 0 { work((len as u64).div_ceil(16))?; } Ok((start, len))
     }
     fn pop_for_in(&mut self, start: usize, len: usize) { for i in start..start + len { self.free_slot(self.for_in_keys[i]); } self.for_in_keys.truncate(start); }
     fn print_rec0(&mut self, prog: &Program) -> Res<()> {
@@ -755,19 +755,29 @@ type ERes<T> = Result<T, ()>;
 
 impl State {
     #[inline(never)]
-    pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[u64], runner: &mut dyn Runner, cov_on: bool) -> Res<()> {
+    pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[u64], runner: &mut dyn Runner, cov_on: bool) -> Res<RunOut> {
         let (b, mut fail) = (self.budget.clone(), Fail::Output);
         let mut cx = Ctx { st: self, prog, budget: &b, runner, cov_on, fail: &mut fail };
-        for &blk in blocks {
-            cx.st.next_rec = false; cx.st.next_file = false; cx.st.set_ret(Val::Uninit);
-            let (s, c) = unpack_u64(blk);
-            if cx.run_block(s, c as u16).is_err() { return Err(fail); }
+        while cx.st.blk_ix < blocks.len() {
+            if cx.st.ctrl.is_empty() {
+                // Phase-local signals never cross a block boundary (B4).
+                cx.st.next_rec = false; cx.st.next_file = false;
+                cx.st.set_ret(Val::Uninit);
+                let (s, c) = unpack_u64(blocks[cx.st.blk_ix]);
+                if cx.push_ctrl(Ctrl::Slice { start: s, idx: 0, count: c as u16 }).is_err() { return Err(fail); }
+            }
+            match cx.pump() {
+                Err(()) => return Err(fail),
+                Ok(RunOut::Yield) => return Ok(RunOut::Yield),
+                Ok(RunOut::Done) => { cx.st.blk_ix += 1; }
+            }
             if cx.err_code != 0 || cx.exiting { break; }
         }
-        Ok(())
+        cx.st.next_rec = false; cx.st.next_file = false;
+        Ok(RunOut::Done)
     }
     #[inline(never)]
-    pub(crate) fn step_record(&mut self, prog: &Program, raw_rec: &[u8], runner: &mut dyn Runner, cov_on: bool) -> Res<()> {
+    pub(crate) fn step_record(&mut self, prog: &Program, raw_rec: &[u8], runner: &mut dyn Runner, cov_on: bool) -> Res<RunOut> {
         if self.recs >= self.limits.max_iters {
             return Err(raw_limit(&self.budget, b"awk: record", self.limits.max_iters, false, "maxAwkIterations"));
         }
@@ -775,15 +785,30 @@ impl State {
         let b = self.budget.clone();
         decode_into(&mut self.rec0, raw_rec)?;
         check_str(self.rec0.len(), self.limits.max_str, &b)?;
-        self.vars[VAR_NR] = Val::Num(to_num(self, prog, self.vars[VAR_NR]) + 1.0);
-        self.vars[VAR_FNR] = Val::Num(to_num(self, prog, self.vars[VAR_FNR]) + 1.0);
+        let old = self.vars[VAR_NR]; self.vars[VAR_NR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
+        let old = self.vars[VAR_FNR]; self.vars[VAR_FNR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
         self.split_fields(prog, &mut |u| runner.work(u))?;
-        if self.err_code != 0 { return Ok(()); }
+        if self.err_code != 0 { return Ok(RunOut::Done); }
+        self.next_rec = false; self.next_file = false;
+        self.ctrl.try_push(Ctrl::Rules { ri: 0 }).map_err(Fail::Mem)?;
+        self.mid_record = true;
+        self.pump_record(prog, runner, cov_on)
+    }
+    /// Resumes record rules suspended mid-record by an earlier pump.
+    #[inline(never)]
+    pub(crate) fn resume_record(&mut self, prog: &Program, runner: &mut dyn Runner, cov_on: bool) -> Res<RunOut> {
+        self.pump_record(prog, runner, cov_on)
+    }
+    #[inline(never)]
+    fn pump_record(&mut self, prog: &Program, runner: &mut dyn Runner, cov_on: bool) -> Res<RunOut> {
+        let b = self.budget.clone();
         let mut fail = Fail::Output;
-        let r = Ctx { st: self, prog, budget: &b, runner, cov_on, fail: &mut fail }.run_record_rules();
-        self.next_rec = false;
-        if r.is_err() { return Err(fail); }
-        Ok(())
+        let r = { let mut cx = Ctx { st: self, prog, budget: &b, runner, cov_on, fail: &mut fail }; cx.pump() };
+        match r {
+            Err(()) => Err(fail),
+            Ok(RunOut::Yield) => Ok(RunOut::Yield),
+            Ok(RunOut::Done) => { self.mid_record = false; self.next_rec = false; Ok(RunOut::Done) }
+        }
     }
 }
 
@@ -922,110 +947,362 @@ impl<'a> Ctx<'a> {
         }
         Ok(())
     }
+    fn push_ctrl(&mut self, c: Ctrl) -> ERes<()> { let r = self.st.ctrl.try_push(c); self.mem(r) }
+    fn set_top(&mut self, c: Ctrl) { if let Some(top) = self.st.ctrl.last_mut() { *top = c; } }
+    fn stop_flags(&self) -> bool { self.err_code != 0 || self.exiting || self.next_rec || self.next_file }
     #[inline(never)]
-    fn run_block(&mut self, start: u32, count: u16) -> ERes<()> { self.exec_slice(start, count).map(|_| ()) }
-    #[inline(never)]
-    fn exec_slice(&mut self, start: u32, count: u16) -> ERes<Sig> {
-        for i in 0..count as u32 {
-            if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { break; }
-            let sig = self.exec_stmt(start + i)?; if sig != Sig::None { return Ok(sig); }
+    fn step_loop(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
+        let Ctrl::Loop { body, cond, step, kind, await_body, iters } = frame else { return Ok(None) };
+        if await_body {
+            let Some(sig) = child else { return Ok(Some(Sig::None)) };
+            match sig {
+                Sig::Break => return Ok(Some(Sig::None)),
+                Sig::Return => return Ok(Some(Sig::Return)),
+                Sig::None | Sig::Continue => {
+                    if self.stop_flags() { return Ok(Some(Sig::None)); }
+                    if step != u32::MAX { let v = eval_expr(self, step)?; self.st.drop_val(v); }
+                    self.set_top(Ctrl::Loop { body, cond, step, kind: kind & 0x7f, await_body: false, iters });
+                    return Ok(None);
+                }
+            }
         }
-        Ok(Sig::None)
-    }
-    #[inline(never)]
-    fn run_loop(&mut self, body: u32, cond: u32, step: u32, mut do_now: bool, kind: &[u8]) -> ERes<Sig> {
-        let mut iters = 0u64;
-        loop {
-            if !do_now && cond != u32::MAX && !self.eval_cond(cond)? { break; }
-            do_now = false;
-            if iters >= self.st.limits.max_iters { return Err(self.set_fail(loop_limit(self.budget, kind, self.st.limits.max_iters))); }
-            iters += 1;
-            match self.exec_stmt(body)? { Sig::Break => break, Sig::Return => return Ok(Sig::Return), Sig::None | Sig::Continue => {} }
-            if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { break; }
-            if step != u32::MAX { let v = eval_expr(self, step)?; self.st.drop_val(v); }
+        if kind & 0x80 == 0 && cond != u32::MAX && !self.eval_cond(cond)? { return Ok(Some(Sig::None)); }
+        if iters >= self.limits.max_iters {
+            let name = [b"while".as_slice(), b"do-while".as_slice(), b"for".as_slice()][(kind & 0x7f) as usize];
+            return Err(self.set_fail(loop_limit(self.budget, name, self.limits.max_iters)));
         }
-        Ok(Sig::None)
+        self.set_top(Ctrl::Loop { body, cond, step, kind: kind & 0x7f, await_body: true, iters: iters + 1 });
+        self.push_ctrl(Ctrl::Slice { start: body, idx: 0, count: 1 })?;
+        Ok(None)
     }
+    /// One record-pattern evaluation per step; a matched action is pushed as a
+    /// child slice (or prints directly) and the next rule follows its completion.
     #[inline(never)]
-    fn run_for_in(&mut self, var: u32, arr: u32, b: u32) -> ERes<Sig> {
-        let r = self.st.arr_snap(arr, &mut |u| self.runner.work(u)); let (start, len) = self.res(r)?;
-        let mut res = Ok(Sig::None);
-        for pos in 0..len {
-            if self.work_u(1).is_err() { res = Err(()); break; }
-            let kid = self.st.for_in_keys[start + pos];
-            if let Err(f) = self.st.write_var(self.prog, var as usize, Val::Str(kid)) { res = Err(self.set_fail(f)); break; }
-            match self.exec_stmt(b) { Ok(Sig::None | Sig::Continue) => {} Ok(Sig::Break) => break, Ok(s) => { res = Ok(s); break; } Err(()) => { res = Err(()); break; } }
-            if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { break; }
+    fn step_rules(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
+        let Ctrl::Rules { ri } = frame else { return Ok(None) };
+        if child.is_some() { return Ok(None); }
+        if self.stop_flags() || ri as usize >= self.prog.rules.len() { return Ok(Some(Sig::None)); }
+        let rule = self.prog.rules[ri as usize];
+        let matched = match rule.pat {
+            Pat::All => true,
+            Pat::Expr(eid) => self.eval_cond(eid)?,
+            Pat::Range(s_eid, e_eid) => if self.range_on[ri as usize] == 0 {
+                let hit = self.eval_cond(s_eid)?;
+                if hit { self.range_on[ri as usize] = u8::from(!self.eval_cond(e_eid)?); }
+                hit
+            } else {
+                if self.eval_cond(e_eid)? { self.range_on[ri as usize] = 0; }
+                true
+            },
+        };
+        if self.stop_flags() { return Ok(Some(Sig::None)); }
+        self.set_top(Ctrl::Rules { ri: ri + 1 });
+        if matched {
+            match rule.action {
+                Some((s, c)) => self.push_ctrl(Ctrl::Slice { start: s, idx: 0, count: c })?,
+                None => { let r = self.st.print_rec0(self.prog); self.res(r)?; }
+            }
         }
-        self.st.pop_for_in(start, len); res
+        Ok(None)
     }
+    /// Incremental `for-in` snapshot and traversal. Phases: 0 collect canonical
+    /// keys, 1 sort, 2 emit, 3 collect remaining keys, 4 sort, 5 emit,
+    /// 6 iterate, 7 await body. Every phase charges work before its chunk and
+    /// the pump may suspend between chunks, so no phase runs unbounded.
     #[inline(never)]
-    fn exec_stmt(&mut self, idx: u32) -> ERes<Sig> {
+    fn step_for_in(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
+        let Ctrl::ForIn { var, arr, body, start, len, pos, phase } = frame else { return Ok(None) };
+        let set = |cx: &mut Self, phase: u8, len: u32, pos: u32| {
+            cx.set_top(Ctrl::ForIn { var, arr, body, start, len, pos, phase });
+        };
+        match phase {
+            0 | 3 => {
+                let want_num = phase == 0;
+                let scan = self.snap_scan as usize;
+                let total = self.st.ents.len();
+                let end = (scan + 64).min(total);
+                if scan < end { self.work_u(1)?; }
+                let mut ix = scan;
+                while ix < end {
+                    let e = self.st.ents[ix]; ix += 1;
+                    if e.aid != arr { continue; }
+                    let canon = State::canonical_u32(self.st.str_pool[e.key as usize].as_slice());
+                    if canon.is_some() != want_num { continue; }
+                    let packed = (u64::from(canon.unwrap_or(e.seq)) << 32) | u64::from(e.key);
+                    let r = self.st.tmp_spans.try_push(packed); self.mem(r)?;
+                }
+                self.snap_scan = end as u32;
+                if end >= total {
+                    let g = (self.st.tmp_spans.len() / 2) as u32;
+                    self.snap_gap = g; self.snap_si = g; self.snap_sj = 0; self.snap_sv = 0; self.snap_on = false;
+                    set(self, phase + 1, len, 0);
+                } else {
+                    set(self, phase, len, pos);
+                }
+                Ok(None)
+            }
+            1 | 4 => {
+                self.work_u(1)?;
+                let (mut gap, mut si, mut sj, mut sv, mut on) = (self.snap_gap, self.snap_si, self.snap_sj, self.snap_sv, self.snap_on);
+                let a = self.st.tmp_spans.as_mut_slice();
+                let n = a.len();
+                let mut budget = 64u32;
+                loop {
+                    if gap == 0 { break; }
+                    if !on {
+                        if si as usize >= n { gap /= 2; si = gap; continue; }
+                        sv = a[si as usize]; sj = si; on = true;
+                    }
+                    if sj >= gap && a[(sj - gap) as usize] > sv {
+                        a[sj as usize] = a[(sj - gap) as usize]; sj -= gap;
+                    } else {
+                        a[sj as usize] = sv; si += 1; on = false;
+                    }
+                    budget -= 1;
+                    if budget == 0 { break; }
+                }
+                self.snap_gap = gap; self.snap_si = si; self.snap_sj = sj; self.snap_sv = sv; self.snap_on = on;
+                if gap == 0 { set(self, phase + 1, len, 0); } else { set(self, phase, len, pos); }
+                Ok(None)
+            }
+            2 | 5 => {
+                let total = self.st.tmp_spans.len();
+                let end = (pos as usize + 64).min(total);
+                if (pos as usize) < end { self.work_u(1)?; }
+                let mut ix = pos as usize;
+                while ix < end {
+                    let kid = self.st.tmp_spans[ix] as u32; ix += 1;
+                    let r = self.st.for_in_keys.try_push(kid); self.mem(r)?;
+                    self.st.str_rc[kid as usize] += 1;
+                }
+                if ix >= total {
+                    if phase == 2 {
+                        self.st.tmp_spans.clear(); self.snap_scan = 0;
+                        set(self, 3, len, 0);
+                    } else {
+                        let new_len = (self.st.for_in_keys.len() - start as usize) as u32;
+                        set(self, 6, new_len, 0);
+                    }
+                } else {
+                    set(self, phase, len, ix as u32);
+                }
+                Ok(None)
+            }
+            6 => {
+                if pos >= len {
+                    self.st.pop_for_in(start as usize, len as usize);
+                    return Ok(Some(Sig::None));
+                }
+                self.work_u(1)?;
+                let kid = self.st.for_in_keys[start as usize + pos as usize];
+                // Scalar builtins are never bound by for-in (B3): the reference
+                // keeps their computed values; ARGV/ENVIRON bind normally.
+                if var > VAR_FILENAME as u32 {
+                    let r = self.st.write_var(self.prog, var as usize, Val::Str(kid)); self.res(r)?;
+                }
+                set(self, 7, len, pos);
+                self.push_ctrl(Ctrl::Slice { start: body, idx: 0, count: 1 })?;
+                Ok(None)
+            }
+            _ => {
+                let done = |cx: &mut Self, sig: Sig| { cx.st.pop_for_in(start as usize, len as usize); Ok(Some(sig)) };
+                match child {
+                    Some(Sig::Break) => done(self, Sig::None),
+                    Some(Sig::Return) => done(self, Sig::Return),
+                    _ => {
+                        if self.stop_flags() { done(self, Sig::None) }
+                        else { set(self, 6, len, pos + 1); Ok(None) }
+                    }
+                }
+            }
+        }
+    }
+    /// Incremental array deletion: at most 64 chain entries per step, charged
+    /// before the chunk. `prev == u32::MAX` tracks unlinking at a bucket head.
+    #[inline(never)]
+    fn step_delete(&mut self, frame: Ctrl) -> ERes<Option<Sig>> {
+        let Ctrl::Delete { vid, single, mut bucket, mut idx, mut prev } = frame else { return Ok(None) };
+        if self.st.arr_buckets.is_empty() { return Ok(Some(Sig::None)); }
         self.work_u(1)?;
-        match self.prog.stmts.as_slice()[idx as usize] {
-            Stmt::Nop => Ok(Sig::None),
-            Stmt::Expr(eid) => { self.hit(Cov::ExprStmt as u8)?; let v = eval_expr(self, eid)?; self.st.drop_val(v); Ok(Sig::None) }
-            Stmt::Print(ps, pc, tg, ap) => { self.hit(Cov::Print as u8)?; self.run_out(false, ps, pc, tg, ap)?; Ok(Sig::None) }
-            Stmt::Printf(ps, pc, tg, ap) => { self.hit(Cov::Prtf as u8)?; self.run_out(true, ps, pc, tg, ap)?; Ok(Sig::None) }
-            Stmt::Block(bs, bc) => { self.hit(Cov::Block as u8)?; self.exec_slice(bs, bc) }
-            Stmt::If(c, t, e) => { self.hit(Cov::If as u8)?; if self.eval_cond(c)? { self.exec_stmt(t) } else if e != u32::MAX { self.exec_stmt(e) } else { Ok(Sig::None) } }
-            Stmt::While(c, b) => { self.hit(Cov::While as u8)?; self.run_loop(b, c, u32::MAX, false, b"while") }
-            Stmt::DoWhile(b, c) => { self.hit(Cov::DoWhile as u8)?; self.run_loop(b, c, u32::MAX, true, b"do-while") }
+        let mut budget = 64u32;
+        'walk: loop {
+            while idx == u32::MAX && !single && (bucket as usize) + 1 < self.st.arr_buckets.len() {
+                bucket += 1; idx = self.st.arr_buckets[bucket as usize]; prev = u32::MAX;
+            }
+            if idx == u32::MAX || budget == 0 { break; }
+            let e = self.st.ents[idx as usize];
+            budget -= 1;
+            if e.aid == vid && (!single || self.st.str_pool[e.key as usize].as_slice() == self.st.tmp_rec.as_slice()) {
+                if prev == u32::MAX { self.st.arr_buckets[bucket as usize] = e.next; } else { self.st.ents[prev as usize].next = e.next; }
+                self.st.free_slot(e.key); self.st.drop_val(e.val);
+                self.st.ents[idx as usize] = ArrEnt { aid: u32::MAX, key: 0, seq: 0, next: self.st.free_head, val: Val::Uninit };
+                self.st.free_head = idx; self.st.arr_live -= 1; self.st.arr_total -= 1;
+                idx = e.next;
+                if single { break 'walk; }
+            } else {
+                prev = idx; idx = e.next;
+            }
+        }
+        self.set_top(Ctrl::Delete { vid, single, bucket, idx, prev });
+        Ok(if idx == u32::MAX && (single || (bucket as usize) + 1 >= self.st.arr_buckets.len()) { Some(Sig::None) } else { None })
+    }
+    /// Dispatches one statement: leaf statements complete immediately with a
+    /// signal; compound statements push a control frame and return `None`.
+    #[inline(never)]
+    fn dispatch(&mut self, idx: u32) -> ERes<Option<Sig>> {
+        self.work_u(1)?;
+        Ok(match self.prog.stmts[idx as usize] {
+            Stmt::Nop => Some(Sig::None),
+            Stmt::Expr(eid) => { self.hit(Cov::ExprStmt as u8)?; let v = eval_expr(self, eid)?; self.st.drop_val(v); Some(Sig::None) }
+            Stmt::Print(ps, pc, tg, ap) => { self.hit(Cov::Print as u8)?; self.run_out(false, ps, pc, tg, ap)?; Some(Sig::None) }
+            Stmt::Printf(ps, pc, tg, ap) => { self.hit(Cov::Prtf as u8)?; self.run_out(true, ps, pc, tg, ap)?; Some(Sig::None) }
+            Stmt::Block(bs, bc) => { self.hit(Cov::Block as u8)?; self.push_ctrl(Ctrl::Slice { start: bs, idx: 0, count: bc })?; None }
+            Stmt::If(c, t, e) => {
+                self.hit(Cov::If as u8)?;
+                let sel = if self.eval_cond(c)? { t } else { e };
+                if sel == u32::MAX { Some(Sig::None) } else { self.push_ctrl(Ctrl::Slice { start: sel, idx: 0, count: 1 })?; None }
+            }
+            Stmt::While(c, b) => { self.hit(Cov::While as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0, await_body: false, iters: 0 })?; None }
+            Stmt::DoWhile(b, c) => { self.hit(Cov::DoWhile as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0x81, await_body: false, iters: 0 })?; None }
             Stmt::For(fidx, b) => {
                 self.hit(Cov::For as u8)?;
                 let pa = self.prog.print_args.as_slice();
                 let (init, cond, step) = (pa[fidx as usize], pa[fidx as usize + 1], pa[fidx as usize + 2]);
                 if init != u32::MAX { let v = eval_expr(self, init)?; self.st.drop_val(v); }
-                self.run_loop(b, cond, step, false, b"for")
+                self.push_ctrl(Ctrl::Loop { body: b, cond, step, kind: 2, await_body: false, iters: 0 })?;
+                None
             }
-            Stmt::ForIn(var, arr, b) => { self.hit(Cov::ForIn as u8)?; self.run_for_in(var, arr, b) }
+            Stmt::ForIn(var, arr, b) => {
+                self.hit(Cov::ForIn as u8)?;
+                self.st.tmp_spans.clear(); self.snap_scan = 0;
+                let start = self.st.for_in_keys.len() as u32;
+                self.push_ctrl(Ctrl::ForIn { var, arr: self.st.aid(arr), body: b, start, len: 0, pos: 0, phase: 0 })?;
+                None
+            }
             Stmt::Delete(vid, idx_e) => {
                 self.hit(Cov::Del as u8)?;
-                if idx_e != u32::MAX { let v = eval_expr(self, idx_e)?; let (strs, b) = (self.prog.strs.as_slice(), self.budget); let r = val_to_tmp_rec(&mut self.st, strs, b, v); self.st.drop_val(v); self.res(r)?; }
-                self.st.arr_del(vid, idx_e != u32::MAX); Ok(Sig::None)
+                let single = idx_e != u32::MAX;
+                if single {
+                    let v = eval_expr(self, idx_e)?;
+                    let (strs, b) = (self.prog.strs.as_slice(), self.budget);
+                    let r = val_to_tmp_rec(&mut self.st, strs, b, v); self.st.drop_val(v); self.res(r)?;
+                }
+                let vid = self.st.aid(vid);
+                let (bucket, head) = if self.st.arr_buckets.is_empty() { (0, u32::MAX) } else {
+                    let bkt = if single { State::arr_hash(vid, self.st.tmp_rec.as_slice()) as usize & (self.st.arr_buckets.len() - 1) } else { 0 };
+                    (bkt as u32, self.st.arr_buckets[bkt])
+                };
+                self.push_ctrl(Ctrl::Delete { vid, single, bucket, idx: head, prev: u32::MAX })?;
+                None
             }
             Stmt::Signal(sig, e) => {
                 self.hit(Cov::Break as u8 + sig as u8)?;
                 if matches!(sig, SigKind::Return) {
                     let v = if e != u32::MAX { eval_expr(self, e)? } else { Val::Uninit };
                     self.st.set_ret(v);
-                    return Ok(Sig::Return);
+                    return Ok(Some(Sig::Return));
                 }
                 let code = if e != u32::MAX { let v = eval_expr(self, e)?; let n = to_num(&self.st, self.prog, v); self.st.drop_val(v); f64_floor_i32(n) } else { 0 };
-                Ok(match sig {
-                    SigKind::Break => Sig::Break, SigKind::Continue => Sig::Continue,
+                Some(match sig {
+                    SigKind::Break => Sig::Break, SigKind::Continue => Sig::Continue, SigKind::Return => Sig::Return,
                     SigKind::Next => { self.st.next_rec = true; Sig::Return }
                     SigKind::Nextfile => { self.st.next_file = true; Sig::Return }
                     _ => { self.st.exiting = true; self.st.exit_code = code; Sig::Return }
                 })
             }
+        })
+    }
+
+    /// Runs one statement slice to completion for a user-function body. Bodies
+    /// execute synchronously inside expression evaluation, so the pump steps
+    /// them here without honouring a yield; the outer pump resumes after.
+    #[inline(never)]
+    fn exec_slice(&mut self, start: u32, count: u16) -> ERes<Sig> {
+        let base = self.st.ctrl.len();
+        self.push_ctrl(Ctrl::Slice { start, idx: 0, count })?;
+        self.pump_until(base)
+    }
+    fn pump_until(&mut self, base: usize) -> ERes<Sig> {
+        let mut child: Option<Sig> = None;
+        loop {
+            let Some(frame) = self.st.ctrl.last().copied() else { return Ok(child.unwrap_or(Sig::None)) };
+            let done = match frame {
+                Ctrl::Slice { .. } => self.step_slice(frame, child)?,
+                Ctrl::Rules { .. } => self.step_rules(frame, child)?,
+                Ctrl::Loop { .. } => self.step_loop(frame, child)?,
+                Ctrl::ForIn { .. } => self.step_for_in(frame, child)?,
+                Ctrl::Delete { .. } => self.step_delete(frame)?,
+            };
+            child = match done {
+                Some(sig) => {
+                    self.st.ctrl.pop();
+                    if self.st.ctrl.len() == base { return Ok(sig); }
+                    Some(sig)
+                }
+                None => None,
+            };
+        }
+    }
+    /// Drives the control stack until it empties or the host slice ends. Every
+    /// handler step does bounded work and leaves resumable state in `ctrl`, so
+    /// a yield never replays a side effect. On error, retained snapshot keys
+    /// are released before the failure propagates.
+    #[inline(never)]
+    fn pump(&mut self) -> ERes<RunOut> {
+        let r = self.pump_inner();
+        if r.is_err() { self.unwind(); }
+        r
+    }
+    fn unwind(&mut self) {
+        while let Some(frame) = self.st.ctrl.pop() {
+            if let Ctrl::ForIn { start, phase, len, .. } = frame {
+                if phase >= 2 {
+                    let emitted = if phase >= 6 { len as usize } else { self.st.for_in_keys.len() - start as usize };
+                    self.st.pop_for_in(start as usize, emitted);
+                }
+            }
+        }
+    }
+    fn pump_inner(&mut self) -> ERes<RunOut> {
+        let mut child: Option<Sig> = None;
+        loop {
+            let Some(frame) = self.st.ctrl.last().copied() else { return Ok(RunOut::Done) };
+            if child.is_none() && self.runner.poll_yield() { return Ok(RunOut::Yield); }
+            let done = match frame {
+                Ctrl::Slice { .. } => self.step_slice(frame, child)?,
+                Ctrl::Rules { .. } => self.step_rules(frame, child)?,
+                Ctrl::Loop { .. } => self.step_loop(frame, child)?,
+                Ctrl::ForIn { .. } => self.step_for_in(frame, child)?,
+                Ctrl::Delete { .. } => self.step_delete(frame)?,
+            };
+            child = match done {
+                Some(sig) => { self.st.ctrl.pop(); Some(sig) }
+                None => None,
+            };
+        }
+    }
+    #[inline(never)]
+    fn step_slice(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
+        let Ctrl::Slice { start, mut idx, count } = frame else { return Ok(None) };
+        if let Some(sig) = child {
+            if sig != Sig::None { return Ok(Some(sig)); }
+            idx += 1;
+        }
+        if self.stop_flags() || idx >= count { return Ok(Some(Sig::None)); }
+        self.set_top(Ctrl::Slice { start, idx, count });
+        match self.dispatch(start + u32::from(idx))? {
+            None => Ok(None),
+            Some(Sig::None) => {
+                let next = idx + 1;
+                if next >= count { Ok(Some(Sig::None)) } else { self.set_top(Ctrl::Slice { start, idx: next, count }); Ok(None) }
+            }
+            Some(sig) => Ok(Some(sig)),
         }
     }
     fn eval_cond(&mut self, e: u32) -> ERes<bool> {
         let v = eval_expr(self, e)?; let b = is_truthy(&self.st, self.prog, v); self.st.drop_val(v); Ok(b)
     }
-    fn run_record_rules(&mut self) -> ERes<()> {
-        self.st.next_rec = false;
-        for ri in 0..self.prog.rules.len() {
-            let rule = self.prog.rules.as_slice()[ri];
-            if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { return Ok(()); }
-            let matched = match rule.pat {
-                Pat::All => true,
-                Pat::Expr(eid) => self.eval_cond(eid)?,
-                Pat::Range(s_eid, e_eid) => if self.range_on[ri] == 0 {
-                    let hit = self.eval_cond(s_eid)?;
-                    if hit { self.range_on[ri] = u8::from(!self.eval_cond(e_eid)?); }
-                    hit
-                } else {
-                    if self.eval_cond(e_eid)? { self.range_on[ri] = 0; }
-                    true
-                },
-            };
-            if self.err_code != 0 || self.exiting || self.next_rec || self.next_file { return Ok(()); }
-            if matched { match rule.action { Some((s, c)) => self.run_block(s, c)?, None => { let r = self.st.print_rec0(self.prog); self.res(r)?; } } }
-        }
-        Ok(())
-    }
+
 }
 
 #[inline(never)]
@@ -1037,42 +1314,38 @@ fn push_rev_args(st: &mut Ctx<'_>, tasks: &mut KVec<Task>, start: u32, count: u1
 #[inline(never)]
 fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id: u32) -> ERes<()> {
     let expr = st.prog.exprs[id as usize];
-    let cidx = match expr {
-        Expr::Uninit => return st.push_v(vals, Val::Uninit),
-        Expr::Num(_) => Cov::Num, Expr::Str(_) => Cov::Str, Expr::Regex(_) => Cov::Regex, Expr::Var(_) => Cov::Var,
-        Expr::Field(_) => Cov::Field, Expr::Arr(_, _) => Cov::Arr, Expr::Unary(_, _) => Cov::Unary, Expr::Binary(_, _, _) => Cov::Bin,
-        Expr::In(_, _) => Cov::In, Expr::Ternary(_, _, _) => Cov::Tern, Expr::Assign(_, _, _) => Cov::Assign,
-        Expr::Inc(_, true, false) => Cov::PreInc, Expr::Inc(_, false, false) => Cov::PreDec,
-        Expr::Inc(_, true, true) => Cov::PostInc, Expr::Inc(_, false, true) => Cov::PostDec, Expr::Tuple(_, _) => Cov::Tuple,
-        Expr::Call(_, _, _) => Cov::Call,
-    };
-    st.hit(cidx as u8)?;
     let (t, next) = match expr {
-        Expr::Uninit => return Ok(()),
-        Expr::Num(n) => return st.push_v(vals, Val::Num(n)),
-        Expr::Str(sid) => return st.push_v(vals, Val::Lit(sid)),
-        Expr::Regex(rid) => { let m = st.match_lit(rid, false)?; return st.push_bool(vals, m); }
-        Expr::Var(vid) => { let r = st.st.retain_val(st.vars[vid as usize]); let v = st.res(r)?; return st.push_v(vals, v); }
+        Expr::Uninit => return st.push_v(vals, Val::Uninit),
+        Expr::Num(n) => { st.hit(Cov::Num as u8)?; return st.push_v(vals, Val::Num(n)); }
+        Expr::Str(sid) => { st.hit(Cov::Str as u8)?; return st.push_v(vals, Val::Lit(sid)); }
+        Expr::Regex(rid) => { st.hit(Cov::Regex as u8)?; let m = st.match_lit(rid, false)?; return st.push_bool(vals, m); }
+        Expr::Var(vid) => { st.hit(Cov::Var as u8)?; let r = st.st.retain_val(st.vars[vid as usize]); let v = st.res(r)?; return st.push_v(vals, v); }
         Expr::Inc(LValue::Var(vid), is_inc, is_post) => {
+            let cov = match (is_inc, is_post) { (true, false) => Cov::PreInc, (false, false) => Cov::PreDec, (true, true) => Cov::PostInc, _ => Cov::PostDec };
+            st.hit(cov as u8)?;
             let (new_v, ret_v) = inc_step(&st.st, st.prog, st.vars[vid as usize], is_inc, is_post);
             if vid as usize == VAR_NF { let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?; }
             let r = st.st.write_var(st.prog, vid as usize, new_v); st.res(r)?; return st.push_v(vals, ret_v);
         }
-        Expr::Field(i) => (Task::FieldRead, i), Expr::Arr(vid, i) => (Task::ArrRead(vid), i), Expr::Unary(op, i) => (Task::Unary(op), i),
-        Expr::Binary(op @ (BinOp::Match | BinOp::NotMatch), l, r) => (if let Expr::Regex(rid) = st.prog.exprs[r as usize] { Task::MatchLit(op, rid) } else { Task::BinaryRhs(op, r) }, l),
-        Expr::Binary(op, l, r) => (Task::BinaryRhs(op, r), l),
+        Expr::Field(i) => { st.hit(Cov::Field as u8)?; (Task::FieldRead, i) }
+        Expr::Arr(vid, i) => { st.hit(Cov::Arr as u8)?; (Task::ArrRead(vid), i) }
+        Expr::Unary(op, i) => { st.hit(Cov::Unary as u8)?; (Task::Unary(op), i) }
+        Expr::Binary(op @ (BinOp::Match | BinOp::NotMatch), l, r) => { st.hit(Cov::Bin as u8)?; (if let Expr::Regex(rid) = st.prog.exprs[r as usize] { Task::MatchLit(op, rid) } else { Task::BinaryRhs(op, r) }, l) }
+        Expr::Binary(op, l, r) => { st.hit(Cov::Bin as u8)?; (Task::BinaryRhs(op, r), l) }
         Expr::In(key_e, arr_vid) => {
+            st.hit(Cov::In as u8)?;
             if let Expr::Tuple(start, count) = st.prog.exprs[key_e as usize] { st.hit(Cov::Tuple as u8)?; st.push_t(tasks, Task::InTuple(arr_vid, count))?; return push_rev_args(st, tasks, start, count); }
             (Task::InKey(arr_vid), key_e)
         }
-        Expr::Tuple(start, count) => { st.push_t(tasks, Task::TupleKeep(count))?; return push_rev_args(st, tasks, start, count); }
-        Expr::Ternary(c, t, e) => (Task::TernaryBranch(t, e), c),
-        Expr::Assign(op, LValue::Var(vid), rhs) => (Task::AssignVar(op, vid), rhs),
-        Expr::Assign(op, LValue::Field(idx_e), rhs) => (Task::AssignFieldIdx(op, rhs), idx_e),
-        Expr::Assign(op, LValue::Array(vid, idx_e), rhs) => (Task::AssignArrRhs(op, vid, idx_e), rhs),
-        Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => (Task::IncField(is_inc, is_post), idx_e),
-        Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => (Task::IncArr(vid, is_inc, is_post), idx_e),
+        Expr::Tuple(start, count) => { st.hit(Cov::Tuple as u8)?; st.push_t(tasks, Task::TupleKeep(count))?; return push_rev_args(st, tasks, start, count); }
+        Expr::Ternary(c, t, e) => { st.hit(Cov::Tern as u8)?; (Task::TernaryBranch(t, e), c) }
+        Expr::Assign(op, LValue::Var(vid), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignVar(op, vid), rhs) }
+        Expr::Assign(op, LValue::Field(idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignFieldIdx(op, rhs), idx_e) }
+        Expr::Assign(op, LValue::Array(vid, idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignArrRhs(op, vid, idx_e), rhs) }
+        Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncField(is_inc, is_post), idx_e) }
+        Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncArr(vid, is_inc, is_post), idx_e) }
         Expr::Call(vid, pstart, pcount) => {
+                st.hit(Cov::Call as u8)?;
             // The core reserved names resolve ahead of any user definition.
             let name = var_name(st.prog, vid);
             if name.is_some_and(|n| n == b"system" || n == b"systime" || n == b"strftime" || n == b"mktime") {
@@ -1306,13 +1579,16 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
             let r = (|| -> Res<bool> {
                 let (s, strs) = (&mut *st.st, st.prog.strs.as_slice()); s.tmp_rec.clear();
                 // The SUBSEP join: a separator precedes every key but the first.
-                for k in 0..n { for is_sep in [true, false] {
-                    if is_sep && k == 0 { continue; }
-                    let (val, buf) = if is_sep { (s.vars[super::VAR_SUBSEP], &mut s.tmp_b) } else { (vals[base + k], &mut s.tmp_a) };
-                    let sl = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, val, buf)?;
+                for k in 0..n {
+                    if k > 0 {
+                        let sl = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, s.vars[super::VAR_SUBSEP], &mut s.tmp_b)?;
+                        check_str(s.tmp_rec.len().saturating_add(sl.len()), s.limits.max_str, budget)?;
+                        s.tmp_rec.try_extend_from_slice(sl).map_err(Fail::Mem)?;
+                    }
+                    let sl = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, vals[base + k], &mut s.tmp_a)?;
                     check_str(s.tmp_rec.len().saturating_add(sl.len()), s.limits.max_str, budget)?;
                     s.tmp_rec.try_extend_from_slice(sl).map_err(Fail::Mem)?;
-                } }
+                }
                 Ok(s.arr_has(vid, s.tmp_rec.as_slice()))
             })();
             for _ in 0..n { if let Some(v) = vals.pop() { st.st.drop_val(v); } }
@@ -1522,7 +1798,7 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
     let env = Env::new_in(budget);
     let (mut st, mut noop) = (State::idle(budget), NoopRunner);
     st.init(prog, args.as_slice(), &env, RunLimits::default())?;
-    st.run_blocks(prog, prog.begins.as_slice(), &mut noop, false)?;
+    while matches!(st.run_blocks(prog, prog.begins.as_slice(), &mut noop, false)?, RunOut::Yield) {}
     if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
     if !st.exiting && (!prog.rules.is_empty() || !prog.ends.is_empty()) {
         let empty_stdin: [(&[u8], &[u8]); 1] = [(b"", b"")];
@@ -1531,7 +1807,8 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
             let (data, mut pos) = (raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw), 0usize);
             while pos < data.len() {
                 let end = data[pos..].iter().position(|&b| b == b'\n').map_or(data.len(), |i| pos + i);
-                st.step_record(prog, &data[pos..end], &mut noop, false)?;
+                let mut out = st.step_record(prog, &data[pos..end], &mut noop, false)?;
+                while matches!(out, RunOut::Yield) { out = st.resume_record(prog, &mut noop, false)?; }
                 pos = if end < data.len() { end + 1 } else { data.len() };
                 if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
                 if st.exiting { break; }
@@ -1541,7 +1818,8 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
         }
     }
     st.exiting = false;
-    st.run_blocks(prog, prog.ends.as_slice(), &mut noop, false)?;
+    st.blk_ix = 0;
+    while matches!(st.run_blocks(prog, prog.ends.as_slice(), &mut noop, false)?, RunOut::Yield) {}
     let code = if st.err_code != 0 { st.err_code } else { st.exit_code };
     Ok((code, st.out, st.err_msg))
 }
@@ -1617,4 +1895,75 @@ mod tests {
         Ok(())
     }
 
+    struct YieldRunner { polls: u64, yields: u64 }
+    impl Runner for YieldRunner {
+        fn work(&mut self, _: u64) -> Res<()> { Ok(()) }
+        fn cov(&mut self, _: &str) -> Res<()> { Ok(()) }
+        fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Res<()> {
+            out.clear(); out.try_extend_from_slice(path).map_err(Fail::Mem)
+        }
+        fn poll_yield(&mut self) -> bool {
+            self.polls += 1;
+            if self.polls % 7 == 0 { self.yields += 1; true } else { false }
+        }
+    }
+
+    fn parse_test_prog(budget: &Budget, src: &[u8]) -> Result<Program, &'static str> {
+        let caps = super::super::Caps::roomy();
+        let mut prog = Program::empty(budget);
+        super::super::parse_program(src, budget, &caps, &mut prog, &mut |_| Ok(()))
+            .map_err(|_| "parse")?;
+        Ok(prog)
+    }
+
+    #[test]
+    fn pump_suspends_inside_loops_snapshot_and_delete() -> Result<(), &'static str> {
+        let cases: &[(&[u8], &[u8], u64)] = &[
+            (b"BEGIN { for(i=0;i<100000;i++); print i }", b"100000\n", 1000),
+            (b"BEGIN { for(j=0;j<1000;j++) a[j]=j; s=0; for(k in a) s+=a[k]; delete a; print s, (\"0\" in a) }", b"499500 0\n", 50),
+        ];
+        for &(src, want, min_yields) in cases {
+            let budget = crate::mem::Budget::root(crate::mem::LimitId::HEADROOM, 1 << 30).map_err(|_| "budget")?;
+            let prog = parse_test_prog(&budget, src)?;
+            let env = Env::new_in(&budget);
+            let mut st = State::idle(&budget);
+            st.init(&prog, &[], &env, RunLimits::default()).map_err(|_| "init")?;
+            let mut runner = YieldRunner { polls: 0, yields: 0 };
+            let mut guard = 0u64;
+            loop {
+                guard += 1;
+                if guard > 20_000_000 { return Err("pump did not finish"); }
+                match st.run_blocks(&prog, prog.begins.as_slice(), &mut runner, false).map_err(|_| "run")? {
+                    RunOut::Done => break,
+                    RunOut::Yield => {}
+                }
+            }
+            if st.out.as_slice() != want { return Err("unexpected output"); }
+            if runner.yields <= min_yields { return Err("pump barely suspended inside the operations"); }
+            if !st.ctrl.is_empty() { return Err("control stack not empty after completion"); }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn counter_overwrite_keeps_the_string_pool_bounded() -> Result<(), &'static str> {
+        let budget = crate::mem::Budget::root(crate::mem::LimitId::HEADROOM, 1 << 30).map_err(|_| "budget")?;
+        let prog = parse_test_prog(&budget, b"{ NR=$1; FNR=$1 }")?;
+        let env = Env::new_in(&budget);
+        let mut st = State::idle(&budget);
+        st.init(&prog, &[], &env, RunLimits::default()).map_err(|_| "init")?;
+        let mut noop = NoopRunner;
+        let line = [b'x'; 200];
+        for name in [b"a".as_slice(), b"b".as_slice()] {
+            st.set_filename(name).map_err(|_| "filename")?;
+            for _ in 0..5000 {
+                let mut out = st.step_record(&prog, &line, &mut noop, false).map_err(|_| "record")?;
+                while matches!(out, RunOut::Yield) {
+                    out = st.resume_record(&prog, &mut noop, false).map_err(|_| "resume")?;
+                }
+            }
+        }
+        if st.str_pool.len() > 64 { return Err("string pool grew over counter overwrites"); }
+        Ok(())
+    }
 }

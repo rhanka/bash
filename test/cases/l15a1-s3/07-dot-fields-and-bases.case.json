@@ -1,0 +1,54 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s3/07-dot-fields-and-bases",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c .a",
+      "stdin": "{\"a\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.\"a-b\"'",
+      "stdin": "{\"a-b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c .if",
+      "stdin": "{\"if\":3}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c .missing",
+      "stdin": "{\"a\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. x'",
+      "stdin": "{\"x\":9}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c .a",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c .a",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c .a",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c .__proto__",
+      "stdin": "{\"__proto__\":1}"
+    }
+  ],
+  "title": "Dot field chains: adjacency, keyword and quoted names, own-key lookup and base types"
+}

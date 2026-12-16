@@ -1,0 +1,13 @@
+{
+  "env": { "TZ": "UTC" },
+  "id": "l15a1-s1/01-primitives-and-roots",
+  "steps": [
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "12true" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "{}[]" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "null true 1.5 -2e3 \"x\"\n[1,{\"a\":2}]\n" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "{\"a\":1,\"a\":2,\"b\":3}" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "{\"2\":\"a\",\"1\":\"b\",\"10\":\"c\",\"x\":\"d\"}" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "" }
+  ],
+  "title": "JSON identity on primitive roots, adjacent roots and repeated or numeric-looking keys"
+}

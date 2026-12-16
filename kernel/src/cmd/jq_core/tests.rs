@@ -1,0 +1,671 @@
+//! Native proof of S1, S2 and S3a: the recorded oracle cases replayed through the decoder, the writer,
+//! the query lexer and parser, the value model, the selectors that take no key, the renderer styles and
+//! the typed limits of §7.
+use super::value::{text_cmp, Value, Values};
+use super::{parse, Caps, Eval, JsonMode, Meter, Next, QueryFail, Reader, Style, Writer};
+use crate::fiber::Fail;
+use crate::limits::Resolved;
+use crate::mem::{Budget, KChunks, KVec, LimitId};
+use std::{fs, vec::Vec};
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s1");
+const S2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s2");
+
+/// The failure of one test, printed by the harness; no panic site is added (R4).
+#[derive(Debug)]
+struct Bad(String);
+type T = Result<(), Bad>;
+
+fn bad(what: impl Into<String>) -> Bad {
+    Bad(what.into())
+}
+
+fn ok(cond: bool, what: &str) -> T {
+    if cond {
+        Ok(())
+    } else {
+        Err(bad(what))
+    }
+}
+
+fn budget() -> Result<Budget, Bad> {
+    crate::mem::testing::reset(1 << 30);
+    Budget::root(LimitId(40), 1 << 40).map_err(|_| bad("root budget"))
+}
+
+/// The default limits, with the named `(name, value)` overrides of §7.
+fn caps(set: &[(&str, u64)]) -> Caps {
+    let mut limits = Resolved::of_profile(0);
+    for (name, value) in set {
+        limits.set(name, *value);
+    }
+    Caps::of_limits(&limits)
+}
+
+/// Decodes every root of `src`.
+fn run(src: &[u8], mode: JsonMode, caps: Caps) -> Result<(Values, Vec<Value>), QueryFail> {
+    let budget = budget().map_err(|_| QueryFail::Fail(Fail::Mem(crate::mem::MemError::Ceiling)))?;
+    let mut values = Values::new_in(&budget);
+    let mut meter = Meter::new(caps, &budget);
+    let mut reader = Reader::new(src, mode, &budget)?;
+    let mut roots = Vec::new();
+    loop {
+        match reader.next(&mut values, &mut meter)? {
+            Next::Item(value) => roots.push(value),
+            Next::End => return Ok((values, roots)),
+        }
+    }
+}
+
+fn decode(src: &[u8]) -> Result<(Values, Vec<Value>), Bad> {
+    run(src, JsonMode::Stream, caps(&[])).map_err(|_| bad("decode"))
+}
+
+fn keys_of(values: &Values, value: Value) -> Result<Vec<Vec<u8>>, Bad> {
+    let Value::Object(id) = value else { return Err(bad("not an object")) };
+    let mut keys = KVec::new_in(values.budget());
+    let mut meter = Meter::new(caps(&[]), values.budget());
+    values.keys_in_order(id, &mut keys, &mut meter).map_err(|_| bad("keys"))?;
+    Ok(keys.as_slice().iter().map(|k| values.text(*k).to_vec()).collect())
+}
+
+/// The first element of an array value, or the text of a text value.
+fn first(values: &Values, value: Value) -> Result<Value, Bad> {
+    match value {
+        Value::Array(id) => values.array(id).first().copied().ok_or_else(|| bad("empty array")),
+        _ => Err(bad("not an array")),
+    }
+}
+
+/// A recorded case or snapshot document, decoded by the decoder under test.
+struct Doc {
+    values: Values,
+    root: Value,
+}
+
+impl Doc {
+    fn load(path: &str) -> Result<Doc, Bad> {
+        let raw = fs::read(path).map_err(|_| bad(format!("read {path}")))?;
+        let budget = budget()?;
+        let mut values = Values::new_in(&budget);
+        let mut meter = Meter::new(caps(&[]), &budget);
+        let mut reader = Reader::new(&raw, JsonMode::Single, &budget).map_err(|_| bad(format!("decode {path}")))?;
+        match reader.next(&mut values, &mut meter) {
+            Ok(Next::Item(root)) => Ok(Doc { values, root }),
+            _ => Err(bad(format!("decode {path}"))),
+        }
+    }
+
+    fn field(&mut self, value: Value, name: &str) -> Option<Value> {
+        let Value::Object(id) = value else { return None };
+        let key = self.values.try_text(name.as_bytes(), name.len() as u32).ok()?;
+        self.values.object_get(id, key)
+    }
+
+    fn text(&self, value: Value) -> Option<Vec<u8>> {
+        match value {
+            Value::Text(id) => Some(self.values.text(id).to_vec()),
+            _ => None,
+        }
+    }
+
+    fn list(&mut self, name: &str) -> Result<Vec<Value>, Bad> {
+        let Some(Value::Array(id)) = self.field(self.root, name) else { return Err(bad("missing array")) };
+        Ok(self.values.array(id).to_vec())
+    }
+}
+
+#[test]
+fn recorded_cases_replay() -> T {
+    for case in ["01-primitives-and-roots", "02-stream-errors", "03-strings-and-unicode"] {
+        replay(case)?;
+    }
+    Ok(())
+}
+
+fn replay(case: &str) -> T {
+    let mut cases = Doc::load(&format!("{DIR}/{case}.case.json"))?;
+    let mut snaps = Doc::load(&format!("{DIR}/{case}.snap.json"))?;
+    let steps = cases.list("steps")?;
+    let recorded = snaps.list("steps")?;
+    if steps.len() != recorded.len() || steps.is_empty() {
+        return Err(bad(format!("{case}: step count")));
+    }
+    for (index, (step, snap)) in steps.iter().zip(recorded.iter()).enumerate() {
+        let stdin = cases.field(*step, "stdin").and_then(|v| cases.text(v)).unwrap_or_default();
+        let stderr = snaps.field(*snap, "stderr").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let stdout = snaps.field(*snap, "stdout").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let got = match run(&stdin, JsonMode::Stream, caps(&[])) {
+            Ok((_, roots)) => Ok(roots.len()),
+            Err(QueryFail::Parse(text)) => Err(text.as_slice().to_vec()),
+            Err(_) => return Err(bad(format!("{case} step {index}: non-parse failure"))),
+        };
+        if stderr.is_empty() {
+            ok(got == Ok(stdout.iter().filter(|&&b| b == b'\n').count()), &format!("{case} step {index}: roots"))?;
+            continue;
+        }
+        let detail = stderr.strip_prefix(b"jq: parse error: ").and_then(|s| s.strip_suffix(b"\n")).unwrap_or(&[]);
+        ok(got == Err(detail.to_vec()), &format!("{case} step {index}: diagnostic"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn values_and_order() -> T {
+    let (_values, roots) = decode(b"12true")?;
+    ok(roots == [Value::Num(12.0), Value::Bool(true)], "adjacent roots")?;
+    let (_values, roots) = decode(b"null true 1.5 -2e3 \"x\"\n[1,{\"a\":2}]\n")?;
+    let kinds = [Value::Null, Value::Bool(true), Value::Num(1.5), Value::Num(-2000.0)];
+    ok(roots.len() == 6 && roots[..4] == kinds, "multiline primitive roots")?;
+    ok(matches!(roots[4], Value::Text(_)) && matches!(roots[5], Value::Array(_)), "text and container roots")?;
+    let (values, roots) = decode(b"{\"2\":\"a\",\"1\":\"b\",\"10\":\"c\",\"x\":\"d\"}")?;
+    ok(keys_of(&values, roots[0])? == [b"1".to_vec(), b"2".to_vec(), b"10".to_vec(), b"x".to_vec()], "index keys first")?;
+    let (mut values, roots) = decode(b"{\"a\":1,\"a\":2,\"b\":3}")?;
+    ok(keys_of(&values, roots[0])? == [b"a".to_vec(), b"b".to_vec()], "replacement keeps the position")?;
+    let key = values.try_text(b"a", 1).map_err(|_| bad("key"))?;
+    let Value::Object(id) = roots[0] else { return Err(bad("object")) };
+    ok(values.object_get(id, key) == Some(Value::Num(2.0)), "later duplicate wins")?;
+    Ok(())
+}
+
+#[test]
+fn text_payloads() -> T {
+    let (values, roots) = decode("[\"😀\"]".as_bytes())?;
+    let inner = first(&values, roots[0])?;
+    let Value::Text(text) = inner else { return Err(bad("text")) };
+    ok(values.units(text) == 2 && values.text(text).len() == 4, "astral pair is two units")?;
+    let (values, roots) = decode(b"[\"\\ud83d\"]")?;
+    let Value::Text(text) = first(&values, roots[0])? else { return Err(bad("text")) };
+    ok(values.text(text) == [0xED, 0xA0, 0xBD] && values.units(text) == 1, "isolated surrogate is reversible")?;
+    // Invalid UTF-8 makes the whole source Latin-1 (§5.2).
+    let (values, roots) = decode(&[b'[', b'"', 0xE9, b'"', b']'])?;
+    let Value::Text(text) = first(&values, roots[0])? else { return Err(bad("text")) };
+    ok(values.text(text) == [0xC3, 0xA9], "latin-1 source")?;
+    let (values, roots) = decode(b"[\"a\",\"a\"]")?;
+    let Value::Array(id) = roots[0] else { return Err(bad("array")) };
+    ok(values.array(id)[0] == values.array(id)[1], "equal texts share one payload")?;
+    Ok(())
+}
+
+/// The `jq: parse error:` detail of `src`, without the command-layer prefix and newline.
+fn parse_error(src: &[u8]) -> Result<Vec<u8>, Bad> {
+    match run(src, JsonMode::Stream, caps(&[])) {
+        Err(QueryFail::Parse(text)) => Ok(text.as_slice().to_vec()),
+        _ => Err(bad("no parse error")),
+    }
+}
+
+#[test]
+fn stream_diagnostics() -> T {
+    let cases: [(&[u8], &[u8]); 9] = [
+        (b"01", b"Unexpected number in JSON at position 1 (line 1 column 2)"),
+        (b"1.", b"Unterminated fractional number in JSON at position 2 (line 1 column 3)"),
+        (b"1e", b"Exponent part is missing a number in JSON at position 2 (line 1 column 3)"),
+        (b"1-2", b"Unexpected non-whitespace character after JSON at position 1 (line 1 column 2)"),
+        (b"+1", b"Invalid JSON at position 0: unexpected '+1'"),
+        (b"1,2", b"Invalid JSON at position 1: unexpected ',2'"),
+        (b"1\nz abc", b"Invalid JSON at position 2: unexpected 'z'"),
+        // The ten-unit boundary counts UTF-16 units and may cut an astral scalar in two (just-bash
+        // keeps the lone high surrogate; a whole pair at unit eight stays whole).
+        (b"zzzzzzzzz\xF0\x9F\x98\x80zz", b"Invalid JSON at position 0: unexpected 'zzzzzzzzz\xED\xA0\xBD'"),
+        (b"zzzzzzzz\xF0\x9F\x98\x80zz", b"Invalid JSON at position 0: unexpected 'zzzzzzzz\xF0\x9F\x98\x80'"),
+    ];
+    for (src, want) in cases {
+        ok(parse_error(src)?.as_slice() == want, "recorded diagnostic")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn index_order_is_sorted_and_metered() -> T {
+    let mut src = Vec::from(*b"{");
+    for n in (0..4_096).rev() {
+        src.extend_from_slice(format!("\"{n}\":0,").as_bytes());
+    }
+    src.extend_from_slice(b"\"x\":0}");
+    let (values, roots) = decode(&src)?;
+    let keys = keys_of(&values, roots[0])?;
+    ok(keys.len() == 4_097 && keys[0] == b"0" && keys[4_095] == b"4095" && keys[4_096] == b"x", "reverse keys")?;
+    let Value::Object(id) = roots[0] else { return Err(bad("object")) };
+    let mut keys = KVec::new_in(values.budget());
+    let mut meter = Meter::new(caps(&[("maxWorkUnits", 1_000)]), values.budget());
+    match values.keys_in_order(id, &mut keys, &mut meter) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit.to_string() == "maxWorkUnits", "sort work"),
+        _ => Err(bad("the sort is not metered")),
+    }
+}
+
+fn limit_name(src: &[u8], mode: JsonMode, name: &str, cap: u64) -> Result<String, Bad> {
+    match run(src, mode, caps(&[(name, cap)])) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => Ok(limit.to_string()),
+        Err(QueryFail::Fail(Fail::RawLimit { limit, .. })) => Ok(limit.to_string()),
+        _ => Err(bad(format!("{name}: no typed limit"))),
+    }
+}
+
+#[test]
+fn typed_limits_and_modes() -> T {
+    ok(limit_name(b"[[[1]]]", JsonMode::Stream, "maxQueryDepth", 2)? == "maxQueryDepth", "depth")?;
+    ok(limit_name(b"[1,2,3]", JsonMode::Stream, "maxQueryElements", 2)? == "maxQueryElements", "elements")?;
+    ok(limit_name(b"[1,2,3]", JsonMode::Stream, "maxArrayElements", 2)? == "maxArrayElements", "array")?;
+    ok(limit_name(b"\"abc\"", JsonMode::Stream, "maxStringLength", 2)? == "maxStringLength", "string")?;
+    ok(limit_name(b"[1,2,3]", JsonMode::Stream, "maxWorkUnits", 0)? == "maxWorkUnits", "work")?;
+    // The scan of an unclosed root is charged as well, so depth refuses it too (§7).
+    ok(limit_name(b"[[[", JsonMode::Stream, "maxQueryDepth", 2)? == "maxQueryDepth", "unclosed")?;
+    let caps = caps(&[]);
+    ok(run(b"  1  ", JsonMode::Single, caps).is_ok(), "outer whitespace")?;
+    match run(b"1 2", JsonMode::Single, caps) {
+        Err(QueryFail::Parse(text)) => ok(text.as_slice() == b"Unexpected non-whitespace character after JSON at position 2", "trailing root"),
+        _ => Err(bad("two roots accepted")),
+    }
+}
+
+#[test]
+fn nesting_is_iterative() -> T {
+    let mut src = Vec::new();
+    for _ in 0..20_000 {
+        src.push(b'[');
+    }
+    src.push(b'1');
+    for _ in 0..20_000 {
+        src.push(b']');
+    }
+    let (values, roots) = run(&src, JsonMode::Stream, caps(&[("maxQueryDepth", 50_000)])).map_err(|_| bad("deep"))?;
+    let (mut depth, mut value) = (0, roots[0]);
+    while let Value::Array(id) = value {
+        depth += 1;
+        value = values.array(id)[0];
+    }
+    ok(depth == 20_000 && value == Value::Num(1.0), "deep value decodes and walks")
+}
+
+/// The style of one recorded `jq` step of this slice: `.` and the flags of §5.1 in use, as bundles or
+/// long forms.
+fn style_of(script: &str) -> Result<Style, Bad> {
+    let mut style = Style::default();
+    let mut filter = false;
+    for word in script.split(' ').filter(|w| !w.is_empty()) {
+        if word == "jq" {
+            continue;
+        }
+        if word == "." {
+            filter = true;
+            continue;
+        }
+        if word == "--tab" {
+            style.tab = true;
+            continue;
+        }
+        let Some(bundle) = word.strip_prefix('-').filter(|b| !b.is_empty() && !b.starts_with('-')) else {
+            return Err(bad(format!("unsupported step word {word}")));
+        };
+        for flag in bundle.chars() {
+            match flag {
+                'c' => style.compact = true,
+                'r' => style.raw = true,
+                'j' => style.join = true,
+                'S' => style.sort = true,
+                _ => return Err(bad(format!("unsupported flag {flag}"))),
+            }
+        }
+    }
+    if !filter {
+        return Err(bad(format!("no filter in {script}")));
+    }
+    Ok(style)
+}
+
+/// Reads and clears the staged bytes of `out`.
+fn drain(out: &mut KChunks, into: &mut Vec<u8>) {
+    let mut buf = vec![0u8; out.len() as usize];
+    let got = out.read_at(0, &mut buf);
+    into.extend_from_slice(buf.get(..got).unwrap_or_default());
+    out.clear();
+}
+
+/// Every root rendered with `style`, collecting the pieces a caller would flush. Returns the bytes and
+/// the largest piece staged between two yields.
+fn render(values: &Values, roots: &[Value], style: Style, caps: Caps) -> Result<(Vec<u8>, u64), QueryFail> {
+    let budget = values.budget();
+    let mut out = KChunks::new_in(budget);
+    let mut meter = Meter::new(caps, budget);
+    let mut writer = Writer::new(style, budget);
+    let (mut bytes, mut staged) = (Vec::new(), 0u64);
+    for root in roots {
+        loop {
+            match writer.poll(*root, values, &mut meter, &mut out)? {
+                Next::Item(()) => {
+                    staged = staged.max(out.len());
+                    drain(&mut out, &mut bytes);
+                }
+                Next::End => {
+                    staged = staged.max(out.len());
+                    drain(&mut out, &mut bytes);
+                    break;
+                }
+            }
+        }
+    }
+    Ok((bytes, staged))
+}
+
+/// The rendered bytes of a decoded source with `style`.
+fn rendered(src: &[u8], style: Style) -> Result<Vec<u8>, Bad> {
+    let (values, roots) = decode(src)?;
+    render(&values, &roots, style, caps(&[])).map(|(bytes, _)| bytes).map_err(|_| bad("render"))
+}
+
+fn compact() -> Style {
+    Style { compact: true, ..Style::default() }
+}
+
+#[test]
+fn recorded_render_cases_replay() -> T {
+    for case in ["04-render-json-and-numbers", "05-render-options-and-order", "05b-control-escapes-and-inline-containers"] {
+        replay_render(case)?;
+    }
+    Ok(())
+}
+
+/// Replays one S2 case: every step's stdin is rendered with the flags of its script and compared to the
+/// recorded stdout byte for byte.
+fn replay_render(case: &str) -> T {
+    let mut cases = Doc::load(&format!("{S2}/{case}.case.json"))?;
+    let mut snaps = Doc::load(&format!("{S2}/{case}.snap.json"))?;
+    let steps = cases.list("steps")?;
+    let recorded = snaps.list("steps")?;
+    if steps.len() != recorded.len() || steps.is_empty() {
+        return Err(bad(format!("{case}: step count")));
+    }
+    for (index, (step, snap)) in steps.iter().zip(recorded.iter()).enumerate() {
+        let script = cases.field(*step, "script").and_then(|v| cases.text(v)).unwrap_or_default();
+        let stdin = cases.field(*step, "stdin").and_then(|v| cases.text(v)).unwrap_or_default();
+        let want = snaps.field(*snap, "stdout").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let stderr = snaps.field(*snap, "stderr").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let style = style_of(&std::str::from_utf8(&script).unwrap_or_default())?;
+        ok(stderr.is_empty(), &format!("{case} step {index}: recorded stderr"))?;
+        let (values, roots) = run(&stdin, JsonMode::Stream, caps(&[])).map_err(|_| bad(format!("{case} step {index}: decode")))?;
+        let (got, _) = render(&values, &roots, style, caps(&[])).map_err(|_| bad(format!("{case} step {index}: render")))?;
+        ok(got == want, &format!("{case} step {index}: {:?} != {:?}", show(&got), show(&want)))?;
+    }
+    Ok(())
+}
+
+/// The first bytes of a mismatch, for a test message.
+fn show(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes.get(..160).unwrap_or(bytes)).into_owned()
+}
+
+#[test]
+fn json_styles() -> T {
+    let src = b"{\"b\":[1,2],\"a\":{\"d\":[]},\"z\":\"x\"}";
+    ok(rendered(src, Style::default())? == b"{\n  \"b\": [\n    1,\n    2\n  ],\n  \"a\": {\n    \"d\": []\n  },\n  \"z\": \"x\"\n}\n", "pretty")?;
+    ok(rendered(src, compact())? == b"{\"b\":[1,2],\"a\":{\"d\":[]},\"z\":\"x\"}\n", "compact")?;
+    let tab = Style { tab: true, ..Style::default() };
+    ok(rendered(b"{\"a\":[1]}", tab)? == b"{\n\t\"a\": [\n\t\t1\n\t]\n}\n", "tab indent")?;
+    ok(rendered(b"{\"a\":[1]}", Style { tab: true, compact: true, ..Style::default() })? == b"{\"a\":[1]}\n", "compact beats tab")?;
+    let sorted = Style { sort: true, compact: true, ..Style::default() };
+    ok(rendered(b"{\"b\":1,\"A\":2,\"10\":3,\"9\":4}", sorted)? == b"{\"10\":3,\"9\":4,\"A\":2,\"b\":1}\n", "sorted keys")?;
+    ok(rendered(b"[[],{},[[]]]", compact())? == b"[[],{},[[]]]\n", "inline empty containers")?;
+    ok(rendered(b"null true 1.5 -0 1e21", compact())? == b"null\ntrue\n1.5\n0\n1e+21\n", "scalar spelling")?;
+    ok(rendered(b"[1e400,-1e400]", compact())? == b"[null,null]\n", "nonfinite is null")?;
+    Ok(())
+}
+
+#[test]
+fn raw_and_join_framing() -> T {
+    let raw = Style { raw: true, ..Style::default() };
+    ok(rendered(b"\"a\\nb\\u0000c\"", raw)? == b"a\nb\x00c\n", "raw keeps the bytes")?;
+    ok(rendered(b"[1,\"two\"]", raw)? == b"[\n  1,\n  \"two\"\n]\n", "containers stay JSON")?;
+    let join = Style { join: true, compact: true, ..Style::default() };
+    ok(rendered(b"1 2.5 true", join)? == b"12.5true", "join drops the result LF")?;
+    let both = Style { raw: true, join: true, ..Style::default() };
+    ok(rendered(b"\"a\" \"b\"", both)? == b"ab", "raw and join")?;
+    ok(rendered(b"\"\"", raw)? == b"\n", "an empty raw string is its LF")?;
+    Ok(())
+}
+
+#[test]
+fn escapes_and_order() -> T {
+    ok(rendered(b"\"\\u0000\\u0001\\b\\f\\n\\r\\t\\u007f\\\"\\\\/\"", compact())? == b"\"\\u0000\\u0001\\b\\f\\n\\r\\t\x7f\\\"\\\\/\"\n", "escape table")?;
+    ok(rendered("\"caf\u{e9} \u{1f600}\"".as_bytes(), compact())? == "\"caf\u{e9} \u{1f600}\"\n".as_bytes(), "valid Unicode stays literal")?;
+    ok(rendered(b"\"\\ud83d\"", compact())? == b"\"\\ud83d\"\n", "isolated surrogate is an ASCII escape")?;
+    ok(rendered(b"\"\\ud83d\"", Style { raw: true, ..Style::default() })? == [0xEF, 0xBF, 0xBD, b'\n'], "raw surrogate is U+FFFD")?;
+    ok(text_cmp(b"a", b"ab") == core::cmp::Ordering::Less, "prefix sorts first")?;
+    let astral = "\u{1f600}".as_bytes();
+    let private = "\u{e000}".as_bytes();
+    ok(text_cmp(astral, private) == core::cmp::Ordering::Less, "UTF-16 units order an astral pair before U+E000")?;
+    ok(text_cmp(b"10", b"9") == core::cmp::Ordering::Less, "keys compare as text")?;
+    let (values, roots) = decode(b"{\"2\":\"a\",\"1\":\"b\",\"x\":\"c\"}")?;
+    let Value::Object(id) = roots[0] else { return Err(bad("object")) };
+    let mut keys = KVec::new_in(values.budget());
+    let mut meter = Meter::new(caps(&[]), values.budget());
+    values.keys_view(id, true, &mut keys, &mut meter).map_err(|_| bad("keys"))?;
+    let sorted: Vec<Vec<u8>> = keys.as_slice().iter().map(|k| values.text(*k).to_vec()).collect();
+    ok(sorted == [b"1".to_vec(), b"2".to_vec(), b"x".to_vec()], "sorted view of index keys")?;
+    // The `-S` sort reserves its comparisons, so a crafted object meets `maxWorkUnits` (§7).
+    let mut tight = Meter::new(caps(&[("maxWorkUnits", 1)]), values.budget());
+    match values.keys_view(id, true, &mut keys, &mut tight) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == "maxWorkUnits", "sorted work")?,
+        _ => return Err(bad("the -S sort is not metered")),
+    }
+    Ok(())
+}
+
+#[test]
+fn rendering_is_iterative_and_bounded() -> T {
+    let mut src = Vec::new();
+    src.push(b'[');
+    for _ in 0..20_000 {
+        src.extend_from_slice(b"[");
+    }
+    src.extend_from_slice(b"1");
+    for _ in 0..20_000 {
+        src.extend_from_slice(b"]");
+    }
+    src.push(b']');
+    let (values, roots) = run(&src, JsonMode::Stream, caps(&[("maxQueryDepth", 50_000)])).map_err(|_| bad("deep"))?;
+    let (bytes, _) = render(&values, &roots, compact(), caps(&[("maxQueryDepth", 50_000)])).map_err(|_| bad("deep render"))?;
+    ok(bytes.len() == 40_004 && bytes.first() == Some(&b'[') && bytes.last() == Some(&b'\n'), "deep value renders iteratively")?;
+    // A payload longer than one piece yields to the caller and never stages more than one stage plus a piece.
+    let mut long = Vec::new();
+    long.push(b'"');
+    long.extend(std::iter::repeat(b'x').take(40_000));
+    long.push(b'"');
+    let (values, roots) = decode(&long)?;
+    let (bytes, staged) = render(&values, &roots, compact(), caps(&[])).map_err(|_| bad("long render"))?;
+    ok(bytes.len() == 40_003 && staged <= 8_192 + 512, "bounded staging")?;
+    // An object key is spelled in the same bounded pieces, one poll at a time.
+    let mut object = Vec::from(*b"{\"");
+    object.extend(std::iter::repeat(b'x').take(40_000));
+    object.extend_from_slice(b"\":1}");
+    let (values, roots) = decode(&object)?;
+    let (bytes, staged) = render(&values, &roots, compact(), caps(&[])).map_err(|_| bad("long key"))?;
+    ok(bytes.len() == 40_007 && bytes.first() == Some(&b'{') && bytes.get(2) == Some(&b'x'), "bounded key")?;
+    ok(staged <= 8_192 + 512, "key staging is bounded")?;
+    Ok(())
+}
+
+#[test]
+fn render_limits_are_typed() -> T {
+    let (values, roots) = decode(b"[\"abcdef\",1]")?;
+    for (name, cap, want) in [("maxOutputSize", 8u64, "maxOutputSize"), ("maxWorkUnits", 0, "maxWorkUnits")] {
+        let got = render(&values, &roots, compact(), caps(&[(name, cap)]));
+        match got {
+            Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == want, name)?,
+            _ => return Err(bad(format!("{name}: no typed limit"))),
+        }
+    }
+    // A refused append stages nothing: the cap is checked on the length it would reach (§7).
+    let budget = values.budget();
+    let mut out = KChunks::new_in(budget);
+    let mut meter = Meter::new(caps(&[("maxOutputSize", 4)]), budget);
+    ok(super::emit::put(&mut out, &mut meter, b"12345").is_err() && out.len() == 0, "no staged overflow")?;
+    Ok(())
+}
+
+/// The S3a recorded cases: the query grammar, the dot fields and the traversal orders.
+const S3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s3");
+
+/// One recorded `jq` script as a shell word list: single quotes group, spaces separate.
+fn jq_words(script: &[u8]) -> Vec<Vec<u8>> {
+    let (mut words, mut quoted) = (vec![Vec::new()], false);
+    for &byte in script {
+        match byte {
+            b'\'' => quoted = !quoted,
+            b' ' if !quoted => words.push(Vec::new()),
+            _ => if let Some(word) = words.last_mut() { word.push(byte) },
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    words
+}
+
+/// The style and the filter of one recorded `jq` step.
+fn jq_step(script: &[u8]) -> Result<(Style, Vec<u8>), Bad> {
+    let (mut style, mut filter) = (Style::default(), None);
+    for word in jq_words(script).iter().skip(1) {
+        if word.len() > 1 && word[0] == b'-' && word != b"--tab" {
+            for flag in word.iter().skip(1) {
+                match flag {
+                    b'c' => style.compact = true,
+                    b'r' => style.raw = true,
+                    b'j' => style.join = true,
+                    b'S' => style.sort = true,
+                    _ => return Err(bad(format!("unsupported flag {flag}"))),
+                }
+            }
+        } else if word == b"--tab" {
+            style.tab = true;
+        } else if filter.is_none() {
+            filter = Some(word.clone());
+        } else {
+            return Err(bad(format!("two filters in {}", show(script))));
+        }
+    }
+    Ok((style, filter.unwrap_or_default()))
+}
+
+/// Every result of `filter` on the roots of `src`, rendered with `style`.
+fn query_bytes(src: &[u8], filter: &[u8], style: Style) -> Result<Vec<u8>, QueryFail> {
+    let (mut values, roots) = run(src, JsonMode::Stream, caps(&[]))?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(caps(&[]), &budget);
+    let program = parse(filter, &mut values, &mut meter)?;
+    let mut eval = Eval::new(&budget);
+    let mut bytes = Vec::new();
+    for root in roots {
+        for value in eval.run(&program, program.root, root, &mut values, &mut meter)?.as_slice() {
+            bytes.extend_from_slice(&render(&values, &[*value], style, caps(&[]))?.0);
+        }
+    }
+    Ok(bytes)
+}
+
+#[test]
+fn recorded_query_cases_replay() -> T {
+    for case in [
+        "06-grammar-and-error-offsets",
+        "07-dot-fields-and-bases",
+        "10-iterate-and-recurse",
+        "11-signs-and-escaped-scalars",
+    ] {
+        replay_query(case)?;
+    }
+    Ok(())
+}
+
+/// Replays one S3 case: each step's stdin goes through the filter and the flags of its script and the
+/// bytes, the diagnostic and the status must match the recording.
+fn replay_query(case: &str) -> T {
+    let mut cases = Doc::load(&format!("{S3}/{case}.case.json"))?;
+    let mut snaps = Doc::load(&format!("{S3}/{case}.snap.json"))?;
+    let steps = cases.list("steps")?;
+    let recorded = snaps.list("steps")?;
+    if steps.len() != recorded.len() || steps.is_empty() {
+        return Err(bad(format!("{case}: step count")));
+    }
+    for (index, (step, snap)) in steps.iter().zip(recorded.iter()).enumerate() {
+        let script = cases.field(*step, "script").and_then(|v| cases.text(v)).unwrap_or_default();
+        let stdin = cases.field(*step, "stdin").and_then(|v| cases.text(v)).unwrap_or_default();
+        let want = snaps.field(*snap, "stdout").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let stderr = snaps.field(*snap, "stderr").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let status = match snaps.field(*snap, "exitCode") {
+            Some(Value::Num(code)) => code as i32,
+            _ => -1,
+        };
+        let at = format!("{case} step {index}");
+        let (style, filter) = jq_step(&script)?;
+        match query_bytes(&stdin, &filter, style) {
+            Ok(bytes) => {
+                ok(bytes == want, &format!("{at}: {} != {}", show(&bytes), show(&want)))?;
+                ok(stderr.is_empty() && status == 0, &format!("{at}: recorded failure"))?;
+            }
+            Err(QueryFail::Parse(detail)) => {
+                let mut expected = b"jq: parse error: ".to_vec();
+                expected.extend_from_slice(detail.as_slice());
+                expected.push(b'\n');
+                ok(stderr == expected, &format!("{at}: {} != {}", show(&stderr), show(&expected)))?;
+                ok(status == 5, &format!("{at}: status {status}"))?;
+            }
+            Err(_) => return Err(bad(format!("{at}: terminal failure"))),
+        }
+    }
+    Ok(())
+}
+
+/// The diagnostic text of one query over `src`, or the bytes it printed.
+fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
+    query_bytes(src, filter, compact()).map_err(|fail| match fail {
+        QueryFail::Parse(detail) => detail.as_slice().to_vec(),
+        _ => b"<failure>".to_vec(),
+    })
+}
+
+#[test]
+fn query_fields_and_traversal() -> T {
+    ok(query_of(b"5", b".a") == Err(b"Cannot index number with string \"a\"".to_vec()), "field on a number")?;
+    ok(query_of(b"[[1]]", b".a") == Err(b"Cannot index array with string \"a\"".to_vec()), "field on an array")?;
+    ok(query_of(b"{\"a\":{\"b\":[1,2]}}", b".a.b") == Ok(b"[1,2]\n".to_vec()), "field chain")?;
+    ok(query_of(b"{\"a\":[1,2]}", b".a[]") == Ok(b"1\n2\n".to_vec()), "iterate after a field")?;
+    ok(query_of(b"5", b".[]") == Ok(Vec::new()), "iteration of a scalar is empty")?;
+    ok(query_of(b"{\"2\":\"a\",\"1\":\"b\"}", b"..") == Ok(b"{\"1\":\"b\",\"2\":\"a\"}\n\"b\"\n\"a\"\n".to_vec()), "preorder")?;
+    ok(query_of(b"[1]", b".[0]") == Err(b"Unexpected token RBRACKET at position 3".to_vec()), "a bracket key is S3b")?;
+    ok(query_of(b"1", b"1e+") == Ok(b"null\n".to_vec()), "a malformed exponent is nonfinite")?;
+    ok(query_of(b"1", b"# only a comment") == Err(b"Unexpected token EOF at position 16".to_vec()), "comment to EOF")?;
+    Ok(())
+}
+
+#[test]
+fn query_is_iterative_and_typed() -> T {
+    let mut filter = Vec::new();
+    filter.extend(std::iter::repeat(b'(').take(20_000));
+    filter.push(b'.');
+    filter.extend(std::iter::repeat(b')').take(20_000));
+    let deep = caps(&[("maxQueryDepth", 50_000), ("maxQueryTokens", 100_000)]);
+    let (mut values, roots) = decode(b"[1]")?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(deep, &budget);
+    let program = parse(&filter, &mut values, &mut meter).map_err(|_| bad("deep parse"))?;
+    let mut eval = Eval::new(&budget);
+    let results = eval.run(&program, program.root, roots[0], &mut values, &mut meter).map_err(|_| bad("deep eval"))?;
+    ok(results.len() == 1 && results.as_slice()[0] == roots[0], "20k nested groups parse and evaluate")?;
+    for (filter, name, cap) in [(&b"."[..], "maxQueryTokens", 1u64), (b"(((1)))", "maxQueryDepth", 2)] {
+        let (mut values, _roots) = decode(b"1")?;
+        let budget = values.budget().clone();
+        let mut meter = Meter::new(caps(&[(name, cap)]), &budget);
+        match parse(filter, &mut values, &mut meter) {
+            Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == name, name)?,
+            _ => return Err(bad(format!("{name}: no typed limit"))),
+        }
+    }
+    let (mut values, roots) = decode(b"[[[1]]]")?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(caps(&[("maxJqIterations", 3)]), &budget);
+    let program = parse(b"..", &mut values, &mut meter).map_err(|_| bad("recurse parse"))?;
+    let mut eval = Eval::new(&budget);
+    match eval.run(&program, program.root, roots[0], &mut values, &mut meter) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == "maxJqIterations", "iteration"), 
+        _ => Err(bad("maxJqIterations: no typed limit")),
+    }
+}

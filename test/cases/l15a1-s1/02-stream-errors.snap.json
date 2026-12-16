@@ -1,0 +1,84 @@
+{
+  "case": "l15a1-s1/02-stream-errors",
+  "caseHash": "e4648718b9cdd33807cace96b5163d7c6824ec39f5bb6258df4fee1cca2b7090",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected number in JSON at position 1 (line 1 column 2)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unterminated fractional number in JSON at position 2 (line 1 column 3)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Exponent part is missing a number in JSON at position 2 (line 1 column 3)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected non-whitespace character after JSON at position 1 (line 1 column 2)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Invalid JSON at position 0: unexpected '+1'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Invalid JSON at position 1: unexpected ',2'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Invalid JSON at position 2: unexpected 'z'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Mismatched JSON delimiter at position 2\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected end of JSON input at position 7 (unclosed {)\n",
+      "stdout": ""
+    }
+  ]
+}

@@ -1,0 +1,88 @@
+{
+  "capture": {
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/z": "z"
+  },
+  "id": "l9a2-s7-fix/40-find-fix-diagnostics-and-depth",
+  "steps": [
+    {
+      "script": "find a -name a -o -a; echo \"s=$?\""
+    },
+    {
+      "script": "find a -name a -o \\( -name b; echo \"s=$?\""
+    },
+    {
+      "script": "find a -o -name a; echo \"s=$?\""
+    },
+    {
+      "script": "find a -a -name a; echo \"s=$?\""
+    },
+    {
+      "script": "find a \\( -name a -o; echo \"s=$?\""
+    },
+    {
+      "script": "find a \\( -name a -o -name a; echo \"s=$?\""
+    },
+    {
+      "script": "find a -name a -o \\( -name a -o -name a; echo \"s=$?\""
+    },
+    {
+      "script": "find a -name a -o \\( -a; echo \"s=$?\""
+    },
+    {
+      "script": "find a ! -o -name a; echo \"s=$?\""
+    },
+    {
+      "script": "find a -maxdepth 4294967296; echo \"s=$?\""
+    },
+    {
+      "script": "find a -maxdepth 99999999999; echo \"s=$?\""
+    },
+    {
+      "script": "find a -maxdepth 99999999999999999999999999; echo \"s=$?\""
+    },
+    {
+      "script": "find a -maxdepth 1e2; echo \"s=$?\""
+    },
+    {
+      "script": "find dir -name '-depth' -o -print; echo \"s=$?\""
+    },
+    {
+      "script": "find dir -name -maxdepth -print; echo \"s=$?\""
+    },
+    {
+      "script": "find dir -name '-maxdepth' -o -print; echo \"s=$?\""
+    },
+    {
+      "script": "find a \\( -name a -o -a; echo \"s=$?\""
+    },
+    {
+      "script": "find a \\( -o -name a; echo \"s=$?\""
+    },
+    {
+      "script": "find a -maxdepth 9007199254740991; echo \"s=$?\""
+    },
+    {
+      "script": "find a -maxdepth 9007199254740993; echo \"s=$?\""
+    },
+    {
+      "script": "find . -name -maxdepth 1 -o -print; echo \"s=$?\""
+    },
+    {
+      "script": "find . -name -mindepth 1 -o -print; echo \"s=$?\""
+    }
+  ],
+  "tags": [
+    "s7-fix",
+    "find"
+  ],
+  "title": "find fix round 1: diagnostic precedence and depth globals"
+}
