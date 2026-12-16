@@ -1,0 +1,9 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5-fix/04-counter-overwrite",
+  "steps": [
+    { "script": "awk '{ NR=$1; FNR=$1; print NR, FNR }'", "stdin": "7\n8\n9\n" },
+    { "script": "awk '{ x=$1; NR=x; print NR } END { print NR, FNR }'", "stdin": "100\n200\n300\n" }
+  ],
+  "title": "NR and FNR overwritten with field strings on every record"
+}

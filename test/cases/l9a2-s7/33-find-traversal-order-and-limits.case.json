@@ -1,0 +1,106 @@
+{
+  "capture": {
+    "coverage": true,
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/u/B": "b",
+    "/work/u/_": "u",
+    "/work/u/a": "a",
+    "/work/u/\ud800\udc00": "g",
+    "/work/u/\ue000": "e",
+    "/work/u/\ufffd": "f"
+  },
+  "id": "l9a2-s7/33-find-traversal-order-and-limits",
+  "steps": [
+    {
+      "script": "ln -s dir link"
+    },
+    {
+      "script": "find"
+    },
+    {
+      "script": "find ."
+    },
+    {
+      "script": "find . -maxdepth 1 -print0 -print"
+    },
+    {
+      "script": "find . -depth"
+    },
+    {
+      "script": "find dir -depth -mindepth 1 -maxdepth 1"
+    },
+    {
+      "script": "find . -mindepth 2 -maxdepth 2"
+    },
+    {
+      "script": "find . -type d"
+    },
+    {
+      "script": "find . -type l"
+    },
+    {
+      "script": "find . -type f -maxdepth 1"
+    },
+    {
+      "script": "find link"
+    },
+    {
+      "script": "find link/"
+    },
+    {
+      "script": "find link -maxdepth 2"
+    },
+    {
+      "script": "find . -name \".*\""
+    },
+    {
+      "script": "find . -maxdepth 1 -name \"*\""
+    },
+    {
+      "script": "find u"
+    },
+    {
+      "script": "find u -maxdepth 1 -mindepth 1"
+    },
+    {
+      "script": "find u -name \"?\""
+    },
+    {
+      "script": "find . -mindepth 1 -maxdepth 1 -type d -print"
+    },
+    {
+      "script": "find ./. -maxdepth 1"
+    },
+    {
+      "script": "find ../work -maxdepth 1 -name a"
+    },
+    {
+      "script": "find /work/dir -maxdepth 1"
+    },
+    {
+      "script": "find . -maxdepth 0 -print -print"
+    },
+    {
+      "script": "find . -depth -mindepth 1 -maxdepth 1"
+    },
+    {
+      "script": "find . -empty -maxdepth 1"
+    }
+  ],
+  "tags": [
+    "s7",
+    "find"
+  ],
+  "title": "find traversal order, depth limits, symlinks and UTF-16 sibling order"
+}

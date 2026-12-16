@@ -1,0 +1,20 @@
+{
+  "id": "l6b1-r1/exit-state",
+  "title": "Explicit completion exit reports the initial environment",
+  "cwd": "/w",
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "steps": [
+    {
+      "script": "X=outer; compgen -C 'echo $X; X=inner; echo $X; exit 3'; echo unreachable",
+      "env": {
+        "X": "initial"
+      }
+    },
+    {
+      "script": "echo ${X-unset}"
+    }
+  ]
+}

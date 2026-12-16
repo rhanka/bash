@@ -1,0 +1,17 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/39-control-at-phase-bounds",
+  "steps": [
+    { "script": "awk 'BEGIN { print \"b1\"; break; print \"b1-after\" } BEGIN { print \"b2\" }'" },
+    { "script": "awk 'BEGIN { print \"b1\"; continue; print \"b1-after\" } BEGIN { print \"b2\" }'" },
+    { "script": "awk 'BEGIN { print \"b1\"; return 7; print \"b1-after\" } BEGIN { print \"b2\" }'" },
+    { "script": "awk 'BEGIN { print \"b1\"; next; print \"b1-after\" } BEGIN { print \"b2\" } { print \"rec:\", $0 }'" , "stdin": "x\n" },
+    { "script": "awk 'BEGIN { print \"b1\"; nextfile; print \"b1-after\" } BEGIN { print \"b2\" } { print \"rec:\", $0 }'" , "stdin": "x\n" },
+    { "script": "awk '{ print \"r1:\", $0; break; print \"r1-after\" } { print \"r2:\", $0 }'", "stdin": "x\n" },
+    { "script": "awk '{ print \"r1:\", $0; continue; print \"r1-after\" } { print \"r2:\", $0 }'", "stdin": "x\n" },
+    { "script": "awk '{ print \"r1:\", $0; return; print \"r1-after\" } { print \"r2:\", $0 }'", "stdin": "x\n" },
+    { "script": "awk 'END { print \"e1\"; break; print \"e1-after\" } END { print \"e2\"; return 5; print \"e2-after\" } END { print \"e3\" }'" },
+    { "script": "awk 'END { print \"e1\"; next; print \"e1-after\" } END { print \"e2\"; nextfile; print \"e2-after\" } END { print \"e3\" }'" }
+  ],
+  "title": "break, continue, return, next, and nextfile at phase boundaries"
+}
