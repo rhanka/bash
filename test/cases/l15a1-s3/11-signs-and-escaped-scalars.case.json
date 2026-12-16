@@ -21,7 +21,17 @@
     { "replaceEnv": true, "script": "jq -c ' - -1'", "stdin": "1" },
     { "replaceEnv": true, "script": "jq -c ' (-)'", "stdin": "1" },
     { "replaceEnv": true, "script": "jq -c ' .[-]'", "stdin": "[7,8,9]" },
-    { "replaceEnv": true, "script": "jq -c ' -'", "stdin": "1" }
+    { "replaceEnv": true, "script": "jq -c ' -'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c '(-.)'", "stdin": "\"a\"" },
+    { "replaceEnv": true, "script": "jq -c '(-\"a\")'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c '(-.a)'", "stdin": "{\"a\":\"x\"}" },
+    { "replaceEnv": true, "script": "jq -c '(-(\"q\"))'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c '(-\"a\\tb\")'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c '(-.)'", "stdin": "[1,2]" },
+    { "replaceEnv": true, "script": "jq -c '(-.)'", "stdin": "{\"a\":1}" },
+    { "replaceEnv": true, "script": "jq -c '(-.)'", "stdin": "true" },
+    { "replaceEnv": true, "script": "jq -c '(-.)'", "stdin": "null" },
+    { "replaceEnv": true, "script": "jq -c '(-.)'", "stdin": "-1.5" }
   ],
-  "title": "Sign terms and escaped scalars: a sign negates the term that follows it, an escape keeps its whole scalar"
+  "title": "Sign terms and escaped scalars: a sign negates its whole term and refuses a string operand, an escape keeps its scalar"
 }

@@ -100,13 +100,9 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn peek(&self) -> Option<u8> {
-        self.src.get(self.at).copied()
-    }
+    fn peek(&self) -> Option<u8> { self.src.get(self.at).copied() }
 
-    fn peek_at(&self, ahead: usize) -> Option<u8> {
-        self.src.get(self.at.saturating_add(ahead)).copied()
-    }
+    fn peek_at(&self, ahead: usize) -> Option<u8> { self.src.get(self.at.saturating_add(ahead)).copied() }
 
     /// Steps over one scalar, counting its UTF-16 units.
     fn step(&mut self) {
@@ -268,14 +264,15 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// One open group of the parser: the token that opened it and, for a bracket, the base node.
+/// One open group of the parser: the token that opened it, its base node and the signs its level read.
 #[derive(Clone, Copy)]
 struct Frame {
     open: Tok,
     base: u32,
+    signs: u32,
 }
 
-/// The parser state: one token of lookahead, the arena, the frame stack, and the signs read so far.
+/// The parser state: one token of lookahead, the arena, the frame stack and the signs of the level.
 struct Parser<'a> {
     lex: Lexer<'a>,
     cur: Token,
@@ -287,9 +284,8 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn new(src: &'a [u8], values: &Values) -> Result<Parser<'a>, QueryFail> {
-        let mut nodes = KVec::new_in(values.budget());
+        let (mut nodes, frames) = (KVec::new_in(values.budget()), KVec::new_in(values.budget()));
         nodes.try_push(Node::Identity)?;
-        let frames = KVec::new_in(values.budget());
         Ok(Parser { lex: Lexer::new(src), cur: EOF, ahead: EOF, nodes, frames, signs: 0 })
     }
 
@@ -300,17 +296,16 @@ impl<'a> Parser<'a> {
     }
 
     fn advance(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
-        self.cur = self.ahead;
-        self.ahead = self.lex.next(values, meter)?;
+        (self.cur, self.ahead) = (self.ahead, self.lex.next(values, meter)?);
         Ok(())
     }
 
-    fn top(&self) -> Option<Frame> {
-        self.frames.as_slice().last().copied()
-    }
+    fn top(&self) -> Option<Frame> { self.frames.as_slice().last().copied() }
 
-    fn push(&mut self, frame: Frame, meter: &mut Meter) -> Result<(), QueryFail> {
+    /// Opens a group: the signs the interrupted level read wait in the frame until it closes.
+    fn push(&mut self, mut frame: Frame, meter: &mut Meter) -> Result<(), QueryFail> {
         meter.parse_depth(self.frames.len() as u64 + 1)?;
+        frame.signs = core::mem::take(&mut self.signs);
         self.frames.try_push(frame)?;
         Ok(())
     }
@@ -334,10 +329,9 @@ impl<'a> Parser<'a> {
     }
 
     fn pop(&mut self, values: &Values) -> Result<Frame, QueryFail> {
-        match self.frames.pop() {
-            Some(frame) => Ok(frame),
-            None => Err(self.error(self.cur, values)),
-        }
+        let Some(frame) = self.frames.pop() else { return Err(self.error(self.cur, values)) };
+        self.signs = frame.signs;
+        Ok(frame)
     }
 
     /// `Unexpected token KIND at position P`.
@@ -372,7 +366,7 @@ impl<'a> Parser<'a> {
         loop {
             let token = self.cur;
             let ready = cur != NONE;
-            // A term is final once the token in hand cannot extend it; the signs read before it wrap it.
+            // A term is final once the token cannot extend it; the signs this level read wrap it here.
             if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
                 for _ in 0..core::mem::take(&mut self.signs) {
                     cur = self.node(Node::Neg { base: cur })?;
@@ -409,7 +403,7 @@ impl<'a> Parser<'a> {
                         cur = self.node(Node::Literal(value))?;
                     }
                     Tok::Open => {
-                        self.push(Frame { open: Tok::Open, base: NONE }, meter)?;
+                        self.push(Frame { open: Tok::Open, base: NONE, signs: 0 }, meter)?;
                         self.advance(values, meter)?;
                         continue;
                     }
@@ -435,7 +429,7 @@ impl<'a> Parser<'a> {
                     self.advance(values, meter)?;
                 }
                 Tok::Bracket => {
-                    self.push(Frame { open: Tok::Bracket, base: cur }, meter)?;
+                    self.push(Frame { open: Tok::Bracket, base: cur, signs: 0 }, meter)?;
                     cur = NONE;
                     self.advance(values, meter)?;
                 }

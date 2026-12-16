@@ -172,7 +172,8 @@ selectors that carry no key of their own (atom, dot field, iterate, recurse), wi
 
 - No exception raised: the branch touches no conditional path.
 
-Review round r1 (S3a): an escape in a query string copies its whole scalar, so a backslash on an astral
-character keeps the two units the reference stores; a sign is a token of its own, joining only the digits
-that follow, so `-.5`/`.[-.5]`/`(-.5)` report reference offsets and `-.`/`-true`/`--1` reference values.
+Review round r1 (S3a): an escape copies its whole scalar and a sign is a token of its own, joining only the
+digits that follow (`-.5`, `.[-.5]`, `(-.5)`, `-.`, `-true`, `--1` all match the reference). Round r2: the
+pending sign count is frame-scoped, so a bracket, group or builder opened after a sign never wraps its closer,
+colon or comma, and a string operand is refused as `string ("x") cannot be negated` (case 11; brackets in S3b).
 
