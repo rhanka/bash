@@ -108,7 +108,6 @@ struct DirJob {
     operand: usize,
     depth: u32,
     headed: bool,
-    dir_stat: Stat,
 }
 
 #[allow(dead_code)]
@@ -156,13 +155,15 @@ impl Frame {
     #[inline(never)]
     fn render_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
         let directory = self.phase == 2;
+        // A long listing keeps `.` and `..` in front under `-r` and reverses only their own order.
+        let pseudo = if directory && self.opts.long && self.opts.all == 2 { 2 } else { 0 };
         let len = self.order.len();
         while self.render_idx < len {
             if ctx.should_yield() { return Ok(false); }
             self.charge_order_work(ctx, 1)?;
             let pos = self.render_idx;
             self.render_idx += 1;
-            let index = ord_at(&self.order, self.opts.reverse, pos);
+            let index = ord_at(&self.order, self.opts.reverse, pseudo, pos);
             if let Some(e) = index.and_then(|i| self.entries.get(i)) {
                 if directory || self.opts.dir || e.followed.unwrap_or(e.node).kind != Kind::Dir {
                     ctx.charge_work(e.name.len() as u64 / BYTE_CHUNK as u64)?;
@@ -171,7 +172,7 @@ impl Frame {
                 }
             }
             if self.opts.dir || (directory && !self.opts.recursive) { continue; }
-            let index = ord_at(&self.order, !self.opts.reverse, pos);
+            let index = ord_at(&self.order, !self.opts.reverse, 0, pos);
             if let Some(e) = index.and_then(|i| self.entries.get(i)) {
                 let dir_stat = e.followed.unwrap_or(e.node);
                 if e.pseudo || dir_stat.kind != Kind::Dir { continue; }
@@ -185,7 +186,7 @@ impl Frame {
                 };
                 path.try_extend_from_slice(&e.name)?;
                 ctx.charge_work(path.len() as u64 / BYTE_CHUNK as u64 + 1)?;
-                self.stack.try_push(DirJob { path, operand, depth, headed, dir_stat })?;
+                self.stack.try_push(DirJob { path, operand, depth, headed })?;
             }
         }
         while !self.entries.is_empty() {
@@ -246,11 +247,6 @@ impl Frame {
             self.follow_idx += 1;
         }
         self.listing = VfsReply::None;
-        if self.opts.all == 2 {
-            let dir_stat = self.cur.dir_stat;
-            self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true, operand: 0 })?;
-            self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true, operand: 0 })?;
-        }
         Ok(true)
     }
 
@@ -282,6 +278,12 @@ impl Frame {
                 self.listing = list;
                 self.follow_idx = 0;
                 self.sub = 6;
+                // `.` and `..` precede every real entry, are never sorted with them, and carry
+                // synthetic metadata (an empty directory dated the epoch).
+                if self.opts.all == 2 {
+                    self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: pseudo_stat(), followed: None, pseudo: true, operand: 0 })?;
+                    self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: pseudo_stat(), followed: None, pseudo: true, operand: 0 })?;
+                }
                 return Ok(None);
             }
             Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
@@ -305,10 +307,16 @@ impl Frame {
     fn order_less(&mut self, ctx: &mut CmdCtx<'_>, a: usize, b: usize) -> Result<bool, Fail> {
         let Some((a, b)) = self.order.get(a).zip(self.order.get(b)) else { return Ok(false); };
         let Some((left, right)) = self.entries.get(*a).zip(self.entries.get(*b)) else { return Ok(false); };
-        let primary = match self.opts.sort {
-            1 => right.node.size.cmp(&left.node.size),
-            2 => right.node.mtime_ms.cmp(&left.node.mtime_ms),
-            _ => Ordering::Equal,
+        let primary = if left.pseudo == right.pseudo {
+            match self.opts.sort {
+                1 => right.node.size.cmp(&left.node.size),
+                2 => right.node.mtime_ms.cmp(&left.node.mtime_ms),
+                _ => Ordering::Equal,
+            }
+        } else if left.pseudo {
+            Ordering::Less
+        } else {
+            Ordering::Greater
         };
         let (order, units) = if primary == Ordering::Equal {
             (name_cmp(&left.name, &right.name).then(a.cmp(b)), 1 + left.name.len().min(right.name.len()) as u64 / BYTE_CHUNK as u64)
@@ -640,8 +648,16 @@ fn render_entry(ctx: &CmdCtx<'_>, opts: &Opts, e: &Entry, now_ms: i64, block: &m
     Ok(())
 }
 
-fn ord_at(order: &[usize], reverse: bool, p: usize) -> Option<usize> {
-    let q = if reverse { order.len().saturating_sub(1).saturating_sub(p) } else { p };
+/// Source index of the entry rendered at position `p`. `-r` reverses the listing, but the `pseudo`
+/// leading entries are reversed among themselves and stay in front.
+fn ord_at(order: &[usize], reverse: bool, pseudo: usize, p: usize) -> Option<usize> {
+    let q = if !reverse {
+        p
+    } else if p < pseudo {
+        pseudo - 1 - p
+    } else {
+        order.len().saturating_sub(1).saturating_sub(p - pseudo)
+    };
     order.get(q).copied()
 }
 
@@ -675,7 +691,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         render_idx: 0, block_started: false,
         now_ms: ctx.fiber.shell.virt_ms.get() as i64, clock_asked: false, clock_done: false,
         stack: KVec::new_in(budget),
-        cur: DirJob { path: KBytes::new_in(budget), operand: 0, depth: 0, headed: false, dir_stat: pseudo_stat() },
+        cur: DirJob { path: KBytes::new_in(budget), operand: 0, depth: 0, headed: false },
         trav_entries: 0, trav_work: 0,
     };
     let poll = frame.run(ctx, None)?;
