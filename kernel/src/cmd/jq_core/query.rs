@@ -383,11 +383,10 @@ struct Frame {
     colon: bool,
 }
 
-/// The parser state: one token of lookahead, the arena, and the frame stack.
+/// The parser state: one token of lookahead, the arenas and the frame stack.
 struct Parser<'a> {
     lex: Lexer<'a>,
     cur: Token,
-    ahead: Token,
     nodes: KVec<Node>,
     entries: KVec<Entry>,
     frames: KVec<Frame>,
@@ -399,7 +398,7 @@ impl<'a> Parser<'a> {
         nodes.try_push(Node::Identity)?;
         let frames = KVec::new_in(values.budget());
         let entries = KVec::new_in(values.budget());
-        Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), ahead: Token::eof(), nodes, entries, frames })
+        Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), nodes, entries, frames })
     }
 
     fn node(&mut self, node: Node) -> Result<u32, QueryFail> {
@@ -431,8 +430,7 @@ impl<'a> Parser<'a> {
     }
 
     fn advance(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
-        self.cur = self.ahead;
-        self.ahead = self.lex.next(values, meter)?;
+        self.cur = self.lex.next(values, meter)?;
         Ok(())
     }
 
@@ -637,7 +635,6 @@ impl<'a> Parser<'a> {
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     fn program(mut self, values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
         self.cur = self.lex.next(values, meter)?;
-        self.ahead = self.lex.next(values, meter)?;
         let (mut cur, mut left, mut pipe, mut acc) = (NONE, NONE, NONE, NONE);
         loop {
             let token = self.cur;
@@ -786,10 +783,10 @@ impl<'a> Parser<'a> {
                     self.advance(values, meter)?;
                 }
                 Tok::Dot => {
-                    let Some(name) = self.name_after(self.ahead) else { return Err(self.error(token, values)) };
+                    self.advance_name(values, meter)?;
+                    let Some(name) = self.name_after(self.cur) else { return Err(self.error(token, values)) };
                     self.advance(values, meter)?;
                     cur = self.node(Node::Field { base: cur, name })?;
-                    self.advance(values, meter)?;
                 }
                 Tok::Bracket => {
                     self.push(Self::frame(Tok::Bracket, cur, NONE, (left, pipe, acc)), meter)?;
