@@ -642,17 +642,54 @@ impl<'a> Parser<'a> {
         loop {
             let token = self.cur;
             let ready = cur != NONE;
-            if token.kind == Tok::Colon && self.index_top().is_some_and(|f| !f.colon) {
-                let start = if ready { self.fold(pipe, left, cur)? } else { NONE };
-                self.open_colon(start);
-                (cur, left, pipe) = (NONE, NONE, NONE);
+            // An object entry starts with a bare name or a parenthesised key, and `{}` is the only
+            // form without one (§5.4).
+            if self.key_state() && !ready {
+                let empty = self.top().is_some_and(|f| f.start == NONE);
+                let named = matches!(token.kind, Tok::Ident | Tok::Text | Tok::Open);
+                if !named && !(empty && token.kind == Tok::BraceEnd) {
+                    return Err(self.expected_key(token, values));
+                }
+            }
+            // EOF inside an interpolation ends the string where it stopped (§5.3).
+            if token.kind == Tok::Eof && self.top().is_some_and(|f| f.open == Tok::Interp) {
+                if !ready {
+                    return Err(self.error(token, values));
+                }
+                let frame = self.pop(values)?;
+                let joined = self.join(pipe, left, cur)?;
+                cur = self.cat(frame.acc, joined)?;
+                (left, pipe, acc) = (frame.left, frame.pipe, NONE);
+                continue;
+            }
+            // `]` closes an index or a builder; a trailing comma leaves no value to close on.
+            if token.kind == Tok::BracketEnd && self.top().is_some_and(|f| f.open == Tok::Bracket) {
+                let frame = self.pop(values)?;
+                if !ready && (left != NONE || pipe != NONE) {
+                    return Err(self.error(token, values));
+                }
+                let end = if ready { self.fold(pipe, left, cur)? } else { NONE };
+                cur = match frame.base {
+                    NONE => self.node(Node::Array { inner: end })?,
+                    _ => self.close_index(frame, end)?,
+                };
+                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                 self.advance(values, meter)?;
                 continue;
             }
-            if token.kind == Tok::BracketEnd && self.index_top().is_some() {
+            // `}` closes an object: its pending entry completes first, and `{a}` reads a field.
+            if token.kind == Tok::BraceEnd && self.top().is_some_and(|f| f.open == Tok::Brace) {
                 let frame = self.pop(values)?;
-                let end = if ready { self.fold(pipe, left, cur)? } else { NONE };
-                cur = self.close_index(frame, end)?;
+                if frame.colon && !ready {
+                    return Err(self.error(token, values));
+                }
+                let last = if frame.colon || ready {
+                    self.complete(frame, (pipe, left, cur), values)?
+                } else {
+                    frame.start
+                };
+                let (first, len) = self.block(last)?;
+                cur = self.node(Node::Object { first, len })?;
                 (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                 self.advance(values, meter)?;
                 continue;
@@ -693,7 +730,18 @@ impl<'a> Parser<'a> {
                         self.advance(values, meter)?;
                         continue;
                     }
-                    // The array builder belongs to S4: refuse its bracket where a term was due.
+                    Tok::Bracket => {
+                        self.push(Self::frame(Tok::Bracket, NONE, NONE, (left, pipe, acc)), meter)?;
+                        (left, pipe, acc) = (NONE, NONE, NONE);
+                        self.advance(values, meter)?;
+                        continue;
+                    }
+                    Tok::Brace => {
+                        self.push(Self::frame(Tok::Brace, NONE, NONE, (left, pipe, acc)), meter)?;
+                        (left, pipe, acc) = (NONE, NONE, NONE);
+                        self.advance_name(values, meter)?;
+                        continue;
+                    }
                     _ if !token.kind.starts_term() => return Err(self.error(token, values)),
                     _ => {}
                 }
@@ -701,6 +749,32 @@ impl<'a> Parser<'a> {
                 continue;
             }
             match token.kind {
+                Tok::Colon if self.key_state() => {
+                    let key = self.fold(pipe, left, cur)?;
+                    if let Some(frame) = self.frames.as_mut_slice().last_mut() {
+                        frame.base = key;
+                        frame.colon = true;
+                    }
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
+                Tok::Colon if self.index_top().is_some_and(|f| !f.colon) => {
+                    let start = self.fold(pipe, left, cur)?;
+                    self.open_colon(start);
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
+                // Inside an object, a comma separates entries: an entry value is a pipe chain (§5.4).
+                Tok::Comma if self.top().is_some_and(|f| f.open == Tok::Brace) => {
+                    if let Some(frame) = self.top() {
+                        let last = self.complete(frame, (pipe, left, cur), values)?;
+                        if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                            (slot.base, slot.colon, slot.start) = (NONE, false, last);
+                        }
+                    }
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance_name(values, meter)?;
+                }
                 Tok::Comma => {
                     left = self.comma(left, cur)?;
                     cur = NONE;
