@@ -128,6 +128,36 @@
       "replaceEnv": true,
       "script": "jq -c '{a:[1,2]}'",
       "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(\"a\",2):empty}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(\"a\",2):3,(\"b\"):empty}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(\"a\",2):3,(empty):4}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(\"a\",2,\"c\"):3,(empty):4}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(\"a\",\"b\"):empty}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:empty,(2):3}'",
+      "stdin": "null"
     }
   ],
   "title": "Object builder: entry products, shorthand, key validation and replace order"

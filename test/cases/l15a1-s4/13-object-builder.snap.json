@@ -1,6 +1,6 @@
 {
   "case": "l15a1-s4/13-object-builder",
-  "caseHash": "64379fe9e32e7bbe3a46d9b2d3320d9458ba5a34fb114a89d07623156b10d5cc",
+  "caseHash": "6856872da69be303654a1d455cb461378921aaf7ac0c3cc87b1cbf3e0bcf2c2b",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -207,6 +207,54 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "{\"a\":[1,2]}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot use number (2) as object key\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot use number (2) as object key\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot use number (2) as object key\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot use number (2) as object key\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
     }
   ]
 }

@@ -426,12 +426,14 @@ impl Eval {
             self.dims.try_push(0)?;
             at += 1;
         }
-        // The reference validates the keys of the entries it reached before an empty stream ends the
-        // product, so `{(2):empty}` reports its key while `{a:empty,(2):3}` says nothing (§5.4).
+        // The reference validates every key of the entries it reached before an empty stream ends the
+        // product, so `{("a",2):empty}` reports its key while `{a:empty,(2):3}` says nothing (§5.4).
         let reached = stop.map_or(len as usize, |at| (at + 1) / 2);
         for i in 0..reached {
-            let key = self.get(2 * i, 0).unwrap_or(Value::Null);
-            let Value::Text(_) = key else { return Err(self.key_error(values, key, meter)) };
+            for at in 0..self.len(2 * i) {
+                let key = self.get(2 * i, at).unwrap_or(Value::Null);
+                let Value::Text(_) = key else { return Err(self.key_error(values, key, meter)) };
+            }
         }
         if stop.is_some() {
             return Ok(());

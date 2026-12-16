@@ -272,3 +272,8 @@ concatenand that starts with the trail half of a pair joins the lead half the bu
 `"\(.[0])\(.[1])"` and `"\(.[])"` over `["\ud83d","\ude00"]` give the one scalar the reference
 keeps, under `Join` as well as `Cat`; a separator keeps the halves apart, spelled as the §8 V-L15a1-1
 escapes, and that step is asserted natively because the reference writes the lone units out as they stand.
+
+Review round r2 (S4): the validation of the entries a product reached walks every key result of an
+entry, not only its first, so `{("a",2):empty}`, `{("a",2):3,("b"):empty}` and
+`{("a",2,"c"):3,(empty):4}` all report `Cannot use number (2) as object key` while
+`{("a","b"):empty}` and `{a:empty,(2):3}` stay silent (case 13).
