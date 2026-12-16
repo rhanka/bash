@@ -73,11 +73,6 @@
       "replaceEnv": true,
       "script": "jq -c '\"\\(.[])\"'",
       "stdin": "[\"\\ud83d\",\"\\ude00\"]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '\"\\(.[0])-\\(.[1])\"'",
-      "stdin": "[\"\\ud83d\",\"\\ude00\"]"
     }
   ],
   "title": "Builders and slices under the oracle: an empty entry stream still validates the keys it reached, an omitted slice bound stays, and a split pair joins across concatenands"

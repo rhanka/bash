@@ -270,4 +270,5 @@ stream ends the product, so `{(2):empty}` reports `Cannot use number (2) as obje
 start was parsed, so `.[:]`, `.[:2]` and `.[1:]` no longer report an unexpected token; and a
 concatenand that starts with the trail half of a pair joins the lead half the buffer already ends with, so
 `"\(.[0])\(.[1])"` and `"\(.[])"` over `["\ud83d","\ude00"]` give the one scalar the reference
-keeps, under `Join` as well as `Cat`.
+keeps, under `Join` as well as `Cat`; a separator keeps the halves apart, spelled as the §8 V-L15a1-1
+escapes, and that step is asserted natively because the reference writes the lone units out as they stand.

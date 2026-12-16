@@ -690,6 +690,10 @@ fn query_interpolations() -> T {
     ok(query_of(b"1", br#""\(empty)""#) == Ok(b"\"\"\n".to_vec()), "an empty stream breaks the join")?;
     ok(query_of(b"1", br#""\(1)-\(2)""#) == Ok(b"\"1-2\"\n".to_vec()), "two interpolations")?;
     ok(query_of(b"1", br#""a\n\(1)""#) == Ok(b"\"a\\n1\"\n".to_vec()), "escapes before an interpolation")?;
+    let halves: &[u8] = b"[\"\\ud83d\",\"\\ude00\"]";
+    ok(query_of(halves, br#""\(.[0])\(.[1])""#) == Ok("\"\u{1f600}\"\n".as_bytes().to_vec()), "a split pair joins")?;
+    ok(query_of(halves, br#""\(.[])""#) == Ok("\"\u{1f600}\"\n".as_bytes().to_vec()), "a split pair joins across the stream")?;
+    ok(query_of(halves, br#""\(.[0])-\(.[1])""#) == Ok(b"\"\\ud83d-\\ude00\"\n".to_vec()), "a separator keeps the halves apart")?;
     Ok(())
 }
 

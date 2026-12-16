@@ -1,6 +1,6 @@
 {
   "case": "l15a1-s4/15-builders-slices-and-surrogate-joins",
-  "caseHash": "4a894b25ba1080b43dc99357e5d222b398b9aefec3bf6e1f98b44d30b4d0230b",
+  "caseHash": "0e6bb1d0641022f5b22394f5cc9b34fd1e5ccd067041c1fd753637775fb96fdd",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -119,14 +119,6 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "\"😀\"\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "\"\ud83d-\ude00\"\n"
     }
   ]
 }
