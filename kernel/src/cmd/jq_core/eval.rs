@@ -122,18 +122,94 @@ fn unit_of(cp: u32, index: usize) -> u32 {
     }
 }
 
-/// The first occurrence of `needle` in `hay` at or after `from`, for the text split of §5.4.
-/// The first position of `needle` in `hay` at or after `from`, charged by the bytes it compares (§7).
-fn find(hay: &[u8], needle: &[u8], from: usize, meter: &mut Meter) -> Result<Option<usize>, QueryFail> {
-    let mut at = from;
-    while at.saturating_add(needle.len()) <= hay.len() {
-        meter.charge(needle.len() as u64)?;
-        if hay.get(at..at.saturating_add(needle.len())) == Some(needle) {
-            return Ok(Some(at));
+/// A position in a text by UTF-16 unit (§5.4): the byte offset of the scalar it names, and whether it
+/// names that scalar's low half, so a separator can cut a pair in half.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Cursor {
+    at: usize,
+    low: bool,
+}
+
+impl Cursor {
+    /// The first unit of a text.
+    fn start() -> Cursor {
+        Cursor { at: 0, low: false }
+    }
+
+    /// One past the last unit of a text.
+    fn end(bytes: &[u8]) -> Cursor {
+        Cursor { at: bytes.len(), low: false }
+    }
+
+    /// The unit this position names and the position after it, `None` past the end.
+    fn next(self, bytes: &[u8]) -> Option<(u32, Cursor)> {
+        if self.at >= bytes.len() {
+            return None;
         }
-        at = at.saturating_add(1);
+        let (cp, len) = scalar(bytes, self.at);
+        if self.low {
+            return Some((unit_of(cp, 1), Cursor { at: self.at.saturating_add(len), low: false }));
+        }
+        match cp {
+            0x10000.. => Some((unit_of(cp, 0), Cursor { at: self.at, low: true })),
+            _ => Some((cp, Cursor { at: self.at.saturating_add(len), low: false })),
+        }
+    }
+}
+
+/// Where the units of `needle` end when they start at `pos`, `None` when they differ or `hay` runs
+/// out of units first (§5.4).
+fn units_at(hay: &[u8], pos: Cursor, needle: &[u8]) -> Option<Cursor> {
+    let (mut at, mut want) = (pos, Cursor::start());
+    while let Some((unit, after)) = want.next(needle) {
+        let (got, next) = at.next(hay)?;
+        if got != unit {
+            return None;
+        }
+        (at, want) = (next, after);
+    }
+    Some(at)
+}
+
+/// The first occurrence of `needle` in `hay` at or after `from`, with the position just past it: the
+/// split compares UTF-16 units, so a lone surrogate cuts the pair it belongs to (§5.4). Every
+/// candidate position is charged by the bytes it compares (§7).
+fn find(
+    hay: &[u8],
+    needle: &[u8],
+    from: Cursor,
+    meter: &mut Meter,
+) -> Result<Option<(Cursor, Cursor)>, QueryFail> {
+    let mut pos = from;
+    while pos.at < hay.len() {
+        meter.charge(needle.len() as u64)?;
+        if let Some(end) = units_at(hay, pos, needle) {
+            return Ok(Some((pos, end)));
+        }
+        let Some((_, after)) = pos.next(hay) else { break };
+        pos = after;
     }
     Ok(None)
+}
+
+/// Appends the units of `hay` from `from` up to `to`: a scalar the cut leaves whole keeps its bytes,
+/// and a half it leaves alone is written as WTF-8 (§4.1, §5.4).
+fn piece(hay: &[u8], from: Cursor, to: Cursor, out: &mut KVec<u8>) -> Result<(), QueryFail> {
+    if from == to {
+        return Ok(());
+    }
+    let mut at = from.at;
+    if from.low {
+        let (cp, len) = scalar(hay, at);
+        put_unit(unit_of(cp, 1), out)?;
+        at = at.saturating_add(len);
+    }
+    out.try_extend_from_slice(hay.get(at..to.at).unwrap_or(&[]))?;
+    if to.low {
+        let (cp, _) = scalar(hay, to.at);
+        put_unit(unit_of(cp, 0), out)?;
+    }
+    Ok(())
 }
 
 /// The UTF-16 length of UTF-8 or WTF-8 bytes, which is what an interpolation contributes (§5.3).
@@ -807,27 +883,27 @@ impl Eval {
                     put_unit(unit_of(cp, index), &mut self.text)?;
                     meter.member(true, count)?;
                     count = count.saturating_add(1);
-                    let piece = values.try_text(self.text.as_slice(), 1)?;
-                    values.try_push(out, Value::Text(piece))?;
+                    let text = values.try_text(self.text.as_slice(), 1)?;
+                    values.try_push(out, Value::Text(text))?;
                     index += 1;
                 }
                 at = at.saturating_add(len);
             }
             return Ok(Value::Array(out));
         }
-        let mut from = 0;
+        let mut from = Cursor::start();
         loop {
-            let end = find(source.as_slice(), sep.as_slice(), from, meter)?;
-            let stop = end.unwrap_or(source.len());
+            let hit = find(source.as_slice(), sep.as_slice(), from, meter)?;
+            let stop = hit.map_or(Cursor::end(source.as_slice()), |(start, _)| start);
             self.text.clear();
-            self.text.try_extend_from_slice(source.as_slice().get(from..stop).unwrap_or(&[]))?;
+            piece(source.as_slice(), from, stop, &mut self.text)?;
             let units = u32::try_from(count_units(self.text.as_slice())).unwrap_or(u32::MAX);
             meter.member(true, count)?;
             count = count.saturating_add(1);
-            let piece = values.try_text(self.text.as_slice(), units)?;
-            values.try_push(out, Value::Text(piece))?;
-            let Some(at) = end else { return Ok(Value::Array(out)) };
-            from = at.saturating_add(sep.len());
+            let text = values.try_text(self.text.as_slice(), units)?;
+            values.try_push(out, Value::Text(text))?;
+            let Some((_, next)) = hit else { return Ok(Value::Array(out)) };
+            from = next;
         }
     }
 
