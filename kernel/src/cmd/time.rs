@@ -92,36 +92,51 @@ fn uses_cmd(fmt: &[u8]) -> bool {
 
 /// Renders the percent format `fmt` of `elapsed_ms` into `out`, one directive or literal run of at
 /// most `BYTE_CHUNK` bytes per step, charging that step before formatting it and stopping at `cap`.
-/// Returns `false` when the report is incomplete: the caller resumes it from `*cur`.
+/// Returns `false` when the report is incomplete: the caller resumes it from `*state`, which packs
+/// the format cursor in its low 32 bits and, while a `%C` expansion is mid-copy, the already-copied
+/// offset of that directive in its high 32 bits (both stay far below 2^32 under the string limits).
 fn render_format(
-    fmt: &[u8], elapsed_ms: u64, cmd: &[u8], cap: u64, out: &mut KBytes, cur: &mut usize, ctx: &mut CmdCtx<'_>,
+    fmt: &[u8], elapsed_ms: u64, cmd: &[u8], cap: u64, out: &mut KBytes, state: &mut u64, ctx: &mut CmdCtx<'_>,
 ) -> Result<bool, Fail> {
-    while let Some(&b) = fmt.get(*cur) {
-        if ctx.should_yield() { return Ok(false); }
+    let (mut cur, mut off) = ((*state & 0xffff_ffff) as usize, (*state >> 32) as usize);
+    while let Some(&b) = fmt.get(cur) {
+        if ctx.should_yield() {
+            *state = ((off as u64) << 32) | cur as u64;
+            return Ok(false);
+        }
         if b != b'%' {
-            let rest = fmt.get(*cur..).unwrap_or(b"");
-            let run = rest.get(..rest.iter().position(|&c| c == b'%').unwrap_or(rest.len()).min(BYTE_CHUNK)).unwrap_or(rest);
-            charge(ctx, run.len() as u64)?;
+            let rest = fmt.get(cur..).unwrap_or(b"");
+            let window = rest.get(..BYTE_CHUNK).unwrap_or(rest);
+            charge(ctx, window.len() as u64)?;
+            let run = window.get(..window.iter().position(|&c| c == b'%').unwrap_or(window.len())).unwrap_or(window);
             push_bounded(out, run, cap)?;
-            *cur = cur.saturating_add(run.len());
+            cur = cur.saturating_add(run.len());
             continue;
         }
         // `%%` emits one `%` and rescans the second one; every other directive spans two bytes.
-        let next = fmt.get(*cur + 1).copied();
+        let next = fmt.get(cur + 1).copied();
+        if next == Some(b'C') {
+            let rest = cmd.get(off..).unwrap_or(b"");
+            let chunk = rest.get(..BYTE_CHUNK).unwrap_or(rest);
+            charge(ctx, chunk.len() as u64)?;
+            push_bounded(out, chunk, cap)?;
+            off = off.saturating_add(chunk.len());
+            if off >= cmd.len() { off = 0; cur = cur.saturating_add(2); }
+            continue;
+        }
         let step = if next.is_some() && next != Some(b'%') { 2 } else { 1 };
-        charge(ctx, if next == Some(b'C') { (cmd.len() as u64).saturating_add(1) } else { 1 })?;
+        charge(ctx, 1)?;
         match next {
             Some(b'e') => push_centis(out, elapsed_ms, false)?,
             Some(b'E') => push_centis(out, elapsed_ms, true)?,
             Some(b'U' | b'S') => out.try_extend_from_slice(b"0.00")?,
             Some(b'M') => out.try_push(b'0')?,
             Some(b'P') => out.try_extend_from_slice(b"0%")?,
-            Some(b'C') => push_bounded(out, cmd, cap)?,
             Some(b'%') => out.try_push(b'%')?,
             Some(other) => out.try_extend_from_slice(&[b'%', other])?,
             None => out.try_push(b'%')?,
         }
-        *cur = cur.saturating_add(step);
+        cur = cur.saturating_add(step);
         if (out.len() as u64) > cap { return Err(Fail::StringLength); }
     }
     charge(ctx, 1)?;
@@ -197,17 +212,17 @@ pub(super) fn finish_report(
     let code = match outcome { Some(Outcome::CommandExit(c)) => c, _ => prev };
     let elapsed = ctx.fiber.elapsed_ms.wrapping_sub(access.pos);
     let cap = ctx.limits().vals[I_STRING_LENGTH];
-    let mut cur = access.next as usize;
+    let mut state = access.next;
     let done = if mode == MODE_POSIX {
         charge(ctx, 1)?;
         push_pipeline_report(elapsed, true, &mut access.report)?;
         true
     } else {
         let fmt = match mode { MODE_VERBOSE => VERBOSE, MODE_FORMAT => access.b.as_slice(), _ => DEFAULT };
-        render_format(fmt, elapsed, access.data.as_slice(), cap, &mut access.report, &mut cur, ctx)?
+        render_format(fmt, elapsed, access.data.as_slice(), cap, &mut access.report, &mut state, ctx)?
     };
     if !done {
-        access.next = cur as u64;
+        access.next = state;
         access.mode = AccessMode::Time { format_mode: mode, append, code };
         return Ok(CmdPoll::Yield);
     }
@@ -393,6 +408,37 @@ mod tests {
         let (_, st, lim, _, _, _) = run_script(&script, &[("maxStringLength", 4096), ("maxWorkUnits", 120)], 100)?;
         eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxWorkUnits")), "charged first")?;
         let (_, st, lim, _, _, _) = run_script(&script, &[("maxStringLength", 4096)], 100)?;
+        eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxStringLength")), "str cap")?;
+        Ok(())
+    }
+
+    #[test]
+    fn yields_keep_the_timed_status_and_the_complete_report() -> Res {
+        // A 600-byte literal renders in several BYTE_CHUNK steps, each forcing a poll with fuel 1.
+        let literal = "a".repeat(600);
+        let script = std::format!("\"time\" -f '{literal}' sh -c 'exit 7'");
+        let want = std::format!("{literal}\n");
+        let (c, st, _, _, err, _) = run_script(&script, &[], 1)?;
+        eq((c, st, err.as_str()), (7, Status::Completed, want.as_str()), "literal yields")?;
+        // Each `%C` copies its command line in chunks, yielding between them.
+        let arg = "x".repeat(600);
+        let joined = std::format!("sh -c exit 7 {arg}");
+        let script = std::format!("\"time\" -f '%C%C' sh -c 'exit 7' {arg}");
+        let want = std::format!("{joined}{joined}\n");
+        let (c, st, _, _, err, _) = run_script(&script, &[], 1)?;
+        eq((c, st, err.as_str()), (7, Status::Completed, want.as_str()), "cmd yields")?;
+        Ok(())
+    }
+
+    #[test]
+    fn cmd_expansion_is_charged_before_the_failing_chunk_is_copied() -> Res {
+        // 550 `%E` directives render 3,850 bytes; the first 256-byte `%C` chunk would take the
+        // report past the 4,096 cap. Budget 571 runs out on that chunk's charge, before its copy.
+        let cmd = "x".repeat(600);
+        let script = std::format!("\"time\" -f '{}%C' true {cmd}", "%E".repeat(550));
+        let (_, st, lim, _, _, _) = run_script(&script, &[("maxStringLength", 4096), ("maxWorkUnits", 571)], 100)?;
+        eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxWorkUnits")), "charged first")?;
+        let (_, st, lim, _, _, _) = run_script(&script, &[("maxStringLength", 4096), ("maxWorkUnits", 572)], 100)?;
         eq((st, lim.as_deref()), (Status::LimitExceeded, Some("maxStringLength")), "str cap")?;
         Ok(())
     }
