@@ -2,7 +2,7 @@
 #[path = "awk/mod.rs"]
 pub(crate) mod core;
 
-use self::core::eval::{rel_bytes, RunLimits, Runner, State};
+use self::core::eval::{rel_bytes, RunLimits, RunOut, Runner, State};
 use self::core::{intern_var_name, parse_program, raw_limit, Caps, Program, VAR_FS};
 use super::support;
 use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, Outcome, VfsAccess, VfsPoll, VfsReply};
@@ -108,6 +108,7 @@ fn parse_cli(
 impl Runner for CmdCtx<'_> {
     fn work(&mut self, u: u64) -> Result<(), Fail> { self.charge_work(u) }
     fn cov(&mut self, f: &str) -> Result<(), Fail> { self.hit_coverage(f) }
+    fn poll_yield(&mut self) -> bool { CmdCtx::should_yield(self) }
 }
 
 #[inline(never)]
@@ -178,7 +179,7 @@ impl Frame {
     #[inline(never)]
     fn open_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
         let o = &mut *self.owned;
-        if self.op_ix >= o.args.len() { self.phase = Phase::End; return Ok(None); }
+        if self.op_ix >= o.args.len() { o.st.blk_ix = 0; self.phase = Phase::End; return Ok(None); }
         let r = match o.read.as_mut() {
             Some(r) => r,
             None => {
@@ -212,6 +213,11 @@ impl Frame {
         let o = &mut *self.owned;
         let cur = replace(&mut o.cur_src, KChunks::new_in(&b));
         let res = (|| -> Result<bool, Fail> {
+            if o.st.mid_record {
+                if matches!(o.st.resume_record(&o.prog, ctx, cov_on)?, RunOut::Yield) { return Ok(false); }
+                if o.st.err_code != 0 || o.st.exiting { return Ok(true); }
+                if o.st.next_file { o.st.next_file = false; return Ok(true); }
+            }
             for chunk in cur.chunks().skip(self.chunk_ix) {
                 while self.chunk_off < chunk.len() {
                     if ctx.should_yield() { return Ok(false); }
@@ -223,8 +229,9 @@ impl Frame {
                             push_line(&mut o.line_buf, part, max_s, &b)?;
                             o.line_buf.as_slice()
                         };
-                        o.st.step_record(&o.prog, rec, ctx, cov_on)?;
+                        let out = o.st.step_record(&o.prog, rec, ctx, cov_on)?;
                         o.line_buf.clear();
+                        if matches!(out, RunOut::Yield) { return Ok(false); }
                         if o.st.err_code != 0 || o.st.exiting { return Ok(true); }
                         if o.st.next_file { o.st.next_file = false; return Ok(true); }
                     } else {
@@ -235,8 +242,9 @@ impl Frame {
                 self.chunk_ix += 1; self.chunk_off = 0;
             }
             if !o.line_buf.is_empty() {
-                o.st.step_record(&o.prog, o.line_buf.as_slice(), ctx, cov_on)?;
+                let out = o.st.step_record(&o.prog, o.line_buf.as_slice(), ctx, cov_on)?;
                 o.line_buf.clear();
+                if matches!(out, RunOut::Yield) { return Ok(false); }
                 o.st.next_file = false;
             }
             Ok(true)
@@ -245,9 +253,10 @@ impl Frame {
             Ok(false) => { o.cur_src = cur; Ok(false) }
             Ok(true) => {
                 drop(cur);
-                self.phase = if o.st.err_code != 0 { self.code = o.st.err_code; Phase::Flush }
-                    else if o.st.exiting { self.code = o.st.exit_code; Phase::End }
-                    else if self.op_ix <= o.args.len() { Phase::Open } else { Phase::End };
+                if o.st.err_code != 0 { self.code = o.st.err_code; self.phase = Phase::Flush; }
+                else if o.st.exiting { self.code = o.st.exit_code; o.st.exiting = false; o.st.blk_ix = 0; self.phase = Phase::End; }
+                else if self.op_ix <= o.args.len() { self.phase = Phase::Open; }
+                else { o.st.blk_ix = 0; self.phase = Phase::End; }
                 Ok(true)
             }
             Err(e) => { drop(cur); Err(e) }
@@ -260,11 +269,12 @@ impl Frame {
             match self.phase {
                 Phase::Begin => {
                     let o = &mut *self.owned;
-                    o.st.run_blocks(&o.prog, o.prog.begins.as_slice(), ctx, cov_on)?;
+                    if matches!(o.st.run_blocks(&o.prog, o.prog.begins.as_slice(), ctx, cov_on)?, RunOut::Yield) { return Ok(CmdPoll::Yield); }
                     if o.st.err_code != 0 { self.code = o.st.err_code; self.phase = Phase::Flush; }
                     else if o.st.exiting {
                         self.code = o.st.exit_code;
-                        self.phase = if o.prog.ends.is_empty() { Phase::Flush } else { Phase::End };
+                        if o.prog.ends.is_empty() { self.phase = Phase::Flush; }
+                        else { o.st.exiting = false; o.st.blk_ix = 0; self.phase = Phase::End; }
                     } else if o.prog.rules.is_empty() && o.prog.ends.is_empty() { self.code = 0; self.phase = Phase::Flush; }
                     else if self.op_ix < o.args.len() { self.phase = Phase::Open; }
                     else {
@@ -277,8 +287,7 @@ impl Frame {
                 Phase::Records => if !self.records_step(ctx)? { return Ok(CmdPoll::Yield); },
                 Phase::End => {
                     let o = &mut *self.owned;
-                    o.st.exiting = false;
-                    o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), ctx, cov_on)?;
+                    if matches!(o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), ctx, cov_on)?, RunOut::Yield) { return Ok(CmdPoll::Yield); }
                     self.code = if o.st.err_code != 0 { o.st.err_code } else { o.st.exit_code };
                     self.phase = Phase::Flush;
                 }

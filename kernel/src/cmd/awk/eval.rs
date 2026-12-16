@@ -726,21 +726,28 @@ type ERes<T> = Result<T, ()>;
 
 impl State {
     #[inline(never)]
-    pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[u64], runner: &mut dyn Runner, cov_on: bool) -> Res<()> {
+    pub(crate) fn run_blocks(&mut self, prog: &Program, blocks: &[u64], runner: &mut dyn Runner, cov_on: bool) -> Res<RunOut> {
         let (b, mut fail) = (self.budget.clone(), Fail::Output);
         let mut cx = Ctx { st: self, prog, budget: &b, runner, cov_on, fail: &mut fail };
-        for &blk in blocks {
-            cx.st.next_rec = false; cx.st.next_file = false;
-            let (s, c) = unpack_u64(blk);
-            if cx.run_block(s, c as u16).is_err() { return Err(fail); }
+        while cx.st.blk_ix < blocks.len() {
+            if cx.st.ctrl.is_empty() {
+                // Phase-local signals never cross a block boundary (B4).
+                cx.st.next_rec = false; cx.st.next_file = false;
+                let (s, c) = unpack_u64(blocks[cx.st.blk_ix]);
+                if cx.push_ctrl(Ctrl::Slice { start: s, idx: 0, count: c as u16 }).is_err() { return Err(fail); }
+            }
+            match cx.pump() {
+                Err(()) => return Err(fail),
+                Ok(RunOut::Yield) => return Ok(RunOut::Yield),
+                Ok(RunOut::Done) => { cx.st.blk_ix += 1; }
+            }
             if cx.err_code != 0 || cx.exiting { break; }
         }
-        // Phase-local signals never cross the phase boundary (B4).
         cx.st.next_rec = false; cx.st.next_file = false;
-        Ok(())
+        Ok(RunOut::Done)
     }
     #[inline(never)]
-    pub(crate) fn step_record(&mut self, prog: &Program, raw_rec: &[u8], runner: &mut dyn Runner, cov_on: bool) -> Res<()> {
+    pub(crate) fn step_record(&mut self, prog: &Program, raw_rec: &[u8], runner: &mut dyn Runner, cov_on: bool) -> Res<RunOut> {
         if self.recs >= self.limits.max_iters {
             return Err(raw_limit(&self.budget, b"awk: record", self.limits.max_iters, false, "maxAwkIterations"));
         }
@@ -751,12 +758,27 @@ impl State {
         let old = self.vars[VAR_NR]; self.vars[VAR_NR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
         let old = self.vars[VAR_FNR]; self.vars[VAR_FNR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
         self.split_fields(prog, &mut |u| runner.work(u))?;
-        if self.err_code != 0 { return Ok(()); }
+        if self.err_code != 0 { return Ok(RunOut::Done); }
+        self.next_rec = false; self.next_file = false;
+        self.ctrl.try_push(Ctrl::Rules { ri: 0 }).map_err(Fail::Mem)?;
+        self.mid_record = true;
+        self.pump_record(prog, runner, cov_on)
+    }
+    /// Resumes record rules suspended mid-record by an earlier pump.
+    #[inline(never)]
+    pub(crate) fn resume_record(&mut self, prog: &Program, runner: &mut dyn Runner, cov_on: bool) -> Res<RunOut> {
+        self.pump_record(prog, runner, cov_on)
+    }
+    #[inline(never)]
+    fn pump_record(&mut self, prog: &Program, runner: &mut dyn Runner, cov_on: bool) -> Res<RunOut> {
+        let b = self.budget.clone();
         let mut fail = Fail::Output;
-        let r = Ctx { st: self, prog, budget: &b, runner, cov_on, fail: &mut fail }.run_record_rules();
-        self.next_rec = false;
-        if r.is_err() { return Err(fail); }
-        Ok(())
+        let r = { let mut cx = Ctx { st: self, prog, budget: &b, runner, cov_on, fail: &mut fail }; cx.pump() };
+        match r {
+            Err(()) => Err(fail),
+            Ok(RunOut::Yield) => Ok(RunOut::Yield),
+            Ok(RunOut::Done) => { self.mid_record = false; self.next_rec = false; Ok(RunOut::Done) }
+        }
     }
 }
 
@@ -1553,7 +1575,7 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
     let env = Env::new_in(budget);
     let (mut st, mut noop) = (State::idle(budget), NoopRunner);
     st.init(prog, args.as_slice(), &env, RunLimits::default())?;
-    st.run_blocks(prog, prog.begins.as_slice(), &mut noop, false)?;
+    while matches!(st.run_blocks(prog, prog.begins.as_slice(), &mut noop, false)?, RunOut::Yield) {}
     if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
     if !st.exiting && (!prog.rules.is_empty() || !prog.ends.is_empty()) {
         let empty_stdin: [(&[u8], &[u8]); 1] = [(b"", b"")];
@@ -1562,7 +1584,8 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
             let (data, mut pos) = (raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw), 0usize);
             while pos < data.len() {
                 let end = data[pos..].iter().position(|&b| b == b'\n').map_or(data.len(), |i| pos + i);
-                st.step_record(prog, &data[pos..end], &mut noop, false)?;
+                let mut out = st.step_record(prog, &data[pos..end], &mut noop, false)?;
+                while matches!(out, RunOut::Yield) { out = st.resume_record(prog, &mut noop, false)?; }
                 pos = if end < data.len() { end + 1 } else { data.len() };
                 if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
                 if st.exiting { break; }
@@ -1572,7 +1595,8 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
         }
     }
     st.exiting = false;
-    st.run_blocks(prog, prog.ends.as_slice(), &mut noop, false)?;
+    st.blk_ix = 0;
+    while matches!(st.run_blocks(prog, prog.ends.as_slice(), &mut noop, false)?, RunOut::Yield) {}
     let code = if st.err_code != 0 { st.err_code } else { st.exit_code };
     Ok((code, st.out, st.err_msg))
 }
