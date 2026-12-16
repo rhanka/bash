@@ -169,3 +169,13 @@ fn scope_subshell_isolates_pipeline_and_substitution_leak() -> Result<(), String
         "complete: incmd: no completion specification\n",
     )
 }
+
+#[test]
+fn multiple_a_actions_accumulate_in_scan_order() -> Result<(), String> {
+    check(
+        "complete -A file -A user -W w -A file multi; complete -p multi; complete -D -A file -A user; complete -p",
+        0,
+        "complete -A file -A user -A file -W w multi\ncomplete -A file -A user -A file -W w multi\ncomplete -A file -A user -D\n",
+        "",
+    )
+}
