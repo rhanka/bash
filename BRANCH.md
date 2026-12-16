@@ -66,23 +66,32 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   word builder (quote path); rollback is reverting the exit-env commits and the `word.rs`
   hunks, which reopens the `exit-state` case and the unterminated-quote `-W` pieces. The S6
   dependency note of the round-two review stands unchanged.
-- `BR06b1-EX3` (round three, revised round four): the kernel carries a generated
-  lone UTF-16 surrogate half with the sentinel lead byte `0xF5` (never a valid
-  UTF-8 lead), distinct from raw `ED B8 81`-style bytes. `host/core/bytes.js`
-  keeps generic `decodeUtf8` on the Annex D.2 contract (one character per byte
-  for invalid sequences, `countBytes` counting 6 for `ED B8 81`) and adds
-  `decodeKernelText` for kernel-emitted text only (exec stdout/stderr/env in
-  `driver.js`, custom-command env/cwd/args in `serve-custom.js`), which also
-  decodes the sentinel form to that code unit (`countBytes` counts 3).
-  Reason: the kernel carries astral-IFS pieces as bytes and the byte interface is
-  the only production path, so production parity for `l6b1-r2/unicode-ifs-*` is
-  impossible inside the kernel alone; this closes V44 instead of asking for its
-  acceptance. Impact: generic decoding is unchanged; the only differently
-  decoded inputs are kernel-emitted sentinel sequences, which ordinary invalid
-  UTF-8 never produces (a user-supplied `F5 80`–`F5 9F` byte pattern in kernel
-  text would decode as a surrogate half instead of per-byte text). Rollback:
-  revert the sentinel encoder and the `decodeKernelText` wiring, restore the
-  V44 row and exclusions.
+- `BR06b1-EX3` (round three, revised round four, provenance revised round five):
+  the kernel carries a generated lone UTF-16 surrogate half with the sentinel
+  lead byte `0xF5` (never a valid UTF-8 lead), distinct from raw `ED B8 81`-style
+  bytes. `host/core/bytes.js` keeps generic `decodeUtf8` on the Annex D.2 contract
+  (one character per byte for invalid sequences, `countBytes` counting 6 for
+  `ED B8 81`) and adds `decodeKernelText` for kernel-emitted text only (exec
+  stdout/stderr/env in `driver.js`, custom-command env/cwd/args in
+  `serve-custom.js`), which also decodes the sentinel form to that code unit
+  (`countBytes` counts 3). Provenance (round five, review 138 B1): the sentinel
+  form is born only in the compgen wordlist tokeniser (`push_lone_surrogate`);
+  every escape-decoding creation point bears decoded bytes as Latin-1 scalars
+  instead of raw bytes (ANSI-C `flush_byte_run`, printf format and `%b`, awk
+  escapes, and `echo -e` since round five), and custom-command byte output is
+  recovered the same way when it lands on a pipe destination (`write_fd_slow`),
+  so a raw `F5 80`–`F5 9F` pattern made from escape text, variables, env, args
+  or captured custom output decodes per byte (`F5 98 81` counts 6), never as a
+  surrogate. Residual surface, unchanged: raw pattern bytes already inside a
+  byte stream (a binary file read by a byte-oriented command, binary stdin, a
+  filesystem path) pass through the byte pipeline unrecovered and can still
+  reach text decoding; generated pieces are never recovered, so their capture
+  and read flows keep the surrogate. Reason: the kernel carries astral-IFS
+  pieces as bytes and the byte interface is the only production path, so
+  production parity for `l6b1-r2/unicode-ifs-*` is impossible inside the kernel
+  alone; this closes V44 instead of asking for its acceptance. Rollback: revert
+  the sentinel encoder and the `decodeKernelText` wiring, restore the V44 row
+  and exclusions.
 - Round-three narrowing of `BR06b1-EX2`: the `word.rs` unterminated-quote errors now
   fire only under `parse_word` (`word_eof_strict` on the standalone-word parser), so
   ordinary word building keeps its previous acceptance; the spawn-time result-env
@@ -152,3 +161,20 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
 - Allow `test/cases/l6b1-r4/**`, `test/parity/l6b1-r4.test.mjs`,
   `host/core/driver.js` and `host/core/serve-custom.js` (kernel-text wiring
   only, under the revised `BR06b1-EX3`).
+
+## PR #138 round-five follow-up
+
+- Merge `origin/main` (divergence renumber: the S-L6b1-2 candidate-cap row
+  moves from V43 to V103, V43 being the L6b-1 S4 history row on main) and
+  close review B1 under the round-five `BR06b1-EX3` provenance revision above:
+  `echo -e` escape bytes and custom-command byte output on pipe destinations
+  are borne as Latin-1 scalars, so raw `F5 98 81` input decodes per byte
+  (6 accounted bytes) while generated astral pieces keep their lone surrogate.
+- Recorded oracles under `test/cases/l6b1-r5/**` pin the reviewer failing input
+  (echo, variable, wordlist, `echo -e`, printf, valid-pair escapes) against a
+  captured generated astral piece; `test/l6b1-r5-host.test.mjs` pins the
+  custom byte-output pipe and byte-kind exec routes in production.
+- Allow `test/cases/l6b1-r5/**`, `test/parity/l6b1-r5.test.mjs`,
+  `test/l6b1-r5-host.test.mjs`, `kernel/src/cmd/echo.rs`,
+  `kernel/src/fiber/fdio.rs` and the `recover_latin1` helper in
+  `kernel/src/fiber.rs` (creation-point recovery only, under `BR06b1-EX3`).
