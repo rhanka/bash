@@ -1,0 +1,10 @@
+{
+  "id": "l6b1/test-bracket-invalid-integer",
+  "title": "Invalid integer operands at bracket entry",
+  "tags": ["l6b1-s1", "test"],
+  "steps": [
+    {
+      "script": "[ 1+1 -eq 2 ]; echo arithmetic:$?; x=5; [ x -eq 5 ]; echo name:$?; test x -eq 5; echo test:$?"
+    }
+  ]
+}

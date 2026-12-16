@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-18",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n",
+    "/w/long.txt": "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\n",
+    "/w/u.txt": "é\n"
+  },
+  "id": "l13/s2-d18-list",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\n' | sed -n 'N;l'"
+    },
+    {
+      "script": "sed -n l long.txt"
+    },
+    {
+      "script": "sed -n l u.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "P-L13-18: l escapes, folds and keeps bytes"
+}

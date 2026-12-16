@@ -1,0 +1,10 @@
+{
+  "engine": { "executionLimits": { "maxStringLength": 256 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4-fix/04a-concat-under-limit",
+  "steps": [
+    { "script": "awk 'BEGIN { x = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"; print x }'" },
+    { "script": "awk 'BEGIN { x = \"abcdefghij\"; print x x x x x x x x x x }'" }
+  ],
+  "title": "concatenation and records at or under maxStringLength stay silent"
+}

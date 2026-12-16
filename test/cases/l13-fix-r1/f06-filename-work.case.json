@@ -1,0 +1,30 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal",
+    "executionLimits": {
+      "maxWorkUnits": 64
+    }
+  },
+  "files": {
+    "/w/f": "",
+    "/w/script": "r a00\nr a01\nr a02\nr a03\nr a04\nr a05\nr a06\nr a07\nr a08\nr a09\nr a10\nr a11\nr a12\nr a13\nr a14\nr a15\nr a16\nr a17\nr a18\nr a19\nr a20\nr a21\nr a22\nr a23\nr a24\nr a25\nr a26\nr a27\nr a28\nr a29\nr a30\nr a31\n"
+  },
+  "id": "l13-fix-r1/f06-filename-work",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -f script f; echo $?"
+    },
+    {
+      "script": "sed -n p f; echo $?"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r1",
+    "sed"
+  ],
+  "title": "file-name table lookups are metered work",
+  "divergence": "S-L13-4"
+}

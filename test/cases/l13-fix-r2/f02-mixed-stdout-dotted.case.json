@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "divergence": "P-L13-16",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/dev/stdout": "extra\n",
+    "/w/f": "a\n"
+  },
+  "id": "l13-fix-r2/f02-mixed-stdout-dotted",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -e 'r /dev/./stdout' -e 'w /dev/stdout' f"
+    },
+    {
+      "script": "sed -e 'r /dev/./stdout' -e 'w /dev/./stdout' f"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r2",
+    "sed"
+  ],
+  "title": "the dotted and plain spellings of one stream path keep the same read and write split"
+}

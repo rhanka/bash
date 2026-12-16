@@ -1,0 +1,43 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/B.txt": "xyz",
+    "/work/.d/h": "h",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/readin.sh": "cat; echo \":$0:$1\"",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s2/07-script-file-and-links",
+  "steps": [
+    {
+      "script": "ln -s dir link && ln -s run runlink && ln -s missing dangling"
+    },
+    {
+      "script": "bash run 'one two' three; echo \"st=$?\""
+    },
+    {
+      "script": "sh ./run a b; echo \"st=$?\""
+    },
+    {
+      "script": "bash runlink x; echo \"st=$?\""
+    },
+    {
+      "script": "bash dir; echo \"dir=$?\"; bash link; echo \"link=$?\"; bash missing; echo \"miss=$?\"; sh dangling; echo \"dang=$?\""
+    },
+    {
+      "script": "bash readin.sh tail < a; bash -c 'cat; echo \":after\"' < B.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "bash",
+    "sh"
+  ],
+  "title": "Named script with spaced argv, redirection bytes, missing/dir diagnostics and symlinks"
+}

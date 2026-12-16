@@ -1,0 +1,39 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s6/27-time-keyword-compound-pipeline-and-status",
+  "steps": [
+    {
+      "script": "time -p echo hello | tr a-z A-Z"
+    },
+    {
+      "script": "time -p { echo g1; echo g2; }"
+    },
+    {
+      "script": "fn() { X=inside; cd /; echo \"fn:$X:$PWD\"; return 3; }; X=outer; time -p fn; echo \"after:$?:$X:$PWD\""
+    },
+    {
+      "script": "time -p echo out > out.txt 2> err.txt; echo \"rc=$?\"; cat out.txt; printf 'ERR:'; cat err.txt"
+    },
+    {
+      "script": "{ time -p echo piped; } 2> t.err; echo \"out_done\"; cat t.err"
+    },
+    {
+      "script": "time -p ! false; echo \"neg=$?\"; time -p ! true; echo \"negp=$?\""
+    },
+    {
+      "script": "if time -p false; then echo yes; else echo no; fi"
+    },
+    {
+      "script": "{ time echo hello | tr a-z A-Z; } 2> t.err; sed 's/\\(real\\t0m0\\.\\)[0-9]\\{3\\}s/\\1XXXs/' t.err; rm t.err"
+    }
+  ],
+  "tags": [
+    "s6",
+    "time"
+  ],
+  "title": "keyword time with pipelines, compound groups, functions, cwd, redirections and boolean negation"
+}

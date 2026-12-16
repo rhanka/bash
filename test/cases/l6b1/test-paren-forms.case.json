@@ -1,0 +1,57 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": {
+      "content": "h",
+      "mode": 420
+    },
+    "/w/a.txt": {
+      "content": "a",
+      "mode": 420
+    },
+    "/w/b.txt": {
+      "content": "b",
+      "mode": 420
+    },
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/test-paren-forms",
+  "steps": [
+    {
+      "script": "test '(' ')'; echo A:$?; test '(' ')' -a x; echo B:$?; test '(' ')' -o ''; echo C:$?; test x -a '(' ')'; echo D:$?; test ! '(' ')'; echo E:$?; test '(' x -a ')'; echo F:$?; test x -o '(' a; echo G:$?; test '' -a '(' a; echo H:$?; test x -a '(' a; echo I:$?; test '' -o '(' a; echo J:$?; test '(' ')' -a '(' ')'; echo K:$?; test '(' '(' ')' ')'; echo L:$?; test '(' -a ')'; echo M:$?; test '(' ')' ')' ; echo N:$?; test x ')' -a y; echo O:$?"
+    },
+    {
+      "script": "test '(' ')' 2>&1; echo A:$?; test '(' '(' 2>&1; echo B:$?; test '(' a 2>&1; echo C:$?; test a b 2>&1; echo D:$?; test '(' ')' ')' 2>&1; echo E:$?; test '(' ')' -a x 2>&1; echo F:$?; test '' -a '(' a 2>&1; echo G:$?; test x -a '(' ')' 2>&1; echo H:$?; test '(' ')' -a 2>&1; echo I:$?; test '(' ')' '(' ')' 2>&1; echo J:$?; test '(' '(' ')' ')' 2>&1; echo K:$?; test '!' '(' ')' 2>&1; echo L:$?; test '(' a ')' '(' b ')' 2>&1; echo M:$?; test '(' '!' a ')' 2>&1; echo N:$?; test '(' ')' -a '(' ')' 2>&1; echo O:$?"
+    },
+    {
+      "script": "test '!' x -o y 2>&1; echo A:$?; test '!' x -a y 2>&1; echo B:$?; test '!' '' -o x 2>&1; echo C:$?; test '!' x -o '' 2>&1; echo D:$?; test x -o y 2>&1; echo E:$?; test x -a y 2>&1; echo F:$?; test a -a '' 2>&1; echo G:$?; test '!' x -o y -a '' 2>&1; echo H:$?; test '!' '!' x -o y 2>&1; echo I:$?; test '!' '(' x ')' -o y 2>&1; echo J:$?; test '(' x ')' -o y 2>&1; echo K:$?; test '!' a b 2>&1; echo L:$?; test '!' -f f 2>&1; echo M:$?"
+    },
+    {
+      "script": "test '(' a -a b; echo a:$?; test '(' '(' ')'; echo b:$?; test '('; echo c:$?; test '(' a; echo d:$?; test ')'; echo e:$?; test x ')' -a y; echo f:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s1",
+    "test"
+  ],
+  "title": "entry arity, empty and unclosed parenthesis groups, and negated compounds"
+}

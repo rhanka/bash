@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-10-missing",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed p a.txt nofile b.txt; echo $?"
+    },
+    {
+      "script": "sed p nofile nofile2"
+    },
+    {
+      "script": "sed p ."
+    },
+    {
+      "script": "sed p ''"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "missing, directory and empty operands"
+}

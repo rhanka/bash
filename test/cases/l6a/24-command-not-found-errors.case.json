@@ -1,0 +1,12 @@
+{
+  "id": "l6a/24-command-not-found-errors",
+  "title": "command not found errors",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/w/.keep":"","/w/noexec.sh":{"content":"echo x\n","mode":420}},
+  "steps": [
+    {"script":"command -v nosuch \"\"; echo s:$?","cwd":"/w"},
+    {"script":"command -V nosuch ./noexec.sh /w \"\" echo; echo s:$?","cwd":"/w"}
+  ]
+}

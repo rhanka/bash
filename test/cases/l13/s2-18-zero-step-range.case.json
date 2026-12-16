@@ -1,0 +1,15 @@
+{
+  "cwd": "/w",
+  "engine": { "executionLimitProfile": "normal" },
+  "files": { "/w/a.txt": "a\nb\nc\n" },
+  "id": "l13/s2-18-zero-step-range",
+  "profile": "normal",
+  "steps": [
+    { "script": "printf 'a\\nb\\n' | sed -n '0~2,0c X'" },
+    { "script": "printf 'a\\nb\\nc\\n' | sed -n '0~2,0p'" },
+    { "script": "sed -n '0~2,0c X' a.txt" },
+    { "script": "printf 'a\\nb\\n' | sed '0~2,0d'" }
+  ],
+  "tags": ["l13", "s2", "sed"],
+  "title": "zero-bound step range"
+}

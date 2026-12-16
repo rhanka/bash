@@ -57,13 +57,16 @@ fn env_listing_options_errors_and_interim() {
         ("env -i -é", "env: invalid option -- 'é'\n"),
         ("env -i -i-", "env: invalid option -- '-'\n"),
         ("env -i A=1 --bogus B=2", "env: unrecognized option '--bogus'\n"),
-        ("env echo hi", "env: command execution not supported in this context\n"),
-        ("env echo --help", "env: command execution not supported in this context\n"),
     ] {
         let (c, _, _, o, e) = run_script(script, &[], &env, true, 100_000);
         assert_eq!((c, o.as_slice(), String::from_utf8_lossy(&e).as_ref()), (1, b"".as_slice(), want), "{script}");
     }
-    for script in ["env --help", "env -i --help", "env --bogus --help", "env -u --help", "env --help echo"] {
+    // `env COMMAND` runs the command on a nested continuation (L9a-2 S3); just-bash 3.6.0 prints
+    // `hi` and exits 0 for `env echo hi`.
+    let (c, _, _, o, e) = run_script("env echo hi", &[], &env, true, 100_000);
+    assert_eq!((c, o.as_slice(), e.as_slice()), (0, b"hi\n".as_slice(), b"".as_slice()));
+    // The pre-scan sees the `--help` past the command word and prints the help text (oracle case 16).
+    for script in ["env --help", "env -i --help", "env --bogus --help", "env -u --help", "env --help echo", "env echo --help"] {
         let (c, _, _, o, e) = run_script(script, &[], &env, true, 100_000);
         assert_eq!((c, e.as_slice(), o.starts_with(b"env - ")), (0, b"".as_slice(), true), "{script}");
     }

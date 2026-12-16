@@ -218,6 +218,11 @@ impl Fiber {
         let poll = frame.step(&mut CmdCtx { fiber: self, xpg_echo: false }, None)?;
         Ok(match poll {
             CmdPoll::Done(code) => { self.last_exit = code; Flow::Next }
+            CmdPoll::Request { argv, stdin } => {
+                let boxed = crate::cmd::dyn_frame(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?);
+                self.park_nested(boxed, argv, stdin)?;
+                Flow::Next
+            }
             CmdPoll::Yield | CmdPoll::Host(_) => {
                 self.active = Some(crate::cmd::dyn_frame(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?));
                 match poll { CmdPoll::Host(req) => Flow::Host(Pending::Kernel, req), _ => Flow::Yield }

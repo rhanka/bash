@@ -1,0 +1,10 @@
+{
+  "id": "l9a2-s5-fix/path-script",
+  "title": "timeout rejects an executable script invoked by a bare name on PATH",
+  "cwd": "/work",
+  "steps": [
+    {
+      "script": "echo 'exit 8' >/tmp/tt; chmod +x /tmp/tt; export PATH=/tmp:$PATH; timeout 1 tt"
+    }
+  ]
+}

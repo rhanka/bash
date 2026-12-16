@@ -1,0 +1,6 @@
+{ "id": "l16a2/21-bom", "title": "Expected divergence (V-L16a2-1): UTF-8 BOM preserved in comparison and output", "tags": ["l16a2","diff","bom","divergence","V-L16a2-1"], "divergence": "V-L16a2-1", "cwd": "/"
+, "files": {"/bom1":{"base64":"77u/YQo="},"/bom2":{"base64":"77u/YQo="},"/plain":"a\n"}
+, "steps": [
+  {"script":"diff bom1 plain"},
+  {"script":"diff bom1 bom2"}
+]}

@@ -256,16 +256,10 @@ fn f_global_assoc_and_missing_function() -> Result<(), &'static str> {
 
 #[test]
 fn f_collects_a_scalar_after_the_reply_array_is_removed() -> Result<(), &'static str> {
-    // L6a-2 owns the unset builtin. Supply its removal at the host boundary for this native probe.
+    // The kernel unset builtin removes the reply array the completion call initialized.
     let script = b"f(){ unset COMPREPLY; COMPREPLY=solo; }; COMPREPLY=before; compgen -F f -- x; echo rc:$?; echo $COMPREPLY";
-    let mut fiber = completion_fiber(script, &[], &["unset"])?;
-    let Step::Host { epoch, req: HostReq::Custom { .. } } = fiber.run(100_000) else {
-        return Err("completion function did not request unset");
-    };
-    if fiber.arrays.arrays.remove(b"COMPREPLY".as_slice()).is_none() {
-        return Err("completion did not initialize the reply array");
-    }
-    let Step::Done(result) = fiber.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")? else {
+    let mut fiber = completion_fiber(script, &[], &[])?;
+    let Step::Done(result) = fiber.run(100_000) else {
         return Err("completion did not finish");
     };
     let restored = result.env.get(b"COMPREPLY").map(|v| v.value.as_slice());
@@ -275,14 +269,8 @@ fn f_collects_a_scalar_after_the_reply_array_is_removed() -> Result<(), &'static
     }
     // With no caller scalar to restore, the function-created scalar stays (recorded oracle shape).
     let script = b"f(){ unset COMPREPLY; COMPREPLY=solo; }; compgen -F f -- x; echo rc:$?";
-    let mut fiber = completion_fiber(script, &[], &["unset"])?;
-    let Step::Host { epoch, req: HostReq::Custom { .. } } = fiber.run(100_000) else {
-        return Err("completion function did not request unset");
-    };
-    if fiber.arrays.arrays.remove(b"COMPREPLY".as_slice()).is_none() {
-        return Err("completion did not initialize the reply array");
-    }
-    let Step::Done(result) = fiber.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")? else {
+    let mut fiber = completion_fiber(script, &[], &[])?;
+    let Step::Done(result) = fiber.run(100_000) else {
         return Err("completion did not finish");
     };
     let kept = result.env.get(b"COMPREPLY").map(|v| v.value.as_slice());

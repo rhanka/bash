@@ -1,0 +1,11 @@
+{
+  "capture": { "coverage": true },
+  "id": "l6b1/test-operator-operands",
+  "steps": [
+    { "script": "test '!' = '!'" },
+    { "script": "test '(' '=' ')'" },
+    { "script": "test x; echo single:$?; test ! x; echo negated:$?; test -n abc; echo unary:$?" }
+  ],
+  "tags": ["l6b1-s1", "test"],
+  "title": "Operator-shaped binary operands and simple test expressions"
+}

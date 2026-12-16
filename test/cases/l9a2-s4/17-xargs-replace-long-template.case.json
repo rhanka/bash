@@ -1,0 +1,39 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s4/17-xargs-replace-long-template",
+  "steps": [
+    {
+      "script": "printf 'v\\n' | xargs -I X echo pre-X-mid-X-post-X"
+    },
+    {
+      "script": "printf 'v\\n' | xargs -I X printf '[X][X][X]\\n'"
+    },
+    {
+      "script": "printf 'a b\\nc d\\n' | xargs -d '\\n' -I X echo X-X-X-X"
+    },
+    {
+      "script": "t=aaaXbbbXcccXdddXeeeXfffXgggXhhhXiiiXjjjXkkkXlllXmmmXnnnXoooXpppXqqqXrrrXsssXtttXuuuXvvvXwwwXxxxXyyyXzzzX; printf 'v\\n' | xargs -I X echo \"$t\""
+    },
+    {
+      "script": "t=aaaXbbbXcccXdddXeeeXfffXgggXhhhXiiiXjjjXkkkXlllXmmmXnnnXoooXpppXqqqXrrrXsssXtttXuuuXvvvXwwwXxxxXyyyXzzzX; printf 'v\\n' | xargs -I X -t echo \"$t\""
+    },
+    {
+      "script": "printf 'v\\n' | xargs -I X -t echo X X X; printf 'w\\n' | xargs -I X -t printf '%s\\n' 'a b' X"
+    },
+    {
+      "script": "printf 'v\\n' | xargs -I X echo no-placeholder; printf 'XvX\\n' | xargs -I X echo X; printf 'v\\n' | xargs -I '' echo pre-{}; echo \"e=$?\""
+    },
+    {
+      "script": "printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n' | xargs -I X -n 1 echo X-X"
+    }
+  ],
+  "tags": [
+    "s4",
+    "xargs",
+    "fix-r1"
+  ],
+  "title": "xargs -I replacement over long templates with repeated placeholders"
+}

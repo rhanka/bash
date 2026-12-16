@@ -1,0 +1,25 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l9a2-s1/nested-review-r3-boundaries",
+  "steps": [
+    {
+      "script": "X=outer; f() { local X=local_f; g; }; g() { ( eval 'unset X' ); }; f; echo \"after:$X\""
+    },
+    {
+      "script": "X=outer; f() { ( eval 'unset X' ); }; X=temp f; echo \"after:$X\""
+    },
+    {
+      "script": "for i in 1; do ( eval '( break; echo child_after )' ); done"
+    },
+    {
+      "script": "for i in 1; do ( eval '( break; echo stage_after ) | cat' ); done"
+    }
+  ],
+  "tags": [
+    "fiber",
+    "scope"
+  ],
+  "title": "Child stack scans stop at isolation boundaries"
+}

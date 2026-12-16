@@ -1,0 +1,10 @@
+{
+  "id": "l6a4-fix-r1/read-a-scalar-replaced-by-array",
+  "title": "read -a on a scalar destination leaves the scalar replaced by the split array",
+  "tags": ["l6a-4", "fix-r1"],
+  "capture": {"coverage": true},
+  "divergence": null,
+  "steps": [
+    {"script": "a=old; read -a a <<< 'x y'; echo \"$a|${a[0]}|${a[1]}|${#a[@]}|${!a[*]}\""}
+  ]
+}

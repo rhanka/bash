@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s1-03-bad-options",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -z p a.txt"
+    },
+    {
+      "script": "sed -s p a.txt"
+    },
+    {
+      "script": "sed -e p -x"
+    },
+    {
+      "script": "sed --posix p a.txt"
+    },
+    {
+      "script": "sed -- p a.txt"
+    },
+    {
+      "script": "sed -e1p a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s1",
+    "sed"
+  ],
+  "title": "unsupported options are rejected"
+}

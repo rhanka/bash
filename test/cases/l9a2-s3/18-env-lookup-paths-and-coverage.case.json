@@ -1,0 +1,58 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s3/18-env-lookup-paths-and-coverage",
+  "steps": [
+    {
+      "script": "f() { echo fn; }; env f; echo \"st=$?\""
+    },
+    {
+      "script": "env nosuch; echo \"st=$?\""
+    },
+    {
+      "script": "env if; echo \"st=$?\""
+    },
+    {
+      "script": "env ./run arg; echo \"st=$?\""
+    },
+    {
+      "script": "env ./missing; echo \"st=$?\""
+    },
+    {
+      "script": "chmod +x run; export PATH=/work:$PATH; env ./run 'one two'"
+    },
+    {
+      "script": "export PATH=/work:$PATH; env run 'one two'"
+    },
+    {
+      "script": "env exit 3; echo \"after:$?\""
+    },
+    {
+      "script": "env cd /; pwd; env -i pwd"
+    },
+    {
+      "script": "env sh -c 'echo child > out.txt; exit 4'; echo \"st=$?\"; cat out.txt"
+    },
+    {
+      "script": "exec 3> fdout.txt; env sh -c 'echo via-fd >&3'; exec 3>&-; cat fdout.txt"
+    },
+    {
+      "script": "env -i echo -n hi; echo \"\"; env env echo nested; env true; env export Z=1"
+    }
+  ],
+  "tags": [
+    "s3",
+    "env",
+    "coverage"
+  ],
+  "title": "env function bypass, unknown/keyword, explicit path errors, child exit, cwd/FD/FS isolation and nested coverage"
+}

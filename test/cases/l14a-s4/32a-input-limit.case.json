@@ -1,0 +1,16 @@
+{
+  "cwd": "/w",
+  "engine": { "executionLimits": { "maxInputBytes": 18 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": {
+    "/w/a": " a  02\tZ\nb:3\n",
+    "/w/b": "x,y\nend",
+    "/w/fit5": "12345"
+  },
+  "id": "l14a-s4/32a-input-limit",
+  "steps": [
+    { "script": "awk '{ print NR, $0 } END { print \"end\" }' a fit5" },
+    { "script": "awk 'BEGIN { print \"pre\" } { print NR, $0 } END { print \"end\" }' a b; echo follow" }
+  ],
+  "title": "aggregate input size limit 18: exact-cap EOF succeeds, one byte over across operands fails"
+}

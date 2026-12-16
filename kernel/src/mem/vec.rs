@@ -204,7 +204,9 @@ impl<T> KVec<T> {
         assert!(index < self.len, "removal index out of bounds");
         let last = self.len - 1;
         self.as_mut_slice().swap(index, last);
-        self.pop().expect("non-empty")
+        self.len = last;
+        // SAFETY: the element at `last` is initialised and no longer counted (as in `pop`).
+        unsafe { self.ptr.as_ptr().add(last).read() }
     }
 
     /// Shortens to `len` elements, dropping the rest. No effect if `len >= self.len()`.
@@ -244,6 +246,22 @@ impl<T> KVec<T> {
         }
         self.cap = self.len;
         self.budget.release((old_bytes - new_bytes) as u64);
+    }
+
+    /// Gives the vector back and drops its budget handle, leaving an empty vector on the
+    /// transfer account. For a caller that releases its state by hand and then overwrites or
+    /// forgets the value (rule R10): `clear` drops every element, and the handle is read out
+    /// and dropped by hand instead of dropping the whole container.
+    pub(crate) fn release(&mut self) {
+        self.clear();
+        self.shrink_to_fit();
+        let idle = super::headroom();
+        // SAFETY: the vector is empty and holds no allocation, so overwriting it without
+        // dropping it leaks nothing; the read-out handle is the one dropped, exactly once.
+        unsafe {
+            drop(core::ptr::read(self.budget()));
+            core::ptr::write(self, KVec::new_in(&idle));
+        }
     }
 
     /// Number of elements.

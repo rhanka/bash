@@ -1,0 +1,11 @@
+{
+  "id": "l6a/25-builtin-dispatch",
+  "title": "builtin dispatch",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"builtin; echo $?; builtin --; echo $?"},
+    {"script":"true(){ echo F; }; echo(){ printf F; }; cd(){ echo F; }; builtin true; echo t:$?; builtin -- echo real; builtin cd /; pwd; builtin command echo via_cmd"}
+  ]
+}

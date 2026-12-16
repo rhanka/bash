@@ -6,9 +6,9 @@ use super::*;
 use crate::cmd::{CmdCtx, CmdPoll, CommandSpec};
 use crate::util::bytes_in;
 
-/// Step 6 (§5.13.2): `exec` with no operands or starting with `--` applies redirections only.
+/// Identifies exec without a replacement command.
 pub(super) fn is_redir_exec(name: Option<&[u8]>, args: &[KBytes]) -> bool {
-    name == Some(b"exec") && args.first().map_or(true, |a| a.as_slice() == b"--")
+    name == Some(b"exec") && (args.is_empty() || matches!(args, [a] if a.as_slice() == b"--"))
 }
 
 fn compound_cmd_feature(cmd: &Command) -> Option<&'static str> {
@@ -37,10 +37,9 @@ impl Fiber {
             Command::Subshell { body, redirs } if !redirs.is_empty() => {
                 self.hit("bash:cmd:Subshell")?;
                 let parent_in_loop = self.vm.frames.iter().rev()
-                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
+                    .take_while(|f| !f.is_scope_end())
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
-                let (env, state) = (self.env.try_clone()?, self.save_state()?);
-                self.vm.frames.try_push(Frame::SubshellEnd(KBox::try_new_in(SubshellEnd { env, state, parent_in_loop }, &self.live).map_err(|(_, e)| e)?))?;
+                self.push_subshell_end(parent_in_loop)?;
                 let policy = if body.is_empty() { self.last_exit = 0; RedirPolicy::Bare } else {
                     self.vm.frames.try_push(Frame::BodyCatch)?;
                     self.vm.frames.try_push(Frame::StmtList { list: body, index: 0, top: false, in_cond })?;
@@ -92,10 +91,17 @@ impl Fiber {
             CmdPoll::Done(code) => {
                 if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
                 self.last_exit = self.finish_cmd_io(code);
+                if let Some(owner) = self.vm.timeout_owner.take() {
+                    self.expire_timeout(owner);
+                }
                 Ok(Flow::Next)
             }
             CmdPoll::Yield => Ok(Flow::Yield),
             CmdPoll::Host(req) => Ok(Flow::Host(Pending::Kernel, req)),
+            CmdPoll::Request { argv, stdin } => {
+                self.park_request(None, argv, stdin)?;
+                Ok(Flow::Next)
+            }
         }
     }
 

@@ -1,0 +1,13 @@
+{
+  "id": "l9a2-s5-fix/executable-script",
+  "title": "timeout dispatches executable scripts and returns their status",
+  "cwd": "/work",
+  "steps": [
+    {
+      "script": "echo 'echo ok; exit 7' >/tmp/tt; chmod +x /tmp/tt; timeout 1 /tmp/tt"
+    },
+    {
+      "script": "echo 'echo \"$1\"; exit 8' >./timeout-script; chmod +x ./timeout-script; timeout 1 ./timeout-script arg"
+    }
+  ]
+}

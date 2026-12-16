@@ -1,0 +1,13 @@
+{
+  "id": "l6a/23-command-v-and-v",
+  "title": "command v and v",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/w/.keep":"","/w/tool.sh":{"content":"echo ok\n","mode":493}},
+  "steps": [
+    {"script":"myfn(){ :; }; true(){ :; }; command -v if cd true myfn ./tool.sh ls","cwd":"/w"},
+    {"script":"myfn(){ :; }; true(){ :; }; command -V if cd true myfn ./tool.sh ls","cwd":"/w"},
+    {"script":"command -vV echo; command -Vv echo","cwd":"/w"}
+  ]
+}
