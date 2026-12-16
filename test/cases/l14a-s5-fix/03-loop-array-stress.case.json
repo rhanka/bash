@@ -1,0 +1,13 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5-fix/03-loop-array-stress",
+  "steps": [
+    { "script": "awk 'BEGIN { for(i=0;i<100000;i++); print i }'" },
+    { "script": "awk 'BEGIN { i=0; while(i<100000) i++; print i }'" },
+    { "script": "awk 'BEGIN { s=0; for(i=0;i<1000;i++) for(j=0;j<100;j++) s+=i; print s }'" },
+    { "script": "awk 'BEGIN { for(i=0;i<10000;i++) a[i]=i; for(k in a) break; delete a; print (\"0\" in a) }'" },
+    { "script": "awk 'BEGIN { for(i=0;i<10000;i++) a[i]=i; s=0; for(k in a) s+=a[k]; print s }'" },
+    { "script": "awk 'BEGIN { for(i=0;i<1000;i++) a[i]=i; for(k in a) { if (k==500) delete a[k]; if (k==600) a[\"new\"]=1 } print (\"500\" in a), (\"new\" in a) }'" }
+  ],
+  "title": "long loops, large snapshots and whole-array delete complete with snapshot semantics"
+}

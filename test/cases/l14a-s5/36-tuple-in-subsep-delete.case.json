@@ -1,0 +1,11 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/36-tuple-in-subsep-delete",
+  "steps": [
+    { "script": "awk 'BEGIN { a[1, 2] = \"v\"; print ((1, 2) in a), ((1, 3) in a), ((\"1\\x1c2\") in a), a[\"1\\x1c2\"] }'" },
+    { "script": "awk 'BEGIN { a[1, 2] = \"old\"; SUBSEP = \"|\"; a[1, 2] = \"new\"; print a[\"1\\x1c2\"], a[\"1|2\"], ((1, 2) in a), ((1, 2, 3) in a) }'" },
+    { "script": "awk 'BEGIN { a[\"x\"] = 1; a[1, 2] = 2; delete a[1, 2]; delete a[\"missing\"]; print (\"x\" in a), ((1, 2) in a); delete a; print (\"x\" in a); for (k in a) print \"left:\", k }'" },
+    { "script": "awk 'BEGIN { i = 0; a[++i, ++i] = \"t\"; print i, a[\"1\\x1c2\"], ((1, 2) in a) }'" }
+  ],
+  "title": "multidimensional subscripts, tuple membership, SUBSEP changes, and delete"
+}

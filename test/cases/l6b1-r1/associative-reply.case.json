@@ -1,0 +1,14 @@
+{
+  "id": "l6b1-r1/associative-reply",
+  "title": "Completion function returns a global associative COMPREPLY",
+  "cwd": "/w",
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "steps": [
+    {
+      "script": "f(){ declare -gA COMPREPLY; COMPREPLY[k]=first; COMPREPLY[z]=second; }; compgen -F f -- x"
+    }
+  ]
+}

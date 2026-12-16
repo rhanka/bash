@@ -1,0 +1,14 @@
+{
+  "id": "l6b1-r1-native/scalar-reply",
+  "title": "Completion function returns a scalar COMPREPLY",
+  "cwd": "/w",
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "steps": [
+    {
+      "script": "f(){ unset COMPREPLY; COMPREPLY=solo; }; COMPREPLY=before; compgen -F f -- x; echo $COMPREPLY"
+    }
+  ]
+}

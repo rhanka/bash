@@ -1,0 +1,15 @@
+{
+  "capture": { "coverage": true },
+  "cwd": "/w",
+  "engine": { "executionLimits": { "maxAwkIterations": 2 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/a": "p\nq\n" },
+  "id": "l14a-s5/43b-for-in-and-coverage",
+  "steps": [
+    { "script": "awk 'BEGIN { a[\"x\"]=1; a[\"y\"]=2; a[\"z\"]=3; a[\"w\"]=4; for (k in a) print k, a[k] }'" },
+    { "script": "awk 'BEGIN { a[1,2]=10; if ((1,2) in a) { i=0; while (i<2) { i++; if (i==1) continue } } else print 0; do { i++ } while (0); for (j=0; j<2; j++) { if (j==1) break }; delete a[1,2]; return }'" },
+    { "script": "awk '{ if (NR == 1) next; exit 0 } END { print NR }'", "stdin": "p\nq\n" },
+    { "script": "awk '{ if (FNR == 1) nextfile; print $0 } END { print \"e\" }' a" }
+  ],
+  "title": "for-in bounded by array size at low iteration cap and coverage of loop/signal/tuple shapes"
+}

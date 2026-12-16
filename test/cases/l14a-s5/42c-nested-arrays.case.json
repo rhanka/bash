@@ -1,0 +1,10 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/42c-nested-arrays",
+  "steps": [
+    { "script": "awk 'BEGIN { a[1][2] = 3 }'" },
+    { "script": "awk 'BEGIN { x = a[1][2] }'" },
+    { "script": "awk 'BEGIN { print (1 in a[2]) }'" }
+  ],
+  "title": "nested array access rejection"
+}

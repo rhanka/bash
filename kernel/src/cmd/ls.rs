@@ -672,7 +672,9 @@ fn begin_block(out: &mut KBytes, emitted: &mut bool, started: &mut bool) -> Resu
     Ok(())
 }
 
-fn name_cmp(a: &[u8], b: &[u8]) -> Ordering {
+/// The §5.1 name order shared with `find`: UTF-16 code units first, then the raw bytes. A name
+/// that is not UTF-8 contributes no code unit at all, so it sorts before any valid name.
+pub(crate) fn name_cmp(a: &[u8], b: &[u8]) -> Ordering {
     utf16(a).cmp(utf16(b)).then_with(|| a.cmp(b))
 }
 
@@ -738,3 +740,4 @@ fn pseudo_stat() -> Stat {
 fn utf16(name: &[u8]) -> core::str::EncodeUtf16<'_> {
     core::str::from_utf8(name).unwrap_or_default().encode_utf16()
 }
+

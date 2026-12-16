@@ -1,0 +1,14 @@
+{
+  "id": "l6b1-r1/assignment",
+  "title": "Assignment-shaped completion words expand",
+  "cwd": "/w",
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "steps": [
+    {
+      "script": "V=hello; compgen -W 'x=$V'"
+    }
+  ]
+}
