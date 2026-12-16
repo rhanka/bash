@@ -116,7 +116,7 @@ struct Name(KBytes);
 
 impl Ord for Name {
     fn cmp(&self, other: &Self) -> Ordering {
-        utf16(&self.0).cmp(utf16(&other.0)).then_with(|| self.0.cmp(&other.0))
+        cmp_names(&self.0, &other.0)
     }
 }
 
@@ -237,4 +237,10 @@ fn mounted_names(ctx: &mut CmdCtx<'_>, reply: Outcome<'_>) -> Result<Result<KVec
 
 fn utf16(name: &[u8]) -> core::str::EncodeUtf16<'_> {
     core::str::from_utf8(name).unwrap_or_default().encode_utf16()
+}
+
+/// The §5.1 name order shared with `find`: UTF-16 code units first, then the raw bytes. A name
+/// that is not UTF-8 contributes no code unit at all, so it sorts before any valid name.
+pub(crate) fn cmp_names(a: &[u8], b: &[u8]) -> Ordering {
+    utf16(a).cmp(utf16(b)).then_with(|| a.cmp(b))
 }
