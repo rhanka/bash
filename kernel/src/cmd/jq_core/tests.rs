@@ -506,6 +506,7 @@ fn render_limits_are_typed() -> T {
 /// The S3 recorded cases: the query grammar, the selector rules and the iteration orders.
 const S3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s3");
 const S4: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s4");
+const S5: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s5");
 
 /// One recorded `jq` script as a shell word list: single quotes group, spaces separate.
 fn jq_words(script: &[u8]) -> Vec<Vec<u8>> {
@@ -582,6 +583,13 @@ fn recorded_query_cases_replay() -> T {
         "15-builders-slices-and-surrogate-joins",
     ] {
         replay_query(S4, case)?;
+    }
+    for case in [
+        "15a-plus-and-minus",
+        "15b-multiply-divide-merge",
+        "15c-string-split-and-mixed",
+    ] {
+        replay_query(S5, case)?;
     }
     Ok(())
 }
@@ -746,5 +754,44 @@ fn query_is_iterative_and_typed() -> T {
     match eval.run(&program, program.root, roots[0], &mut values, &mut meter) {
         Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == "maxJqIterations", "iteration"), 
         _ => Err(bad("maxJqIterations: no typed limit")),
+    }
+}
+
+#[test]
+fn query_operator_ladder() -> T {
+    ok(query_of(b"1", b"1+2*3") == Ok(b"7\n".to_vec()), "a product binds tighter than a sum")?;
+    ok(query_of(b"1", b"2*3+4*5") == Ok(b"26\n".to_vec()), "a sum of products")?;
+    ok(query_of(b"1", b"8/2/2") == Ok(b"2\n".to_vec()), "division folds to the left")?;
+    ok(query_of(b"1", b"4-1-1") == Ok(b"2\n".to_vec()), "subtraction folds to the left")?;
+    ok(query_of(b"1", b"(1+2)*3") == Ok(b"9\n".to_vec()), "a group overrides the ladder")?;
+    ok(query_of(b"1", b"1+-2") == Ok(b"-1\n".to_vec()), "a sign after an operator")?;
+    ok(query_of(b"1", b"1 - -2") == Ok(b"3\n".to_vec()), "a signed term after a space")?;
+    ok(query_of(b"1", b"-1 - 2") == Ok(b"-3\n".to_vec()), "a leading sign stays a sign")?;
+    ok(query_of(b"1", b"1+2|3*2") == Ok(b"6\n".to_vec()), "a pipe is weaker than both")?;
+    ok(query_of(b"1", b"1+2,3+4") == Ok(b"3\n7\n".to_vec()), "a comma is weaker than both")?;
+    ok(query_of(b"1", b"[1+1,2*2]") == Ok(b"[2,4]\n".to_vec()), "a builder holds the folds")?;
+    ok(query_of(b"1", b"{a:1+2}") == Ok(b"{\"a\":3}\n".to_vec()), "an entry holds the fold")?;
+    ok(query_of(b"1", b"1+2|.") == Ok(b"3\n".to_vec()), "a fold leaves the pipe")?;
+    ok(query_of(b"1", b"[1+]") == Err(b"Unexpected token RBRACKET at position 3".to_vec()), "a trailing operator")?;
+    ok(query_of(b"1", b"1 +") == Err(b"Unexpected token EOF at position 3".to_vec()), "an operator at EOF")?;
+    ok(query_of(b"1", b"1 2") == Err(b"Unexpected token NUMBER at position 2".to_vec()), "two terms")?;
+    Ok(())
+}
+
+#[test]
+fn query_pairs_are_left_major_and_bounded() -> T {
+    ok(query_of(b"1", b"(1,2)+(10,20)") == Ok(b"11\n21\n12\n22\n".to_vec()), "left major")?;
+    let nine = b"2\n3\n4\n3\n4\n5\n4\n5\n6\n";
+    ok(query_of(b"[1,2,3]", b".[]+.[]") == Ok(nine.to_vec()), "a nine pair product")?;
+    ok(query_of(b"1", b"empty+1") == Ok(Vec::new()), "an empty left side")?;
+    ok(query_of(b"1", b"1+empty") == Ok(Vec::new()), "an empty right side")?;
+    let (mut values, roots) = decode(b"[1,2,3]")?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(caps(&[("maxJqIterations", 4)]), &budget);
+    let program = parse(b".[]+.[]", &mut values, &mut meter).map_err(|_| bad("pair parse"))?;
+    let mut eval = Eval::new(&budget);
+    match eval.run(&program, program.root, roots[0], &mut values, &mut meter) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit == "maxJqIterations", "pair iteration"),
+        _ => Err(bad("maxJqIterations: no typed limit on a pair product")),
     }
 }
