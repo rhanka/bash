@@ -1064,16 +1064,21 @@ impl Find {
         slot.try_extend_from_slice(display)?;
         self.stack.try_push(slot)?;
         self.stack_tags.try_push(tag)?;
+        self.stack_meta.try_push(Meta { size: self.meta_size, mode: self.meta_mode, mtime: self.meta_mtime })?;
         ctx.charge_work(1)
     }
 
     /// Handles one popped entry: counts it, then asks the VFS for what the expression needs.
-    fn pop_node(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, tag: u32) -> Result<(), Fail> {
+    fn pop_node(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, tag: u32, meta: Meta) -> Result<(), Fail> {
         if tag_post(tag) {
             self.pending = Some(display);
             self.pending_tag = tag;
             self.stat_done = true;
             self.read_done = true;
+            self.meta_size = meta.size;
+            self.meta_mode = meta.mode;
+            self.meta_mtime = meta.mtime;
+            self.pre_done = true;
             self.phase = PH_NODE;
             return Ok(());
         }
@@ -1149,6 +1154,7 @@ impl Find {
                 let tag = node_tag(depth + 1, kind, false, false);
                 self.stack.try_push(child)?;
                 self.stack_tags.try_push(tag)?;
+                self.stack_meta.try_push(Meta { size: 0, mode: 0, mtime: 0 })?;
                 ctx.charge_work(1)?;
             }
         }
@@ -1747,7 +1753,8 @@ impl Find {
                     }
                     if let Some(display) = self.stack.pop() {
                         let tag = self.stack_tags.pop().unwrap_or(0);
-                        self.pop_node(ctx, display, tag)?;
+                        let meta = self.stack_meta.pop().unwrap_or(Meta { size: 0, mode: 0, mtime: 0 });
+                        self.pop_node(ctx, display, tag, meta)?;
                     }
                 }
                 _ => self.end_root(ctx, outcome.take())?,
