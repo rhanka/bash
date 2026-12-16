@@ -277,6 +277,7 @@ pub(crate) struct State {
     call_vals: KVec<Val>,
     ret: Val,
     depth: u32,
+    synth_next: u32,
     pub(crate) targets: KVec<KBytes>,
     pub(crate) wq: KVec<u64>,
     pub(crate) wbuf: KBytes,
@@ -389,7 +390,7 @@ impl State {
             err_code: 0, next_rec: false, next_file: false, exiting: false, exit_code: 0,
             limits: RunLimits::default(), recs: 0,
             alias: KVec::new_in(budget), call_vids: KVec::new_in(budget), call_vals: KVec::new_in(budget),
-            ret: Val::Uninit, depth: 0, targets: KVec::new_in(budget),
+            ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, targets: KVec::new_in(budget),
             wq: KVec::new_in(budget), wbuf: KBytes::new_in(budget),
         }
     }
@@ -440,7 +441,7 @@ impl State {
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
         self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
         self.lit_re_idx.clear(); self.range_on.clear(); self.str_free.clear();
-        self.alias.clear(); self.call_vids.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0;
+        self.alias.clear(); self.call_vids.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.synth_next = SYNTH_AID;
         for t in self.targets.as_mut_slice() { t.clear(); }
         self.targets.clear(); self.wq.clear(); self.wbuf.clear();
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
@@ -1073,6 +1074,9 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
                 let r = stub_error(&mut st.st, st.prog, vid); st.res(r)?;
                 return st.push_v(vals, Val::Uninit);
             }
+            if name.is_some_and(|n| matches!(n, b"length"|b"substr"|b"index"|b"split"|b"match"|b"sub"|b"gsub"|b"gensub"|b"tolower"|b"toupper"|b"sprintf"|b"int"|b"sqrt"|b"exp"|b"log"|b"sin"|b"cos"|b"atan2"|b"rand"|b"srand"|b"close"|b"fflush")) {
+                return call_builtin(st, vals, tasks, vid, pstart, pcount);
+            }
             let mut hit = None;
             for i in 0..st.prog.funcs.len() {
                 let f = st.prog.funcs.as_slice()[i];
@@ -1094,12 +1098,11 @@ fn var_name<'a>(prog: &'a Program, vid: u32) -> Option<&'a [u8]> {
     prog.vars.get(ix).map(|k| k.as_slice())
 }
 
-/// Calls that are neither user functions nor core reserved names: `close` evaluates its
-/// arguments and returns 0, and anything else returns empty without evaluating them.
-fn call_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, vid: u32, pstart: u32, pcount: u16) -> ERes<()> {
-    if var_name(st.prog, vid).is_some_and(|n| n == b"close") {
-        st.push_t(tasks, Task::Call(u32::MAX, pstart, pcount))?;
-        return push_rev_args(st, tasks, pstart, pcount);
+/// Calls that are neither user functions nor core reserved names: `close` and
+/// `fflush` return 0, and anything else returns empty, none evaluating arguments.
+fn call_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, _tasks: &mut KVec<Task>, vid: u32, _pstart: u32, _pcount: u16) -> ERes<()> {
+    if var_name(st.prog, vid).is_some_and(|n| n == b"close" || n == b"fflush") {
+        return st.push_v(vals, Val::Num(0.0));
     }
     st.push_v(vals, Val::Uninit)
 }
@@ -1207,7 +1210,7 @@ fn pop_key(st: &mut Ctx<'_>, vals: &mut KVec<Val>) -> ERes<()> {
 }
 
 /// The array identity of a call-local formal whose actual was not a plain variable:
-/// distinct per active call, and outside every interned name.
+/// distinct per actual, and outside every interned name.
 const SYNTH_AID: u32 = 0x4000_0000;
 
 /// Runs one user function: binds the formals, aliases every formal's array to its
@@ -1219,47 +1222,57 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
     if u64::from(depth) >= st.st.limits.max_depth {
         return Err(st.set_fail(recursion_limit(st.budget, st.st.limits.max_depth)));
     }
-    let synth = SYNTH_AID.wrapping_add(depth);
-    let mut used_synth = false;
+    let synth0 = st.st.synth_next;
     let r = (|| -> Res<()> {
         for i in 0..f.pcount {
             let fvid = st.prog.params.as_slice()[f.pstart as usize + i as usize];
             let arg_e = if i < u32::from(nargs) { st.prog.print_args.as_slice()[pstart as usize + i as usize] } else { u32::MAX };
+            let fresh = |st: &mut State| { let a = st.synth_next; st.synth_next = a.wrapping_add(1); a };
             let (aid, val) = match arg_e {
-                u32::MAX => (synth, Val::Uninit),
+                u32::MAX => (fresh(&mut st.st), Val::Uninit),
                 e => {
                     let v = vals[base + i as usize];
                     let kept = st.st.retain_val(v)?;
-                    let aid = match st.prog.exprs.as_slice()[e as usize] { Expr::Var(vid) => vid, _ => synth };
+                    let aid = match st.prog.exprs.as_slice()[e as usize] { Expr::Var(vid) => st.st.aid(vid), _ => fresh(&mut st.st) };
                     (aid, kept)
                 }
             };
-            if aid == synth { used_synth = true; }
             st.st.call_vids.try_push(fvid).map_err(Fail::Mem)?;
-            let old = st.st.vars[fvid as usize];
-            st.st.vars[fvid as usize] = val;
-            st.st.call_vals.try_push(old).map_err(Fail::Mem)?;
+            if (fvid as usize) < super::BUILTIN_VARS.len() {
+                // A special-variable formal never captures the actual: scalar reads
+                // keep the global special value, and the exit restore must not undo
+                // an assignment the body made to that special.
+                st.st.drop_val(val);
+                st.st.call_vals.try_push(Val::Uninit).map_err(Fail::Mem)?;
+            } else {
+                let old = st.st.vars[fvid as usize];
+                st.st.vars[fvid as usize] = val;
+                st.st.call_vals.try_push(old).map_err(Fail::Mem)?;
+            }
             st.st.alias.try_push(pack_u64(fvid, aid)).map_err(Fail::Mem)?;
         }
         Ok(())
     })();
     st.res(r)?;
     st.st.depth = depth + 1;
+    st.st.set_ret(Val::Uninit);
     let sig = st.exec_slice(f.bstart, f.bcount as u16);
     st.st.depth = depth;
     let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
     sig?;
     for _ in 0..f.pcount {
-        st.st.alias.pop();
+        let (_, aid) = unpack_u64(st.st.alias.pop().unwrap_or(0));
         let (fvid, old) = match (st.st.call_vids.pop(), st.st.call_vals.pop()) {
             (Some(a), Some(b)) => (a, b),
             _ => return Err(st.set_fail(Fail::Mem(MemError::Overflow))),
         };
-        let cur = st.st.vars[fvid as usize];
-        st.st.vars[fvid as usize] = old;
-        st.st.drop_val(cur);
+        if (fvid as usize) >= super::BUILTIN_VARS.len() {
+            let cur = st.st.vars[fvid as usize];
+            st.st.vars[fvid as usize] = old;
+            st.st.drop_val(cur);
+        }
+        if (synth0..st.st.synth_next).contains(&aid) { st.st.arr_del(aid, false); }
     }
-    if used_synth { st.st.arr_del(synth, false); }
     Ok(out)
 }
 
@@ -1269,11 +1282,7 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
     match task {
         Task::Call(fi, pstart, pcount) => {
             let base = vals.len().saturating_sub(pcount as usize);
-            // Only `close` reaches this task without a body: it returns 0 after its
-            // arguments have been evaluated.
-            let out = if fi == u32::MAX { Val::Num(0.0) } else {
-                call_user(st, vals, st.prog.funcs.as_slice()[fi as usize], pstart, pcount, base)?
-            };
+            let out = call_user(st, vals, st.prog.funcs.as_slice()[fi as usize], pstart, pcount, base)?;
             for _ in 0..pcount { if let Some(v) = vals.pop() { st.st.drop_val(v); } }
             st.push_v(vals, out)
         }

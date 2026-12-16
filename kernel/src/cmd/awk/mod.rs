@@ -1068,6 +1068,13 @@ mod tests {
         eq("function f(a) { return a } BEGIN { n = 0; print \"[\" f(1, n++, n++) \"]\", \"n=\" n }", &caps, (0, "[1] n=0\n", ""))?;
         eq("BEGIN { n = 0; print \"[\" nosuch(n++) \"]\"; print \"n=\" n }", &caps, (0, "[]\nn=0\n", ""))?;
         eq("BEGIN { print close(\"x\"), close() }", &caps, (0, "0 0\n", ""))?;
+        eq("BEGIN { n = 0; print close(n++), fflush(n++), n }", &caps, (0, "0 0 0\n", ""))?;
+        eq("function length(x) { return 99 } BEGIN { print \"[\" length(\"abc\") \"]\" }", &caps, (0, "[]\n", ""))?;
+        eq("function sprintf(f) { return \"mine\" } BEGIN { print \"[\" sprintf(\"%d\", 42) \"]\" }", &caps, (0, "[]\n", ""))?;
+        eq("function g(a) { f(a) } function f(b) { b[1] = \"X\" } BEGIN { g(z); print z[1] }", &caps, (0, "X\n", ""))?;
+        eq("function f(a, b) { a[1] = \"A\"; print \"[\" b[1] \"]\" } BEGIN { f(1, 2) }", &caps, (0, "[]\n", ""))?;
+        eq("function f(NR) { return NR } BEGIN { NR = 5; print f(9), NR }", &caps, (0, "5 5\n", ""))?;
+        eq_src("function f() { x = 1 } { return 5 } { print \"[\" f() \"]\" }", &[(b"", b"r1\n")], (0, "[]\n", ""))?;
         eq("BEGIN { print \"b\"; system(\"true\") }", &caps, (2, "b\n", "awk: system() is not supported - shell execution not allowed in sandboxed environment\n"))?;
         eq("BEGIN { print systime() }", &caps, (2, "", "awk: function 'systime()' is not implemented\n"))?;
         eq("function system(x) { return \"mine\" } BEGIN { print system(1) }", &caps, (2, "", "awk: system() is not supported - shell execution not allowed in sandboxed environment\n"))?;
