@@ -89,3 +89,6 @@ adds the container half.
   pinned directly.
 - [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
   `node --test test/l1b-exec.test.mjs test/l2.test.mjs test/size-gate.test.mjs`, 0 B core delta.
+
+Review round r1 (#203 finding 1): the stream-boundary excerpt counts UTF-16 units and now cuts an astral
+scalar at the tenth unit, keeping the lone high surrogate just-bash keeps; pinned in `stream_diagnostics`.
