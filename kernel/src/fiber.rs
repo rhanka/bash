@@ -56,6 +56,12 @@ fn is_surrogate_sentinel(chunk: &[u8], at: usize) -> bool {
         && matches!(chunk.get(at + 2), Some(&b) if (b & 0xC0) == 0x80)
 }
 
+/// True when `chunk` holds the sentinel pattern anywhere: the one byte shape whose later text
+/// reading could be mistaken for a generated lone-surrogate half.
+fn contains_surrogate_sentinel(chunk: &[u8]) -> bool {
+    chunk.windows(3).enumerate().any(|(at, _)| is_surrogate_sentinel(chunk, at))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
     Completed,
@@ -1065,7 +1071,8 @@ impl Fiber {
         Ok(())
     }
 
-    /// Bears host Latin-1 bytes as UTF-8 scalars for every kernel byte store (see `write_fd_slow`).
+    /// Bears host bytes as UTF-8 Latin-1 scalars, for a chunk holding the sentinel pattern only
+    /// (see `write_fd_slow`); ordinary bytes pass through unchanged.
     fn recover_latin1(&self, chunk: &[u8]) -> Result<KBytes, Fail> {
         let mut rec = KBytes::new_in(&self.live);
         for &b in chunk {

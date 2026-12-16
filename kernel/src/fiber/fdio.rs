@@ -81,11 +81,11 @@ impl Fiber {
             }
             return Ok(());
         }
-        // Custom-command byte output is text everywhere except the exec byte stdout, which the host
-        // reads as bytes: bear it as UTF-8 scalars here, so no byte store can hold a raw pattern that
-        // a generated lone surrogate would also produce (see `recover_latin1`).
+        // Host byte output keeps its bytes unchanged, except a chunk holding the sentinel pattern:
+        // borne as UTF-8 Latin-1 scalars there, so no byte store can hold a raw pattern that a
+        // generated lone surrogate would also produce (see `recover_latin1`).
         let mut recovered = KBytes::new_in(&self.live);
-        let data = if channel == Chan::StdoutBytes {
+        let data = if channel == Chan::StdoutBytes && super::contains_surrogate_sentinel(data) {
             recovered = self.recover_latin1(data)?;
             recovered.as_slice()
         } else {
