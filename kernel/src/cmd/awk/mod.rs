@@ -108,7 +108,7 @@ pub(crate) enum SigKind { Break = 0, Continue, Next, Nextfile, Exit, Return }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stmt {
-    Nop, Expr(u32), Print(u32, u16), Block(u32, u16),
+    Nop, Expr(u32), Print(u32, u16, u32, bool), Printf(u32, u16, u32, bool), Block(u32, u16),
     If(u32, u32, u32), While(u32, u32), DoWhile(u32, u32), For(u32, u32), ForIn(u32, u32, u32),
     Signal(SigKind, u32), Delete(u32, u32),
 }
@@ -294,7 +294,7 @@ impl<'a> Parser<'a> {
                     self.advance()?; self.op(1)?; self.skip_newlines()?;
                     let block = if self.cur.is(LBrace) { self.block()? } else {
                         let start = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
-                        let r = self.prog.stmts.try_push(Stmt::Print(0, 0)); self.mem(r)?;
+                        let r = self.prog.stmts.try_push(Stmt::Print(0, 0, u32::MAX, false)); self.mem(r)?;
                         (start, 1)
                     };
                     let r = self.prog.ends.try_push(pack_u64(block.0, u32::from(block.1))); self.mem(r)?;
@@ -382,7 +382,8 @@ impl<'a> Parser<'a> {
         match k {
             LBrace => { let (s, c) = self.block()?; Ok(Stmt::Block(s, c)) }
             Semicolon => { self.advance()?; Ok(Stmt::Nop) }
-            Print => self.print_stmt(),
+            Print => self.print_stmt(false),
+            Printf => self.print_stmt(true),
             If => self.if_stmt(), While => self.while_stmt(), Do => self.do_stmt(), For => self.for_stmt(),
             Break | Continue | Next | Nextfile => {
                 self.advance()?;
@@ -459,8 +460,10 @@ impl<'a> Parser<'a> {
         for &id in items { let r = self.prog.print_args.try_push(id); self.mem(r)?; }
         Ok((start, count))
     }
+    /// `print`/`printf` arguments, then an optional `> file` or `>> file` target at
+    /// concatenation precedence. `printf` always needs at least one expression.
     #[inline(never)]
-    fn print_stmt(&mut self) -> PRes<Stmt> {
+    fn print_stmt(&mut self, is_printf: bool) -> PRes<Stmt> {
         use lex::Kind::*;
         self.advance()?;
         self.op(1)?;
@@ -477,9 +480,23 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let (start, count) = self.push_args(items.as_slice())?;
+        // `printf (fmt, args)` arrives as one parenthesized tuple: it is the whole list.
+        let tuple = if is_printf && items.len() == 1 {
+            match self.prog.exprs.get(items.as_slice()[0] as usize) {
+                Some(Expr::Tuple(s, c)) => Some((*s, *c)),
+                _ => None,
+            }
+        } else { None };
+        let (start, count) = match tuple { Some(t) => t, None => self.push_args(items.as_slice())? };
+        // `printf` needs its format expression, unlike a bare `print`.
+        if is_printf && count == 0 { let tok = self.cur; return self.unexpected(&tok); }
+        let (target, append) = match self.cur.kind {
+            Gt => { self.advance()?; self.op(1)?; (self.parse_expr(15, false)?, false) }
+            Append => { self.advance()?; self.op(1)?; (self.parse_expr(15, false)?, true) }
+            _ => (u32::MAX, false),
+        };
         self.op(1)?;
-        Ok(Stmt::Print(start, count))
+        Ok(if is_printf { Stmt::Printf(start, count, target, append) } else { Stmt::Print(start, count, target, append) })
     }
     fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> PRes<u32> {
         if self.rec >= 512 {

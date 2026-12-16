@@ -844,17 +844,38 @@ impl<'a> Ctx<'a> {
         if ri < u32::MAX - 1 { let r = regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, &mut |u| self.runner.work(u)); self.res(r) } else { Ok(false) }
     }
     fn write_field_val(&mut self, idx: f64, val: Val) -> ERes<()> { let r = self.st.write_field(self.prog, idx, val, &mut |u| self.runner.work(u)); self.res(r) }
+    /// `print`/`printf`: the bytes go to stdout, or - with a redirect target - into a
+    /// buffer that takes stdout's place until the write is queued.
     #[inline(never)]
-    fn run_print(&mut self, pstart: u32, pcount: u16) -> ERes<()> {
-        if pcount == 0 { let r = self.st.print_rec0(self.prog); return self.res(r); }
+    fn run_out(&mut self, printf: bool, pstart: u32, pcount: u16, target: u32, append: bool) -> ERes<()> {
+        let path = if target == u32::MAX { None } else {
+            let v = eval_expr(self, target)?;
+            let r = path_bytes(&mut self.st, self.prog, v);
+            self.st.drop_val(v);
+            let r = self.res(r);
+            Some(r?)
+        };
+        let saved = if path.is_some() { Some(core::mem::replace(&mut self.st.out, KBytes::new_in(self.budget))) } else { None };
         let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
         evaluated.clear();
         let r = (|| -> ERes<()> {
+            if printf {
+                for j in 0..pcount as usize {
+                    let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
+                    if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
+                    let r = self.st.pin_one(v); let v = self.res(r)?;
+                    let r = evaluated.try_push(v); self.mem(r)?;
+                }
+                let (prog, runner) = (self.prog, &mut *self.runner);
+                let r = fmt_printf(&mut self.st, prog, runner, evaluated.as_slice());
+                let out = self.res(r)?;
+                let r = push_out(&mut self.st.out, out.as_slice(), self.st.limits.max_out);
+                return self.res(r);
+            }
+            if pcount == 0 { let r = self.st.print_rec0(self.prog); return self.res(r); }
             for j in 0..pcount as usize {
                 let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
                 if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
-                // Pin record spans only: a later argument may rewrite the record under an
-                // earlier span. Other values keep their single caller ownership.
                 let r = self.st.pin_one(v); let v = self.res(r)?;
                 let r = evaluated.try_push(v); self.mem(r)?;
             }
@@ -877,8 +898,18 @@ impl<'a> Ctx<'a> {
         })();
         for &v in evaluated.iter() { self.st.drop_val(v); }
         evaluated.clear();
-        core::mem::forget(core::mem::replace(&mut self.st.print_vals, evaluated));
-        r
+        // The displaced buffer is dropped, not forgotten: a print inside a call argument
+        // swaps a deeper one in, and forgetting it would leak its block on every call.
+        drop(core::mem::replace(&mut self.st.print_vals, evaluated));
+        r?;
+        match (path, saved) {
+            (Some(p), Some(saved)) => {
+                let data = core::mem::replace(&mut self.st.out, saved);
+                let r = queue_write(&mut self.st, self.runner, p.as_slice(), data.as_slice(), append);
+                self.res(r)
+            }
+            _ => Ok(()),
+        }
     }
     #[inline(never)]
     fn run_block(&mut self, start: u32, count: u16) -> ERes<()> { self.exec_slice(start, count).map(|_| ()) }
@@ -923,7 +954,8 @@ impl<'a> Ctx<'a> {
         match self.prog.stmts.as_slice()[idx as usize] {
             Stmt::Nop => Ok(Sig::None),
             Stmt::Expr(eid) => { self.hit(Cov::ExprStmt as u8)?; let v = eval_expr(self, eid)?; self.st.drop_val(v); Ok(Sig::None) }
-            Stmt::Print(ps, pc) => { self.hit(Cov::Print as u8)?; self.run_print(ps, pc)?; Ok(Sig::None) }
+            Stmt::Print(ps, pc, tg, ap) => { self.hit(Cov::Print as u8)?; self.run_out(false, ps, pc, tg, ap)?; Ok(Sig::None) }
+            Stmt::Printf(ps, pc, tg, ap) => { self.hit(Cov::Prtf as u8)?; self.run_out(true, ps, pc, tg, ap)?; Ok(Sig::None) }
             Stmt::Block(bs, bc) => { self.hit(Cov::Block as u8)?; self.exec_slice(bs, bc) }
             Stmt::If(c, t, e) => { self.hit(Cov::If as u8)?; if self.eval_cond(c)? { self.exec_stmt(t) } else if e != u32::MAX { self.exec_stmt(e) } else { Ok(Sig::None) } }
             Stmt::While(c, b) => { self.hit(Cov::While as u8)?; self.run_loop(b, c, u32::MAX, false, b"while") }
@@ -1339,6 +1371,60 @@ fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
     Ok(())
 }
 
+/// Formats one `printf` argument list with the shared formatter.
+#[inline(never)]
+fn fmt_printf(st: &mut State, prog: &Program, runner: &mut dyn Runner, vals: &[Val]) -> Res<KVec<u8>> {
+    let budget = st.budget.clone();
+    let lim = st.limits;
+    let cap = lim.max_str.min(lim.max_out).min(usize::MAX as u64) as usize;
+    let fmt_lim = if lim.max_str <= lim.max_out { "maxStringLength" } else { "maxOutputSize" };
+    let mut fbuf = KBytes::new_in(&budget);
+    let (pool, rec0, strs) = (st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice());
+    let fmtv = vals.first().copied().unwrap_or(Val::Uninit);
+    let fmt = match raw_slice(pool, rec0, strs, fmtv) {
+        Some(s) => s,
+        None => {
+            if let Val::Num(n) = fmtv {
+                fbuf.try_extend_from_slice(f64_to_js_text(n, &budget).map_err(Fail::Mem)?.as_bytes()).map_err(Fail::Mem)?;
+            }
+            fbuf.as_slice()
+        }
+    };
+    let mut args: KVec<AwkArg<'_>> = KVec::new_in(&budget);
+    let mut failed = None;
+    for &v in vals.iter().skip(1) {
+        let a = match v {
+            Val::Num(n) => AwkArg::Num(n),
+            _ => AwkArg::Str(raw_slice(pool, rec0, strs, v).unwrap_or(b"")),
+        };
+        if let Err(m) = args.try_push(a) { failed = Some(Fail::Mem(m)); break; }
+    }
+    let out = match failed {
+        Some(f) => Err(f),
+        None => {
+            let mut werr: Option<Fail> = None;
+            let mut work = |u: u64| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+            format_awk_printf(fmt, args.as_slice(), cap, &budget, &mut work).map_err(|e| map_fmt_err(e, &budget, werr, fmt_lim))
+        }
+    };
+    // The `State::release` idiom: the block is freed without the `KVec<AwkArg>` drop glue.
+    args.clear(); args.shrink_to_fit(); core::mem::forget(args);
+    out
+}
+
+fn map_fmt_err(e: FormatLimitKind, budget: &Budget, werr: Option<Fail>, fmt_lim: &'static str) -> Fail {
+    if let Some(f) = werr { return f; }
+    let (what, val, bytes): (&[u8], u64, bool) = match e {
+        FormatLimitKind::Mem(m) => return Fail::Mem(m),
+        FormatLimitKind::Width { limit_bytes } => (b"awk: printf width", limit_bytes as u64, true),
+        FormatLimitKind::Precision { limit_bytes } => (b"awk: printf precision", limit_bytes as u64, true),
+        FormatLimitKind::FormattedValueSize { limit_bytes } => (b"awk: formatted string size", limit_bytes as u64, true),
+        FormatLimitKind::AwkFloatPrecision => return float_precision_limit(budget, fmt_lim),
+        _ => return Fail::Output,
+    };
+    raw_limit(budget, what, val, bytes, fmt_lim)
+}
+
 #[inline(never)]
 fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, lim: RunLimits, budget: &Budget, v: Val, ofmt: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
     if let Some(s) = raw_slice(pool, rec0, strs, v) { return push_out(out, s, lim.max_out); }
@@ -1352,17 +1438,8 @@ fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, li
     let fmt_lim = if lim.max_str <= lim.max_out { "maxStringLength" } else { "maxOutputSize" };
     let mut werr = None;
     let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
-    let formatted = format_awk_printf(ofmt, &[AwkArg::Num(n)], cap, budget, &mut fwork).map_err(|e| werr.take().unwrap_or_else(|| {
-        let (what, val, bytes): (&[u8], u64, bool) = match e {
-            FormatLimitKind::Mem(m) => return Fail::Mem(m),
-            FormatLimitKind::Width { limit_bytes } => (b"awk: printf width", limit_bytes as u64, true),
-            FormatLimitKind::Precision { limit_bytes } => (b"awk: printf precision", limit_bytes as u64, true),
-            FormatLimitKind::FormattedValueSize { limit_bytes } => (b"awk: formatted string size", limit_bytes as u64, true),
-            FormatLimitKind::AwkFloatPrecision => return float_precision_limit(budget, fmt_lim),
-            _ => return Fail::Output,
-        };
-        raw_limit(budget, what, val, bytes, fmt_lim)
-    }))?;
+    let formatted = format_awk_printf(ofmt, &[AwkArg::Num(n)], cap, budget, &mut fwork)
+        .map_err(|e| map_fmt_err(e, budget, werr, fmt_lim))?;
     push_out(out, formatted.as_slice(), lim.max_out)
 }
 
