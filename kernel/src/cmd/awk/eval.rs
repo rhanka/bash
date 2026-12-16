@@ -1,12 +1,12 @@
 //! AWK scalar values, record state, FS splitting, regex ops, and rule execution.
 use super::regex;
 use super::{
-    pack_u64, push_u64, raw_limit, unpack_u64, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program,
+    pack_u64, push_u64, raw_limit, unpack_u64, AssignOp, BinOp, Expr, Fail, Func, LValue, Pat, Program,
     Res, SigKind, Stmt, UnOp, VAR_ARGC, VAR_ARGV, VAR_ENVIRON, VAR_FILENAME, VAR_FNR, VAR_FS,
     VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS, VAR_RLENGTH, VAR_RSTART,
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
-use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_OUTPUT_SIZE, I_STRING_LENGTH};
+use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
@@ -210,16 +210,19 @@ struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, val: Val }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sig { None, Break, Continue, Return }
 
-const COV_NAMES: &str = "expr_stmt\0print\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple";
+const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple\0call";
 #[repr(u8)] #[derive(Clone, Copy)]
-enum Cov { ExprStmt, Print, If, While, DoWhile, For, ForIn, Break, Del = 13, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple }
+enum Cov { ExprStmt, Print, Prtf, If, While, DoWhile, For, ForIn, Break, Del = 14, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple, Call }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64 }
-impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX } } }
+pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_depth: u64, pub max_fd: u64 }
+impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX, max_depth: u64::MAX, max_fd: u64::MAX } } }
 impl RunLimits {
     pub(crate) fn from_limits(lim: &Resolved) -> Self {
-        Self { max_iters: lim.vals[7], max_elems: lim.vals[I_ARRAY_ELEMENTS], max_str: lim.vals[I_STRING_LENGTH], max_out: lim.vals[I_OUTPUT_SIZE] }
+        Self {
+            max_iters: lim.vals[7], max_elems: lim.vals[I_ARRAY_ELEMENTS], max_str: lim.vals[I_STRING_LENGTH],
+            max_out: lim.vals[I_OUTPUT_SIZE], max_depth: lim.vals[I_CALL_DEPTH], max_fd: lim.vals[I_FILE_DESC],
+        }
     }
 }
 
@@ -263,6 +266,14 @@ pub(crate) struct State {
     pub(crate) exit_code: i32,
     limits: RunLimits,
     recs: u64,
+    alias: KVec<u64>,
+    call_vids: KVec<u32>,
+    call_vals: KVec<Val>,
+    ret: Val,
+    depth: u32,
+    pub(crate) targets: KVec<KBytes>,
+    pub(crate) wq: KVec<u64>,
+    pub(crate) wbuf: KBytes,
 }
 
 fn cached_regex<'a>(
@@ -314,14 +325,26 @@ fn float_precision_limit(budget: &Budget, limit: &'static str) -> Fail {
     }
 }
 
+/// `awk: awk: <what><tail>(<cap>)`: the shared builder for the caps that phrase the
+/// exceeded bound as a `maximum` instead of a `limit`.
 #[inline(never)]
-fn loop_limit(budget: &Budget, kind: &[u8], cap: u64) -> Fail {
+fn max_phrase(budget: &Budget, what: &[u8], tail: &[u8], cap: u64, limit: &'static str) -> Fail {
     let (mut text, mut buf) = (KBytes::new_in(budget), [0u8; 20]);
     let num = super::super::support::fmt_u64(cap, &mut buf);
-    for s in [b"awk: awk: ".as_slice(), kind, b" loop exceeded maximum iterations (", num, b")"] {
+    for s in [b"awk: awk: ".as_slice(), what, tail, b"(", num, b")"] {
         if let Err(m) = text.try_extend_from_slice(s) { return Fail::Mem(m); }
     }
-    Fail::RawLimit { text, limit: "maxAwkIterations" }
+    Fail::RawLimit { text, limit }
+}
+
+#[inline(never)]
+fn loop_limit(budget: &Budget, kind: &[u8], cap: u64) -> Fail {
+    max_phrase(budget, kind, b" loop exceeded maximum iterations ", cap, "maxAwkIterations")
+}
+
+#[inline(never)]
+fn recursion_limit(budget: &Budget, cap: u64) -> Fail {
+    max_phrase(budget, b"recursion depth exceeded maximum", b" ", cap, "maxCallDepth")
 }
 
 fn f64_floor_i32(n: f64) -> i32 {
@@ -359,6 +382,9 @@ impl State {
             tmp_b: KBytes::new_in(budget), out: KBytes::new_in(budget), err_msg: KBytes::new_in(budget),
             err_code: 0, next_rec: false, next_file: false, exiting: false, exit_code: 0,
             limits: RunLimits::default(), recs: 0,
+            alias: KVec::new_in(budget), call_vids: KVec::new_in(budget), call_vals: KVec::new_in(budget),
+            ret: Val::Uninit, depth: 0, targets: KVec::new_in(budget),
+            wq: KVec::new_in(budget), wbuf: KBytes::new_in(budget),
         }
     }
     pub(crate) fn release(&mut self) {
@@ -374,7 +400,13 @@ impl State {
         while let Some(mut s) = self.str_pool.pop() { rel_bytes(&mut s); core::mem::forget(s); }
         self.str_pool.shrink_to_fit();
         self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit();
-        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg] {
+        self.alias.clear(); self.alias.shrink_to_fit();
+        self.call_vids.clear(); self.call_vids.shrink_to_fit();
+        self.call_vals.clear(); self.call_vals.shrink_to_fit();
+        self.wq.clear(); self.wq.shrink_to_fit();
+        while let Some(mut t) = self.targets.pop() { rel_bytes(&mut t); core::mem::forget(t); }
+        self.targets.shrink_to_fit();
+        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg, &mut self.wbuf] {
             rel_bytes(b);
         }
     }
@@ -402,6 +434,9 @@ impl State {
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
         self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
         self.lit_re_idx.clear(); self.range_on.clear(); self.str_free.clear();
+        self.alias.clear(); self.call_vids.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0;
+        for t in self.targets.as_mut_slice() { t.clear(); }
+        self.targets.clear(); self.wq.clear(); self.wbuf.clear();
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
         let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
         for i in 0..prog.var_count as usize {
@@ -441,6 +476,10 @@ impl State {
         }
     }
     fn drop_val(&mut self, v: Val) { if let Val::Str(id) = v { self.free_slot(id); } }
+    fn set_ret(&mut self, v: Val) {
+        let old = core::mem::replace(&mut self.ret, v);
+        self.drop_val(old);
+    }
     // Pin one caller-owned value only when it is a record span. Every other value is
     // already owned once and dropped once by its consumer, so retaining it would leak
     // one pooled-string reference per operation.
@@ -633,15 +672,25 @@ impl State {
         let sid = self.alloc_slot(val)?; let r = self.arr_put(aid, key, Val::Str(sid), false); self.drop_val(Val::Str(sid)); r
     }
     fn view_aid(vid: u32) -> u32 { if vid == VAR_ARGV as u32 || vid == VAR_ENVIRON as u32 { vid | VIEW_BIT } else { vid } }
+    /// The array identity a name currently stands for: an array formal aliases its
+    /// caller's array, every other name is its own array.
+    fn aid(&self, vid: u32) -> u32 {
+        for i in (0..self.alias.len()).rev() {
+            let (f, a) = unpack_u64(self.alias[i]);
+            if f == vid { return a; }
+        }
+        vid
+    }
     #[inline(never)]
-    fn arr_get_tmp(&mut self, vid: u32) -> Res<Val> { match self.arr_find(Self::view_aid(vid), self.tmp_rec.as_slice()) { Some(i) => self.retain_val(self.ents[i].val), None => Ok(Val::Uninit) } }
-    fn arr_has(&self, vid: u32, key: &[u8]) -> bool { self.arr_find(Self::view_aid(vid), key).is_some() }
+    fn arr_get_tmp(&mut self, vid: u32) -> Res<Val> { match self.arr_find(Self::view_aid(self.aid(vid)), self.tmp_rec.as_slice()) { Some(i) => self.retain_val(self.ents[i].val), None => Ok(Val::Uninit) } }
+    fn arr_has(&self, vid: u32, key: &[u8]) -> bool { self.arr_find(Self::view_aid(self.aid(vid)), key).is_some() }
     fn arr_set_tmp(&mut self, vid: u32, val: Val) -> Res<()> {
         let key = core::mem::replace(&mut self.tmp_rec, KBytes::new_in(&self.budget));
-        let r = self.arr_put(vid, key.as_slice(), val, true); self.tmp_rec = key; r
+        let r = self.arr_put(self.aid(vid), key.as_slice(), val, true); self.tmp_rec = key; r
     }
     #[inline(never)]
     fn arr_del(&mut self, vid: u32, single: bool) {
+        let vid = self.aid(vid);
         if self.arr_live == 0 || self.arr_buckets.is_empty() { return; }
         let (b0, b1) = if single { let b = Self::arr_hash(vid, self.tmp_rec.as_slice()) as usize & (self.arr_buckets.len() - 1); (b, b + 1) } else { (0, self.arr_buckets.len()) };
         for b in b0..b1 {
@@ -667,6 +716,7 @@ impl State {
     }
     #[inline(never)]
     fn arr_snap(&mut self, vid: u32, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<(usize, usize)> {
+        let vid = self.aid(vid);
         let start = self.for_in_keys.len(); if self.arr_live == 0 { return Ok((start, 0)); }
         for pass in 0..2 {
             self.tmp_spans.clear();
@@ -700,7 +750,7 @@ impl State {
         let (b, mut fail) = (self.budget.clone(), Fail::Output);
         let mut cx = Ctx { st: self, prog, budget: &b, runner, cov_on, fail: &mut fail };
         for &blk in blocks {
-            cx.st.next_rec = false; cx.st.next_file = false;
+            cx.st.next_rec = false; cx.st.next_file = false; cx.st.set_ret(Val::Uninit);
             let (s, c) = unpack_u64(blk);
             if cx.run_block(s, c as u16).is_err() { return Err(fail); }
             if cx.err_code != 0 || cx.exiting { break; }
