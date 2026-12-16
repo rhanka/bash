@@ -66,7 +66,7 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   word builder (quote path); rollback is reverting the exit-env commits and the `word.rs`
   hunks, which reopens the `exit-state` case and the unterminated-quote `-W` pieces. The S6
   dependency note of the round-two review stands unchanged.
-- `BR06b1-EX3` (round three, revised round four, provenance revised round five):
+- `BR06b1-EX3` (round three, revised round four, provenance revised rounds five and six):
   the kernel carries a generated lone UTF-16 surrogate half with the sentinel
   lead byte `0xF5` (never a valid UTF-8 lead), distinct from raw `ED B8 81`-style
   bytes. `host/core/bytes.js` keeps generic `decodeUtf8` on the Annex D.2 contract
@@ -79,19 +79,33 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   every escape-decoding creation point bears decoded bytes as Latin-1 scalars
   instead of raw bytes (ANSI-C `flush_byte_run`, printf format and `%b`, awk
   escapes, and `echo -e` since round five), and custom-command byte output is
-  recovered the same way when it lands on a pipe destination (`write_fd_slow`),
-  so a raw `F5 80`–`F5 9F` pattern made from escape text, variables, env, args
-  or captured custom output decodes per byte (`F5 98 81` counts 6), never as a
-  surrogate. Residual surface, unchanged: raw pattern bytes already inside a
-  byte stream (a binary file read by a byte-oriented command, binary stdin, a
-  filesystem path) pass through the byte pipeline unrecovered and can still
-  reach text decoding; generated pieces are never recovered, so their capture
-  and read flows keep the surrogate. Reason: the kernel carries astral-IFS
-  pieces as bytes and the byte interface is the only production path, so
-  production parity for `l6b1-r2/unicode-ifs-*` is impossible inside the kernel
-  alone; this closes V44 instead of asking for its acceptance. Rollback: revert
-  the sentinel encoder and the `decodeKernelText` wiring, restore the V44 row
-  and exclusions.
+  recovered the same way at every in-kernel byte store, not only at a pipe
+  destination (round six, `write_fd_slow`), so a raw `F5 80`–`F5 9F` pattern
+  made from escape text, variables, env, args or captured custom output decodes
+  per byte (`F5 98 81` counts 6), never as a surrogate. Round six also gives a
+  generated half the byte form a reference encoder substitutes for an unpaired
+  one (UTF-8 `U+FFFD`, `EF BF BD`) at every byte sink: file writes
+  (`FdEntry::Output`/`ReadWrite`), here-doc and here-string bodies
+  (`install_input`) and the pipeline handoff before the next stage reads it
+  (`vm.rs`), each guarded by the chunk shape — a chunk whose sentinel-free runs
+  are valid UTF-8 is text and converts, any other non-UTF-8 byte makes it a byte
+  stream that passes verbatim, so a binary copy (`gzip < f > f.gz`) keeps its
+  bytes. No file, here-doc body or command pipe can then hold the sentinel
+  pattern, and the round-six reviewer round-trip (`rawb > f; v=$(cat f)`) renders
+  `õ\u0098\u0081`. Residual surface: content bytes already inside a byte stream
+  (a binary file read by a byte-oriented command, binary stdin, a filesystem
+  path) can still produce the pattern and are decoded as a per-byte text half;
+  text-transform commands (`printf %s`, `tr`, `awk`, `sed`, `rev`) share the
+  Annex D.2 recovery, so a generated piece printed through them renders
+  `õ\u0098\u0081` where the reference substitutes `U+FFFD`; and kernel `${#v}`
+  counts the three sentinel bytes as three units where the reference counts one,
+  because length and offset arithmetic stays byte-based. Reason: the kernel
+  carries astral-IFS pieces as bytes and the byte interface is the only
+  production path, so production parity for `l6b1-r2/unicode-ifs-*` is impossible
+  inside the kernel alone; closing the residual needs ABI provenance, and this
+  closes V44 instead of asking for its acceptance. Rollback: revert the sentinel
+  encoder, the sink encoders and the `decodeKernelText` wiring, restore the V44
+  row and exclusions.
 - Round-three narrowing of `BR06b1-EX2`: the `word.rs` unterminated-quote errors now
   fire only under `parse_word` (`word_eof_strict` on the standalone-word parser), so
   ordinary word building keeps its previous acceptance; the spawn-time result-env
@@ -178,3 +192,26 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   `test/l6b1-r5-host.test.mjs`, `kernel/src/cmd/echo.rs`,
   `kernel/src/fiber/fdio.rs` and the `recover_latin1` helper in
   `kernel/src/fiber.rs` (creation-point recovery only, under `BR06b1-EX3`).
+
+## PR #138 round-six follow-up
+
+- Close review B1 under the round-six `BR06b1-EX3` revision above: custom byte
+  output is borne as Latin-1 text at every kernel byte store (not only at pipe
+  destinations), so `rawb > f` can no longer be confused with a generated half,
+  and a generated half takes the `U+FFFD` byte form at file writes, here-doc and
+  here-string bodies and the pipeline handoff, guarded by the chunk shape so a
+  binary copy keeps its bytes. `test/l6b1-r6-host.test.mjs` pins the reviewer
+  file round-trip and the generated-piece sinks in production;
+  `test/cases/l6b1-r6/**` and `test/parity/l6b1-r6.test.mjs` pin both against
+  just-bash 3.6.0, and two native tests pin the sentinel on the exec text stdout
+  against the replacement form in the byte sinks.
+- Allow `kernel/src/fiber/redir_ops.rs`, `kernel/src/fiber/vm.rs`,
+  `kernel/src/fiber/compgen_tests.rs`, `test/cases/l6b1-r6/**`,
+  `test/parity/l6b1-r6.test.mjs` and `test/l6b1-r6-host.test.mjs` (sink encoders
+  plus their tests, under `BR06b1-EX3`); `kernel/src/fiber.rs` and
+  `kernel/src/fiber/fdio.rs` are already allowed by round five.
+- Open, not closed here: a text-transform command (`printf %s`, `tr`, `awk`,
+  `sed`, `rev`) still decodes a generated half per byte as Latin-1 scalars, and
+  kernel `${#v}` counts its three sentinel bytes as three units; both need the
+  ABI provenance signal the residual above names, so round six leaves them
+  documented rather than silently divergent.
