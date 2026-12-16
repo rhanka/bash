@@ -173,3 +173,9 @@ selectors that carry no key of their own (atom, dot field, iterate, recurse), wi
 ## Feedback Loop (S3a)
 
 - No exception raised: the branch touches no conditional path.
+
+Review round r1 (carried from S1a, S1b and S2): the excerpt cuts at ten UTF-16 units,
+`keys_in_order` ranks each key once and sorts those ranks under the work meter, the `-S` view sorts in
+place inside `Meter::sort`, the writer charges `maxQueryDepth` before a container frame and drains a
+key in bounded pieces, and `emit::put` checks the output cap on the length the append would reach.
+

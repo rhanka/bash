@@ -8,8 +8,10 @@ use crate::mem::{Budget, KChunks, KString, KVec};
 /// caller can pass a payload buffer and the sink at once.
 pub(crate) fn put(out: &mut KChunks, meter: &mut Meter, bytes: &[u8]) -> Result<(), QueryFail> {
     meter.charge(bytes.len() as u64)?;
+    // The cap is checked on the length the append would reach, so a refused append stages nothing.
+    meter.output(out.len().saturating_add(bytes.len() as u64))?;
     out.try_append(bytes)?;
-    meter.output(out.len())
+    Ok(())
 }
 
 /// Writes a number with the shortest round-tripping spelling of §5.2; a nonfinite one is `null`.
