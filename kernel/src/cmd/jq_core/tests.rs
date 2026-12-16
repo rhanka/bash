@@ -1,13 +1,14 @@
-//! Native proof of S1: the three recorded oracle cases replayed through the decoder, the value
-//! model, the single-root mode and the typed limits of §7.
-use super::value::{Value, Values};
-use super::{Caps, JsonMode, Meter, Next, QueryFail, Reader};
+//! Native proof of S1 and S2: the recorded oracle cases replayed through the decoder and the writer,
+//! the value model, the single-root mode, the renderer styles and the typed limits of §7.
+use super::value::{text_cmp, Value, Values};
+use super::{Caps, JsonMode, Meter, Next, QueryFail, Reader, Style, Writer};
 use crate::fiber::Fail;
 use crate::limits::Resolved;
-use crate::mem::{Budget, KVec, LimitId};
+use crate::mem::{Budget, KChunks, KVec, LimitId};
 use std::{fs, vec::Vec};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s1");
+const S2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s2");
 
 /// The failure of one test, printed by the harness; no panic site is added (R4).
 #[derive(Debug)]
@@ -250,3 +251,137 @@ fn nesting_is_iterative() -> T {
     }
     ok(depth == 20_000 && value == Value::Num(1.0), "deep value decodes and walks")
 }
+
+/// The style of one recorded `jq` step of this slice: `.` and the flags of §5.1 in use, as bundles or
+/// long forms.
+fn style_of(script: &str) -> Result<Style, Bad> {
+    let mut style = Style::default();
+    let mut filter = false;
+    for word in script.split(' ').filter(|w| !w.is_empty()) {
+        if word == "jq" {
+            continue;
+        }
+        if word == "." {
+            filter = true;
+            continue;
+        }
+        if word == "--tab" {
+            style.tab = true;
+            continue;
+        }
+        let Some(bundle) = word.strip_prefix('-').filter(|b| !b.is_empty() && !b.starts_with('-')) else {
+            return Err(bad(format!("unsupported step word {word}")));
+        };
+        for flag in bundle.chars() {
+            match flag {
+                'c' => style.compact = true,
+                'r' => style.raw = true,
+                'j' => style.join = true,
+                'S' => style.sort = true,
+                _ => return Err(bad(format!("unsupported flag {flag}"))),
+            }
+        }
+    }
+    if !filter {
+        return Err(bad(format!("no filter in {script}")));
+    }
+    Ok(style)
+}
+
+/// Reads and clears the staged bytes of `out`.
+fn drain(out: &mut KChunks, into: &mut Vec<u8>) {
+    let mut buf = vec![0u8; out.len() as usize];
+    let got = out.read_at(0, &mut buf);
+    into.extend_from_slice(buf.get(..got).unwrap_or_default());
+    out.clear();
+}
+
+/// Every root rendered with `style`, collecting the pieces a caller would flush. Returns the bytes and
+/// the largest piece staged between two yields.
+fn render(values: &Values, roots: &[Value], style: Style, caps: Caps) -> Result<(Vec<u8>, u64), QueryFail> {
+    let budget = values.budget();
+    let mut out = KChunks::new_in(budget);
+    let mut meter = Meter::new(caps, budget);
+    let mut writer = Writer::new(style, budget);
+    let (mut bytes, mut staged) = (Vec::new(), 0u64);
+    for root in roots {
+        loop {
+            match writer.poll(*root, values, &mut meter, &mut out)? {
+                Next::Item(()) => {
+                    staged = staged.max(out.len());
+                    drain(&mut out, &mut bytes);
+                }
+                Next::End => {
+                    staged = staged.max(out.len());
+                    drain(&mut out, &mut bytes);
+                    break;
+                }
+            }
+        }
+    }
+    Ok((bytes, staged))
+}
+
+/// The rendered bytes of a decoded source with `style`.
+fn rendered(src: &[u8], style: Style) -> Result<Vec<u8>, Bad> {
+    let (values, roots) = decode(src)?;
+    render(&values, &roots, style, caps(&[])).map(|(bytes, _)| bytes).map_err(|_| bad("render"))
+}
+
+fn compact() -> Style {
+    Style { compact: true, ..Style::default() }
+}
+
+#[test]
+fn recorded_render_cases_replay() -> T {
+    for case in ["04-render-json-and-numbers", "05-render-options-and-order", "05b-control-escapes-and-inline-containers"] {
+        replay_render(case)?;
+    }
+    Ok(())
+}
+
+/// Replays one S2 case: every step's stdin is rendered with the flags of its script and compared to the
+/// recorded stdout byte for byte.
+fn replay_render(case: &str) -> T {
+    let mut cases = Doc::load(&format!("{S2}/{case}.case.json"))?;
+    let mut snaps = Doc::load(&format!("{S2}/{case}.snap.json"))?;
+    let steps = cases.list("steps")?;
+    let recorded = snaps.list("steps")?;
+    if steps.len() != recorded.len() || steps.is_empty() {
+        return Err(bad(format!("{case}: step count")));
+    }
+    for (index, (step, snap)) in steps.iter().zip(recorded.iter()).enumerate() {
+        let script = cases.field(*step, "script").and_then(|v| cases.text(v)).unwrap_or_default();
+        let stdin = cases.field(*step, "stdin").and_then(|v| cases.text(v)).unwrap_or_default();
+        let want = snaps.field(*snap, "stdout").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let stderr = snaps.field(*snap, "stderr").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let style = style_of(&std::str::from_utf8(&script).unwrap_or_default())?;
+        ok(stderr.is_empty(), &format!("{case} step {index}: recorded stderr"))?;
+        let (values, roots) = run(&stdin, JsonMode::Stream, caps(&[])).map_err(|_| bad(format!("{case} step {index}: decode")))?;
+        let (got, _) = render(&values, &roots, style, caps(&[])).map_err(|_| bad(format!("{case} step {index}: render")))?;
+        ok(got == want, &format!("{case} step {index}: {:?} != {:?}", show(&got), show(&want)))?;
+    }
+    Ok(())
+}
+
+/// The first bytes of a mismatch, for a test message.
+fn show(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes.get(..160).unwrap_or(bytes)).into_owned()
+}
+
+#[test]
+fn json_styles() -> T {
+    let src = b"{\"b\":[1,2],\"a\":{\"d\":[]},\"z\":\"x\"}";
+    ok(rendered(src, Style::default())? == b"{\n  \"b\": [\n    1,\n    2\n  ],\n  \"a\": {\n    \"d\": []\n  },\n  \"z\": \"x\"\n}\n", "pretty")?;
+    ok(rendered(src, compact())? == b"{\"b\":[1,2],\"a\":{\"d\":[]},\"z\":\"x\"}\n", "compact")?;
+    let tab = Style { tab: true, ..Style::default() };
+    ok(rendered(b"{\"a\":[1]}", tab)? == b"{\n\t\"a\": [\n\t\t1\n\t]\n}\n", "tab indent")?;
+    ok(rendered(b"{\"a\":[1]}", Style { tab: true, compact: true, ..Style::default() })? == b"{\"a\":[1]}\n", "compact beats tab")?;
+    let sorted = Style { sort: true, compact: true, ..Style::default() };
+    ok(rendered(b"{\"b\":1,\"A\":2,\"10\":3,\"9\":4}", sorted)? == b"{\"10\":3,\"9\":4,\"A\":2,\"b\":1}\n", "sorted keys")?;
+    ok(rendered(b"[[],{},[[]]]", compact())? == b"[[],{},[[]]]\n", "inline empty containers")?;
+    ok(rendered(b"null true 1.5 -0 1e21", compact())? == b"null\ntrue\n1.5\n0\n1e+21\n", "scalar spelling")?;
+    ok(rendered(b"[1e400,-1e400]", compact())? == b"[null,null]\n", "nonfinite is null")?;
+    Ok(())
+}
+
