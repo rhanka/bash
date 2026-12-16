@@ -1,6 +1,6 @@
 {
   "case": "l15a1-s3/11-signs-and-escaped-scalars",
-  "caseHash": "c63c1c9790111b25659768fa7fc8c89577dce068af5c3105ad6424ff47dc2927",
+  "caseHash": "59345294f2566deefeffa86d7b5ab1fbda6a9b29dbd07ca3856cb71954b3e063",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -167,6 +167,86 @@
       "exitCode": 5,
       "stderr": "jq: parse error: Unexpected token EOF at position 2\n",
       "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: string (\"a\") cannot be negated\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: string (\"a\") cannot be negated\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: string (\"x\") cannot be negated\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: string (\"q\") cannot be negated\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: string (\"a\\tb\") cannot be negated\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1.5\n"
     }
   ]
 }
