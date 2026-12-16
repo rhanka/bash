@@ -1,0 +1,59 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/15c-string-split-and-mixed",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. / \",\"'",
+      "stdin": "\"a,b,,c\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. / \"\"'",
+      "stdin": "\"ab\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. / \",\"'",
+      "stdin": "\"\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. / 1'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. % 2.5'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. * 2'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. + .'",
+      "stdin": "{\"a\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. - .'",
+      "stdin": "[1,[2],{\"a\":3}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(1,2) + (10,20)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] - 1]'",
+      "stdin": "[1,2,3]"
+    }
+  ],
+  "title": "String split by a literal, mixed operand pairs and modulo by a fraction"
+}
