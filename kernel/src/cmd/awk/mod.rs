@@ -99,6 +99,7 @@ pub(crate) enum Expr {
     Assign(AssignOp, LValue, u32),
     Inc(LValue, bool, bool),
     Tuple(u32, u16),
+    Call(u32, u32, u16),
 }
 
 #[repr(u8)]
@@ -111,6 +112,11 @@ pub(crate) enum Stmt {
     If(u32, u32, u32), While(u32, u32), DoWhile(u32, u32), For(u32, u32), ForIn(u32, u32, u32),
     Signal(SigKind, u32), Delete(u32, u32),
 }
+
+/// One `function` definition: the interned name, its formal parameters in the
+/// shared `Program::params` arena, and the body statement range.
+#[derive(Clone, Copy)]
+pub(crate) struct Func { pub name: u32, pub pstart: u32, pub pcount: u32, pub bstart: u32, pub bcount: u32 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Pat { All, Expr(u32), Range(u32, u32) }
@@ -129,6 +135,8 @@ pub(crate) struct Program {
     pub begins: KVec<u64>,
     pub rules: KVec<Rule>,
     pub ends: KVec<u64>,
+    pub funcs: KVec<Func>,
+    pub params: KVec<u32>,
 }
 
 pub(crate) fn pack_u64(a: u32, b: u32) -> u64 { (u64::from(a) << 32) | u64::from(b) }
@@ -142,6 +150,7 @@ impl Program {
             vars: KVec::new_in(budget), strs: KVec::new_in(budget), regexes: KVec::new_in(budget),
             exprs: KVec::new_in(budget), print_args: KVec::new_in(budget), stmts: KVec::new_in(budget),
             begins: KVec::new_in(budget), rules: KVec::new_in(budget), ends: KVec::new_in(budget),
+            funcs: KVec::new_in(budget), params: KVec::new_in(budget),
         }
     }
     #[inline(never)]
@@ -153,6 +162,8 @@ impl Program {
         self.stmts.clear(); self.stmts.shrink_to_fit();
         for v in [&mut self.begins, &mut self.ends] { v.clear(); v.shrink_to_fit(); }
         self.rules.clear(); self.rules.shrink_to_fit();
+        self.funcs.clear(); self.funcs.shrink_to_fit();
+        self.params.clear(); self.params.shrink_to_fit();
     }
 }
 
@@ -288,6 +299,7 @@ impl<'a> Parser<'a> {
                     };
                     let r = self.prog.ends.try_push(pack_u64(block.0, u32::from(block.1))); self.mem(r)?;
                 }
+                Function => { self.function()?; }
                 LBrace => {
                     let block = self.block()?;
                     let r = self.prog.rules.try_push(Rule { pat: Pat::All, action: Some(block) }); self.mem(r)?;
@@ -301,6 +313,40 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+    }
+    /// `function NAME ( params ) block`: a repeated definition keeps the last body.
+    #[inline(never)]
+    fn function(&mut self) -> PRes<()> {
+        use lex::Kind::*;
+        self.advance()?; self.op(1)?;
+        let tok = self.cur;
+        if !tok.is(Name) { return self.unexpected(&tok); }
+        self.advance()?; self.op(1)?;
+        let name = self.intern_var(tok.span)?;
+        self.need(LParen)?;
+        let pstart = self.mem(u32::try_from(self.prog.params.len()).map_err(|_| MemError::Overflow))?;
+        let mut pcount = 0u32;
+        if !self.cur.is(RParen) {
+            loop {
+                let t = self.cur;
+                if !t.is(Name) { return self.unexpected(&t); }
+                self.advance()?; self.op(1)?;
+                let vid = self.intern_var(t.span)?;
+                let r = self.prog.params.try_push(vid); self.mem(r)?;
+                pcount += 1;
+                if !self.cur.is(Comma) { break; }
+                self.advance()?; self.op(1)?; self.skip_newlines()?;
+            }
+        }
+        self.need(RParen)?;
+        self.skip_newlines()?;
+        let (bstart, bcount) = self.block()?;
+        let f = Func { name, pstart, pcount, bstart, bcount: u32::from(bcount) };
+        match self.prog.funcs.iter().position(|x| x.name == name) {
+            Some(ix) => self.prog.funcs[ix] = f,
+            None => { let r = self.prog.funcs.try_push(f); self.mem(r)?; }
+        }
+        Ok(())
     }
     #[inline(never)]
     fn block(&mut self) -> PRes<(u32, u16)> {
@@ -557,22 +603,31 @@ impl<'a> Parser<'a> {
         }
         self.need(lex::Kind::RBracket)?; self.depth -= 1; Ok(idx)
     }
+    /// Parses one comma-separated argument list starting at `(`, into the shared
+    /// `print_args` arena. Used by call sites and parenthesized expressions.
+    #[inline(never)]
+    fn arg_list(&mut self, allow_empty: bool) -> PRes<(u32, u16)> {
+        self.enter()?; self.advance()?;
+        let mut items: KVec<u32> = KVec::new_in(self.budget);
+        if self.cur.is(lex::Kind::RParen) && !allow_empty { let tok = self.cur; return self.unexpected(&tok); }
+        if !self.cur.is(lex::Kind::RParen) {
+            loop {
+                let e = self.parse_expr(0, false)?;
+                let r = items.try_push(e); self.mem(r)?;
+                if !self.cur.is(lex::Kind::Comma) { break; }
+                self.advance()?; self.skip_newlines()?;
+            }
+        }
+        self.need(lex::Kind::RParen)?; self.depth -= 1;
+        self.push_args(items.as_slice())
+    }
     #[inline(never)]
     fn parse_paren(&mut self) -> PRes<u32> {
-        self.enter()?; self.op(2)?; self.advance()?;
-        let first = self.parse_expr(0, false)?;
-        let out = if !self.cur.is(lex::Kind::Comma) { self.need(lex::Kind::RParen)?; first } else {
-            let mut items: KVec<u32> = KVec::new_in(self.budget);
-            let r = items.try_push(first); self.mem(r)?;
-            while self.cur.is(lex::Kind::Comma) {
-                self.advance()?; self.skip_newlines()?;
-                let rhs = self.parse_expr(0, false)?; let r = items.try_push(rhs); self.mem(r)?;
-            }
-            self.need(lex::Kind::RParen)?;
-            let (start, count) = self.push_args(items.as_slice())?;
-            self.push_expr(Expr::Tuple(start, count))?
-        };
-        self.op(2)?; self.depth -= 1; Ok(out)
+        self.op(2)?;
+        // A parenthesized expression is never empty: `print()` fails on its `)`.
+        let (start, count) = self.arg_list(false)?;
+        let out = if count == 1 { self.prog.print_args.as_slice()[start as usize] } else { self.push_expr(Expr::Tuple(start, count))? };
+        self.op(2)?; Ok(out)
     }
     #[inline(never)]
     fn parse_primary(&mut self) -> PRes<u32> {
@@ -593,6 +648,9 @@ impl<'a> Parser<'a> {
                 if self.cur.is(LBracket) {
                     let idx = self.parse_subscript()?;
                     self.push_expr(Expr::Arr(vid, idx))
+                } else if self.cur.is(LParen) {
+                    let (pstart, pcount) = self.arg_list(true)?;
+                    self.push_expr(Expr::Call(vid, pstart, pcount))
                 } else {
                     self.push_expr(Expr::Var(vid))
                 }
