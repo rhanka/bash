@@ -852,42 +852,33 @@ impl<'a> Ctx<'a> {
         if ri < u32::MAX - 1 { let r = regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, &mut |u| self.runner.work(u)); self.res(r) } else { Ok(false) }
     }
     fn write_field_val(&mut self, idx: f64, val: Val) -> ERes<()> { let r = self.st.write_field(self.prog, idx, val, &mut |u| self.runner.work(u)); self.res(r) }
-    /// `print`/`printf`: the bytes go to stdout, or - with a redirect target - into a
-    /// buffer that takes stdout's place until the write is queued.
+    /// `print`/`printf`: arguments evaluate first (inner prints reach stdout), the result
+    /// formats into stdout or a redirect buffer, then the target evaluates and queues.
     #[inline(never)]
     fn run_out(&mut self, printf: bool, pstart: u32, pcount: u16, target: u32, append: bool) -> ERes<()> {
         if self.st.exiting || self.st.next_rec || self.st.next_file || self.st.pend_depth > 0 { self.st.print_pend += 1; }
-        let path = if target == u32::MAX { None } else {
-            let v = eval_expr(self, target)?;
-            let r = path_bytes(&mut self.st, self.prog, v);
-            self.st.drop_val(v);
-            let r = self.res(r);
-            Some(r?)
-        };
-        let saved = if path.is_some() { Some(core::mem::replace(&mut self.st.out, KBytes::new_in(self.budget))) } else { None };
+        let redirect = target != u32::MAX;
         let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
         evaluated.clear();
+        let mut path: Option<KBytes> = None;
+        let mut data = KBytes::new_in(self.budget);
         let r = (|| -> ERes<()> {
-            if printf {
-                for j in 0..pcount as usize {
-                    let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
-                    if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
-                    let r = self.st.pin_one(v); let v = self.res(r)?;
-                    let r = evaluated.try_push(v); self.mem(r)?;
-                }
-                let (prog, runner) = (self.prog, &mut *self.runner);
-                let r = fmt_printf(&mut self.st, prog, runner, evaluated.as_slice());
-                let out = self.res(r)?;
-                let r = push_out(&mut self.st.out, out.as_slice(), self.st.limits.max_out);
-                return self.res(r);
-            }
-            if pcount == 0 { let r = self.st.print_rec0(self.prog); return self.res(r); }
             for j in 0..pcount as usize {
                 let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
                 if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
                 let r = self.st.pin_one(v); let v = self.res(r)?;
                 let r = evaluated.try_push(v); self.mem(r)?;
             }
+            if self.err_code == 0 {
+                let saved = if redirect { Some(core::mem::replace(&mut self.st.out, KBytes::new_in(self.budget))) } else { None };
+                let fr = (|| -> ERes<()> {
+            if printf {
+                let (prog, runner) = (self.prog, &mut *self.runner);
+                let r = fmt_printf(&mut self.st, prog, runner, evaluated.as_slice());
+                let out = self.res(r)?;
+                let r = push_out(&mut self.st.out, out.as_slice(), self.st.limits.max_out);
+                self.res(r)
+            } else if pcount == 0 { let r = self.st.print_rec0(self.prog); self.res(r) } else {
             let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
             let ofmt = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFMT], &mut s.tmp_b);
             let ofmt = match ofmt { Ok(x) => x, Err(f) => { *self.fail = f; return Err(()); } };
@@ -904,6 +895,18 @@ impl<'a> Ctx<'a> {
                 .and_then(|ors| push_out(&mut s.out, ors, s.limits.max_out));
             if let Err(f) = r { *self.fail = f; return Err(()); }
             Ok(())
+            }
+                })();
+                if let Some(sv) = saved { data = core::mem::replace(&mut self.st.out, sv); }
+                if fr.is_ok() && self.err_code == 0 && redirect {
+                    let v = eval_expr(self, target)?;
+                    let r = path_bytes(&mut self.st, self.prog, v);
+                    self.st.drop_val(v);
+                    path = Some(self.res(r)?);
+                }
+                return fr;
+            }
+            Ok(())
         })();
         for &v in evaluated.iter() { self.st.drop_val(v); }
         evaluated.clear();
@@ -911,14 +914,13 @@ impl<'a> Ctx<'a> {
         // swaps a deeper one in, and forgetting it would leak its block on every call.
         drop(core::mem::replace(&mut self.st.print_vals, evaluated));
         r?;
-        match (path, saved) {
-            (Some(p), Some(saved)) => {
-                let data = core::mem::replace(&mut self.st.out, saved);
+        if self.err_code == 0 {
+            if let Some(p) = path {
                 let r = queue_write(&mut self.st, self.runner, p.as_slice(), data.as_slice(), append);
-                self.res(r)
+                return self.res(r);
             }
-            _ => Ok(()),
         }
+        Ok(())
     }
     #[inline(never)]
     fn run_block(&mut self, start: u32, count: u16) -> ERes<()> { self.exec_slice(start, count).map(|_| ()) }

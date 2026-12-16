@@ -1088,6 +1088,7 @@ mod tests {
         eq("BEGIN { printf \"%u|%q|%a|%b|%F|%n|\\n\", 1 }", &caps, (0, "%u|%q|%a|%b|%F|%n|\n", ""))?;
         eq("BEGIN { printf \"[%c]\\n\", 65 }", &caps, (0, "[A]\n", ""))?;
         eq("BEGIN { print \"x\" > \"f\"; print \"y\" }", &caps, (0, "y\n", ""))?;
+        eq("function f() { print \"IN\"; return \"x\" } BEGIN { print f() > \"out\" }", &caps, (0, "IN\n", ""))?;
         eq("BEGIN { printf \"%s\", \"a\" > \"f\" }", &caps, (0, "", ""))?;
         eq("BEGIN { print 1 >> \"f\"; print 2 > \"f\" }", &caps, (0, "", ""))?;
         eq("BEGIN { printf }", &caps, (1, "", "awk: Unexpected token: RBRACE at line 1:16\n"))?;
