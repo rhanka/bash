@@ -11,7 +11,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "ls", kind: CommandKind::
 
 const HELP: &str = "ls - list directory contents\n\nUsage: ls [OPTION]... [FILE]...\n\nOptions:\n  -a, --all            do not ignore entries starting with .\n  -A, --almost-all     do not list . and ..\n  -d, --directory      list directories themselves, not their contents\n  -F, --classify       append indicator (one of */=>@) to entries\n  -h, --human-readable with -l, print sizes like 1K 234M 2G etc.\n  -l                   use a long listing format\n  -r, --reverse        reverse order while sorting\n  -R, --recursive      list subdirectories recursively\n  -S                   sort by file size, largest first\n  -t                   sort by time, newest first\n  -1                   list one file per line\n      --help           display this help and exit\n";
 
-/// Hidden-entry mode: 0 = none, 1 = almost-all (`-A`), 2 = all (`-a`); the later flag wins.
+/// Hidden-entry mode: 0 = none, 1 = almost-all (`-A`), 2 = all (`-a`); `-a` wins over `-A` in any order.
 #[derive(Clone, Copy)]
 struct Opts { all: u8, dir: bool, classify: bool, human: bool, long: bool, reverse: bool, recursive: bool, sort: u8 }
 
@@ -72,7 +72,7 @@ fn push_diag(diags: &mut KVec<u8>, dir_form: bool, typed: &[u8], code: Code) -> 
 fn set_flag(o: &mut Opts, c: u8) -> bool {
     match c {
         b'a' => o.all = 2,
-        b'A' => o.all = 1,
+        b'A' => if o.all == 0 { o.all = 1 },
         b'd' => o.dir = true,
         b'F' => o.classify = true,
         b'h' => o.human = true,
