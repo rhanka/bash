@@ -919,6 +919,147 @@ impl<'a> Ctx<'a> {
         }
         Ok(None)
     }
+    /// Incremental `for-in` snapshot and traversal. Phases: 0 collect canonical
+    /// keys, 1 sort, 2 emit, 3 collect remaining keys, 4 sort, 5 emit,
+    /// 6 iterate, 7 await body. Every phase charges work before its chunk and
+    /// the pump may suspend between chunks, so no phase runs unbounded.
+    #[inline(never)]
+    fn step_for_in(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
+        let Ctrl::ForIn { var, arr, body, start, len, pos, phase } = frame else { return Ok(None) };
+        let set = |cx: &mut Self, phase: u8, len: u32, pos: u32| {
+            cx.set_top(Ctrl::ForIn { var, arr, body, start, len, pos, phase });
+        };
+        match phase {
+            0 | 3 => {
+                let want_num = phase == 0;
+                let scan = self.snap_scan as usize;
+                let total = self.st.ents.len();
+                let end = (scan + 64).min(total);
+                if scan < end { self.work_u(1)?; }
+                let mut ix = scan;
+                while ix < end {
+                    let e = self.st.ents[ix]; ix += 1;
+                    if e.aid != arr { continue; }
+                    let canon = State::canonical_u32(self.st.str_pool[e.key as usize].as_slice());
+                    if canon.is_some() != want_num { continue; }
+                    let packed = (u64::from(canon.unwrap_or(e.seq)) << 32) | u64::from(e.key);
+                    let r = self.st.tmp_spans.try_push(packed); self.mem(r)?;
+                }
+                self.snap_scan = end as u32;
+                if end >= total {
+                    let g = (self.st.tmp_spans.len() / 2) as u32;
+                    self.snap_gap = g; self.snap_si = g; self.snap_sj = 0; self.snap_sv = 0; self.snap_on = false;
+                    set(self, phase + 1, len, 0);
+                } else {
+                    set(self, phase, len, pos);
+                }
+                Ok(None)
+            }
+            1 | 4 => {
+                self.work_u(1)?;
+                let (mut gap, mut si, mut sj, mut sv, mut on) = (self.snap_gap, self.snap_si, self.snap_sj, self.snap_sv, self.snap_on);
+                let a = self.st.tmp_spans.as_mut_slice();
+                let n = a.len();
+                let mut budget = 64u32;
+                loop {
+                    if gap == 0 { break; }
+                    if !on {
+                        if si as usize >= n { gap /= 2; si = gap; continue; }
+                        sv = a[si as usize]; sj = si; on = true;
+                    }
+                    if sj >= gap && a[(sj - gap) as usize] > sv {
+                        a[sj as usize] = a[(sj - gap) as usize]; sj -= gap;
+                    } else {
+                        a[sj as usize] = sv; si += 1; on = false;
+                    }
+                    budget -= 1;
+                    if budget == 0 { break; }
+                }
+                self.snap_gap = gap; self.snap_si = si; self.snap_sj = sj; self.snap_sv = sv; self.snap_on = on;
+                if gap == 0 { set(self, phase + 1, len, 0); } else { set(self, phase, len, pos); }
+                Ok(None)
+            }
+            2 | 5 => {
+                let total = self.st.tmp_spans.len();
+                let end = (pos as usize + 64).min(total);
+                if (pos as usize) < end { self.work_u(1)?; }
+                let mut ix = pos as usize;
+                while ix < end {
+                    let kid = self.st.tmp_spans[ix] as u32; ix += 1;
+                    let r = self.st.for_in_keys.try_push(kid); self.mem(r)?;
+                    self.st.str_rc[kid as usize] += 1;
+                }
+                if ix >= total {
+                    if phase == 2 {
+                        self.st.tmp_spans.clear(); self.snap_scan = 0;
+                        set(self, 3, len, 0);
+                    } else {
+                        let new_len = (self.st.for_in_keys.len() - start as usize) as u32;
+                        set(self, 6, new_len, 0);
+                    }
+                } else {
+                    set(self, phase, len, ix as u32);
+                }
+                Ok(None)
+            }
+            6 => {
+                if pos >= len {
+                    self.st.pop_for_in(start as usize, len as usize);
+                    return Ok(Some(Sig::None));
+                }
+                self.work_u(1)?;
+                let kid = self.st.for_in_keys[start as usize + pos as usize];
+                // Scalar builtins are never bound by for-in (B3): the reference
+                // keeps their computed values; ARGV/ENVIRON bind normally.
+                if var > VAR_FILENAME as u32 {
+                    let r = self.st.write_var(self.prog, var as usize, Val::Str(kid)); self.res(r)?;
+                }
+                set(self, 7, len, pos);
+                self.push_ctrl(Ctrl::Slice { start: body, idx: 0, count: 1 })?;
+                Ok(None)
+            }
+            _ => {
+                let done = |cx: &mut Self, sig: Sig| { cx.st.pop_for_in(start as usize, len as usize); Ok(Some(sig)) };
+                match child {
+                    Some(Sig::Break) => done(self, Sig::None),
+                    Some(Sig::Return) => done(self, Sig::Return),
+                    _ => {
+                        if self.stop_flags() { done(self, Sig::None) }
+                        else { set(self, 6, len, pos + 1); Ok(None) }
+                    }
+                }
+            }
+        }
+    }
+    /// Incremental array deletion: at most 64 chain entries per step, charged
+    /// before the chunk. `prev == u32::MAX` tracks unlinking at a bucket head.
+    #[inline(never)]
+    fn step_delete(&mut self, frame: Ctrl) -> ERes<Option<Sig>> {
+        let Ctrl::Delete { vid, single, mut bucket, mut idx, mut prev } = frame else { return Ok(None) };
+        if self.st.arr_buckets.is_empty() { return Ok(Some(Sig::None)); }
+        self.work_u(1)?;
+        let mut budget = 64u32;
+        'walk: loop {
+            while idx == u32::MAX && !single && (bucket as usize) + 1 < self.st.arr_buckets.len() {
+                bucket += 1; idx = self.st.arr_buckets[bucket as usize]; prev = u32::MAX;
+            }
+            if idx == u32::MAX || budget == 0 { break; }
+            let e = self.st.ents[idx as usize];
+            budget -= 1;
+            if e.aid == vid && (!single || self.st.str_pool[e.key as usize].as_slice() == self.st.tmp_rec.as_slice()) {
+                if prev == u32::MAX { self.st.arr_buckets[bucket as usize] = e.next; } else { self.st.ents[prev as usize].next = e.next; }
+                self.st.free_slot(e.key); self.st.drop_val(e.val);
+                self.st.ents[idx as usize] = ArrEnt { aid: u32::MAX, key: 0, seq: 0, next: self.st.free_head, val: Val::Uninit };
+                self.st.free_head = idx; self.st.arr_live -= 1; self.st.arr_total -= 1;
+                idx = e.next;
+                if single { break 'walk; }
+            } else {
+                prev = idx; idx = e.next;
+            }
+        }
+        self.set_top(Ctrl::Delete { vid, single, bucket, idx, prev });
+        Ok(if idx == u32::MAX && (single || (bucket as usize) + 1 >= self.st.arr_buckets.len()) { Some(Sig::None) } else { None })
+    }
     #[inline(never)]
     fn run_block(&mut self, start: u32, count: u16) -> ERes<()> { self.exec_slice(start, count).map(|_| ()) }
     #[inline(never)]
