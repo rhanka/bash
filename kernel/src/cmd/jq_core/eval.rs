@@ -92,4 +92,68 @@ impl Eval {
         self.stack.try_push(parent)?;
         Ok(())
     }
+
+    /// `..`: the input, then every descendant in preorder, from an explicit stack (§5.4).
+    fn recurse(&mut self, input: Value, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        self.items.clear();
+        self.items.try_push(input)?;
+        while let Some(value) = self.items.pop() {
+            meter.iteration()?;
+            self.acc(value)?;
+            match value {
+                Value::Array(id) => {
+                    let items = values.array(id);
+                    let mut at = items.len();
+                    while at > 0 {
+                        at -= 1;
+                        self.items.try_push(items[at])?;
+                    }
+                }
+                Value::Object(id) => {
+                    values.keys_in_order(id, &mut self.keys)?;
+                    let mut at = self.keys.len();
+                    while at > 0 {
+                        at -= 1;
+                        if let Some(key) = self.keys.as_slice().get(at).copied() {
+                            if let Some(item) = values.object_get(id, key) {
+                                self.items.try_push(item)?;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.phase(DONE);
+        Ok(())
+    }
+
+    /// `.[]`: the elements of an array in order, the values of an object by key order (§5.4).
+    fn members(&mut self, base: Value, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let mut at = 0;
+        match base {
+            Value::Array(id) => {
+                while at < values.array(id).len() {
+                    meter.iteration()?;
+                    if let Some(item) = values.array(id).get(at) {
+                        self.acc(*item)?;
+                    }
+                    at += 1;
+                }
+            }
+            Value::Object(id) => {
+                values.keys_in_order(id, &mut self.keys)?;
+                while at < self.keys.len() {
+                    meter.iteration()?;
+                    let key = self.keys.as_slice().get(at).copied();
+                    if let Some(item) = key.and_then(|key| values.object_get(id, key)) {
+                        self.acc(item)?;
+                    }
+                    at += 1;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
