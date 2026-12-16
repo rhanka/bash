@@ -136,3 +136,6 @@ owns it. The decided behavior (ASCII `\ud800` in JSON, U+FFFD in raw) is asserte
   named by spec §3 and mandated by the lane brief. Impact: one test file; it reports the S2 cases as not
   covered while `jq` is unregistered (S10) and replays them strictly once it is. Rollback: delete the
   file; the native replay in `jq_core::tests` is unaffected.
+
+Review round r1 (carried from S1a and S1b): the excerpt cuts at ten UTF-16 units, `keys_in_order` ranks
+each key once and sorts those ranks under the work meter, and the balanced scan charges depth.

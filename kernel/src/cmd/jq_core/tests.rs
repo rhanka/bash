@@ -63,7 +63,8 @@ fn decode(src: &[u8]) -> Result<(Values, Vec<Value>), Bad> {
 fn keys_of(values: &Values, value: Value) -> Result<Vec<Vec<u8>>, Bad> {
     let Value::Object(id) = value else { return Err(bad("not an object")) };
     let mut keys = KVec::new_in(values.budget());
-    values.keys_in_order(id, &mut keys).map_err(|_| bad("keys"))?;
+    let mut meter = Meter::new(caps(&[]), values.budget());
+    values.keys_in_order(id, &mut keys, &mut meter).map_err(|_| bad("keys"))?;
     Ok(keys.as_slice().iter().map(|k| values.text(*k).to_vec()).collect())
 }
 
@@ -195,7 +196,7 @@ fn parse_error(src: &[u8]) -> Result<Vec<u8>, Bad> {
 
 #[test]
 fn stream_diagnostics() -> T {
-    let cases: [(&[u8], &[u8]); 7] = [
+    let cases: [(&[u8], &[u8]); 9] = [
         (b"01", b"Unexpected number in JSON at position 1 (line 1 column 2)"),
         (b"1.", b"Unterminated fractional number in JSON at position 2 (line 1 column 3)"),
         (b"1e", b"Exponent part is missing a number in JSON at position 2 (line 1 column 3)"),
@@ -203,11 +204,34 @@ fn stream_diagnostics() -> T {
         (b"+1", b"Invalid JSON at position 0: unexpected '+1'"),
         (b"1,2", b"Invalid JSON at position 1: unexpected ',2'"),
         (b"1\nz abc", b"Invalid JSON at position 2: unexpected 'z'"),
+        // The ten-unit boundary counts UTF-16 units and may cut an astral scalar in two (just-bash
+        // keeps the lone high surrogate; a whole pair at unit eight stays whole).
+        (b"zzzzzzzzz\xF0\x9F\x98\x80zz", b"Invalid JSON at position 0: unexpected 'zzzzzzzzz\xED\xA0\xBD'"),
+        (b"zzzzzzzz\xF0\x9F\x98\x80zz", b"Invalid JSON at position 0: unexpected 'zzzzzzzz\xF0\x9F\x98\x80'"),
     ];
     for (src, want) in cases {
         ok(parse_error(src)?.as_slice() == want, "recorded diagnostic")?;
     }
     Ok(())
+}
+
+#[test]
+fn index_order_is_sorted_and_metered() -> T {
+    let mut src = Vec::from(*b"{");
+    for n in (0..4_096).rev() {
+        src.extend_from_slice(format!("\"{n}\":0,").as_bytes());
+    }
+    src.extend_from_slice(b"\"x\":0}");
+    let (values, roots) = decode(&src)?;
+    let keys = keys_of(&values, roots[0])?;
+    ok(keys.len() == 4_097 && keys[0] == b"0" && keys[4_095] == b"4095" && keys[4_096] == b"x", "reverse keys")?;
+    let Value::Object(id) = roots[0] else { return Err(bad("object")) };
+    let mut keys = KVec::new_in(values.budget());
+    let mut meter = Meter::new(caps(&[("maxWorkUnits", 1_000)]), values.budget());
+    match values.keys_in_order(id, &mut keys, &mut meter) {
+        Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => ok(limit.to_string() == "maxWorkUnits", "sort work"),
+        _ => Err(bad("the sort is not metered")),
+    }
 }
 
 fn limit_name(src: &[u8], mode: JsonMode, name: &str, cap: u64) -> Result<String, Bad> {
@@ -225,6 +249,8 @@ fn typed_limits_and_modes() -> T {
     ok(limit_name(b"[1,2,3]", JsonMode::Stream, "maxArrayElements", 2)? == "maxArrayElements", "array")?;
     ok(limit_name(b"\"abc\"", JsonMode::Stream, "maxStringLength", 2)? == "maxStringLength", "string")?;
     ok(limit_name(b"[1,2,3]", JsonMode::Stream, "maxWorkUnits", 0)? == "maxWorkUnits", "work")?;
+    // The scan of an unclosed root is charged as well, so depth refuses it too (§7).
+    ok(limit_name(b"[[[", JsonMode::Stream, "maxQueryDepth", 2)? == "maxQueryDepth", "unclosed")?;
     let caps = caps(&[]);
     ok(run(b"  1  ", JsonMode::Single, caps).is_ok(), "outer whitespace")?;
     match run(b"1 2", JsonMode::Single, caps) {

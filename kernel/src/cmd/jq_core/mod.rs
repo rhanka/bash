@@ -102,6 +102,15 @@ impl Meter {
         Ok(())
     }
 
+    /// Charges the comparisons of ordering `n` members — `n·⌈log2 n⌉` in the worst case — before the
+    /// sort moves anything, so a crafted object is refused by `maxWorkUnits` instead of running
+    /// invisibly (§7).
+    pub(crate) fn sort(&mut self, n: usize) -> Result<(), QueryFail> {
+        let n = n as u64;
+        self.work = self.work.saturating_add(n.saturating_mul(u64::from(n.max(1).ilog2()) + 1));
+        self.over(self.work, self.caps.work, b"query work", false, "maxWorkUnits")
+    }
+
     pub(crate) fn depth(&self, levels: u64) -> Result<(), QueryFail> {
         self.over(levels, self.caps.depth, b"query depth", false, "maxQueryDepth")
     }
