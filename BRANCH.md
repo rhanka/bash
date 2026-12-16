@@ -174,6 +174,16 @@ selectors that carry no key of their own (atom, dot field, iterate, recurse), wi
 
 - No exception raised: the branch touches no conditional path.
 
+Review round r1 (carried from S1a, S1b and S2): the excerpt cuts at ten UTF-16 units,
+`keys_in_order` ranks each key once and sorts those ranks under the work meter, the `-S` view sorts in
+place inside `Meter::sort`, the writer charges `maxQueryDepth` before a container frame and drains a
+key in bounded pieces, and `emit::put` checks the output cap on the length the append would reach.
+
+Review round r1 (S3a): an escape in a query string copies its whole scalar, so a backslash on an astral
+character keeps the two units the reference stores; a sign is a token of its own — it joins only the digits
+that follow it, and negates the term after it — so `-.5`, `.[-.5]` and `(-.5)` report the reference offsets
+and `-.`, `-.a`, `-true` and `--1` carry the reference values.
+
 ## Slice S3b — the bracket key and the dynamic selectors (stacked on S3a)
 
 `feat/l15a1-s3b` closes slice S3: the bracket also takes a key, an index, a field name and the bounds

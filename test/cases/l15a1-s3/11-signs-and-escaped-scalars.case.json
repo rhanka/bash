@@ -1,0 +1,27 @@
+{
+  "env": { "TZ": "UTC" },
+  "id": "l15a1-s3/11-signs-and-escaped-scalars",
+  "steps": [
+    { "replaceEnv": true, "script": "jq -c '\"\\😀\"'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c '\"a\\😀b\"'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c '\"\\é\"'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c '\"\\u00e9\"'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c '\"\\b\"'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c '(-.5)'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c '.[-.5]'", "stdin": "[7,8,9]" },
+    { "replaceEnv": true, "script": "jq -c ' -.5'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c ' -1'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c ' -1.5'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c ' -.'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c ' -.a'", "stdin": "{\"a\":3}" },
+    { "replaceEnv": true, "script": "jq -c ' -.\"x\"'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c ' -true'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c ' -null'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c ' --1'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c ' - -1'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c ' (-)'", "stdin": "1" },
+    { "replaceEnv": true, "script": "jq -c ' .[-]'", "stdin": "[7,8,9]" },
+    { "replaceEnv": true, "script": "jq -c ' -'", "stdin": "1" }
+  ],
+  "title": "Sign terms and escaped scalars: a sign negates the term that follows it, an escape keeps its whole scalar"
+}

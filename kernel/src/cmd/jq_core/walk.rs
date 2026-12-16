@@ -2,7 +2,8 @@
 //! members are written, and what the writer must emit next. The stack is explicit, so no input depth
 //! reaches the Rust stack.
 use super::value::{ArrayId, ObjectId, TextId, Value, Values};
-use crate::mem::{Budget, KVec, MemResult};
+use super::{Meter, QueryFail};
+use crate::mem::{Budget, KVec};
 
 /// The next thing to write for one result.
 pub(crate) enum Step {
@@ -34,17 +35,29 @@ impl Walk {
         self.stack.is_empty()
     }
 
-    /// Opens the array `id`; the member step that handed it over already counted it in its parent.
-    pub(crate) fn push_array(&mut self, id: ArrayId) -> MemResult<()> {
-        self.stack.try_push(Frame::Array(id, 0))
+    /// Opens the array `id`; the member step that handed it over already counted it in its parent. The
+    /// walk is a writer continuation, so `maxQueryDepth` charges its depth before the frame grows (§7).
+    pub(crate) fn push_array(&mut self, id: ArrayId, meter: &mut Meter) -> Result<(), QueryFail> {
+        meter.depth(self.stack.len() as u64 + 1)?;
+        self.stack.try_push(Frame::Array(id, 0))?;
+        Ok(())
     }
 
     /// Opens the object `id`, whose members are written in the order of §4.1: observation order, or the
-    /// `-S` order when `sorted`.
-    pub(crate) fn push_object(&mut self, id: ObjectId, values: &Values, sorted: bool, budget: &Budget) -> MemResult<()> {
+    /// `-S` order when `sorted`. Its depth is charged, as `push_array` does, before anything grows (§7).
+    pub(crate) fn push_object(
+        &mut self,
+        id: ObjectId,
+        values: &Values,
+        sorted: bool,
+        budget: &Budget,
+        meter: &mut Meter,
+    ) -> Result<(), QueryFail> {
+        meter.depth(self.stack.len() as u64 + 1)?;
         let mut keys = KVec::new_in(budget);
-        values.keys_view(id, sorted, &mut keys)?;
-        self.stack.try_push(Frame::Object(id, keys, 0))
+        values.keys_view(id, sorted, &mut keys, meter)?;
+        self.stack.try_push(Frame::Object(id, keys, 0))?;
+        Ok(())
     }
 
     /// The next member to write, the bracket closing the innermost container, or `None` when the result
