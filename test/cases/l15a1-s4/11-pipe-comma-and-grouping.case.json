@@ -1,0 +1,79 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s4/11-pipe-comma-and-grouping",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(1,2) | (.,.)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1,2|3,4'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1|2,3|.'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(1)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1|2|3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(1,2),(3,4),(5)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.|.'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '((1,2)|3)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a,.b|.'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[]|.'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1,2|3,4|5'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1,empty,2'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'empty|1'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'empty,1'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Pipe and comma: precedence, left association and grouping"
+}
