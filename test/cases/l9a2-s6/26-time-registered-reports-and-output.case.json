@@ -1,0 +1,45 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "id": "l9a2-s6/26-time-registered-reports-and-output",
+  "steps": [
+    {
+      "script": "\"time\" echo def"
+    },
+    {
+      "script": "\"time\" -v -p echo p1; \"time\" -f '%C' -p echo p2; \"time\" -p -v echo p3; \"time\" -p -f '%C' echo p4"
+    },
+    {
+      "script": "\"time\" -v -f '%C|%e' echo a b; \"time\" -f '%e' -v echo a b"
+    },
+    {
+      "script": "\"time\" -f '%e|%E|%U|%S|%M|%P|%C|%%|%z|\\n\\t\\\\' echo one two"
+    },
+    {
+      "script": "\"time\" --format '%e %M' echo longf"
+    },
+    {
+      "script": "\"time\" -o out/r.txt -f '%C' echo first; cat out/r.txt"
+    },
+    {
+      "script": "\"time\" --output out/r.txt --append -f '%C' echo second; cat out/r.txt"
+    },
+    {
+      "script": "\"time\" -o out/r.txt -f '%C' echo third; cat out/r.txt"
+    },
+    {
+      "script": "\"time\" -o '' -f '%C' echo empty_out"
+    },
+    {
+      "script": "\"time\" -o out -f '%C' sh -c 'exit 5'; echo \"failwrite=$?\""
+    }
+  ],
+  "tags": [
+    "s6",
+    "time"
+  ],
+  "title": "registered time report formats, precedence, substitutions, file overwrite/append and failed write"
+}

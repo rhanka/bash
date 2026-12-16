@@ -305,6 +305,7 @@ pub(super) enum Frame {
         pipe_kind: u8,
         timed: bool,
         time_posix: bool,
+        start_ms: u64,
     },
     PipelineStage {
         pipeline_idx: usize,
@@ -805,6 +806,7 @@ impl Fiber {
                             pipe_kind,
                             timed: pipe.timed,
                             time_posix: pipe.time_posix,
+                            start_ms: self.elapsed_ms,
                         })?;
                         if !pipe.commands.is_empty() {
                             self.vm.frames.try_push(Frame::PipelineStage {
@@ -850,14 +852,10 @@ impl Fiber {
                     pipe_kind,
                     timed,
                     time_posix,
+                    start_ms,
                 } => {
                     if timed {
-                        let summary = if time_posix {
-                            b"real 0.00\nuser 0.00\nsys 0.00\n".as_slice()
-                        } else {
-                            b"\nreal\t0m0.000s\nuser\t0m0.000s\nsys\t0m0.000s\n".as_slice()
-                        };
-                        self.write_out(Chan::Stderr, summary)?;
+                        self.emit_pipeline_time(time_posix, start_ms)?;
                     }
                     let stmt = ast.stmts[stmt_id.0 as usize];
                     if self.finish_pipeline_end(pipe_kind, negated, in_cond, index + 1 >= stmt.pipelines.len())? { continue; }
@@ -3967,6 +3965,14 @@ enum NLook {
 }
 
 impl Fiber {
+    #[inline(never)]
+    fn emit_pipeline_time(&mut self, time_posix: bool, start_ms: u64) -> Result<(), Fail> {
+        let elapsed = self.elapsed_ms.wrapping_sub(start_ms);
+        let mut summary = KBytes::new_in(&self.live);
+        crate::cmd::cmd_time::push_pipeline_report(elapsed, time_posix, &mut summary)?;
+        self.write_out(Chan::Stderr, &summary)
+    }
+
     /// Parks a requesting frame on a nested continuation: the wrapper's state, environment and
     /// command I/O bookkeeping move with it, and only the VM runs the argv (§3.1).
     pub(super) fn park_nested(
