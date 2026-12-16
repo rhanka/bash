@@ -1,7 +1,8 @@
-//! `jq` core (L15a-1 §4): the shared value model and the JSON decoder. S1–S9 are native test
-//! entries; `cmd/jq.rs` registers the command at S10.
+//! `jq` core (L15a-1 §4): the shared value model, the JSON decoder and the renderers. S1–S9 are
+//! native test entries; `cmd/jq.rs` registers the command at S10.
 pub(crate) mod emit;
 pub(crate) mod json;
+pub(crate) mod render;
 pub(crate) mod text;
 pub(crate) mod value;
 pub(crate) mod walk;
@@ -9,6 +10,7 @@ pub(crate) mod walk;
 mod tests;
 
 pub(crate) use json::{JsonMode, Reader};
+pub(crate) use render::{Style, Writer};
 pub(crate) use value::{ArrayId, ObjectId, TextId, Value, Values};
 
 use crate::fiber::{Fail, BYTE_CHUNK};
