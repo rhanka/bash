@@ -89,3 +89,50 @@ adds the container half.
   pinned directly.
 - [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
   `node --test test/l1b-exec.test.mjs test/l2.test.mjs test/size-gate.test.mjs`, 0 B core delta.
+
+## Slice S2 — JSON renderer, raw renderer and ordered key views (stacked on S1b)
+
+`feat/l15a1-s2` closes slice S2 at the seam the spec names: the renderer, the raw renderer and the
+ordered key views, still with test-only linkage (the core stays byte-identical to `main`).
+
+- **Added paths**: `kernel/src/cmd/jq_core/{render,walk,emit,text}.rs` (the writer, the container walk,
+  the byte primitives, one text payload), `test/cases/l15a1-s2/**` (cases 04–05b and their snapshots),
+  `test/parity/l15a1-s2.test.mjs` (exception `BR15a1-S2-EX1`). `cmd/mod.rs` is unchanged: `jq_core` keeps
+  the test-only declaration at the end of the file.
+- **Writer** (§5.2): `Style` (`-c`, `--tab`, `-S`, `-r`, `-j`) and `Writer::poll` staging into `KChunks`,
+  yielding `Next::Item` every `STAGE` bytes and resuming the same result; containers come from `walk` and
+  the spelling from `emit` (`put`, `number`, `Indent`) and `text::Text`. Two-space or tab indent,
+  multiline nonempty containers, inline `[]`/`{}`, shortest round-tripping numbers from `fmt_f64_js`
+  with nonfinite as `null`, one result LF unless `-j`.
+- **Escapes** (§5.2, §8 V-L15a1-1): quote, backslash, `\b\f\n\r\t` short forms, `\u00XX` for the other
+  controls, DEL and valid Unicode literal, isolated surrogates as lowercase `\uXXXX` in JSON and as
+  U+FFFD in raw output.
+- **Ordered views** (§4.1): `Values::keys_view` keeps the observation order, `keys_sorted` gives the
+  `-S` view by UTF-16 code units (`text_cmp`, binary insertion, no allocation).
+- **Meter** (§7): `Meter::output` refuses staged output above the smaller of `maxOutputSize` and
+  `maxStringLength`; work is charged per staged byte.
+- **Proof**: cases 04–05b replayed natively, step by step, through the same decoder and writer; direct
+  tests for the style matrix, the escape table, UTF-16 order, raw framing, 40 kB payload staging and
+  the two typed output limits.
+
+## Plan / Todo (S2)
+
+- [x] **Lot 6 — Renderer**: `Style`, iterative `Writer`, escapes, raw output, result framing.
+- [x] **Lot 7 — Ordered views**: `keys_sorted`/`keys_view`, `text_cmp` over WTF-8.
+- [x] **Lot 8 — Recorded evidence**: cases 04, 05 and 05b recorded by running the oracle adapter and
+  replayed natively.
+- [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
+  `node tools/build.mjs`, `node --test test/l1b-exec.test.mjs test/l2.test.mjs test/l2-limits.test.mjs
+  test/size-gate.test.mjs test/l5-security.test.mjs`, 0 B core delta.
+
+**Divergence note (V-L15a1-1).** The reference emits a lone surrogate literally inside quoted JSON and in
+raw output. Recorded during case 05's first pass; the step is not kept in S2 evidence because case 46
+owns it. The decided behavior (ASCII `\ud800` in JSON, U+FFFD in raw) is asserted directly in
+`jq_core::tests::escapes_and_order`.
+
+## Feedback Loop (S2)
+
+- `BR15a1-S2-EX1` — conditional path `test/parity/l15a1-s2.test.mjs`. Reason: the slice's parity surface,
+  named by spec §3 and mandated by the lane brief. Impact: one test file; it reports the S2 cases as not
+  covered while `jq` is unregistered (S10) and replays them strictly once it is. Rollback: delete the
+  file; the native replay in `jq_core::tests` is unaffected.
