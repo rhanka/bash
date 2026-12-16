@@ -1,0 +1,28 @@
+{
+  "id": "l9b-s7-fix/01-a-wins",
+  "title": "ls hidden precedence: -a always wins over -A, whatever the order (B1)",
+  "tags": ["ls", "fix-r3"],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/d/f": "x",
+    "/home/user/d/.h": "h",
+    "/home/user/.top": "t",
+    "/home/user/plain": "p"
+  },
+  "steps": [
+    { "script": "ls -aA d" },
+    { "script": "ls -Aa d" },
+    { "script": "ls -a d" },
+    { "script": "ls -A d" },
+    { "script": "ls -aA" },
+    { "script": "ls -Aa" },
+    { "script": "ls --all --almost-all d" },
+    { "script": "ls --almost-all --all d" },
+    { "script": "ls -A -a d" },
+    { "script": "ls -a1A d" },
+    { "script": "ls -1aA d" },
+    { "script": "ls -aA d/" },
+    { "script": "ls -aA d/f" },
+    { "script": "ls -aAd" }
+  ]
+}

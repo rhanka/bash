@@ -1,0 +1,37 @@
+{
+  "id": "l9b-s7-fix/04-operand-link-order",
+  "title": "ls orders a symlink operand by the link's own metadata, whatever the flags (B3)",
+  "tags": ["ls", "fix-r3"],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/x": "012345678",
+    "/home/user/y": "abc",
+    "/home/user/sub/inner.txt": "inner\n"
+  },
+  "steps": [
+    { "script": "ln -s x z" },
+    { "script": "ls -S z y" },
+    { "script": "ls -Sr z y" },
+    { "script": "ls -S z y x" },
+    { "script": "ls -SF z y" },
+    { "script": "ls -Sd z y" },
+    { "script": "ls -F z y" },
+    { "script": "ls z y" },
+    { "script": "touch -d '1965-03-04 12:00:00' x y sub" },
+    { "script": "ls -l z y" },
+    { "script": "ls -ld z y" },
+    { "script": "touch -d '1901-01-01 00:00:00' x" },
+    { "script": "ls -t z y" },
+    { "script": "ls -tr z y" },
+    { "script": "ls -lt z y" },
+    { "script": "ls -t z y x" },
+    { "script": "ln -s sub dl" },
+    { "script": "ls -Sdl dl y" },
+    { "script": "ls -F dl y" },
+    { "script": "ln -s nowhere dang" },
+    { "script": "ls dang" },
+    { "script": "ls -F dang" },
+    { "script": "ls -d dang" },
+    { "script": "ls -l dang" }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "id": "l9b-s7-fix/02-pseudo-order",
+  "title": "ls pseudo-entries are never sorted with the real entries (B2)",
+  "tags": [
+    "ls",
+    "fix-r3"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/d/f": "x",
+    "/home/user/d/g": "0123456789",
+    "/home/user/d/sub2/x": "x",
+    "/home/user/d2/f": "x"
+  },
+  "steps": [
+    {
+      "script": "touch -d '1965-03-04 12:00:00' d d/g d/sub2"
+    },
+    {
+      "script": "ls -aS d"
+    },
+    {
+      "script": "ls -aSr d"
+    },
+    {
+      "script": "ls -at d"
+    },
+    {
+      "script": "ls -atr d"
+    },
+    {
+      "script": "ls -a d"
+    },
+    {
+      "script": "ls -ar d"
+    },
+    {
+      "script": "ls -aR d"
+    },
+    {
+      "script": "ls -S d"
+    },
+    {
+      "script": "ls -aA d"
+    },
+    {
+      "script": "ls -aS d2"
+    },
+    {
+      "script": "ls -aS d d2"
+    },
+    {
+      "script": "ls -aRr d"
+    }
+  ]
+}
