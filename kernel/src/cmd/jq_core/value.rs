@@ -1,5 +1,6 @@
 //! jq values (L15a-1 §4.1): budgeted pools reached through IDs, so releasing a deep value walks no
 //! Rust recursion and one payload exists per distinct text.
+use super::{Meter, QueryFail};
 use crate::mem::{Budget, KInsertMap, KMap, KBytes, KVec, MemError, MemResult, TryClone};
 
 macro_rules! id {
@@ -144,26 +145,25 @@ impl Values {
     }
 
     /// The keys of `id` in observation order: ascending canonical index keys, then the other keys in
-    /// insertion order (§4.1). The index view is sorted here only, where it is needed.
-    pub(crate) fn keys_in_order(&self, id: ObjectId, out: &mut KVec<TextId>) -> MemResult<()> {
+    /// insertion order (§4.1). The index view is sorted here only, where it is needed: one rank per key
+    /// is computed once, the sort compares and moves only those ranks, and its work is reserved first so
+    /// `maxWorkUnits` refuses a crafted object (§7).
+    pub(crate) fn keys_in_order(
+        &self,
+        id: ObjectId,
+        out: &mut KVec<TextId>,
+        meter: &mut Meter,
+    ) -> Result<(), QueryFail> {
         out.clear();
         let Some(map) = self.objects.as_slice().get(id.0 as usize) else { return Ok(()) };
-        for (key, _) in map.iter() {
-            if self.index_key(*key).is_some() {
-                out.try_push(*key)?;
-            }
+        let mut ranked = KVec::new_in(&self.budget);
+        for (at, (key, _)) in map.iter().enumerate() {
+            ranked.try_push((self.index_key(*key).map_or((1, at as u32), |n| (0, n)), *key))?;
         }
-        for i in 1..out.len() {
-            let mut j = i;
-            while j > 0 && self.index_key(out.as_slice()[j - 1]) > self.index_key(out.as_slice()[j]) {
-                out.as_mut_slice().swap(j - 1, j);
-                j -= 1;
-            }
-        }
-        for (key, _) in map.iter() {
-            if self.index_key(*key).is_none() {
-                out.try_push(*key)?;
-            }
+        meter.sort(ranked.len())?;
+        ranked.as_mut_slice().sort_unstable_by_key(|(rank, _)| *rank);
+        for (_, key) in ranked.as_slice() {
+            out.try_push(*key)?;
         }
         Ok(())
     }

@@ -489,7 +489,7 @@ impl Reader {
         if self.done {
             return Ok(Next::End);
         }
-        let Some((start, end)) = self.candidate(values)? else {
+        let Some((start, end)) = self.candidate(values, meter)? else {
             self.done = true;
             return Ok(Next::End);
         };
@@ -513,13 +513,13 @@ impl Reader {
     }
 
     /// The byte range of the next candidate root, or `None` at the end of the source.
-    fn candidate(&mut self, values: &mut Values) -> Result<Option<(usize, usize)>, QueryFail> {
+    fn candidate(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Option<(usize, usize)>, QueryFail> {
         self.skip_ws();
         let budget = values.budget();
         let start = self.pos;
         let Some(&first) = self.src.as_slice().get(start) else { return Ok(None) };
         match first {
-            b'{' | b'[' => self.balanced(start, budget)?,
+            b'{' | b'[' => self.balanced(start, budget, meter)?,
             b'"' => self.string_end(),
             b'-' | b'0'..=b'9' => {
                 let run = b"0123456789+-.eE";
@@ -563,10 +563,12 @@ impl Reader {
         self.pos = self.src.len();
     }
 
-    /// Consumes a container root through its balanced closer.
-    fn balanced(&mut self, start: usize, budget: &Budget) -> Result<(), QueryFail> {
+    /// Consumes a container root through its balanced closer, charging depth per opener so an
+    /// unclosed over-deep source reports the typed limit and not the allocator (§7).
+    fn balanced(&mut self, start: usize, budget: &Budget, meter: &mut Meter) -> Result<(), QueryFail> {
         let mut delims = KVec::new_in(budget);
         let Some(&open) = self.src.as_slice().get(start) else { return Ok(()) };
+        meter.depth(1)?;
         delims.try_push(open)?;
         self.pos = start + 1;
         loop {
@@ -574,6 +576,7 @@ impl Reader {
             match b {
                 b'"' => self.string_end(),
                 b'{' | b'[' => {
+                    meter.depth(delims.len() as u64 + 1)?;
                     delims.try_push(b)?;
                     self.pos += 1;
                 }
