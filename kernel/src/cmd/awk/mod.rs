@@ -56,7 +56,7 @@ fn cmd_limit(budget: &Budget, what: &[u8], cap: u64, limit: &'static str) -> Fai
     super::support::build_limit(budget, b"awk", what, cap, false, limit, false)
 }
 
-const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0IF\0ELSE\0WHILE\0DO\0FOR\0IN\0BREAK\0CONTINUE\0NEXT\0NEXTFILE\0EXIT\0RETURN\0DELETE\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR";
+const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0IF\0ELSE\0WHILE\0DO\0FOR\0IN\0BREAK\0CONTINUE\0NEXT\0NEXTFILE\0EXIT\0RETURN\0DELETE\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR\0PIPE\0FUNCTION\0APPEND";
 
 pub(crate) fn kind_name(k: lex::Kind) -> &'static str {
     TOKEN_NAMES.split('\0').nth(k as usize).unwrap_or("")
@@ -535,7 +535,7 @@ impl<'a> Parser<'a> {
                 lhs = self.push_expr(Expr::Binary(op, lhs, rhs))?;
                 continue;
             }
-            if (CONCAT_MASK & (1u64 << (self.cur.kind as u8))) != 0 {
+            if (CONCAT_MASK & (1u128 << (self.cur.kind as u8))) != 0 {
                 if 15 < min_bp { break; }
                 let rhs = self.parse_expr(16, in_print)?;
                 lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
@@ -609,10 +609,10 @@ impl<'a> Parser<'a> {
     }
 }
 
-const CONCAT_MASK: u64 = (1u64 << lex::Kind::Name as u8) | (1u64 << lex::Kind::Number as u8)
-    | (1u64 << lex::Kind::Str as u8) | (1u64 << lex::Kind::Regex as u8) | (1u64 << lex::Kind::Other as u8)
-    | (1u64 << lex::Kind::Inc as u8) | (1u64 << lex::Kind::Dec as u8) | (1u64 << lex::Kind::LParen as u8)
-    | (1u64 << lex::Kind::Dollar as u8) | (1u64 << lex::Kind::Not as u8);
+const CONCAT_MASK: u128 = (1u128 << lex::Kind::Name as u8) | (1u128 << lex::Kind::Number as u8)
+    | (1u128 << lex::Kind::Str as u8) | (1u128 << lex::Kind::Regex as u8) | (1u128 << lex::Kind::Other as u8)
+    | (1u128 << lex::Kind::Inc as u8) | (1u128 << lex::Kind::Dec as u8) | (1u128 << lex::Kind::LParen as u8)
+    | (1u128 << lex::Kind::Dollar as u8) | (1u128 << lex::Kind::Not as u8);
 
 const ASSIGN_OPS: [AssignOp; 7] = [
     AssignOp::Eq, AssignOp::Bin(BinOp::Add), AssignOp::Bin(BinOp::Sub),
