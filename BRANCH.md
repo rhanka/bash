@@ -74,14 +74,25 @@ Measured on this slice base before any feature change:
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
+- [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree `tmp/l6b1-s6` and measure tables/helper (above).
   - [x] Confirm scope boundaries; no `BRxx-EXn` exceptions needed.
-- [ ] **Lot 1 — S6 registry behaviour**
-  - [ ] Record oracle cases under `test/cases/l6b1-s6/` by running the adapter.
-  - [ ] Kernel reproduces every snapshot; fix divergences in `complete.rs`.
-- [ ] **Lot N — Final validation**
-  - [ ] `cargo test -p sentropic-bash-kernel --lib` (both feature sets).
-  - [ ] `node tools/build.mjs`; parity and regression suites listed in the
-        lane brief; record core gzip delta vs the baseline above.
-  - [ ] Deliver `tmp/lane.bundle` and `tmp/REPORT.md`; do not push.
+- [x] **Lot 1 — S6 registry behaviour**
+  - [x] Record oracle cases under `test/cases/l6b1-s6/` by running the adapter.
+  - [x] Kernel reproduces every snapshot; fixed three divergences the new
+        cases exposed: repeated `-A` actions accumulate, dash-led target
+        names print after a `--` separator, and any `compopt` touch dedupes
+        the `-o` option list (first occurrence wins).
+- [x] **Lot N — Final validation**
+  - [x] `cargo test -p sentropic-bash-kernel --lib`: 1067 passed; with
+        `--features test-commands`: 1113 passed (1 ignored each).
+  - [x] `node tools/build.mjs`; the brief's node suites: 1874 tests,
+        1629 passed, 0 failed, 245 skipped.
+  - [x] Core after fixes: 1577174 B raw (+1003 B), `gzip -9c` 636988 B
+        (+372 B) vs the baseline above; both inside the A1 caps
+        (+10700 B raw / +4200 B gzip). R4 panic sites unchanged at 3593;
+        named-core rules r1=42/49, r6=20/21, r10=265/266.
+    The size gate's base comparison fails only on growth
+    (core/p-total/p-cold +261 B gz by the gate measure; needs a raise
+    record at merge, `size-budget.json` untouched here).
+  - [x] Deliver `tmp/lane.bundle` and `tmp/REPORT.md`; do not push.
