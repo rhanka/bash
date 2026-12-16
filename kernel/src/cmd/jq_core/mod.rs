@@ -1,5 +1,6 @@
 //! `jq` core (L15a-1 §4): the shared value model and the JSON decoder. S1–S9 are native test
 //! entries; `cmd/jq.rs` registers the command at S10.
+pub(crate) mod emit;
 pub(crate) mod json;
 pub(crate) mod value;
 pub(crate) mod walk;
