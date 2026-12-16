@@ -73,6 +73,16 @@
       "replaceEnv": true,
       "script": "jq -c '[[1,2],[3]]|.[][]'",
       "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-[.a])'",
+      "stdin": "{\"a\":5}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-[1,2])'",
+      "stdin": "null"
     }
   ],
   "title": "Array builder: collection order, empty results and bracket grammar"

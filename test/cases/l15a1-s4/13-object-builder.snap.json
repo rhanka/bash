@@ -1,6 +1,6 @@
 {
   "case": "l15a1-s4/13-object-builder",
-  "caseHash": "6856872da69be303654a1d455cb461378921aaf7ac0c3cc87b1cbf3e0bcf2c2b",
+  "caseHash": "46e5f50a372a87e84563110e685831d9c52414b22cb99b6fa8812502f15d576f",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -255,6 +255,14 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
     }
   ]
 }

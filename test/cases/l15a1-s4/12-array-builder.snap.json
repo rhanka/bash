@@ -1,6 +1,6 @@
 {
   "case": "l15a1-s4/12-array-builder",
-  "caseHash": "a42317c0485d5a750db55d2d6e50f7894d1154f62ca8990c25ae42ce851f0265",
+  "caseHash": "ebe914354e6d579b08a8fe67c4b8cc7570d69bf455a7abccd6844367f981d579",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -119,6 +119,22 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "1\n2\n3\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
     }
   ]
 }

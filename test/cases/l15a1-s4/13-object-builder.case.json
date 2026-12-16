@@ -158,6 +158,11 @@
       "replaceEnv": true,
       "script": "jq -c '{a:empty,(2):3}'",
       "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-{a:.a})'",
+      "stdin": "{\"a\":5}"
     }
   ],
   "title": "Object builder: entry products, shorthand, key validation and replace order"
