@@ -81,6 +81,17 @@ impl Fiber {
             }
             return Ok(());
         }
+        // Custom-command byte output enters a pipe (capture or stage) as Latin-1
+        // characters; bear it as UTF-8 scalars there so captured input bytes
+        // cannot forge the sentinel form of a lone surrogate. Exec byte stdout
+        // and file destinations keep the raw bytes.
+        let mut recovered = KBytes::new_in(&self.live);
+        let data = if channel == Chan::StdoutBytes && matches!(self.fds.std[idx], FdEntry::Pipe(_)) {
+            recovered = self.recover_latin1(data)?;
+            recovered.as_slice()
+        } else {
+            data
+        };
         if !self.out_len_ok(data.len() as u64) { return Err(Fail::Output); }
         self.out_total += data.len() as u64;
         match &self.fds.std[idx] {
