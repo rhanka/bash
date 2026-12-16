@@ -239,10 +239,11 @@ gate 8) — a slice inside its cap here is not thereby inside its future family 
 | **S4** | `feat/l9b-s4-cat-tee` | `cat tee` | 1 | +8 | 16 | 900 | 2 300 |
 | **S5** | `feat/l9b-s5-create-remove` | `mkdir rmdir rm touch chmod mktemp` | 6 | +18 | 30 | 1 200 | 5 300 |
 | **S6** | `feat/l9b-s6-copy-meta` | `cp mv ln readlink stat` | 5 | +16 | 30 | 1 200 | 4 500 |
-| **S7** | `feat/l9b-s7-ls` | `ls` | 0 | +11 | 18 | 1 100 | 2 800 |
+| **S7** | `feat/l9b-s7-ls` | `ls` | 0 | +11 | 18 | 1 100 | 4 608 (owner 15/12) |
 
 Lot totals: 176 cases, +76 `cmd:flag:*` identifiers (225 → 301 when every slice is merged), at most
-25 800 gzip bytes over the `main` of the day this spec merged. A slice that would exceed its line cap is
+25 800 gzip bytes over the `main` of the day this spec merged. Owner decision 15/12 20:1x raised the S7 cap from 2 800 to 4 608
+after CI measured `ls` at +4,134 B core gzip over main (Track raise decision `01M9Y6FYRYSN4K2R83B6Z2YDN0`). A slice that would exceed its line cap is
 split by moving its last command to a follow-up PR of the same slice branch family (named
 `feat/l9b-s<n>b-<slug>`); it is never merged over the cap.
 
