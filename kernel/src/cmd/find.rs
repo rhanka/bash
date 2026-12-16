@@ -32,6 +32,20 @@ const OP_PRINT0: u32 = 5;
 const OP_NOT: u32 = 6;
 const OP_AND: u32 = 7;
 const OP_OR: u32 = 8;
+const OP_PATH: u32 = 9;
+const OP_IPATH: u32 = 10;
+const OP_REGEX: u32 = 11;
+const OP_IREGEX: u32 = 12;
+const OP_SIZE: u32 = 13;
+const OP_PERM: u32 = 14;
+const OP_MTIME: u32 = 15;
+const OP_NEWER: u32 = 16;
+const OP_PRUNE: u32 = 17;
+
+/// Pre-check outcomes of §5.4 for one entry.
+const PRE_DESCEND: u8 = 0;
+const PRE_EARLY: u8 = 1;
+const PRE_INCONCLUSIVE: u8 = 2;
 
 /// Operator stack codes and their precedence (higher binds tighter); `OPS_OPEN` is a group barrier.
 const OPS_OPEN: u32 = 3;
@@ -45,7 +59,7 @@ const W_NOT: u32 = 1;
 const W_AND: u32 = 2;
 const W_OR: u32 = 3;
 
-const OP_BITS: u32 = 4;
+const OP_BITS: u32 = 5;
 const OP_MASK: u32 = (1 << OP_BITS) - 1;
 const AUX_MAX: u32 = (1 << (32 - OP_BITS)) - 1;
 /// A `-name` pattern the glob compiler rejected: the predicate never matches (case 34 owns the words).
@@ -238,14 +252,14 @@ fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bo
 
 /// Expression token codes of §5.1 beyond the predicate opcodes: groups, negation, the two binary
 /// operators and the three depth globals.
-const T_OPEN: u32 = 9;
-const T_CLOSE: u32 = 10;
-const T_NOT: u32 = 11;
-const T_AND: u32 = 12;
-const T_OR: u32 = 13;
-const G_MAX: u32 = 14;
-const G_MIN: u32 = 15;
-const G_DEPTH: u32 = 16;
+const T_OPEN: u32 = 32;
+const T_CLOSE: u32 = 33;
+const T_NOT: u32 = 34;
+const T_AND: u32 = 35;
+const T_OR: u32 = 36;
+const G_MAX: u32 = 37;
+const G_MIN: u32 = 38;
+const G_DEPTH: u32 = 39;
 
 /// Every expression word of §5.1: its token and the number of words it consumes.
 const WORDS: &[(&[u8], u32, u8)] = &[
@@ -264,6 +278,15 @@ const WORDS: &[(&[u8], u32, u8)] = &[
     (b"-iname", OP_INAME, 1),
     (b"-type", OP_TYPE, 1),
     (b"-empty", OP_EMPTY, 0),
+    (b"-path", OP_PATH, 1),
+    (b"-ipath", OP_IPATH, 1),
+    (b"-regex", OP_REGEX, 1),
+    (b"-iregex", OP_IREGEX, 1),
+    (b"-size", OP_SIZE, 1),
+    (b"-perm", OP_PERM, 1),
+    (b"-mtime", OP_MTIME, 1),
+    (b"-newer", OP_NEWER, 1),
+    (b"-prune", OP_PRUNE, 0),
     (b"-print", OP_PRINT, 0),
     (b"-print0", OP_PRINT0, 0),
 ];
@@ -367,15 +390,48 @@ fn op_word(op: u32) -> &'static [u8] {
     }
 }
 
+/// One `-size` operand: the bound `n`, its unit in bytes, the relation of §5.2 (`-1` less,
+/// `0` exact, `1` greater) and the unit class (`0` = `c`, `1` = `b`/bare, `2` = `k`/`M`/`G`).
+#[derive(Clone, Copy)]
+struct SizeSpec {
+    n: u64,
+    unit: u32,
+    rel: i8,
+    cls: u8,
+}
+
+/// One `-mtime` operand: the day bound and its relation (`-1`/`0`/`1`, §5.2).
+#[derive(Clone, Copy)]
+struct MtimeSpec {
+    n: u64,
+    rel: i8,
+}
+
+/// Sampled entry metadata of §5.4, carried on the walk stack across a post-order marker.
+#[derive(Clone, Copy)]
+struct Meta {
+    size: u64,
+    mode: u32,
+    mtime: i64,
+}
+
 /// The buffers one `find` run owns. The frame keeps them in `ManuallyDrop` and gives them back in
 /// `Find::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds only
 /// scalars of its own and releases these by hand.
 struct Owned {
     prog: KVec<u32>,
     globs: KVec<CompiledGlob>,
+    regexes: KVec<crate::regex::CompiledRegex>,
+    sizes: KVec<SizeSpec>,
+    mtimes: KVec<MtimeSpec>,
+    newers: KVec<KBytes>,
+    newer_times: KVec<(bool, i64)>,
+    spans: KVec<u32>,
+    alts: KVec<u32>,
     roots: KVec<KBytes>,
     stack: KVec<KBytes>,
     stack_tags: KVec<u32>,
+    stack_meta: KVec<Meta>,
     levels: KVec<u32>,
     entries: KVec<(KBytes, Kind)>,
     probe: Option<VfsAccess>,
@@ -400,6 +456,16 @@ struct Find {
     read_done: bool,
     post: bool,
     has_empty: bool,
+    needs_stat: bool,
+    has_prune: bool,
+    pre_done: bool,
+    cur_pre: u8,
+    fallback_prune: bool,
+    refs_done: bool,
+    ref_idx: u32,
+    meta_size: u64,
+    meta_mode: u32,
+    meta_mtime: i64,
     has_action: bool,
     stats: FindTraceStats,
     final_stats: FindTraceStats,
@@ -425,9 +491,17 @@ impl Find {
             owned: ManuallyDrop::new(Owned {
                 prog: KVec::new_in(b),
                 globs: KVec::new_in(b),
+                regexes: KVec::new_in(b),
+                sizes: KVec::new_in(b),
+                mtimes: KVec::new_in(b),
+                newers: KVec::new_in(b),
+                newer_times: KVec::new_in(b),
+                spans: KVec::new_in(b),
+                alts: KVec::new_in(b),
                 roots: KVec::new_in(b),
                 stack: KVec::new_in(b),
                 stack_tags: KVec::new_in(b),
+                stack_meta: KVec::new_in(b),
                 levels: KVec::new_in(b),
                 entries: KVec::new_in(b),
                 probe: None,
@@ -447,6 +521,16 @@ impl Find {
             read_done: false,
             post: false,
             has_empty: false,
+            needs_stat: false,
+            has_prune: false,
+            pre_done: false,
+            cur_pre: PRE_DESCEND,
+            fallback_prune: false,
+            refs_done: false,
+            ref_idx: 0,
+            meta_size: 0,
+            meta_mode: 0,
+            meta_mtime: 0,
             has_action: false,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
@@ -461,12 +545,28 @@ impl Find {
         owned.prog.shrink_to_fit();
         owned.globs.clear();
         owned.globs.shrink_to_fit();
+        owned.regexes.clear();
+        owned.regexes.shrink_to_fit();
+        owned.sizes.clear();
+        owned.sizes.shrink_to_fit();
+        owned.mtimes.clear();
+        owned.mtimes.shrink_to_fit();
+        owned.newers.clear();
+        owned.newers.shrink_to_fit();
+        owned.newer_times.clear();
+        owned.newer_times.shrink_to_fit();
+        owned.spans.clear();
+        owned.spans.shrink_to_fit();
+        owned.alts.clear();
+        owned.alts.shrink_to_fit();
         owned.roots.clear();
         owned.roots.shrink_to_fit();
         owned.stack.clear();
         owned.stack.shrink_to_fit();
         owned.stack_tags.clear();
         owned.stack_tags.shrink_to_fit();
+        owned.stack_meta.clear();
+        owned.stack_meta.shrink_to_fit();
         owned.levels.clear();
         owned.levels.shrink_to_fit();
         owned.entries.clear();
