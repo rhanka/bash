@@ -736,18 +736,21 @@ impl<'a> Ctx<'a> {
     #[inline(never)]
     fn set_fail(&mut self, f: Fail) { *self.fail = f; }
     fn work_u(&mut self, u: u64) -> ERes<()> { let r = self.runner.work(u); self.res(r) }
-    #[inline(always)]
-    fn hit(&mut self, idx: u8) -> ERes<()> { if self.cov_on { self.hit_slow(idx)?; } Ok(()) }
+    /// Emits one coverage hit. A cold, out-of-line call: the ~35 statement and expression
+    /// sites stay a single call each instead of an inlined table walk apiece.
     #[inline(never)]
-    fn hit_slow(&mut self, idx: u8) -> ERes<()> {
+    fn hit(&mut self, idx: u8) -> ERes<()> {
+        if !self.cov_on { return Ok(()); }
         let (bytes, mut i, mut pos) = (COV_NAMES.as_bytes(), 0u8, 0usize);
         while pos < bytes.len() && i < idx { if bytes[pos] == 0 { i += 1; } pos += 1; }
         let end = bytes[pos..].iter().position(|&b| b == 0).map_or(bytes.len(), |d| pos + d);
         let pfx = if idx < Cov::Num as u8 { b"awk:stmt:".as_slice() } else { b"awk:expr:".as_slice() };
         let (mut buf, len) = ([0u8; 32], pfx.len() + (end - pos));
         buf[..pfx.len()].copy_from_slice(pfx); buf[pfx.len()..len].copy_from_slice(&bytes[pos..end]);
-        if let Ok(s) = core::str::from_utf8(&buf[..len]) { if let Err(f) = self.runner.cov(s) { *self.fail = f; return Err(()); } }
-        Ok(())
+        match core::str::from_utf8(&buf[..len]) {
+            Ok(s) => match self.runner.cov(s) { Ok(()) => Ok(()), Err(f) => { *self.fail = f; Err(()) } },
+            Err(_) => Ok(()),
+        }
     }
     fn mem<T>(&mut self, r: Result<T, MemError>) -> ERes<T> { r.map_err(|e| self.set_fail(Fail::Mem(e))) }
     fn res<T>(&mut self, r: Res<T>) -> ERes<T> { r.map_err(|f| self.set_fail(f)) }
@@ -884,7 +887,7 @@ impl<'a> Ctx<'a> {
             Stmt::ForIn(var, arr, b) => { self.hit(Cov::ForIn as u8)?; self.run_for_in(var, arr, b) }
             Stmt::Delete(vid, idx_e) => {
                 self.hit(Cov::Del as u8)?;
-                if idx_e != u32::MAX { let v = eval_expr(self, idx_e)?; let r = val_to_tmp_rec(&mut self.st, self.prog, self.budget, v); self.st.drop_val(v); self.res(r)?; }
+                if idx_e != u32::MAX { let v = eval_expr(self, idx_e)?; let (strs, b) = (self.prog.strs.as_slice(), self.budget); let r = val_to_tmp_rec(&mut self.st, strs, b, v); self.st.drop_val(v); self.res(r)?; }
                 self.st.arr_del(vid, idx_e != u32::MAX); Ok(Sig::None)
             }
             Stmt::Signal(sig, e) => {
@@ -990,9 +993,7 @@ fn eval_concat(st: &mut State, prog: &Program, lhs: Val, rhs: Val) -> Res<Val> {
 fn eval_match_dyn(st: &mut Ctx<'_>, lhs: Val, rhs: Val, neg: bool) -> ERes<Val> {
     let (s, strs, budget) = (&mut *st.st, st.prog.strs.as_slice(), st.budget);
     let r = (|| -> Res<bool> {
-        let hay = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, lhs, &mut s.tmp_a)?;
-        s.tmp_rec.clear();
-        s.tmp_rec.try_extend_from_slice(hay).map_err(Fail::Mem)?;
+        val_to_tmp_rec(s, strs, budget, lhs)?;
         let pat = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, rhs, &mut s.tmp_b)?;
         match cached_regex(&mut s.dyn_re, &mut s.dyn_pat, &mut s.dyn_set, pat, budget)? {
             Some(re) => regex::is_match(re, s.tmp_rec.as_slice(), budget, &mut |u| st.runner.work(u)),
@@ -1045,15 +1046,17 @@ fn inc_step(st: &State, prog: &Program, old_v: Val, is_inc: bool, is_post: bool)
     (Val::Num(new), Val::Num(if is_post { old } else { new }))
 }
 
+/// Materialises `v` as bytes into `tmp_rec` (the key buffer every array operation reads).
 #[inline(never)]
-fn val_to_tmp_rec(s: &mut State, prog: &Program, budget: &Budget, v: Val) -> Res<()> {
-    let k = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), prog.strs.as_slice(), budget, v, &mut s.tmp_a)?;
+fn val_to_tmp_rec(s: &mut State, strs: &[KBytes], budget: &Budget, v: Val) -> Res<()> {
+    let k = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, budget, v, &mut s.tmp_a)?;
     s.tmp_rec.clear(); s.tmp_rec.try_extend_from_slice(k).map_err(Fail::Mem)
 }
 
 #[inline(never)]
 fn pop_key(st: &mut Ctx<'_>, vals: &mut KVec<Val>) -> ERes<()> {
-    let v = st.pop_v(vals)?; let r = val_to_tmp_rec(&mut st.st, st.prog, st.budget, v); st.st.drop_val(v); st.res(r)
+    let v = st.pop_v(vals)?; let (strs, b) = (st.prog.strs.as_slice(), st.budget);
+    let r = val_to_tmp_rec(&mut st.st, strs, b, v); st.st.drop_val(v); st.res(r)
 }
 
 #[inline(never)]
@@ -1066,6 +1069,7 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
             let (n, base) = (count as usize, vals.len().saturating_sub(count as usize));
             let r = (|| -> Res<bool> {
                 let (s, strs) = (&mut *st.st, st.prog.strs.as_slice()); s.tmp_rec.clear();
+                // The SUBSEP join: a separator precedes every key but the first.
                 for k in 0..n { for is_sep in [true, false] {
                     if is_sep && k == 0 { continue; }
                     let (val, buf) = if is_sep { (s.vars[super::VAR_SUBSEP], &mut s.tmp_b) } else { (vals[base + k], &mut s.tmp_a) };
@@ -1080,7 +1084,7 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
         }
         Task::AssignArrApply(op, vid) => {
             let (idx_v, rhs) = (st.pop_v(vals)?, st.pop_v(vals)?);
-            let r = val_to_tmp_rec(&mut st.st, st.prog, budget, idx_v); st.st.drop_val(idx_v);
+            let r = val_to_tmp_rec(&mut st.st, st.prog.strs.as_slice(), budget, idx_v); st.st.drop_val(idx_v);
             if let Err(f) = r { st.st.drop_val(rhs); return Err(st.set_fail(f)); }
             let out = if matches!(op, AssignOp::Eq) { rhs } else {
                 let old = match st.st.arr_get_tmp(vid) { Ok(v) => v, Err(f) => { st.st.drop_val(rhs); return Err(st.set_fail(f)); } };
