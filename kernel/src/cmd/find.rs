@@ -322,6 +322,13 @@ fn perm_spec(v: &[u8]) -> Option<u32> {
     Some((kind << 12) | m)
 }
 
+/// Writes the `invalid argument` diagnostic of §5.1 and reports that the scan stopped.
+fn invalid_arg(ctx: &mut CmdCtx<'_>, val: &[u8], word: &[u8]) -> Result<bool, Fail> {
+    let parts = [b"find: invalid argument `".as_slice(), val, b"' to `".as_slice(), word, b"'\n".as_slice()];
+    support::write_stderr_parts(ctx, &parts)?;
+    Ok(true)
+}
+
 /// Writes a `find: <pre><arg><post>` diagnostic line and reports that the scan stopped.
 fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bool, Fail> {
     support::write_stderr_parts(ctx, &[b"find: ", pre, arg, post, b"\n"])?;
@@ -746,7 +753,50 @@ impl Find {
             }
         }
         reduce_down(&mut ops, &mut parts, &mut self.prog, OPS_OR)?;
+        self.analyze(ctx)?;
         Ok(false)
+    }
+
+    /// Derives the expression-wide facts of §5.4: whether metadata sampling and the prune
+    /// pre-check apply, the subtree spans, and the top-level OR alternatives in source order.
+    fn analyze(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let b = ctx.live_budget().clone();
+        self.spans.clear();
+        self.alts.clear();
+        for idx in 0..self.prog.len() {
+            let node = *self.prog.as_slice().get(idx).unwrap_or(&0);
+            match op_of(node) {
+                OP_EMPTY | OP_SIZE | OP_PERM | OP_MTIME | OP_NEWER => self.needs_stat = true,
+                OP_PRUNE => self.has_prune = true,
+                _ => {}
+            }
+            let extra = match op_of(node) {
+                OP_NOT => *self.spans.as_slice().get(aux_of(node) as usize).unwrap_or(&0),
+                OP_AND | OP_OR => self
+                    .spans
+                    .as_slice()
+                    .get(aux_of(node) as usize)
+                    .unwrap_or(&0)
+                    .saturating_add(*self.spans.as_slice().get(idx - 1).unwrap_or(&0)),
+                _ => 0,
+            };
+            self.spans.try_push(extra.saturating_add(1))?;
+        }
+        if !self.prog.is_empty() {
+            let mut stack = KVec::<u32>::new_in(&b);
+            stack.try_push((self.prog.len() - 1) as u32)?;
+            while let Some(at) = stack.pop() {
+                match self.prog.as_slice().get(at as usize) {
+                    Some(&node) if op_of(node) == OP_OR => {
+                        stack.try_push(at - 1)?;
+                        stack.try_push(aux_of(node))?;
+                    }
+                    Some(_) => self.alts.try_push(at)?,
+                    None => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Parses one predicate or action of `code` into `(opcode, argument)`; `None` is a written
@@ -755,23 +805,82 @@ impl Find {
     fn leaf(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], i: usize, code: u32) -> Result<Option<(u32, u32)>, Fail> {
         let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
         let leaf = match code {
-            OP_NAME | OP_INAME | OP_TYPE => {
+            OP_NAME | OP_INAME | OP_PATH | OP_IPATH => {
                 let Some(v) = args.get(i + 1) else {
                     diag1(ctx, b"missing argument to `", w, b"'")?;
                     return Ok(None);
                 };
-                match code {
-                    OP_TYPE => match v.as_slice() {
-                        b"f" => (OP_TYPE, 0),
-                        b"d" => (OP_TYPE, 1),
-                        other => {
-                            diag1(ctx, b"Unknown argument to -type: ", other, b"")?;
+                if glob_diag(ctx, v.as_slice())? {
+                    return Ok(None);
+                }
+                let nocase = code == OP_INAME || code == OP_IPATH;
+                (code, self.push_glob(ctx, v.as_slice(), nocase)?)
+            }
+            OP_REGEX | OP_IREGEX => {
+                let Some(v) = args.get(i + 1) else {
+                    diag1(ctx, b"missing argument to `", w, b"'")?;
+                    return Ok(None);
+                };
+                (code, self.push_regex(ctx, v.as_slice(), code == OP_IREGEX)?)
+            }
+            OP_TYPE => {
+                let Some(v) = args.get(i + 1) else {
+                    diag1(ctx, b"missing argument to `", w, b"'")?;
+                    return Ok(None);
+                };
+                match v.as_slice() {
+                    b"f" => (OP_TYPE, 0),
+                    b"d" => (OP_TYPE, 1),
+                    other => {
+                        diag1(ctx, b"Unknown argument to -type: ", other, b"")?;
+                        return Ok(None);
+                    }
+                }
+            }
+            OP_SIZE | OP_PERM | OP_MTIME | OP_NEWER => {
+                let Some(v) = args.get(i + 1) else {
+                    diag1(ctx, b"missing argument to `", w, b"'")?;
+                    return Ok(None);
+                };
+                let aux = match code {
+                    OP_SIZE => match size_spec(v.as_slice()) {
+                        Some(spec) => {
+                            let index = self.sizes.len() as u32;
+                            self.sizes.try_push(spec)?;
+                            index
+                        }
+                        None => {
+                            invalid_arg(ctx, v.as_slice(), w)?;
                             return Ok(None);
                         }
                     },
-                    _ => (code, self.push_glob(ctx, v.as_slice(), code == OP_INAME)?),
-                }
+                    OP_PERM => match perm_spec(v.as_slice()) {
+                        Some(aux) => aux,
+                        None => {
+                            invalid_arg(ctx, v.as_slice(), w)?;
+                            return Ok(None);
+                        }
+                    },
+                    OP_MTIME => match mtime_spec(v.as_slice()) {
+                        Some(spec) => {
+                            let index = self.mtimes.len() as u32;
+                            self.mtimes.try_push(spec)?;
+                            index
+                        }
+                        None => {
+                            invalid_arg(ctx, v.as_slice(), w)?;
+                            return Ok(None);
+                        }
+                    },
+                    _ => {
+                        let index = self.newers.len() as u32;
+                        self.newers.try_push(bytes_in(v.as_slice(), ctx.live_budget())?)?;
+                        index
+                    }
+                };
+                (code, aux)
             }
+            OP_PRUNE => (OP_PRUNE, NO_AUX),
             OP_EMPTY => {
                 self.has_empty = true;
                 (OP_EMPTY, NO_AUX)
