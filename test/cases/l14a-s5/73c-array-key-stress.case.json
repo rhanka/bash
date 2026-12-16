@@ -1,0 +1,11 @@
+{
+  "engine": { "executionLimits": { "maxArrayElements": 100 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/73c-array-key-stress",
+  "steps": [
+    { "script": "awk 'BEGIN { for (i = 0; i < 100; i++) a[\"k\" i] = i; print a[\"k99\"] }'" },
+    { "script": "awk 'BEGIN { print \"pre\"; for (i = 0; i < 101; i++) a[\"k\" i] = i } END { print \"end\" }'; echo follow" },
+    { "script": "awk 'BEGIN { a[\"ok\"] = 1; print a[\"ok\"] }'" }
+  ],
+  "title": "array-key stress hits maxArrayElements and fresh invocation succeeds"
+}

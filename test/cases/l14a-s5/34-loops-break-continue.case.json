@@ -1,0 +1,14 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/34-loops-break-continue",
+  "steps": [
+    { "script": "awk 'BEGIN { i = 0; s = \"\"; while (i < 5) { i++; if (i == 2) continue; if (i == 4) break; s = s i } print s, i }'" },
+    { "script": "awk 'BEGIN { i = 10; s = \"\"; do { i++; if (i == 12) continue; s = s i \",\" } while (i < 13); print s, i }'" },
+    { "script": "awk 'BEGIN { i = 0; do { i++; if (i == 2) break } while (i < 5); print i }'" },
+    { "script": "awk 'BEGIN { s = \"\"; for (i = 0; i < 6; i++) { if (i % 2 == 0) continue; if (i == 5) break; s = s i } print s, i }'" },
+    { "script": "awk 'BEGIN { s = \"\"; for (i = 0; ; i++) { if (i >= 3) break; s = s i } print s }'" },
+    { "script": "awk 'BEGIN { i = 0; for (;;) { i++; if (i == 2) continue; if (i >= 4) break; print i } }'" },
+    { "script": "awk 'BEGIN { for (i = 0; i < 3; i++) { for (j = 0; j < 4; j++) { if (j == 1) continue; if (j == 3) break; print i, j } } }'" }
+  ],
+  "title": "while, do-while, for, omitted condition, break and continue"
+}

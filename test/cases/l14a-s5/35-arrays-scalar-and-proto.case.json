@@ -1,0 +1,11 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/35-arrays-scalar-and-proto",
+  "steps": [
+    { "script": "awk 'BEGIN { print \"[\" a[\"miss\"] \"]\", (\"miss\" in a); a[\"x\"] = \"\"; print (\"x\" in a), \"[\" a[\"x\"] \"]\" }'" },
+    { "script": "awk 'BEGIN { v = 42; v[\"k\"] = \"val\"; print v, v[\"k\"], (\"k\" in v) }'" },
+    { "script": "awk 'BEGIN { a[\"__proto__\"] = 1; a[\"constructor\"] = 2; a[\"toString\"] = 3; a[\"hasOwnProperty\"] = 4; print (\"__proto__\" in a), (\"valueOf\" in a), a[\"__proto__\"], a[\"constructor\"], a[\"toString\"]; for (k in a) print k, a[k] }'" },
+    { "script": "awk 'BEGIN { a[\"__proto__\"] = 1; delete a[\"__proto__\"]; print (\"__proto__\" in a) }'" }
+  ],
+  "title": "absent array reads, scalar/array coexistence, and prototype-named keys"
+}
