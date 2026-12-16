@@ -2,9 +2,9 @@
 //! the child streams it needs in its own frame, so no filter or value depth reaches the Rust stack and
 //! every result stays a value ID of the one pool.
 use super::json::build;
-use super::query::{Node, Program, NONE};
+use super::query::{Node, Op, Program, NONE};
 use super::render::{Style, Writer};
-use super::value::{scalar, TextId, Value, Values};
+use super::value::{scalar, ArrayId, ObjectId, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
@@ -41,6 +41,12 @@ pub(crate) struct Eval {
     text: KVec<u8>,
     chunks: KChunks,
     dims: KVec<u32>,
+    merges: KVec<(ObjectId, ObjectId, ObjectId)>,
+    /// The pairs a structural comparison still owes, and the two key lists of the object pair it is
+    /// comparing (§5.4).
+    pairs: KVec<(Value, Value)>,
+    order: KVec<TextId>,
+    other: KVec<TextId>,
 }
 
 /// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
@@ -97,6 +103,14 @@ fn clamp(at: f64, len: f64) -> usize {
     }
 }
 
+/// The value a comparison sees: a nonfinite number reads as null (§5.4).
+fn comparable(value: Value) -> Value {
+    match value {
+        Value::Num(num) if !num.is_finite() => Value::Null,
+        other => other,
+    }
+}
+
 /// The jq kind name a diagnostic spells.
 fn kind(value: Value) -> &'static [u8] {
     match value {
@@ -119,6 +133,96 @@ fn unit_of(cp: u32, index: usize) -> u32 {
     } else {
         0xDC00 + ((cp - 0x10000) & 0x3FF)
     }
+}
+
+/// A position in a text by UTF-16 unit (§5.4): the byte offset of the scalar it names, and whether it
+/// names that scalar's low half, so a separator can cut a pair in half.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Cursor {
+    at: usize,
+    low: bool,
+}
+
+impl Cursor {
+    /// The first unit of a text.
+    fn start() -> Cursor {
+        Cursor { at: 0, low: false }
+    }
+
+    /// One past the last unit of a text.
+    fn end(bytes: &[u8]) -> Cursor {
+        Cursor { at: bytes.len(), low: false }
+    }
+
+    /// The unit this position names and the position after it, `None` past the end.
+    fn next(self, bytes: &[u8]) -> Option<(u32, Cursor)> {
+        if self.at >= bytes.len() {
+            return None;
+        }
+        let (cp, len) = scalar(bytes, self.at);
+        if self.low {
+            return Some((unit_of(cp, 1), Cursor { at: self.at.saturating_add(len), low: false }));
+        }
+        match cp {
+            0x10000.. => Some((unit_of(cp, 0), Cursor { at: self.at, low: true })),
+            _ => Some((cp, Cursor { at: self.at.saturating_add(len), low: false })),
+        }
+    }
+}
+
+/// Where the units of `needle` end when they start at `pos`, `None` when they differ or `hay` runs
+/// out of units first (§5.4).
+fn units_at(hay: &[u8], pos: Cursor, needle: &[u8]) -> Option<Cursor> {
+    let (mut at, mut want) = (pos, Cursor::start());
+    while let Some((unit, after)) = want.next(needle) {
+        let (got, next) = at.next(hay)?;
+        if got != unit {
+            return None;
+        }
+        (at, want) = (next, after);
+    }
+    Some(at)
+}
+
+/// The first occurrence of `needle` in `hay` at or after `from`, with the position just past it: the
+/// split compares UTF-16 units, so a lone surrogate cuts the pair it belongs to (§5.4). Every
+/// candidate position is charged by the bytes it compares (§7).
+fn find(
+    hay: &[u8],
+    needle: &[u8],
+    from: Cursor,
+    meter: &mut Meter,
+) -> Result<Option<(Cursor, Cursor)>, QueryFail> {
+    let mut pos = from;
+    while pos.at < hay.len() {
+        meter.charge(needle.len() as u64)?;
+        if let Some(end) = units_at(hay, pos, needle) {
+            return Ok(Some((pos, end)));
+        }
+        let Some((_, after)) = pos.next(hay) else { break };
+        pos = after;
+    }
+    Ok(None)
+}
+
+/// Appends the units of `hay` from `from` up to `to`: a scalar the cut leaves whole keeps its bytes,
+/// and a half it leaves alone is written as WTF-8 (§4.1, §5.4).
+fn piece(hay: &[u8], from: Cursor, to: Cursor, out: &mut KVec<u8>) -> Result<(), QueryFail> {
+    if from == to {
+        return Ok(());
+    }
+    let mut at = from.at;
+    if from.low {
+        let (cp, len) = scalar(hay, at);
+        put_unit(unit_of(cp, 1), out)?;
+        at = at.saturating_add(len);
+    }
+    out.try_extend_from_slice(hay.get(at..to.at).unwrap_or(&[]))?;
+    if to.low {
+        let (cp, _) = scalar(hay, to.at);
+        put_unit(unit_of(cp, 0), out)?;
+    }
+    Ok(())
 }
 
 /// The UTF-16 length of UTF-8 or WTF-8 bytes, which is what an interpolation contributes (§5.3).
@@ -164,6 +268,10 @@ impl Eval {
             text: KVec::new_in(budget),
             chunks: KChunks::new_in(budget),
             dims: KVec::new_in(budget),
+            merges: KVec::new_in(budget),
+            pairs: KVec::new_in(budget),
+            order: KVec::new_in(budget),
+            other: KVec::new_in(budget),
         }
     }
 
@@ -535,6 +643,449 @@ impl Eval {
         Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
     }
 
+    /// The values one binary node produces: every left result against every right result, left-major,
+    /// so `(1,2) + (10,20)` answers 11, 21, 12, 22 (§5.4).
+    fn binary(&mut self, op: Op, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let (lefts, rights) = (self.len(0), self.len(1));
+        for i in 0..lefts {
+            let Some(left) = self.get(0, i) else { break };
+            for j in 0..rights {
+                let Some(right) = self.get(1, j) else { break };
+                meter.iteration()?;
+                let value = self.arith(values, op, left, right, meter)?;
+                self.acc(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One operator applied to one pair of values (§5.4).
+    fn arith(
+        &mut self,
+        values: &mut Values,
+        op: Op,
+        left: Value,
+        right: Value,
+        meter: &mut Meter,
+    ) -> Result<Value, QueryFail> {
+        match op {
+            Op::Add => self.add(values, left, right, meter),
+            Op::Sub => self.sub(values, left, right, meter),
+            Op::Mul => self.mul(values, left, right, meter),
+            Op::Div => self.div(values, left, right, meter),
+            Op::Rem => self.rem(values, left, right, meter),
+        }
+    }
+
+    /// `+`: null is the identity, numbers add, texts and arrays concatenate, objects merge one level.
+    fn add(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match (left, right) {
+            (Value::Null, other) | (other, Value::Null) => Ok(other),
+            (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a + b)),
+            (Value::Text(a), Value::Text(b)) => self.join_text(values, a, b, meter),
+            (Value::Array(a), Value::Array(b)) => self.concat_array(values, a, b, meter),
+            (Value::Object(a), Value::Object(b)) => self.merge(values, a, b, false, meter),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// `-`: numbers subtract, arrays drop every item equal to one of the right side, texts refuse.
+    fn sub(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match (left, right) {
+            (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a - b)),
+            (Value::Array(a), Value::Array(b)) => self.without(values, a, b, meter),
+            (Value::Text(a), Value::Text(b)) => {
+                Err(self.sub_error(values, Value::Text(a), Value::Text(b), meter))
+            }
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// The concatenation of two texts: the trail surrogate one starts with joins the lead surrogate the
+    /// other ends with, as an interpolation does, and the copy is charged by its bytes (§5.4, §7).
+    fn join_text(
+        &mut self,
+        values: &mut Values,
+        left: TextId,
+        right: TextId,
+        meter: &mut Meter,
+    ) -> Result<Value, QueryFail> {
+        let units = {
+            let (a, b) = (values.text(left), values.text(right));
+            meter.charge(a.len() as u64 + b.len() as u64)?;
+            self.text.clear();
+            self.append(a)?;
+            self.append(b)?;
+            count_units(self.text.as_slice())
+        };
+        let units = u32::try_from(units).unwrap_or(u32::MAX);
+        Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
+    }
+
+    /// The concatenation of two arrays, charged element by element (§5.4).
+    fn concat_array(
+        &mut self,
+        values: &mut Values,
+        left: ArrayId,
+        right: ArrayId,
+        meter: &mut Meter,
+    ) -> Result<Value, QueryFail> {
+        self.items.clear();
+        self.items.try_extend_from_slice(values.array(left))?;
+        self.items.try_extend_from_slice(values.array(right))?;
+        let out = values.try_array()?;
+        let mut at = 0;
+        while at < self.items.len() {
+            let Some(item) = self.items.as_slice().get(at).copied() else { break };
+            meter.member(true, at)?;
+            values.try_push(out, item)?;
+            at += 1;
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// `a - b` on arrays: every item of `a` equal to an item of `b` is dropped (§5.4).
+    fn without(
+        &mut self,
+        values: &mut Values,
+        left: ArrayId,
+        right: ArrayId,
+        meter: &mut Meter,
+    ) -> Result<Value, QueryFail> {
+        let out = values.try_array()?;
+        let (len, others) = (values.array(left).len(), values.array(right).len());
+        let mut at = 0;
+        while at < len {
+            let Some(item) = values.array(left).get(at).copied() else { break };
+            let mut keep = true;
+            let mut other = 0;
+            while other < others {
+                let Some(candidate) = values.array(right).get(other).copied() else { break };
+                meter.iteration()?;
+                if self.equal(values, item, candidate, meter)? {
+                    keep = false;
+                    break;
+                }
+                other += 1;
+            }
+            if keep {
+                meter.member(true, values.array(out).len())?;
+                values.try_push(out, item)?;
+            }
+            at += 1;
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// The equality §5.4 asks of two values: one worklist of pairs compared structurally, so a nonfinite
+    /// number reads as null, a number compares by value and object keys compare in iteration order.
+    /// Nothing is rendered on the way, so the pair costs work rather than staged output (§7).
+    fn equal(&mut self, values: &Values, left: Value, right: Value, meter: &mut Meter) -> Result<bool, QueryFail> {
+        self.pairs.clear();
+        self.pairs.try_push((left, right))?;
+        while let Some((a, b)) = self.pairs.pop() {
+            meter.charge(1)?;
+            match (comparable(a), comparable(b)) {
+                (Value::Null, Value::Null) => {}
+                (Value::Bool(x), Value::Bool(y)) if x == y => {}
+                (Value::Num(x), Value::Num(y)) if x == y => {}
+                (Value::Text(x), Value::Text(y)) => {
+                    let (x, y) = (values.text(x), values.text(y));
+                    meter.charge(x.len() as u64 + y.len() as u64)?;
+                    if x != y {
+                        return Ok(false);
+                    }
+                }
+                (Value::Array(x), Value::Array(y)) => {
+                    let (x, y) = (values.array(x), values.array(y));
+                    if x.len() != y.len() {
+                        return Ok(false);
+                    }
+                    for at in 0..x.len() {
+                        let (Some(a), Some(b)) = (x.get(at).copied(), y.get(at).copied()) else { return Ok(false) };
+                        self.pairs.try_push((a, b))?;
+                    }
+                }
+                (Value::Object(x), Value::Object(y)) => {
+                    values.keys_in_order(x, &mut self.order, meter)?;
+                    values.keys_in_order(y, &mut self.other, meter)?;
+                    if self.order.len() != self.other.len() {
+                        return Ok(false);
+                    }
+                    for at in 0..self.order.len() {
+                        let (Some(kx), Some(ky)) = (self.order.as_slice().get(at).copied(), self.other.as_slice().get(at).copied()) else {
+                            return Ok(false);
+                        };
+                        let (kx_text, ky_text) = (values.text(kx), values.text(ky));
+                        meter.charge(kx_text.len() as u64 + ky_text.len() as u64)?;
+                        if kx_text != ky_text {
+                            return Ok(false);
+                        }
+                        let (Some(a), Some(b)) = (values.object_get(x, kx), values.object_get(y, ky)) else {
+                            return Ok(false);
+                        };
+                        self.pairs.try_push((a, b))?;
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    /// `string ("a") and string ("b") cannot be subtracted` (§5.4).
+    fn sub_error(&mut self, values: &Values, left: Value, right: Value, meter: &mut Meter) -> QueryFail {
+        let a = match self.compact(values, left, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        let b = match self.compact(values, right, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        build(values.budget(), |p| {
+            p.bytes(kind(left))?;
+            p.bytes(b" (")?;
+            p.bytes(a.as_slice())?;
+            p.bytes(b") and ")?;
+            p.bytes(kind(right))?;
+            p.bytes(b" (")?;
+            p.bytes(b.as_slice())?;
+            p.bytes(b") cannot be subtracted")
+        })
+    }
+
+    /// `*`: numbers multiply, text repeats by a truncated count, objects merge all the way down.
+    fn mul(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match (left, right) {
+            (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a * b)),
+            (Value::Text(id), Value::Num(count)) => self.repeat(values, id, count, meter),
+            (Value::Object(a), Value::Object(b)) => self.merge(values, a, b, true, meter),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// `/`: numbers divide, and a zero divisor is the one failure of the operator; texts split.
+    fn div(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match (left, right) {
+            (Value::Num(a), Value::Num(b)) => {
+                if b == 0.0 {
+                    return Err(self.zero_error(values, a, b, false, meter));
+                }
+                Ok(Value::Num(a / b))
+            }
+            (Value::Text(a), Value::Text(b)) => self.split(values, a, b, meter),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// `%`: the remainder keeps the sign of the dividend, an infinite dividend answers 0 and a NaN one
+    /// stays NaN, which renders as null (§5.4).
+    fn rem(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match (left, right) {
+            (Value::Num(a), Value::Num(b)) => {
+                if b == 0.0 {
+                    return Err(self.zero_error(values, a, b, true, meter));
+                }
+                if a.is_nan() {
+                    return Ok(Value::Num(f64::NAN));
+                }
+                if a.is_infinite() {
+                    return Ok(Value::Num(0.0));
+                }
+                Ok(Value::Num(a % b))
+            }
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// Text repeated `count` times, truncation first: a negative count is null and zero the empty text
+    /// (§5.4); a count with no finite value has no length to charge.
+    fn repeat(&mut self, values: &mut Values, id: TextId, count: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
+        let count = count.trunc();
+        if !count.is_finite() {
+            return Err(self.count_error(values, count, meter));
+        }
+        if count < 0.0 {
+            return Ok(Value::Null);
+        }
+        let times = if count >= f64::from(u32::MAX) { u32::MAX } else { count as u32 };
+        let units = values.units(id).saturating_mul(times as usize);
+        meter.string(units as u64)?;
+        if values.text(id).is_empty() {
+            return Ok(Value::Text(id));
+        }
+        let bytes = values.text(id);
+        meter.charge((bytes.len() as u64).saturating_mul(u64::from(times)))?;
+        self.text.clear();
+        let mut at = 0;
+        while at < times {
+            self.append(bytes)?;
+            at += 1;
+        }
+        let units = u32::try_from(units).unwrap_or(u32::MAX);
+        Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
+    }
+
+    /// `a / b` on texts: one piece per occurrence of the separator, or one per UTF-16 unit when the
+    /// separator is empty, so a pair cut in half stays two halves (§5.4, §8 V-L15a1-1).
+    fn split(&mut self, values: &mut Values, id: TextId, separator: TextId, meter: &mut Meter) -> Result<Value, QueryFail> {
+        let mut source = KVec::new_in(values.budget());
+        let mut sep = KVec::new_in(values.budget());
+        source.try_extend_from_slice(values.text(id))?;
+        sep.try_extend_from_slice(values.text(separator))?;
+        let out = values.try_array()?;
+        let mut count = 0;
+        if sep.is_empty() {
+            let mut at = 0;
+            while at < source.len() {
+                let (cp, len) = scalar(source.as_slice(), at);
+                let width = if cp >= 0x10000 { 2 } else { 1 };
+                let mut index = 0;
+                while index < width {
+                    self.text.clear();
+                    put_unit(unit_of(cp, index), &mut self.text)?;
+                    meter.member(true, count)?;
+                    count = count.saturating_add(1);
+                    let text = values.try_text(self.text.as_slice(), 1)?;
+                    values.try_push(out, Value::Text(text))?;
+                    index += 1;
+                }
+                at = at.saturating_add(len);
+            }
+            return Ok(Value::Array(out));
+        }
+        let mut from = Cursor::start();
+        loop {
+            let hit = find(source.as_slice(), sep.as_slice(), from, meter)?;
+            let stop = hit.map_or(Cursor::end(source.as_slice()), |(start, _)| start);
+            self.text.clear();
+            piece(source.as_slice(), from, stop, &mut self.text)?;
+            let units = u32::try_from(count_units(self.text.as_slice())).unwrap_or(u32::MAX);
+            meter.member(true, count)?;
+            count = count.saturating_add(1);
+            let text = values.try_text(self.text.as_slice(), units)?;
+            values.try_push(out, Value::Text(text))?;
+            let Some((_, next)) = hit else { return Ok(Value::Array(out)) };
+            from = next;
+        }
+    }
+
+    /// `invalid string repetition count: Infinity` (§5.4).
+    fn count_error(&mut self, values: &Values, count: f64, meter: &mut Meter) -> QueryFail {
+        let shown = match self.number_text(values, count, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        build(values.budget(), |p| {
+            p.bytes(b"invalid string repetition count: ")?;
+            p.bytes(shown.as_slice())
+        })
+    }
+
+    /// `number (1) and number (0) cannot be divided [ (remainder)] because the divisor is zero` (§5.4).
+    fn zero_error(&mut self, values: &Values, left: f64, right: f64, remainder: bool, meter: &mut Meter) -> QueryFail {
+        let a = match self.number_text(values, left, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        let b = match self.number_text(values, right, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        build(values.budget(), |p| {
+            p.bytes(b"number (")?;
+            p.bytes(a.as_slice())?;
+            p.bytes(b") and number (")?;
+            p.bytes(b.as_slice())?;
+            p.bytes(b") cannot be divided")?;
+            if remainder {
+                p.bytes(b" (remainder)")?;
+            }
+            p.bytes(b" because the divisor is zero")
+        })
+    }
+
+    /// A number as a diagnostic spells it: the compact rendering, or the name a nonfinite one takes.
+    fn number_text(&mut self, values: &Values, num: f64, meter: &mut Meter) -> Result<KVec<u8>, QueryFail> {
+        if num.is_finite() {
+            return self.compact(values, Value::Num(num), meter);
+        }
+        let name: &[u8] = if num.is_nan() {
+            b"NaN"
+        } else if num < 0.0 {
+            b"-Infinity"
+        } else {
+            b"Infinity"
+        };
+        let mut out = KVec::new_in(values.budget());
+        out.try_extend_from_slice(name)?;
+        Ok(out)
+    }
+
+    /// `a + b` merges two objects one level, `a * b` every entry that is an object on both sides. Both
+    /// keep the position of a replaced key and walk an explicit list of the pairs still to merge, so no
+    /// value depth reaches the Rust stack (§5.4).
+    fn merge(
+        &mut self,
+        values: &mut Values,
+        left: ObjectId,
+        right: ObjectId,
+        deep: bool,
+        meter: &mut Meter,
+    ) -> Result<Value, QueryFail> {
+        let out = values.try_object()?;
+        self.merges.clear();
+        self.merges.try_push((out, left, right))?;
+        while let Some((target, source, over)) = self.merges.pop() {
+            values.keys_in_order(source, &mut self.keys, meter)?;
+            let mut at = 0;
+            while at < self.keys.len() {
+                let key = self.keys.as_slice().get(at).copied();
+                at += 1;
+                let Some(key) = key else { break };
+                let value = values.object_get(source, key).unwrap_or(Value::Null);
+                let other = values.object_get(over, key);
+                self.pair(values, target, key, value, other, deep, meter)?;
+            }
+            values.keys_in_order(over, &mut self.keys, meter)?;
+            let mut at = 0;
+            while at < self.keys.len() {
+                let key = self.keys.as_slice().get(at).copied();
+                at += 1;
+                let Some(key) = key else { break };
+                if values.object_get(source, key).is_some() {
+                    continue;
+                }
+                let value = values.object_get(over, key).unwrap_or(Value::Null);
+                self.pair(values, target, key, value, None, deep, meter)?;
+            }
+        }
+        Ok(Value::Object(out))
+    }
+
+    /// One entry of a merge: the right value wins unless both sides are objects and the merge is deep.
+    fn pair(
+        &mut self,
+        values: &mut Values,
+        target: ObjectId,
+        key: TextId,
+        left: Value,
+        right: Option<Value>,
+        deep: bool,
+        meter: &mut Meter,
+    ) -> Result<(), QueryFail> {
+        if let (true, Value::Object(a), Some(Value::Object(b))) = (deep, left, right) {
+            let fresh = values.try_object()?;
+            values.try_set(target, key, Value::Object(fresh))?;
+            self.merges.try_push((fresh, a, b))?;
+            return Ok(());
+        }
+        meter.member(false, 0)?;
+        values.try_set(target, key, right.unwrap_or(left))?;
+        Ok(())
+    }
+
     /// Every result of `root` on `input`, in order, through the explicit stack.
     pub(crate) fn run(
         &mut self,
@@ -621,6 +1172,18 @@ impl Eval {
                             _ => self.acc(Value::Null)?,
                         }
                     }
+                    self.phase(DONE);
+                }
+                Node::Binary { op, left, right } => {
+                    if phase == 0 {
+                        self.spawn(left, input)?;
+                        continue;
+                    }
+                    if phase == 1 {
+                        self.spawn(right, input)?;
+                        continue;
+                    }
+                    self.binary(op, values, meter)?;
                     self.phase(DONE);
                 }
                 Node::Iterate { base } => {

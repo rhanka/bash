@@ -1,0 +1,89 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/15a-plus-and-minus",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. + 1'",
+      "stdin": "2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. + \"b\"'",
+      "stdin": "\"a\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. + [3]'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. + {\"b\":2}'",
+      "stdin": "{\"a\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. + {\"a\":5}'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. + null'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'null + .'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. + true'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. + \"x\"'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. - 1'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. - 2.5'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. - [1,2]'",
+      "stdin": "[1,2,3,1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. - [[1]]'",
+      "stdin": "[[1],[2],[1]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. - [{\"a\":1}]'",
+      "stdin": "[{\"a\":1},{\"b\":2},{\"a\":1}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. - 1'",
+      "stdin": "\"abc\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. - \"b\"'",
+      "stdin": "\"abc\""
+    }
+  ],
+  "title": "Plus for each type and numeric or array subtraction"
+}

@@ -28,6 +28,28 @@ pub(crate) enum Node {
     Cat { left: u32, right: u32 },
     /// A sign before a term (§5.4).
     Neg { base: u32 },
+    /// Two operand streams, one value per pair (§5.3).
+    Binary { op: Op, left: u32, right: u32 },
+}
+
+/// The binary operators of the ladder (§5.3): `+` and `-` bind looser than `*`, `/` and `%`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Op {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+impl Op {
+    /// The binding power of the operator, tighter as the number grows (§5.3).
+    fn bp(self) -> u8 {
+        match self {
+            Op::Add | Op::Sub => 5,
+            Op::Mul | Op::Div | Op::Rem => 6,
+        }
+    }
 }
 
 /// One object entry: the filter that gives its key and the one that gives its value (§5.4).
@@ -68,6 +90,10 @@ enum Tok {
     Text,
     Ident,
     Neg,
+    Plus,
+    Star,
+    Slash,
+    Percent,
     Op,
     /// The frame an interpolation opens; never a token of the source.
     Interp,
@@ -75,10 +101,10 @@ enum Tok {
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 18] = [
+        const NAMES: [&[u8]; 22] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
-            b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"NEG",
-            b"OP", b"INTERP",
+            b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
+            b"STAR", b"SLASH", b"PERCENT", b"OP", b"INTERP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -102,28 +128,30 @@ impl Tok {
     }
 }
 
-/// One lexed token: its kind, its start in UTF-16 units, whether nothing separates it from the token
-/// before (which makes `.name` a field and `. name` a call), whether an interpolation follows a string
-/// chunk, and its payload.
+/// One lexed token: its kind, its start in UTF-16 units from the filter top or from the interpolation
+/// content it sits in (§5.3), whether nothing separates it from the token before (which makes `.name` a
+/// field and `. name` a call), whether an interpolation follows a string chunk, whether it is the `)`
+/// that ends an interpolation, and its payload.
 #[derive(Clone, Copy)]
 struct Token {
     kind: Tok,
     at: usize,
     adjacent: bool,
     more: bool,
+    end: bool,
     num: f64,
     text: TextId,
 }
 
 impl Token {
     fn eof() -> Token {
-        Token { kind: Tok::Eof, at: 0, adjacent: false, more: false, num: 0.0, text: TextId(NONE) }
+        Token { kind: Tok::Eof, at: 0, adjacent: false, more: false, end: false, num: 0.0, text: TextId(NONE) }
     }
 }
 
 /// The byte cursor of the filter source, with the UTF-16 position bookkeeping of §5.3: the `\(` pauses
-/// of the open interpolations, the parenthesis depth that closes them, and whether the next token
-/// resumes the paused string.
+/// of the open interpolations, the content start of each (positions inside are relative to it), the
+/// parenthesis depth that closes them, and whether the next token resumes the paused string.
 struct Lexer<'a> {
     src: &'a [u8],
     at: usize,
@@ -131,13 +159,31 @@ struct Lexer<'a> {
     gap: bool,
     depth: usize,
     pauses: KVec<usize>,
+    starts: KVec<usize>,
     resume: bool,
+    closed: bool,
     name: bool,
 }
 
 impl<'a> Lexer<'a> {
     fn new(src: &'a [u8], values: &Values) -> Lexer<'a> {
-        Lexer { src, at: 0, unit: 0, gap: true, depth: 0, pauses: KVec::new_in(values.budget()), resume: false, name: false }
+        Lexer {
+            src,
+            at: 0,
+            unit: 0,
+            gap: true,
+            depth: 0,
+            pauses: KVec::new_in(values.budget()),
+            starts: KVec::new_in(values.budget()),
+            resume: false,
+            closed: false,
+            name: false,
+        }
+    }
+
+    /// The UTF-16 position the tokens of the innermost interpolation count from, 0 at the filter top.
+    fn base(&self) -> usize {
+        self.starts.as_slice().last().copied().unwrap_or(0)
     }
 
     fn peek(&self) -> Option<u8> {
@@ -196,6 +242,8 @@ impl<'a> Lexer<'a> {
                 // The ( of an interpolation was never counted, so its ) counts nothing either.
                 if self.pauses.as_slice().last() == Some(&self.depth) {
                     self.pauses.pop();
+                    self.starts.pop();
+                    self.closed = true;
                     self.resume = true;
                 } else {
                     self.depth = self.depth.saturating_sub(1);
@@ -210,7 +258,11 @@ impl<'a> Lexer<'a> {
             b',' => Tok::Comma,
             b'|' => Tok::Pipe,
             b'-' => Tok::Neg,
-            _ if b"+*/%=<>!&".contains(&b) => Tok::Op,
+            b'+' => Tok::Plus,
+            b'*' => Tok::Star,
+            b'/' => Tok::Slash,
+            b'%' => Tok::Percent,
+            _ if b"=<>!&".contains(&b) => Tok::Op,
             _ => return None,
         };
         self.step();
@@ -275,6 +327,7 @@ impl<'a> Lexer<'a> {
                     self.step();
                     self.step();
                     self.pauses.try_push(self.depth)?;
+                    self.starts.try_push(self.unit)?;
                     meter.string(u64::from(units))?;
                     return Ok((values.try_text(payload.as_slice(), units)?, true));
                 }
@@ -303,7 +356,7 @@ impl<'a> Lexer<'a> {
 
     /// `Unexpected character '<unit>' at position P`.
     fn bad_char(&self, values: &Values) -> QueryFail {
-        let (at, unit) = (self.at, self.unit);
+        let (at, unit) = (self.at, self.unit.saturating_sub(self.base()));
         let len = Self::width(self.peek().unwrap_or(0));
         let budget = values.budget().clone();
         build(&budget, |p| {
@@ -317,7 +370,7 @@ impl<'a> Lexer<'a> {
     /// where its interpolation stopped, and a `$` starts a name.
     fn next(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Token, QueryFail> {
         let key = core::mem::take(&mut self.name);
-        let mut token = Token { at: self.unit, adjacent: !self.gap, ..Token::eof() };
+        let mut token = Token { at: self.unit.saturating_sub(self.base()), adjacent: !self.gap, ..Token::eof() };
         if self.resume {
             self.resume = false;
             self.gap = false;
@@ -326,7 +379,7 @@ impl<'a> Lexer<'a> {
             return Ok(Token { kind: Tok::Text, text, more, ..token });
         }
         self.skip();
-        token.at = self.unit;
+        token.at = self.unit.saturating_sub(self.base());
         token.adjacent = !self.gap;
         self.gap = false;
         meter.token()?;
@@ -338,12 +391,6 @@ impl<'a> Lexer<'a> {
                 token.text = text;
                 token.more = more;
                 Tok::Text
-            }
-            // A sign directly on the digits is part of the literal: `.[-1]` and `.[-2:]` both parse.
-            b'-' if matches!(self.peek_at(1), Some(b'0'..=b'9')) => {
-                self.step();
-                token.num = -self.number();
-                Tok::Number
             }
             b'0'..=b'9' => {
                 token.num = self.number();
@@ -358,14 +405,22 @@ impl<'a> Lexer<'a> {
                 None => return Err(self.bad_char(values)),
             },
         };
+        token.end = core::mem::take(&mut self.closed);
         Ok(token)
     }
+}
+
+/// One binary operator of a level waiting for its right operand: the left one is already in the arena.
+#[derive(Clone, Copy)]
+struct Pending {
+    op: Op,
+    left: u32,
 }
 
 /// One open group of the parser: the value the enclosing level had accumulated (its comma chain, its
 /// pipe chain and the string it is building), and, for an index, the base node, the start bound a `:`
 /// introduced, and whether it did; for an object, the entry it is collecting; for any of them, the
-/// signs its level had read.
+/// signs its level had read and the floor its operators stay above.
 #[derive(Clone, Copy)]
 struct Frame {
     open: Tok,
@@ -376,15 +431,19 @@ struct Frame {
     acc: u32,
     colon: bool,
     signs: u32,
+    floor: u32,
 }
 
-/// The parser state: one token of lookahead, the arena, the frame stack and the signs of the level.
+/// The parser state: one token of lookahead, the arena, the frame stack, the pending operators of the
+/// levels and the signs of the level.
 struct Parser<'a> {
     lex: Lexer<'a>,
     cur: Token,
     nodes: KVec<Node>,
     entries: KVec<Entry>,
     frames: KVec<Frame>,
+    ops: KVec<Pending>,
+    floor: usize,
     signs: u32,
 }
 
@@ -393,7 +452,8 @@ impl<'a> Parser<'a> {
         let (mut nodes, frames) = (KVec::new_in(values.budget()), KVec::new_in(values.budget()));
         nodes.try_push(Node::Identity)?;
         let entries = KVec::new_in(values.budget());
-        Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), nodes, entries, frames, signs: 0 })
+        let ops = KVec::new_in(values.budget());
+        Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), nodes, entries, frames, ops, floor: 0, signs: 0 })
     }
 
     fn node(&mut self, node: Node) -> Result<u32, QueryFail> {
@@ -452,10 +512,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Opens a group: the signs the interrupted level read wait in the frame until it closes.
+    /// Opens a group: the signs the interrupted level read wait in the frame until it closes, and its
+    /// pending operators stay below the floor the group parses at.
     fn push(&mut self, mut frame: Frame, meter: &mut Meter) -> Result<(), QueryFail> {
         meter.parse_depth(self.frames.len() as u64 + 1)?;
         frame.signs = core::mem::take(&mut self.signs);
+        frame.floor = u32::try_from(self.floor).unwrap_or(0);
+        self.floor = self.ops.len();
         self.frames.try_push(frame)?;
         Ok(())
     }
@@ -492,10 +555,40 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn pop(&mut self, values: &Values) -> Result<Frame, QueryFail> {
+    /// Closes the innermost group: its level folds its operators first, then the frame hands the level
+    /// it interrupted back, with the operand stack it had.
+    fn pop(&mut self, values: &Values, cur: u32) -> Result<(Frame, u32), QueryFail> {
         let Some(frame) = self.frames.pop() else { return Err(self.error(self.cur, values)) };
+        let cur = self.reduce(0, cur)?;
+        self.floor = frame.floor as usize;
         self.signs = frame.signs;
-        Ok(frame)
+        Ok((frame, cur))
+    }
+
+    /// Folds the pending operators of the level down to `min`, rightmost pair first (§5.3), so
+    /// `1 + 2 * 3` multiplies before it adds and `1 - 2 - 3` subtracts from the left.
+    fn reduce(&mut self, min: u8, mut cur: u32) -> Result<u32, QueryFail> {
+        while self.ops.len() > self.floor {
+            let Some(pending) = self.ops.as_slice().last().copied() else { break };
+            if pending.op.bp() < min {
+                break;
+            }
+            self.ops.pop();
+            cur = self.node(Node::Binary { op: pending.op, left: pending.left, right: cur })?;
+        }
+        Ok(cur)
+    }
+
+    /// The operator a token spells after a complete term: `-` subtracts there, it does not negate.
+    fn op_of(kind: Tok) -> Option<Op> {
+        match kind {
+            Tok::Plus => Some(Op::Add),
+            Tok::Neg => Some(Op::Sub),
+            Tok::Star => Some(Op::Mul),
+            Tok::Slash => Some(Op::Div),
+            Tok::Percent => Some(Op::Rem),
+            _ => None,
+        }
     }
 
     /// `Unexpected token KIND at position P`.
@@ -509,9 +602,12 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `Expected '<closer>' at position P, got KIND`, or the plain unexpected form at the filter top.
+    /// `Expected '<closer>' at position P, got KIND`, or the plain unexpected form at the filter top
+    /// and inside an interpolation, whose `)` is an EOF rather than a closer (§5.3).
     fn expected(&self, token: Token, values: &Values) -> QueryFail {
-        let Some(open) = self.top().map(|f| f.open) else { return self.error(token, values) };
+        let Some(open) = self.top().map(|f| f.open).filter(|open| *open != Tok::Interp) else {
+            return self.error(token, values);
+        };
         let budget = values.budget().clone();
         build(&budget, |p| {
             p.bytes(b"Expected '")?;
@@ -524,7 +620,8 @@ impl<'a> Parser<'a> {
     }
     /// One group frame: the level it interrupts is saved to be restored on close (§5.3).
     fn frame(open: Tok, base: u32, start: u32, level: (u32, u32, u32)) -> Frame {
-        Frame { open, base, start, left: level.0, pipe: level.1, acc: level.2, colon: false, signs: 0 }
+        let (left, pipe, acc) = level;
+        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0 }
     }
 
     /// Whether the innermost frame is an object entry that still wants its key (§5.4).
@@ -632,7 +729,10 @@ impl<'a> Parser<'a> {
         self.cur = self.lex.next(values, meter)?;
         let (mut cur, mut left, mut pipe, mut acc) = (NONE, NONE, NONE, NONE);
         loop {
-            let token = self.cur;
+            // The `)` that ends an interpolation reads as the EOF of its content (§5.3); `end` tells
+            // that EOF from the real one, which resumes nothing.
+            let end = self.cur.end;
+            let token = if end { Token { kind: Tok::Eof, ..self.cur } } else { self.cur };
             let ready = cur != NONE;
             // A term is final once the token cannot extend it; the signs this level read wrap it here.
             if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
@@ -649,24 +749,38 @@ impl<'a> Parser<'a> {
                     return Err(self.expected_key(token, values));
                 }
             }
-            // EOF inside an interpolation ends the string where it stopped (§5.3).
+            // A string stops where its interpolation stops: a real EOF ends it there, and an `)` ends
+            // its content and resumes it (§5.3). A level with nothing to close leaves its level empty.
             if token.kind == Tok::Eof && self.top().is_some_and(|f| f.open == Tok::Interp) {
                 if !ready {
-                    return Err(self.error(token, values));
+                    if end { return Err(self.error(token, values)) }
+                    if self.ops.len() > self.floor {
+                        self.ops.truncate(self.floor);
+                        cur = self.node(Node::Literal(Value::Null))?;
+                    } else if left == NONE {
+                        cur = self.node(Node::Empty)?;
+                    }
                 }
-                let frame = self.pop(values)?;
-                let joined = self.join(pipe, left, cur)?;
-                cur = self.cat(frame.acc, joined)?;
-                (left, pipe, acc) = (frame.left, frame.pipe, NONE);
+                let (frame, done) = self.pop(values, cur)?;
+                let joined = self.join(pipe, left, done)?;
+                if end {
+                    acc = self.cat(frame.acc, joined)?;
+                    cur = NONE;
+                    (left, pipe) = (frame.left, frame.pipe);
+                    self.advance(values, meter)?;
+                } else {
+                    cur = self.cat(frame.acc, joined)?;
+                    (left, pipe, acc) = (frame.left, frame.pipe, NONE);
+                }
                 continue;
             }
-            // `]` closes an index or a builder; a trailing comma leaves no value to close on.
+            // `]` closes an index or a builder; a trailing comma or operator leaves no value to close on.
             if token.kind == Tok::BracketEnd && self.top().is_some_and(|f| f.open == Tok::Bracket) {
-                let frame = self.pop(values)?;
-                if !ready && (left != NONE || pipe != NONE) {
+                if !ready && (left != NONE || pipe != NONE || self.ops.len() > self.floor) {
                     return Err(self.error(token, values));
                 }
-                let end = if ready { self.fold(pipe, left, cur)? } else { NONE };
+                let (frame, done) = self.pop(values, cur)?;
+                let end = if ready { self.fold(pipe, left, done)? } else { NONE };
                 cur = match frame.base {
                     NONE => self.node(Node::Array { inner: end })?,
                     _ => self.close_index(frame, end)?,
@@ -677,12 +791,12 @@ impl<'a> Parser<'a> {
             }
             // `}` closes an object: its pending entry completes first, and `{a}` reads a field.
             if token.kind == Tok::BraceEnd && self.top().is_some_and(|f| f.open == Tok::Brace) {
-                let frame = self.pop(values)?;
+                let (frame, done) = self.pop(values, cur)?;
                 if frame.colon && !ready {
                     return Err(self.error(token, values));
                 }
                 let last = if frame.colon || ready {
-                    self.complete(frame, (pipe, left, cur), values)?
+                    self.complete(frame, (pipe, left, done), values)?
                 } else {
                     frame.start
                 };
@@ -695,7 +809,12 @@ impl<'a> Parser<'a> {
             // A colon the index frame has not seen yet opens its stop bound, with or without a start
             // (§5.4); the omitted start then closes as the literal the index frame owns.
             if token.kind == Tok::Colon && self.index_top().is_some_and(|f| !f.colon) {
-                let start = if ready { self.fold(pipe, left, cur)? } else { NONE };
+                let start = if ready {
+                    let cur = self.reduce(0, cur)?;
+                    self.fold(pipe, left, cur)?
+                } else {
+                    NONE
+                };
                 self.open_colon(start);
                 (cur, left, pipe) = (NONE, NONE, NONE);
                 self.advance(values, meter)?;
@@ -764,7 +883,8 @@ impl<'a> Parser<'a> {
             }
             match token.kind {
                 Tok::Colon if self.key_state() => {
-                    let key = self.fold(pipe, left, cur)?;
+                    let key = self.reduce(0, cur)?;
+                    let key = self.fold(pipe, left, key)?;
                     if let Some(frame) = self.frames.as_mut_slice().last_mut() {
                         frame.base = key;
                         frame.colon = true;
@@ -775,6 +895,7 @@ impl<'a> Parser<'a> {
                 // Inside an object, a comma separates entries: an entry value is a pipe chain (§5.4).
                 Tok::Comma if self.top().is_some_and(|f| f.open == Tok::Brace) => {
                     if let Some(frame) = self.top() {
+                        let cur = self.reduce(0, cur)?;
                         let last = self.complete(frame, (pipe, left, cur), values)?;
                         if let Some(slot) = self.frames.as_mut_slice().last_mut() {
                             (slot.base, slot.colon, slot.start) = (NONE, false, last);
@@ -784,12 +905,14 @@ impl<'a> Parser<'a> {
                     self.advance_name(values, meter)?;
                 }
                 Tok::Comma => {
-                    left = self.comma(left, cur)?;
+                    let folded = self.reduce(0, cur)?;
+                    left = self.comma(left, folded)?;
                     cur = NONE;
                     self.advance(values, meter)?;
                 }
                 Tok::Pipe => {
-                    pipe = self.fold(pipe, left, cur)?;
+                    let folded = self.reduce(0, cur)?;
+                    pipe = self.fold(pipe, left, folded)?;
                     (cur, left) = (NONE, NONE);
                     self.advance(values, meter)?;
                 }
@@ -804,30 +927,39 @@ impl<'a> Parser<'a> {
                     (cur, left, pipe) = (NONE, NONE, NONE);
                     self.advance(values, meter)?;
                 }
-                Tok::Close if self.top().is_some_and(|f| f.open == Tok::Interp) => {
-                    let frame = self.pop(values)?;
-                    let joined = self.join(pipe, left, cur)?;
-                    acc = self.cat(frame.acc, joined)?;
-                    cur = NONE;
-                    (left, pipe) = (frame.left, frame.pipe);
-                    self.advance(values, meter)?;
-                }
                 Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
-                    let frame = self.pop(values)?;
-                    cur = self.fold(pipe, left, cur)?;
+                    let (frame, done) = self.pop(values, cur)?;
+                    cur = self.fold(pipe, left, done)?;
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }
-                // S5 owns every operator: parse the right term so the diagnostic points where the
-                // reference points, then refuse the operator itself.
-                Tok::Op | Tok::Neg => {
+                // S5b owns the comparisons, the boolean policy and the conditionals: parse the right
+                // term so the diagnostic points where the reference points, then refuse the operator.
+                Tok::Op => {
                     self.advance(values, meter)?;
                     if !self.cur.kind.starts_term() {
                         return Err(self.error(self.cur, values));
                     }
                     return Err(self.error(token, values));
                 }
+                // A binary operator after a complete term (§5.3): a looser one waits above a tighter
+                // one, and `-` here subtracts where a term slot would negate.
+                // A key is a bare name or one group: an operator or a pipe after it closes no entry (§5.4).
+                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Pipe | Tok::Op
+                    if self.key_state() =>
+                {
+                    let bare = self.top().is_some_and(|f| f.base != NONE);
+                    return Err(if bare { self.expected(token, values) } else { self.expected_colon(token, values) });
+                }
+                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent => {
+                    let Some(op) = Self::op_of(token.kind) else { return Err(self.error(token, values)) };
+                    let left = self.reduce(op.bp(), cur)?;
+                    self.ops.try_push(Pending { op, left })?;
+                    cur = NONE;
+                    self.advance(values, meter)?;
+                }
                 Tok::Eof if self.frames.as_slice().is_empty() => {
+                    let cur = self.reduce(0, cur)?;
                     let root = self.fold(pipe, left, cur)?;
                     return Ok(Program { nodes: self.nodes, entries: self.entries, root });
                 }
