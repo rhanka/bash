@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Bash } from "../host/index.js";
+
+const INTERNAL = Symbol.for("@sentropic/bash.internal");
+function probed(executionLimits, extra = {}) {
+  const last = {}; let mem = () => 0n;
+  const bash = new Bash({
+    executionLimitProfile: "normal", executionLimits, ...extra,
+    [INTERNAL]: {
+      onEngine(e) {
+        mem = () => e.usage?.().used ?? 0n;
+        const w = (orig) => function (...a) {
+          const r = orig.apply(this, a);
+          if (r.tag === "done") Object.assign(last, { status: r.val.status, limit: r.val.limitName });
+          return r;
+        };
+        e.Fiber.prototype.run = w(e.Fiber.prototype.run); e.Fiber.prototype.resume = w(e.Fiber.prototype.resume);
+      }, ...extra[INTERNAL],
+    },
+  });
+  return { bash, last, mem: () => mem() };
+}
+
+test("S6 Group D runtime limits: call depth 47, printf caps 51b, descriptors", async () => {
+  // S-L14a-3: the depth cap counts user-function frames. The reference defers the cap to
+  // script nesting, so the 12-deep probe of the D slice succeeds there; the divergence is
+  // recorded for S-L14a-3 and this row pins the documented behaviour.
+  const p47 = probed({ maxCallDepth: 4 });
+  assert.equal((await p47.bash.exec("awk 'function f(n) { return n <= 0 ? 0 : 1 + f(n - 1) } BEGIN { print f(3) }'")).stdout, "3\n");
+  const r47 = await p47.bash.exec(
+    "awk 'function f(n) { return 1 + f(n + 1) } BEGIN { print \"pre\"; print f(0); print \"post\" } END { print \"end\" }'; echo follow"
+  );
+  assert.deepEqual([r47.exitCode, p47.last.status, p47.last.limit, r47.stdout, r47.stderr],
+    [126, "limit-exceeded", "maxCallDepth", "pre\n", "awk: awk: recursion depth exceeded maximum (4)\n"]);
+
+  const p51 = probed({ maxStringLength: 100 });
+  assert.equal((await p51.bash.exec("awk 'BEGIN { printf \"[%60d]\\n\", 1 }'")).stdout, `[${" ".repeat(59)}1]\n`);
+  const r51 = await p51.bash.exec("awk 'BEGIN { printf \"%200d\", 1 }'");
+  assert.deepEqual([r51.exitCode, p51.last.status, p51.last.limit, r51.stdout, r51.stderr],
+    [126, "limit-exceeded", "maxStringLength", "", "awk: printf width limit exceeded (100 bytes)\n"]);
+  const p51o = probed({ maxOutputSize: 20 });
+  const r51o = await p51o.bash.exec("awk 'BEGIN { print \"prior\"; printf \"%100d\\n\", 1 }'");
+  assert.deepEqual([r51o.exitCode, p51o.last.limit, r51o.stdout, r51o.stderr],
+    [126, "maxOutputSize", "prior\n", "awk: printf width limit exceeded (20 bytes)\n"]);
+  const p51d = probed({ maxStringLength: 100 });
+  const r51d = await p51d.bash.exec("awk 'BEGIN { printf \"%.150f\\n\", 1.5 }'");
+  assert.deepEqual([r51d.exitCode, p51d.last.limit, r51d.stderr], [126, "maxStringLength", "awk: printf precision limit exceeded (100 bytes)\n"]);
+  const p51f = probed({});
+  assert.equal((await p51f.bash.exec("awk 'BEGIN { printf \"%.100f|\\n\", 1.5 }'")).stdout, `1.5${"0".repeat(99)}|\n`);
+  const r51f = await p51f.bash.exec("awk 'BEGIN { printf \"prior\\n\"; printf \"%.101f\\n\", 1.5 }'");
+  assert.deepEqual([r51f.exitCode, p51f.last.limit, r51f.stdout, r51f.stderr],
+    [126, "maxStringLength", "prior\n", "awk: printf floating-point precision limit exceeded (100 digits)\n"]);
+
+  const pfd = probed({ maxFileDescriptors: 2 });
+  assert.equal((await pfd.bash.exec("awk 'BEGIN { print \"a\" > \"o1\"; print \"b\" > \"o2\" }'; cat o1 o2")).stdout, "a\nb\n");
+  const rfd = await pfd.bash.exec("awk 'BEGIN { print \"a\" > \"o1\"; print \"b\" > \"o2\"; print \"c\" > \"o3\"; print \"done\" }'");
+  assert.deepEqual([rfd.exitCode, pfd.last.status, pfd.last.limit, rfd.stdout, rfd.stderr],
+    [126, "limit-exceeded", "maxFileDescriptors", "", "bash: awk: redirect target limit exceeded (2)\n"]);
+});
+
+test("S6 calls keep argument and result references balanced over a long loop", async () => {
+  const p = probed({});
+  const prog = "awk 'function f(a, b) { a[1] = b; return \"k\" b } BEGIN { for (i = 0; i < 2000; i++) { x = f(arr, i); printf \"%d\", x > \"out\" } }'";
+  assert.equal((await p.bash.exec(prog)).exitCode, 0);
+  const before = p.mem();
+  assert.equal((await p.bash.exec(prog)).exitCode, 0);
+  assert.ok(p.mem() <= before + 8192n);
+  const r = await p.bash.exec(prog);
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "", ""]);
+});
+
+test("S6 Group D redirect safety: empty, NUL, root and directory targets stay inside the VFS", async () => {
+  // S-L14a-5: the reference replaced a directory and treated an empty target as the cwd;
+  // every rejected target leaves the tree untouched and the action keeps running.
+  const files = { "/w/a": "keep\n" };
+  for (const target of ["\"\"", "\"/\"", "\"/w\"", "\"a\\0b\"", "\"/w/a/b\""]) {
+    const p = probed({}, { cwd: "/w", files: { ...files } });
+    const r = await p.bash.exec(`awk 'BEGIN { print "x" > ${target}; print "y" }'; echo follow; test -d /w; echo $?; cat a; ls -1 /w; ls -1 /`);
+    assert.deepEqual([r.exitCode, p.last.status, r.stdout, r.stderr],
+      [0, "completed", `y\nfollow\n0\nkeep\na\nbin\ndev\nproc\nusr\nw\n`, ""]);
+  }
+  const p = probed({}, { cwd: "/w", files: { ...files } });
+  assert.equal((await p.bash.exec("awk 'BEGIN { print \"ok\" > \"o\"; print \"ok\" >> \"o\" }'; cat o")).stdout, "ok\nok\n");
+  const q = probed({}, { cwd: "/w", files: { ...files } });
+  const r = await q.bash.exec("awk 'BEGIN { printf \"x\" >> \"\"; printf \"y\" }'; ls -1 /w");
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "ya\n", ""]);
+});
