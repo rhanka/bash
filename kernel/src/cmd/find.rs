@@ -215,19 +215,23 @@ fn sort_entries(entries: &mut [(KBytes, Kind)]) {
     }
 }
 
-/// A `-maxdepth`/`-mindepth` value: one or more decimal digits fitting an `u32` (§5.1).
+/// A `-maxdepth`/`-mindepth` value: one or more decimal digits within the safe-integer bound the
+/// oracle accepts (2^53-1), clamped to `u32::MAX` for the walk's own depth arithmetic (§5.1).
 fn depth_value(v: &[u8]) -> Option<u32> {
     if v.is_empty() {
         return None;
     }
-    let mut n = 0u32;
+    let mut n = 0u64;
     for &c in v {
         if !c.is_ascii_digit() {
             return None;
         }
-        n = n.checked_mul(10)?.checked_add(u32::from(c - b'0'))?;
+        n = n.checked_mul(10)?.checked_add(u64::from(c - b'0'))?;
+        if n > 9_007_199_254_740_991 {
+            return None;
+        }
     }
-    Some(n)
+    Some(n.min(u64::from(u32::MAX)) as u32)
 }
 
 /// Writes a `find: <pre><arg><post>` diagnostic line and reports that the scan stopped.
@@ -273,10 +277,14 @@ fn word_of(w: &[u8]) -> Option<(u32, u8)> {
     WORDS.iter().find(|(name, _, _)| *name == w).map(|&(_, code, step)| (code, step))
 }
 
-/// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan (§5.1).
-fn depth_globals(ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
+/// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan, and
+/// applies a `-depth` word wherever it stands — even as another predicate's operand (§5.1).
+fn depth_globals(ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize, post: &mut bool) -> Result<bool, Fail> {
     let mut i = from;
     while let Some(w) = args.get(i).map(KBytes::as_slice) {
+        if w == b"-depth" {
+            *post = true;
+        }
         if w == b"-maxdepth" || w == b"-mindepth" {
             match args.get(i + 1) {
                 None => return diag1(ctx, b"missing argument to `", w, b"'"),
@@ -343,13 +351,13 @@ fn reduce_down(
     Ok(())
 }
 
-/// The `fail` operand word of a malformed expression: the loosest-pending operator, for the
-/// `expected an expression after` body.
+/// The `fail` operand word of a malformed expression: the loosest operator pending below the
+/// first group barrier, for the `expected an expression after` body.
 fn loosest(ops: &KVec<u32>) -> Option<u32> {
     let mut found: Option<u32> = None;
     for op in ops.as_slice() {
         if *op == OPS_OPEN {
-            continue;
+            break;
         }
         found = match found {
             Some(prev) if prev <= *op => Some(prev),
@@ -438,7 +446,8 @@ impl Find {
             }),
             probe_tag: 0,
             pending_tag: 0,
-            maxdepth: u32::MAX,
+            // The walk tag encodes depth in 16 bits, so the effective bound never exceeds it.
+            maxdepth: TAG_DEPTH,
             mindepth: 0,
             phase: PH_ROOT,
             status: 0,
@@ -478,7 +487,7 @@ impl Find {
     fn scan(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
         let b = ctx.live_budget().clone();
         // The depth globals are validated over the whole expression before the main scan (§5.1).
-        if depth_globals(ctx, args, from)? {
+        if depth_globals(ctx, args, from, &mut self.post)? {
             return Ok(true);
         }
         let mut ops = KVec::<u32>::new_in(&b);
@@ -519,7 +528,13 @@ impl Find {
                 }
                 T_AND | T_OR => {
                     if expect {
-                        return diag1(ctx, b"invalid expression", b"", b"");
+                        return match loosest(&ops) {
+                            Some(op) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
+                            None if ops.as_slice().iter().any(|op| *op == OPS_OPEN) => {
+                                diag1(ctx, b"missing closing `)'", b"", b"")
+                            }
+                            None => diag1(ctx, b"invalid expression", b"", b""),
+                        };
                     }
                     let prec = if code == T_AND { OPS_AND } else { OPS_OR };
                     reduce_down(&mut ops, &mut parts, &mut self.prog, prec)?;
@@ -528,7 +543,7 @@ impl Find {
                 }
                 G_MAX | G_MIN => {
                     let v = args.get(i + 1).and_then(|a| depth_value(a.as_slice())).unwrap_or(0);
-                    if code == G_MAX { self.maxdepth = v } else { self.mindepth = v }
+                    if code == G_MAX { self.maxdepth = v.min(TAG_DEPTH) } else { self.mindepth = v }
                     i += 2;
                     continue;
                 }
@@ -552,7 +567,10 @@ impl Find {
             i += 1;
         }
         if ops.as_slice().iter().any(|op| *op == OPS_OPEN) {
-            return diag1(ctx, b"missing closing `)'", b"", b"");
+            return match loosest(&ops) {
+                Some(op) => diag1(ctx, b"expected an expression after `", op_word(op), b"'"),
+                None => diag1(ctx, b"missing closing `)'", b"", b""),
+            };
         }
         if expect {
             if let Some(op) = loosest(&ops) {
@@ -1237,7 +1255,11 @@ mod tests {
         eq(depth_value(b""), None, "no digits")?;
         eq(depth_value(b"1x"), None, "trailing letter")?;
         eq(depth_value(b"-1"), None, "sign")?;
-        eq(depth_value(b"99999999999"), None, "overflow")?;
+        eq(depth_value(b"99999999999"), Some(u32::MAX), "past u32 clamps")?;
+        eq(depth_value(b"4294967296"), Some(u32::MAX), "2^32 clamps")?;
+        eq(depth_value(b"9007199254740991"), Some(u32::MAX), "safe integer bound")?;
+        eq(depth_value(b"9007199254740993"), None, "past the safe integer bound")?;
+        eq(depth_value(b"99999999999999999999999999"), None, "overflow")?;
         eq((op_of(word(OP_NAME, 7)), aux_of(word(OP_NAME, 7))), (OP_NAME, 7), "instruction word")?;
         eq(word_of(b"-o").map(|(code, _)| code), Some(T_OR), "operator word")?;
         eq(word_of(b"-name").map(|(code, _)| code), Some(OP_NAME), "predicate word")
@@ -1279,7 +1301,11 @@ mod tests {
         let (_, shallow, _) = run("find . -maxdepth 1 -empty")?;
         eq(shallow, Vec::new(), "no empty entry at depth one")?;
         let (_, named, _) = run("find . -type f -name '*.txt'")?;
-        eq(named, Vec::from(&b"./dir/c.txt\n"[..]), "type and glob")
+        eq(named, Vec::from(&b"./dir/c.txt\n"[..]), "type and glob")?;
+        let (_, huge, _) = run("find a -maxdepth 4294967296")?;
+        eq(huge, Vec::from(&b"a\n"[..]), "maxdepth past u32 is accepted")?;
+        let (_, post, _) = run("find dir -name '-depth' -o -print")?;
+        eq(post, Vec::from(&b"dir/c.txt\ndir/sub/z\ndir/sub\ndir\n"[..]), "depth word as pattern still applies")
     }
 
     #[test]
