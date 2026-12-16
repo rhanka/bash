@@ -64,6 +64,7 @@ const PH_END: u8 = 6;
 const PH_END_WAIT: u8 = 7;
 const PH_COPY: u8 = 8;
 const PH_SORT: u8 = 9;
+const PH_PUSH: u8 = 10;
 
 /// Tags of the one pending filesystem access.
 const PT_ROOT: u8 = 0;
@@ -817,20 +818,42 @@ impl Find {
                 let tag = node_tag(depth, kind, empty, true);
                 self.push_node(ctx, display.as_slice(), tag)?;
             }
-            let b = ctx.live_budget().clone();
-            // The entries are sorted by name and popped from the end, so the last name is queued
-            // first and the stack pops the first name first.
-            while let Some((name, kind)) = self.entries.pop() {
-                let child = child_display(display.as_slice(), name.as_slice(), &b)?;
-                let tag = node_tag(depth + 1, kind, false, false);
-                self.stack.try_push(child)?;
-                self.stack_tags.try_push(tag)?;
-                ctx.charge_work(1)?;
-            }
+            // Children queue in PH_PUSH, one per yield check: the sorted entries still pop from
+            // the end, so the last name is queued first and the stack pops the first name first.
+            self.pending = Some(display);
+            self.phase = PH_PUSH;
+            return Ok(());
         }
         self.entries.clear();
         self.phase = PH_WALK;
         Ok(())
+    }
+
+    /// Queues the sorted children of the pending directory onto the walk stack, one per check.
+    #[inline(never)]
+    fn step_push(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            let Some((name, kind)) = self.entries.pop() else {
+                self.pending = None;
+                self.phase = PH_WALK;
+                return Ok(None);
+            };
+            let b = ctx.live_budget().clone();
+            let child = {
+                let Some(display) = self.pending.as_ref() else {
+                    self.phase = PH_WALK;
+                    return Ok(None);
+                };
+                child_display(display.as_slice(), name.as_slice(), &b)?
+            };
+            let tag = self.pending_tag;
+            self.stack.try_push(child)?;
+            self.stack_tags.try_push(node_tag(tag_depth(tag) + 1, kind, false, false))?;
+            ctx.charge_work(1)?;
+        }
     }
 
     /// Runs the result phase of one entry: the compiled expression, then the implicit or explicit print.
@@ -1247,6 +1270,11 @@ impl Find {
                 }
                 PH_SORT => {
                     if let Some(poll) = self.step_sort(ctx)? {
+                        return Ok(poll);
+                    }
+                }
+                PH_PUSH => {
+                    if let Some(poll) = self.step_push(ctx)? {
                         return Ok(poll);
                     }
                 }
