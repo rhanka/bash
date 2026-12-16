@@ -282,7 +282,7 @@ fn size_spec(v: &[u8]) -> Option<SizeSpec> {
     let split = rest.iter().position(|c| !c.is_ascii_digit()).unwrap_or(rest.len());
     let digits = rest.get(..split).unwrap_or(b"");
     let (unit, cls) = match rest.get(split..) {
-        None => (512, 1),
+        None | Some([]) => (512, 1),
         Some(suf) if suf.len() == 1 => match suf[0] {
             b'c' => (1, 0),
             b'b' => (512, 1),
