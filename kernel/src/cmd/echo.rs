@@ -168,14 +168,62 @@ fn escape(ctx: &mut CmdCtx<'_>, text: &[u8]) -> Result<Option<usize>, Fail> {
             return Ok(Some(2));
         }
     };
-    // Escape-decoded bytes are borne as Latin-1 scalars (as in ANSI-C quoting):
-    // a byte at or above 0x80 becomes the UTF-8 form of U+00XX, never a raw byte,
-    // so input text cannot forge the kernel sentinel form of a lone surrogate.
-    if byte < 0x80 {
-        ctx.stdout(&[byte])?;
-    } else {
-        let mut enc = [0u8; 4];
-        ctx.stdout((byte as char).encode_utf8(&mut enc).as_bytes())?;
+    // Escape-decoded bytes reach the output unchanged, as in main: only a triple that would forge
+    // the kernel sentinel form of a generated lone-surrogate half (lead 0xF5, then the continuations
+    // 0x80..=0x9F and 0x80..=0xBF, see `push_lone_surrogate`) is borne as Latin-1 scalars instead.
+    if byte == 0xF5 {
+        if let Some((second, used2)) = text.get(consumed..).and_then(escape_byte) {
+            if (second & 0xE0) == 0x80 {
+                if let Some((third, used3)) = text.get(consumed + used2..).and_then(escape_byte) {
+                    if (third & 0xC0) == 0x80 {
+                        write_latin1(ctx, byte)?;
+                        write_latin1(ctx, second)?;
+                        write_latin1(ctx, third)?;
+                        return Ok(Some(consumed + used2 + used3));
+                    }
+                }
+            }
+        }
     }
+    ctx.stdout(&[byte])?;
     Ok(Some(consumed))
+}
+
+/// Writes one byte as the UTF-8 form of its Latin-1 scalar (`U+00XX`).
+fn write_latin1(ctx: &mut CmdCtx<'_>, byte: u8) -> Result<(), Fail> {
+    let mut enc = [0u8; 4];
+    ctx.stdout((byte as char).encode_utf8(&mut enc).as_bytes())
+}
+
+/// The single byte one escape at `text` (starting at the backslash) decodes to, and its length in
+/// `text`, for the byte-producing escapes only; `None` for the escapes `escape` writes literally,
+/// stops on (`\c`), or expands to a scalar (`\u`/`\U`). Mirrors the byte computation in `escape`.
+fn escape_byte(text: &[u8]) -> Option<(u8, usize)> {
+    let code = *text.get(1)?;
+    if matches!(code, b'0' | b'x') {
+        let (radix, max) = if code == b'0' { (8, 3) } else { (16, 2) };
+        let mut value = 0u32;
+        let mut used = 2usize;
+        for &digit in text.get(2..)?.iter().take(max) {
+            let Some(digit) = (digit as char).to_digit(radix) else { break };
+            value = value * radix + digit;
+            used += 1;
+        }
+        if used == 2 && code != b'0' {
+            return None;
+        }
+        return Some((value as u8, used));
+    }
+    Some(match code {
+        b'\\' => (b'\\', 2),
+        b'n' => (b'\n', 2),
+        b't' => (b'\t', 2),
+        b'r' => (b'\r', 2),
+        b'a' => (7, 2),
+        b'b' => (8, 2),
+        b'f' => (12, 2),
+        b'v' => (11, 2),
+        b'e' | b'E' => (27, 2),
+        _ => return None,
+    })
 }
