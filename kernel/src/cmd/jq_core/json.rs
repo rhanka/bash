@@ -514,6 +514,7 @@ impl Reader {
         let start = self.pos;
         let Some(&first) = self.src.as_slice().get(start) else { return Ok(None) };
         match first {
+            b'{' | b'[' => self.balanced(start, budget)?,
             b'"' => self.string_end(),
             b'-' | b'0'..=b'9' => {
                 let run = b"0123456789+-.eE";
@@ -555,6 +556,45 @@ impl Reader {
             }
         }
         self.pos = self.src.len();
+    }
+
+    /// Consumes a container root through its balanced closer.
+    fn balanced(&mut self, start: usize, budget: &Budget) -> Result<(), QueryFail> {
+        let mut delims = KVec::new_in(budget);
+        let Some(&open) = self.src.as_slice().get(start) else { return Ok(()) };
+        delims.try_push(open)?;
+        self.pos = start + 1;
+        loop {
+            let Some(&b) = self.src.as_slice().get(self.pos) else { break };
+            match b {
+                b'"' => self.string_end(),
+                b'{' | b'[' => {
+                    delims.try_push(b)?;
+                    self.pos += 1;
+                }
+                b'}' | b']' => {
+                    if delims.as_slice().last() != Some(&if b == b'}' { b'{' } else { b'[' }) {
+                        let src = self.src.as_slice();
+                        return Err(fail_src(src, self.pos, b"Mismatched JSON delimiter", budget));
+                    }
+                    delims.pop();
+                    self.pos += 1;
+                    if delims.is_empty() {
+                        return Ok(());
+                    }
+                }
+                _ => self.pos += 1,
+            }
+        }
+        let src = self.src.as_slice();
+        let units = position(src, 0, src.len()).0;
+        Err(build(budget, |p| {
+            p.bytes(b"Unexpected end of JSON input at position ")?;
+            p.number(units)?;
+            p.bytes(b" (unclosed ")?;
+            p.bytes(&[open])?;
+            p.bytes(b")")
+        }))
     }
 
     fn invalid(&self, start: usize, budget: &Budget) -> QueryFail {
