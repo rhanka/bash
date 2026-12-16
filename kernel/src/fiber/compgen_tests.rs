@@ -507,7 +507,8 @@ fn c_exit_inside_ends_exec_with_candidates_printed() {
 #[test]
 fn candidate_cap_fires_at_max_array_elements() {
     let (code, st, lim, out, err, _) = run_with("compgen -W 'a b c d'; echo unreachable", &[("maxArrayElements", 2)], |_| {});
-    if (code, st, lim.as_deref(), out.as_str(), err.as_str()) != (126, Status::LimitExceeded, Some("maxArrayElements"), "", "bash: compgen: array element limit exceeded (2)\n") {
-        return Err("candidate_cap_fires_at_max_array_elements");
-    }
+    assert_eq!(
+        (code, st, lim.as_deref(), out.as_str(), err.as_str()),
+        (126, Status::LimitExceeded, Some("maxArrayElements"), "", "bash: compgen: array element limit exceeded (2)\n")
+    );
 }
