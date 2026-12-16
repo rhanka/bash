@@ -99,7 +99,9 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   Annex D.2 recovery, so a generated piece printed through them renders
   `õ\u0098\u0081` where the reference substitutes `U+FFFD`; and kernel `${#v}`
   counts the three sentinel bytes as three units where the reference counts one,
-  because length and offset arithmetic stays byte-based. Reason: the kernel
+  because length and offset arithmetic stays byte-based. Owner decision 16/12
+  ("accept the gaps") accepts these four residual differences for v1 and
+  `DIVERGENCES.md` row V104 records them. Reason: the kernel
   carries astral-IFS pieces as bytes and the byte interface is the only
   production path, so production parity for `l6b1-r2/unicode-ifs-*` is impossible
   inside the kernel alone; closing the residual needs ABI provenance, and this
@@ -215,3 +217,17 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   kernel `${#v}` counts its three sentinel bytes as three units; both need the
   ABI provenance signal the residual above names, so round six leaves them
   documented rather than silently divergent.
+
+## PR #138 round-seven follow-up
+
+- Merge `origin/main` (the `ls` S7 slice since the round-five merge); no file
+  conflicted, `BRANCH.md` stays, and the coverage registry counts and the l2
+  coverage tail follow the merged generated registry.
+- Record the four residual lone-surrogate differences as `DIVERGENCES.md` V104
+  under the owner decision of 16/12 ("accept the gaps"); the `BR06b1-EX3`
+  residual paragraph above points at that row.
+- Bring the two named core rules back to their S1 ceilings with
+  behaviour-neutral rewrites of the compgen code only: the action set is sorted
+  through the shared `Fiber::sort_kbytes` (`rules.r1` 51 -> 44) and two
+  allocation-failure paths no longer need their own drop glue (`rules.r10`
+  268 -> 266). No ceiling was raised and `size-budget.json` is untouched.
