@@ -214,8 +214,7 @@ impl Eval {
     /// Pushes the frame of `node` on `input` and moves this one to the phase that reads its stream.
     fn spawn(&mut self, node: u32, input: Value) -> Result<(), QueryFail> {
         self.current.phase = self.current.phase.saturating_add(1);
-        let child = Frame::new(node, input, &self.budget);
-        let parent = core::mem::replace(&mut self.current, child);
+        let parent = core::mem::replace(&mut self.current, Frame::new(node, input, &self.budget));
         self.stack.try_push(parent)?;
         Ok(())
     }
@@ -236,11 +235,8 @@ impl Eval {
                 Value::Object(id) => {
                     values.keys_in_order(id, &mut self.keys, meter)?;
                     for at in (0..self.keys.len()).rev() {
-                        if let Some(key) = self.keys.as_slice().get(at).copied() {
-                            if let Some(item) = values.object_get(id, key) {
-                                self.items.try_push(item)?;
-                            }
-                        }
+                        let Some(key) = self.keys.as_slice().get(at).copied() else { break };
+                        if let Some(item) = values.object_get(id, key) { self.items.try_push(item)?; }
                     }
                 }
                 _ => {}
@@ -368,6 +364,20 @@ impl Eval {
         })
     }
 
+    /// `string ("a") cannot be negated` (§5.4): a sign refuses a string operand and no other kind.
+    fn neg_error(&mut self, values: &Values, value: Value, meter: &mut Meter) -> QueryFail {
+        let shown = match self.compact(values, value, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        build(values.budget(), |p| {
+            p.bytes(kind(value))?;
+            p.bytes(b" (")?;
+            p.bytes(shown.as_slice())?;
+            p.bytes(b") cannot be negated")
+        })
+    }
+
     /// The compact rendering of a value, through the one writer, into a diagnostic part.
     fn compact(&mut self, values: &Values, value: Value, meter: &mut Meter) -> Result<KVec<u8>, QueryFail> {
         self.chunks.clear();
@@ -379,9 +389,7 @@ impl Eval {
         let mut at = 0;
         while at < self.chunks.len() {
             let got = self.chunks.read_at(at, &mut piece);
-            if got == 0 {
-                break;
-            }
+            if got == 0 { break }
             out.try_extend_from_slice(piece.get(..got).unwrap_or_default())?;
             at = at.saturating_add(got as u64);
         }
@@ -543,14 +551,10 @@ impl Eval {
             if phase == DONE {
                 let mut done = Frame::new(0, Value::Null, &self.budget);
                 core::mem::swap(&mut done, &mut self.current);
-                match self.stack.pop() {
-                    Some(parent) => {
-                        self.current = parent;
-                        self.current.lists.try_push(done.acc)?;
-                        continue;
-                    }
-                    None => return Ok(done.acc),
-                }
+                let Some(parent) = self.stack.pop() else { return Ok(done.acc) };
+                self.current = parent;
+                self.current.lists.try_push(done.acc)?;
+                continue;
             }
             let node = prog.nodes.as_slice().get(node as usize).copied().unwrap_or(Node::Identity);
             meter.iteration()?;
@@ -613,6 +617,7 @@ impl Eval {
                         let Some(value) = self.get(0, at) else { break };
                         match value {
                             Value::Num(num) => self.acc(Value::Num(-num))?,
+                            Value::Text(_) => return Err(self.neg_error(values, value, meter)),
                             _ => self.acc(Value::Null)?,
                         }
                     }

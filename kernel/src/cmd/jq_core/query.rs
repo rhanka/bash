@@ -364,7 +364,8 @@ impl<'a> Lexer<'a> {
 
 /// One open group of the parser: the value the enclosing level had accumulated (its comma chain, its
 /// pipe chain and the string it is building), and, for an index, the base node, the start bound a `:`
-/// introduced, and whether it did; for an object, the entry it is collecting.
+/// introduced, and whether it did; for an object, the entry it is collecting; for any of them, the
+/// signs its level had read.
 #[derive(Clone, Copy)]
 struct Frame {
     open: Tok,
@@ -374,9 +375,10 @@ struct Frame {
     pipe: u32,
     acc: u32,
     colon: bool,
+    signs: u32,
 }
 
-/// The parser state: one token of lookahead, the arena, the frame stack, and the signs read so far.
+/// The parser state: one token of lookahead, the arena, the frame stack and the signs of the level.
 struct Parser<'a> {
     lex: Lexer<'a>,
     cur: Token,
@@ -388,9 +390,8 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn new(src: &'a [u8], values: &Values) -> Result<Parser<'a>, QueryFail> {
-        let mut nodes = KVec::new_in(values.budget());
+        let (mut nodes, frames) = (KVec::new_in(values.budget()), KVec::new_in(values.budget()));
         nodes.try_push(Node::Identity)?;
-        let frames = KVec::new_in(values.budget());
         let entries = KVec::new_in(values.budget());
         Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), nodes, entries, frames, signs: 0 })
     }
@@ -451,12 +452,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn push(&mut self, frame: Frame, meter: &mut Meter) -> Result<(), QueryFail> {
+    /// Opens a group: the signs the interrupted level read wait in the frame until it closes.
+    fn push(&mut self, mut frame: Frame, meter: &mut Meter) -> Result<(), QueryFail> {
         meter.parse_depth(self.frames.len() as u64 + 1)?;
+        frame.signs = core::mem::take(&mut self.signs);
         self.frames.try_push(frame)?;
         Ok(())
     }
-
 
     /// The node an index frame closes with: iteration, one index, or a slice whose omitted bound is a
     /// literal (0 for a start, an unbounded stop).
@@ -491,10 +493,9 @@ impl<'a> Parser<'a> {
     }
 
     fn pop(&mut self, values: &Values) -> Result<Frame, QueryFail> {
-        match self.frames.pop() {
-            Some(frame) => Ok(frame),
-            None => Err(self.error(self.cur, values)),
-        }
+        let Some(frame) = self.frames.pop() else { return Err(self.error(self.cur, values)) };
+        self.signs = frame.signs;
+        Ok(frame)
     }
 
     /// `Unexpected token KIND at position P`.
@@ -523,7 +524,7 @@ impl<'a> Parser<'a> {
     }
     /// One group frame: the level it interrupts is saved to be restored on close (§5.3).
     fn frame(open: Tok, base: u32, start: u32, level: (u32, u32, u32)) -> Frame {
-        Frame { open, base, start, left: level.0, pipe: level.1, acc: level.2, colon: false }
+        Frame { open, base, start, left: level.0, pipe: level.1, acc: level.2, colon: false, signs: 0 }
     }
 
     /// Whether the innermost frame is an object entry that still wants its key (§5.4).
@@ -633,7 +634,7 @@ impl<'a> Parser<'a> {
         loop {
             let token = self.cur;
             let ready = cur != NONE;
-            // A term is final once the token in hand cannot extend it; the signs read before it wrap it.
+            // A term is final once the token cannot extend it; the signs this level read wrap it here.
             if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
                 for _ in 0..core::mem::take(&mut self.signs) {
                     cur = self.node(Node::Neg { base: cur })?;

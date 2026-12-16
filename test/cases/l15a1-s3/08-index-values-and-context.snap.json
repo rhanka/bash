@@ -1,6 +1,6 @@
 {
   "case": "l15a1-s3/08-index-values-and-context",
-  "caseHash": "05889ccd6cdd2d964a791ea29bc815838c870f21bcb6ec75c42fe1a7cf818ee7",
+  "caseHash": "9edffa33548ffc005bad29738f3d92f0b042df09948193cfb9e538f5edc98b68",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -55,6 +55,62 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "-9\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "-5\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "-6\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "-7\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "-5\n"
     },
     {
       "env": {

@@ -172,9 +172,10 @@ selectors that carry no key of their own (atom, dot field, iterate, recurse), wi
 
 - No exception raised: the branch touches no conditional path.
 
-Review round r1 (S3a): an escape in a query string copies its whole scalar, so a backslash on an astral
-character keeps the two units the reference stores; a sign is a token of its own, joining only the digits
-that follow, so `-.5`/`.[-.5]`/`(-.5)` report reference offsets and `-.`/`-true`/`--1` reference values.
+Review round r1 (S3a): an escape copies its whole scalar and a sign is a token of its own, joining only the
+digits that follow (`-.5`, `.[-.5]`, `(-.5)`, `-.`, `-true`, `--1` all match the reference). Round r2: the
+pending sign count is frame-scoped, so a bracket, group or builder opened after a sign never wraps its closer,
+colon or comma, and a string operand is refused as `string ("x") cannot be negated` (case 11; brackets in S3b).
 
 ## Slice S3b — the bracket key and the dynamic selectors (stacked on S3a)
 
@@ -220,6 +221,11 @@ cut at the lead half wrote an out-of-range byte; the lead half is now `0xD800 + 
 `.[0:1]`, `.[:1]`, `.[1:2]`, `.[0:2]` and `.[2:4]` are asserted natively in the §8 V-L15a1-1 spelling — the
 reference writes the lone unit out as it stands, so its snapshot cannot be replayed by a renderer that
 escapes it, and case 46 owns the surrogate evidence.
+
+Review round r2 (S3b): the sign count a level read waits in the frame that level opens, so `-.[0]`
+negates the value the index reaches (-9), `-.a[-1]` the element, `-.a[0].b` the field past the index,
+while `-.a[0:1]` and `-.[1:]` negate the slice itself (`null`) and `-.a[0:1][0]` still reads -5; case 08
+records the seven; the string refusal and the group case are in S3a (case 11).
 
 ## Slice S4 — pipe, comma precedence and the value builders (stacked on S3b)
 
