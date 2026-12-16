@@ -457,7 +457,7 @@ impl State {
     }
     pub(crate) fn set_filename(&mut self, name: &[u8]) -> Res<()> {
         self.set_var_bytes(VAR_FILENAME, name)?;
-        self.vars[VAR_FNR] = Val::Num(0.0);
+        let old = self.vars[VAR_FNR]; self.vars[VAR_FNR] = Val::Num(0.0); self.drop_val(old);
         Ok(())
     }
     fn set_oob_err(&mut self) -> Res<()> {
@@ -716,8 +716,8 @@ impl State {
         let b = self.budget.clone();
         decode_into(&mut self.rec0, raw_rec)?;
         check_str(self.rec0.len(), self.limits.max_str, &b)?;
-        self.vars[VAR_NR] = Val::Num(to_num(self, prog, self.vars[VAR_NR]) + 1.0);
-        self.vars[VAR_FNR] = Val::Num(to_num(self, prog, self.vars[VAR_FNR]) + 1.0);
+        let old = self.vars[VAR_NR]; self.vars[VAR_NR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
+        let old = self.vars[VAR_FNR]; self.vars[VAR_FNR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
         self.split_fields(prog, &mut |u| runner.work(u))?;
         if self.err_code != 0 { return Ok(()); }
         let mut fail = Fail::Output;
