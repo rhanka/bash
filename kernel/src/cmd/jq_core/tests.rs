@@ -112,6 +112,78 @@ impl Doc {
     }
 }
 
+#[test]
+fn recorded_cases_replay() -> T {
+    for case in ["01-primitives-and-roots", "02-stream-errors", "03-strings-and-unicode"] {
+        replay(case)?;
+    }
+    Ok(())
+}
+
+fn replay(case: &str) -> T {
+    let mut cases = Doc::load(&format!("{DIR}/{case}.case.json"))?;
+    let mut snaps = Doc::load(&format!("{DIR}/{case}.snap.json"))?;
+    let steps = cases.list("steps")?;
+    let recorded = snaps.list("steps")?;
+    if steps.len() != recorded.len() || steps.is_empty() {
+        return Err(bad(format!("{case}: step count")));
+    }
+    for (index, (step, snap)) in steps.iter().zip(recorded.iter()).enumerate() {
+        let stdin = cases.field(*step, "stdin").and_then(|v| cases.text(v)).unwrap_or_default();
+        let stderr = snaps.field(*snap, "stderr").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let stdout = snaps.field(*snap, "stdout").and_then(|v| snaps.text(v)).unwrap_or_default();
+        let got = match run(&stdin, JsonMode::Stream, caps(&[])) {
+            Ok((_, roots)) => Ok(roots.len()),
+            Err(QueryFail::Parse(text)) => Err(text.as_slice().to_vec()),
+            Err(_) => return Err(bad(format!("{case} step {index}: non-parse failure"))),
+        };
+        if stderr.is_empty() {
+            ok(got == Ok(stdout.iter().filter(|&&b| b == b'\n').count()), &format!("{case} step {index}: roots"))?;
+            continue;
+        }
+        let detail = stderr.strip_prefix(b"jq: parse error: ").and_then(|s| s.strip_suffix(b"\n")).unwrap_or(&[]);
+        ok(got == Err(detail.to_vec()), &format!("{case} step {index}: diagnostic"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn values_and_order() -> T {
+    let (_values, roots) = decode(b"12true")?;
+    ok(roots == [Value::Num(12.0), Value::Bool(true)], "adjacent roots")?;
+    let (_values, roots) = decode(b"null true 1.5 -2e3 \"x\"\n[1,{\"a\":2}]\n")?;
+    let kinds = [Value::Null, Value::Bool(true), Value::Num(1.5), Value::Num(-2000.0)];
+    ok(roots.len() == 6 && roots[..4] == kinds, "multiline primitive roots")?;
+    ok(matches!(roots[4], Value::Text(_)) && matches!(roots[5], Value::Array(_)), "text and container roots")?;
+    let (values, roots) = decode(b"{\"2\":\"a\",\"1\":\"b\",\"10\":\"c\",\"x\":\"d\"}")?;
+    ok(keys_of(&values, roots[0])? == [b"1".to_vec(), b"2".to_vec(), b"10".to_vec(), b"x".to_vec()], "index keys first")?;
+    let (mut values, roots) = decode(b"{\"a\":1,\"a\":2,\"b\":3}")?;
+    ok(keys_of(&values, roots[0])? == [b"a".to_vec(), b"b".to_vec()], "replacement keeps the position")?;
+    let key = values.try_text(b"a", 1).map_err(|_| bad("key"))?;
+    let Value::Object(id) = roots[0] else { return Err(bad("object")) };
+    ok(values.object_get(id, key) == Some(Value::Num(2.0)), "later duplicate wins")?;
+    Ok(())
+}
+
+#[test]
+fn text_payloads() -> T {
+    let (values, roots) = decode("[\"😀\"]".as_bytes())?;
+    let inner = first(&values, roots[0])?;
+    let Value::Text(text) = inner else { return Err(bad("text")) };
+    ok(values.units(text) == 2 && values.text(text).len() == 4, "astral pair is two units")?;
+    let (values, roots) = decode(b"[\"\\ud83d\"]")?;
+    let Value::Text(text) = first(&values, roots[0])? else { return Err(bad("text")) };
+    ok(values.text(text) == [0xED, 0xA0, 0xBD] && values.units(text) == 1, "isolated surrogate is reversible")?;
+    // Invalid UTF-8 makes the whole source Latin-1 (§5.2).
+    let (values, roots) = decode(&[b'[', b'"', 0xE9, b'"', b']'])?;
+    let Value::Text(text) = first(&values, roots[0])? else { return Err(bad("text")) };
+    ok(values.text(text) == [0xC3, 0xA9], "latin-1 source")?;
+    let (values, roots) = decode(b"[\"a\",\"a\"]")?;
+    let Value::Array(id) = roots[0] else { return Err(bad("array")) };
+    ok(values.array(id)[0] == values.array(id)[1], "equal texts share one payload")?;
+    Ok(())
+}
+
 /// The `jq: parse error:` detail of `src`, without the command-layer prefix and newline.
 fn parse_error(src: &[u8]) -> Result<Vec<u8>, Bad> {
     match run(src, JsonMode::Stream, caps(&[])) {
