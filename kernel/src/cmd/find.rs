@@ -453,31 +453,23 @@ impl Find {
         })
     }
 
-    /// Hands every buffer back to its budget: `Done` ends the walk, and so does an error. The frame
-    /// itself owns nothing that needs dropping (rule R10), so no destructor runs this.
+    /// Hands every buffer back to its budget, handle included: `Done` ends the walk, and so does
+    /// an error or a cancellation. The frame itself owns nothing that needs dropping (rule R10),
+    /// so no destructor runs this; each container also drops its cloned live-budget handle, which
+    /// `clear` alone would leave pinned on the fibre's budget tree.
     fn release(&mut self) {
         let owned = &mut *self.owned;
-        owned.prog.clear();
-        owned.prog.shrink_to_fit();
-        owned.globs.clear();
-        owned.globs.shrink_to_fit();
-        owned.roots.clear();
-        owned.roots.shrink_to_fit();
-        owned.stack.clear();
-        owned.stack.shrink_to_fit();
-        owned.stack_tags.clear();
-        owned.stack_tags.shrink_to_fit();
-        owned.levels.clear();
-        owned.levels.shrink_to_fit();
-        owned.entries.clear();
-        owned.entries.shrink_to_fit();
+        owned.prog.release();
+        owned.globs.release();
+        owned.roots.release();
+        owned.stack.release();
+        owned.stack_tags.release();
+        owned.levels.release();
+        owned.entries.release();
         owned.pending = None;
-        owned.root_raw.clear();
-        owned.root_raw.shrink_to_fit();
-        owned.root_disp.clear();
-        owned.root_disp.shrink_to_fit();
-        owned.root_res.clear();
-        owned.root_res.shrink_to_fit();
+        owned.root_raw.release();
+        owned.root_disp.release();
+        owned.root_res.release();
         owned.probe = None;
     }
 
@@ -1019,25 +1011,41 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         return support::help(ctx, HELP);
     }
     let mut frame = Find::new(ctx)?;
-    let mut i = 0usize;
-    while let Some(word) = args.get(i) {
-        let word = word.as_slice();
-        if starts_expression(word) {
-            break;
+    // Every startup exit releases the frame by hand: it sits in `ManuallyDrop`, so dropping it
+    // here would skip the buffers and their budget handles entirely.
+    match frame.prepare(ctx, args.as_slice()) {
+        Ok(true) => {
+            frame.release();
+            Ok(CmdPoll::Done(1))
         }
-        let root = bytes_in(word, ctx.live_budget())?;
-        frame.roots.try_push(root)?;
-        i += 1;
+        Ok(false) => finish_frame(ctx, frame),
+        Err(e) => {
+            frame.release();
+            Err(e)
+        }
     }
-    if frame.roots.is_empty() {
-        let root = bytes_in(b".", ctx.live_budget())?;
-        frame.roots.try_push(root)?;
+}
+
+impl Find {
+    /// Collects the root operands and scans the expression; `Ok(true)` is a written diagnostic.
+    fn prepare(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<bool, Fail> {
+        let mut i = 0usize;
+        while let Some(word) = args.get(i) {
+            let word = word.as_slice();
+            if starts_expression(word) {
+                break;
+            }
+            let root = bytes_in(word, ctx.live_budget())?;
+            self.roots.try_push(root)?;
+            i += 1;
+        }
+        if self.roots.is_empty() {
+            let root = bytes_in(b".", ctx.live_budget())?;
+            self.roots.try_push(root)?;
+        }
+        self.roots.as_mut_slice().reverse();
+        self.scan(ctx, args, i)
     }
-    frame.roots.as_mut_slice().reverse();
-    if frame.scan(ctx, args.as_slice(), i)? {
-        return Ok(CmdPoll::Done(1));
-    }
-    finish_frame(ctx, frame)
 }
 
 impl CmdFrame for Find {
@@ -1049,6 +1057,12 @@ impl CmdFrame for Find {
             Ok(_) => {}
         }
         poll
+    }
+
+    /// A cancelled or dropped fibre never resumes this frame again, so the hook frees the owned
+    /// bag, including the access in flight, before the fibre discards it.
+    fn release(&mut self) {
+        Find::release(self);
     }
 }
 
@@ -1266,6 +1280,60 @@ mod tests {
         eq(shallow, Vec::new(), "no empty entry at depth one")?;
         let (_, named, _) = run("find . -type f -name '*.txt'")?;
         eq(named, Vec::from(&b"./dir/c.txt\n"[..]), "type and glob")
+    }
+
+    #[test]
+    fn find_release_returns_every_live_budget_handle() -> Res {
+        use super::{Find, FindTraceStats, KBytes, KVec, Owned};
+        use core::mem::ManuallyDrop;
+        crate::mem::testing::reset(CEIL);
+        let live = Budget::root(LimitId(99), 1 << 30).map_err(|e| msg("live", e))?;
+        let base = live.used();
+        let bag = |b: &Budget| Owned {
+            prog: KVec::new_in(b),
+            globs: KVec::new_in(b),
+            roots: KVec::new_in(b),
+            stack: KVec::new_in(b),
+            stack_tags: KVec::new_in(b),
+            levels: KVec::new_in(b),
+            entries: KVec::new_in(b),
+            probe: None,
+            pending: None,
+            root_raw: KBytes::new_in(b),
+            root_disp: KBytes::new_in(b),
+            root_res: KBytes::new_in(b),
+        };
+        let mut frame = Find {
+            owned: ManuallyDrop::new(bag(&live)),
+            probe_tag: 0,
+            pending_tag: 0,
+            maxdepth: 0,
+            mindepth: 0,
+            phase: 0,
+            status: 0,
+            start_ns: 0,
+            stat_done: false,
+            read_done: false,
+            post: false,
+            has_empty: false,
+            has_action: false,
+            stats: FindTraceStats::default(),
+            final_stats: FindTraceStats::default(),
+        };
+        frame.prog.try_push(7).map_err(|e| msg("prog", e))?;
+        frame.roots.try_push(bytes_in(b"./x", &live).map_err(|e| msg("root", e))?).map_err(|e| msg("roots", e))?;
+        frame.entries.try_push((bytes_in(b"a", &live).map_err(|e| msg("name", e))?, Kind::File)).map_err(|e| msg("entries", e))?;
+        frame.pending = Some(bytes_in(b"p", &live).map_err(|e| msg("pending", e))?);
+        frame.root_raw.try_extend_from_slice(b"raw").map_err(|e| msg("raw", e))?;
+        if live.used() <= base {
+            return Err(format!("nothing held: {} base {base}", live.used()));
+        }
+        frame.release();
+        eq(live.used(), base, "release returns every live charge")?;
+        for h in [frame.prog.budget(), frame.roots.budget(), frame.entries.budget(), frame.root_raw.budget()] {
+            eq(h.limit(), LimitId::HEADROOM, "handle back on the transfer account")?;
+        }
+        Ok(())
     }
 
     #[test]
