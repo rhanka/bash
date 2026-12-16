@@ -1,6 +1,6 @@
 {
   "case": "l15a1-s3/11-signs-and-escaped-scalars",
-  "caseHash": "59345294f2566deefeffa86d7b5ab1fbda6a9b29dbd07ca3856cb71954b3e063",
+  "caseHash": "f9400bd4c7e3ab5e2ceb3638ad01ae791d773a20bb077f6eb4de108092561c71",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -247,6 +247,22 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "1.5\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "-1\n-2\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "-3\n"
     }
   ]
 }
