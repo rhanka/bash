@@ -18,7 +18,9 @@ use crate::limits::Resolved;
 use crate::mem::{Budget, KBytes, MemError};
 
 // `limits.rs` owns the rows; the indices stay local until S10 lands the command.
+const I_ITERATIONS: usize = 9;
 const I_WORK: usize = 10;
+const I_TOKENS: usize = 11;
 const I_QUERY_DEPTH: usize = 12;
 const I_QUERY_ELEMENTS: usize = 13;
 const I_ARRAY_ELEMENTS: usize = 23;
@@ -52,6 +54,8 @@ pub(crate) struct Caps {
     pub depth: u64,
     pub string: u64,
     pub output: u64,
+    pub tokens: u64,
+    pub iterations: u64,
 }
 
 impl Caps {
@@ -64,6 +68,8 @@ impl Caps {
             depth: v[I_QUERY_DEPTH],
             string: v[I_STRING],
             output: v[I_OUTPUT],
+            tokens: v[I_TOKENS],
+            iterations: v[I_ITERATIONS],
         }
     }
 }
@@ -74,12 +80,31 @@ pub(crate) struct Meter {
     caps: Caps,
     work: u64,
     elements: u64,
+    tokens: u64,
+    iterations: u64,
     budget: Budget,
 }
 
 impl Meter {
     pub(crate) fn new(caps: Caps, budget: &Budget) -> Meter {
-        Meter { caps, work: 0, elements: 0, budget: budget.clone() }
+        Meter { caps, work: 0, elements: 0, tokens: 0, iterations: 0, budget: budget.clone() }
+    }
+
+    /// Charges one filter token before it is emitted, EOF and interpolation included (§7).
+    pub(crate) fn token(&mut self) -> Result<(), QueryFail> {
+        self.tokens = self.tokens.saturating_add(1);
+        self.over(self.tokens, self.caps.tokens, b"query token", false, "maxQueryTokens")
+    }
+
+    /// Charges one evaluator or traversal step, including the ones that produce nothing (§7).
+    pub(crate) fn iteration(&mut self) -> Result<(), QueryFail> {
+        self.iterations = self.iterations.saturating_add(1);
+        self.over(self.iterations, self.caps.iterations, b"query iteration", false, "maxJqIterations")
+    }
+
+    /// Charges one language nesting level of the parser (§7).
+    pub(crate) fn parse_depth(&self, levels: u64) -> Result<(), QueryFail> {
+        self.over(levels, self.caps.depth, b"query parse depth", false, "maxQueryDepth")
     }
 
     /// Charges `n` bytes scanned or copied, in `BYTE_CHUNK` units.
@@ -129,3 +154,12 @@ impl Meter {
         Err(QueryFail::Fail(fail))
     }
 }
+
+// S3 additions, declared here rather than above so `cmd/mod.rs`-level line tables of the shipped
+// cores stay untouched (§9): the query lexer/parser and the evaluator, test-only until S10.
+
+pub(crate) mod query;
+pub(crate) mod eval;
+
+pub(crate) use query::parse;
+pub(crate) use eval::Eval;

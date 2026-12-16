@@ -9,22 +9,22 @@ use crate::fiber::Fail;
 use crate::mem::{Budget, KBytes, KVec, MemError, MemResult};
 
 /// Builds a diagnostic from fixed parts and decimal numbers; no `core::fmt` in the core.
-struct Parts {
+pub(crate) struct Parts {
     out: KBytes,
 }
 
 impl Parts {
-    fn bytes(&mut self, b: &[u8]) -> MemResult<()> {
+    pub(crate) fn bytes(&mut self, b: &[u8]) -> MemResult<()> {
         self.out.try_extend_from_slice(b)
     }
 
-    fn number(&mut self, n: u64) -> MemResult<()> {
+    pub(crate) fn number(&mut self, n: u64) -> MemResult<()> {
         let mut buf = [0u8; 20];
         self.out.try_extend_from_slice(crate::cmd::support::fmt_u64(n, &mut buf))
     }
 }
 
-fn build(budget: &Budget, fill: impl FnOnce(&mut Parts) -> MemResult<()>) -> QueryFail {
+pub(crate) fn build(budget: &Budget, fill: impl FnOnce(&mut Parts) -> MemResult<()>) -> QueryFail {
     let mut parts = Parts { out: KBytes::new_in(budget) };
     match fill(&mut parts) {
         Ok(()) => QueryFail::Parse(parts.out),
