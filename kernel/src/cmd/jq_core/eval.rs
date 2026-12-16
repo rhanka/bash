@@ -200,4 +200,67 @@ impl Eval {
         }
         Ok(out)
     }
+
+    /// Every result of `root` on `input`, in order, through the explicit stack.
+    pub(crate) fn run(
+        &mut self,
+        prog: &Program,
+        root: u32,
+        input: Value,
+        values: &mut Values,
+        meter: &mut Meter,
+    ) -> Result<KVec<Value>, QueryFail> {
+        self.stack.clear();
+        self.current = Frame::new(root, input, &self.budget);
+        loop {
+            let (node, phase, input) = (self.current.node, self.current.phase, self.current.input);
+            if phase == DONE {
+                let mut done = Frame::new(0, Value::Null, &self.budget);
+                core::mem::swap(&mut done, &mut self.current);
+                match self.stack.pop() {
+                    Some(parent) => {
+                        self.current = parent;
+                        self.current.lists.try_push(done.acc)?;
+                        continue;
+                    }
+                    None => return Ok(done.acc),
+                }
+            }
+            let node = prog.nodes.as_slice().get(node as usize).copied().unwrap_or(Node::Identity);
+            meter.iteration()?;
+            meter.charge(1)?;
+            match node {
+                Node::Identity => self.emit(input)?,
+                Node::Literal(value) => self.emit(value)?,
+                Node::Recurse => self.recurse(input, values, meter)?,
+                Node::Field { base, name } => {
+                    if phase == 0 {
+                        self.spawn(base, input)?;
+                        continue;
+                    }
+                    let mut at = 0;
+                    while at < self.len(0) {
+                        let Some(value) = self.get(0, at) else { break };
+                        let field = self.field_of(values, value, name, meter)?;
+                        self.acc(field)?;
+                        at += 1;
+                    }
+                    self.phase(DONE);
+                }
+                Node::Iterate { base } => {
+                    if phase == 0 {
+                        self.spawn(base, input)?;
+                        continue;
+                    }
+                    let mut at = 0;
+                    while at < self.len(0) {
+                        let Some(value) = self.get(0, at) else { break };
+                        self.members(value, values, meter)?;
+                        at += 1;
+                    }
+                    self.phase(DONE);
+                }
+            }
+        }
+    }
 }
