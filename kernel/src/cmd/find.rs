@@ -897,56 +897,48 @@ impl Find {
                 return Ok(Some(CmdPoll::Yield));
             }
             ctx.charge_work(1)?;
-            let tag = self.pending_tag;
-            let (kind, empty) = (tag_kind(tag), tag_empty(tag));
+            let Some(matched) = self.eval_step(ctx)? else {
+                continue;
+            };
+            // The finished evaluation prints its recorded actions — or the implicit print on a
+            // match — and opens the child-queue phase of the pending entry.
             let Some(display) = self.pending.take() else {
                 self.phase = PH_WALK;
                 return Ok(None);
             };
-            let matched = self.eval_step(ctx, display.as_slice(), kind, empty)?;
-            match matched {
-                Some(matched) => {
-                    self.finish_eval(ctx, display, matched)?;
-                    return Ok(None);
+            if self.has_action {
+                let mut at = 0;
+                while at < self.eval_actions.len() {
+                    let zero = self.eval_actions.get(at).map_or(false, |a| op_of(*a) == OP_PRINT0);
+                    self.print(ctx, display.as_slice(), zero)?;
+                    at += 1;
                 }
-                None => self.pending = Some(display),
+            } else if matched {
+                self.print(ctx, display.as_slice(), false)?;
             }
-        }
-    }
-
-    /// Prints the finished evaluation of one entry — its recorded actions, or the implicit print
-    /// on a match — and opens its child-queue phase.
-    #[inline(never)]
-    fn finish_eval(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, matched: bool) -> Result<(), Fail> {
-        if self.has_action {
-            let mut at = 0;
-            while at < self.eval_actions.len() {
-                let zero = self.eval_actions.get(at).map_or(false, |a| op_of(*a) == OP_PRINT0);
-                self.print(ctx, display.as_slice(), zero)?;
-                at += 1;
+            let tag = self.pending_tag;
+            if tag_kind(tag) == Kind::Dir && tag_depth(tag) < self.maxdepth && !tag_post(tag) {
+                self.pending = Some(display);
+                self.push_marked = false;
+                self.phase = PH_PUSH;
+            } else {
+                self.entries.clear();
+                self.phase = PH_WALK;
             }
-        } else if matched {
-            self.print(ctx, display.as_slice(), false)?;
+            return Ok(None);
         }
-        let tag = self.pending_tag;
-        self.begin_push(ctx, display, tag)
     }
 
     /// One work item of the pending expression evaluation (short-circuit, no recursion): the work
     /// stack, the value stack and the recorded actions live on the frame, so the state survives a
     /// yield between items. `Some(matched)` is the finished evaluation.
     #[inline(never)]
-    fn eval_step(
-        &mut self,
-        ctx: &mut CmdCtx<'_>,
-        display: &[u8],
-        kind: Kind,
-        empty: bool,
-    ) -> Result<Option<bool>, Fail> {
+    fn eval_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<bool>, Fail> {
         let Some(item) = self.eval_work.pop() else {
             return Ok(Some(self.eval_vals.pop() == Some(1)));
         };
-        let name = basename(display);
+        let tag = self.pending_tag;
+        let (kind, empty) = (tag_kind(tag), tag_empty(tag));
         match op_of(item) {
             W_EVAL => {
                 let at = aux_of(item) as usize;
@@ -968,7 +960,20 @@ impl Find {
                             OP_NAME | OP_INAME => {
                                 let index = aux_of(node);
                                 match self.globs.get(index as usize) {
-                                    Some(glob) if index != NO_GLOB => glob_hit(ctx, glob, name)?,
+                                    Some(glob) if index != NO_GLOB => {
+                                        let name = self
+                                            .pending
+                                            .as_ref()
+                                            .map_or(b"".as_slice(), |d| basename(d.as_slice()));
+                                        let b = ctx.live_budget().clone();
+                                        let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
+                                        match glob.is_match(name, &b, &mut charge) {
+                                            Ok(hit) => hit,
+                                            Err(GlobError::Mem(err)) => return Err(err.into()),
+                                            Err(GlobError::FuelExhausted) => return Err(Fail::Work),
+                                            Err(_) => false,
+                                        }
+                                    }
                                     _ => false,
                                 }
                             }
@@ -986,17 +991,17 @@ impl Find {
                     }
                 }
             }
-            W_NOT => {
-                let value = self.eval_vals.pop().unwrap_or(0);
-                self.eval_vals.try_push(u8::from(value == 0))?;
-            }
             _ => {
                 let value = self.eval_vals.pop().unwrap_or(0);
-                let short = if op_of(item) == W_AND { value == 0 } else { value != 0 };
-                if short {
-                    self.eval_vals.try_push(u8::from(value != 0))?;
+                if op_of(item) == W_NOT {
+                    self.eval_vals.try_push(u8::from(value == 0))?;
                 } else {
-                    self.eval_work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
+                    let short = if op_of(item) == W_AND { value == 0 } else { value != 0 };
+                    if short {
+                        self.eval_vals.try_push(u8::from(value != 0))?;
+                    } else {
+                        self.eval_work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
+                    }
                 }
             }
         }
