@@ -110,10 +110,14 @@ fn kind(value: Value) -> &'static [u8] {
 
 /// The code unit at `index` of the scalar `cp` (one unit, or half of a pair).
 fn unit_of(cp: u32, index: usize) -> u32 {
-    if index == 0 || cp < 0x10000 {
+    if cp < 0x10000 {
         return cp;
     }
-    0xDC00 + ((cp - 0x10000) & 0x3FF)
+    if index == 0 {
+        0xD800 + ((cp - 0x10000) >> 10)
+    } else {
+        0xDC00 + ((cp - 0x10000) & 0x3FF)
+    }
 }
 
 /// One code unit appended in WTF-8, so an isolated surrogate survives a slice (§4.1).
