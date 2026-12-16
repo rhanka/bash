@@ -48,6 +48,14 @@ pub(crate) fn utf16_len(bytes: &[u8]) -> u64 { syntax::utf16_len(bytes) }
 use syntax::Ast;
 use vm::{ResolveOutcome, Vm};
 
+/// True at a generated lone-surrogate sentinel: lead `0xF5` (never a valid UTF-8 lead byte) and two
+/// continuation bytes carrying the UTF-16 half (see `compgen::push_lone_surrogate`).
+fn is_surrogate_sentinel(chunk: &[u8], at: usize) -> bool {
+    chunk.get(at) == Some(&0xF5)
+        && matches!(chunk.get(at + 1), Some(&b) if (b & 0xE0) == 0x80)
+        && matches!(chunk.get(at + 2), Some(&b) if (b & 0xC0) == 0x80)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
     Completed,
@@ -698,7 +706,7 @@ impl Fiber {
                 self.stdout_bytes |= channel == Chan::StdoutBytes;
                 Ok(())
             }
-            FdEntry::Stderr => {
+            FdEntry::Stderr if channel != Chan::StdoutBytes => {
                 if !self.out_len_ok(data.len() as u64) {
                     return Err(Fail::Output);
                 }
@@ -1057,7 +1065,7 @@ impl Fiber {
         Ok(())
     }
 
-    /// Bears host Latin-1 bytes as UTF-8 scalars for pipe destinations (see `write_fd_slow`).
+    /// Bears host Latin-1 bytes as UTF-8 scalars for every kernel byte store (see `write_fd_slow`).
     fn recover_latin1(&self, chunk: &[u8]) -> Result<KBytes, Fail> {
         let mut rec = KBytes::new_in(&self.live);
         for &b in chunk {
@@ -1069,6 +1077,64 @@ impl Fiber {
             }
         }
         Ok(rec)
+    }
+
+    /// Gives each generated lone-surrogate sentinel of a text chunk its byte form, the UTF-8 `U+FFFD`
+    /// that a reference text encoder substitutes for an unpaired half, so no byte store (file, here-doc
+    /// body, command pipe) ever holds the sentinel pattern. A chunk is text when its sentinel-free runs
+    /// are valid UTF-8; any other non-UTF-8 byte makes it a byte stream, which passes verbatim so that a
+    /// copy of binary content keeps its bytes. `None` means "not text, or no sentinel": no allocation.
+    #[inline(never)]
+    fn encode_surrogates(&self, chunk: &[u8]) -> Result<Option<KBytes>, Fail> {
+        if !chunk.contains(&0xF5) {
+            return Ok(None);
+        }
+        let mut out = KBytes::with_capacity_in(chunk.len(), &self.live).map_err(Fail::Mem)?;
+        let mut run = 0;
+        let mut at = 0;
+        while at < chunk.len() {
+            if !is_surrogate_sentinel(chunk, at) {
+                at += 1;
+                continue;
+            }
+            let Some(ok) = chunk.get(run..at) else { return Ok(None) };
+            if core::str::from_utf8(ok).is_err() {
+                return Ok(None);
+            }
+            out.try_extend_from_slice(ok).map_err(Fail::Mem)?;
+            out.try_extend_from_slice(&[0xEF, 0xBF, 0xBD]).map_err(Fail::Mem)?;
+            at += 3;
+            run = at;
+        }
+        let Some(tail) = chunk.get(run..) else { return Ok(None) };
+        if core::str::from_utf8(tail).is_err() {
+            return Ok(None);
+        }
+        out.try_extend_from_slice(tail).map_err(Fail::Mem)?;
+        Ok(Some(out))
+    }
+
+    /// `encode_surrogates` over a whole stream: a command's stdin is a byte stream.
+    #[inline(never)]
+    pub(super) fn encode_surrogates_stream(&mut self, chunks: KChunks) -> Result<KChunks, Fail> {
+        let mut found = false;
+        for chunk in chunks.chunks() {
+            if chunk.contains(&0xF5) {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(chunks);
+        }
+        let mut out = KChunks::new_in(&self.live);
+        for chunk in chunks.chunks() {
+            match self.encode_surrogates(chunk)? {
+                Some(encoded) => out.try_append(&encoded)?,
+                None => out.try_append(chunk)?,
+            }
+        }
+        Ok(out)
     }
 
     pub fn assign_variable(

@@ -81,12 +81,11 @@ impl Fiber {
             }
             return Ok(());
         }
-        // Custom-command byte output enters a pipe (capture or stage) as Latin-1
-        // characters; bear it as UTF-8 scalars there so captured input bytes
-        // cannot forge the sentinel form of a lone surrogate. Exec byte stdout
-        // and file destinations keep the raw bytes.
+        // Custom-command byte output is text everywhere except the exec byte stdout, which the host
+        // reads as bytes: bear it as UTF-8 scalars here, so no byte store can hold a raw pattern that
+        // a generated lone surrogate would also produce (see `recover_latin1`).
         let mut recovered = KBytes::new_in(&self.live);
-        let data = if channel == Chan::StdoutBytes && matches!(self.fds.std[idx], FdEntry::Pipe(_)) {
+        let data = if channel == Chan::StdoutBytes {
             recovered = self.recover_latin1(data)?;
             recovered.as_slice()
         } else {
@@ -105,6 +104,9 @@ impl Fiber {
             FdEntry::Output(out) | FdEntry::ReadWrite(out) => {
                 let is_rw = matches!(self.fds.std[idx], FdEntry::ReadWrite(_));
                 if data.is_empty() || out.device || (is_err && self.vm.io.stderr_write_err) || (!is_err && self.vm.io.stdout_write_err) { return Ok(()); }
+                // A file holds real bytes: a generated lone surrogate takes its byte form here.
+                let encoded = self.encode_surrogates(data)?;
+                let data = match &encoded { Some(bytes) => bytes.as_slice(), None => data };
                 let out = out.clone();
                 self.charge_work(1 + ((out.path.len() + data.len()) as u64) / BYTE_CHUNK as u64)?;
                 self.burn_ticks(data.len().div_ceil(BYTE_CHUNK) as u64);
