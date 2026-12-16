@@ -383,4 +383,91 @@ impl<'a> Parser<'a> {
             p.bytes(token.kind.name())
         })
     }
+    /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
+    fn program(mut self, values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
+        self.cur = self.lex.next(values, meter)?;
+        self.ahead = self.lex.next(values, meter)?;
+        let mut cur = NONE;
+        loop {
+            let token = self.cur;
+            let ready = cur != NONE;
+            if token.kind == Tok::BracketEnd && self.top().is_some_and(|f| f.open == Tok::Bracket) {
+                if ready {
+                    // The key of a bracket is S3b: refuse it instead of reading it as an iteration.
+                    return Err(self.error(token, values));
+                }
+                let frame = self.pop(values)?;
+                cur = self.node(Node::Iterate { base: frame.base })?;
+                self.advance(values, meter)?;
+                continue;
+            }
+            if !ready {
+                match token.kind {
+                    Tok::Dot => {
+                        self.advance(values, meter)?;
+                        cur = match self.name_after(self.cur) {
+                            Some(name) => {
+                                self.advance(values, meter)?;
+                                self.node(Node::Field { base: 0, name })?
+                            }
+                            None => 0,
+                        };
+                        continue;
+                    }
+                    Tok::Recurse => cur = self.node(Node::Recurse)?,
+                    Tok::Number => cur = self.literal(token.num)?,
+                    Tok::Text => cur = self.node(Node::Literal(Value::Text(token.text)))?,
+                    Tok::Ident => {
+                        let Some(value) = self.ident_word(values) else { return Err(self.error(token, values)) };
+                        cur = self.node(Node::Literal(value))?;
+                    }
+                    Tok::Open => {
+                        self.push(Frame { open: Tok::Open, base: NONE }, meter)?;
+                        self.advance(values, meter)?;
+                        continue;
+                    }
+                    // The array builder belongs to S4: refuse its bracket where a term was due.
+                    _ if !token.kind.starts_term() => return Err(self.error(token, values)),
+                    _ => {}
+                }
+                self.advance(values, meter)?;
+                continue;
+            }
+            match token.kind {
+                Tok::Dot => {
+                    let Some(name) = self.name_after(self.ahead) else { return Err(self.error(token, values)) };
+                    self.advance(values, meter)?;
+                    cur = self.node(Node::Field { base: cur, name })?;
+                    self.advance(values, meter)?;
+                }
+                Tok::Bracket => {
+                    self.push(Frame { open: Tok::Bracket, base: cur }, meter)?;
+                    cur = NONE;
+                    self.advance(values, meter)?;
+                }
+                // S5 owns every operator: parse the right term so the diagnostic points where the
+                // reference points, then refuse the operator itself.
+                Tok::Pipe | Tok::Op => {
+                    self.advance(values, meter)?;
+                    if !self.cur.kind.starts_term() {
+                        return Err(self.error(self.cur, values));
+                    }
+                    return Err(self.error(token, values));
+                }
+                Tok::Eof if self.frames.as_slice().is_empty() => {
+                    return Ok(Program { nodes: self.nodes, root: cur });
+                }
+                Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
+                    self.pop(values)?;
+                    self.advance(values, meter)?;
+                }
+                _ => return Err(self.expected(token, values)),
+            }
+        }
+    }
+}
+
+/// Parses one filter source; the arena charges the budget and the meter the §7 parse bounds.
+pub(crate) fn parse(src: &[u8], values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
+    Parser::new(src, values)?.program(values, meter)
 }
