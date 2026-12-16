@@ -63,6 +63,7 @@ const PH_WALK: u8 = 5;
 const PH_END: u8 = 6;
 const PH_END_WAIT: u8 = 7;
 const PH_COPY: u8 = 8;
+const PH_SORT: u8 = 9;
 
 /// Tags of the one pending filesystem access.
 const PT_ROOT: u8 = 0;
@@ -156,20 +157,73 @@ fn basename(display: &[u8]) -> &[u8] {
     }
 }
 
-/// Orders one directory's entries by name (§5.1). An insertion sort keeps the entry list off
-/// `core::slice::sort`, whose generic instantiation would cost a second ipnsort in the core.
-fn sort_entries(entries: &mut [(KBytes, Kind)]) {
-    for i in 1..entries.len() {
-        let mut j = i;
-        while j > 0 {
-            let (Some(hi), Some(lo)) = (entries.get(j), entries.get(j - 1)) else { break };
-            if cmp_names(lo.0.as_slice(), hi.0.as_slice()) != Ordering::Greater {
-                break;
-            }
-            entries.swap(j - 1, j);
-            j -= 1;
-        }
+/// The resumable heapsort state of one directory listing (§5.1): the heap bound `hi`, the next
+/// build root `i`, the sift cursor (`usize::MAX` between sifts) and its bound.
+#[derive(Clone, Copy)]
+struct Sort {
+    hi: usize,
+    i: usize,
+    sift: usize,
+    bound: usize,
+    build: bool,
+}
+
+impl Sort {
+    fn new(n: usize) -> Self {
+        Self { hi: n, i: n / 2, sift: usize::MAX, bound: n, build: true }
     }
+}
+
+/// One heapsort step over the entry list: a single sift comparison, one job pick, or the final
+/// extraction check. Returns true when the list is ordered. Each step is O(1), so a 50,000-entry
+/// listing costs O(n log n) comparisons in bounded slices between yields, charged per step.
+fn sort_step(entries: &mut [(KBytes, Kind)], st: &mut Sort) -> bool {
+    if st.sift != usize::MAX {
+        let p = st.sift;
+        let left = p.saturating_mul(2).saturating_add(1);
+        if left >= st.bound {
+            st.sift = usize::MAX;
+            return false;
+        }
+        let mut child = left;
+        if left + 1 < st.bound {
+            if let (Some(a), Some(b)) = (entries.get(left + 1), entries.get(left)) {
+                if cmp_names(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater {
+                    child = left + 1;
+                }
+            }
+        }
+        let grow = match (entries.get(child), entries.get(p)) {
+            (Some(a), Some(b)) => cmp_names(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater,
+            _ => false,
+        };
+        if grow {
+            entries.swap(p, child);
+            st.sift = child;
+        } else {
+            st.sift = usize::MAX;
+        }
+        return false;
+    }
+    if st.build {
+        if st.i == 0 {
+            st.build = false;
+            st.hi = entries.len();
+            return false;
+        }
+        st.i -= 1;
+        st.sift = st.i;
+        st.bound = entries.len();
+        return false;
+    }
+    if st.hi > 1 {
+        st.hi -= 1;
+        entries.swap(0, st.hi);
+        st.sift = 0;
+        st.bound = st.hi;
+        return false;
+    }
+    true
 }
 
 /// A `-maxdepth`/`-mindepth` value: one or more decimal digits within the safe-integer bound the
@@ -364,6 +418,7 @@ struct Find {
     start_ns: u64,
     root_size: u64,
     list_i: usize,
+    sort: Sort,
     stat_done: bool,
     read_done: bool,
     post: bool,
@@ -415,6 +470,7 @@ impl Find {
             start_ns: 0,
             root_size: 0,
             list_i: 0,
+            sort: Sort::new(0),
             stat_done: false,
             read_done: false,
             post: false,
@@ -926,14 +982,14 @@ impl Find {
             let Some(entry) = self.list.get(self.list_i) else {
                 self.list.clear();
                 self.list_i = 0;
-                sort_entries(self.entries.as_mut_slice());
                 let empty = self.entries.is_empty();
                 if self.pending.is_some() {
                     let tag = self.pending_tag;
                     let (depth, kind) = (tag_depth(tag), tag_kind(tag));
                     self.pending_tag = node_tag(depth, kind, empty, tag_post(tag));
                 }
-                self.phase = PH_NODE;
+                self.sort = Sort::new(self.entries.len());
+                self.phase = PH_SORT;
                 return Ok(None);
             };
             let (len, kind) = (entry.0.len(), entry.1);
@@ -942,6 +998,22 @@ impl Find {
             let owned = bytes_in(entry.0.as_slice(), ctx.live_budget())?;
             self.entries.try_push((owned, kind))?;
             self.list_i += 1;
+        }
+    }
+
+    /// Orders the copied listing one heapsort step per yield check, charging each step.
+    #[inline(never)]
+    fn step_sort(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            ctx.charge_work(1)?;
+            let owned = &mut *self.owned;
+            if sort_step(owned.entries.as_mut_slice(), &mut self.sort) {
+                self.phase = PH_NODE;
+                return Ok(None);
+            }
         }
     }
 }
@@ -1173,6 +1245,11 @@ impl Find {
                         return Ok(poll);
                     }
                 }
+                PH_SORT => {
+                    if let Some(poll) = self.step_sort(ctx)? {
+                        return Ok(poll);
+                    }
+                }
                 PH_NODE => self.step_node(ctx)?,
                 PH_WALK => {
                     if self.stack.is_empty() {
@@ -1196,9 +1273,10 @@ impl Find {
 #[cfg(test)]
 mod tests {
     use super::{
-        aux_of, basename, child_display, depth_value, display_of, node_tag, op_of, sort_entries, tag_depth, tag_empty, tag_kind,
-        tag_post, word, word_of, OP_NAME, T_OR,
+        aux_of, basename, child_display, cmp_names, depth_value, display_of, node_tag, op_of, sort_step, Sort, tag_depth,
+        tag_empty, tag_kind, tag_post, word, word_of, OP_NAME, T_OR,
     };
+    use core::cmp::Ordering;
     use crate::util::bytes_in;
     use crate::fiber::{Fiber, Opts, Step};
     use crate::fs::{Kind, Op, Vfs};
@@ -1299,7 +1377,8 @@ mod tests {
         for name in [b"\xf0\x90\x80\x80".as_slice(), b"a", b"B", b"\xef\xbf\xbf", b"."] {
             entries.push((bytes_in(name, &budget).map_err(|e| msg("name", e))?, Kind::File));
         }
-        sort_entries(&mut entries);
+        let mut state = Sort::new(entries.len());
+        while !sort_step(&mut entries, &mut state) {}
         let names: Vec<&[u8]> = entries.iter().map(|e| e.0.as_slice()).collect();
         let want: Vec<&[u8]> = std::vec![
             b".".as_slice(),
@@ -1308,7 +1387,22 @@ mod tests {
             b"\xf0\x90\x80\x80".as_slice(),
             b"\xef\xbf\xbf".as_slice(),
         ];
-        eq(names, want, "utf-16 code units put U+FFFF after the non-BMP name")
+        eq(names, want, "utf-16 code units put U+FFFF after the non-BMP name")?;
+        let mut reversed = Vec::new();
+        for n in (0..2000u32).rev() {
+            let name = format!("f{n:05}");
+            reversed.push((bytes_in(name.as_bytes(), &budget).map_err(|e| msg("name", e))?, Kind::File));
+        }
+        let mut state = Sort::new(reversed.len());
+        while !sort_step(&mut reversed, &mut state) {}
+        for pair in reversed.windows(2) {
+            let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else { continue };
+            if cmp_names(a.0.as_slice(), b.0.as_slice()) == Ordering::Greater {
+                return Err(String::from("resumable heapsort left a descending pair"));
+            }
+        }
+        eq(reversed.first().map(|e| e.0.as_slice()), Some(b"f00000".as_slice()), "smallest first")?;
+        eq(reversed.last().map(|e| e.0.as_slice()), Some(b"f01999".as_slice()), "largest last")
     }
 
     #[test]
@@ -1367,6 +1461,7 @@ mod tests {
             start_ns: 0,
             root_size: 0,
             list_i: 0,
+            sort: Sort::new(0),
             stat_done: false,
             read_done: false,
             post: false,
