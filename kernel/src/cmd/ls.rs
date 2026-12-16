@@ -174,7 +174,9 @@ impl Frame {
             if self.opts.dir || (directory && !self.opts.recursive) { continue; }
             let index = ord_at(&self.order, !self.opts.reverse, 0, pos);
             if let Some(e) = index.and_then(|i| self.entries.get(i)) {
-                let dir_stat = e.followed.unwrap_or(e.node);
+                // Inside a directory, a listed entry is recursed into from its own lstat: a symlink
+                // to a directory is printed, never followed. An operand keeps its target's kind.
+                let dir_stat = if directory { e.node } else { e.followed.unwrap_or(e.node) };
                 if e.pseudo || dir_stat.kind != Kind::Dir { continue; }
                 let mut path = KBytes::new_in(ctx.live_budget());
                 let (operand, depth, headed) = if directory {
@@ -492,7 +494,7 @@ impl Frame {
                             loop {
                                 if self.follow_idx >= self.entries.len() { break; }
                                 let need = match self.entries.as_slice().get(self.follow_idx) {
-                                    Some(e) => !e.pseudo && e.followed.is_none() && e.node.kind == Kind::Symlink && (self.opts.long || self.opts.recursive),
+                                    Some(e) => !e.pseudo && e.followed.is_none() && e.node.kind == Kind::Symlink && self.opts.long,
                                     None => false,
                                 };
                                 if !need {
