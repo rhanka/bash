@@ -1571,4 +1571,28 @@ mod tests {
         }
         Ok(())
     }
+    /// A user call binds formals, aliases an array and returns a fresh pooled string on
+    /// every iteration: any surplus reference keeps its slot alive, so the same loop with
+    /// and without the call must stay within a constant distance.
+    #[test]
+    fn repeated_calls_release_their_arguments_and_results() -> Result<(), &'static str> {
+        let peak = |call: bool| -> Result<u64, &'static str> {
+            let budget = crate::mem::Budget::root(crate::mem::LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;
+            let body = if call { "x = f(arr, i)" } else { "x = i" };
+            let src = format!(
+                "function f(a, b) {{ a[1] = b; return \"k\" b }} BEGIN {{ for (i = 0; i < 2000; i++) {{ {body}; printf \"%d\", x > \"out\" }} }}"
+            );
+            let caps = crate::cmd::cmd_awk::Caps::roomy();
+            let (code, out, err) = crate::cmd::cmd_awk::core::run_sources(src.as_bytes(), &[], &budget, &caps);
+            if code != 0 || !out.is_empty() || !err.is_empty() { return Err("call loop failed"); }
+            Ok(budget.used())
+        };
+        let plain = peak(false)?;
+        let called = peak(true)?;
+        if called > plain.saturating_add(32 * 1024) {
+            return Err("repeated calls kept arguments or results alive");
+        }
+        Ok(())
+    }
+
 }

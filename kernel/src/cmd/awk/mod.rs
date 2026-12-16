@@ -1054,4 +1054,35 @@ mod tests {
         eq_src("NR == 1 { NR = 10; FNR = 5; FILENAME = \"custom\" } { print FILENAME, FNR, NR, $0 } END { print \"END:\", FILENAME, FNR, NR }", &[(b"a", b" a  02\tZ\nb:3\n"), (b"b", b"x,y\nend")], (0, "custom 5 10  a  02\tZ\ncustom 6 11 b:3\nb 1 12 x,y\nb 2 13 end\nEND: b 2 13\n", ""))?;
         Ok(())
     }
+    #[test]
+    fn functions_printf_and_redirects() -> Result<(), String> {
+        let caps = roomy();
+        eq("function f(x) { return x * 3 } BEGIN { print f(2) }", &caps, (0, "6\n", ""))?;
+        eq("BEGIN { print f(2) } function f(x) { return x * 3 }", &caps, (0, "6\n", ""))?;
+        eq("BEGIN { print g() } function g() { return \"a\" } function g() { return \"b\" }", &caps, (0, "b\n", ""))?;
+        eq("function f(a, b) { a = 9; b = a + 1; return b } BEGIN { x = 1; print f(x), x }", &caps, (0, "10 1\n", ""))?;
+        eq("function f(x) { if (x) return; return \"t\" } BEGIN { print \"[\" f(1) \"]\", \"[\" f(0) \"]\" }", &caps, (0, "[] [t]\n", ""))?;
+        eq("function f(x) { x + 1 } BEGIN { print \"[\" f(5) \"]\" }", &caps, (0, "[]\n", ""))?;
+        eq("function f(a) { a[1] = 1 } BEGIN { x = 5; f(x); print x, x[1] }", &caps, (0, "5 1\n", ""))?;
+        eq("function f(a) { a[1] = \"n\" } BEGIN { f(z); print z[1], (1 in z) }", &caps, (0, "n 1\n", ""))?;
+        eq("function f(a) { return a } BEGIN { n = 0; print \"[\" f(1, n++, n++) \"]\", \"n=\" n }", &caps, (0, "[1] n=0\n", ""))?;
+        eq("BEGIN { n = 0; print \"[\" nosuch(n++) \"]\"; print \"n=\" n }", &caps, (0, "[]\nn=0\n", ""))?;
+        eq("BEGIN { print close(\"x\"), close() }", &caps, (0, "0 0\n", ""))?;
+        eq("BEGIN { print \"b\"; system(\"true\") }", &caps, (2, "b\n", "awk: system() is not supported - shell execution not allowed in sandboxed environment\n"))?;
+        eq("BEGIN { print systime() }", &caps, (2, "", "awk: function 'systime()' is not implemented\n"))?;
+        eq("function system(x) { return \"mine\" } BEGIN { print system(1) }", &caps, (2, "", "awk: system() is not supported - shell execution not allowed in sandboxed environment\n"))?;
+        eq("BEGIN { printf \"%s|%d|%o|%x|%X|%c|%%\\n\", \"s\", 42, 8, 255, 255, \"A\" }", &caps, (0, "s|42|10|ff|FF|A|%\n", ""))?;
+        eq("BEGIN { printf \"[%5s][%-5s][%.2f][%*d][%.*f]\\n\", \"ab\", \"ab\", 3.14159, 4, 42, 2, 3.14159 }", &caps, (0, "[   ab][ab   ][3.14][  42][3.14]\n", ""))?;
+        eq("BEGIN { printf \"%2$s %1$s\\n\", \"one\", \"two\" }", &caps, (0, "two one\n", ""))?;
+        eq("BEGIN { printf \"%s-\\n\", \"a\", \"b\" }", &caps, (0, "a-\n", ""))?;
+        eq("BEGIN { printf \"%u|%q|%a|%b|%F|%n|\\n\", 1 }", &caps, (0, "%u|%q|%a|%b|%F|%n|\n", ""))?;
+        eq("BEGIN { printf \"[%c]\\n\", 65 }", &caps, (0, "[A]\n", ""))?;
+        eq("BEGIN { print \"x\" > \"f\"; print \"y\" }", &caps, (0, "y\n", ""))?;
+        eq("BEGIN { printf \"%s\", \"a\" > \"f\" }", &caps, (0, "", ""))?;
+        eq("BEGIN { print 1 >> \"f\"; print 2 > \"f\" }", &caps, (0, "", ""))?;
+        eq("BEGIN { printf }", &caps, (1, "", "awk: Unexpected token: RBRACE at line 1:16\n"))?;
+        eq("BEGIN { printf() }", &caps, (1, "", "awk: Unexpected token: RPAREN at line 1:16\n"))?;
+        Ok(())
+    }
+
 }
