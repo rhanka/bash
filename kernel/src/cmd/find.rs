@@ -1066,7 +1066,8 @@ impl Find {
         slot.try_extend_from_slice(display)?;
         self.stack.try_push(slot)?;
         self.stack_tags.try_push(tag)?;
-        self.stack_meta.try_push(Meta { size: self.meta_size, mode: self.meta_mode, mtime: self.meta_mtime })?;
+        let meta = Meta { size: self.meta_size, mode: self.meta_mode, mtime: self.meta_mtime };
+        self.stack_meta.try_push(meta)?;
         ctx.charge_work(1)
     }
 
@@ -1131,7 +1132,8 @@ impl Find {
     /// order, stopping at the first true alternative, reached `-prune` or ineligible one.
     fn precheck(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], kind: Kind) -> Result<u8, Fail> {
         let mut sink = KVec::<u32>::new_in(ctx.live_budget());
-        for alt in self.alts.as_slice().iter().copied() {
+        for idx in 0..self.alts.len() {
+            let alt = *self.alts.as_slice().get(idx).unwrap_or(&0);
             if !self.alt_eligible(alt) {
                 return Ok(PRE_INCONCLUSIVE);
             }
