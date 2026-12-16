@@ -5,6 +5,9 @@ use crate::mem::{Budget, KBytes, KVec, MemError};
 
 type LRes<T = ()> = Result<T, ()>;
 
+/// The 16 reserved words the lexer classifies by name (hoisted for `compgen -k`, spec 4.5).
+pub(crate) const KW_TOKS: &[u8] = b"if\0then\0else\0elif\0fi\0for\0while\0until\0do\0done\0case\0in\0esac\0function\0time\0}";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
     Eof,
@@ -1072,7 +1075,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
     #[inline(never)]
     fn classify_word(&self, buf: &[u8], quoted: bool) -> TokenKind {
-        const KW_TOKS: &[u8] = b"if\0then\0else\0elif\0fi\0for\0while\0until\0do\0done\0case\0in\0esac\0function\0time\0}";
         const KW_KINDS: [TokenKind; 16] = [
             TokenKind::If, TokenKind::Then, TokenKind::Else, TokenKind::Elif,
             TokenKind::Fi, TokenKind::For, TokenKind::While, TokenKind::Until,

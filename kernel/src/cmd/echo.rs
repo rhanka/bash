@@ -121,22 +121,75 @@ impl CmdFrame for Echo {
 
 #[inline(never)]
 fn escape(ctx: &mut CmdCtx<'_>, text: &[u8]) -> Result<Option<usize>, Fail> {
-    let Some(&code) = text.get(1) else {
+    let Some(decoded) = escape_decode(text) else {
         ctx.stdout(text)?;
         return Ok(Some(1));
     };
-    let mut consumed = 2;
-    let byte = match code {
-        b'\\' => b'\\',
-        b'n' => b'\n',
-        b't' => b'\t',
-        b'r' => b'\r',
-        b'a' => 7,
-        b'b' => 8,
-        b'f' => 12,
-        b'v' => 11,
-        b'e' | b'E' => 27,
-        b'c' => return Ok(None),
+    let (byte, consumed) = match decoded {
+        Esc::Stop => return Ok(None),
+        Esc::Literal(used) => {
+            ctx.stdout(&text[..used])?;
+            return Ok(Some(used));
+        }
+        Esc::Scalar(c, used) => {
+            ctx.stdout(c.encode_utf8(&mut [0; 4]).as_bytes())?;
+            return Ok(Some(used));
+        }
+        Esc::Byte(byte, used) => (byte, used),
+    };
+    // Escape-decoded bytes reach the output unchanged, as in main: only a triple that would forge
+    // the kernel sentinel form of a generated lone-surrogate half (lead 0xF5, then the continuations
+    // 0x80..=0x9F and 0x80..=0xBF, see `push_lone_surrogate`) is borne as Latin-1 scalars instead.
+    if byte == 0xF5 {
+        if let Some(rest) = text.get(consumed..) {
+            if let Some(Esc::Byte(second, used2)) = escape_decode(rest) {
+                if (second & 0xE0) == 0x80 {
+                    if let Some(Esc::Byte(third, used3)) = rest.get(used2..).and_then(escape_decode) {
+                        if (third & 0xC0) == 0x80 {
+                            for b in [byte, second, third] {
+                                write_latin1(ctx, b)?;
+                            }
+                            return Ok(Some(consumed + used2 + used3));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ctx.stdout(&[byte])?;
+    Ok(Some(consumed))
+}
+
+/// Writes one byte as the UTF-8 form of its Latin-1 scalar (`U+00XX`).
+fn write_latin1(ctx: &mut CmdCtx<'_>, byte: u8) -> Result<(), Fail> {
+    let mut enc = [0u8; 4];
+    ctx.stdout((byte as char).encode_utf8(&mut enc).as_bytes())
+}
+
+enum Esc {
+    Byte(u8, usize),
+    Scalar(char, usize),
+    Literal(usize),
+    Stop,
+}
+
+/// The one decode of the escape at `text` (starting at the backslash): the byte it produces, the
+/// scalar a `\u`/`\U` expands to, the literal span an unknown or digit-less escape writes, or the
+/// `\c` stop. `None` only when `text` is a lone trailing backslash.
+#[inline(never)]
+fn escape_decode(text: &[u8]) -> Option<Esc> {
+    let code = *text.get(1)?;
+    Some(match code {
+        b'\\' => Esc::Byte(b'\\', 2),
+        b'n' => Esc::Byte(b'\n', 2),
+        b't' => Esc::Byte(b'\t', 2),
+        b'r' => Esc::Byte(b'\r', 2),
+        b'a' => Esc::Byte(7, 2),
+        b'b' => Esc::Byte(8, 2),
+        b'f' => Esc::Byte(12, 2),
+        b'v' => Esc::Byte(11, 2),
+        b'e' | b'E' => Esc::Byte(27, 2),
+        b'c' => Esc::Stop,
         b'0' | b'x' | b'u' | b'U' => {
             let (radix, max) = match code {
                 b'0' => (8, 3),
@@ -144,30 +197,21 @@ fn escape(ctx: &mut CmdCtx<'_>, text: &[u8]) -> Result<Option<usize>, Fail> {
                 b'u' => (16, 4),
                 _ => (16, 8),
             };
-            let mut value = 0;
+            let mut value = 0u32;
+            let mut used = 2usize;
             for &digit in text[2..].iter().take(max) {
-                let Some(digit) = (digit as char).to_digit(radix) else {
-                    break;
-                };
+                let Some(digit) = (digit as char).to_digit(radix) else { break };
                 value = value * radix + digit;
-                consumed += 1;
+                used += 1;
             }
-            if (consumed == 2 && code != b'0') || value > 0x10ffff {
-                ctx.stdout(&text[..consumed])?;
-                return Ok(Some(consumed));
+            if (used == 2 && code != b'0') || value > 0x10ffff {
+                Esc::Literal(used)
+            } else if matches!(code, b'u' | b'U') {
+                Esc::Scalar(char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER), used)
+            } else {
+                Esc::Byte(value as u8, used)
             }
-            if matches!(code, b'u' | b'U') {
-                let c = char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER);
-                ctx.stdout(c.encode_utf8(&mut [0; 4]).as_bytes())?;
-                return Ok(Some(consumed));
-            }
-            value as u8
         }
-        _ => {
-            ctx.stdout(&text[..2])?;
-            return Ok(Some(2));
-        }
-    };
-    ctx.stdout(&[byte])?;
-    Ok(Some(consumed))
+        _ => Esc::Literal(2),
+    })
 }

@@ -2,7 +2,7 @@
 #[path = "awk/mod.rs"]
 pub(crate) mod core;
 
-use self::core::eval::{rel_bytes, RunLimits, State};
+use self::core::eval::{rel_bytes, RunLimits, RunOut, Runner, State};
 use self::core::{intern_var_name, parse_program, raw_limit, Caps, Program, VAR_FS};
 use super::support;
 use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, Outcome, VfsAccess, VfsPoll, VfsReply};
@@ -105,6 +105,12 @@ fn parse_cli(
     support::usage_error(ctx, "awk", b"missing program", 1).map(Some)
 }
 
+impl Runner for CmdCtx<'_> {
+    fn work(&mut self, u: u64) -> Result<(), Fail> { self.charge_work(u) }
+    fn cov(&mut self, f: &str) -> Result<(), Fail> { self.hit_coverage(f) }
+    fn poll_yield(&mut self) -> bool { CmdCtx::should_yield(self) }
+}
+
 #[inline(never)]
 fn parse_and_init(ctx: &mut CmdCtx<'_>, b: &Budget, f: &mut Frame, pix: usize, fs_arg: Option<(usize, usize)>) -> Result<Option<CmdPoll>, Fail> {
     let caps = Caps::from_limits(ctx.limits());
@@ -112,8 +118,7 @@ fn parse_and_init(ctx: &mut CmdCtx<'_>, b: &Budget, f: &mut Frame, pix: usize, f
     if let Err(e) = parse_program(o.args[pix].as_slice(), b, &caps, &mut o.prog, &mut |u| ctx.charge_work(u)) {
         return if let Fail::Arith(m) = e { Ok(Some(err_done(ctx, &[m.as_slice(), b"\n"])?)) } else { Err(e) };
     }
-    let argc = if pix + 1 < o.args.len() { (o.args.len() - pix) as f64 } else { 1.0 };
-    init_vars(ctx, b, o, argc, fs_arg)?;
+    init_vars(ctx, b, o, pix, fs_arg)?;
     Ok(None)
 }
 
@@ -140,8 +145,10 @@ pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll,
 }
 
 #[inline(never)]
-fn init_vars(ctx: &CmdCtx<'_>, b: &Budget, o: &mut Owned, argc: f64, fs_arg: Option<(usize, usize)>) -> Result<(), Fail> {
-    o.st.init(&o.prog, argc, RunLimits::from_limits(ctx.limits()))?;
+fn init_vars(ctx: &mut CmdCtx<'_>, b: &Budget, o: &mut Owned, pix: usize, fs_arg: Option<(usize, usize)>) -> Result<(), Fail> {
+    let op_args = o.args.as_slice().get(pix + 1..).unwrap_or(&[]);
+    let lim = RunLimits::from_limits(ctx.limits());
+    o.st.init(&o.prog, op_args, ctx.env(), lim)?;
     for &vi in o.v_ixs.as_slice() {
         let raw = o.args[vi as usize].as_slice();
         if let Some(eq) = raw.iter().position(|&c| c == b'=') {
@@ -172,7 +179,7 @@ impl Frame {
     #[inline(never)]
     fn open_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
         let o = &mut *self.owned;
-        if self.op_ix >= o.args.len() { self.phase = Phase::End; return Ok(None); }
+        if self.op_ix >= o.args.len() { o.st.blk_ix = 0; self.phase = Phase::End; return Ok(None); }
         let r = match o.read.as_mut() {
             Some(r) => r,
             None => {
@@ -202,10 +209,15 @@ impl Frame {
     }
     #[inline(never)]
     fn records_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
-        let (b, max_s) = (ctx.live_budget().clone(), self.max_str);
+        let (b, max_s, cov_on) = (ctx.live_budget().clone(), self.max_str, ctx.coverage_enabled());
         let o = &mut *self.owned;
         let cur = replace(&mut o.cur_src, KChunks::new_in(&b));
         let res = (|| -> Result<bool, Fail> {
+            if o.st.mid_record {
+                if matches!(o.st.resume_record(&o.prog, ctx, cov_on)?, RunOut::Yield) { return Ok(false); }
+                if o.st.err_code != 0 || o.st.exiting { return Ok(true); }
+                if o.st.next_file { o.st.next_file = false; return Ok(true); }
+            }
             for chunk in cur.chunks().skip(self.chunk_ix) {
                 while self.chunk_off < chunk.len() {
                     if ctx.should_yield() { return Ok(false); }
@@ -217,9 +229,11 @@ impl Frame {
                             push_line(&mut o.line_buf, part, max_s, &b)?;
                             o.line_buf.as_slice()
                         };
-                        o.st.step_record(&o.prog, rec, &mut |u| ctx.charge_work(u))?;
+                        let out = o.st.step_record(&o.prog, rec, ctx, cov_on)?;
                         o.line_buf.clear();
-                        if o.st.err_code != 0 { return Ok(true); }
+                        if matches!(out, RunOut::Yield) { return Ok(false); }
+                        if o.st.err_code != 0 || o.st.exiting { return Ok(true); }
+                        if o.st.next_file { o.st.next_file = false; return Ok(true); }
                     } else {
                         push_line(&mut o.line_buf, tail, max_s, &b)?;
                         self.chunk_off = chunk.len();
@@ -227,24 +241,41 @@ impl Frame {
                 }
                 self.chunk_ix += 1; self.chunk_off = 0;
             }
-            if !o.line_buf.is_empty() { o.st.step_record(&o.prog, o.line_buf.as_slice(), &mut |u| ctx.charge_work(u))?; o.line_buf.clear(); }
+            if !o.line_buf.is_empty() {
+                let out = o.st.step_record(&o.prog, o.line_buf.as_slice(), ctx, cov_on)?;
+                o.line_buf.clear();
+                if matches!(out, RunOut::Yield) { return Ok(false); }
+                o.st.next_file = false;
+            }
             Ok(true)
         })();
         match res {
             Ok(false) => { o.cur_src = cur; Ok(false) }
-            Ok(true) => { drop(cur); self.phase = if o.st.err_code != 0 { self.code = o.st.err_code; Phase::Flush } else if self.op_ix <= o.args.len() { Phase::Open } else { Phase::End }; Ok(true) }
+            Ok(true) => {
+                drop(cur);
+                if o.st.err_code != 0 { self.code = o.st.err_code; self.phase = Phase::Flush; }
+                else if o.st.exiting { self.code = o.st.exit_code; o.st.exiting = false; o.st.blk_ix = 0; self.phase = Phase::End; }
+                else if self.op_ix <= o.args.len() { self.phase = Phase::Open; }
+                else { o.st.blk_ix = 0; self.phase = Phase::End; }
+                Ok(true)
+            }
             Err(e) => { drop(cur); Err(e) }
         }
     }
     #[inline(never)]
     fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        let b = ctx.live_budget().clone();
+        let (b, cov_on) = (ctx.live_budget().clone(), ctx.coverage_enabled());
         loop {
             match self.phase {
                 Phase::Begin => {
                     let o = &mut *self.owned;
-                    o.st.run_blocks(&o.prog, o.prog.begins.as_slice(), &mut |u| ctx.charge_work(u))?;
-                    if o.st.err_code != 0 || (o.prog.rules.is_empty() && o.prog.ends.is_empty()) { self.code = o.st.err_code; self.phase = Phase::Flush; }
+                    if matches!(o.st.run_blocks(&o.prog, o.prog.begins.as_slice(), ctx, cov_on)?, RunOut::Yield) { return Ok(CmdPoll::Yield); }
+                    if o.st.err_code != 0 { self.code = o.st.err_code; self.phase = Phase::Flush; }
+                    else if o.st.exiting {
+                        self.code = o.st.exit_code;
+                        if o.prog.ends.is_empty() { self.phase = Phase::Flush; }
+                        else { o.st.exiting = false; o.st.blk_ix = 0; self.phase = Phase::End; }
+                    } else if o.prog.rules.is_empty() && o.prog.ends.is_empty() { self.code = 0; self.phase = Phase::Flush; }
                     else if self.op_ix < o.args.len() { self.phase = Phase::Open; }
                     else {
                         let mut cur = replace(ctx.stdin(), KChunks::new_in(&b));
@@ -256,8 +287,9 @@ impl Frame {
                 Phase::Records => if !self.records_step(ctx)? { return Ok(CmdPoll::Yield); },
                 Phase::End => {
                     let o = &mut *self.owned;
-                    o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), &mut |u| ctx.charge_work(u))?;
-                    self.code = o.st.err_code; self.phase = Phase::Flush;
+                    if matches!(o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), ctx, cov_on)?, RunOut::Yield) { return Ok(CmdPoll::Yield); }
+                    self.code = if o.st.err_code != 0 { o.st.err_code } else { o.st.exit_code };
+                    self.phase = Phase::Flush;
                 }
                 Phase::Flush => {
                     let o = &*self.owned;

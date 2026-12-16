@@ -1,0 +1,10 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/37-for-in-order-and-mutate",
+  "steps": [
+    { "script": "awk 'BEGIN { a[\"b\"] = 1; a[10] = 2; a[2] = 3; a[\"01\"] = 4; a[0] = 5; a[4294967294] = 6; a[4294967295] = 7; a[-1] = 8; a[\"a\"] = 9; a[2] = 30; for (k in a) print k \"=\" a[k] }'" },
+    { "script": "awk 'BEGIN { a[\"k1\"] = 1; a[\"k2\"] = 2; a[\"k3\"] = 3; for (k in a) { print k, a[k]; if (k == \"k1\") { a[\"k2\"] = 20; delete a[\"k3\"]; a[\"k4\"] = 4 } } print \"after:\"; for (k in a) print k, a[k] }'" },
+    { "script": "awk 'BEGIN { a[\"x\"] = 1; for (k in a) { if (k == \"x\") { delete a; break } } print (\"x\" in a) }'" }
+  ],
+  "title": "for-in key ordering (uint32 then insertion) and mutation during traversal"
+}

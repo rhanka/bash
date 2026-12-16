@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "A",
+    "/w/b.txt": "B",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/compgen-c-exit",
+  "steps": [
+    {
+      "script": "X=outer; compgen -C 'echo out; echo err >&2; exit 3' -- ''; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "title": "An explicit exit inside compgen -C terminates the exec"
+}

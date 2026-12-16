@@ -1,0 +1,12 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/33-dangling-else-and-blocks",
+  "steps": [
+    { "script": "awk 'BEGIN { a = 1; b = 0; x = 0; if (a) if (b) x = 1; else x = 2; print x }'" },
+    { "script": "awk 'BEGIN { a = 0; b = 1; x = 0; if (a) if (b) x = 1; else x = 2; print x }'" },
+    { "script": "awk 'BEGIN { a = 0; b = 1; x = 0; if (a) { if (b) x = 1 } else x = 2; print x }'" },
+    { "script": "awk 'BEGIN { a = 1; b = 0; if (a) { x = 1; { y = 2; if (b) z = 3; else z = 4 } } else x = 9; print x, y, z }'" },
+    { "script": "awk 'BEGIN { x = 2; if (x == 1) print \"one\"; else if (x == 2) print \"two\"; else print \"other\" }'" }
+  ],
+  "title": "dangling else binding and nested blocks"
+}

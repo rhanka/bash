@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "A",
+    "/w/b.txt": "B",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/compgen-f-compopt",
+  "steps": [
+    {
+      "script": "k(){ compopt -o nospace; echo rc:$?; }; compgen -F k -- x; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "title": "compopt inside a compgen -F function reports not currently executing (needs S6)"
+}

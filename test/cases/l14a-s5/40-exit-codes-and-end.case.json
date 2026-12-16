@@ -1,0 +1,16 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/40-exit-codes-and-end",
+  "steps": [
+    { "script": "awk 'BEGIN { exit 300 }'" },
+    { "script": "awk 'BEGIN { exit -1 }'" },
+    { "script": "awk 'BEGIN { exit 3.9 }'" },
+    { "script": "awk 'BEGIN { exit -3.9 }'" },
+    { "script": "awk 'BEGIN { exit \"12xx\" }'" },
+    { "script": "awk 'BEGIN { print \"b1\"; exit 7; print \"b1-after\" } BEGIN { print \"b2\" } { print \"rec\" } END { print \"end\" }'", "stdin": "x\n" },
+    { "script": "awk 'BEGIN { exit 7 } END { print \"e1\"; exit } END { print \"e2\" }'" },
+    { "script": "awk 'BEGIN { exit 7 } END { print \"e1\"; exit 9 } END { print \"e2\" }'" },
+    { "script": "awk 'END { print \"e1\"; exit 5 } END { print \"e2\" }'" }
+  ],
+  "title": "exit code truncation, BEGIN early exit, and END override rules"
+}

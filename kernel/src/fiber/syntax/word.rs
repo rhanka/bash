@@ -323,6 +323,7 @@ impl ParseCtx<'_, '_> {
         }
         let (err_pos, origin) = self.load_origin(f.meta_idx);
         let mut lit_start = f.i as usize;
+        let mut closed_quote = false;
 
         let len = f.raw.len();
         while (f.i as usize) < len {
@@ -338,7 +339,7 @@ impl ParseCtx<'_, '_> {
                     }
                     b'\'' => {
                         self.flush_lit_slice(f.raw, lit_start, i)?;
-                        let next_i = self.parse_word_single_quote(f.raw, i)?;
+                        let next_i = self.parse_word_single_quote(f.raw, i, err_pos)?;
                         f.i = next_i as u32;
                         lit_start = next_i;
                     }
@@ -445,6 +446,7 @@ impl ParseCtx<'_, '_> {
                         b'"' if is_dq => {
                             self.flush_lit_slice(f.raw, lit_start, i)?;
                             f.i += 1;
+                            closed_quote = true;
                             break;
                         }
                         b'\\'
@@ -489,6 +491,10 @@ impl ParseCtx<'_, '_> {
                     }
                 }
             }
+        }
+
+        if f.mode() == WF_DQ && !closed_quote && self.word_eof_strict {
+            return Err(self.fail_word_eof(err_pos, "unexpected EOF while looking for matching quote"));
         }
 
         if let Some(s) = opt_u32(f.scan_idx) {
@@ -1244,16 +1250,23 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    fn parse_word_single_quote(&mut self, raw: SliceRef, i: usize) -> PRes<usize> {
+    fn parse_word_single_quote(&mut self, raw: SliceRef, i: usize, pos: Pos) -> PRes<usize> {
         let start = i + 1;
         let bytes = self.slice(raw);
         let len = bytes.len();
-        let end = bytes
+        let end = match bytes
             .get(start..)
             .unwrap_or(b"")
             .iter()
             .position(|&c| c == b'\'')
-            .map_or(len, |p| start + p);
+            .map(|p| start + p)
+        {
+            Some(end) => end,
+            None if self.word_eof_strict => {
+                return Err(self.fail_word_eof(pos, "unexpected EOF while looking for matching quote"));
+            }
+            None => len,
+        };
         let s = self.push_slice_bytes(raw.sub(start, end))?;
         self.push_part(WordPart::SingleQuoted(s))?;
         Ok((end + 1).min(len))

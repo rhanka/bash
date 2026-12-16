@@ -1,0 +1,12 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/a": " a  02\tZ\nb:3\n", "/w/b": "x,y\nend" },
+  "id": "l14a-s5/38-next-and-nextfile",
+  "steps": [
+    { "script": "awk '{ print \"r1:\", $0; if (NR == 1) next; print \"r1-after:\", $0 } { print \"r2:\", $0 } END { print \"end:\", NR }' a" },
+    { "script": "awk '{ print FILENAME, FNR, NR, $0; if (FNR == 1 && FILENAME == \"a\") nextfile; print \"after:\", $0 } { print \"rule2:\", $0 } END { print \"end:\", FILENAME, FNR, NR }' a b" },
+    { "script": "awk '{ if (FNR == 1) { for (i = 0; i < 2; i++) nextfile } print \"never:\", $0 } END { print \"end:\", NR }' a" }
+  ],
+  "title": "next and nextfile skip remaining rules/records and still run END"
+}

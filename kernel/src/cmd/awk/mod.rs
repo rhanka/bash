@@ -14,9 +14,10 @@ use crate::util::bytes_in;
 use lex::Token;
 
 pub(crate) const VAR_OFS: usize = 0; pub(crate) const VAR_ORS: usize = 1; pub(crate) const VAR_OFMT: usize = 2;
-pub(crate) const VAR_FS: usize = 3; #[allow(dead_code)] pub(crate) const VAR_SUBSEP: usize = 4; pub(crate) const VAR_RSTART: usize = 5;
+pub(crate) const VAR_FS: usize = 3; pub(crate) const VAR_SUBSEP: usize = 4; pub(crate) const VAR_RSTART: usize = 5;
 pub(crate) const VAR_RLENGTH: usize = 6; pub(crate) const VAR_ARGC: usize = 7; pub(crate) const VAR_NR: usize = 8;
 pub(crate) const VAR_FNR: usize = 9; pub(crate) const VAR_NF: usize = 10; pub(crate) const VAR_FILENAME: usize = 11;
+pub(crate) const VAR_ARGV: usize = 12; pub(crate) const VAR_ENVIRON: usize = 13;
 
 /// Parser budgets of section 5.8, read from the limit table by index:
 /// 14 `maxAwkParserTokens`, 15 `maxAwkParserDepth`, 16 `maxAwkParserOperations`.
@@ -55,11 +56,13 @@ fn cmd_limit(budget: &Budget, what: &[u8], cap: u64, limit: &'static str) -> Fai
     super::support::build_limit(budget, b"awk", what, cap, false, limit, false)
 }
 
-const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR";
+const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0IF\0ELSE\0WHILE\0DO\0FOR\0IN\0BREAK\0CONTINUE\0NEXT\0NEXTFILE\0EXIT\0RETURN\0DELETE\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR";
 
-pub(crate) fn token_name(tok: &Token) -> &str {
-    TOKEN_NAMES.split('\0').nth(tok.kind as usize).unwrap_or("")
+pub(crate) fn kind_name(k: lex::Kind) -> &'static str {
+    TOKEN_NAMES.split('\0').nth(k as usize).unwrap_or("")
 }
+
+pub(crate) fn token_name(tok: &Token) -> &str { kind_name(tok.kind) }
 
 // --------------------------------------------------------------------- program
 // Compact indexed AST nodes (`Expr` and `Stmt` are Copy; strings and var names
@@ -78,7 +81,7 @@ pub(crate) enum BinOp {
 pub(crate) enum AssignOp { Eq, Bin(BinOp) }
 
 #[derive(Clone, Copy)]
-pub(crate) enum LValue { Var(u32), Field(u32) }
+pub(crate) enum LValue { Var(u32), Field(u32), Array(u32, u32) }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Expr {
@@ -88,18 +91,25 @@ pub(crate) enum Expr {
     Regex(u32),
     Var(u32),
     Field(u32),
+    Arr(u32, u32),
     Unary(UnOp, u32),
     Binary(BinOp, u32, u32),
+    In(u32, u32),
     Ternary(u32, u32, u32),
     Assign(AssignOp, LValue, u32),
     Inc(LValue, bool, bool),
-    Comma(u32, u32),
+    Tuple(u32, u16),
 }
+
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub(crate) enum SigKind { Break = 0, Continue, Next, Nextfile, Exit, Return }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stmt {
-    Expr(u32),
-    Print(u32, u16),
+    Nop, Expr(u32), Print(u32, u16), Block(u32, u16),
+    If(u32, u32, u32), While(u32, u32), DoWhile(u32, u32), For(u32, u32), ForIn(u32, u32, u32),
+    Signal(SigKind, u32), Delete(u32, u32),
 }
 
 #[derive(Clone, Copy)]
@@ -186,22 +196,25 @@ impl<'a> Parser<'a> {
         let tok = self.mem(next)?;
         Ok(core::mem::replace(&mut self.cur, tok))
     }
+    #[inline(never)]
     fn enter(&mut self) -> PRes<()> {
         if self.depth >= self.caps.depth { self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth")); return Err(()); }
         self.depth += 1;
         Ok(())
     }
     #[inline(never)]
-    fn diag(&mut self, a: &[u8], b: &[u8], tok: &Token) {
+    fn diag(&mut self, a: &[u8], mid: &[u8], sep: &[u8], tok: &Token) {
         let mut out = KBytes::new_in(self.budget);
         let build = (|| {
-            for s in [b"awk: ", a, b, token_name(tok).as_bytes(), b" at line "] { out.try_extend_from_slice(s).map_err(Fail::Mem)?; }
+            for s in [b"awk: ", a, mid, sep, kind_name(tok.kind).as_bytes(), b" at line "] { out.try_extend_from_slice(s).map_err(Fail::Mem)?; }
             push_u64(&mut out, u64::from(tok.line))?; out.try_push(b':').map_err(Fail::Mem)?; push_u64(&mut out, u64::from(tok.col))
         })();
         self.set_fail(match build { Ok(()) => Fail::Arith(out), Err(e) => e });
     }
-    fn expected<T>(&mut self, want: &str, tok: &Token) -> PRes<T> { self.diag(b"Expected ", want.as_bytes(), tok); Err(()) }
-    fn unexpected<T>(&mut self, tok: &Token) -> PRes<T> { self.diag(b"Unexpected token: ", b"", tok); Err(()) }
+    #[inline(never)]
+    fn expected<T>(&mut self, want: lex::Kind, tok: &Token) -> PRes<T> { self.diag(b"Expected ", kind_name(want).as_bytes(), b", got ", tok); Err(()) }
+    #[inline(never)]
+    fn unexpected<T>(&mut self, tok: &Token) -> PRes<T> { self.diag(b"Unexpected token: ", b"", b"", tok); Err(()) }
     fn static_diag<T>(&mut self, msg: &[u8]) -> PRes<T> { self.set_fail(bytes_in(msg, self.budget).map_or_else(Fail::Mem, Fail::Arith)); Err(()) }
     #[inline(never)]
     fn push_expr(&mut self, e: Expr) -> PRes<u32> {
@@ -225,6 +238,7 @@ impl<'a> Parser<'a> {
         self.op(1)?;
         self.push_expr(if is_re { Expr::Regex(idx) } else { Expr::Str(idx) })
     }
+    #[inline(never)]
     fn intern_var(&mut self, span: (usize, usize)) -> PRes<u32> {
         let r = intern_var_name(self.prog, &self.src[span.0..span.1], self.budget);
         self.res(r)
@@ -233,8 +247,16 @@ impl<'a> Parser<'a> {
         match self.prog.exprs.get(id as usize) {
             Some(Expr::Var(vid)) => Some(LValue::Var(*vid)),
             Some(Expr::Field(inner)) => Some(LValue::Field(*inner)),
+            Some(Expr::Arr(vid, idx)) => Some(LValue::Array(*vid, *idx)),
             _ => None,
         }
+    }
+    #[inline(never)]
+    fn need(&mut self, k: lex::Kind) -> PRes<()> {
+        let tok = self.cur;
+        if !tok.is(k) { return self.expected(k, &tok); }
+        self.advance()?;
+        Ok(())
     }
     #[inline(never)]
     fn skip_newlines(&mut self) -> PRes<()> {
@@ -280,57 +302,127 @@ impl<'a> Parser<'a> {
             }
         }
     }
+    #[inline(never)]
     fn block(&mut self) -> PRes<(u32, u16)> {
         use lex::Kind::*;
         let tok = self.cur;
-        if !tok.is(LBrace) {
-            return self.unexpected(&tok);
-        }
-        self.enter()?;
-        self.advance()?;
-        self.op(1)?;
-        let start = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
-        let mut count = 0u16;
+        if !tok.is(LBrace) { return self.unexpected(&tok); }
+        self.enter()?; self.advance()?; self.op(1)?;
+        let mut items: KVec<Stmt> = KVec::new_in(self.budget);
         loop {
-            while matches!(self.cur.kind, Newline | Semicolon) {
-                self.advance()?;
-                self.op(1)?;
-            }
+            while matches!(self.cur.kind, Newline | Semicolon) { self.advance()?; self.op(1)?; }
             let tok = self.cur;
             match tok.kind {
                 RBrace => {
-                    self.advance()?;
-                    self.op(1)?;
-                    self.depth -= 1;
+                    self.advance()?; self.op(1)?; self.depth -= 1;
+                    let start = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
+                    let count = self.mem(u16::try_from(items.len()).map_err(|_| MemError::Overflow))?;
+                    for s in items.as_slice() { let r = self.prog.stmts.try_push(*s); self.mem(r)?; }
                     return Ok((start, count));
                 }
-                Eof => return self.expected("RBRACE, got ", &tok),
-                _ => {
-                    let stmt = self.stmt()?;
-                    let r = self.prog.stmts.try_push(stmt); self.mem(r)?;
-                    count = self.mem(count.checked_add(1).ok_or(MemError::Overflow))?;
-                }
+                Eof => return self.expected(RBrace, &tok),
+                _ => { let stmt = self.stmt()?; let r = items.try_push(stmt); self.mem(r)?; }
             }
         }
     }
+    fn stmt_box(&mut self) -> PRes<u32> {
+        let s = self.stmt()?; let idx = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
+        let r = self.prog.stmts.try_push(s); self.mem(r)?; Ok(idx)
+    }
+    #[inline(never)]
     fn stmt(&mut self) -> PRes<Stmt> {
-        if self.cur.is(lex::Kind::Print) {
-            return self.print_stmt();
+        use lex::Kind::*;
+        let k = self.cur.kind;
+        match k {
+            LBrace => { let (s, c) = self.block()?; Ok(Stmt::Block(s, c)) }
+            Semicolon => { self.advance()?; Ok(Stmt::Nop) }
+            Print => self.print_stmt(),
+            If => self.if_stmt(), While => self.while_stmt(), Do => self.do_stmt(), For => self.for_stmt(),
+            Break | Continue | Next | Nextfile => {
+                self.advance()?;
+                let sig = match k { Break => SigKind::Break, Continue => SigKind::Continue, Next => SigKind::Next, _ => SigKind::Nextfile };
+                Ok(Stmt::Signal(sig, u32::MAX))
+            }
+            Exit | Return => {
+                self.advance()?;
+                let e = if matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) { u32::MAX } else { self.parse_expr(0, false)? };
+                Ok(Stmt::Signal(if k == Exit { SigKind::Exit } else { SigKind::Return }, e))
+            }
+            Delete => self.delete_stmt(),
+            _ => Ok(Stmt::Expr(self.parse_expr(0, false)?)),
         }
-        Ok(Stmt::Expr(self.parse_expr(0, false)?))
+    }
+    #[inline(never)]
+    fn opt_expr(&mut self, stop: lex::Kind) -> PRes<u32> { if self.cur.is(stop) { Ok(u32::MAX) } else { self.parse_expr(0, false) } }
+    #[inline(never)]
+    fn paren_cond(&mut self) -> PRes<u32> { self.need(lex::Kind::LParen)?; let c = self.parse_expr(0, false)?; self.need(lex::Kind::RParen)?; Ok(c) }
+    fn body_box(&mut self) -> PRes<u32> { self.skip_newlines()?; self.stmt_box() }
+    #[inline(never)]
+    fn if_stmt(&mut self) -> PRes<Stmt> {
+        self.enter()?; self.advance()?;
+        let (cond, then_s) = (self.paren_cond()?, self.body_box()?);
+        while matches!(self.cur.kind, lex::Kind::Newline | lex::Kind::Semicolon) { self.advance()?; }
+        let else_s = if self.cur.is(lex::Kind::Else) { self.advance()?; self.body_box()? } else { u32::MAX };
+        self.depth -= 1; Ok(Stmt::If(cond, then_s, else_s))
+    }
+    #[inline(never)]
+    fn while_stmt(&mut self) -> PRes<Stmt> { self.enter()?; self.advance()?; let (c, b) = (self.paren_cond()?, self.body_box()?); self.depth -= 1; Ok(Stmt::While(c, b)) }
+    #[inline(never)]
+    fn do_stmt(&mut self) -> PRes<Stmt> {
+        self.enter()?; self.advance()?; let b = self.body_box()?; self.skip_newlines()?;
+        self.need(lex::Kind::While)?; let c = self.paren_cond()?; self.depth -= 1; Ok(Stmt::DoWhile(b, c))
+    }
+    #[inline(never)]
+    fn for_stmt(&mut self) -> PRes<Stmt> {
+        use lex::Kind::*;
+        self.enter()?; self.advance()?; self.need(LParen)?;
+        // The init parses as an ordinary expression: `for (k in a)` arrives as one `in`
+        // expression whose key is a plain variable, so the for-in form needs no parse path.
+        let init = self.opt_expr(Semicolon)?;
+        if self.cur.is(RParen) {
+            if let Some((var, arr)) = self.for_in_pair(init) {
+                self.advance()?;
+                let body = self.body_box()?; self.depth -= 1;
+                return Ok(Stmt::ForIn(var, arr, body));
+            }
+        }
+        self.need(Semicolon)?; let cond = self.opt_expr(Semicolon)?;
+        self.need(Semicolon)?; let step = self.opt_expr(RParen)?; self.need(RParen)?;
+        let body = self.body_box()?; let (fidx, _) = self.push_args(&[init, cond, step])?; self.depth -= 1; Ok(Stmt::For(fidx, body))
+    }
+    fn for_in_pair(&self, init: u32) -> Option<(u32, u32)> {
+        match *self.prog.exprs.get(init as usize)? {
+            Expr::In(key, arr) => match *self.prog.exprs.get(key as usize)? { Expr::Var(var) => Some((var, arr)), _ => None },
+            _ => None,
+        }
+    }
+    #[inline(never)]
+    fn delete_stmt(&mut self) -> PRes<Stmt> {
+        self.advance()?;
+        let paren = self.cur.is(lex::Kind::LParen);
+        if paren { self.advance()?; }
+        if !self.cur.is(lex::Kind::Name) { return self.static_diag(b"awk: delete requires array element or array"); }
+        let sp = self.advance()?.span; let vid = self.intern_var(sp)?;
+        let idx = if self.cur.is(lex::Kind::LBracket) { self.parse_subscript()? } else { u32::MAX };
+        if paren { self.need(lex::Kind::RParen)?; }
+        Ok(Stmt::Delete(vid, idx))
+    }
+    fn push_args(&mut self, items: &[u32]) -> PRes<(u32, u16)> {
+        let start = self.mem(u32::try_from(self.prog.print_args.len()).map_err(|_| MemError::Overflow))?;
+        let count = self.mem(u16::try_from(items.len()).map_err(|_| MemError::Overflow))?;
+        for &id in items { let r = self.prog.print_args.try_push(id); self.mem(r)?; }
+        Ok((start, count))
     }
     #[inline(never)]
     fn print_stmt(&mut self) -> PRes<Stmt> {
         use lex::Kind::*;
         self.advance()?;
         self.op(1)?;
-        let start = self.mem(u32::try_from(self.prog.print_args.len()).map_err(|_| MemError::Overflow))?;
-        let mut count = 0u16;
+        let mut items: KVec<u32> = KVec::new_in(self.budget);
         if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
             loop {
                 let e = self.parse_expr(0, true)?;
-                let r = self.prog.print_args.try_push(e); self.mem(r)?;
-                count = self.mem(count.checked_add(1).ok_or(MemError::Overflow))?;
+                let r = items.try_push(e); self.mem(r)?;
                 if self.cur.is(Comma) {
                     self.advance()?;
                     self.skip_newlines()?;
@@ -339,6 +431,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        let (start, count) = self.push_args(items.as_slice())?;
         self.op(1)?;
         Ok(Stmt::Print(start, count))
     }
@@ -368,10 +461,10 @@ impl<'a> Parser<'a> {
     }
     fn parse_expr_inner(&mut self, min_bp: u8, in_print: bool) -> PRes<u32> {
         use lex::Kind::*;
-        let mut lhs = if min_bp < 21 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
+        let lhs = if min_bp < 23 && matches!(self.cur.kind, Plus | Minus | Not | Inc | Dec) {
             let k = self.cur.kind;
             self.advance()?;
-            let rhs = self.parse_expr(19, in_print)?;
+            let rhs = self.parse_expr(21, in_print)?;
             match k {
                 Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs))?,
                 Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs))?,
@@ -388,9 +481,13 @@ impl<'a> Parser<'a> {
         } else {
             self.parse_primary()?
         };
+        self.parse_infix(lhs, min_bp, in_print)
+    }
+    fn parse_infix(&mut self, mut lhs: u32, min_bp: u8, in_print: bool) -> PRes<u32> {
+        use lex::Kind::*;
         loop {
             if matches!(self.cur.kind, Inc | Dec) {
-                if 23 < min_bp { break; }
+                if 25 < min_bp { break; }
                 let Some(lv) = self.lvalue(lhs) else {
                     return self.static_diag(b"awk: Invalid increment operand");
                 };
@@ -399,16 +496,22 @@ impl<'a> Parser<'a> {
                 lhs = self.push_expr(Expr::Inc(lv, is_inc, true))?;
                 continue;
             }
+            if self.cur.is(In) {
+                if 9 < min_bp { break; }
+                self.advance()?;
+                let tok = self.cur;
+                if !tok.is(Name) { return self.unexpected(&tok); }
+                self.advance()?;
+                let vid = self.intern_var(tok.span)?;
+                lhs = self.push_expr(Expr::In(lhs, vid))?;
+                continue;
+            }
             if self.cur.is(Question) {
                 if 4 < min_bp { break; }
                 self.advance()?;
                 self.skip_newlines()?;
                 let t = self.parse_expr(1, in_print)?;
-                let tok = self.cur;
-                if !tok.is(Colon) {
-                    return self.expected("COLON, got ", &tok);
-                }
-                self.advance()?;
+                self.need(Colon)?;
                 self.skip_newlines()?;
                 let e = self.parse_expr(3, in_print)?;
                 lhs = self.push_expr(Expr::Ternary(lhs, t, e))?;
@@ -433,8 +536,8 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if (CONCAT_MASK & (1u64 << (self.cur.kind as u8))) != 0 {
-                if 13 < min_bp { break; }
-                let rhs = self.parse_expr(14, in_print)?;
+                if 15 < min_bp { break; }
+                let rhs = self.parse_expr(16, in_print)?;
                 lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
                 continue;
             }
@@ -443,25 +546,33 @@ impl<'a> Parser<'a> {
         Ok(lhs)
     }
     #[inline(never)]
-    fn parse_paren(&mut self) -> PRes<u32> {
-        self.enter()?;
-        self.op(2)?;
-        self.advance()?;
-        let mut e = self.parse_expr(0, false)?;
+    fn parse_subscript(&mut self) -> PRes<u32> {
+        self.enter()?; self.advance()?;
+        let mut idx = self.parse_expr(0, false)?;
         while self.cur.is(lex::Kind::Comma) {
-            self.advance()?;
-            self.skip_newlines()?;
-            let rhs = self.parse_expr(0, false)?;
-            e = self.push_expr(Expr::Comma(e, rhs))?;
+            self.advance()?; self.skip_newlines()?;
+            let (rhs, sep) = (self.parse_expr(0, false)?, self.push_expr(Expr::Var(VAR_SUBSEP as u32))?);
+            idx = self.push_expr(Expr::Binary(BinOp::Concat, idx, sep))?;
+            idx = self.push_expr(Expr::Binary(BinOp::Concat, idx, rhs))?;
         }
-        let tok = self.cur;
-        if !tok.is(lex::Kind::RParen) {
-            return self.expected("RPAREN, got ", &tok);
-        }
-        self.advance()?;
-        self.op(2)?;
-        self.depth -= 1;
-        Ok(e)
+        self.need(lex::Kind::RBracket)?; self.depth -= 1; Ok(idx)
+    }
+    #[inline(never)]
+    fn parse_paren(&mut self) -> PRes<u32> {
+        self.enter()?; self.op(2)?; self.advance()?;
+        let first = self.parse_expr(0, false)?;
+        let out = if !self.cur.is(lex::Kind::Comma) { self.need(lex::Kind::RParen)?; first } else {
+            let mut items: KVec<u32> = KVec::new_in(self.budget);
+            let r = items.try_push(first); self.mem(r)?;
+            while self.cur.is(lex::Kind::Comma) {
+                self.advance()?; self.skip_newlines()?;
+                let rhs = self.parse_expr(0, false)?; let r = items.try_push(rhs); self.mem(r)?;
+            }
+            self.need(lex::Kind::RParen)?;
+            let (start, count) = self.push_args(items.as_slice())?;
+            self.push_expr(Expr::Tuple(start, count))?
+        };
+        self.op(2)?; self.depth -= 1; Ok(out)
     }
     #[inline(never)]
     fn parse_primary(&mut self) -> PRes<u32> {
@@ -479,7 +590,12 @@ impl<'a> Parser<'a> {
                 let tok = self.op_adv()?;
                 let vid = self.intern_var(tok.span)?;
                 self.op(1)?;
-                self.push_expr(Expr::Var(vid))
+                if self.cur.is(LBracket) {
+                    let idx = self.parse_subscript()?;
+                    self.push_expr(Expr::Arr(vid, idx))
+                } else {
+                    self.push_expr(Expr::Var(vid))
+                }
             }
             Dollar => {
                 self.op_adv()?;
@@ -508,10 +624,10 @@ fn assign_op(k: lex::Kind) -> Option<AssignOp> {
 }
 
 const INFIX_OPS: [(BinOp, u8, u8, bool); 17] = [
-    (BinOp::Pow, 22, 21, false), (BinOp::Pow, 22, 21, false), (BinOp::Mul, 17, 18, false), (BinOp::Div, 17, 18, false),
-    (BinOp::Mod, 17, 18, false), (BinOp::Add, 15, 16, false), (BinOp::Sub, 15, 16, false), (BinOp::Lt, 11, 12, false),
-    (BinOp::Le, 11, 12, false), (BinOp::Eq, 11, 12, false), (BinOp::Ne, 11, 12, false), (BinOp::Ge, 11, 12, false),
-    (BinOp::Gt, 11, 12, false), (BinOp::Match, 9, 10, false), (BinOp::NotMatch, 9, 10, false), (BinOp::And, 7, 8, true), (BinOp::Or, 5, 6, true),
+    (BinOp::Pow, 24, 23, false), (BinOp::Pow, 24, 23, false), (BinOp::Mul, 19, 20, false), (BinOp::Div, 19, 20, false),
+    (BinOp::Mod, 19, 20, false), (BinOp::Add, 17, 18, false), (BinOp::Sub, 17, 18, false), (BinOp::Lt, 13, 14, false),
+    (BinOp::Le, 13, 14, false), (BinOp::Eq, 13, 14, false), (BinOp::Ne, 13, 14, false), (BinOp::Ge, 13, 14, false),
+    (BinOp::Gt, 13, 14, false), (BinOp::Match, 11, 12, false), (BinOp::NotMatch, 11, 12, false), (BinOp::And, 7, 8, true), (BinOp::Or, 5, 6, true),
 ];
 
 fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
@@ -520,7 +636,7 @@ fn infix_bin(k: lex::Kind, in_print: bool) -> Option<(BinOp, u8, u8, bool)> {
 }
 
 const BUILTIN_VARS: &[&[u8]] = &[
-    b"OFS", b"ORS", b"OFMT", b"FS", b"SUBSEP", b"RSTART", b"RLENGTH", b"ARGC", b"NR", b"FNR", b"NF", b"FILENAME",
+    b"OFS", b"ORS", b"OFMT", b"FS", b"SUBSEP", b"RSTART", b"RLENGTH", b"ARGC", b"NR", b"FNR", b"NF", b"FILENAME", b"ARGV", b"ENVIRON",
 ];
 
 pub(crate) fn intern_var_name(prog: &mut Program, name: &[u8], budget: &Budget) -> Res<u32> {
