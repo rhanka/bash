@@ -1165,7 +1165,8 @@ impl Find {
         }
         self.stats.eval_calls = self.stats.eval_calls.saturating_add(1);
         let mut actions = KVec::<u32>::new_in(ctx.live_budget());
-        let matched = eval_prog(self.prog.as_slice(), self.globs.as_slice(), ctx, display, kind, empty, &mut actions)?;
+        let root = (self.prog.len() - 1) as u32;
+        let (matched, _) = self.eval_at(ctx, root, display, kind, empty, true, &mut actions)?;
         if self.has_action {
             for action in actions.as_slice() {
                 let zero = op_of(*action) == OP_PRINT0;
@@ -1184,6 +1185,114 @@ impl Find {
         ctx.stdout(if zero { b"\0".as_slice() } else { b"\n".as_slice() })?;
         self.stats.results_found = self.stats.results_found.saturating_add(1);
         Ok(())
+    }
+
+    /// Evaluates the subtree rooted at `root` with an explicit work stack (short-circuit, no
+    /// recursion), returning its value and whether `-prune` was reached. With `collect` the
+    /// explicit print actions are recorded in evaluation order; without it they count as true
+    /// and nothing is recorded (the §5.4 traversal and pre-check passes).
+    #[inline(never)]
+    fn eval_at(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        root: u32,
+        display: &[u8],
+        kind: Kind,
+        empty: bool,
+        collect: bool,
+        actions: &mut KVec<u32>,
+    ) -> Result<(bool, bool), Fail> {
+        let b = ctx.live_budget().clone();
+        let mut work = KVec::<u32>::new_in(&b);
+        let mut vals = KVec::<u8>::new_in(&b);
+        let mut pruned = false;
+        work.try_push(word(W_EVAL, root))?;
+        let name = basename(display);
+        while let Some(item) = work.pop() {
+            match op_of(item) {
+                W_EVAL => {
+                    let at = aux_of(item) as usize;
+                    let Some(&node) = self.prog.as_slice().get(at) else {
+                        return Ok((false, pruned));
+                    };
+                    match op_of(node) {
+                        OP_NOT => {
+                            work.try_push(word(W_NOT, 0))?;
+                            work.try_push(word(W_EVAL, aux_of(node)))?;
+                        }
+                        OP_AND | OP_OR => {
+                            let code = if op_of(node) == OP_AND { W_AND } else { W_OR };
+                            work.try_push(word(code, at as u32))?;
+                            work.try_push(word(W_EVAL, aux_of(node)))?;
+                        }
+                        op => {
+                            let hit = match op {
+                                OP_NAME | OP_INAME => {
+                                    let index = aux_of(node);
+                                    match self.globs.as_slice().get(index as usize) {
+                                        Some(glob) if index != NO_GLOB => glob_hit(ctx, glob, name)?,
+                                        _ => false,
+                                    }
+                                }
+                                OP_PATH | OP_IPATH => {
+                                    let index = aux_of(node);
+                                    let pat = self
+                                        .glob_pats
+                                        .as_slice()
+                                        .get(index as usize)
+                                        .map(KBytes::as_slice)
+                                        .unwrap_or(b"");
+                                    let blocked = index == NO_GLOB
+                                        || path_anomaly(self.root_disp.as_slice(), pat, op == OP_IPATH);
+                                    match self.globs.as_slice().get(index as usize) {
+                                        Some(glob) if !blocked => glob_hit(ctx, glob, display)?,
+                                        _ => false,
+                                    }
+                                }
+                                OP_REGEX | OP_IREGEX => {
+                                    let index = aux_of(node);
+                                    match self.regexes.as_mut_slice().get_mut(index as usize) {
+                                        Some(re) if index != NO_GLOB => regex_hit(ctx, re, display)?,
+                                        _ => false,
+                                    }
+                                }
+                                OP_TYPE => {
+                                    let want = aux_of(node);
+                                    u32::from(kind_code(kind)) == want && kind != Kind::Symlink
+                                }
+                                OP_EMPTY => empty,
+                                OP_PRUNE => {
+                                    pruned = true;
+                                    true
+                                }
+                                OP_SIZE | OP_PERM | OP_MTIME | OP_NEWER => false,
+                                _ => {
+                                    if collect {
+                                        actions.try_push(node)?;
+                                    }
+                                    true
+                                }
+                            };
+                            vals.try_push(u8::from(hit))?;
+                        }
+                    }
+                }
+                W_NOT => {
+                    let value = vals.pop().unwrap_or(0);
+                    vals.try_push(u8::from(value == 0))?;
+                }
+                _ => {
+                    let value = vals.pop().unwrap_or(0);
+                    let short = if op_of(item) == W_AND { value == 0 } else { value != 0 };
+                    if short {
+                        vals.try_push(u8::from(value != 0))?;
+                    } else {
+                        work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
+                    }
+                }
+            }
+        }
+        Ok((vals.pop() == Some(1), pruned))
     }
 
     #[inline(never)]
