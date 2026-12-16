@@ -1941,8 +1941,9 @@ impl Find {
 #[cfg(test)]
 mod tests {
     use super::{
-        aux_of, basename, child_display, depth_value, display_of, node_tag, op_of, sort_entries, tag_depth, tag_empty, tag_kind,
-        tag_post, word, word_of, OP_NAME, T_OR,
+        aux_of, basename, child_display, depth_value, display_of, glob_class_error, mtime_hit, mtime_spec, node_tag, op_of,
+        perm_spec, size_hit, size_spec, sort_entries, tag_depth, tag_empty, tag_kind, tag_post, word, word_of, MtimeSpec,
+        SizeSpec, OP_NAME, T_OR,
     };
     use crate::util::bytes_in;
     use crate::fiber::{Fiber, Opts, Step};
