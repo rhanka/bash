@@ -795,3 +795,84 @@ fn query_pairs_are_left_major_and_bounded() -> T {
         _ => Err(bad("maxJqIterations: no typed limit on a pair product")),
     }
 }
+
+#[test]
+fn query_addition_and_subtraction() -> T {
+    ok(query_of(b"1", b"2+1") == Ok(b"3\n".to_vec()), "numbers add")?;
+    ok(query_of(b"\"a\"", b". + \"b\"") == Ok(b"\"ab\"\n".to_vec()), "texts concatenate")?;
+    ok(query_of(b"[]", b". + []") == Ok(b"[]\n".to_vec()), "arrays concatenate")?;
+    ok(query_of(b"{}", b". + {}") == Ok(b"{}\n".to_vec()), "objects merge")?;
+    ok(query_of(b"null", b". + null") == Ok(b"null\n".to_vec()), "null plus null stays null")?;
+    ok(query_of(b"1", b"null + 1") == Ok(b"1\n".to_vec()), "null is the identity on the left")?;
+    ok(query_of(b"1", b"1 + null") == Ok(b"1\n".to_vec()), "null is the identity on the right")?;
+    ok(query_of(br#"{"a":1,"b":2}"#, br#". + {"a":9,"c":3}"#) == Ok(b"{\"a\":9,\"b\":2,\"c\":3}\n".to_vec()), "the right entry replaces in place")?;
+    ok(query_of(b"\"a\"", b". + 1") == Ok(b"null\n".to_vec()), "text plus number")?;
+    ok(query_of(b"[1]", b". + {}") == Ok(b"null\n".to_vec()), "array plus object")?;
+    ok(query_of(b"1", b"1e400 + 1") == Ok(b"null\n".to_vec()), "a nonfinite sum is null")?;
+    ok(query_of(b"5", b". - 2") == Ok(b"3\n".to_vec()), "numbers subtract")?;
+    ok(query_of(b"1", b"1 - null") == Ok(b"null\n".to_vec()), "a number minus null")?;
+    ok(query_of(b"1", b"null - 1") == Ok(b"null\n".to_vec()), "null minus a number")?;
+    ok(query_of(b"[1,2]", b". - \"a\"") == Ok(b"null\n".to_vec()), "an array minus a text")?;
+    ok(query_of(b"1", b"1e400 - 1e400") == Ok(b"null\n".to_vec()), "a nonfinite difference is null")?;
+    let two_texts = b"string (\"abc\") and string (\"abc\") cannot be subtracted";
+    ok(query_of(b"\"abc\"", b". - .") == Err(two_texts.to_vec()), "two texts")?;
+    ok(query_of(b"[1,[2],{\"a\":3}]", b". - .") == Ok(b"[]\n".to_vec()), "an array minus itself")?;
+    ok(query_of(b"[1,\"[1]\"]", b". - [\"[1]\"]") == Ok(b"[1]\n".to_vec()), "a text is not the array it spells")?;
+    ok(query_of(b"[1,2]", b". - [1.0]") == Ok(b"[2]\n".to_vec()), "1 and 1.0 are equal")?;
+    let swapped = br#"[{"a":1,"b":2}] - [{"b":2,"a":1}]"#;
+    ok(query_of(b"1", swapped) == Ok(b"[{\"a\":1,\"b\":2}]\n".to_vec()), "key order does not matter")?;
+    let deep = br#"[{"a":{"b":1}},{"a":{"b":1}}] - [{"a":{"b":1}}]"#;
+    ok(query_of(b"1", deep) == Ok(b"[]\n".to_vec()), "a deep value is equal")?;
+    Ok(())
+}
+
+#[test]
+fn query_multiplication_and_merge() -> T {
+    ok(query_of(b"3", b". * 2") == Ok(b"6\n".to_vec()), "numbers multiply")?;
+    ok(query_of(b"\"ab\"", b". * 2.9") == Ok(b"\"abab\"\n".to_vec()), "a repetition truncates")?;
+    ok(query_of(b"\"ab\"", b". * 0.5") == Ok(b"\"\"\n".to_vec()), "a fraction repeats zero times")?;
+    ok(query_of(b"\"ab\"", b". * -0.5") == Ok(b"\"\"\n".to_vec()), "a small negative repeats zero times")?;
+    ok(query_of(b"\"ab\"", b". * -1") == Ok(b"null\n".to_vec()), "a negative count is null")?;
+    let infinite = b"invalid string repetition count: Infinity";
+    ok(query_of(b"\"ab\"", b". * 1e400") == Err(infinite.to_vec()), "an infinite count")?;
+    ok(query_of(b"1", b"2 * \"ab\"") == Ok(b"null\n".to_vec()), "the count comes first")?;
+    ok(query_of(b"1", b"1e400 * 0") == Ok(b"null\n".to_vec()), "a nonfinite product is null")?;
+    ok(query_of(b"{}", b". * {}") == Ok(b"{}\n".to_vec()), "empty objects")?;
+    ok(query_of(b"[1]", b". * 2") == Ok(b"null\n".to_vec()), "an array has no product")?;
+    ok(query_of(br#"{"a":1}"#, br#". * {"b":2}"#) == Ok(b"{\"a\":1,\"b\":2}\n".to_vec()), "a deep merge adds entries")?;
+    ok(query_of(br#"{"a":5}"#, br#". * {"a":{"b":1}}"#) == Ok(b"{\"a\":{\"b\":1}}\n".to_vec()), "a non-object side replaces")?;
+    let diff = br#". * {"a":{"y":{"z":3}}}"#;
+    ok(query_of(br#"{"a":{"x":1,"y":{"w":0}}}"#, diff) == Ok(b"{\"a\":{\"x\":1,\"y\":{\"w\":0,\"z\":3}}}\n".to_vec()), "both entries recurse")?;
+    Ok(())
+}
+
+#[test]
+fn query_division_and_remainder() -> T {
+    ok(query_of(b"1", b"1 / 2") == Ok(b"0.5\n".to_vec()), "numbers divide")?;
+    ok(query_of(b"1", b"1 / 1e400") == Ok(b"0\n".to_vec()), "an infinite divisor")?;
+    let zero = b"number (1) and number (0) cannot be divided because the divisor is zero";
+    ok(query_of(b"1", b"1 / 0") == Err(zero.to_vec()), "a zero divisor")?;
+    let signed = b"number (-1) and number (0) cannot be divided because the divisor is zero";
+    ok(query_of(b"1", b"-1 / 0") == Err(signed.to_vec()), "a signed dividend")?;
+    let nought = b"number (0) and number (0) cannot be divided because the divisor is zero";
+    ok(query_of(b"1", b"0 / 0") == Err(nought.to_vec()), "zero over zero")?;
+    ok(query_of(b"\"abc\"", b". / \"abc\"") == Ok(b"[\"\",\"\"]\n".to_vec()), "a separator at both ends")?;
+    ok(query_of(b"\"abab\"", b". / \"ab\"") == Ok(b"[\"\",\"\",\"\"]\n".to_vec()), "three empty pieces")?;
+    ok(query_of(b"\"ab\"", b". / \"abc\"") == Ok(b"[\"ab\"]\n".to_vec()), "a separator longer than the text")?;
+    ok(query_of(b"\"abc\"", b". / \"\"") == Ok(b"[\"a\",\"b\",\"c\"]\n".to_vec()), "an empty separator splits every unit")?;
+    ok(query_of(b"\"a\"", b". / \"\"") == Ok(b"[\"a\"]\n".to_vec()), "one unit")?;
+    let pair = b"[\"\\ud83d\",\"\\ude00\"]\n";
+    ok(query_of(b"\"\\ud83d\\ude00\"", b". / \"\"") == Ok(pair.to_vec()), "a pair splits into its halves")?;
+    ok(query_of(b"[1]", b". / 1") == Ok(b"null\n".to_vec()), "only numbers and texts divide")?;
+    ok(query_of(b"1", b"-7 % 3") == Ok(b"-1\n".to_vec()), "the sign of the dividend")?;
+    ok(query_of(b"1", b"7 % -3") == Ok(b"1\n".to_vec()), "the divisor sign is dropped")?;
+    ok(query_of(b"1", b"7.5 % 2") == Ok(b"1.5\n".to_vec()), "a fractional remainder")?;
+    ok(query_of(b"1", b"5 % 0.5") == Ok(b"0\n".to_vec()), "an exact divisor leaves nothing")?;
+    ok(query_of(b"1", b"1e400 % 2") == Ok(b"0\n".to_vec()), "an infinite dividend")?;
+    ok(query_of(b"1", b"2 % 1e400") == Ok(b"2\n".to_vec()), "an infinite divisor")?;
+    let rem = b"number (1) and number (0) cannot be divided (remainder) because the divisor is zero";
+    ok(query_of(b"1", b"1 % 0") == Err(rem.to_vec()), "a zero remainder divisor")?;
+    let inf = b"number (Infinity) and number (0) cannot be divided (remainder) because the divisor is zero";
+    ok(query_of(b"1", b"1e400 % 0") == Err(inf.to_vec()), "a nonfinite dividend")?;
+    Ok(())
+}
