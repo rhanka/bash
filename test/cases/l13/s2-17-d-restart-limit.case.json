@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal",
+    "executionLimits": {
+      "maxSedIterations": 4
+    }
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-17-d-restart-limit",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\nc\\nd\\n' | sed -n 'N;$!{P;D};p'"
+    },
+    {
+      "script": "printf 'a\\n' | sed -n '1h;G;D'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "D restarts without input progress under a low iteration bound"
+}

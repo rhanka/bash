@@ -1,0 +1,1 @@
+{"env":{"LC_ALL":"C","TZ":"UTC"},"id":"l14a-s3/18b-field-nesting","steps":[{"script":"awk '{ print $$1 }'","stdin":"2 x y\n"},{"script":"awk '{ print $$$1 }'","stdin":"2 1 zero\n"},{"script":"awk '{ print $$(1+1), $NF }'","stdin":"2 3 4\n"}],"title":"review B2: nested field references resolve through the inner value"}

@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-10-w-self",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed 'w a.txt' a.txt; cat a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "a w destination that is also the input"
+}

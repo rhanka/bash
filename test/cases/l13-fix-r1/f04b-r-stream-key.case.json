@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/dev/stdout": "extra\n",
+    "/w/f": "a\n"
+  },
+  "id": "l13-fix-r1/f04b-r-stream-key",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed 'r /dev/stdout' f"
+    },
+    {
+      "script": "sed 'r /dev/./stdout' f"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r1",
+    "sed"
+  ],
+  "title": "both spellings of an r source share the normalized VFS key",
+  "divergence": "P-L13-16"
+}

@@ -1,0 +1,10 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4-fix/05a-ofmt-precision-under-limit",
+  "steps": [
+    { "script": "awk 'BEGIN { OFMT=\"%.2f\"; print 1.5 }'" },
+    { "script": "awk 'BEGIN { OFMT=\"%.100f\"; print 1.5 }'" },
+    { "script": "awk 'BEGIN { OFMT=\"%101f\"; print 1.5 }'" }
+  ],
+  "title": "OFMT precision at or under 100 digits formats normally"
+}

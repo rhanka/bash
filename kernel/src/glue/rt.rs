@@ -19,7 +19,9 @@ pub(crate) fn lowering_clean() -> bool {
 /// actual blocks until `Cleanup::new` takes them, even if the ordinary heap is fragmented.
 pub fn prepare_lowering(lists: &[(usize, usize, usize)]) -> MemResult<()> {
     let mut blocks = [const { None }; LOWERING_SLOTS];
-    assert!(lists.len() <= blocks.len());
+    if lists.len() > LOWERING_SLOTS {
+        return Err(MemError::Overflow);
+    }
     for (slot, &(count, stride, align)) in blocks.iter_mut().zip(lists) {
         let size = count.checked_mul(stride).ok_or(MemError::Overflow)?;
         let layout = Layout::from_size_align(size, align).map_err(|_| MemError::Overflow)?;
@@ -28,7 +30,10 @@ pub fn prepare_lowering(lists: &[(usize, usize, usize)]) -> MemResult<()> {
     // SAFETY: the Wasm instance is single-threaded and cannot re-enter during result lowering.
     // No reference to the slots escapes this block.
     let slots = unsafe { &mut *(&raw mut LOWERING) };
-    assert!(slots.iter().all(Option::is_none));
+    // A lowering in flight would be overwritten, so refuse instead of clobbering it.
+    if slots.iter().any(Option::is_some) {
+        return Err(MemError::Overflow);
+    }
     *slots = blocks;
     Ok(())
 }

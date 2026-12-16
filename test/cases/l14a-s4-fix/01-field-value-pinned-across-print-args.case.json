@@ -1,0 +1,11 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4-fix/01-field-value-pinned-across-print-args",
+  "steps": [
+    { "script": "awk '{ print $2, ($1=\"xxxxx\") }'", "stdin": "a bbbbb\n" },
+    { "script": "awk '{ print $2, ($0=\"x\") }'", "stdin": "a bbbbb\n" },
+    { "script": "awk '{ print $2, ($3=\"zz\") }'", "stdin": "a bbbbb\n" },
+    { "script": "awk '{ print $2, ($1=\"xxxxx\") }'", "stdin": "a bbbbb\n" }
+  ],
+  "title": "field values read before a later print argument rewrites the record stay pinned"
+}

@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s3-07-r-next",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed '1R b.txt' a.txt"
+    },
+    {
+      "script": "sed 'R b.txt' a.txt"
+    },
+    {
+      "script": "printf 'p\\nq' > h; sed 'R h' a.txt"
+    },
+    {
+      "script": "sed 'R a.txt' a.txt"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s3",
+    "sed"
+  ],
+  "title": "R queues one line of a file per cycle"
+}

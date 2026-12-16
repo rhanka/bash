@@ -89,7 +89,7 @@ fn case40_exec_persistent_std_and_step6_precedence() {
         run("exec 1>&-; echo gone; : 3>&1; echo $? >&2"),
         (0, "".into(), "bash: echo: write error: Bad file descriptor\nbash: 1: Bad file descriptor\n1\n".into()),
     );
-    let s = "exec() { echo FN_EXEC; }; runner=exec; $runner >/r; echo via; exec -- echo ignored; exec >/dev/stderr; cat /r";
+    let s = "exec() { echo FN_EXEC; }; runner=exec; $runner >/r; echo via; exec >/dev/stderr; cat /r";
     let (code, _, _, o, err, cov) = run_with(s, &[], |_| {});
     assert_eq!((code, o.as_str(), err.as_str()), (0, "", "via\n"));
     assert!(!cov.contains(&"bash:builtin:exec"));

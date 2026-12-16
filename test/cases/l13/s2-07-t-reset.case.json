@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/a.txt": "one\ntwo\nthree\n",
+    "/w/b.txt": "x\ny\n"
+  },
+  "id": "l13/s2-07-t-reset",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "printf '1\\n2\\n3\\n' | sed 's/1/x/;t a;s/$/-/;b;:a;s/$/+/'"
+    },
+    {
+      "script": "printf 'a\\nb\\n' | sed 's/a/x/;N;t;s/$/!/'"
+    },
+    {
+      "script": "printf 'a\\nb\\n' | sed -n '1{N;s/a/x/;D};t;p'"
+    }
+  ],
+  "tags": [
+    "l13",
+    "s2",
+    "sed"
+  ],
+  "title": "t branches on a substitution and clears the flag"
+}

@@ -47,6 +47,10 @@ mod cond;
 mod cond_ops;
 #[path = "opts.rs"] mod opts;
 #[path = "builtins.rs"] mod builtins;
+#[path = "dispatch_builtins.rs"] mod dispatch_builtins;
+use dispatch_builtins::DispatchMode;
+#[path = "read_builtin.rs"] mod read_builtin;
+#[cfg(test)] #[path = "read_tests.rs"] mod read_tests;
 #[path = "program.rs"] mod program;
 #[path = "source_io.rs"] mod source_io;
 #[path = "trap_cmd.rs"] mod trap_cmd;
@@ -100,7 +104,9 @@ mod program_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
-#[cfg(test)]
+// The nested tests drive the test-only `__nested`/`__nestede` requester, so they need the
+// `test-commands` feature that defines it.
+#[cfg(all(test, feature = "test-commands"))]
 #[path = "nested_tests.rs"]
 mod nested_tests;
 #[cfg(test)]
@@ -116,6 +122,9 @@ mod trap_tests;
 #[path = "trap_extra_tests.rs"]
 mod trap_extra_tests;
 #[cfg(test)]
+#[path = "alias_tests.rs"]
+mod alias_tests;
+#[cfg(test)]
 #[path = "complete_tests.rs"]
 mod complete_tests;
 #[cfg(test)]
@@ -130,12 +139,35 @@ pub(super) struct FuncBody {
     redirs: Span,
 }
 
+/// One alias expansion's coverage reorder record (B2/B7/B8): outer argument hits
+/// at `args_at..entered_at` rotate to just before `dispatch_at` (the target
+/// simple's dispatch) at `AliasPop` or at drain finalization. `prog`/`target_key`
+/// bind suppression and dispatch marking to the spliced program's target simple;
+/// `finalized` marks records whose rotation is already applied (dummy records
+/// with `target_key == u32::MAX` start finalized).
+#[derive(Clone, Copy)]
+pub(super) struct AliasCovRec {
+    pub(super) args_at: usize,
+    pub(super) entered_at: usize,
+    pub(super) dispatch_at: usize,
+    pub(super) prog: usize,
+    pub(super) target_key: u32,
+    pub(super) wg_from: usize,
+    pub(super) single: bool,
+    pub(super) consumed: bool,
+    /// The target simple alias-expanded into a nested spliced program, so the
+    /// nested dispatch is this record's rotation endpoint too (alias chains).
+    pub(super) chained: bool,
+    pub(super) finalized: bool,
+}
+
 pub(super) struct Vm {
-    frames: KVec<Frame>,
+    pub(super) frames: KVec<Frame>,
     /// The program whose AST ids the running frames hold.
     pub(super) cur: Option<KRc<Program>>,
     /// Set when a frame switched `cur`: `run_vm` re-enters with the new program.
     switched: bool,
+    pub(super) stream_limit: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
     /// Completion specs in registration order (L6b-1 S6): flat alternating
@@ -148,6 +180,12 @@ pub(super) struct Vm {
     pub(super) source_frames: u32,
     pub(super) cur_source: Option<KRc<KBytes>>,
     pub(super) source_tail: KVec<KBytes>,
+    /// Names whose alias expansion is currently running (§4.4 active set).
+    pub(super) alias_active: KVec<KBytes>,
+    /// Per-expansion coverage records, bound to the spliced program and its target
+    /// simple so nested execution cannot consume another expansion's state (B2/B8).
+    pub(super) alias_cov_stack: KVec<AliasCovRec>,
+    pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
     pub pipes: KVec<KChunks>,
@@ -190,6 +228,7 @@ impl Vm {
             frames: KVec::new_in(live),
             cur: None,
             switched: false,
+            stream_limit: false,
             simple: None,
             functions: KMap::new_in(live),
             comps: KVec::new_in(live),
@@ -199,6 +238,9 @@ impl Vm {
             source_frames: 0,
             cur_source: None,
             source_tail: KVec::new_in(live),
+            alias_active: KVec::new_in(live),
+            alias_cov_stack: KVec::new_in(live),
+            saved_source_tails: KVec::new_in(live),
             call_line: 0,
             pipes: KVec::new_in(live),
             redirect_reply: None,
@@ -236,10 +278,12 @@ impl Drop for Vm {
     }
 }
 
-// The nested continuation is inlined on purpose: a boxed payload would instantiate one more
-// `drop_in_place`, and the size gate counts those (§SZ r10).
+// The nested continuation stays inline (§SZ r10: no new drop glue), but only the small
+// wrapper fields ride on the frame; its env, stdin and command-word search live in the saved
+// `ShellState` on `Vm::nested_state`, so `Frame` keeps its pre-nested size and the budgeted
+// frame stack is charged as before (§3.1).
 #[allow(clippy::large_enum_variant)]
-enum Frame {
+pub(super) enum Frame {
     StmtList {
         list: Span,
         index: usize,
@@ -267,31 +311,26 @@ enum Frame {
         pipeline_idx: usize,
         stage_idx: usize,
         input: Option<KChunks>,
-        snapshot: Option<(Env, Option<usize>)>,
+        /// The stage's env copy while it is built; `None` before it starts.
+        snapshot: Option<Env>,
+        /// The pay estimate still owed for the env entry being copied.
+        snapshot_left: Option<usize>,
         in_cond: bool,
     },
     StageEnd(KBox<StageEnd>),
     /// A same-fiber nested command (L9a-2 §3.1): the parked wrapper, its expanded argv and the
-    /// child scope's bookkeeping. The continuation hands the wrapper exactly one status.
+    /// child scope's bookkeeping. The continuation hands the wrapper exactly one status. The
+    /// wrapper's env, stdin and command-word search ride on the saved `ShellState` at the top
+    /// of `Vm::nested_state` once the child scope is entered (phase past `N_INIT`).
     Nested {
         /// The requesting frame, resumed with `Outcome::CommandExit`.
         frame: Option<KBox<dyn CmdFrame>>,
-        /// Owned expanded argv (or script positional args when `script` is true).
+        /// Owned expanded argv (or the script positional args when `script` is set).
         argv: KVec<KBytes>,
-        /// The command word (or script `$0`), kept for its diagnostics.
+        /// The command word (or the script `$0`), kept for its diagnostics.
         name: KBytes,
-        /// Owned script source until `N_INIT` parses it (`None` for argv requests).
-        source: Option<KBytes>,
-        /// The command-word search, resumed across slices while a host resolve answers.
-        search: PathSearch,
-        /// The wrapper's environment, restored on return.
-        env: Option<Env>,
-        /// The wrapper's stdin buffer, held when the nested scope gets an empty stream.
-        stdin: Option<KChunks>,
         /// The wrapper's command I/O bookkeeping, restored on return.
         io: fdio::ParkedIo,
-        /// Status handed back to the wrapper.
-        code: i32,
         /// The nested scope reads an empty stream (`xargs`, `find -exec`), not the wrapper's.
         empty: bool,
         /// `true` once this scope charged `maxExecDepth`.
@@ -301,10 +340,7 @@ enum Frame {
         /// `0` for nested commands, `1` for `bash`, `2` for `sh` script entry.
         script: u8,
         phase: u8,
-        /// Absolute `Fiber::elapsed_ms` deadline for `timeout` (§4.4), if any.
-        deadline: Option<u64>,
-        /// `true` while `vm.pipes` holds `(stdout, stderr)` capture buffers for `timeout`.
-        capture: bool,
+        timeout: NestedTimeout,
     },
     ExecCmd {
         cmd: CmdId,
@@ -316,6 +352,9 @@ enum Frame {
     ProcCleanup { fd: u8, path: KBytes, body: Option<Span> },
     /// `$(<file)` on a host mount, waiting on `vm.host_read`.
     ShorthandRead,
+    /// `read`/`mapfile` streaming a host descriptor, waiting on a `Pending::FdRead`. The job is
+    /// boxed so the 400-byte stream state never widens the budgeted frame stack (§3.1).
+    FdStream(KBox<read_builtin::FdStream>),
     Define {
         def: CmdId,
         remaining: usize,
@@ -348,6 +387,8 @@ enum Frame {
         in_cond: bool,
     },
     SubshellEnd(KBox<SubshellEnd>),
+    ScriptEnd(KBox<ScriptEnd>),
+    ExecEnd,
     Restore {
         undo: OrderedNames<Option<EnvValue>>,
         remaining: Option<usize>,
@@ -357,6 +398,8 @@ enum Frame {
     Func(KBox<scope::FuncFrame>),
     ProgEnd(KBox<program::ProgEnd>),
     SourceLoad(KBox<source_io::SourceLoad>),
+    /// Pushed below an alias expansion's program; pops its name from the active set.
+    AliasPop,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -409,6 +452,20 @@ struct CStyleForState {
     in_cond: bool,
 }
 
+impl Frame {
+    fn is_scope_end(&self) -> bool {
+        matches!(self, Self::SubshellEnd(_) | Self::ScriptEnd(_) | Self::StageEnd(_) | Self::SubstEnd(_) | Self::Nested { .. })
+    }
+}
+
+struct ScriptEnd {
+    parent: SubshellEnd,
+    source: Option<KRc<KBytes>>,
+    call_depth: u64,
+    source_frames: u32,
+    source_tail: KVec<KBytes>,
+}
+
 struct SubshellEnd {
     env: Env,
     state: ShellState,
@@ -428,11 +485,19 @@ struct ShellState {
     cwd: KBytes,
     dirs: KVec<KBytes>,
     pub(super) functions: KMap<KBytes, FuncBody>,
+    alias_active: KVec<KBytes>,
     fds: FdTable,
     traps: Traps,
     last_arg: Option<KRc<KBytes>>,
     /// Locals of the innermost function frame at entry (§4.2).
     cells: usize,
+    /// A nested command's wrapper env, held while the child scope runs (§3.1); `None` for
+    /// subshell, stage and substitution saves.
+    nested_env: Option<Env>,
+    /// The wrapper's stdin buffer, held when the nested scope gets an empty stream (§3.1).
+    nested_stdin: Option<KChunks>,
+    /// The nested command-word search, resumed across slices (§3.1).
+    nested_search: PathSearch,
     /// Script-level VM fields saved by `bash`/`sh` entry (`script_reset == true`).
     script_reset: bool,
     call_depth: u64,
@@ -460,12 +525,37 @@ const N_PRE: u8 = 1;
 const N_LOOK: u8 = 2;
 /// Builtins bash runs after the failed `PATH` search.
 const N_POST: u8 = 3;
-/// Command is running; its one status is read back on return.
-pub(super) const N_DISPATCH: u8 = 4;
-/// Flush `timeout` capture buffers before returning to parent.
+/// The nested target is running and will hand back one status.
+const N_DISPATCH: u8 = 4;
+/// Flush timeout output after restoring the wrapper's scope.
 const N_FLUSH: u8 = 5;
 /// Restore the wrapper's state and resume it.
-pub(super) const N_END: u8 = 6;
+const N_END: u8 = 6;
+/// Terminal phase for a marker that never entered a child scope (a script file that could not
+/// be opened): restore nothing and take nothing from `nested_state`, whose top belongs to the
+/// enclosing shell.
+pub(super) const N_UNENTERED: u8 = 7;
+/// The timeout owner still has a saved scope but must return 124 without firing traps.
+const N_EXPIRED: u8 = 8;
+
+/// Timeout state shares its storage across dispatch and the final output flush.
+#[derive(Clone, Copy)]
+pub(super) enum NestedTimeout {
+    None,
+    // Byte alignment keeps the wrapping deadline from widening the frame stack.
+    Active([u8; 8]),
+    Flush(i32),
+}
+
+impl NestedTimeout {
+    fn captures(self, phase: u8) -> bool {
+        matches!(self, Self::Flush(_)) || (matches!(self, Self::Active(_)) && nested_has_scope(phase))
+    }
+}
+
+fn nested_has_scope(phase: u8) -> bool {
+    !matches!(phase, N_INIT | N_UNENTERED | N_FLUSH)
+}
 
 struct StageEnd {
     env: Env,
@@ -509,10 +599,29 @@ pub(super) struct Simple {
     pub(super) path: PathSearch,
     ev: Option<KBox<WordEval>>,
     pub(super) trace: opts::TraceBuf,
+    /// Alias expansion may apply: argument field boundaries and the coverage length
+    /// at entry (outer hits are truncated when the expansion enters, §4.4).
+    alias_pending: bool,
+    /// The expansion prepared once before redirections; `None` until prepared
+    /// or when the command is not an alias call (§4.4).
+    alias_prep: super::alias::AliasPrep,
+    alias_bounds: KVec<usize>,
+    cov_mark: usize,
+    /// Coverage length at each argument word start (parallel to `alias_bounds`).
+    alias_cov_bounds: KVec<usize>,
+    /// Suppress duplicate `word_glob` hits for arg words from this index (spliced simple).
+    cov_wg_from: usize,
+    /// Spliced program and target-simple word key this simple matched at entry
+    /// (`0`/`u32::MAX` when it owns no alias coverage record).
+    cov_prog: usize,
+    cov_key: u32,
 }
 
 #[derive(Default)]
 pub(super) struct PathSearch {
+    prepared: bool,
+    mode: DispatchMode,
+    query_index: usize,
     started: bool,
     explicit_left: Option<usize>,
     start: usize,
@@ -594,14 +703,13 @@ impl Fiber {
             return false;
         }
         match frame {
-            Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+            Frame::SubshellEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_) => true,
             Frame::StageEnd(e) => !e.abort,
             Frame::FdRestore(_) => match self.vm.frames.last() {
                 Some(Frame::StageEnd(e)) => !e.abort,
                 Some(Frame::SubshellEnd(_) | Frame::BodyCatch) => true,
                 _ => false,
             },
-            Frame::Nested { phase: N_DISPATCH, .. } => true,
             _ => false,
         }
     }
@@ -706,6 +814,7 @@ impl Fiber {
                                 stage_idx: 0,
                                 input: None,
                                 snapshot: None,
+                                snapshot_left: None,
                                 in_cond: in_cond || pipe.negated,
                             })?;
                         } else {
@@ -766,6 +875,7 @@ impl Fiber {
                     stage_idx,
                     input,
                     mut snapshot,
+                    mut snapshot_left,
                     in_cond,
                 } => {
                     let pipe = ast.pipelines[pipeline_idx];
@@ -781,6 +891,7 @@ impl Fiber {
                                 stage_idx,
                                 input,
                                 snapshot,
+                                snapshot_left,
                                 in_cond,
                             })?;
                             return Ok(Some(Step::OutOfFuel));
@@ -793,10 +904,12 @@ impl Fiber {
                         if input.is_some() || has_next {
                             let mut env = Env::new_in(&self.live);
                             env.reserve_entries(self.env.len())?;
-                            snapshot = Some((env, None));
+                            snapshot = Some(env);
+                            snapshot_left = None;
                         }
                     }
-                    if let Some((mut env, mut remaining)) = snapshot {
+                    if let Some(mut env) = snapshot {
+                        let mut remaining = snapshot_left;
                         while let Some((name, entry)) = self.env.entry(env.len()) {
                             let left = remaining.get_or_insert_with(|| {
                                 Self::name_work(name.bytes().len(), env.len(), 2)
@@ -806,7 +919,8 @@ impl Fiber {
                                     pipeline_idx,
                                     stage_idx,
                                     input,
-                                    snapshot: Some((env, remaining)),
+                                    snapshot: Some(env),
+                                    snapshot_left: remaining,
                                     in_cond,
                                 })?;
                                 return Ok(Some(Step::OutOfFuel));
@@ -841,6 +955,10 @@ impl Fiber {
                     }
                 }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
+                Frame::AliasPop => {
+                    self.alias_cov_finish();
+                    drop(self.vm.alias_active.pop());
+                }
                 frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
                 | Frame::ShorthandRead | Frame::Define { .. }) => {
                     if let Some(step) = self.step_cold_io(program, frame)? { return Ok(Some(step)); }
@@ -895,6 +1013,7 @@ impl Fiber {
                             stage_idx,
                             input: Some(input),
                             snapshot: None,
+                            snapshot_left: None,
                             in_cond,
                         })?;
                     }
@@ -931,6 +1050,8 @@ impl Fiber {
                     let Command::Simple(scmd) = ast.commands[cmd_id.0 as usize] else {
                         unreachable!();
                     };
+                    self.vm.call_line = scmd.line;
+                    self.current_line = scmd.line;
                     let mut simple = self.vm.simple.take().unwrap_or_else(|| Simple {
                         entered: false,
                         assign_idx: 0,
@@ -951,6 +1072,14 @@ impl Fiber {
                         path: PathSearch::default(),
                         ev: None,
                         trace: opts::TraceBuf::new(&self.live),
+                        alias_pending: false,
+                        alias_prep: super::alias::AliasPrep::Idle,
+                        alias_bounds: KVec::new_in(&self.live),
+                        cov_mark: 0,
+                        alias_cov_bounds: KVec::new_in(&self.live),
+                        cov_wg_from: usize::MAX,
+                        cov_prog: 0,
+                        cov_key: u32::MAX,
                     });
                     let flow = match self.simple(program, scmd, &mut simple) {
                         Ok(Some(flow)) => flow,
@@ -1299,6 +1428,12 @@ impl Fiber {
                 }
                 Frame::Case(st) => return self.step_case(program, st),
                 Frame::Conditional(st) => return self.step_conditional(program, st),
+                Frame::ScriptEnd(saved) => self.restore_script(saved),
+                Frame::ExecEnd => {
+                    self.traps = Traps::new_in(&self.live);
+                    if matches!(self.unwind_scope_exit()?, Flow::Exit) { self.vm.exit_script = true; }
+                    return Ok(None);
+                }
                 Frame::SubshellEnd(saved) => {
                     let SubshellEnd { env, state, comps, comp_default, .. } = KBox::into_inner(saved);
                     self.env = env;
@@ -1470,7 +1605,7 @@ impl Fiber {
                     return Ok(());
                 }
                 let parent_in_loop = self.vm.frames.iter().rev()
-                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
+                    .take_while(|f| !f.is_scope_end())
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
                 self.push_subshell_end(parent_in_loop)?;
                 self.vm.frames.try_push(Frame::BodyCatch)?;
@@ -1612,6 +1747,10 @@ impl Fiber {
         for (k, v) in self.vm.functions.iter() {
             functions.try_insert(bytes_in(k, &self.live)?, v.clone())?;
         }
+        let mut alias_active = KVec::with_capacity_in(self.vm.alias_active.len(), &self.live)?;
+        for n in self.vm.alias_active.iter() {
+            alias_active.try_push(bytes_in(n, &self.live)?)?;
+        }
         let dirs = self.clone_bytes(&self.dirs)?;
         let state = ShellState {
             arrays: self.arrays.try_clone_in(&self.live)?,
@@ -1622,10 +1761,14 @@ impl Fiber {
             cwd: bytes_in(&self.cwd, &self.live)?,
             dirs,
             functions,
+            alias_active,
             fds: self.fds.try_clone_in(&self.live)?,
             traps: self.traps.enter_subshell(&self.live)?,
             last_arg: self.last_arg.clone(),
             cells: self.frame_cells(),
+            nested_env: None,
+            nested_stdin: None,
+            nested_search: PathSearch::default(),
             script_reset: false,
             call_depth: 0,
             source_depth: 0,
@@ -1649,7 +1792,7 @@ impl Fiber {
         for b in self.dirs.iter().chain(self.params.iter()) {
             cost = cost.wrapping_add(bytes(b));
         }
-        cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64);
+        cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len() + self.vm.alias_active.len()) as u64);
         cost = cost.wrapping_add(self.traps.state_cost());
         for (n, e) in self.env.iter() {
             cost = cost.wrapping_add(bytes(n.bytes()).wrapping_add((e.value.len() / BYTE_CHUNK) as u64));
@@ -1681,6 +1824,7 @@ impl Fiber {
         self.cwd = s.cwd;
         self.dirs = s.dirs;
         self.vm.functions = s.functions;
+        self.vm.alias_active = s.alias_active;
         self.fds = s.fds;
         self.traps = s.traps;
         self.last_arg = s.last_arg;
@@ -1901,7 +2045,27 @@ impl Fiber {
         let ast = &program.ast;
         let has_command = scmd.name.is_some();
         if !s.entered {
-            self.hit("bash:cmd:SimpleCommand")?;
+            s.cov_mark = self.coverage.len();
+            s.cov_wg_from = usize::MAX;
+            s.cov_prog = 0;
+            s.cov_key = u32::MAX;
+            let mut skip_hit = false;
+            if let Some(key) = scmd.name.map(|w| w.0) {
+                let prog = program as *const Program as usize;
+                for rec in self.vm.alias_cov_stack.as_mut_slice().iter_mut().rev() {
+                    if rec.prog == prog && rec.target_key == key && !rec.consumed {
+                        rec.consumed = true;
+                        s.cov_wg_from = rec.wg_from;
+                        s.cov_prog = prog;
+                        s.cov_key = key;
+                        skip_hit = rec.single;
+                        break;
+                    }
+                }
+            }
+            if !skip_hit {
+                self.hit("bash:cmd:SimpleCommand")?;
+            }
             s.entered = true;
             self.vm.last_subst_exit = None;
         }
@@ -1916,8 +2080,13 @@ impl Fiber {
             return Ok(Some(Flow::Next));
         };
 
-        if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
-            return self.simple_literal_assign(ast, builtin, scmd, s);
+        if !s.name_done {
+            s.alias_pending = self.alias_pending(ast, cmd_word)?;
+        }
+        if !s.alias_pending {
+            if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
+                return self.simple_literal_assign(ast, builtin, scmd, s);
+            }
         }
 
         if !s.name_done {
@@ -1939,9 +2108,17 @@ impl Fiber {
 
         let arg_words = &ast.word_lists[scmd.args.range()];
         while s.arg_idx < arg_words.len() {
+            if s.alias_pending && s.alias_bounds.len() == s.arg_idx {
+                let at = s.args.len();
+                s.alias_bounds.try_push(at)?;
+                let cov_at = self.coverage.len();
+                s.alias_cov_bounds.try_push(cov_at)?;
+            }
             let word = arg_words[s.arg_idx];
             if word_has_brace(ast, word) {
-                self.hit("bash:expansion:word_glob")?;
+                if s.arg_idx < s.cov_wg_from {
+                    self.hit("bash:expansion:word_glob")?;
+                }
                 self.expand_brace_word_args(ast, word, &mut s.args)?;
                 s.arg_idx += 1;
                 continue;
@@ -1953,8 +2130,10 @@ impl Fiber {
                 s.arg_idx += 1;
                 continue;
             }
-            if s.arg.is_none() {
+            if s.arg.is_none() && s.arg_idx < s.cov_wg_from {
                 self.hit("bash:expansion:word_glob")?;
+            }
+            if s.arg.is_none() {
                 let (split, positional) = self.expander(program).splitting(word);
                 if split && !positional {
                     self.hit("bash:expansion:word_split")?;
@@ -1967,6 +2146,12 @@ impl Fiber {
             }
             s.arg = None;
             s.arg_idx += 1;
+        }
+        if s.alias_pending && s.alias_bounds.len() == arg_words.len() {
+            let at = s.args.len();
+            s.alias_bounds.try_push(at)?;
+            let cov_at = self.coverage.len();
+            s.alias_cov_bounds.try_push(cov_at)?;
         }
 
         if !s.dispatch_ready {
@@ -1996,13 +2181,33 @@ impl Fiber {
                 s.name = Some(s.args.remove(0));
             }
             s.dispatch_ready = true;
+            if s.alias_pending {
+                // Expand the alias once, before redirections and the fast path: the stored
+                // outcome drives the policy, Step 6 and dispatch, so the alias table is
+                // never re-read after redirection setup (§4.4).
+                let name = s.name.as_deref().unwrap_or_default();
+                match self.prepare_alias(ast, cmd_word, name, &s.args, &s.alias_bounds, arg_words)? {
+                    super::alias::AliasPrepOutcome::Aborted => return Ok(Some(Flow::Next)),
+                    super::alias::AliasPrepOutcome::NotAlias => {}
+                    super::alias::AliasPrepOutcome::Prep(prep) => s.alias_prep = prep,
+                }
+            }
             if !scmd.redirs.is_empty() {
-                let policy = if is_redir_exec(s.name.as_deref(), &s.args) { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
+                // An entered `exec` alias wins dispatch over the builtin (§4.4): the redirection wraps
+                // the aliased command and stays scoped instead of persisting on the shell. A rejected
+                // expansion still runs the builtin, whose redirections are persistent.
+                let entered = matches!(s.alias_prep, super::alias::AliasPrep::Entered(_));
+                let exec_builtin = self.unshadowed_exec(s.name.as_deref()) || is_redir_exec(s.name.as_deref(), &s.args);
+                let persistent = exec_builtin && !entered;
+                let policy = if persistent { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
                 self.vm.redir_req = Some((scmd.redirs, policy));
                 return Ok(None);
             }
         }
-        if is_redir_exec(s.name.as_deref(), &s.args) {
+        // Step 6: redirection-only `exec` is the POSIX special builtin, ahead of any `exec` function.
+        // An entered alias of that name wins dispatch and runs in its place (§4.4); a rejected
+        // alias leaves the fast path to the builtin.
+        if !matches!(s.alias_prep, super::alias::AliasPrep::Entered(_)) && is_redir_exec(s.name.as_deref(), &s.args) {
             self.last_exit = 0;
             return Ok(Some(Flow::Next));
         }
@@ -2011,7 +2216,7 @@ impl Fiber {
         let name = s.name.as_ref().expect("command word expanded");
         let last_arg = s.args.last().unwrap_or(name);
         s.last_arg
-            .try_reserve_exact(last_arg.len() - s.last_arg.len())?;
+            .try_reserve_exact(last_arg.len().saturating_sub(s.last_arg.len()))?;
         while s.last_arg.len() < last_arg.len() {
             if !self.tick() {
                 return Ok(None);
@@ -2022,6 +2227,14 @@ impl Fiber {
             )?;
         }
         self.vm.call_line = scmd.line;
+        if let super::alias::AliasPrep::Entered(entered) = core::mem::replace(&mut s.alias_prep, super::alias::AliasPrep::Idle) {
+            self.enter_alias(entered, cmd_word.0, s.cov_mark, &s.alias_bounds, &s.alias_cov_bounds, &s.args, arg_words.len())?;
+            return Ok(Some(Flow::Next));
+        }
+        if s.cov_wg_from != usize::MAX {
+            self.alias_mark_dispatch(s);
+        }
+        let name = s.name.as_mut().expect("command word expanded");
         self.dispatch(name, &mut s.args, &mut s.last_arg, &mut s.path)
     }
 
@@ -2039,73 +2252,120 @@ impl Fiber {
         self.last_exit = self.finish_cmd_io(self.last_exit); Ok(Some(Flow::Next))
     }
 
+    /// `exec` reaching the wrapper dispatcher: POSIX mode, or no `exec` function shadows the builtin.
+    fn unshadowed_exec(&self, name: Option<&[u8]>) -> bool {
+        name == Some(b"exec") && (self.opts.posix || !self.vm.functions.contains_key(b"exec".as_slice()))
+    }
+
+    #[inline(never)]
     fn dispatch(
         &mut self,
-        name: &[u8],
+        name: &mut KBytes,
         args: &mut KVec<KBytes>,
         last_arg: &mut KBytes,
         search: &mut PathSearch,
     ) -> Result<Option<Flow>, Fail> {
-        search.local_only = name
-            .rsplit(|&c| c == b'/')
-            .next()
-            .is_some_and(|base| matches!(base, [b'_', b'_', ..]));
+        if !search.prepared {
+            self.peel_wrappers(name, args, &mut search.mode)?;
+            search.prepared = true;
+        }
+        if search.mode.query != 0 {
+            let flow = self.query_command(args, search)?;
+            if matches!(flow, Some(Flow::Next)) {
+                self.finish_dispatch(args, last_arg)?;
+                if search.mode.exec_replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
+            }
+            return Ok(flow);
+        }
+        let replace = search.mode.exec_replace;
+        let only = search.mode.builtin_only;
+        let skip = search.mode.skip_functions;
+        if search.mode.no_operand {
+            self.finish_dispatch(args, last_arg)?;
+            self.last_exit = 0;
+            if replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
+            return Ok(Some(Flow::Next));
+        }
+        search.local_only = name.rsplit(|&c| c == b'/').next().is_some_and(|base| base.starts_with(b"__"));
         if !search.started {
-            if search.explicit_left.is_some() || name.contains(&b'/') {
+            if !only && (search.explicit_left.is_some() || name.contains(&b'/')) {
                 let left = search.explicit_left.get_or_insert_with(|| {
                     name.len() + if name.starts_with(b"/") { 0 } else { self.cwd.len() }
                 });
-                if !self.pay_bytes(left) {
-                    return Ok(None);
-                }
+                if !self.pay_bytes(left) { return Ok(None); }
                 let path = self.resolve_path(&self.cwd, name)?;
-                return self.explicit_path(name, &path, search, args, last_arg);
+                return self.explicit_path(name, path, search, args, last_arg);
             }
             let bid = builtins::lookup(name);
             if let Some(id) = bid {
-                if self.shell.coverage {
-                    self.hit_coverage_id(builtins::cov_id(id))?;
-                }
+                if self.shell.coverage { self.hit_coverage_id(builtins::cov_id(id))?; }
                 if builtins::is_pre(id, self.opts.posix) {
-                    if let Some(flow) = self.dispatch_builtin(id, name, args, last_arg)? {
+                    if let Some(flow) = self.dispatch_wrapped_builtin(replace, id, name, args, last_arg)? {
                         return Ok(Some(flow));
                     }
                 }
             }
-            if !self.vm.functions.is_empty() {
-                if let Some(flow) = self.try_call_function(name, args, last_arg)? {
-                    return Ok(Some(flow));
-                }
+            if !skip && !self.vm.functions.is_empty() {
+                if let Some(flow) = self.try_call_function(name, args, last_arg)? { return Ok(Some(flow)); }
             }
             if let Some(id) = bid.filter(|&id| builtins::is_post(id, self.opts.posix)) {
-                if let Some(flow) = self.dispatch_builtin(id, name, args, last_arg)? {
+                if let Some(flow) = self.dispatch_wrapped_builtin(replace, id, name, args, last_arg)? {
                     return Ok(Some(flow));
                 }
             }
+            if only || (replace && bid.is_some()) {
+                let args = self.finish_dispatch(args, last_arg)?;
+                if matches!(name.as_slice(), b"echo" | b"printf" | b"pwd") {
+                    if let Some(spec) = self.shell.command(name) {
+                        return self.invoke_resolved(replace, Dispatch::Kernel(spec), name, args, None).map(Some);
+                    }
+                }
+                if only && bid.is_none() {
+                    self.diag(&[b"builtin: ", name, b": not a shell builtin"], 1)?;
+                } else {
+                    self.command_error(name, b"command not found", 127)?;
+                }
+                // `builtin` resolved and ran: its status replaces the scope (§5.8.1 Case A/C), so
+                // the failure is not an `exec` resolution failure and the traps do not fire.
+                if replace && only {
+                    self.vm.frames.try_push(Frame::ExecEnd)?;
+                    return Ok(Some(Flow::Next));
+                }
+                return self.exec_resolution_failure(replace).map(Some);
+            }
         }
-        let Some(found) = self.find_command(name, search)? else {
-            return Ok(None);
-        };
-        let command = match found {
-            Find::Suspend(path) => return self.emit_resolve(path),
-            Find::Ready(command) => command,
+        let command = match self.find_command(name, search)? {
+            None => return Ok(None),
+            Some(Find::Suspend(path)) => return self.emit_resolve(path),
+            Some(Find::Ready(command)) => command,
         };
         let args = self.finish_dispatch(args, last_arg)?;
         if let Some(command) = command {
-            return self.invoke(command, name, args).map(Some);
+            return self.invoke_resolved(replace, command, name, args, search.resolve_cache.take().map(|(path, _)| path)).map(Some);
         }
         #[cfg(feature = "test-commands")]
-        if name.starts_with(b"__") {
+        if !replace && name.starts_with(b"__") {
             let mut borrowed = KVec::new_in(&self.live);
-            for arg in args.iter() {
-                borrowed.try_push(arg.as_slice())?;
-            }
-            if let Some(flow) = self.exec_test(name, &borrowed) {
-                return Ok(Some(flow));
-            }
+            for arg in args.iter() { borrowed.try_push(arg.as_slice())?; }
+            if let Some(flow) = self.exec_test(name, &borrowed) { return Ok(Some(flow)); }
         }
         self.command_error(name, b"command not found", 127)?;
-        Ok(Some(Flow::Next))
+        self.exec_resolution_failure(replace).map(Some)
+    }
+
+    #[inline(never)]
+    fn dispatch_wrapped_builtin(
+        &mut self, replace: bool, id: u8, name: &[u8], args: &mut KVec<KBytes>, last_arg: &mut KBytes,
+    ) -> Result<Option<Flow>, Fail> {
+        if replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
+        let flow = if matches!(name, b"read" | b"mapfile" | b"readarray") {
+            let args = self.finish_dispatch(args, last_arg)?;
+            self.run_builtin_io(name, &args)?
+        } else {
+            self.dispatch_builtin(id, name, args, last_arg)?
+        };
+        if replace && flow.is_none() { self.vm.frames.pop(); }
+        Ok(flow)
     }
 
     /// Expands one argument word through the mutating L4 path: brace words branch first,
@@ -2314,7 +2574,9 @@ impl Fiber {
                 gi += 2;
                 continue;
             }
-            self.hit("bash:expansion:word_glob")?;
+            if words.is_some() {
+                self.hit("bash:expansion:word_glob")?;
+            }
             match (pre.get_mut(gi).and_then(Option::take), words) {
                 (Some(done), _) => vals = done,
                 (None, Some(words)) => self.expand_mut_arg(ast, words[gi], &mut vals)?,
@@ -2360,6 +2622,8 @@ impl Fiber {
                 }
             }
             b"test" => return self.exec_test_builtin(args, false).map(Some),
+            b"alias" => return self.exec_alias(args).map(|()| Some(Flow::Next)),
+            b"unalias" => return self.exec_unalias(args).map(|()| Some(Flow::Next)),
             b"let" => return self.exec_let_builtin(args).map(Some),
             b"getopts" => return self.exec_getopts_builtin(args).map(Some),
             b"history" => return self.exec_history_builtin(args).map(|()| Some(Flow::Next)),
@@ -2390,6 +2654,11 @@ impl Fiber {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
             b"unset" => return self.exec_unset(args).map(|()| Some(Flow::Next)),
+            b"read" | b"mapfile" | b"readarray" => {
+                let result = self.exec_stream_input(name, args);
+                self.vm.stream_limit = result.as_ref().is_err_and(|fail| fail.is_limit());
+                return result.map(Some);
+            }
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
             b"return" => return self.exec_return(args).map(Some),
@@ -2417,7 +2686,7 @@ impl Fiber {
         if !s.dispatch_ready {
             s.dispatch_ready = true;
             if self.shell.coverage {
-                for &w in words {
+                for (wi, &w) in words.iter().enumerate() {
                     let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
                     let is_assign = matches!(
                         parts.first(),
@@ -2427,9 +2696,12 @@ impl Fiber {
                                 identifier(lhs.strip_suffix(b"+").unwrap_or(lhs))
                             })
                     );
-                    if !is_assign {
+                    if !is_assign && wi < s.cov_wg_from {
                         self.hit("bash:expansion:word_glob")?;
                     }
+                }
+                if s.cov_wg_from != usize::MAX {
+                    self.alias_mark_dispatch(s);
                 }
                 self.hit_builtin(builtin)?;
             }
@@ -2754,7 +3026,7 @@ impl Fiber {
                     parent_in_loop = s.parent_in_loop;
                     break;
                 }
-                Frame::SubstEnd(_) | Frame::Nested { .. } => break,
+                Frame::SubstEnd(_) | Frame::ScriptEnd(_) | Frame::Nested { .. } => break,
                 Frame::ProgEnd(pe) if matches!(pe.kind, program::ProgKind::Trap { .. }) => break,
                 _ => {}
             }
@@ -2782,7 +3054,7 @@ impl Fiber {
             let code = if is_continue || args.len() > 1 { 1 } else { 128 };
             if args.len() == 1 { self.diag(&[name, &args[0], b": numeric argument required"], code)?; }
             else { self.diag(&[name, b"too many arguments"], code)?; }
-            if self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::Nested { .. })) {
+            if self.vm.frames.iter().any(Frame::is_scope_end) {
                 return self.unwind_scope_exit();
             }
             self.vm.early_exit = true;
@@ -2834,7 +3106,7 @@ impl Fiber {
                 undo.try_push(Frame::StageEnd(end))?;
             }
             Frame::Restore { .. } | Frame::FdRestore(_) | Frame::BareFdEnd(_)
-            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) => {
+            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) | Frame::AliasPop => {
                 trap_exec::mark_trap_unwind(&mut frame);
                 undo.try_push(frame)?;
             }
@@ -2862,7 +3134,7 @@ impl Fiber {
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             let stop = match &frame {
-                Frame::Func(_) | Frame::Nested { .. } | Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+                Frame::Func(_) | Frame::Nested { .. } | Frame::SubshellEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_) => true,
                 Frame::ProgEnd(pe) => matches!(pe.kind, program::ProgKind::Source { .. }),
                 _ => false,
             };
@@ -2913,11 +3185,12 @@ impl Fiber {
                     break;
                 }
                 Frame::Restore { .. } | Frame::FdRestore(_) | Frame::SetLastArg(_) | Frame::ProcCleanup { .. }
-                | Frame::Func(_) | Frame::ProgEnd(_) => {
+                | Frame::Func(_) | Frame::ProgEnd(_) | Frame::AliasPop => {
                     trap_exec::mark_trap_unwind(&mut frame);
                     undo.try_push(frame)?;
                 }
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::Nested { .. } => {
+                Frame::ExecEnd => self.traps = Traps::new_in(&self.live),
+                _ if frame.is_scope_end() => {
                     self.vm.frames.try_push(frame)?;
                     flow = Flow::Next;
                     break;
@@ -2936,6 +3209,231 @@ impl Fiber {
             self.vm.frames.try_push(frame)?;
         }
         Ok(flow)
+    }
+
+    fn alias_is_body(frame: &Frame) -> bool {
+        matches!(frame, Frame::BodyCatch | Frame::Loop { phase: LoopPhase::AfterBody, .. })
+            || matches!(frame, Frame::ForLoop(fl) if fl.ran_body)
+            || matches!(frame, Frame::CStyleFor(cf) if cf.phase == CForPhase::AfterBody)
+    }
+
+    /// Malformed alias expansion (B3): scans past substitution/stage frames for a
+    /// containing site (compound body, subshell, function, eval/source program).
+    /// Contained sites write the diagnostic (bare, `bash: eval:`, or the source
+    /// name prefix) and unwind to that same site with status 1; otherwise
+    /// returns the fatal `SyntaxFatal` for the caller to raise.
+    #[inline(never)]
+    pub(super) fn alias_syntax_abort(&mut self, bare: &[u8]) -> Result<Option<Fail>, Fail> {
+        let mut mode = 0u8; // 0 fatal, 1 bare, 2 eval, 3 source
+        let mut target = 0u8; // 1 body, 2 program, 3 subshell, 4 function
+        for frame in self.vm.frames.iter().rev() {
+            match frame {
+                f if Self::alias_is_body(f) => {
+                    mode = 1;
+                    target = 1;
+                    break;
+                }
+                Frame::SubshellEnd(_) => {
+                    mode = 1;
+                    target = 3;
+                    break;
+                }
+                Frame::Func(_) => {
+                    mode = 1;
+                    target = 4;
+                    break;
+                }
+                Frame::ProgEnd(pe) => {
+                    mode = match &pe.kind {
+                        program::ProgKind::Eval | program::ProgKind::Script => 2,
+                        program::ProgKind::Source { .. } => 3,
+                        program::ProgKind::Trap { .. } => 1,
+                    };
+                    target = 2;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if mode == 0 {
+            return Ok(Some(Fail::SyntaxFatal(crate::util::bytes_in(bare, &self.live)?)));
+        }
+        let mut msg = KBytes::with_capacity_in(bare.len() + 40, &self.live)?;
+        match mode {
+            2 => msg.try_extend_from_slice(b"bash: eval: ")?,
+            3 => {
+                if let Some(src) = self.vm.cur_source.as_deref() {
+                    msg.try_extend_from_slice(b"bash: ")?;
+                    msg.try_extend_from_slice(src)?;
+                    msg.try_extend_from_slice(b": ")?;
+                }
+            }
+            _ => {}
+        }
+        msg.try_extend_from_slice(bare)?;
+        msg.try_push(b'\n')?;
+        self.write_out(Chan::Stderr, &msg)?;
+        self.last_exit = 1;
+        // Unwind to the one containment target selected above, crossing any
+        // substitution or subshell frames in between: their saved shell state
+        // is restored inline (as `unwind_scopes` does) so the outer shell
+        // resumes at the target with its own variables and status 1.
+        let mut undo = KVec::new_in(&self.live);
+        while let Some(frame) = self.vm.frames.pop() {
+            match frame {
+                f if target == 1 && Self::alias_is_body(&f) => break,
+                Frame::ProgEnd(_) if target == 2 => {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                Frame::SubshellEnd(_) if target == 3 => {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                Frame::Func(_) if target == 4 => {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                Frame::SubstEnd(end) => {
+                    let SubstEnd { env, state, kind } = KBox::into_inner(end);
+                    self.env = env;
+                    self.restore_state(state);
+                    if !matches!(kind, subst::SubstKind::Consumer(_)) {
+                        drop(self.vm.pipes.pop());
+                        self.vm.subst_depth = self.vm.subst_depth.saturating_sub(1);
+                    }
+                }
+                Frame::SubshellEnd(saved) => {
+                    let SubshellEnd { env, state, .. } = KBox::into_inner(saved);
+                    self.env = env;
+                    self.restore_state(state);
+                }
+                frame => Self::keep_undo(frame, &mut undo)?,
+            }
+        }
+        while let Some(frame) = undo.pop() {
+            self.vm.frames.try_push(frame)?;
+        }
+        self.vm.switched = true;
+        Ok(None)
+    }
+
+    /// Records the target simple's dispatch point on its own expansion record (B8).
+    /// Consumed ancestors whose target simple alias-expanded into this dispatch
+    /// share the endpoint: their spliced chain dispatches here (alias chains).
+    /// Propagation stops at the first ancestor that is not chained to the
+    /// dispatching expansion (a mixed single/multi-statement chain reaches its
+    /// own target later, so an intermediate dispatch must not set its endpoint).
+    fn alias_mark_dispatch(&mut self, s: &Simple) {
+        if s.cov_key == u32::MAX {
+            return;
+        }
+        let at = self.coverage.len();
+        let stack = self.vm.alias_cov_stack.as_mut_slice();
+        let mut idx = stack.len();
+        while idx > 0 {
+            idx -= 1;
+            if stack[idx].prog == s.cov_prog && stack[idx].target_key == s.cov_key {
+                stack[idx].dispatch_at = at;
+                while idx > 0 {
+                    idx -= 1;
+                    if !stack[idx].chained {
+                        break;
+                    }
+                    if stack[idx].dispatch_at == 0 {
+                        stack[idx].dispatch_at = at;
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    /// Rotates `[args_at, disp)` left by the outer argument block so the spliced
+    /// hits precede it (shared by `AliasPop` finish and drain finalization).
+    pub(super) fn rotate_coverage(&mut self, args_at: usize, entered_at: usize, disp: usize) {
+        if entered_at <= args_at || disp <= entered_at {
+            return;
+        }
+        if let Some(seg) = self.coverage.as_mut_slice().get_mut(args_at..disp) {
+            let mid = entered_at - args_at;
+            seg[..mid].reverse();
+            seg[mid..].reverse();
+            seg.reverse();
+        }
+    }
+
+    /// Finalizes every pending record whose target already dispatched, innermost
+    /// first, so a drain never publishes a segment before its final order (B7)
+    /// and an early finish discarding the VM keeps that same order.
+    pub(super) fn finish_coverage_reorders(&mut self) {
+        let len = self.coverage.len();
+        let mut idx = self.vm.alias_cov_stack.len();
+        while idx > 0 {
+            idx -= 1;
+            let rec = self.vm.alias_cov_stack.as_slice()[idx];
+            if !rec.finalized && rec.dispatch_at > rec.entered_at && rec.dispatch_at <= len {
+                self.rotate_coverage(rec.args_at, rec.entered_at, rec.dispatch_at);
+                self.vm.alias_cov_stack.as_mut_slice()[idx].finalized = true;
+            }
+        }
+    }
+
+    /// First coverage index that may be published now: pending (unfinalized)
+    /// reorder segments and suspended alias-candidate simples hold back every
+    /// hit from their segment start until their ordering is final (B7).
+    /// Bounded by the memory budget like the coverage buffer itself.
+    pub(crate) fn coverage_barrier(&self) -> usize {
+        let mut barrier = self.coverage.len();
+        for rec in self.vm.alias_cov_stack.as_slice() {
+            if !rec.finalized {
+                barrier = barrier.min(rec.args_at);
+            }
+        }
+        if let Some(s) = self.vm.simple.as_ref() {
+            if s.alias_pending || !s.name_done {
+                barrier = barrier.min(s.cov_mark);
+            }
+        }
+        for frame in self.vm.frames.as_slice() {
+            if let Frame::SimpleResume(_, s) = frame {
+                if s.alias_pending || !s.name_done {
+                    barrier = barrier.min(s.cov_mark);
+                }
+            }
+        }
+        barrier
+    }
+
+    /// Keeps every coverage index consistent after the host drains the first
+    /// `n` hits (B7): completed alias reorders rotate into final order before
+    /// any prefix is published, then pending indices and suspended simples
+    /// (`vm.simple`, `SimpleResume` frames) shift by `n`. The host only drains
+    /// up to `coverage_barrier`, so pending segment indices shift exactly.
+    pub(crate) fn shift_coverage_indices(&mut self, n: usize) {
+        self.finish_coverage_reorders();
+        if n == 0 {
+            return;
+        }
+        for rec in self.vm.alias_cov_stack.as_mut_slice() {
+            rec.args_at = rec.args_at.saturating_sub(n);
+            rec.entered_at = rec.entered_at.saturating_sub(n);
+            rec.dispatch_at = rec.dispatch_at.saturating_sub(n);
+        }
+        if let Some(s) = self.vm.simple.as_mut() {
+            s.cov_mark = s.cov_mark.saturating_sub(n);
+            for b in s.alias_cov_bounds.as_mut_slice() {
+                *b = b.saturating_sub(n);
+            }
+        }
+        for frame in self.vm.frames.as_mut_slice() {
+            if let Frame::SimpleResume(_, s) = frame {
+                s.cov_mark = s.cov_mark.saturating_sub(n);
+                for b in s.alias_cov_bounds.as_mut_slice() {
+                    *b = b.saturating_sub(n);
+                }
+            }
+        }
     }
 
     pub(super) fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
@@ -2989,7 +3487,16 @@ impl Fiber {
         Ok(core::mem::replace(args, KVec::new_in(&self.live)))
     }
 
-    fn invoke(&mut self, command: Dispatch, name: &[u8], args: KVec<KBytes>) -> Result<Flow, Fail> {
+    #[inline(never)]
+    fn invoke_resolved(&mut self, replace: bool, command: Dispatch, name: &[u8], args: KVec<KBytes>, path: Option<KBytes>) -> Result<Flow, Fail> {
+        if replace {
+            if matches!(command, Dispatch::Custom) && !self.shell.granted(G_CUSTOM) {
+                self.last_exit = 126;
+                self.write_out(Chan::Stderr, b"bash: permission denied\n")?;
+                return self.exec_resolution_failure(true);
+            }
+            self.vm.frames.try_push(Frame::ExecEnd)?;
+        }
         match command {
             Dispatch::Custom => self.custom_call(name, args),
             Dispatch::Kernel(spec) => {
@@ -3008,8 +3515,9 @@ impl Fiber {
                 self.invoke_kernel_cmd(spec, args)
             }
             Dispatch::Script => {
-                self.command_error(name, b"command not found", 127)?;
-                Ok(Flow::Next)
+                let path = path.ok_or(Fail::Mem(MemError::Ceiling))?;
+                let display = if name.contains(&b'/') { name } else { &path };
+                self.exec_script(bytes_in(display, &self.live)?, path, args)
             }
         }
     }
@@ -3093,12 +3601,12 @@ impl Fiber {
     fn explicit_path(
         &mut self,
         original: &[u8],
-        path: &[u8],
+        path: KBytes,
         search: &mut PathSearch,
         args: &mut KVec<KBytes>,
         last_arg: &mut KBytes,
     ) -> Result<Option<Flow>, Fail> {
-        let outcome = match self.stat_lookup(search, path)? {
+        let outcome = match self.stat_lookup(search, &path)? {
             Lookup::Ready(outcome) => outcome,
             Lookup::Suspend(path) => return self.emit_resolve(path),
         };
@@ -3106,18 +3614,13 @@ impl Fiber {
         match outcome {
             ResolveOutcome::File(mode) => {
                 let base = path.rsplit(|&c| c == b'/').next().unwrap_or_default();
-                if let Some(command) = self.file_dispatch(path, base, mode) {
-                    return self
-                        .invoke(
-                            command,
-                            if matches!(command, Dispatch::Script) {
-                                original
-                            } else {
-                                base
-                            },
-                            args,
-                        )
-                        .map(Some);
+                if let Some(command) = self.file_dispatch(&path, base, mode) {
+                    let replace = search.mode.exec_replace;
+                    return if matches!(command, Dispatch::Script) {
+                        self.invoke_resolved(replace, command, original, args, Some(path))
+                    } else {
+                        self.invoke_resolved(replace, command, base, args, None)
+                    }.map(Some);
                 }
                 self.command_error(original, b"Permission denied", 126)?;
             }
@@ -3128,7 +3631,7 @@ impl Fiber {
                 self.command_error(original, b"Permission denied", 126)?
             }
         }
-        Ok(Some(Flow::Next))
+        self.exec_resolution_failure(search.mode.exec_replace).map(Some)
     }
 
     fn resolve_path(&self, cwd: &[u8], name: &[u8]) -> Result<KBytes, Fail> {
@@ -3146,7 +3649,7 @@ impl Fiber {
         if name.is_empty() {
             return Ok(Some(Find::Ready(None)));
         }
-        if !search.started {
+        if !search.started && !search.mode.default_path && search.mode.query == 0 {
             let recorded: Option<KBytes> = self
                 .shell
                 .paths
@@ -3160,6 +3663,7 @@ impl Fiber {
                     Lookup::Ready(outcome) => {
                         search.started = true;
                         if let Some(command) = self.lookup_outcome(&path, name, outcome) {
+                            search.resolve_cache = Some((path, outcome));
                             return Ok(Some(Find::Ready(Some(command))));
                         }
                         self.shell.paths.borrow_mut().remove(name);
@@ -3169,10 +3673,10 @@ impl Fiber {
                 None => search.started = true,
             }
         }
-        let path = self
-            .env
-            .get(b"PATH")
-            .map_or(b"/usr/bin:/bin".as_slice(), |e| &e.value);
+        search.started = true;
+        let path = if search.mode.default_path { b"/usr/bin:/bin" } else {
+            self.env.get(b"PATH").map_or(b"/usr/bin:/bin".as_slice(), |e| &e.value)
+        };
         loop {
             if let Some((dir, left)) = &mut search.candidate {
                 if !self.pay_bytes(left) {
@@ -3184,10 +3688,10 @@ impl Fiber {
                     Lookup::Ready(outcome) => {
                         search.candidate = None;
                         if let Some(command) = self.lookup_outcome(&resolved, name, outcome) {
-                            self.shell
-                                .paths
-                                .borrow_mut()
-                                .try_insert(bytes_in(name, &self.shell.meta)?, resolved)?;
+                            if !search.mode.default_path && search.mode.query == 0 {
+                                self.shell.paths.borrow_mut().try_insert(bytes_in(name, &self.shell.meta)?, bytes_in(&resolved, &self.shell.meta)?)?;
+                            }
+                            search.resolve_cache = Some((resolved, outcome));
                             return Ok(Some(Find::Ready(Some(command))));
                         }
                     }
@@ -3227,6 +3731,7 @@ impl Fiber {
         }
         match self.stat_lookup(search, b"/usr/bin")? {
             Lookup::Ready(ResolveOutcome::Missing) => {
+                search.resolve_cache = None;
                 Ok(Some(Find::Ready(self.active_command(name))))
             }
             Lookup::Ready(_) => Ok(Some(Find::Ready(None))),
@@ -3255,7 +3760,7 @@ impl Fiber {
 
 
 /// Returns the builtin name when a command word is a literal assignment builtin.
-fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
+pub(super) fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
     match ast.parts[ast.words[word.0 as usize].parts.range()] {
         [WordPart::Literal(s)] => Some(ast.bytes(s))
             .filter(|b| matches!(*b, b"declare" | b"typeset" | b"export" | b"readonly" | b"local")),
@@ -3266,7 +3771,7 @@ fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
 /// Splits a builtin operand `name=(...)` / `name+=(...)` into its name, the append flag, and
 /// the element part groups (literal text splits on blanks).
 #[allow(clippy::type_complexity)]
-fn split_builtin_array_arg(
+pub(super) fn split_builtin_array_arg(
     ast: &Ast,
     parts: &[WordPart],
     budget: &Budget,
@@ -3462,7 +3967,7 @@ enum NLook {
 impl Fiber {
     #[inline(never)]
     fn emit_pipeline_time(&mut self, time_posix: bool, start_ms: u64) -> Result<(), Fail> {
-        let elapsed = self.elapsed_ms.saturating_sub(start_ms);
+        let elapsed = self.elapsed_ms.wrapping_sub(start_ms);
         let mut summary = KBytes::new_in(&self.live);
         crate::cmd::cmd_time::push_pipeline_report(elapsed, time_posix, &mut summary)?;
         self.write_out(Chan::Stderr, &summary)
@@ -3476,7 +3981,7 @@ impl Fiber {
         argv: KVec<KBytes>,
         stdin: NestedStdin,
     ) -> Result<(), Fail> {
-        self.park_nested_inner(Some(frame), None, argv, KBytes::new_in(&self.live), stdin, 0, false, None, None)
+        self.park_nested_inner(Some(frame), argv, KBytes::new_in(&self.live), stdin, 0, false, NestedTimeout::None)
     }
 
     /// Parks either a `CmdFrame` or a `bash`/`sh` script continuation (§3.1, §4.1).
@@ -3489,19 +3994,22 @@ impl Fiber {
     ) -> Result<(), Fail> {
         let script = core::mem::take(&mut self.script_mode);
         let cmd_hit = core::mem::take(&mut self.nested_cmd_hit);
-        let env = self.nested_env.take();
         let deadline = self.nested_deadline.take();
-        let source = self.script.take();
+        // The `env COMMAND` replacement `Env` stays on its transient until `N_INIT` enters the
+        // child scope below: no saved scope exists yet to carry it on `nested_state`.
         if script != 0 {
             let name = if argv.is_empty() { KBytes::new_in(&self.live) } else { argv.remove(0) };
-            self.park_nested_inner(None, source, argv, name, NestedStdin::Forward, script, false, None, None)
+            self.park_nested_inner(None, argv, name, NestedStdin::Forward, script, false, NestedTimeout::None)?;
+            if self.script.is_some() { self.script_mode = script; }
+            Ok(())
         } else {
             let frame = match frame {
                 Some(frame) => Some(frame),
                 None if cmd_hit || deadline.is_some() => None,
                 None => Some(self.active.take().ok_or(Fail::Unsupported("nested: no frame"))?),
             };
-            self.park_nested_inner(frame, source, argv, KBytes::new_in(&self.live), stdin, 0, cmd_hit, env, deadline)
+            let timeout = deadline.map_or(NestedTimeout::None, |ms| NestedTimeout::Active(ms.to_ne_bytes()));
+            self.park_nested_inner(frame, argv, KBytes::new_in(&self.live), stdin, 0, cmd_hit, timeout)
         }
     }
 
@@ -3509,14 +4017,12 @@ impl Fiber {
     fn park_nested_inner(
         &mut self,
         frame: Option<KBox<dyn CmdFrame>>,
-        source: Option<KBytes>,
         argv: KVec<KBytes>,
         name: KBytes,
         stdin: NestedStdin,
         script: u8,
         cmd_hit: bool,
-        env: Option<Env>,
-        deadline: Option<u64>,
+        timeout: NestedTimeout,
     ) -> Result<(), Fail> {
         // Settle the wrapper's lease here: the nested scope continues the same stream from the
         // position the wrapper reached, so neither side releases it twice.
@@ -3528,25 +4034,19 @@ impl Fiber {
             frame,
             argv,
             name,
-            source,
-            search: PathSearch::default(),
-            env,
-            stdin: None,
             io,
-            code: 0,
             empty: matches!(stdin, NestedStdin::Empty),
             depth: false,
             cmd_hit,
             script,
             phase: N_INIT,
-            deadline,
-            capture: false,
+            timeout,
         })?;
         Ok(())
     }
 
-    /// Points the innermost nested marker at the status its dispatch leaves (`§3.1`): the frames
-    /// the builtin pushed run first, then the marker finishes the child scope.
+    /// Points the innermost nested marker at its terminal phase (`§3.1`): a script that cannot be
+    /// opened hands its status back without ever entering a child scope.
     pub(super) fn retarget_marker(&mut self, phase: u8) -> Result<(), Fail> {
         for frame in self.vm.frames.as_mut_slice().iter_mut().rev() {
             if let Frame::Nested { phase: p, .. } = frame {
@@ -3557,32 +4057,53 @@ impl Fiber {
         Err(Fail::Unsupported("nested: boundary lost"))
     }
 
-    /// Parks the nested continuation on its return marker for the next slice (`§3.1`).
+    /// Restores the wrapper on normal return or fatal unwind.
     #[inline(never)]
+    pub(super) fn restore_nested(&mut self, depth: bool, env: Option<Env>, stdin: Option<KChunks>, io: fdio::ParkedIo) {
+        if depth {
+            self.exec_depth = self.exec_depth.saturating_sub(1);
+        }
+        if let Some(vars) = env {
+            self.env = vars;
+            if let Some(saved) = self.vm.nested_state.pop() {
+                self.restore_state(saved);
+            }
+        }
+        if let Some(held) = stdin {
+            self.stdin = held;
+        }
+        self.vm.io.unpark(io);
+    }
+
+    /// Parks the nested continuation on its return marker for the next slice (`§3.1`). The
+    /// wrapper's env, stdin and search go back on the saved scope at the top of
+    /// `nested_state`, entered at `N_INIT` and restored innermost first.
     #[allow(clippy::too_many_arguments)]
     fn park_marker(
         &mut self,
         frame: Option<KBox<dyn CmdFrame>>,
         argv: KVec<KBytes>,
         name: KBytes,
-        source: Option<KBytes>,
         search: PathSearch,
         env: Option<Env>,
         stdin: Option<KChunks>,
         io: fdio::ParkedIo,
-        code: i32,
         empty: bool,
         depth: bool,
         cmd_hit: bool,
         script: u8,
         phase: u8,
-        deadline: Option<u64>,
-        capture: bool,
+        timeout: NestedTimeout,
     ) -> Result<(), Fail> {
-        self.vm.frames.try_push(Frame::Nested {
-            frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase,
-            deadline, capture,
-        })?;
+        // The unentered loader and the resumed flush have no saved child scope.
+        if nested_has_scope(phase) {
+            if let Some(top) = self.vm.nested_state.last_mut() {
+                top.nested_search = search;
+                top.nested_env = env;
+                top.nested_stdin = stdin;
+            }
+        }
+        self.vm.frames.try_push(Frame::Nested { frame, argv, name, io, empty, depth, cmd_hit, script, phase, timeout })?;
         Ok(())
     }
 
@@ -3599,7 +4120,10 @@ impl Fiber {
             let base = path.rsplit(|&c| c == b'/').next().unwrap_or_default();
             let reported = match outcome {
                 ResolveOutcome::File(mode) => match self.file_dispatch(&path, base, mode) {
-                    Some(command) => return Ok(NLook::Run(command)),
+                    Some(command) => {
+                        search.resolve_cache = Some((path, outcome));
+                        return Ok(NLook::Run(command));
+                    }
                     None => 126,
                 },
                 ResolveOutcome::Missing => 127,
@@ -3631,6 +4155,9 @@ impl Fiber {
         }
     }
 
+    /// Replaces the shell state with a fresh script scope (§4.1): only the exported variables and
+    /// the scalar `READONLY` attributes cross the boundary, `$0` is the script name and the VM's
+    /// script counters start from zero. Returns the caller's env for the wrapper's restore.
     #[inline(never)]
     fn enter_nested_script(
         &mut self,
@@ -3677,10 +4204,14 @@ impl Fiber {
             cwd,
             dirs: core::mem::replace(&mut self.dirs, KVec::new_in(&self.live)),
             functions: core::mem::replace(&mut self.vm.functions, KMap::new_in(&self.live)),
+            alias_active: core::mem::replace(&mut self.vm.alias_active, KVec::new_in(&self.live)),
             fds: core::mem::replace(&mut self.fds, fresh_fds),
             traps: core::mem::replace(&mut self.traps, Traps::new_in(&self.live)),
             last_arg: self.last_arg.take(),
             cells: self.frame_cells(),
+            nested_env: None,
+            nested_stdin: None,
+            nested_search: PathSearch::default(),
             script_reset: true,
             call_depth: core::mem::take(&mut self.vm.call_depth),
             source_depth: core::mem::take(&mut self.vm.source_depth),
@@ -3701,136 +4232,116 @@ impl Fiber {
         Ok(prior)
     }
 
-    #[inline(never)]
-    fn nested_init(&mut self, mut frame_in: Frame) -> Result<Option<Step>, Fail> {
-        let Frame::Nested {
-            frame,
-            mut argv,
-            mut name,
-            mut source,
-            search,
-            mut env,
-            mut stdin,
-            io,
-            code,
-            empty,
-            mut depth,
-            cmd_hit,
-            script,
-            phase: _,
-            deadline,
-            mut capture,
-        } = frame_in
-        else {
-            return Err(Fail::Unsupported("nested: boundary lost"));
-        };
-        let lim = self.shell.lim.vals;
-        if !depth {
-            if script == 0 {
-                let cmds = self.work.cmds.get();
-                if cmds >= lim[I_COMMAND_COUNT] {
-                    return Err(Fail::CommandCount);
-                }
-                self.work.cmds.set(cmds.saturating_add(1));
-            }
-            if self.exec_depth.saturating_add(1) > lim[I_EXEC_DEPTH] {
-                return Err(Fail::ExecDepth);
-            }
-            self.exec_depth = self.exec_depth.saturating_add(1);
-            depth = true;
-            for arg in argv.iter() {
-                self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
-            }
-        }
-        if script != 0 {
-            let Some(src) = source.take() else {
-                let file = bytes_in(&name, &self.scratch)?;
-                self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, N_INIT, deadline, capture)?;
-                self.push_script_load(&file, script)?;
-                return Ok(None);
-            };
-            let cap = lim[I_SOURCE_BYTES];
-            if src.len() as u64 > cap || utf16_len(&src) > cap {
-                return Err(Fail::SourceBytes(cap));
-            }
-            let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-            env = Some(self.enter_nested_script(&name, args)?);
-            self.park_marker(frame, argv, name, None, search, env, stdin, io, code, empty, depth, cmd_hit, script, N_DISPATCH, deadline, capture)?;
-            self.parse_and_enter_kind(src, b"syntax error", None, None, u8::MAX, 0)?;
-            return Ok(None);
-        }
-        let child = match env.take() {
-            Some(custom) => custom,
-            None => self.env.try_clone()?,
-        };
-        self.vm.nested_state.try_reserve(1)?;
-        let saved = self.save_state()?;
-        let _ = self.vm.nested_state.try_push(saved);
-        env = Some(core::mem::replace(&mut self.env, child));
-        if empty {
-            let none = KChunks::new_in(&self.live);
-            stdin = Some(core::mem::replace(&mut self.stdin, none));
-            self.fds.std[0] = FdEntry::Stdin;
-        }
-        if deadline.is_some() {
-            self.vm.pipes.try_reserve(2)?;
-            let out_idx = self.vm.pipes.len();
-            self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-            let err_idx = self.vm.pipes.len();
-            self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-            self.fds.std[1] = FdEntry::Pipe(out_idx);
-            self.fds.std[2] = FdEntry::Pipe(err_idx);
-            capture = true;
-        }
-        let phase = if argv.is_empty() {
-            self.last_exit = 0;
-            if capture { N_FLUSH } else { N_END }
-        } else {
-            self.hit("bash:cmd:SimpleCommand")?;
-            if cmd_hit && self.shell.coverage {
-                self.hit_coverage_id(builtins::cov_id(builtins::ID_COMMAND))?;
-            }
-            name = argv.remove(0);
-            N_PRE
-        };
-        frame_in = Frame::Nested {
-            frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase,
-            deadline, capture,
-        };
-        self.step_nested(frame_in)
-    }
-
     /// One nested-command slice (§3.1): enter the child scope, look the command word up, run it and
     /// hand the wrapper exactly one status. The continuation rides on the frame itself, so a nested
     /// command needs no state table: parking it is a frame push and resuming it a frame pop.
-    #[inline(never)]
     fn step_nested(&mut self, frame: Frame) -> Result<Option<Step>, Fail> {
-        if matches!(frame, Frame::Nested { phase: N_INIT, .. }) {
-            return self.nested_init(frame);
-        }
         let Frame::Nested {
             frame,
             mut argv,
             mut name,
-            source,
-            mut search,
-            mut env,
-            mut stdin,
             io,
-            mut code,
             empty,
             mut depth,
             cmd_hit,
             script,
             mut phase,
-            mut deadline,
-            mut capture,
+            timeout,
         } = frame
         else {
             return Err(Fail::Unsupported("nested: boundary lost"));
         };
+        let timed = matches!(timeout, NestedTimeout::Active(_));
+        // A marker owns the top saved scope only between child entry and restoration.
+        let (mut env, mut stdin, mut search) = if !nested_has_scope(phase) {
+            (None, None, PathSearch::default())
+        } else {
+            match self.vm.nested_state.last_mut() {
+                Some(top) => (
+                    top.nested_env.take(),
+                    top.nested_stdin.take(),
+                    core::mem::take(&mut top.nested_search),
+                ),
+                None => (None, None, PathSearch::default()),
+            }
+        };
         loop {
             match phase {
+                N_INIT => {
+                    let lim = self.shell.lim.vals;
+                    if !depth {
+                        // A script entry is not a command of its parent: the `bash`/`sh` command
+                        // itself was charged when it was dispatched (§4.1).
+                        if script == 0 {
+                            let cmds = self.work.cmds.get();
+                            if cmds >= lim[I_COMMAND_COUNT] {
+                                return Err(Fail::CommandCount);
+                            }
+                            self.work.cmds.set(cmds.saturating_add(1));
+                        }
+                        if self.exec_depth.saturating_add(1) > lim[I_EXEC_DEPTH] {
+                            return Err(Fail::ExecDepth);
+                        }
+                        self.exec_depth = self.exec_depth.saturating_add(1);
+                        depth = true;
+                        for arg in argv.iter() {
+                            self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
+                        }
+                    }
+                    if script != 0 {
+                        self.script_mode = 0;
+                        let Some(src) = self.script.take() else {
+                            // The script body is not in hand yet: park the marker and load it.
+                            let file = bytes_in(&name, &self.scratch)?;
+                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, depth, cmd_hit, script, N_INIT, timeout)?;
+                            self.push_script_load(&file, script)?;
+                            return Ok(None);
+                        };
+                        let cap = lim[I_SOURCE_BYTES];
+                        if src.len() as u64 > cap || utf16_len(&src) > cap {
+                            return Err(Fail::SourceBytes(cap));
+                        }
+                        let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
+                        env = Some(self.enter_nested_script(&name, args)?);
+                        self.park_marker(frame, argv, name, search, env, stdin, io, empty, depth, cmd_hit, script, N_DISPATCH, timeout)?;
+                        self.parse_and_enter_kind(src, b"syntax error", None, None, u8::MAX, 0)?;
+                        return Ok(None);
+                    }
+                    let child = match self.nested_env.take() {
+                        Some(custom) => custom,
+                        None => self.env.try_clone()?,
+                    };
+                    if !argv.is_empty() {
+                        self.hit("bash:cmd:SimpleCommand")?;
+                        if cmd_hit && self.shell.coverage {
+                            self.hit_coverage_id(builtins::cov_id(builtins::ID_COMMAND))?;
+                        }
+                    }
+                    if timed { self.vm.pipes.try_reserve(2)?; }
+                    self.vm.nested_state.try_reserve(1)?;
+                    let saved = self.save_state()?;
+                    self.vm.nested_state.try_push(saved)?;
+                    env = Some(core::mem::replace(&mut self.env, child));
+                    if empty {
+                        let none = KChunks::new_in(&self.live);
+                        stdin = Some(core::mem::replace(&mut self.stdin, none));
+                        self.fds.std[0] = FdEntry::Stdin;
+                    }
+                    if timed {
+                        let out_idx = self.vm.pipes.len();
+                        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+                        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+                        self.fds.std[1] = FdEntry::Pipe(out_idx);
+                        self.fds.std[2] = FdEntry::Pipe(out_idx + 1);
+                    }
+                    if argv.is_empty() {
+                        self.last_exit = 0;
+                        phase = N_END;
+                        continue;
+                    }
+                    name = argv.remove(0);
+                    phase = N_PRE;
+                }
                 N_PRE | N_POST => {
                     let post = phase == N_POST;
                     let bid = builtins::lookup(&name);
@@ -3850,20 +4361,19 @@ impl Fiber {
                         phase = if post { N_LOOK } else { N_POST };
                         continue;
                     };
-                    // The marker is parked below whatever the builtin pushes, so `eval`, `source`
-                    // and `exit` stop at the nested boundary and the status is read back here or
-                    // once the frames they pushed have run. It keeps the phase in flight, not the
-                    // next one, so a suspended builtin never resumes with an empty command word.
+                    // Park the return below any frames the builtin pushes or unwinds.
                     let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                     let mut args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                    self.park_marker(frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase, deadline, capture)?;
+                    self.park_marker(frame, argv, name, search, env, stdin, io, empty, depth, cmd_hit, script, N_DISPATCH, timeout)?;
                     let mut last = KBytes::new_in(&self.live);
-                    let flow = self.dispatch_builtin(id, &word, &mut args, &mut last)?;
-                    // A builtin that suspends parks its own frame, so it runs to completion before
-                    // the marker reads the status it leaves.
-                    self.retarget_marker(N_DISPATCH)?;
-                    if let Some(flow @ (Flow::Host(..) | Flow::Yield | Flow::Spin)) = flow {
+                    if let Some(flow) = self.dispatch_builtin(id, &word, &mut args, &mut last)? {
                         return self.nested_result_after(flow);
+                    }
+                    // An unimplemented builtin leaves the stack alone. Continue lookup with its argv.
+                    if let Some(Frame::Nested { name, argv, phase, .. }) = self.vm.frames.last_mut() {
+                        *name = word;
+                        *argv = args;
+                        *phase = if post { N_LOOK } else { N_POST };
                     }
                     return Ok(None);
                 }
@@ -3876,80 +4386,73 @@ impl Fiber {
                         NLook::Run(command) => {
                             let word = core::mem::replace(&mut name, KBytes::new_in(&self.live));
                             let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                            phase = N_DISPATCH;
-                            self.park_marker(frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase, deadline, capture)?;
-                            let flow = self.invoke(command, &word, args)?;
+                            let path = search.resolve_cache.take().map(|(path, _)| path);
+                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, depth, cmd_hit, script, N_DISPATCH, timeout)?;
+                            let flow = if matches!(command, Dispatch::Script) {
+                                if cmd_hit || (timed && word.contains(&b'/')) {
+                                    let path = path.ok_or(Fail::Mem(MemError::Ceiling))?;
+                                    self.exec_script(bytes_in(&path, &self.live)?, path, args)?
+                                } else {
+                                    self.command_error(&word, b"command not found", 127)?;
+                                    Flow::Next
+                                }
+                            } else {
+                                self.invoke_resolved(false, command, &word, args, None)?
+                            };
                             return self.nested_result_after(flow);
                         }
                         NLook::Suspend(path) => {
                             self.vm.nested_resolve = true;
-                            self.park_marker(frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase, deadline, capture)?;
+                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, depth, cmd_hit, script, phase, timeout)?;
                             return match self.emit_resolve(path)? {
                                 Some(Flow::Host(pending, req)) => Ok(Some(self.host(pending, req))),
                                 _ => Ok(Some(Step::OutOfFuel)),
                             };
                         }
                         NLook::OutOfFuel => {
-                            self.park_marker(frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, phase, deadline, capture)?;
+                            self.park_marker(frame, argv, name, search, env, stdin, io, empty, depth, cmd_hit, script, phase, timeout)?;
                             return Ok(Some(Step::OutOfFuel));
                         }
                         NLook::Failed => {
-                            code = self.last_exit;
-                            phase = if capture { N_FLUSH } else { N_END };
+                            phase = N_END;
                         }
                         NLook::Missing => {
                             self.command_error(&name, b"command not found", 127)?;
-                            code = self.last_exit;
-                            phase = if capture { N_FLUSH } else { N_END };
+                            phase = N_END;
                         }
                     }
                 }
-                N_DISPATCH => {
-                    code = self.last_exit;
-                    phase = if capture { N_FLUSH } else { N_END };
-                }
-                N_FLUSH => {
-                    self.restore_nested_scope(&mut depth, &mut env, &mut stdin, io);
-                    deadline = None;
-                    if let Some(step) = self.flush_timeout_pipes()? {
-                        let io = self.vm.io.park();
-                        self.park_marker(frame, argv, name, source, search, env, stdin, io, code, empty, depth, cmd_hit, script, N_FLUSH, deadline, capture)?;
-                        return Ok(Some(step));
-                    }
-                    capture = false;
-                    let _ = capture;
-                    if script == 0 { self.script = source; }
-                    return self.finish_nested_frame(frame, code);
-                }
+                N_DISPATCH => phase = N_END,
                 _ => {
-                    self.restore_nested_scope(&mut depth, &mut env, &mut stdin, io);
-                    if script == 0 { self.script = source; }
+                    // A trap set inside the child scope resolves there (§3.1): run its `EXIT`
+                    // action with the child's status before the wrapper's trap table comes back,
+                    // and only once that scope exists (`env`): a marker that never entered one
+                    // still holds the caller's table, which is not this boundary's to run.
+                    if phase == N_END && env.is_some() && self.traps.can_fire_exit() {
+                        self.park_marker(frame, argv, name, search, env, stdin, io, empty, depth, cmd_hit, script, phase, timeout)?;
+                        self.fire_trap(false, false)?;
+                        return Ok(None);
+                    }
+                    let code = match timeout {
+                        NestedTimeout::Flush(code) => code,
+                        _ if phase == N_EXPIRED => 124,
+                        _ => self.last_exit,
+                    };
+                    self.restore_nested(depth, env, stdin, io);
+                    if timeout.captures(phase) {
+                        if let Some(step) = self.flush_timeout_pipes()? {
+                            let io = self.vm.io.park();
+                            self.vm.frames.try_push(Frame::Nested {
+                                frame, argv, name, io, empty, depth: false, cmd_hit, script,
+                                phase: N_FLUSH, timeout: NestedTimeout::Flush(code),
+                            })?;
+                            return Ok(Some(step));
+                        }
+                    }
                     return self.finish_nested_frame(frame, code);
                 }
             }
         }
-    }
-
-    fn restore_nested_scope(
-        &mut self,
-        depth: &mut bool,
-        env: &mut Option<Env>,
-        stdin: &mut Option<KChunks>,
-        io: fdio::ParkedIo,
-    ) {
-        if core::mem::take(depth) {
-            self.exec_depth = self.exec_depth.saturating_sub(1);
-        }
-        if let Some(vars) = env.take() {
-            self.env = vars;
-            if let Some(saved) = self.vm.nested_state.pop() {
-                self.restore_state(saved);
-            }
-        }
-        if let Some(held) = stdin.take() {
-            self.stdin = held;
-        }
-        self.vm.io.unpark(io);
     }
 
     #[inline(never)]
@@ -4010,12 +4513,15 @@ impl Fiber {
         Ok(None)
     }
 
+    /// Returns the owner and remaining milliseconds. Sleep clips every clock advance to the
+    /// earliest deadline, so all active deadlines are still ahead or due even across a wrap.
     pub(crate) fn earliest_timeout(&self) -> Option<(usize, u64)> {
         let mut best: Option<(usize, u64)> = None;
         for (idx, frame) in self.vm.frames.iter().enumerate() {
-            if let Frame::Nested { deadline: Some(dl), .. } = frame {
-                if best.is_none_or(|(_, b)| *dl < b) {
-                    best = Some((idx, *dl));
+            if let Frame::Nested { timeout: NestedTimeout::Active(deadline), .. } = frame {
+                let remaining = u64::from_ne_bytes(*deadline).wrapping_sub(self.elapsed_ms);
+                if best.is_none_or(|(_, ms)| remaining < ms) {
+                    best = Some((idx, remaining));
                 }
             }
         }

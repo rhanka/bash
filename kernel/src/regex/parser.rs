@@ -197,12 +197,13 @@ fn parse_fixed(pattern: &[u8], flags: RegexFlags, b: &Budget) -> Result<Parsed, 
             items.try_push(id)?;
             i += len;
         }
-        if items.len() == 1 {
-            Ok(items.pop().unwrap())
-        } else {
-            let id = nodes.len() as u32;
-            nodes.try_push(AstNode::Seq(items))?;
-            Ok(id)
+        match items.as_slice().first().copied() {
+            Some(id) if items.len() == 1 => Ok(id),
+            _ => {
+                let id = nodes.len() as u32;
+                nodes.try_push(AstNode::Seq(items))?;
+                Ok(id)
+            }
         }
     };
 
@@ -220,12 +221,13 @@ fn parse_fixed(pattern: &[u8], flags: RegexFlags, b: &Budget) -> Result<Parsed, 
             }
         }
         branches.try_push(build_needle(&pattern[start..])?)?;
-        if branches.len() == 1 {
-            branches.pop().unwrap()
-        } else {
-            let id = nodes.len() as u32;
-            nodes.try_push(AstNode::Alt(branches))?;
-            id
+        match branches.as_slice().first().copied() {
+            Some(id) if branches.len() == 1 => id,
+            _ => {
+                let id = nodes.len() as u32;
+                nodes.try_push(AstNode::Alt(branches))?;
+                id
+            }
         }
     };
     Ok(Parsed {
@@ -435,10 +437,12 @@ impl<'a> Parser<'a> {
             branch_idx += 1;
             branches.try_push(self.parse_seq(in_group, branch_idx)?)?;
         }
-        if branches.len() == 1 {
-            Ok(branches.pop().unwrap())
-        } else {
-            self.push_node(AstNode::Alt(branches))
+        if branches.len() > 1 {
+            return self.push_node(AstNode::Alt(branches));
+        }
+        match branches.pop() {
+            Some(id) => Ok(id),
+            None => self.push_node(AstNode::Alt(branches)),
         }
     }
 
@@ -478,9 +482,10 @@ impl<'a> Parser<'a> {
                     pushed_any = true;
                 }
                 if pushed_any {
-                    let last = items.pop().unwrap();
-                    let wrapped = self.parse_suffix(last)?;
-                    items.try_push(wrapped)?;
+                    if let Some(last) = items.pop() {
+                        let wrapped = self.parse_suffix(last)?;
+                        items.try_push(wrapped)?;
+                    }
                 }
                 self.star_lit = false;
                 continue;
@@ -505,12 +510,12 @@ impl<'a> Parser<'a> {
             }
             self.star_lit = self.is_bre_escaped_ops() && self.caret;
         }
-        if items.is_empty() {
-            self.push_node(AstNode::Empty)
-        } else if items.len() == 1 {
-            Ok(items.pop().unwrap())
-        } else {
-            self.push_node(AstNode::Seq(items))
+        if items.len() > 1 {
+            return self.push_node(AstNode::Seq(items));
+        }
+        match items.as_slice().first().copied() {
+            Some(id) => Ok(id),
+            None => self.push_node(AstNode::Empty),
         }
     }
 

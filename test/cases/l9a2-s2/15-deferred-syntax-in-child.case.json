@@ -1,0 +1,27 @@
+{
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/dir/c.txt": "abc"
+  },
+  "id": "l9a2-s2/15-deferred-syntax-in-child",
+  "steps": [
+    {
+      "script": "echo before; bash -c '}'; echo status:$?; echo after"
+    },
+    {
+      "script": "echo before; sh -c ')'; echo status:$?; echo after"
+    },
+    {
+      "script": "echo before; bash -c 'if then'; echo status:$?; echo after"
+    }
+  ],
+  "tags": [
+    "s2",
+    "bash",
+    "sh"
+  ],
+  "title": "A deferred syntax error in a child reports status 2 and lets the caller continue"
+}

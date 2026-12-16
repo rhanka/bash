@@ -1,0 +1,16 @@
+{
+  "id": "fix-r6/valid-exec-alias-fdvar",
+  "title": "a valid exec alias enters from the text built before its {var} redirection rebinds BASH_ALIAS_exec",
+  "tags": [
+    "l6a-3",
+    "fix-r6"
+  ],
+  "capture": {
+    "fs": true
+  },
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias exec='echo aliased'; exec {BASH_ALIAS_exec}>/fd; echo \"st=$?\"; echo \"v=$BASH_ALIAS_exec\"; cat /fd"
+    }
+  ]
+}

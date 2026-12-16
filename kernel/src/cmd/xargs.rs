@@ -138,28 +138,40 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
         batch: KVec::new_in(&budget), cmd: args, delim, replace,
         has_delim, has_replace, verbose, in_child: false, any_run: false,
         max_args: if has_replace { 1 } else { max_args }, items_seen: 0, last_nonzero: 0,
+        d_off: 0, stage: ST_SCAN, rep_ix: 0, rep_pos: 0, rep_scan: 0, rep_cmp: 0, rep_ins: 0,
+        fa_pos: 0, scratch: KBytes::new_in(&budget), ln_ix: 0, ln_pos: 0, ln_scan: 0, ln_q: false,
     };
     finish_frame(ctx, frame)
 }
+
+// Resumable stages of one batch: scan the next item, copy the initial arguments, build the `-I`
+// words, then write the verbose line and request the child.
+const ST_SCAN: u8 = 0;
+const ST_ARGS: u8 = 1;
+const ST_REPLACE: u8 = 2;
+const ST_DISPATCH: u8 = 3;
+
+/// Bytes of a candidate compared per work unit when searching a word for the `-I` replacement.
+const FIND_WINDOW: usize = 16 * 1024;
 
 struct XargsFrame {
     input: KChunks, pos: u64, eof: bool, item_buf: KBytes,
     batch: KVec<KBytes>, cmd: KVec<KBytes>, delim: KBytes, replace: KBytes,
     has_delim: bool, has_replace: bool, verbose: bool, in_child: bool, any_run: bool,
     max_args: usize, items_seen: u64, last_nonzero: i32,
-}
-
-fn match_delim_at(input: &KChunks, pos: u64, delim: &[u8]) -> bool {
-    if pos.checked_add(delim.len() as u64).is_none_or(|e| e > input.len()) { return false; }
-    let (mut off, mut buf) = (0usize, [0u8; 64]);
-    while off < delim.len() {
-        let take = (delim.len() - off).min(buf.len());
-        let Some(dst) = buf.get_mut(..take) else { return false; };
-        let Some(exp) = delim.get(off..off + take) else { return false; };
-        if input.read_at(pos + off as u64, dst) != take || dst != exp { return false; }
-        off += take;
-    }
-    true
+    /// Delimiter bytes already compared at `pos`, so a resumed comparison charges each window once.
+    d_off: usize,
+    stage: u8,
+    /// Template word index and the emit, search and insertion cursors of the `-I` batch: `rep_pos`
+    /// bytes of the word are copied, `rep_cmp` bytes of the candidate at `rep_scan` are compared and
+    /// `rep_ins` bytes of the item are inserted.
+    rep_ix: usize, rep_pos: usize, rep_scan: usize, rep_cmp: usize, rep_ins: usize,
+    /// Bytes of the current initial argument already copied into `scratch`.
+    fa_pos: usize,
+    /// Bytes of the word or verbose line being built.
+    scratch: KBytes,
+    /// Verbose line progress: argument index, byte offset, quote-scan offset and quoting decision.
+    ln_ix: usize, ln_pos: usize, ln_scan: usize, ln_q: bool,
 }
 
 fn scan_ws_chunk(slice: &[u8], mut i: usize, more: bool, want_ws: bool) -> (usize, usize, bool) {
@@ -170,6 +182,21 @@ fn scan_ws_chunk(slice: &[u8], mut i: usize, more: bool, want_ws: bool) -> (usiz
         i += len;
     }
     (i, 0, false)
+}
+
+/// End of the quote-scan window starting at `from`: `BYTE_CHUNK` bytes, extended by the single valid
+/// character the boundary would split (at most three bytes), so a character is never cut in two and a
+/// run of stray continuation bytes never widens one window over the whole argument.
+fn quote_window(word: &[u8], from: usize) -> usize {
+    let stop = from.saturating_add(BYTE_CHUNK).min(word.len());
+    for back in 1..=3usize {
+        let Some(start) = stop.checked_sub(back).filter(|&s| s >= from) else { break };
+        let Some(tail) = word.get(start..) else { break };
+        if tail.first().is_some_and(|b| b & 0xc0 == 0x80) { continue; }
+        let (_, len) = next_utf8_recovery(tail);
+        return start.saturating_add(len).max(stop);
+    }
+    stop
 }
 
 fn needs_quote(word: &[u8]) -> bool {
@@ -190,44 +217,31 @@ fn needs_quote(word: &[u8]) -> bool {
     false
 }
 
-fn write_verbose(ctx: &mut CmdCtx<'_>, argv: &[KBytes]) -> Result<(), Fail> {
-    let mut line = KBytes::new_in(ctx.live_budget());
-    for (idx, w) in argv.iter().enumerate() {
-        if idx > 0 { line.try_push(b' ')?; }
-        let s = w.as_slice();
-        if needs_quote(s) {
-            line.try_push(b'"')?;
-            for &b in s {
-                if matches!(b, b'\\' | b'"' | b'$' | b'`') { line.try_push(b'\\')?; }
-                line.try_push(b)?;
-            }
-            line.try_push(b'"')?;
-        } else {
-            line.try_extend_from_slice(s)?;
-        }
-        if !ctx.fiber.out_len_ok(line.len() as u64 + 1) { return Err(Fail::Output); }
-    }
-    line.try_push(b'\n')?;
-    ctx.charge_work((line.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
-    if !ctx.fiber.out_len_ok(line.len() as u64) { return Err(Fail::Output); }
-    ctx.stderr(&line)
-}
-
-fn replace_word(
-    word: &[u8], needle: &[u8], item: &[u8], max_str: u64, budget: &Budget, ctx: &CmdCtx<'_>,
-) -> Result<KBytes, Fail> {
-    if support::fields::find_subslice(word, needle).is_none() { return Ok(bytes_in(word, budget)?); }
-    let (mut out, mut pos) = (KBytes::new_in(budget), 0usize);
-    while let Some(rel) = word.get(pos..).and_then(|rest| support::fields::find_subslice(rest, needle)) {
-        push_bounded(ctx, &mut out, word.get(pos..pos + rel).unwrap_or(b""), max_str)?;
-        push_bounded(ctx, &mut out, item, max_str)?;
-        pos += rel + needle.len();
-    }
-    push_bounded(ctx, &mut out, word.get(pos..).unwrap_or(b""), max_str)?;
-    Ok(out)
-}
-
 impl XargsFrame {
+    /// Compares `delim` at `pos` one 64-byte window at a time: `0` no match, `1` match, `2` out of
+    /// fuel at a checkpoint. `d_off` keeps the compared prefix so a resumed comparison charges each
+    /// window once instead of restarting the whole comparison.
+    fn match_delim(&mut self, ctx: &mut CmdCtx<'_>) -> Result<u8, Fail> {
+        let dlen = self.delim.len();
+        let (mut buf, mut hit) = ([0u8; 64], 1u8);
+        if self.pos.checked_add(dlen as u64).is_none_or(|e| e > self.input.len()) { hit = 0; }
+        while hit == 1 && self.d_off < dlen {
+            if ctx.should_yield() { return Ok(2); }
+            ctx.charge_work(1)?;
+            let off = self.d_off;
+            let take = dlen.saturating_sub(off).min(buf.len());
+            let (Some(dst), Some(exp)) = (buf.get_mut(..take), self.delim.as_slice().get(off..).and_then(|r| r.get(..take))) else {
+                hit = 0;
+                break;
+            };
+            if self.input.read_at(self.pos.saturating_add(off as u64), dst) != take || dst != exp { hit = 0; break; }
+            self.d_off = off.saturating_add(take);
+        }
+        self.d_off = 0;
+        Ok(hit)
+    }
+
+    #[inline(never)]
     fn next_item(&mut self, ctx: &mut CmdCtx<'_>) -> Result<u8, Fail> {
         let (max_str, total_len, mut buf) = (ctx.limits().vals[I_STRING_LENGTH], self.input.len(), [0u8; 512]);
         loop {
@@ -240,16 +254,22 @@ impl XargsFrame {
             if self.has_delim {
                 let d0 = self.delim.first().copied().unwrap_or(0);
                 if let Some(p) = slice.iter().position(|&b| b == d0) {
-                    if p > 0 { push_bounded(ctx, &mut self.item_buf, slice.get(..p).unwrap_or(b""), max_str)?; self.pos += p as u64; }
+                    if p > 0 {
+                        push_bounded(ctx, &mut self.item_buf, slice.get(..p).unwrap_or(b""), max_str)?;
+                        self.pos += p as u64;
+                        ctx.charge_work((p as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                    }
                     let dlen = self.delim.len();
-                    if dlen == 1 || match_delim_at(&self.input, self.pos, self.delim.as_slice()) {
+                    let hit = if dlen == 1 { 1u8 } else { self.match_delim(ctx)? };
+                    if hit == 2 { return Ok(1); }
+                    if hit == 1 {
                         self.pos += dlen as u64;
-                        ctx.charge_work(((p + dlen) as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                        ctx.charge_work((dlen as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
                         if !self.item_buf.is_empty() { return Ok(0); }
                     } else {
                         push_bounded(ctx, &mut self.item_buf, &[d0], max_str)?;
                         self.pos += 1;
-                        ctx.charge_work(((p + 1) as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                        ctx.charge_work(1)?;
                     }
                 } else {
                     push_bounded(ctx, &mut self.item_buf, slice, max_str)?;
@@ -274,9 +294,175 @@ impl XargsFrame {
         }
     }
 
+    /// Searches `replace` in the current word from `rep_scan`, comparing at most `FIND_WINDOW` bytes
+    /// per work unit: `0` no candidate left, `1` match at `rep_scan` (the compared prefix reached the
+    /// replacement length), `2` out of fuel at a window boundary. `rep_cmp` holds the window of the
+    /// candidate already compared, so a resumed search neither restarts nor pays a byte twice.
+    fn find_replace(&mut self, ctx: &mut CmdCtx<'_>, end: usize) -> Result<u8, Fail> {
+        let nlen = self.replace.len();
+        let limit = end.saturating_sub(nlen);
+        let mut spent = 0usize;
+        let found = loop {
+            if self.rep_scan > limit { break 0; }
+            let take = nlen.saturating_sub(self.rep_cmp).min(FIND_WINDOW);
+            let (Some(w), Some(want)) = (
+                self.cmd.get(self.rep_ix),
+                self.replace.as_slice().get(self.rep_cmp..).and_then(|r| r.get(..take)),
+            ) else { break 0; };
+            let Some(cand) = w.as_slice().get(self.rep_scan.saturating_add(self.rep_cmp)..).and_then(|r| r.get(..take)) else { break 0; };
+            spent = spent.saturating_add(take);
+            if cand == want {
+                self.rep_cmp = self.rep_cmp.saturating_add(take);
+                if self.rep_cmp >= nlen { break 1; }
+            } else {
+                self.rep_scan = self.rep_scan.saturating_add(1);
+                self.rep_cmp = 0;
+            }
+            if spent >= FIND_WINDOW {
+                ctx.charge_work(1)?;
+                spent = 0;
+                if ctx.should_yield() { break 2; }
+            }
+        };
+        if spent > 0 { ctx.charge_work(1)?; }
+        Ok(found)
+    }
+
+    /// Builds the `-I` batch of the pending item one bounded window at a time: every search window,
+    /// every inserted item slice and every copied `BYTE_CHUNK` slice is charged and passes a
+    /// checkpoint, so the build resumes at `rep_ix`/`rep_pos`/`rep_scan`/`rep_ins` after a yield.
+    #[inline(never)]
+    fn replace_batch(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let (max_str, max_arr) = (ctx.limits().vals[I_STRING_LENGTH], ctx.limits().vals[I_ARRAY_ELEMENTS]);
+        let nlen = self.replace.len();
+        loop {
+            let Some(end) = self.cmd.get(self.rep_ix).map(KBytes::len) else { break };
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            if nlen != 0 && self.rep_cmp < nlen && self.find_replace(ctx, end)? == 2 { return Ok(Some(CmdPoll::Yield)); }
+            let insert = nlen != 0 && self.rep_cmp == nlen;
+            let copy_end = if insert { self.rep_scan } else { end };
+            while self.rep_pos < copy_end {
+                let stop = self.rep_pos.saturating_add(BYTE_CHUNK).min(copy_end);
+                let Some(slice) = self.cmd.get(self.rep_ix).and_then(|w| w.as_slice().get(self.rep_pos..stop)) else { break };
+                push_bounded(ctx, &mut self.scratch, slice, max_str)?;
+                self.rep_pos = stop;
+                ctx.charge_work(1)?;
+                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            }
+            if !insert {
+                if (self.batch.len() as u64) >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+                // An empty word has no candidate to search and no byte to copy, so it is charged the
+                // minimum unit here instead of by the copy loop.
+                if end == 0 { ctx.charge_work(1)?; }
+                let arg = core::mem::replace(&mut self.scratch, KBytes::new_in(ctx.live_budget()));
+                self.batch.try_push(arg)?;
+                self.rep_ix = self.rep_ix.saturating_add(1);
+                self.rep_pos = 0;
+                self.rep_scan = 0;
+                self.rep_cmp = 0;
+                continue;
+            }
+            while self.rep_ins < self.item_buf.len() {
+                let stop = self.rep_ins.saturating_add(BYTE_CHUNK).min(self.item_buf.len());
+                let Some(slice) = self.item_buf.as_slice().get(self.rep_ins..stop) else { break };
+                push_bounded(ctx, &mut self.scratch, slice, max_str)?;
+                self.rep_ins = stop;
+                ctx.charge_work(1)?;
+                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            }
+            self.rep_ins = 0;
+            self.rep_scan = self.rep_scan.saturating_add(nlen);
+            self.rep_pos = self.rep_scan;
+            self.rep_cmp = 0;
+        }
+        self.item_buf = KBytes::new_in(ctx.live_budget());
+        Ok(None)
+    }
+
+    /// Appends the pending item to the batch after the initial arguments, copying one `BYTE_CHUNK`
+    /// slice per checkpoint (`fa_pos` keeps the progress inside the current word) so a long command
+    /// line stays resumable and charged.
+    #[inline(never)]
+    fn fill_args(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let (budget, max_arr): (Budget, u64) = (ctx.live_budget().clone(), ctx.limits().vals[I_ARRAY_ELEMENTS]);
+        if self.batch.len() < self.cmd.len() {
+            if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
+            while self.batch.len() < self.cmd.len() {
+                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+                let Some(end) = self.cmd.get(self.batch.len()).map(KBytes::len) else { break; };
+                // An empty argument copies no slice: charge the same minimum unit as a copied one.
+                if end == 0 { ctx.charge_work(1)?; }
+                while self.fa_pos < end {
+                    let stop = self.fa_pos.saturating_add(BYTE_CHUNK).min(end);
+                    let Some(slice) = self.cmd.get(self.batch.len()).and_then(|w| w.as_slice().get(self.fa_pos..stop)) else { break; };
+                    self.scratch.try_extend_from_slice(slice)?;
+                    self.fa_pos = stop;
+                    ctx.charge_work(1)?;
+                    if self.fa_pos < end && ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+                }
+                self.fa_pos = 0;
+                let copy = core::mem::replace(&mut self.scratch, KBytes::new_in(&budget));
+                self.batch.try_push(copy)?;
+            }
+            if (self.batch.len() as u64) >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+        }
+        if !self.item_buf.is_empty() {
+            if (self.batch.len() as u64) >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+            let item = core::mem::replace(&mut self.item_buf, KBytes::new_in(&budget));
+            self.batch.try_push(item)?;
+        }
+        Ok(None)
+    }
+
+    /// Writes the verbose line a slice at a time (`ln_ix`/`ln_pos`/`ln_scan`/`ln_q` keep the
+    /// progress), then takes the batch as the child `argv`.
+    #[inline(never)]
     fn dispatch(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        while self.verbose && self.ln_ix < self.batch.len() {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            let Some(w) = self.batch.get(self.ln_ix) else { break; };
+            let (word, end) = (w.as_slice(), w.len());
+            if self.ln_pos == 0 {
+                while self.ln_scan < end && !self.ln_q {
+                    let stop = quote_window(word, self.ln_scan);
+                    let Some(slice) = word.get(self.ln_scan..stop) else { break; };
+                    self.ln_q = needs_quote(slice);
+                    self.ln_scan = stop;
+                    ctx.charge_work(1)?;
+                    if self.ln_scan < end && ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                }
+                if self.ln_ix > 0 { self.scratch.try_push(b' ')?; }
+                if self.ln_q { self.scratch.try_push(b'"')?; }
+            }
+            let stop = self.ln_pos.saturating_add(BYTE_CHUNK).min(end);
+            for &b in word.get(self.ln_pos..stop).unwrap_or(b"") {
+                if self.ln_q && matches!(b, b'\\' | b'"' | b'$' | b'`') { self.scratch.try_push(b'\\')?; }
+                self.scratch.try_push(b)?;
+            }
+            self.ln_pos = stop;
+            ctx.charge_work(1)?;
+            if self.ln_pos >= end {
+                if self.ln_q { self.scratch.try_push(b'"')?; }
+                self.ln_ix = self.ln_ix.saturating_add(1);
+                self.ln_pos = 0;
+                self.ln_scan = 0;
+                self.ln_q = false;
+            }
+            if !ctx.fiber.out_len_ok(self.scratch.len() as u64 + 1) { return Err(Fail::Output); }
+        }
+        if self.verbose {
+            self.scratch.try_push(b'\n')?;
+            ctx.charge_work(1)?;
+            if !ctx.fiber.out_len_ok(self.scratch.len() as u64) { return Err(Fail::Output); }
+            ctx.stderr(self.scratch.as_slice())?;
+            self.scratch = KBytes::new_in(ctx.live_budget());
+            self.ln_ix = 0;
+            self.ln_q = false;
+        }
         let argv = core::mem::replace(&mut self.batch, KVec::new_in(ctx.live_budget()));
-        if self.verbose { write_verbose(ctx, &argv)?; }
+        self.stage = ST_SCAN;
+        self.rep_ix = 0;
+        self.rep_pos = 0;
         self.in_child = true;
         Ok(CmdPoll::Request { argv, stdin: NestedStdin::Empty })
     }
@@ -288,47 +474,46 @@ impl CmdFrame for XargsFrame {
             self.in_child = false;
             if let Some(Outcome::CommandExit(code)) = outcome { if code != 0 { self.last_nonzero = code; } }
         }
-        if self.eof { return Ok(CmdPoll::Done(self.last_nonzero)); }
-        let (budget, max_arr) = (ctx.live_budget().clone(), ctx.limits().vals[I_ARRAY_ELEMENTS]);
-        let max_str = ctx.limits().vals[I_STRING_LENGTH];
+        if self.eof && self.stage == ST_SCAN { return Ok(CmdPoll::Done(self.last_nonzero)); }
+        let max_arr = ctx.limits().vals[I_ARRAY_ELEMENTS];
         loop {
-            match self.next_item(ctx)? {
-                0 => {
-                    if !self.any_run {
-                        self.any_run = true;
-                        if self.has_replace && self.replace.is_empty() {
-                            return support::usage_error(ctx, "xargs", b"replacement string must not be empty", 1);
+            match self.stage {
+                ST_DISPATCH => return self.dispatch(ctx),
+                ST_REPLACE => {
+                    if let Some(poll) = self.replace_batch(ctx)? { return Ok(poll); }
+                    self.stage = ST_DISPATCH;
+                }
+                ST_ARGS => {
+                    if let Some(poll) = self.fill_args(ctx)? { return Ok(poll); }
+                    let full = self.max_args != 0
+                        && self.batch.len().saturating_sub(self.cmd.len()) >= self.max_args;
+                    self.stage = if full { ST_DISPATCH } else { ST_SCAN };
+                }
+                _ => match self.next_item(ctx)? {
+                    0 => {
+                        if !self.any_run {
+                            self.any_run = true;
+                            if self.has_replace && self.replace.is_empty() {
+                                return support::usage_error(ctx, "xargs", b"replacement string must not be empty", 1);
+                            }
+                        }
+                        if self.items_seen >= max_arr { return Err(limit_arr(ctx, max_arr)); }
+                        self.items_seen = self.items_seen.saturating_add(1);
+                        if self.has_replace {
+                            if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
+                            self.batch.try_reserve(self.cmd.len())?;
+                            self.stage = ST_REPLACE;
+                        } else {
+                            self.stage = ST_ARGS;
                         }
                     }
-                    if self.items_seen >= max_arr { return Err(limit_arr(ctx, max_arr)); }
-                    self.items_seen = self.items_seen.saturating_add(1);
-                    let item = core::mem::replace(&mut self.item_buf, KBytes::new_in(&budget));
-                    if self.has_replace {
-                        if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
-                        self.batch.try_reserve(self.cmd.len())?;
-                        for w in self.cmd.iter() {
-                            ctx.charge_work(1)?;
-                            let r = replace_word(w.as_slice(), self.replace.as_slice(), item.as_slice(), max_str, &budget, ctx)?;
-                            self.batch.try_push(r)?;
-                        }
-                        return self.dispatch(ctx);
+                    1 => return Ok(CmdPoll::Yield),
+                    _ => {
+                        self.eof = true;
+                        if self.batch.is_empty() { return Ok(CmdPoll::Done(self.last_nonzero)); }
+                        self.stage = ST_DISPATCH;
                     }
-                    if self.batch.is_empty() {
-                        if (self.cmd.len() as u64) > max_arr { return Err(limit_arr(ctx, max_arr)); }
-                        for w in self.cmd.iter() { self.batch.try_push(bytes_in(w.as_slice(), &budget)?)?; }
-                    }
-                    if (self.batch.len() as u64) >= max_arr { return Err(limit_arr(ctx, max_arr)); }
-                    self.batch.try_push(item)?;
-                    if self.max_args != 0 && self.batch.len().saturating_sub(self.cmd.len()) >= self.max_args {
-                        return self.dispatch(ctx);
-                    }
-                }
-                1 => return Ok(CmdPoll::Yield),
-                _ => {
-                    self.eof = true;
-                    if !self.batch.is_empty() { return self.dispatch(ctx); }
-                    return Ok(CmdPoll::Done(self.last_nonzero));
-                }
+                },
             }
         }
     }
@@ -349,7 +534,14 @@ mod tests {
         if got == want { Ok(()) } else { Err(std::format!("{tag}: got {got:?}, want {want:?}")) }
     }
 
+    struct Run { exit: i32, status: Status, limit: Option<String>, out: Vec<u8>, err: Vec<u8>, steps: u64 }
+
     fn run_raw(cmd: &str, stdin: &[u8], overrides: &[(&str, u64)], fuel: u64) -> Result<(i32, Status, Option<String>, Vec<u8>, Vec<u8>), String> {
+        let r = run_all(cmd, stdin, overrides, fuel)?;
+        Ok((r.exit, r.status, r.limit, r.out, r.err))
+    }
+
+    fn run_all(cmd: &str, stdin: &[u8], overrides: &[(&str, u64)], fuel: u64) -> Result<Run, String> {
         crate::mem::testing::reset(CEIL);
         let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| std::format!("{e:?}"))?;
         let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|e| std::format!("{e:?}"))?, &meta).map_err(|_| String::from("vfs"))?;
@@ -358,7 +550,9 @@ mod tests {
         let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).map_err(|e| std::format!("{e:?}"))?, &meta).map_err(|_| String::from("shell"))?;
         let script = if stdin.is_empty() { String::from(cmd) } else { std::format!("{cmd} </in") };
         let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).map_err(|e| std::format!("{e:?}"))?;
+        let mut steps = 0u64;
         let res = loop {
+            steps = steps.saturating_add(1);
             match f.run(fuel) {
                 Step::Done(r) => break r,
                 Step::OutOfFuel => {}
@@ -368,7 +562,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         f.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
         f.drain_output(true, 1 << 20, |c| err.extend_from_slice(c));
-        Ok((res.exit, res.status, res.limit_name.map(|s| String::from(s.as_str())), out, err))
+        Ok(Run { exit: res.exit, status: res.status, limit: res.limit_name.map(|s| String::from(s.as_str())), out, err, steps })
     }
 
     struct HostBatch(Vec<(u8, &'static [u8])>);
@@ -465,6 +659,247 @@ mod tests {
             let mut sorted = epochs.clone();
             sorted.sort_unstable();
             eq(epochs, sorted, "monotonic epochs")?;
+        }
+        Ok(())
+    }
+
+    fn count_sub(data: &[u8], needle: &[u8]) -> usize {
+        data.windows(needle.len()).filter(|w| *w == needle).count()
+    }
+
+    /// Work units `script` consumes on `stdin` at step `fuel`, read off the `maxWorkUnits` ceiling: a
+    /// run trips exactly when its total work exceeds the ceiling, so the largest ceiling that does not
+    /// trip is the count itself.
+    fn work_at(tag: &str, script: &str, stdin: &[u8], fuel: u64) -> Result<u64, String> {
+        let trips = |cap: u64| -> Result<bool, String> {
+            let (_, st, lim, _, _) = run_raw(script, stdin, &[("maxWorkUnits", cap)], fuel)?;
+            Ok(st == Status::LimitExceeded && lim.as_deref() == Some("maxWorkUnits"))
+        };
+        let (mut lo, mut hi) = (0u64, 1u64);
+        while trips(hi)? {
+            lo = hi;
+            hi = hi.checked_mul(2).filter(|&h| h <= 1_000_000).ok_or_else(|| std::format!("{tag}: work over 1e6"))?;
+        }
+        while lo.saturating_add(1) < hi {
+            let mid = lo.saturating_add((hi - lo) / 2);
+            if trips(mid)? { lo = mid } else { hi = mid }
+        }
+        Ok(hi)
+    }
+
+    /// Work units `script` consumes on `stdin` in one slice (`work_at` at a fuel the run never hits).
+    fn work_units(tag: &str, script: &str, stdin: &[u8]) -> Result<u64, String> {
+        work_at(tag, script, stdin, 1_000_000)
+    }
+
+    #[test]
+    fn xargs_delim_windows_are_charged_and_resumable() -> Res {
+        let delim = std::format!("{}ZZ", "ab".repeat(39));
+        let mut input = Vec::new();
+        for _ in 0..6 { input.extend_from_slice(b"abababababababababab"); }
+        input.extend_from_slice(b"ac");
+        let multi = std::format!("xargs -d {delim} -n 1 printf '[%s]'");
+        let (_, st, _, base, _) = run_raw(&multi, &input, &[], 1_000_000)?;
+        eq(st, Status::Completed, "multi-byte delimiter")?;
+        if base.is_empty() { return Err(String::from("multi-byte delimiter produced no item")); }
+        for fuel in [1u64, 3, 64] {
+            let (c, fst, _, out, err) = run_raw(&multi, &input, &[], fuel)?;
+            eq((c, fst, err.as_slice(), out.as_slice()), (0, Status::Completed, b"".as_slice(), base.as_slice()), "resumed delimiter scan")?;
+        }
+        let scan = |reps: usize| -> Result<u64, String> {
+            let delim = std::format!("{}ZZ", "ab".repeat(reps));
+            let mut input = Vec::new();
+            for _ in 0..1000 { input.extend_from_slice(b"ab"); }
+            work_units("delimiter scan", &std::format!("xargs -d {delim} -n 1 printf '[%s]'"), &input)
+        };
+        let (short, long) = (scan(31)?, scan(320)?);
+        if long < short.saturating_mul(2) {
+            return Err(std::format!("delimiter comparison not charged per byte: {long} vs {short}"));
+        }
+        Ok(())
+    }
+
+    /// Work of an `-I` run over `stdin`, with a constant-length template word holding `holes` `X`
+    /// placeholders. Only the number of searches and substitutions varies, so any cost attached to
+    /// them shows up in the difference between two runs.
+    fn placeholder_work(tag: &str, verbose: bool, holes: usize, stdin: &[u8]) -> Result<u64, String> {
+        let mut word = vec![b'p'; 8000];
+        for i in 0..holes { word[40 + i * 39] = b'X'; }
+        let word = String::from_utf8(word).map_err(|_| String::from("template"))?;
+        let flag = if verbose { " -t" } else { "" };
+        work_units(tag, &std::format!("xargs -d '\\n' -I X{flag} true {word}"), stdin)
+    }
+
+    #[test]
+    fn xargs_replace_and_verbose_charge_searches_and_resume() -> Res {
+        let word = std::format!("{}X{}X{}", "p".repeat(3000), "q".repeat(3000), "r".repeat(1000));
+        let spaced = std::format!("{} X {}", "s".repeat(3000), "t".repeat(1000));
+        let input = Vec::from(&b"aa\nbb\n"[..]);
+        for (script, tag) in [
+            (std::format!("xargs -d '\\n' -I X echo {word}"), "replace"),
+            (std::format!("xargs -d '\\n' -I X -t printf '[%s]\\n' '{spaced}'"), "verbose"),
+        ] {
+            let (_, st, _, out, err) = run_raw(&script, &input, &[], 1_000_000)?;
+            eq(st, Status::Completed, tag)?;
+            if count_sub(&out, b"aa") == 0 || count_sub(&out, b"bb") == 0 { return Err(std::format!("{tag}: substitution missing")); }
+            for fuel in [1u64, 3, 64] {
+                let (c, fst, _, fout, ferr) = run_raw(&script, &input, &[], fuel)?;
+                eq((c, fst, fout.as_slice(), ferr.as_slice()), (0, st, out.as_slice(), err.as_slice()), tag)?;
+            }
+        }
+        for (tag, verbose) in [("replace", false), ("verbose", true)] {
+            let (few, many) = (placeholder_work(tag, verbose, 1, &input)?, placeholder_work(tag, verbose, 200, &input)?);
+            if many < few.saturating_add(100) {
+                return Err(std::format!("{tag}: searches not charged: {many} vs {few}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// `run` steps a script takes at step fuel 1: one sandbox slice per step, so the count follows
+    /// the number of checkpoints the command passes.
+    fn step_count(tag: &str, script: &str, stdin: &[u8]) -> Result<u64, String> {
+        let r = run_all(script, stdin, &[], 1)?;
+        eq(r.status, Status::Completed, tag)?;
+        Ok(r.steps)
+    }
+
+    #[test]
+    fn xargs_replace_search_is_windowed_and_resumes() -> Res {
+        // Round-2 review P1-02: with `TOKEN` = 4096 `a` then `b` and `WORD` = 8192 `a`, the `-I`
+        // search walks 4096 near-matching candidates. Every comparison window must be charged and
+        // pass a checkpoint, and a search resumed after a yield must not start over.
+        let token = std::format!("{}b", "a".repeat(4096));
+        let word = "a".repeat(8192);
+        let script = std::format!("xargs -I {token} echo {word}");
+        let (c, st, _, out, err) = run_raw(&script, b"x", &[], 1_000_000)?;
+        let want = std::format!("{word}\n");
+        eq((c, st, err.as_slice(), out.as_slice()), (0, Status::Completed, b"".as_slice(), want.as_bytes()), "near-miss word")?;
+        for fuel in [1u64, 3, 64] {
+            let (fc, fst, _, fout, ferr) = run_raw(&script, b"x", &[], fuel)?;
+            eq((fc, fst, fout.as_slice(), ferr.as_slice()), (0, st, out.as_slice(), err.as_slice()), "near-miss resume")?;
+        }
+        let short = std::format!("xargs -I X echo {word}");
+        let (near, once) = (step_count("near-miss", &script, b"x")?, step_count("one-byte token", &short, b"x")?);
+        if near < once.saturating_add(40) {
+            return Err(std::format!("-I search not windowed: {near} vs {once} steps at fuel 1"));
+        }
+        let (few, many) = (work_units("one-byte token", &short, b"x")?, work_units("near-miss", &script, b"x")?);
+        if many < few.saturating_add(500) {
+            return Err(std::format!("-I search not charged per window: {many} vs {few} units"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn xargs_copies_and_verbose_quote_scan_are_windowed() -> Res {
+        // Round-2 review P1-02: `xargs -I X echo X` with a 32 KiB item, `xargs -t echo WORD` with a
+        // 32 KiB fixed word and the quote scan of that word must each copy or scan one bounded window
+        // per checkpoint instead of one whole argument, and replay identically at step fuel 1.
+        let item = "a".repeat(1 << 15);
+        let want = std::format!("{item}\n");
+        for fuel in [1u64, 3, 64, 1_000_000] {
+            let (c, st, _, out, err) = run_raw("xargs -I X echo X", item.as_bytes(), &[], fuel)?;
+            eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, want.as_bytes(), b"".as_slice()), "32 KiB item")?;
+        }
+        let word = "a".repeat(1 << 15);
+        let verbose = std::format!("xargs -t echo {word}");
+        for fuel in [1u64, 3, 64, 1_000_000] {
+            let (c, st, _, out, err) = run_raw(&verbose, b"item\n", &[], fuel)?;
+            eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, std::format!("{word} item\n").as_bytes(), std::format!("echo {word} item\n").as_bytes()), "32 KiB verbose word")?;
+        }
+        let big = "a".repeat(1 << 18);
+        let small_item = step_count("item 1 KiB", "xargs -I X true X", "a".repeat(1 << 10).as_bytes())?;
+        let big_item = step_count("item 256 KiB", "xargs -I X true X", big.as_bytes())?;
+        if big_item < small_item.saturating_add(60) {
+            return Err(std::format!("-I insertion not windowed: {big_item} vs {small_item} steps"));
+        }
+        // One batch per item: the initial argument is copied again for each of the 32 batches, so the
+        // copy dominates the one-off cost of parsing a script that holds the word.
+        let many = "a ".repeat(32);
+        let small_arg = step_count("argument 1 KiB", &format!("xargs -n 1 true {}", "a".repeat(1 << 10)), many.as_bytes())?;
+        let big_arg = step_count("argument 256 KiB", &format!("xargs -n 1 true {big}"), many.as_bytes())?;
+        if big_arg < small_arg.saturating_add(1000) {
+            return Err(std::format!("fixed argument not windowed: {big_arg} vs {small_arg} steps"));
+        }
+        // The quote scan covers the whole word when no quoted byte appears in it and stops at the first
+        // window otherwise, so two words of the same length separate the scanned length from the copy.
+        let plain = work_units("plain word", &format!("xargs -t true {big}"), b"item\n")?;
+        let quoted = work_units("quoted word", &format!("xargs -t true ' {}'", "a".repeat((1 << 18) - 1)), b"item\n")?;
+        if plain < quoted.saturating_add(500) {
+            return Err(std::format!("-t quote scan not charged per window: {plain} vs {quoted} units"));
+        }
+        // A multi-byte character straddling a scan window must still decide the quoting: the window end
+        // is aligned to a character boundary, so the scan never splits one.
+        let spaced = std::format!("{}\u{a0}{}", "a".repeat(255), "b".repeat(100));
+        for fuel in [1u64, 1_000_000] {
+            let (c, st, _, out, err) = run_raw(&std::format!("xargs -t echo {spaced}"), b"item\n", &[], fuel)?;
+            eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, std::format!("{spaced} item\n").as_bytes(), std::format!("echo \"{spaced}\" item\n").as_bytes()), "multi-byte quote window")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn xargs_empty_arguments_are_metered_at_every_fuel() -> Res {
+        // Round-3 review P1-02: the 4096 empty fixed arguments of `xargs -n 1 true '' '' ...` copy no
+        // byte and search no candidate, so `fill_args` and `replace_batch` used to charge nothing for
+        // them. Both spellings keep the same argument count and only differ in the batch path, so the
+        // totals separate the missing charge from everything else the run pays.
+        const N: usize = 4096;
+        for (tag, flag, searches) in [("plain", "-n 1", false), ("replace", "-I X", true)] {
+            let script = |word: &str| std::format!("xargs {flag} true{}", word.repeat(N));
+            let (empty, filled) = (script(" ''"), script(" a"));
+            for fuel in [1u64, 1_000_000] {
+                let (c, st, _, out, err) = run_raw(&empty, b"item\n", &[], fuel)?;
+                eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, b"".as_slice(), b"".as_slice()), tag)?;
+                let (fc, fst, _, fout, ferr) = run_raw(&filled, b"item\n", &[], fuel)?;
+                eq((fc, fst, fout.as_slice(), ferr.as_slice()), (0, Status::Completed, b"".as_slice(), b"".as_slice()), tag)?;
+            }
+            let (empty_hi, filled_hi) = (work_units(tag, &empty, b"item\n")?, work_units(tag, &filled, b"item\n")?);
+            let (empty_lo, filled_lo) = (work_at(tag, &empty, b"item\n", 1)?, work_at(tag, &filled, b"item\n", 1)?);
+            eq((empty_lo, filled_lo), (empty_hi, filled_hi), "empty arguments: work follows the fuel slice")?;
+            // An empty argument costs the one minimum unit; a one-byte one costs that same unit as a
+            // copy, plus `-I`'s search of the word for the replacement token.
+            let want = if searches { filled_hi.saturating_sub(N as u64) } else { filled_hi };
+            if empty_hi != want {
+                return Err(std::format!("{tag}: empty arguments cost {empty_hi} units, not {want} (one-byte run: {filled_hi})"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn xargs_verbose_quote_window_stays_bounded() -> Res {
+        // Round-3 review P1-02: a delimiter-mode item made of UTF-8 continuation bytes used to be
+        // swallowed by a single quote window that only charged one unit. The window end now only
+        // extends over one valid character, so the trace of a 32 KiB malformed item costs one unit
+        // per window at every fuel slice, and the quoting decision itself does not change.
+        let malformed = vec![0x80u8; 1 << 15];
+        let mut quoted = vec![b' '];
+        quoted.extend_from_slice(&malformed);
+        let script = "xargs -d , -t true";
+        for (tag, item, quotes) in [("malformed", &malformed, false), ("quoted", &quoted, true)] {
+            let mut input = Vec::from(item.as_slice());
+            input.push(b',');
+            let mut want = Vec::from(&b"true "[..]);
+            if quotes { want.push(b'"'); }
+            want.extend_from_slice(item);
+            if quotes { want.push(b'"'); }
+            want.push(b'\n');
+            for fuel in [1u64, 3, 1_000_000] {
+                let (c, st, _, out, err) = run_raw(script, &input, &[], fuel)?;
+                eq((c, st, out.as_slice(), err.as_slice()), (0, Status::Completed, b"".as_slice(), want.as_slice()), tag)?;
+            }
+        }
+        let scan = |item: &[u8], fuel: u64| -> Result<u64, String> {
+            let mut input = Vec::from(item);
+            input.push(b',');
+            work_at("quote window", script, &input, fuel)
+        };
+        let (deep_hi, quick_hi) = (scan(&malformed, 1_000_000)?, scan(&quoted, 1_000_000)?);
+        eq((scan(&malformed, 1)?, scan(&quoted, 1)?), (deep_hi, quick_hi), "quote window: work follows the fuel slice")?;
+        if deep_hi < quick_hi.saturating_add(100) {
+            return Err(std::format!("quote window not bounded: {deep_hi} units for the malformed item vs {quick_hi} for the quoted one"));
         }
         Ok(())
     }

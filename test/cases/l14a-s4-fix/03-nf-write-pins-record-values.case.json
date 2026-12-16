@@ -1,0 +1,11 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4-fix/03-nf-write-pins-record-values",
+  "steps": [
+    { "script": "awk '{ print $2 + (NF=1) }'", "stdin": "a 5\n" },
+    { "script": "awk '{ print $2, (NF=1) }'", "stdin": "a 5\n" },
+    { "script": "awk '{ print $3, (NF=1) }'", "stdin": "a b ccc\n" },
+    { "script": "awk '{ print $3, (NF++) }'", "stdin": "a b ccc\n" }
+  ],
+  "title": "values already evaluated survive an NF store that rebuilds the record"
+}

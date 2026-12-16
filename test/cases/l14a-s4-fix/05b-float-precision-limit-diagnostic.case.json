@@ -1,0 +1,8 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4-fix/05b-float-precision-limit-diagnostic",
+  "steps": [
+    { "script": "awk 'BEGIN { OFMT=\"%.101f\"; print 1.5 }'" }
+  ],
+  "title": "an over-long OFMT precision reports the 100 digits form"
+}

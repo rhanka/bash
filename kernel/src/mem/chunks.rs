@@ -169,7 +169,7 @@ impl KChunks {
     fn free_blocks_from(&mut self, from: usize, cap_of: impl Fn(usize) -> usize) {
         while self.dir.len() > from {
             let i = self.dir.len() - 1;
-            let p = self.dir.pop().expect("non-empty");
+            let Some(p) = self.dir.pop() else { break };
             self.block_free(p, cap_of(i));
         }
     }
@@ -191,12 +191,13 @@ impl KChunks {
             // SAFETY: both slices of `front` bytes fit in the first block; they may overlap.
             unsafe { ptr::copy(first.as_ptr().add(self.head), first.as_ptr(), front) };
             if self.dir.len() == 2 {
-                let last = self.dir.pop().expect("second chunk");
-                // SAFETY: the first block is full-size when there are two blocks. The remaining
-                // bytes are initialized in the second block, which is disjoint from the first.
-                unsafe { ptr::copy_nonoverlapping(last.as_ptr(), first.as_ptr().add(front), used - front) };
-                self.block_free(last, self.last_cap);
-                self.last_cap = Self::CHUNK;
+                if let Some(last) = self.dir.pop() {
+                    // SAFETY: the first block is full-size when there are two blocks. The remaining
+                    // bytes are initialized in the second block, which is disjoint from the first.
+                    unsafe { ptr::copy_nonoverlapping(last.as_ptr(), first.as_ptr().add(front), used - front) };
+                    self.block_free(last, self.last_cap);
+                    self.last_cap = Self::CHUNK;
+                }
             }
             self.head = 0;
         }
@@ -314,6 +315,22 @@ impl KChunks {
         self.head = 0;
         self.len = 0;
         self.last_cap = 0;
+    }
+
+    /// Gives every block back and drops both budget handles (the directory's and this
+    /// sequence's), leaving an empty sequence on the transfer account. For a caller that
+    /// releases its state by hand and then forgets the value (rule R10).
+    pub(crate) fn release(&mut self) {
+        self.clear();
+        let idle = super::headroom();
+        // SAFETY: `clear` left the directory empty with no allocation, so overwriting either
+        // container without dropping it leaks nothing; each read-out handle is dropped once.
+        unsafe {
+            drop(core::ptr::read(self.dir.budget()));
+            core::ptr::write(&mut self.dir, KVec::new_in(&idle));
+            drop(core::ptr::read(&self.budget));
+            core::ptr::write(&mut self.budget, idle);
+        }
     }
 
     /// Removes up to `max` bytes from the front, passing them to `sink` in order, slice by slice. Returns the

@@ -88,7 +88,7 @@ pub(crate) fn help(ctx: &mut CmdCtx<'_>, text: &'static str) -> Result<CmdPoll, 
     Ok(poll)
 }
 
-pub(super) fn write_stderr_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
+pub(crate) fn write_stderr_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
     let total = parts.iter().try_fold(0u64, |acc, p| acc.checked_add(p.len() as u64)).ok_or(Fail::Output)?;
     ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64).max(1))?;
     if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
@@ -182,19 +182,40 @@ fn push_u64_bytes(out: &mut KBytes, n: u64) -> Result<(), MemError> {
     out.try_extend_from_slice(fmt_u64(n, &mut buf))
 }
 
-/// `Fail::CmdLimit` with the text `<cmd>: <what> limit exceeded (<n>)`, or `(<n> bytes)` when `bytes`.
-pub(crate) fn limit(ctx: &CmdCtx<'_>, cmd: &str, what: &str, n: u64, bytes: bool, limit: &'static str) -> Fail {
-    let mut text = KBytes::new_in(ctx.live_budget());
+#[inline(never)]
+pub(crate) fn push_cp_utf8(out: &mut KBytes, cp: u32) -> Result<(), MemError> {
+    let mut buf = [0u8; 4];
+    out.try_extend_from_slice(char::from_u32(cp).unwrap_or('\u{fffd}').encode_utf8(&mut buf).as_bytes())
+}
+
+/// Builds `Fail::RawLimit` (`raw = true`) or `Fail::CmdLimit` with `<head>: <what> limit exceeded (<n>[ bytes])`.
+#[inline(never)]
+pub(crate) fn build_limit(
+    budget: &crate::mem::Budget,
+    head: &[u8],
+    what: &[u8],
+    n: u64,
+    bytes: bool,
+    limit: &'static str,
+    raw: bool,
+) -> Fail {
+    let mut text = KBytes::new_in(budget);
     let res = (|| {
-        for s in [cmd.as_bytes(), b": ", what.as_bytes(), b" limit exceeded ("] { text.try_extend_from_slice(s)?; }
+        for s in [head, b": ", what, b" limit exceeded ("] { text.try_extend_from_slice(s)?; }
         push_u64_bytes(&mut text, n)?;
         if bytes { text.try_extend_from_slice(b" bytes")?; }
         text.try_push(b')')
     })();
     match res {
+        Ok(()) if raw => Fail::RawLimit { text, limit },
         Ok(()) => { if text.len() > 96 { text.truncate(96); } Fail::CmdLimit { text, limit } }
         Err(err) => Fail::Mem(err),
     }
+}
+
+/// `Fail::CmdLimit` with the text `<cmd>: <what> limit exceeded (<n>)`, or `(<n> bytes)` when `bytes`.
+pub(crate) fn limit(ctx: &CmdCtx<'_>, cmd: &str, what: &str, n: u64, bytes: bool, limit: &'static str) -> Fail {
+    build_limit(ctx.live_budget(), cmd.as_bytes(), what.as_bytes(), n, bytes, limit, false)
 }
 
 #[cfg(test)]

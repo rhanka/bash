@@ -30,13 +30,18 @@ impl<K: Ord + TryClone, V> KInsertMap<K, V> {
     /// Replacing a value never allocates or consumes a sequence number.
     pub fn try_insert(&mut self, key: K, value: V) -> MemResult<Option<V>> {
         if let Some(&seq) = self.index.get(&key) {
-            let entry = self.order.get_mut(&seq).expect("every indexed key has an entry");
-            return Ok(Some(core::mem::replace(&mut entry.1, value)));
+            if let Some(entry) = self.order.get_mut(&seq) {
+                return Ok(Some(core::mem::replace(&mut entry.1, value)));
+            }
+            // The order entry is the index's counterpart; a missing one drops the stale index row.
+            self.index.remove(&key);
+            return Ok(None);
         }
         let seq = self.next;
         let next = seq.checked_add(1).ok_or(MemError::Overflow)?;
+        // Clone the index key before the order insert consumes it.
+        let cloned = key.try_clone();
         self.order.try_insert(seq, (key, value))?;
-        let cloned = self.order.get(&seq).expect("just inserted").0.try_clone();
         let indexed = match cloned {
             Ok(k) => self.index.try_insert(k, seq).map(|_| ()),
             Err(e) => Err(e),

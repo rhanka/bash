@@ -1,0 +1,9 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4/73b-long-regex",
+  "steps": [
+    { "script": "awk 'BEGIN { print (\"a\" ~ \"a{1001}\") }'" },
+    { "script": "awk 'BEGIN { print (\"aaa\" ~ \"a{3}\") }'" }
+  ],
+  "title": "long regex repeat expansion hits regex-program cap, then a fresh invocation succeeds"
+}

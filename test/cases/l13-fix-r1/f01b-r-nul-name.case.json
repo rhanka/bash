@@ -1,0 +1,28 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimitProfile": "normal"
+  },
+  "files": {
+    "/w/f": "a\n",
+    "/w/rd": {
+      "base64": "MXIgYmFkAHBhdGgK"
+    }
+  },
+  "id": "l13-fix-r1/f01b-r-nul-name",
+  "profile": "normal",
+  "steps": [
+    {
+      "script": "sed -f rd f; echo $?; cat f"
+    },
+    {
+      "script": "sed '1R ./bad\u0000name' f; echo $?; cat f"
+    }
+  ],
+  "tags": [
+    "l13",
+    "fix-r1",
+    "sed"
+  ],
+  "title": "a NUL in an r or R name is unreadable and adds nothing"
+}

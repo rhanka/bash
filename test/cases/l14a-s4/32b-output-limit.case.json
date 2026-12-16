@@ -1,0 +1,9 @@
+{
+  "engine": { "executionLimits": { "maxOutputSize": 8 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s4/32b-output-limit",
+  "steps": [
+    { "script": "awk 'BEGIN { print \"1234\"; print \"5678\" } END { print \"end\" }'; echo follow" }
+  ],
+  "title": "output size limit 8 with two five-byte print lines drops stdout and omits END"
+}

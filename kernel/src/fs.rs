@@ -906,9 +906,7 @@ impl Vfs {
         }
     }
 
-    /// Publishes provider bytes at the destination captured by `token`, keeping the metadata of the
-    /// entry there (or the token's ino when it is gone). Atomic on `NoSpace`; drains `body`.
-    pub(crate) fn materialize_lazy(&self, token: &[u8], body: &mut KChunks) -> Result<(), Code> {
+    fn parse_lazy_token<'a>(&self, token: &'a [u8]) -> Result<(u64, &'a [u8]), Code> {
         let mut fields = token.splitn(5, |&c| c == 0).skip(2);
         let (Some(dev), Some(ino), Some(path)) = (fields.next(), fields.next(), fields.next()) else {
             return Err(Code::Invalid);
@@ -917,9 +915,10 @@ impl Vfs {
         if parse_u64(dev) != Some(self.dev) || !path.starts_with(b"/") {
             return Err(Code::Invalid);
         }
-        let mut guard = self.inner.borrow_mut();
-        let inner = &mut *guard;
-        let len = body.len();
+        Ok((ino, path))
+    }
+
+    fn lazy_cap_ok(&self, inner: &Inner, path: &[u8], len: u64) -> Result<(), Code> {
         let credit = match inner.map.get(path).map(|n| &n.content) {
             Some(Content::File(b)) if KRc::strong_count(b) == 1 => b.borrow().len(),
             _ => 0,
@@ -927,10 +926,13 @@ impl Vfs {
         if inner.content - credit + len > self.content_cap.get() {
             return Err(Code::NoSpace);
         }
-        let data = new_body(&self.budget)?;
-        for chunk in body.chunks() {
-            data.borrow_mut().try_append(chunk).map_err(map_mem)?;
-        }
+        Ok(())
+    }
+
+    fn install_lazy(&self, path: &[u8], ino: u64, len: u64, data: Body) -> Result<(), Code> {
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
+        self.lazy_cap_ok(inner, path, len)?;
         if let Some(n) = inner.map.get_mut(path) {
             let old = core::mem::replace(&mut n.content, Content::File(data));
             release_content(&mut inner.content, old);
@@ -940,8 +942,63 @@ impl Vfs {
             inner.map.try_insert(key, Node { content: Content::File(data), mode: 0o644, mtime_ms: 0, ino }).map_err(map_mem)?;
         }
         inner.content += len;
-        body.clear();
         self.mark(path, false)?;
+        Ok(())
+    }
+
+    /// Resolves the target volume for a lazy `token` and returns its budget after checking `content_cap`.
+    pub(crate) fn lazy_budget_routed(&self, token: &[u8], len: u64) -> Result<Budget, Code> {
+        match self.parse_lazy_token(token) {
+            Ok((_, path)) => {
+                self.lazy_cap_ok(&self.inner.borrow(), path, len)?;
+                return Ok(self.budget.clone());
+            }
+            Err(Code::Invalid) => {}
+            Err(e) => return Err(e),
+        }
+        for (_, v) in self.vmounts.borrow().iter() {
+            match v.lazy_budget_routed(token, len) {
+                Err(Code::Invalid) => {}
+                r => return r,
+            }
+        }
+        Err(Code::Invalid)
+    }
+
+    /// Atomically publishes a pre-staged lazy body onto the volume matching `token`.
+    pub(crate) fn commit_lazy_routed(&self, token: &[u8], staged: &mut KChunks) -> Result<(), Code> {
+        match self.parse_lazy_token(token) {
+            Ok((ino, path)) => {
+                let len = staged.len();
+                self.lazy_cap_ok(&self.inner.borrow(), path, len)?;
+                let chunk = core::mem::replace(staged, KChunks::new_in(&self.budget));
+                let data = KRc::try_new_in(RefCell::new(chunk), &self.budget).map_err(|(_, e)| map_mem(e))?;
+                return self.install_lazy(path, ino, len, data);
+            }
+            Err(Code::Invalid) => {}
+            Err(e) => return Err(e),
+        }
+        for (_, v) in self.vmounts.borrow().iter() {
+            match v.commit_lazy_routed(token, staged) {
+                Err(Code::Invalid) => {}
+                r => return r,
+            }
+        }
+        Err(Code::Invalid)
+    }
+
+    /// Publishes provider bytes at the destination captured by `token`, keeping the metadata of the
+    /// entry there (or the token's ino when it is gone). Atomic on `NoSpace`; drains `body`.
+    pub(crate) fn materialize_lazy(&self, token: &[u8], body: &mut KChunks) -> Result<(), Code> {
+        let (ino, path) = self.parse_lazy_token(token)?;
+        let len = body.len();
+        self.lazy_cap_ok(&self.inner.borrow(), path, len)?;
+        let data = new_body(&self.budget)?;
+        for chunk in body.chunks() {
+            data.borrow_mut().try_append(chunk).map_err(map_mem)?;
+        }
+        self.install_lazy(path, ino, len, data)?;
+        body.clear();
         Ok(())
     }
 
