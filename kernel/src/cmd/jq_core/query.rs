@@ -17,10 +17,15 @@ pub(crate) enum Node {
     Slice { base: u32, start: u32, end: u32 },
     Iterate { base: u32 },
     Comma { left: u32, right: u32 },
+    Pipe { left: u32, right: u32 },
     /// A builder; `NONE` is the empty array.
     Array { inner: u32 },
     /// A builder over the `len` entries from `first` of `Program::entries` (§5.4).
     Object { first: u32, len: u32 },
+    /// Every result of `inner` concatenated with no separator (`\(…)`).
+    Join { inner: u32 },
+    /// Two single-result concatenands in order.
+    Cat { left: u32, right: u32 },
 }
 
 /// One object entry: the filter that gives its key and the one that gives its value (§5.4).

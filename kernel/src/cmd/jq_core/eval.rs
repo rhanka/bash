@@ -467,6 +467,38 @@ impl Eval {
         })
     }
 
+    /// One interpolation contribution: raw string content or compact JSON for the other kinds (§5.3).
+    fn piece(&mut self, values: &Values, value: Value, meter: &mut Meter) -> Result<(), QueryFail> {
+        let units = match value {
+            Value::Text(id) => {
+                let bytes = values.text(id);
+                meter.charge(bytes.len() as u64)?;
+                self.text.try_extend_from_slice(bytes)?;
+                values.units(id)
+            }
+            other => {
+                let bytes = self.compact(values, other, meter)?;
+                self.text.try_extend_from_slice(bytes.as_slice())?;
+                count_units(bytes.as_slice())
+            }
+        };
+        self.current.i = self.current.i.saturating_add(units);
+        Ok(())
+    }
+
+    /// Two interpolation concatenands side by side, as `Join` renders them (§5.3).
+    fn concat(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        self.text.clear();
+        self.current.i = 0;
+        self.piece(values, left, meter)?;
+        self.piece(values, right, meter)?;
+        let units = u32::try_from(self.current.i).unwrap_or(u32::MAX);
+        self.current.i = 0;
+        meter.string(u64::from(units))?;
+        Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
+    }
+
+    /// Every result of `root` on `input`, in order, through the explicit stack.
     pub(crate) fn run(
         &mut self,
         prog: &Program,
@@ -510,6 +542,26 @@ impl Eval {
                         continue;
                     }
                     self.phase(DONE);
+                }
+                Node::Pipe { left, right } => {
+                    if phase == 0 {
+                        self.spawn(left, input)?;
+                        continue;
+                    }
+                    if phase == 1 {
+                        let at = self.current.i;
+                        if at >= self.len(0) {
+                            self.phase(DONE);
+                            continue;
+                        }
+                        let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
+                        self.current.i = at.saturating_add(1);
+                        self.cut(1);
+                        self.spawn(right, value)?;
+                        continue;
+                    }
+                    self.absorb()?;
+                    self.phase(1);
                 }
                 Node::Field { base, name } => {
                     if phase == 0 {
@@ -595,6 +647,41 @@ impl Eval {
                     }
                     self.product(len, values, meter)?;
                     self.phase(DONE);
+                }
+                Node::Join { inner } => {
+                    if phase == 0 {
+                        self.spawn(inner, input)?;
+                        continue;
+                    }
+                    self.text.clear();
+                    self.current.i = 0;
+                    let mut at = 0;
+                    while at < self.last_len() {
+                        let Some(value) = self.last(at) else { break };
+                        self.piece(values, value, meter)?;
+                        at += 1;
+                    }
+                    let units = u32::try_from(self.current.i).unwrap_or(u32::MAX);
+                    self.current.i = 0;
+                    meter.string(u64::from(units))?;
+                    let text = values.try_text(self.text.as_slice(), units)?;
+                    self.text.clear();
+                    self.emit(Value::Text(text))?;
+                }
+                Node::Cat { left, right } => {
+                    if phase == 0 {
+                        self.spawn(left, input)?;
+                        continue;
+                    }
+                    if phase == 1 {
+                        self.current.cur = self.get(0, 0).unwrap_or(Value::Null);
+                        self.spawn(right, input)?;
+                        continue;
+                    }
+                    let first = self.current.cur;
+                    let second = self.get(1, 0).unwrap_or(Value::Null);
+                    let joined = self.concat(values, first, second, meter)?;
+                    self.emit(joined)?;
                 }
                 Node::Slice { base, start, end } => {
                     if phase == 0 {
