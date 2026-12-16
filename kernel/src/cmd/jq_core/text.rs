@@ -8,6 +8,8 @@ use crate::mem::{Budget, KChunks, KVec, MemResult};
 const PIECE: usize = 512;
 /// Lowercase hexadecimal digits of `\uXXXX`.
 const HEX: &[u8; 16] = b"0123456789abcdef";
+/// U+FFFD, the raw rendering of an isolated surrogate (§8 V-L15a1-1).
+const REPLACEMENT: [u8; 3] = [0xEF, 0xBF, 0xBD];
 
 /// The text payload being written: the value it comes from while it lasts, the offset the next piece
 /// starts at, and the buffer one piece is spelled into.
@@ -101,8 +103,7 @@ fn text_piece(
 }
 
 /// Appends the JSON spelling of one scalar of `bytes[pos..]`; returns the payload bytes consumed
-/// (§5.2: quote, backslash and U+0000–001F; an isolated surrogate keeps its three WTF-8 bytes, which
-/// is the unit the reference writes).
+/// (§5.2: quote, backslash, U+0000–001F and isolated surrogates).
 fn escape_unit(bytes: &[u8], pos: usize, out: &mut KVec<u8>) -> MemResult<usize> {
     let (cp, len) = scalar(bytes, pos);
     let short: &[u8] = match cp {
@@ -117,7 +118,7 @@ fn escape_unit(bytes: &[u8], pos: usize, out: &mut KVec<u8>) -> MemResult<usize>
     };
     if !short.is_empty() {
         out.try_extend_from_slice(short)?;
-    } else if cp < 0x20 {
+    } else if cp < 0x20 || (0xD800..0xE000).contains(&cp) {
         let mut buf = [b'\\', b'u', b'0', b'0', b'0', b'0'];
         for (k, shift) in [12u32, 8, 4, 0].into_iter().enumerate() {
             let digit = HEX
@@ -133,10 +134,14 @@ fn escape_unit(bytes: &[u8], pos: usize, out: &mut KVec<u8>) -> MemResult<usize>
     Ok(len)
 }
 
-/// Appends the raw bytes of one scalar of `bytes[pos..]`, an isolated surrogate included: `-r` writes
-/// the unit as it stands. Returns the payload bytes consumed.
+/// Appends the raw bytes of one scalar of `bytes[pos..]`; an isolated surrogate becomes U+FFFD
+/// (§8 V-L15a1-1). Returns the payload bytes consumed.
 fn raw_unit(bytes: &[u8], pos: usize, out: &mut KVec<u8>) -> MemResult<usize> {
-    let (_, len) = scalar(bytes, pos);
-    out.try_extend_from_slice(bytes.get(pos..pos + len).unwrap_or_default())?;
+    let (cp, len) = scalar(bytes, pos);
+    if (0xD800..0xE000).contains(&cp) {
+        out.try_extend_from_slice(&REPLACEMENT)?;
+    } else {
+        out.try_extend_from_slice(bytes.get(pos..pos + len).unwrap_or_default())?;
+    }
     Ok(len)
 }

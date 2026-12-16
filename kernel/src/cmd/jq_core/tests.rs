@@ -428,8 +428,8 @@ fn raw_and_join_framing() -> T {
 fn escapes_and_order() -> T {
     ok(rendered(b"\"\\u0000\\u0001\\b\\f\\n\\r\\t\\u007f\\\"\\\\/\"", compact())? == b"\"\\u0000\\u0001\\b\\f\\n\\r\\t\x7f\\\"\\\\/\"\n", "escape table")?;
     ok(rendered("\"caf\u{e9} \u{1f600}\"".as_bytes(), compact())? == "\"caf\u{e9} \u{1f600}\"\n".as_bytes(), "valid Unicode stays literal")?;
-    ok(rendered(b"\"\\ud83d\"", compact())? == b"\"\xED\xA0\xBD\"\n", "isolated surrogate keeps its bytes")?;
-    ok(rendered(b"\"\\ud83d\"", Style { raw: true, ..Style::default() })? == [0xED, 0xA0, 0xBD, b'\n'], "raw surrogate keeps its bytes")?;
+    ok(rendered(b"\"\\ud83d\"", compact())? == b"\"\\ud83d\"\n", "isolated surrogate is an ASCII escape")?;
+    ok(rendered(b"\"\\ud83d\"", Style { raw: true, ..Style::default() })? == [0xEF, 0xBF, 0xBD, b'\n'], "raw surrogate is U+FFFD")?;
     ok(text_cmp(b"a", b"ab") == core::cmp::Ordering::Less, "prefix sorts first")?;
     let astral = "\u{1f600}".as_bytes();
     let private = "\u{e000}".as_bytes();
@@ -570,7 +570,6 @@ fn recorded_query_cases_replay() -> T {
         "09-slice-bounds-and-units",
         "10-iterate-and-recurse",
         "11-signs-and-escaped-scalars",
-        "12-astral-split-pairs",
     ] {
         replay_query(case)?;
     }
@@ -633,7 +632,11 @@ fn query_selectors_and_slices() -> T {
     ok(query_of(b"[7,8,9]", b".[-9]") == Ok(b"null\n".to_vec()), "past the end is null")?;
     ok(query_of(b"[7,8,9]", b".[2.9]") == Ok(b"9\n".to_vec()), "index truncates")?;
     ok(query_of(b"[0,1,2,3]", b".[2:1]") == Ok(b"[]\n".to_vec()), "an inverted slice is empty")?;
-    ok(query_of("\"a\u{1f600}b\"".as_bytes(), b".[2:4]") == Ok(b"\"\xED\xB8\x80b\"\n".to_vec()), "astral units slice")?;
+    ok(query_of("\"a\u{1f600}b\"".as_bytes(), b".[2:4]") == Ok(b"\"\\ude00b\"\n".to_vec()), "astral units slice")?;
+    ok(query_of("\"\u{1f600}b\"".as_bytes(), b".[0:1]") == Ok(b"\"\\ud83d\"\n".to_vec()), "a slice cuts the lead half")?;
+    ok(query_of("\"\u{1f600}b\"".as_bytes(), b".[:1]") == Ok(b"\"\\ud83d\"\n".to_vec()), "an omitted start cuts the lead half")?;
+    ok(query_of("\"\u{1f600}b\"".as_bytes(), b".[1:2]") == Ok(b"\"\\ude00\"\n".to_vec()), "a slice cuts the trail half")?;
+    ok(query_of("\"\u{1f600}b\"".as_bytes(), b".[0:2]") == Ok("\"\u{1f600}\"\n".as_bytes().to_vec()), "a whole pair stays whole")?;
     ok(query_of(b"5", b".[]") == Ok(Vec::new()), "iteration of a scalar is empty")?;
     ok(query_of(b"{\"2\":\"a\",\"1\":\"b\"}", b"..") == Ok(b"{\"1\":\"b\",\"2\":\"a\"}\n\"b\"\n\"a\"\n".to_vec()), "preorder")?;
     ok(query_of(b"1", b"1e+") == Ok(b"null\n".to_vec()), "a malformed exponent is nonfinite")?;

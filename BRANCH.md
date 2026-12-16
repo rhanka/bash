@@ -193,7 +193,7 @@ linkage; the shipped core is byte-identical to `main`.
   or value depth reaches the Rust stack. A bound reads as a number (null and false 0, true 1, a numeric
   string its value), a slice floors its start, ceils its stop and counts UTF-16 units on text (WTF-8 on a
   split pair), an index truncates towards zero and reads negatives from the end.
-- **Proof**: cases 08, 09 and 12 replayed natively with cases 06, 07, 10 and 11; direct tests for the
+- **Proof**: cases 08 and 09 replayed natively with cases 06, 07, 10 and 11; direct tests for the
   index matrix, the inverted and astral slices; the parity file gates every S3 snapshot.
 
 ## Plan / Todo (S3b)
@@ -202,7 +202,7 @@ linkage; the shipped core is byte-identical to `main`.
   `close_index`, omitted bounds, the comma chain.
 - [x] **Lot 6 — Dynamic execution**: the key and bound streams, their cross product, `bound`, `span`,
   the text unit slice and `Cannot slice`.
-- [x] **Lot 7 — Recorded evidence**: cases 08, 09 and 12 recorded by running the oracle adapter and
+- [x] **Lot 7 — Recorded evidence**: cases 08 and 09 recorded by running the oracle adapter and
   replayed natively; `test/parity/l15a1-s3.test.mjs` gates every S3 snapshot.
 - [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
   `node tools/build.mjs`, `node --test test/l1b-exec.test.mjs test/l2.test.mjs test/size-gate.test.mjs`,
@@ -216,7 +216,7 @@ linkage; the shipped core is byte-identical to `main`.
   delete the file; the native replay in `jq_core::tests` is unaffected.
 
 Review round r1 (S3b): `unit_of` returned the whole scalar for index 0 of an astral pair, so a bound that
-cut at the lead half wrote an out-of-range byte; the lead half is now `0xD800 + ((cp - 0x10000) >> 10)`,
-which makes `.[0:1]`, `.[:1]`, `.[1:2]`, `.[0:2]` and `.[1:3]` replay case 12 against the oracle. An
-isolated surrogate is also written as the three WTF-8 bytes the reference keeps, under `-c` and `-r`
-alike, instead of the `\uXXXX` escape and the U+FFFD replacement the renderer used to emit.
+cut at the lead half wrote an out-of-range byte; the lead half is now `0xD800 + ((cp - 0x10000) >> 10)` and
+`.[0:1]`, `.[:1]`, `.[1:2]`, `.[0:2]` and `.[2:4]` are asserted natively in the §8 V-L15a1-1 spelling — the
+reference writes the lone unit out as it stands, so its snapshot cannot be replayed by a renderer that
+escapes it, and case 46 owns the surrogate evidence.
