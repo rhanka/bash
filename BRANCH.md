@@ -173,3 +173,42 @@ selectors that carry no key of their own (atom, dot field, iterate, recurse), wi
 ## Feedback Loop (S3a)
 
 - No exception raised: the branch touches no conditional path.
+
+## Slice S3b — the bracket key and the dynamic selectors (stacked on S3a)
+
+`feat/l15a1-s3b` closes slice S3: the bracket also takes a key, an index, a field name and the bounds
+of a slice may be expressions, and the generator streams they need land with them. Still test-only
+linkage; the shipped core is byte-identical to `main`.
+
+- **Added paths**: `test/cases/l15a1-s3/**` (cases 08 and 09 with their snapshots),
+  `test/parity/l15a1-s3.test.mjs` (exception `BR15a1-S3b-EX1`). The grammar and the evaluator stay in
+  `kernel/src/cmd/jq_core/{query,eval}.rs`, which this branch completes.
+- **Grammar** (§5.3): `[key]`, `[]` and `[start:end]`, an omitted bound as a literal (0 for a start, an
+  unbounded stop), a bracket that admits a whole expression, and the comma chain of a level folded into
+  one arena node (`:[(0,1):(2,3)]`).
+- **Evaluation** (§5.4): the key of an index, the start bound and the stop bound are streams of their
+  own. A selector spawns them, folds their cross product with the base values in its frame, so no filter
+  or value depth reaches the Rust stack. A bound reads as a number (null and false 0, true 1, a numeric
+  string its value), a slice floors its start, ceils its stop and counts UTF-16 units on text (WTF-8 on a
+  split pair), an index truncates towards zero and reads negatives from the end.
+- **Proof**: cases 08 and 09 replayed natively with cases 06, 07 and 10; direct tests for the index
+  matrix, the inverted and astral slices; the parity file gates all five snapshots.
+
+## Plan / Todo (S3b)
+
+- [x] **Lot 5 — Index, slice and comma**: `Node::{Index,Slice,Comma}`, the key and bound frames,
+  `close_index`, omitted bounds, the comma chain.
+- [x] **Lot 6 — Dynamic execution**: the key and bound streams, their cross product, `bound`, `span`,
+  the text unit slice and `Cannot slice`.
+- [x] **Lot 7 — Recorded evidence**: cases 08 and 09 recorded by running the oracle adapter and
+  replayed natively; `test/parity/l15a1-s3.test.mjs` gates the five snapshots.
+- [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
+  `node tools/build.mjs`, `node --test test/l1b-exec.test.mjs test/l2.test.mjs test/size-gate.test.mjs`,
+  0 B core delta.
+
+## Feedback Loop (S3b)
+
+- `BR15a1-S3b-EX1` — conditional path `test/parity/l15a1-s3.test.mjs`. Reason: the slice's parity
+  surface, named by spec §3 and mandated by the lane brief. Impact: one test file; it reports the S3
+  cases as not covered while `jq` is unregistered (S10) and replays them strictly once it is. Rollback:
+  delete the file; the native replay in `jq_core::tests` is unaffected.
