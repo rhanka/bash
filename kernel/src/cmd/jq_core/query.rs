@@ -37,6 +37,8 @@ enum Tok {
     Close,
     Bracket,
     BracketEnd,
+    Brace,
+    BraceEnd,
     Colon,
     Comma,
     Pipe,
@@ -44,13 +46,15 @@ enum Tok {
     Text,
     Ident,
     Op,
+    /// The frame an interpolation opens; never a token of the source.
+    Interp,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 14] = [
-            b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"COLON",
-            b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"OP",
+        const NAMES: [&[u8]; 17] = [
+            b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
+            b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"OP", b"INTERP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -67,33 +71,41 @@ impl Tok {
 }
 
 /// One lexed token: its kind, its start in UTF-16 units, whether nothing separates it from the token
-/// before (which makes `.name` a field and `. name` a call), and its payload.
+/// before (which makes `.name` a field and `. name` a call), whether an interpolation follows a string
+/// chunk, and its payload.
 #[derive(Clone, Copy)]
 struct Token {
     kind: Tok,
     at: usize,
     adjacent: bool,
+    more: bool,
     num: f64,
     text: TextId,
 }
 
 impl Token {
     fn eof() -> Token {
-        Token { kind: Tok::Eof, at: 0, adjacent: false, num: 0.0, text: TextId(NONE) }
+        Token { kind: Tok::Eof, at: 0, adjacent: false, more: false, num: 0.0, text: TextId(NONE) }
     }
 }
 
-/// The byte cursor of the filter source, with the UTF-16 position bookkeeping of §5.3.
+/// The byte cursor of the filter source, with the UTF-16 position bookkeeping of §5.3: the `\(` pauses
+/// of the open interpolations, the parenthesis depth that closes them, and whether the next token
+/// resumes the paused string.
 struct Lexer<'a> {
     src: &'a [u8],
     at: usize,
     unit: usize,
     gap: bool,
+    depth: usize,
+    pauses: KVec<usize>,
+    resume: bool,
+    name: bool,
 }
 
 impl<'a> Lexer<'a> {
-    fn new(src: &'a [u8]) -> Lexer<'a> {
-        Lexer { src, at: 0, unit: 0, gap: true }
+    fn new(src: &'a [u8], values: &Values) -> Lexer<'a> {
+        Lexer { src, at: 0, unit: 0, gap: true, depth: 0, pauses: KVec::new_in(values.budget()), resume: false, name: false }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -136,7 +148,8 @@ impl<'a> Lexer<'a> {
     }
 
 
-    /// One punctuation token, or the kind the byte spells.
+    /// One punctuation token, or the kind the byte spells. Parentheses are counted here, because the `)`
+    /// that returns to a paused string is the one that closes its interpolation (§5.3).
     fn punct(&mut self, b: u8) -> Option<Tok> {
         let kind = match b {
             b'.' if self.peek_at(1) == Some(b'.') => {
@@ -145,10 +158,24 @@ impl<'a> Lexer<'a> {
                 return Some(Tok::Recurse);
             }
             b'.' => Tok::Dot,
-            b'(' => Tok::Open,
-            b')' => Tok::Close,
+            b'(' => {
+                self.depth = self.depth.saturating_add(1);
+                Tok::Open
+            }
+            b')' => {
+                // The ( of an interpolation was never counted, so its ) counts nothing either.
+                if self.pauses.as_slice().last() == Some(&self.depth) {
+                    self.pauses.pop();
+                    self.resume = true;
+                } else {
+                    self.depth = self.depth.saturating_sub(1);
+                }
+                Tok::Close
+            }
             b'[' => Tok::Bracket,
             b']' => Tok::BracketEnd,
+            b'{' => Tok::Brace,
+            b'}' => Tok::BraceEnd,
             b':' => Tok::Colon,
             b',' => Tok::Comma,
             b'|' => Tok::Pipe,
@@ -159,10 +186,15 @@ impl<'a> Lexer<'a> {
         Some(kind)
     }
 
-    /// A bare name, interned as the text a literal or a call would carry.
+    /// A bare name, interned as the text a literal or a call would carry. A leading `$` belongs to the
+    /// name (§5.3), which is what makes `{$x}` a literal key.
     fn ident(&mut self, values: &mut Values) -> Result<TextId, QueryFail> {
         let start = self.at;
         let mut units = 0;
+        if self.peek() == Some(b'$') {
+            self.step();
+            units += 1;
+        }
         while matches!(self.peek(), Some(b) if b.is_ascii_alphanumeric() || b == b'_') {
             self.step();
             units += 1;
@@ -195,24 +227,33 @@ impl<'a> Lexer<'a> {
         crate::num::parse_f64_strict(self.src.get(start..self.at).unwrap_or(&[])).unwrap_or(f64::NAN)
     }
 
-    /// A string literal: §5.3 keeps literal controls, drops the backslash of an escape it does not
-    /// spell, and lets EOF end the payload; `\(` stays two units until S4 owns interpolation.
-    fn string(&mut self, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
-        self.step();
+    /// One chunk of a string literal: §5.3 keeps literal controls, drops the backslash of an
+    /// escape it does not spell, and lets EOF end the payload. A \( in a value string pauses the
+    /// payload and reports that an interpolation follows; a quoted key keeps it as literal text.
+    fn string(&mut self, values: &mut Values, meter: &mut Meter, key: bool) -> Result<(TextId, bool), QueryFail> {
         let mut payload = KVec::new_in(values.budget());
         let mut units = 0u32;
-        while let Some(b) = self.peek() {
+        loop {
+            let Some(b) = self.peek() else { break };
             if b == b'"' {
                 self.step();
                 break;
             }
             if b == b'\\' {
-                if self.peek_at(1) == Some(b'(') {
+                // A quoted key keeps both bytes of a real \\(; a value string pauses on it.
+                if self.peek_at(1) == Some(b'(') && key {
+                    self.step();
+                    self.step();
                     payload.try_extend_from_slice(b"\\(")?;
-                    self.step();
-                    self.step();
                     units = units.saturating_add(2);
                     continue;
+                }
+                if self.peek_at(1) == Some(b'(') {
+                    self.step();
+                    self.step();
+                    self.pauses.try_push(self.depth)?;
+                    meter.string(u64::from(units))?;
+                    return Ok((values.try_text(payload.as_slice(), units)?, true));
                 }
                 self.step();
                 let Some(escaped) = self.peek() else { break };
@@ -232,7 +273,7 @@ impl<'a> Lexer<'a> {
             units = units.saturating_add(if self.at.saturating_sub(start) == 4 { 2 } else { 1 });
         }
         meter.string(u64::from(units))?;
-        Ok(values.try_text(payload.as_slice(), units)?)
+        Ok((values.try_text(payload.as_slice(), units)?, false))
     }
 
     /// `Unexpected character '<unit>' at position P`.
@@ -252,16 +293,30 @@ impl<'a> Lexer<'a> {
             p.number(unit as u64)
         })
     }
-    /// The next token, charging the token meter before it is emitted (§7).
+    /// The next token, charging the token meter before it is emitted (§7). A paused string continues
+    /// where its interpolation stopped, and a `$` starts a name.
     fn next(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Token, QueryFail> {
-        self.skip();
+        let key = core::mem::take(&mut self.name);
         let mut token = Token { at: self.unit, adjacent: !self.gap, ..Token::eof() };
+        if self.resume {
+            self.resume = false;
+            self.gap = false;
+            meter.token()?;
+            let (text, more) = self.string(values, meter, false)?;
+            return Ok(Token { kind: Tok::Text, text, more, ..token });
+        }
+        self.skip();
+        token.at = self.unit;
+        token.adjacent = !self.gap;
         self.gap = false;
         meter.token()?;
         let Some(b) = self.peek() else { return Ok(token) };
         token.kind = match b {
             b'"' => {
-                token.text = self.string(values, meter)?;
+                self.step();
+                let (text, more) = self.string(values, meter, key)?;
+                token.text = text;
+                token.more = more;
                 Tok::Text
             }
             // A sign directly on the digits is part of the literal: `.[-1]` and `.[-2:]` both parse.
@@ -274,7 +329,7 @@ impl<'a> Lexer<'a> {
                 token.num = self.number();
                 Tok::Number
             }
-            _ if b.is_ascii_alphabetic() || b == b'_' => {
+            _ if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
                 token.text = self.ident(values)?;
                 Tok::Ident
             }
@@ -312,7 +367,7 @@ impl<'a> Parser<'a> {
         let mut nodes = KVec::new_in(values.budget());
         nodes.try_push(Node::Identity)?;
         let frames = KVec::new_in(values.budget());
-        Ok(Parser { lex: Lexer::new(src), cur: Token::eof(), ahead: Token::eof(), nodes, frames })
+        Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), ahead: Token::eof(), nodes, frames })
     }
 
     fn node(&mut self, node: Node) -> Result<u32, QueryFail> {
