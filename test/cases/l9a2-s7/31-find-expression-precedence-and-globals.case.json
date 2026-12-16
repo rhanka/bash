@@ -1,0 +1,83 @@
+{
+  "capture": {
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s7/31-find-expression-precedence-and-globals",
+  "steps": [
+    {
+      "script": "ln -s dir link"
+    },
+    {
+      "script": "find . -name a -o -name \"*.txt\" -a -type d"
+    },
+    {
+      "script": "find . \\( -name a -o -name \"*.txt\" \\) -a -type f"
+    },
+    {
+      "script": "find . ! -name a -a ! -name dir"
+    },
+    {
+      "script": "find . -not -name a -o -name dir"
+    },
+    {
+      "script": "find . ! ! -name a"
+    },
+    {
+      "script": "find . -name nope -a -print"
+    },
+    {
+      "script": "find . -name a -o -print"
+    },
+    {
+      "script": "find . -name a -name b -o -name z"
+    },
+    {
+      "script": "find . -name a -name a ! -name dir; echo \"i=$?\""
+    },
+    {
+      "script": "find . -name a -maxdepth 1 -print"
+    },
+    {
+      "script": "find . -maxdepth 1 -name a"
+    },
+    {
+      "script": "find -maxdepth 1 -name a"
+    },
+    {
+      "script": "find . -name a -a -maxdepth 0"
+    },
+    {
+      "script": "find dir -maxdepth 1 -mindepth 1"
+    },
+    {
+      "script": "find . -depth -maxdepth 1"
+    },
+    {
+      "script": "find . -maxdepth 1 -maxdepth 2 -name a"
+    },
+    {
+      "script": "find . \\( -name a \\) -o \\( -name dir \\) -depth"
+    },
+    {
+      "script": "find . -depth \\( -name a \\) -print"
+    }
+  ],
+  "tags": [
+    "s7",
+    "find"
+  ],
+  "title": "find unary/and/or precedence, short circuit and depth globals anywhere"
+}

@@ -19,8 +19,8 @@ test("the generated registry sorts standard commands and filters each shell", as
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
   const bash = new Bash();
-  assert.deepEqual(getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
-  assert.deepEqual(bash.getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
+  assert.deepEqual(getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "find", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
+  assert.deepEqual(bash.getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "find", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,7 +71,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [374, 374]);
+  assert.deepEqual([names.length, new Set(names).size], [382, 382]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:awk:-F", "cmd:flag:awk:-v", "cmd:flag:base64:-d", "cmd:flag:base64:-w",
@@ -88,7 +88,9 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:diff:-s", "cmd:flag:diff:--report-identical-files", "cmd:flag:diff:-i", "cmd:flag:diff:--ignore-case",
     "cmd:flag:diff:--help", "cmd:flag:diff:--version", "cmd:flag:echo:-n", "cmd:flag:echo:-e",
     "cmd:flag:echo:-E", "cmd:flag:env:-i", "cmd:flag:env:-u", "cmd:flag:expand:-t",
-    "cmd:flag:expand:-i", "cmd:flag:fold:-w", "cmd:flag:fold:-s", "cmd:flag:fold:-b",
+    "cmd:flag:expand:-i", "cmd:flag:find:-name", "cmd:flag:find:-iname", "cmd:flag:find:-type",
+    "cmd:flag:find:-empty", "cmd:flag:find:-maxdepth", "cmd:flag:find:-mindepth", "cmd:flag:find:-print",
+    "cmd:flag:find:-print0", "cmd:flag:fold:-w", "cmd:flag:fold:-s", "cmd:flag:fold:-b",
     "cmd:flag:grep:-E", "cmd:flag:grep:-F", "cmd:flag:grep:-P", "cmd:flag:grep:-i",
     "cmd:flag:grep:-v", "cmd:flag:grep:-w", "cmd:flag:grep:-x", "cmd:flag:grep:-c",
     "cmd:flag:grep:-l", "cmd:flag:grep:-L", "cmd:flag:grep:-n", "cmd:flag:grep:-h",

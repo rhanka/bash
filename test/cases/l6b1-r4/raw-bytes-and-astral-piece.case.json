@@ -1,0 +1,12 @@
+{
+  "id": "l6b1-r4/raw-bytes-and-astral-piece",
+  "title": "Raw ED B8 81 bytes stay latin-1 while a generated astral piece keeps its lone surrogate",
+  "cwd": "/w",
+  "tags": ["l6b1-s5", "compgen"],
+  "steps": [
+    { "script": "echo $'\\xed\\xb8\\x81'; echo rc:$?" },
+    { "script": "v=$'\\xed\\xb8\\x81'; echo $v; echo rc:$?" },
+    { "script": "compgen -W $'\\xed\\xb8\\x81 x'" },
+    { "script": "v=$(IFS=😀 compgen -W '😁😀x'); echo $v; echo rc:$?" }
+  ]
+}
