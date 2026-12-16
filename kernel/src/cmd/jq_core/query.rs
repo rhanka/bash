@@ -560,6 +560,17 @@ impl<'a> Parser<'a> {
         Ok(cur)
     }
 
+    /// The operator a token spells after a complete term: `-` subtracts there, it does not negate.
+    fn op_of(kind: Tok) -> Option<Op> {
+        match kind {
+            Tok::Plus => Some(Op::Add),
+            Tok::Neg => Some(Op::Sub),
+            Tok::Star => Some(Op::Mul),
+            Tok::Slash => Some(Op::Div),
+            Tok::Percent => Some(Op::Rem),
+            _ => None,
+        }
+    }
 
     /// `Unexpected token KIND at position P`.
     fn error(&self, token: Token, values: &Values) -> QueryFail {
@@ -724,9 +735,9 @@ impl<'a> Parser<'a> {
                 (left, pipe, acc) = (frame.left, frame.pipe, NONE);
                 continue;
             }
-            // `]` closes an index or a builder; a trailing comma leaves no value to close on.
+            // `]` closes an index or a builder; a trailing comma or operator leaves no value to close on.
             if token.kind == Tok::BracketEnd && self.top().is_some_and(|f| f.open == Tok::Bracket) {
-                if !ready && (left != NONE || pipe != NONE) {
+                if !ready && (left != NONE || pipe != NONE || self.ops.len() > self.floor) {
                     return Err(self.error(token, values));
                 }
                 let (frame, done) = self.pop(values, cur)?;
@@ -759,7 +770,12 @@ impl<'a> Parser<'a> {
             // A colon the index frame has not seen yet opens its stop bound, with or without a start
             // (§5.4); the omitted start then closes as the literal the index frame owns.
             if token.kind == Tok::Colon && self.index_top().is_some_and(|f| !f.colon) {
-                let start = if ready { self.fold(pipe, left, cur)? } else { NONE };
+                let start = if ready {
+                    let cur = self.reduce(0, cur)?;
+                    self.fold(pipe, left, cur)?
+                } else {
+                    NONE
+                };
                 self.open_colon(start);
                 (cur, left, pipe) = (NONE, NONE, NONE);
                 self.advance(values, meter)?;
@@ -828,7 +844,8 @@ impl<'a> Parser<'a> {
             }
             match token.kind {
                 Tok::Colon if self.key_state() => {
-                    let key = self.fold(pipe, left, cur)?;
+                    let key = self.reduce(0, cur)?;
+                    let key = self.fold(pipe, left, key)?;
                     if let Some(frame) = self.frames.as_mut_slice().last_mut() {
                         frame.base = key;
                         frame.colon = true;
@@ -839,6 +856,7 @@ impl<'a> Parser<'a> {
                 // Inside an object, a comma separates entries: an entry value is a pipe chain (§5.4).
                 Tok::Comma if self.top().is_some_and(|f| f.open == Tok::Brace) => {
                     if let Some(frame) = self.top() {
+                        let cur = self.reduce(0, cur)?;
                         let last = self.complete(frame, (pipe, left, cur), values)?;
                         if let Some(slot) = self.frames.as_mut_slice().last_mut() {
                             (slot.base, slot.colon, slot.start) = (NONE, false, last);
@@ -848,12 +866,14 @@ impl<'a> Parser<'a> {
                     self.advance_name(values, meter)?;
                 }
                 Tok::Comma => {
-                    left = self.comma(left, cur)?;
+                    let folded = self.reduce(0, cur)?;
+                    left = self.comma(left, folded)?;
                     cur = NONE;
                     self.advance(values, meter)?;
                 }
                 Tok::Pipe => {
-                    pipe = self.fold(pipe, left, cur)?;
+                    let folded = self.reduce(0, cur)?;
+                    pipe = self.fold(pipe, left, folded)?;
                     (cur, left) = (NONE, NONE);
                     self.advance(values, meter)?;
                 }
@@ -882,16 +902,26 @@ impl<'a> Parser<'a> {
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }
-                // S5 owns every operator: parse the right term so the diagnostic points where the
-                // reference points, then refuse the operator itself.
-                Tok::Op | Tok::Neg => {
+                // S5b owns the comparisons, the boolean policy and the conditionals: parse the right
+                // term so the diagnostic points where the reference points, then refuse the operator.
+                Tok::Op => {
                     self.advance(values, meter)?;
                     if !self.cur.kind.starts_term() {
                         return Err(self.error(self.cur, values));
                     }
                     return Err(self.error(token, values));
                 }
+                // A binary operator after a complete term (§5.3): a looser one waits above a tighter
+                // one, and `-` here subtracts where a term slot would negate.
+                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent => {
+                    let Some(op) = Self::op_of(token.kind) else { return Err(self.error(token, values)) };
+                    let left = self.reduce(op.bp(), cur)?;
+                    self.ops.try_push(Pending { op, left })?;
+                    cur = NONE;
+                    self.advance(values, meter)?;
+                }
                 Tok::Eof if self.frames.as_slice().is_empty() => {
+                    let cur = self.reduce(0, cur)?;
                     let root = self.fold(pipe, left, cur)?;
                     return Ok(Program { nodes: self.nodes, entries: self.entries, root });
                 }
