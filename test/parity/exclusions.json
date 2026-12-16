@@ -31,8 +31,7 @@
     "l6b1/let-state": "V51",
     "l6b1/getopts-basic-loop": "pending-l6b2: shift coverage ids",
     "l6b1/let-quote-adjacency": "V53",
-    "l6b1/compgen-f-compopt": "pending-l6b1-s6: compopt lands in L6b-1 slice S6",
-    "l6b1-r3/scalar-after-unset": "deferred-l6a-2: unset builtin pending; exact scalar path pinned natively in compgen_tests"
+    "l6b1/compgen-f-compopt": "pending-s5-s6: compopt not-executing diagnostic differs after the S6 merge; integration item"
   },
   "divergences": {
     "V11": "sandbox",
