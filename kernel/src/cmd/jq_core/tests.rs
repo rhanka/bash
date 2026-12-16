@@ -505,6 +505,7 @@ fn render_limits_are_typed() -> T {
 
 /// The S3 recorded cases: the query grammar, the selector rules and the iteration orders.
 const S3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s3");
+const S4: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s4");
 
 /// One recorded `jq` script as a shell word list: single quotes group, spaces separate.
 fn jq_words(script: &[u8]) -> Vec<Vec<u8>> {
@@ -571,16 +572,25 @@ fn recorded_query_cases_replay() -> T {
         "10-iterate-and-recurse",
         "11-signs-and-escaped-scalars",
     ] {
-        replay_query(case)?;
+        replay_query(S3, case)?;
+    }
+    for case in [
+        "11-pipe-comma-and-grouping",
+        "12-array-builder",
+        "13-object-builder",
+        "14-interpolation-and-escapes",
+        "15-builders-slices-and-surrogate-joins",
+    ] {
+        replay_query(S4, case)?;
     }
     Ok(())
 }
 
 /// Replays one S3 case: each step's stdin goes through the filter and the flags of its script and the
 /// bytes, the diagnostic and the status must match the recording.
-fn replay_query(case: &str) -> T {
-    let mut cases = Doc::load(&format!("{S3}/{case}.case.json"))?;
-    let mut snaps = Doc::load(&format!("{S3}/{case}.snap.json"))?;
+fn replay_query(dir: &str, case: &str) -> T {
+    let mut cases = Doc::load(&format!("{dir}/{case}.case.json"))?;
+    let mut snaps = Doc::load(&format!("{dir}/{case}.snap.json"))?;
     let steps = cases.list("steps")?;
     let recorded = snaps.list("steps")?;
     if steps.len() != recorded.len() || steps.is_empty() {
@@ -615,6 +625,7 @@ fn replay_query(case: &str) -> T {
     Ok(())
 }
 
+
 /// The diagnostic text of one query over `src`, or the bytes it printed.
 fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
     query_bytes(src, filter, compact()).map_err(|fail| match fail {
@@ -642,6 +653,66 @@ fn query_selectors_and_slices() -> T {
     ok(query_of(b"1", b"1e+") == Ok(b"null\n".to_vec()), "a malformed exponent is nonfinite")?;
     ok(query_of(b"1", b"# only a comment") == Err(b"Unexpected token EOF at position 16".to_vec()), "comment to EOF")?;
     Ok(())
+}
+
+#[test]
+fn query_composition_and_builders() -> T {
+    ok(query_of(b"7", b"1,2|3") == Ok(b"3\n3\n".to_vec()), "a comma binds tighter than a pipe")?;
+    ok(query_of(b"1", b"(1,2)|(3,4)") == Ok(b"3\n4\n3\n4\n".to_vec()), "a pipe fans out both sides")?;
+    ok(query_of(b"1", b"[1,2|3]") == Ok(b"[3,3]\n".to_vec()), "a pipe inside a builder")?;
+    ok(query_of(b"1", b"[1,2],[3]") == Ok(b"[1,2]\n[3]\n".to_vec()), "a comma of builders")?;
+    ok(query_of(br#"{"a":1,"b":2}"#, br#"[.a,.b]"#) == Ok(b"[1,2]\n".to_vec()), "a builder of selectors")?;
+    ok(query_of(b"1", b"[]") == Ok(b"[]\n".to_vec()), "an empty array")?;
+    ok(query_of(b"1", b"{}") == Ok(b"{}\n".to_vec()), "an empty object")?;
+    let product = br#"{"a":1,"b":3}
+{"a":1,"b":4}
+{"a":2,"b":3}
+{"a":2,"b":4}
+"#;
+    ok(query_of(b"1", b"{a:(1,2),b:(3,4)}") == Ok(product.to_vec()), "the last stream varies fastest")?;
+    ok(query_of(b"1", b"{a:1|2}") == Ok(b"{\"a\":2}\n".to_vec()), "a pipe in a value stays in the value")?;
+    ok(query_of(br#"{"a":5,"true":6}"#, b"{a,true}") == Ok(b"{\"a\":5,\"true\":6}\n".to_vec()), "shorthand names")?;
+    ok(query_of(b"1", b"true") == Ok(b"true\n".to_vec()), "a bare name is a literal")?;
+    ok(query_of(b"1", b"(1):2") == Err(b"Unexpected token COLON at position 3".to_vec()), "a colon outside a builder")?;
+    ok(query_of(b"1", b"{(1):2}") == Err(b"Cannot use number (1) as object key".to_vec()), "a scalar key")?;
+    ok(query_of(br#"{"a":1}"#, b"{(.a):2}") == Err(b"Cannot use number (1) as object key".to_vec()), "a computed key")?;
+    ok(query_of(b"1", b"{(.a)}") == Err(b"Expected ':' at position 5, got RBRACE".to_vec()), "shorthand needs a name")?;
+    ok(query_of(b"1", b"[1,]") == Err(b"Unexpected token RBRACKET at position 3".to_vec()), "a trailing comma")?;
+    Ok(())
+}
+
+#[test]
+fn query_interpolations() -> T {
+    ok(query_of(b"1", br#""\(1)""#) == Ok(b"\"1\"\n".to_vec()), "a number")?;
+    ok(query_of(b"1", br#""a\(1,2)b""#) == Ok(b"\"a12b\"\n".to_vec()), "every result, no separator")?;
+    ok(query_of(b"1", br#""\({"a":1})""#) == Ok(b"\"{\\\"a\\\":1}\"\n".to_vec()), "a container is compact")?;
+    ok(query_of(br#"{"a":[1,2]}"#, br#""\(.a)""#) == Ok(b"\"[1,2]\"\n".to_vec()), "a selector result")?;
+    ok(query_of(b"1", br#""\(empty)""#) == Ok(b"\"\"\n".to_vec()), "an empty stream breaks the join")?;
+    ok(query_of(b"1", br#""\(1)-\(2)""#) == Ok(b"\"1-2\"\n".to_vec()), "two interpolations")?;
+    ok(query_of(b"1", br#""a\n\(1)""#) == Ok(b"\"a\\n1\"\n".to_vec()), "escapes before an interpolation")?;
+    let halves: &[u8] = b"[\"\\ud83d\",\"\\ude00\"]";
+    ok(query_of(halves, br#""\(.[0])\(.[1])""#) == Ok("\"\u{1f600}\"\n".as_bytes().to_vec()), "a split pair joins")?;
+    ok(query_of(halves, br#""\(.[])""#) == Ok("\"\u{1f600}\"\n".as_bytes().to_vec()), "a split pair joins across the stream")?;
+    ok(query_of(halves, br#""\(.[0])-\(.[1])""#) == Ok(b"\"\\ud83d-\\ude00\"\n".to_vec()), "a separator keeps the halves apart")?;
+    Ok(())
+}
+
+#[test]
+fn builder_nesting_is_iterative() -> T {
+    let mut filter = Vec::new();
+    filter.extend(std::iter::repeat(b'[').take(4_000));
+    filter.push(b'.');
+    filter.extend(std::iter::repeat(b']').take(4_000));
+    let deep = caps(&[("maxQueryDepth", 50_000), ("maxQueryTokens", 100_000)]);
+    let (mut values, roots) = decode(b"1")?;
+    let budget = values.budget().clone();
+    let mut meter = Meter::new(deep, &budget);
+    let program = parse(&filter, &mut values, &mut meter).map_err(|_| bad("deep parse"))?;
+    let mut eval = Eval::new(&budget);
+    let results = eval.run(&program, program.root, roots[0], &mut values, &mut meter).map_err(|_| bad("deep eval"))?;
+    ok(results.len() == 1, "one nested array")?;
+    let (bytes, _) = render(&values, results.as_slice(), compact(), deep).map_err(|_| bad("deep render"))?;
+    ok(bytes.len() == 8_002 && bytes[8_000] == b']' && bytes[8_001] == b'\n', "4k deep builder")
 }
 
 #[test]

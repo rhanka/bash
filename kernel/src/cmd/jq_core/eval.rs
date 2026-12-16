@@ -2,7 +2,7 @@
 //! the child streams it needs in its own frame, so no filter or value depth reaches the Rust stack and
 //! every result stays a value ID of the one pool.
 use super::json::build;
-use super::query::{Node, Program};
+use super::query::{Node, Program, NONE};
 use super::render::{Style, Writer};
 use super::value::{scalar, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
@@ -40,6 +40,7 @@ pub(crate) struct Eval {
     keys: KVec<TextId>,
     text: KVec<u8>,
     chunks: KChunks,
+    dims: KVec<u32>,
 }
 
 /// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
@@ -120,6 +121,18 @@ fn unit_of(cp: u32, index: usize) -> u32 {
     }
 }
 
+/// The UTF-16 length of UTF-8 or WTF-8 bytes, which is what an interpolation contributes (§5.3).
+fn count_units(bytes: &[u8]) -> usize {
+    let mut units = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let (cp, len) = scalar(bytes, at);
+        units += if cp >= 0x10000 { 2 } else { 1 };
+        at = at.saturating_add(len);
+    }
+    units
+}
+
 /// One code unit appended in WTF-8, so an isolated surrogate survives a slice (§4.1).
 fn put_unit(unit: u32, out: &mut KVec<u8>) -> Result<(), QueryFail> {
     let bytes = if unit < 0x80 {
@@ -150,6 +163,7 @@ impl Eval {
             keys: KVec::new_in(budget),
             text: KVec::new_in(budget),
             chunks: KChunks::new_in(budget),
+            dims: KVec::new_in(budget),
         }
     }
 
@@ -381,6 +395,146 @@ impl Eval {
         }
         Ok(out)
     }
+    /// The index the odometer of a builder product holds on stream `at`.
+    fn dim(&self, at: usize) -> usize {
+        self.dims.as_slice().get(at).map_or(0, |d| *d as usize)
+    }
+
+    /// Advances a builder odometer, the last stream fastest; false when every combination ran (§5.4).
+    fn next_dim(&mut self) -> bool {
+        let mut at = self.dims.len();
+        while at > 0 {
+            at -= 1;
+            let total = self.len(at);
+            let next = self.dims.as_slice().get(at).copied().unwrap_or(0).saturating_add(1);
+            if (next as usize) < total {
+                if let Some(slot) = self.dims.as_mut_slice().get_mut(at) {
+                    *slot = next;
+                }
+                return true;
+            }
+            if let Some(slot) = self.dims.as_mut_slice().get_mut(at) {
+                *slot = 0;
+            }
+        }
+        false
+    }
+
+    /// The objects one builder produces: the left-to-right product of its entry streams, the last
+    /// stream fastest, each entry inserted in source order so a repeated key replaces in place (§5.4).
+    fn product(&mut self, len: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let pairs = (len as usize).saturating_mul(2);
+        self.dims.clear();
+        let mut stop = None;
+        let mut at = 0;
+        while at < pairs {
+            if stop.is_none() && self.len(at) == 0 {
+                stop = Some(at);
+            }
+            self.dims.try_push(0)?;
+            at += 1;
+        }
+        // The reference validates every key of the entries it reached before an empty stream ends the
+        // product, so `{("a",2):empty}` reports its key while `{a:empty,(2):3}` says nothing (§5.4).
+        let reached = stop.map_or(len as usize, |at| (at + 1) / 2);
+        for i in 0..reached {
+            for at in 0..self.len(2 * i) {
+                let key = self.get(2 * i, at).unwrap_or(Value::Null);
+                let Value::Text(_) = key else { return Err(self.key_error(values, key, meter)) };
+            }
+        }
+        if stop.is_some() {
+            return Ok(());
+        }
+        loop {
+            let out = values.try_object()?;
+            let mut i = 0;
+            while i < len as usize {
+                let key = self.get(2 * i, self.dim(2 * i)).unwrap_or(Value::Null);
+                let Value::Text(name) = key else { return Err(self.key_error(values, key, meter)) };
+                meter.member(false, 0)?;
+                let value = self.get(2 * i + 1, self.dim(2 * i + 1)).unwrap_or(Value::Null);
+                values.try_set(out, name, value)?;
+                i += 1;
+            }
+            self.acc(Value::Object(out))?;
+            if !self.next_dim() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// `Cannot use <kind> (<compact value>) as object key` (§5.4).
+    fn key_error(&mut self, values: &Values, key: Value, meter: &mut Meter) -> QueryFail {
+        let shown = match self.compact(values, key, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Cannot use ")?;
+            p.bytes(kind(key))?;
+            p.bytes(b" (")?;
+            p.bytes(shown.as_slice())?;
+            p.bytes(b") as object key")
+        })
+    }
+
+    /// One interpolation contribution: raw string content or compact JSON for the other kinds (§5.3).
+    fn piece(&mut self, values: &Values, value: Value, meter: &mut Meter) -> Result<(), QueryFail> {
+        let units = match value {
+            Value::Text(id) => {
+                let bytes = values.text(id);
+                meter.charge(bytes.len() as u64)?;
+                self.append(bytes)?;
+                values.units(id)
+            }
+            other => {
+                let bytes = self.compact(values, other, meter)?;
+                self.text.try_extend_from_slice(bytes.as_slice())?;
+                count_units(bytes.as_slice())
+            }
+        };
+        self.current.i = self.current.i.saturating_add(units);
+        Ok(())
+    }
+
+    /// Appends one text payload, joining the trail surrogate it starts with to the lead surrogate the
+    /// buffer already ends with: the reference keeps a split pair as one scalar (§5.3).
+    fn append(&mut self, bytes: &[u8]) -> Result<(), QueryFail> {
+        let end = self.text.len();
+        let head = self.text.as_slice().get(end.saturating_sub(3)..end).unwrap_or_default();
+        let (hi, _) = scalar(head, 0);
+        let (trail, len) = scalar(bytes, 0);
+        if (0xD800..0xDC00).contains(&hi) && (0xDC00..0xE000).contains(&trail) {
+            let cp = 0x10000 + ((hi - 0xD800) << 10) + (trail - 0xDC00);
+            self.text.truncate(end - 3);
+            let joined = [
+                0xF0 | (cp >> 18) as u8,
+                0x80 | ((cp >> 12) & 0x3F) as u8,
+                0x80 | ((cp >> 6) & 0x3F) as u8,
+                0x80 | (cp & 0x3F) as u8,
+            ];
+            self.text.try_extend_from_slice(&joined)?;
+            self.text.try_extend_from_slice(bytes.get(len..).unwrap_or_default())?;
+            return Ok(());
+        }
+        self.text.try_extend_from_slice(bytes)?;
+        Ok(())
+    }
+
+    /// Two interpolation concatenands side by side, as `Join` renders them (§5.3).
+    fn concat(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        self.text.clear();
+        self.current.i = 0;
+        self.piece(values, left, meter)?;
+        self.piece(values, right, meter)?;
+        let units = u32::try_from(self.current.i).unwrap_or(u32::MAX);
+        self.current.i = 0;
+        meter.string(u64::from(units))?;
+        Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
+    }
+
     /// Every result of `root` on `input`, in order, through the explicit stack.
     pub(crate) fn run(
         &mut self,
@@ -409,6 +563,7 @@ impl Eval {
                 Node::Identity => self.emit(input)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
+                Node::Empty => self.phase(DONE),
                 Node::Comma { left, right } => {
                     if phase == 0 {
                         self.spawn(left, input)?;
@@ -420,6 +575,26 @@ impl Eval {
                         continue;
                     }
                     self.phase(DONE);
+                }
+                Node::Pipe { left, right } => {
+                    if phase == 0 {
+                        self.spawn(left, input)?;
+                        continue;
+                    }
+                    if phase == 1 {
+                        let at = self.current.i;
+                        if at >= self.len(0) {
+                            self.phase(DONE);
+                            continue;
+                        }
+                        let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
+                        self.current.i = at.saturating_add(1);
+                        self.cut(1);
+                        self.spawn(right, value)?;
+                        continue;
+                    }
+                    self.absorb()?;
+                    self.phase(1);
                 }
                 Node::Field { base, name } => {
                     if phase == 0 {
@@ -487,6 +662,70 @@ impl Eval {
                         at += 1;
                     }
                     self.phase(1);
+                }
+                Node::Array { inner } => {
+                    if phase == 0 && inner != NONE {
+                        self.spawn(inner, input)?;
+                        continue;
+                    }
+                    let out = values.try_array()?;
+                    let mut at = 0;
+                    while at < self.last_len() {
+                        let Some(value) = self.last(at) else { break };
+                        meter.member(true, at)?;
+                        values.try_push(out, value)?;
+                        at += 1;
+                    }
+                    self.emit(Value::Array(out))?;
+                }
+                Node::Object { first, len } => {
+                    let pairs = (len as usize).saturating_mul(2);
+                    if (self.current.j as usize) < pairs {
+                        let at = (first as usize).saturating_add(self.current.j / 2);
+                        let Some(entry) = prog.entries.as_slice().get(at).copied() else { self.phase(DONE); continue };
+                        let node = if self.current.j % 2 == 0 { entry.key } else { entry.value };
+                        self.current.j = self.current.j.saturating_add(1);
+                        self.phase(0);
+                        self.spawn(node, input)?;
+                        continue;
+                    }
+                    self.product(len, values, meter)?;
+                    self.phase(DONE);
+                }
+                Node::Join { inner } => {
+                    if phase == 0 {
+                        self.spawn(inner, input)?;
+                        continue;
+                    }
+                    self.text.clear();
+                    self.current.i = 0;
+                    let mut at = 0;
+                    while at < self.last_len() {
+                        let Some(value) = self.last(at) else { break };
+                        self.piece(values, value, meter)?;
+                        at += 1;
+                    }
+                    let units = u32::try_from(self.current.i).unwrap_or(u32::MAX);
+                    self.current.i = 0;
+                    meter.string(u64::from(units))?;
+                    let text = values.try_text(self.text.as_slice(), units)?;
+                    self.text.clear();
+                    self.emit(Value::Text(text))?;
+                }
+                Node::Cat { left, right } => {
+                    if phase == 0 {
+                        self.spawn(left, input)?;
+                        continue;
+                    }
+                    if phase == 1 {
+                        self.current.cur = self.get(0, 0).unwrap_or(Value::Null);
+                        self.spawn(right, input)?;
+                        continue;
+                    }
+                    let first = self.current.cur;
+                    let second = self.get(1, 0).unwrap_or(Value::Null);
+                    let joined = self.concat(values, first, second, meter)?;
+                    self.emit(joined)?;
                 }
                 Node::Slice { base, start, end } => {
                     if phase == 0 {
