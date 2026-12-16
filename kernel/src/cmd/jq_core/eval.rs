@@ -42,6 +42,11 @@ pub(crate) struct Eval {
     chunks: KChunks,
     dims: KVec<u32>,
     merges: KVec<(ObjectId, ObjectId, ObjectId)>,
+    /// The pairs a structural comparison still owes, and the two key lists of the object pair it is
+    /// comparing (§5.4).
+    pairs: KVec<(Value, Value)>,
+    order: KVec<TextId>,
+    other: KVec<TextId>,
 }
 
 /// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
@@ -95,6 +100,14 @@ fn clamp(at: f64, len: f64) -> usize {
         len as usize
     } else {
         at as usize
+    }
+}
+
+/// The value a comparison sees: a nonfinite number reads as null (§5.4).
+fn comparable(value: Value) -> Value {
+    match value {
+        Value::Num(num) if !num.is_finite() => Value::Null,
+        other => other,
     }
 }
 
@@ -256,6 +269,9 @@ impl Eval {
             chunks: KChunks::new_in(budget),
             dims: KVec::new_in(budget),
             merges: KVec::new_in(budget),
+            pairs: KVec::new_in(budget),
+            order: KVec::new_in(budget),
+            other: KVec::new_in(budget),
         }
     }
 
@@ -761,12 +777,60 @@ impl Eval {
         Ok(Value::Array(out))
     }
 
-    /// The equality §5.4 asks of two values: the compact spelling of both sides, so object keys
-    /// compare in rendering order and a nonfinite number reads as null.
+    /// The equality §5.4 asks of two values: one worklist of pairs compared structurally, so a nonfinite
+    /// number reads as null, a number compares by value and object keys compare in iteration order.
+    /// Nothing is rendered on the way, so the pair costs work rather than staged output (§7).
     fn equal(&mut self, values: &Values, left: Value, right: Value, meter: &mut Meter) -> Result<bool, QueryFail> {
-        let a = self.compact(values, left, meter)?;
-        let b = self.compact(values, right, meter)?;
-        Ok(a.as_slice() == b.as_slice())
+        self.pairs.clear();
+        self.pairs.try_push((left, right))?;
+        while let Some((a, b)) = self.pairs.pop() {
+            meter.charge(1)?;
+            match (comparable(a), comparable(b)) {
+                (Value::Null, Value::Null) => {}
+                (Value::Bool(x), Value::Bool(y)) if x == y => {}
+                (Value::Num(x), Value::Num(y)) if x == y => {}
+                (Value::Text(x), Value::Text(y)) => {
+                    let (x, y) = (values.text(x), values.text(y));
+                    meter.charge(x.len() as u64 + y.len() as u64)?;
+                    if x != y {
+                        return Ok(false);
+                    }
+                }
+                (Value::Array(x), Value::Array(y)) => {
+                    let (x, y) = (values.array(x), values.array(y));
+                    if x.len() != y.len() {
+                        return Ok(false);
+                    }
+                    for at in 0..x.len() {
+                        let (Some(a), Some(b)) = (x.get(at).copied(), y.get(at).copied()) else { return Ok(false) };
+                        self.pairs.try_push((a, b))?;
+                    }
+                }
+                (Value::Object(x), Value::Object(y)) => {
+                    values.keys_in_order(x, &mut self.order, meter)?;
+                    values.keys_in_order(y, &mut self.other, meter)?;
+                    if self.order.len() != self.other.len() {
+                        return Ok(false);
+                    }
+                    for at in 0..self.order.len() {
+                        let (Some(kx), Some(ky)) = (self.order.as_slice().get(at).copied(), self.other.as_slice().get(at).copied()) else {
+                            return Ok(false);
+                        };
+                        let (kx_text, ky_text) = (values.text(kx), values.text(ky));
+                        meter.charge(kx_text.len() as u64 + ky_text.len() as u64)?;
+                        if kx_text != ky_text {
+                            return Ok(false);
+                        }
+                        let (Some(a), Some(b)) = (values.object_get(x, kx), values.object_get(y, ky)) else {
+                            return Ok(false);
+                        };
+                        self.pairs.try_push((a, b))?;
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
     }
 
     /// `string ("a") and string ("b") cannot be subtracted` (§5.4).
