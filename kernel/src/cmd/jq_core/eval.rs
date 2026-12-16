@@ -42,6 +42,11 @@ pub(crate) struct Eval {
     chunks: KChunks,
     dims: KVec<u32>,
     merges: KVec<(ObjectId, ObjectId, ObjectId)>,
+    /// The pairs a structural comparison still owes, and the two key lists of the object pair it is
+    /// comparing (§5.4).
+    pairs: KVec<(Value, Value)>,
+    order: KVec<TextId>,
+    other: KVec<TextId>,
 }
 
 /// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
@@ -98,6 +103,14 @@ fn clamp(at: f64, len: f64) -> usize {
     }
 }
 
+/// The value a comparison sees: a nonfinite number reads as null (§5.4).
+fn comparable(value: Value) -> Value {
+    match value {
+        Value::Num(num) if !num.is_finite() => Value::Null,
+        other => other,
+    }
+}
+
 /// The jq kind name a diagnostic spells.
 fn kind(value: Value) -> &'static [u8] {
     match value {
@@ -122,18 +135,94 @@ fn unit_of(cp: u32, index: usize) -> u32 {
     }
 }
 
-/// The first occurrence of `needle` in `hay` at or after `from`, for the text split of §5.4.
-/// The first position of `needle` in `hay` at or after `from`, charged by the bytes it compares (§7).
-fn find(hay: &[u8], needle: &[u8], from: usize, meter: &mut Meter) -> Result<Option<usize>, QueryFail> {
-    let mut at = from;
-    while at.saturating_add(needle.len()) <= hay.len() {
-        meter.charge(needle.len() as u64)?;
-        if hay.get(at..at.saturating_add(needle.len())) == Some(needle) {
-            return Ok(Some(at));
+/// A position in a text by UTF-16 unit (§5.4): the byte offset of the scalar it names, and whether it
+/// names that scalar's low half, so a separator can cut a pair in half.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Cursor {
+    at: usize,
+    low: bool,
+}
+
+impl Cursor {
+    /// The first unit of a text.
+    fn start() -> Cursor {
+        Cursor { at: 0, low: false }
+    }
+
+    /// One past the last unit of a text.
+    fn end(bytes: &[u8]) -> Cursor {
+        Cursor { at: bytes.len(), low: false }
+    }
+
+    /// The unit this position names and the position after it, `None` past the end.
+    fn next(self, bytes: &[u8]) -> Option<(u32, Cursor)> {
+        if self.at >= bytes.len() {
+            return None;
         }
-        at = at.saturating_add(1);
+        let (cp, len) = scalar(bytes, self.at);
+        if self.low {
+            return Some((unit_of(cp, 1), Cursor { at: self.at.saturating_add(len), low: false }));
+        }
+        match cp {
+            0x10000.. => Some((unit_of(cp, 0), Cursor { at: self.at, low: true })),
+            _ => Some((cp, Cursor { at: self.at.saturating_add(len), low: false })),
+        }
+    }
+}
+
+/// Where the units of `needle` end when they start at `pos`, `None` when they differ or `hay` runs
+/// out of units first (§5.4).
+fn units_at(hay: &[u8], pos: Cursor, needle: &[u8]) -> Option<Cursor> {
+    let (mut at, mut want) = (pos, Cursor::start());
+    while let Some((unit, after)) = want.next(needle) {
+        let (got, next) = at.next(hay)?;
+        if got != unit {
+            return None;
+        }
+        (at, want) = (next, after);
+    }
+    Some(at)
+}
+
+/// The first occurrence of `needle` in `hay` at or after `from`, with the position just past it: the
+/// split compares UTF-16 units, so a lone surrogate cuts the pair it belongs to (§5.4). Every
+/// candidate position is charged by the bytes it compares (§7).
+fn find(
+    hay: &[u8],
+    needle: &[u8],
+    from: Cursor,
+    meter: &mut Meter,
+) -> Result<Option<(Cursor, Cursor)>, QueryFail> {
+    let mut pos = from;
+    while pos.at < hay.len() {
+        meter.charge(needle.len() as u64)?;
+        if let Some(end) = units_at(hay, pos, needle) {
+            return Ok(Some((pos, end)));
+        }
+        let Some((_, after)) = pos.next(hay) else { break };
+        pos = after;
     }
     Ok(None)
+}
+
+/// Appends the units of `hay` from `from` up to `to`: a scalar the cut leaves whole keeps its bytes,
+/// and a half it leaves alone is written as WTF-8 (§4.1, §5.4).
+fn piece(hay: &[u8], from: Cursor, to: Cursor, out: &mut KVec<u8>) -> Result<(), QueryFail> {
+    if from == to {
+        return Ok(());
+    }
+    let mut at = from.at;
+    if from.low {
+        let (cp, len) = scalar(hay, at);
+        put_unit(unit_of(cp, 1), out)?;
+        at = at.saturating_add(len);
+    }
+    out.try_extend_from_slice(hay.get(at..to.at).unwrap_or(&[]))?;
+    if to.low {
+        let (cp, _) = scalar(hay, to.at);
+        put_unit(unit_of(cp, 0), out)?;
+    }
+    Ok(())
 }
 
 /// The UTF-16 length of UTF-8 or WTF-8 bytes, which is what an interpolation contributes (§5.3).
@@ -180,6 +269,9 @@ impl Eval {
             chunks: KChunks::new_in(budget),
             dims: KVec::new_in(budget),
             merges: KVec::new_in(budget),
+            pairs: KVec::new_in(budget),
+            order: KVec::new_in(budget),
+            other: KVec::new_in(budget),
         }
     }
 
@@ -685,12 +777,60 @@ impl Eval {
         Ok(Value::Array(out))
     }
 
-    /// The equality §5.4 asks of two values: the compact spelling of both sides, so object keys
-    /// compare in rendering order and a nonfinite number reads as null.
+    /// The equality §5.4 asks of two values: one worklist of pairs compared structurally, so a nonfinite
+    /// number reads as null, a number compares by value and object keys compare in iteration order.
+    /// Nothing is rendered on the way, so the pair costs work rather than staged output (§7).
     fn equal(&mut self, values: &Values, left: Value, right: Value, meter: &mut Meter) -> Result<bool, QueryFail> {
-        let a = self.compact(values, left, meter)?;
-        let b = self.compact(values, right, meter)?;
-        Ok(a.as_slice() == b.as_slice())
+        self.pairs.clear();
+        self.pairs.try_push((left, right))?;
+        while let Some((a, b)) = self.pairs.pop() {
+            meter.charge(1)?;
+            match (comparable(a), comparable(b)) {
+                (Value::Null, Value::Null) => {}
+                (Value::Bool(x), Value::Bool(y)) if x == y => {}
+                (Value::Num(x), Value::Num(y)) if x == y => {}
+                (Value::Text(x), Value::Text(y)) => {
+                    let (x, y) = (values.text(x), values.text(y));
+                    meter.charge(x.len() as u64 + y.len() as u64)?;
+                    if x != y {
+                        return Ok(false);
+                    }
+                }
+                (Value::Array(x), Value::Array(y)) => {
+                    let (x, y) = (values.array(x), values.array(y));
+                    if x.len() != y.len() {
+                        return Ok(false);
+                    }
+                    for at in 0..x.len() {
+                        let (Some(a), Some(b)) = (x.get(at).copied(), y.get(at).copied()) else { return Ok(false) };
+                        self.pairs.try_push((a, b))?;
+                    }
+                }
+                (Value::Object(x), Value::Object(y)) => {
+                    values.keys_in_order(x, &mut self.order, meter)?;
+                    values.keys_in_order(y, &mut self.other, meter)?;
+                    if self.order.len() != self.other.len() {
+                        return Ok(false);
+                    }
+                    for at in 0..self.order.len() {
+                        let (Some(kx), Some(ky)) = (self.order.as_slice().get(at).copied(), self.other.as_slice().get(at).copied()) else {
+                            return Ok(false);
+                        };
+                        let (kx_text, ky_text) = (values.text(kx), values.text(ky));
+                        meter.charge(kx_text.len() as u64 + ky_text.len() as u64)?;
+                        if kx_text != ky_text {
+                            return Ok(false);
+                        }
+                        let (Some(a), Some(b)) = (values.object_get(x, kx), values.object_get(y, ky)) else {
+                            return Ok(false);
+                        };
+                        self.pairs.try_push((a, b))?;
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
     }
 
     /// `string ("a") and string ("b") cannot be subtracted` (§5.4).
@@ -807,27 +947,27 @@ impl Eval {
                     put_unit(unit_of(cp, index), &mut self.text)?;
                     meter.member(true, count)?;
                     count = count.saturating_add(1);
-                    let piece = values.try_text(self.text.as_slice(), 1)?;
-                    values.try_push(out, Value::Text(piece))?;
+                    let text = values.try_text(self.text.as_slice(), 1)?;
+                    values.try_push(out, Value::Text(text))?;
                     index += 1;
                 }
                 at = at.saturating_add(len);
             }
             return Ok(Value::Array(out));
         }
-        let mut from = 0;
+        let mut from = Cursor::start();
         loop {
-            let end = find(source.as_slice(), sep.as_slice(), from, meter)?;
-            let stop = end.unwrap_or(source.len());
+            let hit = find(source.as_slice(), sep.as_slice(), from, meter)?;
+            let stop = hit.map_or(Cursor::end(source.as_slice()), |(start, _)| start);
             self.text.clear();
-            self.text.try_extend_from_slice(source.as_slice().get(from..stop).unwrap_or(&[]))?;
+            piece(source.as_slice(), from, stop, &mut self.text)?;
             let units = u32::try_from(count_units(self.text.as_slice())).unwrap_or(u32::MAX);
             meter.member(true, count)?;
             count = count.saturating_add(1);
-            let piece = values.try_text(self.text.as_slice(), units)?;
-            values.try_push(out, Value::Text(piece))?;
-            let Some(at) = end else { return Ok(Value::Array(out)) };
-            from = at.saturating_add(sep.len());
+            let text = values.try_text(self.text.as_slice(), units)?;
+            values.try_push(out, Value::Text(text))?;
+            let Some((_, next)) = hit else { return Ok(Value::Array(out)) };
+            from = next;
         }
     }
 
