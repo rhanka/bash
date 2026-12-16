@@ -212,3 +212,46 @@ linkage; the shipped core is byte-identical to `main`.
   surface, named by spec §3 and mandated by the lane brief. Impact: one test file; it reports the S3
   cases as not covered while `jq` is unregistered (S10) and replays them strictly once it is. Rollback:
   delete the file; the native replay in `jq_core::tests` is unaffected.
+
+## Slice S4 — pipe, comma precedence and the value builders (stacked on S3b)
+
+`feat/l15a1-s4` closes slice S4 at the seam the spec names: the composition operators (pipe, comma,
+precedence), the array and object builders and string interpolation, with cases 11–14 recorded from
+the oracle. Still test-only linkage; the shipped core stays byte-identical to `main`.
+
+- **Added paths**: `test/cases/l15a1-s4/**` (cases 11–14 and their snapshots),
+  `test/parity/l15a1-s4.test.mjs` (exception `BR15a1-S4-EX1`). The grammar and the evaluator stay in
+  `kernel/src/cmd/jq_core/{query,eval}.rs`, which this branch completes. `cmd/mod.rs` is unchanged:
+  `jq_core` keeps the test-only declaration at the end of the file.
+- **Grammar** (§5.3, §5.4): `|` weakest and `,` next, folded per level so `1,2|3,4` is `(1,2)|(3,4)`
+  and `a|b|c` associates left; `[FILTER]` collects, `{ENTRY,…}` builds entries from a bare name, a
+  quoted key or a `(FILTER)` key with the shorthand field read of §5.4; a string is a run of literal
+  chunks and `\(FILTER)` interpolations, and a quoted key or field name keeps `\(…)` literal.
+  Diagnostics: `Expected object key at position P`, and `]`/`}` keep the S3 `Unexpected token` forms.
+- **Evaluation** (§5.4): a pipe spawns its right side on every left result; the builder frames collect
+  one child stream per key and per value and enumerate the left-to-right product with the last entry
+  fastest; an interpolation concatenates every result of its filter, raw text or compact JSON, with no
+  separator. Nesting never reaches the Rust stack: the product walks an explicit index vector.
+- **Deferred to S5**: the fixtures that spell `+` (`(1,2) | (.,.+10)`, `1|2,3|.+10`, `[(1,2)|.+1]`) are
+  the operator slice's own cases; S4 records the same streams without them.
+- **Proof**: cases 11–14 replayed natively, step by step, through the same lexer, parser and evaluator;
+  direct tests for the precedence, the product order, the shorthand, the key diagnostic, a 4-way
+  product bound, interpolation of empty/containers and 20k nested groups through a builder.
+
+## Plan / Todo (S4)
+
+- [x] **Lot 8 — Composition**: `Node::Pipe`, the pipe chain per level, the comma precedence.
+- [x] **Lot 9 — Builders**: `Node::{Array,Object}`, the entry arena, the key/value product.
+- [x] **Lot 10 — Interpolation**: chunked string lexing, `Node::{Join,Cat}`, `\(…)` in value strings.
+- [x] **Lot 11 — Recorded evidence**: cases 11–14 recorded by running the oracle adapter and replayed
+  natively; `test/parity/l15a1-s4.test.mjs` gates the snapshots.
+- [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
+  `node tools/build.mjs`, `node --test test/l1b-exec.test.mjs test/l2.test.mjs
+  test/l2-limits.test.mjs test/size-gate.test.mjs test/l5-security.test.mjs`, 0 B core delta.
+
+## Feedback Loop (S4)
+
+- `BR15a1-S4-EX1` — conditional path `test/parity/l15a1-s4.test.mjs`. Reason: the slice's parity
+  surface, named by spec §3 and mandated by the lane brief. Impact: one test file; it reports the S4
+  cases as not covered while `jq` is unregistered (S10) and replays them strictly once it is. Rollback:
+  delete the file; the native replay in `jq_core::tests` is unaffected.
