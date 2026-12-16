@@ -1099,9 +1099,66 @@ impl Find {
         Ok(())
     }
 
+    /// Whether one top-level OR alternative of §5.4 is eligible for the prune pre-check: its
+    /// whole subtree holds only boolean operators, name/path/regex tests, `-type` and `-prune`.
+    fn alt_eligible(&self, alt: u32) -> bool {
+        let span = *self.spans.as_slice().get(alt as usize).unwrap_or(&0);
+        let start = (alt + 1).saturating_sub(span);
+        for at in start..=alt {
+            match self.prog.as_slice().get(at as usize) {
+                Some(&node)
+                    if matches!(
+                        op_of(node),
+                        OP_NOT
+                            | OP_AND
+                            | OP_OR
+                            | OP_NAME
+                            | OP_INAME
+                            | OP_PATH
+                            | OP_IPATH
+                            | OP_REGEX
+                            | OP_IREGEX
+                            | OP_TYPE
+                            | OP_PRUNE
+                    ) => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// The §5.4 prune pre-check of one entry: follow the top-level OR alternatives in source
+    /// order, stopping at the first true alternative, reached `-prune` or ineligible one.
+    fn precheck(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], kind: Kind) -> Result<u8, Fail> {
+        let mut sink = KVec::<u32>::new_in(ctx.live_budget());
+        for alt in self.alts.as_slice().iter().copied() {
+            if !self.alt_eligible(alt) {
+                return Ok(PRE_INCONCLUSIVE);
+            }
+            let (val, hit) = self.eval_at(ctx, alt, display, kind, false, false, &mut sink)?;
+            if hit {
+                return Ok(PRE_EARLY);
+            }
+            if val {
+                return Ok(PRE_DESCEND);
+            }
+        }
+        Ok(PRE_DESCEND)
+    }
+
     /// Advances the pending entry through its metadata and listing phases, then evaluates it.
     #[inline(never)]
     fn step_node(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        // The prune pre-check runs before any listing, so an early prune skips it (§5.4).
+        if !self.pre_done && !self.post && self.has_prune && self.pending.is_some() && !tag_post(self.pending_tag) {
+            if let Some(display) = self.pending.take() {
+                let kind = tag_kind(self.pending_tag);
+                let outcome = self.precheck(ctx, display.as_slice(), kind)?;
+                self.pending = Some(display);
+                self.cur_pre = outcome;
+                self.pre_done = true;
+            }
+        }
         let Some(display) = self.pending.as_ref() else {
             self.phase = PH_WALK;
             return Ok(());
@@ -1116,12 +1173,24 @@ impl Find {
             return Ok(());
         }
         let descend = kind == Kind::Dir && depth < self.maxdepth;
-        if kind == Kind::Dir && (descend || self.has_empty) && !self.read_done {
+        let early = self.cur_pre == PRE_EARLY && kind == Kind::Dir;
+        if kind == Kind::Dir && (descend || self.has_empty) && !self.read_done && !early {
             let path = self.vpath(display.as_slice(), ctx.live_budget())?;
             let access = VfsAccess::read_dir(ctx, path.as_slice(), false)?;
             self.probe = Some(access);
             self.probe_tag = PT_READ;
             return Ok(());
+        }
+        if self.cur_pre == PRE_INCONCLUSIVE && kind == Kind::Dir && descend && !self.prog.is_empty() {
+            // The fallback descent decision: the full expression without its actions (§5.4).
+            let empty = tag_empty(tag);
+            if let Some(display) = self.pending.take() {
+                let mut sink = KVec::<u32>::new_in(ctx.live_budget());
+                let root = (self.prog.len() - 1) as u32;
+                let (_, hit) = self.eval_at(ctx, root, display.as_slice(), kind, empty, false, &mut sink)?;
+                self.fallback_prune = hit;
+                self.pending = Some(display);
+            }
         }
         self.finish_node(ctx)
     }
@@ -1140,6 +1209,24 @@ impl Find {
         let descend = kind == Kind::Dir && depth < self.maxdepth;
         // `-depth` evaluates a descended directory once, at its post marker (§5.1).
         let late = self.post && !post && descend;
+        // The §5.4 evaluation accounting of this entry, charged at its result visit.
+        if !self.prog.is_empty() {
+            let add = if late {
+                0
+            } else if self.post || !self.has_prune {
+                u64::from(depth >= self.mindepth)
+            } else if self.cur_pre == PRE_EARLY && kind == Kind::Dir {
+                u64::from(depth >= self.mindepth)
+            } else if depth >= self.mindepth {
+                2
+            } else {
+                1
+            };
+            self.stats.eval_calls = self.stats.eval_calls.saturating_add(add);
+            if !self.post && self.cur_pre == PRE_EARLY && kind == Kind::Dir && !post {
+                self.stats.early_prunes = self.stats.early_prunes.saturating_add(1);
+            }
+        }
         if !late {
             self.eval_node(ctx, display.as_slice(), kind, depth, empty)?;
         }
@@ -1150,8 +1237,9 @@ impl Find {
             }
             let b = ctx.live_budget().clone();
             // The entries are sorted by name and popped from the end, so the last name is queued
-            // first and the stack pops the first name first.
-            while let Some((name, kind)) = self.entries.pop() {
+            // first and the stack pops the first name first. A fallback prune drops them (§5.4).
+            while !self.fallback_prune {
+                let Some((name, kind)) = self.entries.pop() else { break };
                 let child = child_display(display.as_slice(), name.as_slice(), &b)?;
                 let tag = node_tag(depth + 1, kind, false, false);
                 self.stack.try_push(child)?;
@@ -1184,7 +1272,6 @@ impl Find {
             }
             return Ok(());
         }
-        self.stats.eval_calls = self.stats.eval_calls.saturating_add(1);
         let mut actions = KVec::<u32>::new_in(ctx.live_budget());
         let root = (self.prog.len() - 1) as u32;
         let (matched, _) = self.eval_at(ctx, root, display, kind, empty, true, &mut actions)?;
