@@ -2,6 +2,7 @@
 //! entries; `cmd/jq.rs` registers the command at S10.
 pub(crate) mod json;
 pub(crate) mod value;
+pub(crate) mod walk;
 #[cfg(test)]
 mod tests;
 
