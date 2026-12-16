@@ -386,27 +386,26 @@ impl Frame {
                             self.diags.try_push(KBytes::new_in(ctx.live_budget()))?;
                         }
                         let p = bytes_in(self.typed_at(self.idx), ctx.live_budget())?;
-                        let lstat = self.sub == 1;
-                        match self.stat_step(ctx, outcome.take(), &p, !lstat)? {
+                        // An operand is ordered by its own metadata, so it is always lstat'ed; a
+                        // symlink's target is then stat'ed for the metadata `-l` and `-d` show.
+                        let follow = self.sub == 1;
+                        match self.stat_step(ctx, outcome.take(), &p, follow)? {
                             StatStep::Wait(poll) => return Ok(poll),
                             StatStep::Done(Ok(stat)) => {
-                                if lstat {
-                                    self.sub = 0;
-                                    if let Some(e) = self.entries.as_mut_slice().last_mut() { e.followed = Some(e.node); e.node = stat; }
-                                } else if self.opts.classify {
-                                    self.entries.try_push(Entry { name: p, node: stat, followed: None, pseudo: false, operand: self.idx })?;
-                                    self.sub = 1;
-                                    continue;
+                                self.sub = 0;
+                                if follow {
+                                    if let Some(e) = self.entries.as_mut_slice().last_mut() { e.followed = Some(stat); }
                                 } else {
+                                    let link = stat.kind == Kind::Symlink;
                                     self.entries.try_push(Entry { name: p, node: stat, followed: None, pseudo: false, operand: self.idx })?;
+                                    if link { self.sub = 1; continue; }
                                 }
                             }
                             StatStep::Done(Err(code)) => {
                                 if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
                                 self.sub = 0;
-                                if !lstat {
-                                    self.diag(self.idx, &p, code)?;
-                                }
+                                if follow { self.entries.pop(); }
+                                self.diag(self.idx, &p, code)?;
                             }
                         }
                         self.idx = self.idx.saturating_add(1);
