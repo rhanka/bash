@@ -7,8 +7,16 @@ use crate::fs::{Op, Vfs};
 use crate::mem::{Budget, KRc, LimitId};
 use crate::shell::{Config, G_CUSTOM, Shell};
 
-fn wf(v: &crate::fs::Vfs, path: &'static [u8], data: &[u8]) {
-    if v.op(Op::WriteFile { path, data, offset: None, truncate: true, mode: Some(0o644), mtime_ms: None }).is_err() { return; }
+fn wf(v: &crate::fs::Vfs, path: &'static [u8], data: &[u8]) -> Result<(), &'static str> {
+    v.op(Op::WriteFile { path, data, offset: None, truncate: true, mode: Some(0o644), mtime_ms: None })
+        .map(|_| ())
+        .map_err(|_| "fixture file creation failed")
+}
+
+fn wd(v: &crate::fs::Vfs, path: &'static [u8]) -> Result<(), &'static str> {
+    v.op(Op::Mkdir { path, recursive: true, mode: Some(0o755) })
+        .map(|_| ())
+        .map_err(|_| "fixture directory creation failed")
 }
 
 fn completion_fiber(script: &[u8], overrides: &[(&str, u64)], custom: &[&str]) -> Result<Fiber, &'static str> {
@@ -80,37 +88,42 @@ fn unknown_options_and_g_are_ignored() -> Result<(), &'static str> {
 
 #[test]
 fn files_listing_includes_dotfiles_sorted() -> Result<(), &'static str> {
+    let mut fixture = Ok(());
     let (code, _, _, out, err, _) = run_with("compgen -f -- /w/; echo rc:$?", &[], |v| {
-        if v.op(Op::Mkdir { path: b"/w/d", recursive: true, mode: Some(0o755) }).is_err() { return; }
-        wf(v, b"/w/f", b"x");
-        wf(v, b"/w/.hid", b"");
-        wf(v, b"/w/a.txt", b"");
+        fixture = wd(v, b"/w/d")
+            .and_then(|()| wf(v, b"/w/f", b"x"))
+            .and_then(|()| wf(v, b"/w/.hid", b""))
+            .and_then(|()| wf(v, b"/w/a.txt", b""));
     });
+    fixture?;
     if (code, out.as_str(), err.as_str()) !=  (0, "/w/.hid\n/w/a.txt\n/w/d\n/w/f\nrc:0\n", "") { return Err("files_listing_includes_dotfiles_sorted"); }
     Ok(())
 }
 
 #[test]
 fn files_dirpart_base_and_missing_directory() -> Result<(), &'static str> {
+    let mut fixture = Ok(());
     let (code, _, _, out, err, _) = run_with(
         "compgen -f -- /w/d/; compgen -f -- /w/d/.; compgen -f -- /w/none/; echo rc:$?; compgen -f -- /w/d/..; echo rc:$?",
         &[],
         |v| {
-            if v.op(Op::Mkdir { path: b"/w/d", recursive: true, mode: Some(0o755) }).is_err() { return; }
-            wf(v, b"/w/d/k", b"");
-            wf(v, b"/w/d/.h", b"");
+            fixture = wd(v, b"/w/d")
+                .and_then(|()| wf(v, b"/w/d/k", b""))
+                .and_then(|()| wf(v, b"/w/d/.h", b""));
         },
     );
+    fixture?;
     if (code, out.as_str(), err.as_str()) !=  (0, "/w/d/.h\n/w/d/k\n/w/d/.h\nrc:1\nrc:1\n", "") { return Err("files_dirpart_base_and_missing_directory"); }
     Ok(())
 }
 
 #[test]
 fn dirnames_prints_before_default_with_duplicates_kept() -> Result<(), &'static str> {
+    let mut fixture = Ok(());
     let (code, _, _, out, err, _) = run_with("compgen -o default -o dirnames -- /w/; echo rc:$?", &[], |v| {
-        if v.op(Op::Mkdir { path: b"/w/d", recursive: true, mode: Some(0o755) }).is_err() { return; }
-        wf(v, b"/w/f", b"");
+        fixture = wd(v, b"/w/d").and_then(|()| wf(v, b"/w/f", b""));
     });
+    fixture?;
     if (code, out.as_str(), err.as_str()) !=  (0, "/w/d\n/w/d\n/w/f\nrc:0\n", "") { return Err("dirnames_prints_before_default_with_duplicates_kept"); }
     Ok(())
 }
@@ -259,6 +272,42 @@ fn wordlist_astral_ifs_splits_utf16_units() -> Result<(), &'static str> {
         };
         if result.exit != 0 || fiber.stdout_chunk(1024) != want || !fiber.stderr_chunk(1024).is_empty() {
             return Err("astral IFS split did not produce the reference code-unit pieces");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn astral_piece_keeps_its_sentinel_on_the_exec_text_stdout() -> Result<(), &'static str> {
+    // The exec text stdout is a text sink: the generated half keeps its sentinel form (DE01 = F5 98 81).
+    let mut fiber = completion_fiber(
+        b"v=$(IFS=\xF0\x9F\x98\x80 compgen -W '\xF0\x9F\x98\x81\xF0\x9F\x98\x80x'); echo \"$v\"",
+        &[],
+        &[],
+    )?;
+    let Step::Done(result) = fiber.run(100_000) else {
+        return Err("astral text run did not finish without a host call");
+    };
+    if result.exit != 0 || fiber.stdout_chunk(1024) != b"\xF5\x98\x81\nx\n" || !fiber.stderr_chunk(1024).is_empty() {
+        return Err("a generated lone surrogate must keep its sentinel form on the exec text stdout");
+    }
+    Ok(())
+}
+
+#[test]
+fn astral_piece_takes_the_replacement_form_in_byte_sinks() -> Result<(), &'static str> {
+    // A file, a command pipe and a here-string are byte streams: the half takes the byte form a
+    // reference encoder substitutes for an unpaired surrogate (U+FFFD = EF BF BD, base64 "77+9"),
+    // where the sentinel form (F5 98 81) would encode as "9ZiB".
+    let cases: [(&str, &str); 3] = [
+        ("v=$(IFS=\u{1F600} compgen -W '\u{1F601}\u{1F600}x'); echo \"$v\" > /w/f; base64 /w/f", "77+9CngK\n"),
+        ("v=$(IFS=\u{1F600} compgen -W '\u{1F601}\u{1F600}x'); echo \"$v\" | base64", "77+9CngK\n"),
+        ("v=$(IFS=\u{1F600} compgen -W '\u{1F601}\u{1F600}x'); cat <<< \"$v\" | base64", "77+9CngK\n"),
+    ];
+    for (script, want) in cases {
+        let (code, _, _, out, err, _) = run_with(script, &[], |v| { let _ = wd(v, b"/w"); });
+        if (code, out.as_str(), err.as_str()) != (0, want, "") {
+            return Err("a generated lone surrogate must take the U+FFFD byte form in a byte sink");
         }
     }
     Ok(())
@@ -490,9 +539,11 @@ fn variable_generator_spends_no_second_scan_for_pipestatus() -> Result<(), &'sta
 
 #[test]
 fn c_capture_lines_partial_line_and_stderr() -> Result<(), &'static str> {
+    let mut fixture = Ok(());
     let (code, _, _, out, err, _) = run_with("compgen -C 'echo out1; echo out2' -- zz; echo rc:$?; compgen -C 'cat /w/f'", &[], |v| {
-        wf(v, b"/w/f", b"x");
+        fixture = wf(v, b"/w/f", b"x");
     });
+    fixture?;
     if (code, out.as_str(), err.as_str()) !=  (0, "out1\nout2\nrc:0\nx\n", "") { return Err("c_capture_lines_partial_line_and_stderr"); }
     Ok(())
 }
