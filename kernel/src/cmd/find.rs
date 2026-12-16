@@ -822,10 +822,18 @@ impl Find {
         if !late {
             self.eval_node(ctx, display.as_slice(), kind, depth, empty)?;
         }
+        self.begin_push(ctx, display, tag)
+    }
+
+    /// Opens the child-queue phase of a finished node: marks a `-depth` directory for its post
+    /// visit, then queues its sorted children in PH_PUSH. Other nodes end the visit here.
+    fn begin_push(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, tag: u32) -> Result<(), Fail> {
+        let (kind, depth, empty, post) = (tag_kind(tag), tag_depth(tag), tag_empty(tag), tag_post(tag));
+        let descend = kind == Kind::Dir && depth < self.maxdepth;
         if descend && !post {
             if self.post {
-                let tag = node_tag(depth, kind, empty, true);
-                self.push_node(ctx, display.as_slice(), tag)?;
+                let mark = node_tag(depth, kind, empty, true);
+                self.push_node(ctx, display.as_slice(), mark)?;
             }
             // Children queue in PH_PUSH, one per yield check: the sorted entries still pop from
             // the end, so the last name is queued first and the stack pops the first name first.
@@ -1152,82 +1160,6 @@ fn glob_hit(ctx: &mut CmdCtx<'_>, glob: &CompiledGlob, subject: &[u8]) -> Result
         Err(GlobError::FuelExhausted) => Err(Fail::Work),
         Err(_) => Ok(false),
     }
-}
-
-/// Evaluates the prefix program of one entry with an explicit work stack (short-circuit, no
-/// recursion) and records the explicit actions it ran, in evaluation order.
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-fn eval_prog(
-    prog: &[u32],
-    globs: &[CompiledGlob],
-    ctx: &mut CmdCtx<'_>,
-    display: &[u8],
-    kind: Kind,
-    empty: bool,
-    actions: &mut KVec<u32>,
-) -> Result<bool, Fail> {
-    let b = ctx.live_budget().clone();
-    let mut work = KVec::<u32>::new_in(&b);
-    let mut vals = KVec::<u8>::new_in(&b);
-    work.try_push(word(W_EVAL, (prog.len() as u32).saturating_sub(1)))?;
-    let name = basename(display);
-    while let Some(item) = work.pop() {
-        match op_of(item) {
-            W_EVAL => {
-                let at = aux_of(item) as usize;
-                let Some(&node) = prog.get(at) else {
-                    return Ok(false);
-                };
-                match op_of(node) {
-                    OP_NOT => {
-                        work.try_push(word(W_NOT, 0))?;
-                        work.try_push(word(W_EVAL, aux_of(node)))?;
-                    }
-                    OP_AND | OP_OR => {
-                        let code = if op_of(node) == OP_AND { W_AND } else { W_OR };
-                        work.try_push(word(code, at as u32))?;
-                        work.try_push(word(W_EVAL, aux_of(node)))?;
-                    }
-                    op => {
-                        let hit = match op {
-                            OP_NAME | OP_INAME => {
-                                let index = aux_of(node);
-                                match globs.get(index as usize) {
-                                    Some(glob) if index != NO_GLOB => glob_hit(ctx, glob, name)?,
-                                    _ => false,
-                                }
-                            }
-                            OP_TYPE => {
-                                let want = aux_of(node);
-                                u32::from(kind_code(kind)) == want && kind != Kind::Symlink
-                            }
-                            OP_EMPTY => empty,
-                            _ => {
-                                actions.try_push(node)?;
-                                true
-                            }
-                        };
-                        vals.try_push(u8::from(hit))?;
-                    }
-                }
-            }
-            W_NOT => {
-                let value = vals.pop().unwrap_or(0);
-                vals.try_push(u8::from(value == 0))?;
-            }
-            _ => {
-                let value = vals.pop().unwrap_or(0);
-                let short = if op_of(item) == W_AND { value == 0 } else { value != 0 };
-                if short {
-                    vals.try_push(u8::from(value != 0))?;
-                } else {
-                    work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
-                }
-            }
-        }
-    }
-    Ok(vals.pop() == Some(1))
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
