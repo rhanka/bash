@@ -362,14 +362,17 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// One open group of the parser: the value the enclosing level had accumulated, and, for an index, the
-/// base node, the start bound a `:` introduced, and whether it did.
+/// One open group of the parser: the value the enclosing level had accumulated (its comma chain, its
+/// pipe chain and the string it is building), and, for an index, the base node, the start bound a `:`
+/// introduced, and whether it did; for an object, the entry it is collecting.
 #[derive(Clone, Copy)]
 struct Frame {
     open: Tok,
     base: u32,
     start: u32,
     left: u32,
+    pipe: u32,
+    acc: u32,
     colon: bool,
 }
 
@@ -411,10 +414,25 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Folds a level: its comma chain, then the pipe chain that chain closes (§5.4, pipe weakest).
+    fn fold(&mut self, pipe: u32, left: u32, cur: u32) -> Result<u32, QueryFail> {
+        let chain = self.comma(left, cur)?;
+        match pipe {
+            NONE => Ok(chain),
+            prev => self.node(Node::Pipe { left: prev, right: chain }),
+        }
+    }
+
     fn advance(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         self.cur = self.ahead;
         self.ahead = self.lex.next(values, meter)?;
         Ok(())
+    }
+
+    /// The next token, scanned as a quoted key or field name: its `\(` stays literal text (§5.3).
+    fn advance_name(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        self.lex.name = true;
+        self.advance(values, meter)
     }
 
     fn top(&self) -> Option<Frame> {
@@ -423,7 +441,7 @@ impl<'a> Parser<'a> {
 
     /// The innermost group when it is an index, which is what makes `]` and `:` its punctuation.
     fn index_top(&self) -> Option<Frame> {
-        self.top().filter(|f| f.base != NONE)
+        self.top().filter(|f| f.open == Tok::Bracket && f.base != NONE)
     }
 
     /// Opens the stop bound of the innermost index with the start node parsed so far.
@@ -504,6 +522,111 @@ impl<'a> Parser<'a> {
             p.bytes(token.kind.name())
         })
     }
+    /// One group frame: the level it interrupts is saved to be restored on close (§5.3).
+    fn frame(open: Tok, base: u32, start: u32, level: (u32, u32, u32)) -> Frame {
+        Frame { open, base, start, left: level.0, pipe: level.1, acc: level.2, colon: false }
+    }
+
+    /// Whether the innermost frame is an object entry that still wants its key (§5.4).
+    fn key_state(&self) -> bool {
+        self.top().is_some_and(|f| f.open == Tok::Brace && !f.colon)
+    }
+
+    /// Records one object entry and returns its index; the frame links the entries of one object.
+    fn entry(&mut self, key: u32, value: u32, prior: u32) -> Result<u32, QueryFail> {
+        let at = u32::try_from(self.entries.len()).unwrap_or(NONE);
+        self.entries.try_push(Entry { key, value, prior })?;
+        Ok(at)
+    }
+
+    /// The entries of one builder as a contiguous block in source order (§5.4): the frame links them
+    /// backwards, so the block the node names is appended and reversed here.
+    fn block(&mut self, last: u32) -> Result<(u32, u32), QueryFail> {
+        let first = u32::try_from(self.entries.len()).unwrap_or(NONE);
+        let mut at = last;
+        while at != NONE {
+            let Some(entry) = self.entries.as_slice().get(at as usize).copied() else { break };
+            self.entries.try_push(entry)?;
+            at = entry.prior;
+        }
+        let len = u32::try_from(self.entries.len()).unwrap_or(NONE).saturating_sub(first);
+        let block = self.entries.as_mut_slice().get_mut(first as usize..).unwrap_or_default();
+        block.reverse();
+        Ok((first, len))
+    }
+
+    /// Appends a concatenand to an interpolation, left to right (§5.3).
+    fn cat(&mut self, left: u32, right: u32) -> Result<u32, QueryFail> {
+        match left {
+            NONE => Ok(right),
+            prev => self.node(Node::Cat { left: prev, right }),
+        }
+    }
+
+    /// The concatenation of every result of the level an interpolation closes (§5.3).
+    fn join(&mut self, pipe: u32, left: u32, cur: u32) -> Result<u32, QueryFail> {
+        let inner = self.fold(pipe, left, cur)?;
+        self.node(Node::Join { inner })
+    }
+
+    /// A bare name: the literal key of an object entry, `empty`, or a literal (§5.3, §5.4).
+    fn name_term(&mut self, token: Token, values: &Values) -> Result<u32, QueryFail> {
+        if self.key_state() {
+            if let Some(frame) = self.frames.as_mut_slice().last_mut() {
+                frame.base = token.text.0;
+            }
+            return self.node(Node::Literal(Value::Text(token.text)));
+        }
+        if values.text(token.text) == b"empty" {
+            return self.node(Node::Empty);
+        }
+        match self.ident_word(values) {
+            Some(value) => self.node(Node::Literal(value)),
+            None => Err(self.error(token, values)),
+        }
+    }
+
+    /// Completes the entry an object frame collects: its key and value, or the field a shorthand
+    /// entry reads from its bare key (§5.4). Returns the entry that ends the frame's chain.
+    fn complete(&mut self, frame: Frame, level: (u32, u32, u32), values: &Values) -> Result<u32, QueryFail> {
+        let (pipe, left, cur) = level;
+        if frame.colon {
+            let value = self.fold(pipe, left, cur)?;
+            return self.entry(frame.base, value, frame.start);
+        }
+        let key = self.fold(pipe, left, cur)?;
+        let value = self.shorthand(frame.base, values)?;
+        self.entry(key, value, frame.start)
+    }
+
+    /// The value a shorthand entry reads: the field its bare key names (§5.4).
+    fn shorthand(&mut self, name: u32, values: &Values) -> Result<u32, QueryFail> {
+        match name {
+            NONE => Err(self.expected_colon(self.cur, values)),
+            name => self.node(Node::Field { base: 0, name: TextId(name) }),
+        }
+    }
+
+    /// `Expected ':' at position P, got KIND`: a shorthand entry takes a bare name only (§5.4).
+    fn expected_colon(&self, token: Token, values: &Values) -> QueryFail {
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Expected ':' at position ")?;
+            p.number(token.at as u64)?;
+            p.bytes(b", got ")?;
+            p.bytes(token.kind.name())
+        })
+    }
+
+    /// `Expected object key at position P` (§5.4).
+    fn expected_key(&self, token: Token, values: &Values) -> QueryFail {
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Expected object key at position ")?;
+            p.number(token.at as u64)
+        })
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     fn program(mut self, values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
         self.cur = self.lex.next(values, meter)?;
@@ -548,7 +671,7 @@ impl<'a> Parser<'a> {
                         cur = self.node(Node::Literal(value))?;
                     }
                     Tok::Open => {
-                        self.push(Frame { open: Tok::Open, base: NONE, start: NONE, left, colon: false }, meter)?;
+                        self.push(Frame { open: Tok::Open, base: NONE, start: NONE, left, pipe: NONE, acc: NONE, colon: false }, meter)?;
                         left = NONE;
                         self.advance(values, meter)?;
                         continue;
@@ -573,7 +696,7 @@ impl<'a> Parser<'a> {
                     self.advance(values, meter)?;
                 }
                 Tok::Bracket => {
-                    self.push(Frame { open: Tok::Bracket, base: cur, start: NONE, left, colon: false }, meter)?;
+                    self.push(Frame { open: Tok::Bracket, base: cur, start: NONE, left, pipe: NONE, acc: NONE, colon: false }, meter)?;
                     (cur, left) = (NONE, NONE);
                     self.advance(values, meter)?;
                 }
