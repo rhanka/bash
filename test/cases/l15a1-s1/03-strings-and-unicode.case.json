@@ -1,0 +1,18 @@
+{
+  "env": { "TZ": "UTC" },
+  "id": "l15a1-s1/03-strings-and-unicode",
+  "steps": [
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "[1,]" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "{\"a\" 1}" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "[\"a\tb\"]" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "[\"\\u0001\"]" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "[\"\\q\"]" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "[\"\\u00\"]" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "﻿{\"a\":1}" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "1\u00a02" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "[1\u00a0]" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "[\"😀\"x]" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "[\"\\ud83d\\ude00\"]" }
+  ],
+  "title": "JSON string controls, invalid escapes, BOM, NBSP and UTF-16 offsets"
+}

@@ -1,0 +1,10 @@
+{
+  "engine": { "executionLimits": { "maxStringLength": 256 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/13-string-concat-limit",
+  "steps": [
+    { "script": "awk 'BEGIN { x = \"ab\"; for (i = 0; i < 7; i++) x = x x; ORS = \"\"; print x }' | wc -c" },
+    { "script": "awk 'BEGIN { print \"pre\"; x = \"ab\"; for (i = 0; i < 8; i++) x = x x; print \"post\" } END { print \"end\" }'; echo follow" }
+  ],
+  "title": "string concatenation loop at exact maxStringLength 256 and overflow"
+}

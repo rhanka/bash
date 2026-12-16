@@ -1,0 +1,15 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/02d-else-dowhile-newlines",
+  "steps": [
+    { "script": "awk 'BEGIN { if (0) print 1\nelse print 2 }'" },
+    { "script": "awk 'BEGIN { if (0) { print 1 }\nelse { print 2 } }'" },
+    { "script": "awk 'BEGIN { if (0) print 1;\nelse print 2 }'" },
+    { "script": "awk 'BEGIN { if (0) print 1; else\nprint 2 }'" },
+    { "script": "awk 'BEGIN { i = 0; do print ++i\nwhile (i < 2) }'" },
+    { "script": "awk 'BEGIN { i = 0; do { print ++i }\nwhile (i < 2) }'" },
+    { "script": "awk 'BEGIN { i = 0; do\nprint ++i; while (i < 2) }'" },
+    { "script": "awk 'BEGIN { for (i = 0; i < 2; i++)\nprint i; while (i < 3)\nprint i++ }'" }
+  ],
+  "title": "newlines around else, do/while, while, and for"
+}

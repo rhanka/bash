@@ -879,3 +879,8 @@ mod tests {
         Ok(())
     }
 }
+
+// jq core (lot L15a-1): compiled for tests only until S10 registers the command.
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) mod jq_core;

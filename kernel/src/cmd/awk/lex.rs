@@ -8,23 +8,27 @@ use crate::mem::{KBytes, MemError};
 #[repr(u8)]
 pub(crate) enum Kind {
     Eof = 0, RParen, RBracket, Begin, End, Name, Number, Str, Regex, Other, Inc, Dec,
-    Newline, Semicolon, LBrace, RBrace, LParen, LBracket, Comma, Print, Printf, Dollar, Question, Colon, Not,
+    Newline, Semicolon, LBrace, RBrace, LParen, LBracket, Comma, Print, Printf,
+    If, Else, While, Do, For, In, Break, Continue, Next, Nextfile, Exit, Return, Delete,
+    Dollar, Question, Colon, Not,
     Assign, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, CaretEq,
     Caret, StarStar, Star, Slash, Percent, Plus, Minus, Lt, Le, Eq, Ne, Ge, Gt, Match, NotMatch, And, Or,
 }
 
-const KINDS: [Kind; 49] = [
+const KINDS: [Kind; 62] = [
     Kind::Eof, Kind::RParen, Kind::RBracket, Kind::Begin, Kind::End, Kind::Name, Kind::Number, Kind::Str, Kind::Regex, Kind::Other, Kind::Inc, Kind::Dec,
-    Kind::Newline, Kind::Semicolon, Kind::LBrace, Kind::RBrace, Kind::LParen, Kind::LBracket, Kind::Comma, Kind::Print, Kind::Printf, Kind::Dollar, Kind::Question, Kind::Colon, Kind::Not,
+    Kind::Newline, Kind::Semicolon, Kind::LBrace, Kind::RBrace, Kind::LParen, Kind::LBracket, Kind::Comma, Kind::Print, Kind::Printf,
+    Kind::If, Kind::Else, Kind::While, Kind::Do, Kind::For, Kind::In, Kind::Break, Kind::Continue, Kind::Next, Kind::Nextfile, Kind::Exit, Kind::Return, Kind::Delete,
+    Kind::Dollar, Kind::Question, Kind::Colon, Kind::Not,
     Kind::Assign, Kind::PlusEq, Kind::MinusEq, Kind::StarEq, Kind::SlashEq, Kind::PercentEq, Kind::CaretEq,
     Kind::Caret, Kind::StarStar, Kind::Star, Kind::Slash, Kind::Percent, Kind::Plus, Kind::Minus, Kind::Lt, Kind::Le, Kind::Eq, Kind::Ne, Kind::Ge, Kind::Gt, Kind::Match, Kind::NotMatch, Kind::And, Kind::Or,
 ];
 
-const TAG_TWO: u8 = 50;
-const TAG_STR: u8 = 62;
-const TAG_IDENT: u8 = 63;
-const TAG_DIGIT: u8 = 64;
-const TAG_DOT: u8 = 65;
+const TAG_TWO: u8 = 70;
+const TAG_STR: u8 = 82;
+const TAG_IDENT: u8 = 83;
+const TAG_DIGIT: u8 = 84;
+const TAG_DOT: u8 = 85;
 
 const ASCII_TOK: [u8; 96] = {
     let mut t = [Kind::Other as u8; 96];
@@ -151,7 +155,15 @@ impl<'a> Lexer<'a> {
             self.bump();
         }
         let s = &self.s[start..self.pos];
-        for &(kw, k) in &[(b"BEGIN".as_slice(), Kind::Begin), (b"END", Kind::End), (b"print", Kind::Print), (b"printf", Kind::Printf)] {
+        for &(kw, k) in &[
+            (b"BEGIN".as_slice(), Kind::Begin), (b"END".as_slice(), Kind::End),
+            (b"print", Kind::Print), (b"printf", Kind::Printf),
+            (b"if", Kind::If), (b"else", Kind::Else), (b"while", Kind::While),
+            (b"do", Kind::Do), (b"for", Kind::For), (b"in", Kind::In),
+            (b"break", Kind::Break), (b"continue", Kind::Continue),
+            (b"next", Kind::Next), (b"nextfile", Kind::Nextfile),
+            (b"exit", Kind::Exit), (b"return", Kind::Return), (b"delete", Kind::Delete),
+        ] {
             if s == kw { return k; }
         }
         Kind::Name

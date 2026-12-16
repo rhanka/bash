@@ -1,0 +1,14 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/05c-nested-index-diagnostics",
+  "steps": [
+    { "script": "awk 'BEGIN { a[1][2] = 3 }'" },
+    { "script": "awk 'BEGIN { print a[1][2] }'" },
+    { "script": "awk 'BEGIN { delete a[1][2] }'" },
+    { "script": "awk 'BEGIN { if () print 1 }'" },
+    { "script": "awk 'BEGIN { while () print 1 }'" },
+    { "script": "awk 'BEGIN { do print 1 }'" },
+    { "script": "awk 'BEGIN { delete 1 }'" }
+  ],
+  "title": "nested array index and control-flow syntax diagnostics"
+}
