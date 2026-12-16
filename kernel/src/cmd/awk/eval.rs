@@ -1168,40 +1168,36 @@ fn push_rev_args(st: &mut Ctx<'_>, tasks: &mut KVec<Task>, start: u32, count: u1
 #[inline(never)]
 fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id: u32) -> ERes<()> {
     let expr = st.prog.exprs[id as usize];
-    let cidx = match expr {
-        Expr::Uninit => return st.push_v(vals, Val::Uninit),
-        Expr::Num(_) => Cov::Num, Expr::Str(_) => Cov::Str, Expr::Regex(_) => Cov::Regex, Expr::Var(_) => Cov::Var,
-        Expr::Field(_) => Cov::Field, Expr::Arr(_, _) => Cov::Arr, Expr::Unary(_, _) => Cov::Unary, Expr::Binary(_, _, _) => Cov::Bin,
-        Expr::In(_, _) => Cov::In, Expr::Ternary(_, _, _) => Cov::Tern, Expr::Assign(_, _, _) => Cov::Assign,
-        Expr::Inc(_, true, false) => Cov::PreInc, Expr::Inc(_, false, false) => Cov::PreDec,
-        Expr::Inc(_, true, true) => Cov::PostInc, Expr::Inc(_, false, true) => Cov::PostDec, Expr::Tuple(_, _) => Cov::Tuple,
-    };
-    st.hit(cidx as u8)?;
     let (t, next) = match expr {
-        Expr::Uninit => return Ok(()),
-        Expr::Num(n) => return st.push_v(vals, Val::Num(n)),
-        Expr::Str(sid) => return st.push_v(vals, Val::Lit(sid)),
-        Expr::Regex(rid) => { let m = st.match_lit(rid, false)?; return st.push_bool(vals, m); }
-        Expr::Var(vid) => { let r = st.st.retain_val(st.vars[vid as usize]); let v = st.res(r)?; return st.push_v(vals, v); }
+        Expr::Uninit => return st.push_v(vals, Val::Uninit),
+        Expr::Num(n) => { st.hit(Cov::Num as u8)?; return st.push_v(vals, Val::Num(n)); }
+        Expr::Str(sid) => { st.hit(Cov::Str as u8)?; return st.push_v(vals, Val::Lit(sid)); }
+        Expr::Regex(rid) => { st.hit(Cov::Regex as u8)?; let m = st.match_lit(rid, false)?; return st.push_bool(vals, m); }
+        Expr::Var(vid) => { st.hit(Cov::Var as u8)?; let r = st.st.retain_val(st.vars[vid as usize]); let v = st.res(r)?; return st.push_v(vals, v); }
         Expr::Inc(LValue::Var(vid), is_inc, is_post) => {
+            let cov = match (is_inc, is_post) { (true, false) => Cov::PreInc, (false, false) => Cov::PreDec, (true, true) => Cov::PostInc, _ => Cov::PostDec };
+            st.hit(cov as u8)?;
             let (new_v, ret_v) = inc_step(&st.st, st.prog, st.vars[vid as usize], is_inc, is_post);
             if vid as usize == VAR_NF { let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?; }
             let r = st.st.write_var(st.prog, vid as usize, new_v); st.res(r)?; return st.push_v(vals, ret_v);
         }
-        Expr::Field(i) => (Task::FieldRead, i), Expr::Arr(vid, i) => (Task::ArrRead(vid), i), Expr::Unary(op, i) => (Task::Unary(op), i),
-        Expr::Binary(op @ (BinOp::Match | BinOp::NotMatch), l, r) => (if let Expr::Regex(rid) = st.prog.exprs[r as usize] { Task::MatchLit(op, rid) } else { Task::BinaryRhs(op, r) }, l),
-        Expr::Binary(op, l, r) => (Task::BinaryRhs(op, r), l),
+        Expr::Field(i) => { st.hit(Cov::Field as u8)?; (Task::FieldRead, i) }
+        Expr::Arr(vid, i) => { st.hit(Cov::Arr as u8)?; (Task::ArrRead(vid), i) }
+        Expr::Unary(op, i) => { st.hit(Cov::Unary as u8)?; (Task::Unary(op), i) }
+        Expr::Binary(op @ (BinOp::Match | BinOp::NotMatch), l, r) => { st.hit(Cov::Bin as u8)?; (if let Expr::Regex(rid) = st.prog.exprs[r as usize] { Task::MatchLit(op, rid) } else { Task::BinaryRhs(op, r) }, l) }
+        Expr::Binary(op, l, r) => { st.hit(Cov::Bin as u8)?; (Task::BinaryRhs(op, r), l) }
         Expr::In(key_e, arr_vid) => {
+            st.hit(Cov::In as u8)?;
             if let Expr::Tuple(start, count) = st.prog.exprs[key_e as usize] { st.hit(Cov::Tuple as u8)?; st.push_t(tasks, Task::InTuple(arr_vid, count))?; return push_rev_args(st, tasks, start, count); }
             (Task::InKey(arr_vid), key_e)
         }
-        Expr::Tuple(start, count) => { st.push_t(tasks, Task::TupleKeep(count))?; return push_rev_args(st, tasks, start, count); }
-        Expr::Ternary(c, t, e) => (Task::TernaryBranch(t, e), c),
-        Expr::Assign(op, LValue::Var(vid), rhs) => (Task::AssignVar(op, vid), rhs),
-        Expr::Assign(op, LValue::Field(idx_e), rhs) => (Task::AssignFieldIdx(op, rhs), idx_e),
-        Expr::Assign(op, LValue::Array(vid, idx_e), rhs) => (Task::AssignArrRhs(op, vid, idx_e), rhs),
-        Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => (Task::IncField(is_inc, is_post), idx_e),
-        Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => (Task::IncArr(vid, is_inc, is_post), idx_e),
+        Expr::Tuple(start, count) => { st.hit(Cov::Tuple as u8)?; st.push_t(tasks, Task::TupleKeep(count))?; return push_rev_args(st, tasks, start, count); }
+        Expr::Ternary(c, t, e) => { st.hit(Cov::Tern as u8)?; (Task::TernaryBranch(t, e), c) }
+        Expr::Assign(op, LValue::Var(vid), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignVar(op, vid), rhs) }
+        Expr::Assign(op, LValue::Field(idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignFieldIdx(op, rhs), idx_e) }
+        Expr::Assign(op, LValue::Array(vid, idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignArrRhs(op, vid, idx_e), rhs) }
+        Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncField(is_inc, is_post), idx_e) }
+        Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncArr(vid, is_inc, is_post), idx_e) }
     };
     st.push_eval(tasks, t, next)
 }
