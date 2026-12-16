@@ -1265,7 +1265,30 @@ impl Find {
                                     pruned = true;
                                     true
                                 }
-                                OP_SIZE | OP_PERM | OP_MTIME | OP_NEWER => false,
+                                OP_SIZE => match self.sizes.as_slice().get(aux_of(node) as usize) {
+                                    Some(spec) => size_hit(spec, self.meta_size),
+                                    None => false,
+                                },
+                                OP_PERM => {
+                                    let aux = aux_of(node);
+                                    let (kind, mask) = (aux >> 12, aux & 0xFFF);
+                                    let bits = self.meta_mode & mask;
+                                    match kind {
+                                        1 => bits == mask,
+                                        2 => bits != 0,
+                                        _ => (self.meta_mode & 0o7777) == mask,
+                                    }
+                                }
+                                OP_MTIME => match self.mtimes.as_slice().get(aux_of(node) as usize) {
+                                    Some(spec) => mtime_hit(spec, ctx.virt_ms(), self.meta_mtime),
+                                    None => false,
+                                },
+                                OP_NEWER => {
+                                    match self.newer_times.as_slice().get(aux_of(node) as usize) {
+                                        Some(&(true, t)) => self.meta_mtime > t,
+                                        _ => false,
+                                    }
+                                }
                                 _ => {
                                     if collect {
                                         actions.try_push(node)?;
@@ -1591,82 +1614,6 @@ fn path_anomaly(root_disp: &[u8], pattern: &[u8], nocase: bool) -> bool {
         head == root_disp
     };
     same && (root_disp.ends_with(b"/") || pattern.get(root_disp.len()) == Some(&b'/'))
-}
-
-/// Evaluates the prefix program of one entry with an explicit work stack (short-circuit, no
-/// recursion) and records the explicit actions it ran, in evaluation order.
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-fn eval_prog(
-    prog: &[u32],
-    globs: &[CompiledGlob],
-    ctx: &mut CmdCtx<'_>,
-    display: &[u8],
-    kind: Kind,
-    empty: bool,
-    actions: &mut KVec<u32>,
-) -> Result<bool, Fail> {
-    let b = ctx.live_budget().clone();
-    let mut work = KVec::<u32>::new_in(&b);
-    let mut vals = KVec::<u8>::new_in(&b);
-    work.try_push(word(W_EVAL, (prog.len() as u32).saturating_sub(1)))?;
-    let name = basename(display);
-    while let Some(item) = work.pop() {
-        match op_of(item) {
-            W_EVAL => {
-                let at = aux_of(item) as usize;
-                let Some(&node) = prog.get(at) else {
-                    return Ok(false);
-                };
-                match op_of(node) {
-                    OP_NOT => {
-                        work.try_push(word(W_NOT, 0))?;
-                        work.try_push(word(W_EVAL, aux_of(node)))?;
-                    }
-                    OP_AND | OP_OR => {
-                        let code = if op_of(node) == OP_AND { W_AND } else { W_OR };
-                        work.try_push(word(code, at as u32))?;
-                        work.try_push(word(W_EVAL, aux_of(node)))?;
-                    }
-                    op => {
-                        let hit = match op {
-                            OP_NAME | OP_INAME => {
-                                let index = aux_of(node);
-                                match globs.get(index as usize) {
-                                    Some(glob) if index != NO_GLOB => glob_hit(ctx, glob, name)?,
-                                    _ => false,
-                                }
-                            }
-                            OP_TYPE => {
-                                let want = aux_of(node);
-                                u32::from(kind_code(kind)) == want && kind != Kind::Symlink
-                            }
-                            OP_EMPTY => empty,
-                            _ => {
-                                actions.try_push(node)?;
-                                true
-                            }
-                        };
-                        vals.try_push(u8::from(hit))?;
-                    }
-                }
-            }
-            W_NOT => {
-                let value = vals.pop().unwrap_or(0);
-                vals.try_push(u8::from(value == 0))?;
-            }
-            _ => {
-                let value = vals.pop().unwrap_or(0);
-                let short = if op_of(item) == W_AND { value == 0 } else { value != 0 };
-                if short {
-                    vals.try_push(u8::from(value != 0))?;
-                } else {
-                    work.try_push(word(W_EVAL, aux_of(item).saturating_sub(1)))?;
-                }
-            }
-        }
-    }
-    Ok(vals.pop() == Some(1))
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
