@@ -1060,6 +1060,66 @@ impl<'a> Ctx<'a> {
         self.set_top(Ctrl::Delete { vid, single, bucket, idx, prev });
         Ok(if idx == u32::MAX && (single || (bucket as usize) + 1 >= self.st.arr_buckets.len()) { Some(Sig::None) } else { None })
     }
+    /// Dispatches one statement: leaf statements complete immediately with a
+    /// signal; compound statements push a control frame and return `None`.
+    #[inline(never)]
+    fn dispatch(&mut self, idx: u32) -> ERes<Option<Sig>> {
+        self.work_u(1)?;
+        Ok(match self.prog.stmts[idx as usize] {
+            Stmt::Nop => Some(Sig::None),
+            Stmt::Expr(eid) => { self.hit(Cov::ExprStmt as u8)?; let v = eval_expr(self, eid)?; self.st.drop_val(v); Some(Sig::None) }
+            Stmt::Print(ps, pc) => { self.hit(Cov::Print as u8)?; self.run_print(ps, pc)?; Some(Sig::None) }
+            Stmt::Block(bs, bc) => { self.hit(Cov::Block as u8)?; self.push_ctrl(Ctrl::Slice { start: bs, idx: 0, count: bc })?; None }
+            Stmt::If(c, t, e) => {
+                self.hit(Cov::If as u8)?;
+                let sel = if self.eval_cond(c)? { t } else { e };
+                if sel == u32::MAX { Some(Sig::None) } else { self.push_ctrl(Ctrl::Slice { start: sel, idx: 0, count: 1 })?; None }
+            }
+            Stmt::While(c, b) => { self.hit(Cov::While as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0, await_body: false, iters: 0 })?; None }
+            Stmt::DoWhile(b, c) => { self.hit(Cov::DoWhile as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0x81, await_body: false, iters: 0 })?; None }
+            Stmt::For(fidx, b) => {
+                self.hit(Cov::For as u8)?;
+                let pa = self.prog.print_args.as_slice();
+                let (init, cond, step) = (pa[fidx as usize], pa[fidx as usize + 1], pa[fidx as usize + 2]);
+                if init != u32::MAX { let v = eval_expr(self, init)?; self.st.drop_val(v); }
+                self.push_ctrl(Ctrl::Loop { body: b, cond, step, kind: 2, await_body: false, iters: 0 })?;
+                None
+            }
+            Stmt::ForIn(var, arr, b) => {
+                self.hit(Cov::ForIn as u8)?;
+                self.st.tmp_spans.clear(); self.snap_scan = 0;
+                let start = self.st.for_in_keys.len() as u32;
+                self.push_ctrl(Ctrl::ForIn { var, arr, body: b, start, len: 0, pos: 0, phase: 0 })?;
+                None
+            }
+            Stmt::Delete(vid, idx_e) => {
+                self.hit(Cov::Del as u8)?;
+                let single = idx_e != u32::MAX;
+                if single {
+                    let v = eval_expr(self, idx_e)?;
+                    let (strs, b) = (self.prog.strs.as_slice(), self.budget);
+                    let r = val_to_tmp_rec(&mut self.st, strs, b, v); self.st.drop_val(v); self.res(r)?;
+                }
+                let (bucket, head) = if self.st.arr_buckets.is_empty() { (0, u32::MAX) } else {
+                    let bkt = if single { State::arr_hash(vid, self.st.tmp_rec.as_slice()) as usize & (self.st.arr_buckets.len() - 1) } else { 0 };
+                    (bkt as u32, self.st.arr_buckets[bkt])
+                };
+                self.push_ctrl(Ctrl::Delete { vid, single, bucket, idx: head, prev: u32::MAX })?;
+                None
+            }
+            Stmt::Signal(sig, e) => {
+                self.hit(Cov::Break as u8 + sig as u8)?;
+                let code = if e != u32::MAX { let v = eval_expr(self, e)?; let n = to_num(&self.st, self.prog, v); self.st.drop_val(v); f64_floor_i32(n) } else { 0 };
+                Some(match sig {
+                    SigKind::Break => Sig::Break, SigKind::Continue => Sig::Continue, SigKind::Return => Sig::Return,
+                    SigKind::Next => { self.st.next_rec = true; Sig::Return }
+                    SigKind::Nextfile => { self.st.next_file = true; Sig::Return }
+                    SigKind::Exit => { self.st.exiting = true; self.st.exit_code = code; Sig::Return }
+                })
+            }
+        })
+    }
+
     #[inline(never)]
     fn run_block(&mut self, start: u32, count: u16) -> ERes<()> { self.exec_slice(start, count).map(|_| ()) }
     #[inline(never)]
