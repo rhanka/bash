@@ -1,0 +1,13 @@
+{
+  "id": "l6b1-r6/generated-byte-sinks",
+  "title": "A generated lone surrogate keeps the half on kernel text stdout and takes the U+FFFD byte form in a file, a command pipe and a here-string (review 138 r6 B1)",
+  "cwd": "/w",
+  "tags": ["l6b1-s5", "compgen"],
+  "steps": [
+    { "script": "v=$(IFS=😀 compgen -W '😁😀x'); echo \"$v\"; echo rc:$?" },
+    { "script": "v=$(IFS=😀 compgen -W '😁😀x'); echo \"$v\" > /w/g; cat /w/g" },
+    { "script": "v=$(IFS=😀 compgen -W '😁😀x'); echo \"$v\" > /w/g; wc -c < /w/g" },
+    { "script": "v=$(IFS=😀 compgen -W '😁😀x'); echo \"$v\" | wc -c" },
+    { "script": "v=$(IFS=😀 compgen -W '😁😀x'); cat <<< \"$v\"" }
+  ]
+}
