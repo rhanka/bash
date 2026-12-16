@@ -156,4 +156,48 @@ impl Eval {
         }
         Ok(())
     }
+
+    /// `.name`: an own key of an object, null for absent and null bases, a diagnostic for the rest.
+    fn field_of(&mut self, values: &Values, base: Value, name: TextId, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match base {
+            Value::Object(id) => Ok(values.object_get(id, name).unwrap_or(Value::Null)),
+            Value::Null => Ok(Value::Null),
+            other => Err(self.index_error(values, other, Value::Text(name), meter)),
+        }
+    }
+
+    /// `Cannot index <kind> with string "<name>"`.
+    fn index_error(&mut self, values: &Values, base: Value, index: Value, meter: &mut Meter) -> QueryFail {
+        let shown = match self.compact(values, index, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Cannot index ")?;
+            p.bytes(kind(base))?;
+            p.bytes(b" with string ")?;
+            p.bytes(shown.as_slice())
+        })
+    }
+
+    /// The compact rendering of a value, through the one writer, into a diagnostic part.
+    fn compact(&mut self, values: &Values, value: Value, meter: &mut Meter) -> Result<KVec<u8>, QueryFail> {
+        self.chunks.clear();
+        let style = Style { compact: true, join: true, ..Style::default() };
+        let mut writer = Writer::new(style, values.budget());
+        while let Next::Item(()) = writer.poll(value, values, meter, &mut self.chunks)? {}
+        let mut out = KVec::new_in(values.budget());
+        let mut piece = [0u8; 256];
+        let mut at = 0;
+        while at < self.chunks.len() {
+            let got = self.chunks.read_at(at, &mut piece);
+            if got == 0 {
+                break;
+            }
+            out.try_extend_from_slice(piece.get(..got).unwrap_or_default())?;
+            at = at.saturating_add(got as u64);
+        }
+        Ok(out)
+    }
 }
