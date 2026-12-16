@@ -1075,6 +1075,9 @@ mod tests {
         eq("function f(a, b) { a[1] = \"A\"; print \"[\" b[1] \"]\" } BEGIN { f(1, 2) }", &caps, (0, "[]\n", ""))?;
         eq("function f(NR) { return NR } BEGIN { NR = 5; print f(9), NR }", &caps, (0, "5 5\n", ""))?;
         eq_src("function f() { x = 1 } { return 5 } { print \"[\" f() \"]\" }", &[(b"", b"r1\n")], (0, "[]\n", ""))?;
+        eq("function f() { exit 3 } function g() { return 7 } BEGIN { print f() + g() } END { print \"END\" }", &caps, (3, "7\nEND\n", ""))?;
+        eq("function f() { exit 3 } function g() { print \"G\"; return 7 } BEGIN { print f() + g() } END { print \"END\" }", &caps, (3, "G\n0\nEND\n", ""))?;
+        eq_src("function f() { next } function g() { print \"G\"; return 1 } { print f() + g() }", &[(b"", b"r1\n")], (0, "G\n0\n", ""))?;
         eq("BEGIN { print \"b\"; system(\"true\") }", &caps, (2, "b\n", "awk: system() is not supported - shell execution not allowed in sandboxed environment\n"))?;
         eq("BEGIN { print systime() }", &caps, (2, "", "awk: function 'systime()' is not implemented\n"))?;
         eq("function system(x) { return \"mine\" } BEGIN { print system(1) }", &caps, (2, "", "awk: system() is not supported - shell execution not allowed in sandboxed environment\n"))?;
