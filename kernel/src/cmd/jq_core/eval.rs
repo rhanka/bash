@@ -123,15 +123,17 @@ fn unit_of(cp: u32, index: usize) -> u32 {
 }
 
 /// The first occurrence of `needle` in `hay` at or after `from`, for the text split of §5.4.
-fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+/// The first position of `needle` in `hay` at or after `from`, charged by the bytes it compares (§7).
+fn find(hay: &[u8], needle: &[u8], from: usize, meter: &mut Meter) -> Result<Option<usize>, QueryFail> {
     let mut at = from;
     while at.saturating_add(needle.len()) <= hay.len() {
+        meter.charge(needle.len() as u64)?;
         if hay.get(at..at.saturating_add(needle.len())) == Some(needle) {
-            return Some(at);
+            return Ok(Some(at));
         }
         at = at.saturating_add(1);
     }
-    None
+    Ok(None)
 }
 
 /// The UTF-16 length of UTF-8 or WTF-8 bytes, which is what an interpolation contributes (§5.3).
@@ -607,7 +609,8 @@ impl Eval {
         }
     }
 
-    /// The concatenation of two texts, charged by the units it holds (§5.4).
+    /// The concatenation of two texts: the trail surrogate one starts with joins the lead surrogate the
+    /// other ends with, as an interpolation does, and the copy is charged by its bytes (§5.4, §7).
     fn join_text(
         &mut self,
         values: &mut Values,
@@ -615,11 +618,14 @@ impl Eval {
         right: TextId,
         meter: &mut Meter,
     ) -> Result<Value, QueryFail> {
-        let units = values.units(left).saturating_add(values.units(right));
-        meter.string(units as u64)?;
-        self.text.clear();
-        self.text.try_extend_from_slice(values.text(left))?;
-        self.text.try_extend_from_slice(values.text(right))?;
+        let units = {
+            let (a, b) = (values.text(left), values.text(right));
+            meter.charge(a.len() as u64 + b.len() as u64)?;
+            self.text.clear();
+            self.append(a)?;
+            self.append(b)?;
+            count_units(self.text.as_slice())
+        };
         let units = u32::try_from(units).unwrap_or(u32::MAX);
         Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
     }
@@ -671,6 +677,7 @@ impl Eval {
                 other += 1;
             }
             if keep {
+                meter.member(true, values.array(out).len())?;
                 values.try_push(out, item)?;
             }
             at += 1;
@@ -769,10 +776,11 @@ impl Eval {
             return Ok(Value::Text(id));
         }
         let bytes = values.text(id);
+        meter.charge((bytes.len() as u64).saturating_mul(u64::from(times)))?;
         self.text.clear();
         let mut at = 0;
         while at < times {
-            self.text.try_extend_from_slice(bytes)?;
+            self.append(bytes)?;
             at += 1;
         }
         let units = u32::try_from(units).unwrap_or(u32::MAX);
@@ -809,7 +817,7 @@ impl Eval {
         }
         let mut from = 0;
         loop {
-            let end = find(source.as_slice(), sep.as_slice(), from);
+            let end = find(source.as_slice(), sep.as_slice(), from, meter)?;
             let stop = end.unwrap_or(source.len());
             self.text.clear();
             self.text.try_extend_from_slice(source.as_slice().get(from..stop).unwrap_or(&[]))?;
