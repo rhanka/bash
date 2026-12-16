@@ -1,0 +1,110 @@
+{
+  "capture": {
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": ""
+  },
+  "id": "l9a2-s7/32-find-expression-diagnostics",
+  "steps": [
+    {
+      "script": "find . -name; echo \"st=$?\""
+    },
+    {
+      "script": "find . -iname; echo \"st=$?\""
+    },
+    {
+      "script": "find . -type; echo \"st=$?\""
+    },
+    {
+      "script": "find . -type x; echo \"st=$?\""
+    },
+    {
+      "script": "find . -maxdepth; echo \"st=$?\""
+    },
+    {
+      "script": "find . -mindepth; echo \"st=$?\""
+    },
+    {
+      "script": "find . -maxdepth -1; echo \"st=$?\""
+    },
+    {
+      "script": "find . -maxdepth +1; echo \"st=$?\""
+    },
+    {
+      "script": "find . -mindepth abc; echo \"st=$?\""
+    },
+    {
+      "script": "find . -maxdepth 1x; echo \"st=$?\""
+    },
+    {
+      "script": "find . -true; echo \"st=$?\""
+    },
+    {
+      "script": "find . --; echo \"st=$?\""
+    },
+    {
+      "script": "find . -H; echo \"st=$?\""
+    },
+    {
+      "script": "find . - ; echo \"st=$?\""
+    },
+    {
+      "script": "find . -name a -a; echo \"st=$?\""
+    },
+    {
+      "script": "find . -name a -o; echo \"st=$?\""
+    },
+    {
+      "script": "find . !; echo \"st=$?\""
+    },
+    {
+      "script": "find . -a -name a; echo \"st=$?\""
+    },
+    {
+      "script": "find . -o -name a; echo \"st=$?\""
+    },
+    {
+      "script": "find . -not; echo \"st=$?\""
+    },
+    {
+      "script": "find . \\( -name a; echo \"st=$?\""
+    },
+    {
+      "script": "find . -name a \\); echo \"st=$?\""
+    },
+    {
+      "script": "find . \\( \\); echo \"st=$?\""
+    },
+    {
+      "script": "find . \\( -name a \\) \\( -name b; echo \"st=$?\""
+    },
+    {
+      "script": "find . -name a -print x; echo \"st=$?\""
+    },
+    {
+      "script": "find a b -name; echo \"st=$?\""
+    },
+    {
+      "script": "find . -empty x; echo \"st=$?\""
+    },
+    {
+      "script": "find . -name a \\) \\( -name b \\); echo \"st=$?\""
+    },
+    {
+      "script": "find . -name a -maxdepth 1 -o -type d; echo \"st=$?\""
+    }
+  ],
+  "tags": [
+    "s7",
+    "find"
+  ],
+  "title": "find expression validation diagnostics before traversal"
+}

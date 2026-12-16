@@ -120,6 +120,9 @@ impl Fiber {
 
     #[inline(never)]
     pub(super) fn install_input(&mut self, ast: &Ast, st: &mut RedirSetup, fd: u32, data: &[u8], newline: bool, device: bool) -> Result<(), Fail> {
+        // A here-doc body is a byte stream: a generated lone surrogate takes its byte form here.
+        let encoded = self.encode_surrogates(data)?;
+        let data = match &encoded { Some(bytes) => bytes.as_slice(), None => data };
         let mut chunks = KChunks::new_in(&self.live);
         chunks.try_append(data)?;
         if newline { chunks.try_append(b"\n")?; }

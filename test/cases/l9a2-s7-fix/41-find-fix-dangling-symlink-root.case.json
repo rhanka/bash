@@ -1,0 +1,52 @@
+{
+  "capture": {
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/z": "z"
+  },
+  "id": "l9a2-s7-fix/41-find-fix-dangling-symlink-root",
+  "steps": [
+    {
+      "script": "ln -s missing broken"
+    },
+    {
+      "script": "find broken a; echo \"s=$?\""
+    },
+    {
+      "script": "find broken; echo \"s=$?\""
+    },
+    {
+      "script": "find broken -type l; echo \"s=$?\""
+    },
+    {
+      "script": "find a broken dir; echo \"s=$?\""
+    },
+    {
+      "script": "ln -s dir dirlink"
+    },
+    {
+      "script": "find dirlink; echo \"s=$?\""
+    },
+    {
+      "script": "find dirlink -type l; echo \"s=$?\""
+    },
+    {
+      "script": "find dirlink -type d; echo \"s=$?\""
+    },
+    {
+      "script": "find dirlink -empty; echo \"s=$?\""
+    }
+  ],
+  "tags": [
+    "s7-fix",
+    "find"
+  ],
+  "title": "find fix round 1: dangling explicit symlink root"
+}

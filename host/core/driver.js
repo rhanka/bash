@@ -1,7 +1,7 @@
 // The driver loop (spec 7.3): runs one fiber to its result, serving host calls through the membrane.
 // The loop is a generator so that the asynchronous form (`exec`) and the synchronous form (`execSync`)
 // share one body: the generator yields a promise to await, or a tick to give the event loop a turn.
-import { concat, decodeUtf8, latin1FromBytes, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
+import { concat, decodeKernelText, decodeUtf8, latin1FromBytes, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
 import { AsyncCapabilityError, KernelPoisonedError } from "./errors.js";
 import { fsState } from "./fs.js";
 import { resolvePath } from "./paths.js";
@@ -48,7 +48,7 @@ export function nullObject(entries) {
 
 export function envToObject(list) {
   const o = Object.create(null);
-  for (const e of list) o[decodeUtf8(e.name)] = decodeUtf8(e.value);
+  for (const e of list) o[decodeKernelText(e.name)] = decodeKernelText(e.value);
   return o;
 }
 
@@ -301,7 +301,7 @@ function finish(x, er) {
   drain(x);
   const env = envToObject(er.env);
   const { meter } = x;
-  let stderr = decodeUtf8(concat(x.err), meter && ((bytes) => { meter.stderrBytes = bytes; }));
+  let stderr = decodeKernelText(concat(x.err), meter && ((bytes) => { meter.stderrBytes = bytes; }));
   const aborted = er.status === "aborted" || er.status === "deadline";
   if (!x.err.length) {
     if (er.status === "limit-exceeded" && er.limitName) {
@@ -312,7 +312,7 @@ function finish(x, er) {
   }
   const bytes = concat(x.out);
   const stdout = er.stdoutKind === "bytes" ? latin1FromBytes(bytes) :
-    decodeUtf8(bytes, meter && ((size) => { meter.stdoutBytes = size; }));
+    decodeKernelText(bytes, meter && ((size) => { meter.stdoutBytes = size; }));
   const r = {
     stdout,
     stderr,

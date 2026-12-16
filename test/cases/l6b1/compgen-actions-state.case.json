@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "A",
+    "/w/b.txt": "B",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/compgen-actions-state",
+  "steps": [
+    {
+      "script": "A1=1; arr=(x y); compgen -A variable -- A; echo ---; compgen -v -- arr; echo rc:$?; echo ---; true | true; compgen -A variable -- PIPESTATUS; echo ---; compgen -v -- PIPESTATUS; echo rc:$?; echo ---; export EX1=1; compgen -A export -- E; echo ---; myfn(){ :; }; compgen -A function -- my; echo ---; BASH_ALIAS_myali='echo hi'; BASH_ALIAS_empty=''; compgen -A alias -- my; echo ---; compgen -A alias -- empty; echo ---; compgen -A variable -- BASH_ALIAS_; echo ---; compgen -A arrayvar -- arr; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "title": "compgen state actions: variable, export, function, alias, arrayvar"
+}
