@@ -3,7 +3,7 @@
 // the first `echo` with no options). A static relative `import()` keeps the
 // specifier G2-clean; `execSync` with custom commands already rejects with
 // `AsyncCapabilityError`, so the yielded import preserves the sync contract.
-import { concat, decodeUtf8, latin1FromBytes, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
+import { concat, decodeKernelText, latin1FromBytes, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
 import { CHUNK, cancelReason, hostPathHints, now, nullObject } from "./driver.js";
 import { checkCommand } from "./facade.js";
 import { KernelPoisonedError } from "./errors.js";
@@ -166,8 +166,8 @@ export function* serveCustom(x, epoch, call) {
   const originalEnv = new Map();
   const envFlags = new Map();
   for (const e of call.env) {
-    const key = decodeUtf8(e.name);
-    originalEnv.set(key, decodeUtf8(e.value));
+    const key = decodeKernelText(e.name);
+    originalEnv.set(key, decodeKernelText(e.value));
     envFlags.set(key, e.exported);
   }
   let assignmentLimit;
@@ -183,7 +183,7 @@ export function* serveCustom(x, epoch, call) {
       let stdinText;
       const ctx = {
         fs: scope.wrap(B.userFs ?? B.volumeFs ?? B.rootFs, FS_METHODS),
-        cwd: decodeUtf8(call.cwd),
+        cwd: decodeKernelText(call.cwd),
         env,
         exportedEnv: nullObject([...envFlags].filter(([, ex]) => ex).map(([k]) => [k, env.get(k)])),
         limits: { ...B.limits },
@@ -232,7 +232,7 @@ export function* serveCustom(x, epoch, call) {
         const cmd = await resolveCommand(entry);
         if (cancelReason(x)) scope.revoke();
         scope.check();
-        r = await cmd.execute(call.args.map((a) => decodeUtf8(a)), ctx);
+        r = await cmd.execute(call.args.map((a) => decodeKernelText(a)), ctx);
       } catch (e) {
         scope.check();
         return { failed: sanitizeMessage(e?.message ?? e) };
