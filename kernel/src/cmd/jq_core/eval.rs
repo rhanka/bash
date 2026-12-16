@@ -122,6 +122,18 @@ fn unit_of(cp: u32, index: usize) -> u32 {
     }
 }
 
+/// The first occurrence of `needle` in `hay` at or after `from`, for the text split of §5.4.
+fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    let mut at = from;
+    while at.saturating_add(needle.len()) <= hay.len() {
+        if hay.get(at..at.saturating_add(needle.len())) == Some(needle) {
+            return Some(at);
+        }
+        at = at.saturating_add(1);
+    }
+    None
+}
+
 /// The UTF-16 length of UTF-8 or WTF-8 bytes, which is what an interpolation contributes (§5.3).
 fn count_units(bytes: &[u8]) -> usize {
     let mut units = 0;
@@ -566,7 +578,8 @@ impl Eval {
             Op::Add => self.add(values, left, right, meter),
             Op::Sub => self.sub(values, left, right, meter),
             Op::Mul => self.mul(values, left, right, meter),
-            Op::Div | Op::Rem => Ok(Value::Null),
+            Op::Div => self.div(values, left, right, meter),
+            Op::Rem => self.rem(values, left, right, meter),
         }
     }
 
@@ -705,6 +718,40 @@ impl Eval {
         }
     }
 
+    /// `/`: numbers divide, and a zero divisor is the one failure of the operator; texts split.
+    fn div(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match (left, right) {
+            (Value::Num(a), Value::Num(b)) => {
+                if b == 0.0 {
+                    return Err(self.zero_error(values, a, b, false, meter));
+                }
+                Ok(Value::Num(a / b))
+            }
+            (Value::Text(a), Value::Text(b)) => self.split(values, a, b, meter),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// `%`: the remainder keeps the sign of the dividend, an infinite dividend answers 0 and a NaN one
+    /// stays NaN, which renders as null (§5.4).
+    fn rem(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match (left, right) {
+            (Value::Num(a), Value::Num(b)) => {
+                if b == 0.0 {
+                    return Err(self.zero_error(values, a, b, true, meter));
+                }
+                if a.is_nan() {
+                    return Ok(Value::Num(f64::NAN));
+                }
+                if a.is_infinite() {
+                    return Ok(Value::Num(0.0));
+                }
+                Ok(Value::Num(a % b))
+            }
+            _ => Ok(Value::Null),
+        }
+    }
+
     /// Text repeated `count` times, truncation first: a negative count is null and zero the empty text
     /// (§5.4); a count with no finite value has no length to charge.
     fn repeat(&mut self, values: &mut Values, id: TextId, count: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
@@ -732,6 +779,50 @@ impl Eval {
         Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
     }
 
+    /// `a / b` on texts: one piece per occurrence of the separator, or one per UTF-16 unit when the
+    /// separator is empty, so a pair cut in half stays two halves (§5.4, §8 V-L15a1-1).
+    fn split(&mut self, values: &mut Values, id: TextId, separator: TextId, meter: &mut Meter) -> Result<Value, QueryFail> {
+        let mut source = KVec::new_in(values.budget());
+        let mut sep = KVec::new_in(values.budget());
+        source.try_extend_from_slice(values.text(id))?;
+        sep.try_extend_from_slice(values.text(separator))?;
+        let out = values.try_array()?;
+        let mut count = 0;
+        if sep.is_empty() {
+            let mut at = 0;
+            while at < source.len() {
+                let (cp, len) = scalar(source.as_slice(), at);
+                let width = if cp >= 0x10000 { 2 } else { 1 };
+                let mut index = 0;
+                while index < width {
+                    self.text.clear();
+                    put_unit(unit_of(cp, index), &mut self.text)?;
+                    meter.member(true, count)?;
+                    count = count.saturating_add(1);
+                    let piece = values.try_text(self.text.as_slice(), 1)?;
+                    values.try_push(out, Value::Text(piece))?;
+                    index += 1;
+                }
+                at = at.saturating_add(len);
+            }
+            return Ok(Value::Array(out));
+        }
+        let mut from = 0;
+        loop {
+            let end = find(source.as_slice(), sep.as_slice(), from);
+            let stop = end.unwrap_or(source.len());
+            self.text.clear();
+            self.text.try_extend_from_slice(source.as_slice().get(from..stop).unwrap_or(&[]))?;
+            let units = u32::try_from(count_units(self.text.as_slice())).unwrap_or(u32::MAX);
+            meter.member(true, count)?;
+            count = count.saturating_add(1);
+            let piece = values.try_text(self.text.as_slice(), units)?;
+            values.try_push(out, Value::Text(piece))?;
+            let Some(at) = end else { return Ok(Value::Array(out)) };
+            from = at.saturating_add(sep.len());
+        }
+    }
+
     /// `invalid string repetition count: Infinity` (§5.4).
     fn count_error(&mut self, values: &Values, count: f64, meter: &mut Meter) -> QueryFail {
         let shown = match self.number_text(values, count, meter) {
@@ -741,6 +832,29 @@ impl Eval {
         build(values.budget(), |p| {
             p.bytes(b"invalid string repetition count: ")?;
             p.bytes(shown.as_slice())
+        })
+    }
+
+    /// `number (1) and number (0) cannot be divided [ (remainder)] because the divisor is zero` (§5.4).
+    fn zero_error(&mut self, values: &Values, left: f64, right: f64, remainder: bool, meter: &mut Meter) -> QueryFail {
+        let a = match self.number_text(values, left, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        let b = match self.number_text(values, right, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        build(values.budget(), |p| {
+            p.bytes(b"number (")?;
+            p.bytes(a.as_slice())?;
+            p.bytes(b") and number (")?;
+            p.bytes(b.as_slice())?;
+            p.bytes(b") cannot be divided")?;
+            if remainder {
+                p.bytes(b" (remainder)")?;
+            }
+            p.bytes(b" because the divisor is zero")
         })
     }
 
