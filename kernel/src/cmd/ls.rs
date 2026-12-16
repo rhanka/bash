@@ -169,6 +169,7 @@ impl Frame {
                     ctx.charge_work(e.name.len() as u64 / BYTE_CHUNK as u64)?;
                     begin_block(&mut self.out, &mut self.emitted, &mut self.block_started)?;
                     render_entry(ctx, &self.opts, e, self.now_ms, &mut self.out)?;
+                    if !ctx.fiber.out_len_ok(self.out.len() as u64) { return Err(Fail::Output); }
                 }
             }
             if self.opts.dir || (directory && !self.opts.recursive) { continue; }
