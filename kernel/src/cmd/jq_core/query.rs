@@ -81,12 +81,19 @@ impl Tok {
 
     /// Whether the token starts a term (§5.3).
     fn starts_term(self) -> bool {
-        matches!(self, Tok::Dot | Tok::Recurse | Tok::Open | Tok::Number | Tok::Text | Tok::Ident)
+        matches!(
+            self,
+            Tok::Dot | Tok::Recurse | Tok::Open | Tok::Bracket | Tok::Brace | Tok::Number | Tok::Text | Tok::Ident
+        )
     }
 
     /// The closer a group opened with this token needs.
     fn closer(self) -> &'static [u8] {
-        if self == Tok::Open { b")" } else { b"]" }
+        match self {
+            Tok::Open | Tok::Interp => b")",
+            Tok::Brace => b"}",
+            _ => b"]",
+        }
     }
 }
 
@@ -631,29 +638,29 @@ impl<'a> Parser<'a> {
     fn program(mut self, values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
         self.cur = self.lex.next(values, meter)?;
         self.ahead = self.lex.next(values, meter)?;
-        let (mut cur, mut left) = (NONE, NONE);
+        let (mut cur, mut left, mut pipe, mut acc) = (NONE, NONE, NONE, NONE);
         loop {
             let token = self.cur;
             let ready = cur != NONE;
             if token.kind == Tok::Colon && self.index_top().is_some_and(|f| !f.colon) {
-                let start = if ready { self.comma(left, cur)? } else { NONE };
+                let start = if ready { self.fold(pipe, left, cur)? } else { NONE };
                 self.open_colon(start);
-                (cur, left) = (NONE, NONE);
+                (cur, left, pipe) = (NONE, NONE, NONE);
                 self.advance(values, meter)?;
                 continue;
             }
             if token.kind == Tok::BracketEnd && self.index_top().is_some() {
                 let frame = self.pop(values)?;
-                let end = if ready { self.comma(left, cur)? } else { NONE };
+                let end = if ready { self.fold(pipe, left, cur)? } else { NONE };
                 cur = self.close_index(frame, end)?;
-                left = frame.left;
+                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                 self.advance(values, meter)?;
                 continue;
             }
             if !ready {
                 match token.kind {
                     Tok::Dot => {
-                        self.advance(values, meter)?;
+                        self.advance_name(values, meter)?;
                         cur = match self.name_after(self.cur) {
                             Some(name) => {
                                 self.advance(values, meter)?;
@@ -665,14 +672,24 @@ impl<'a> Parser<'a> {
                     }
                     Tok::Recurse => cur = self.node(Node::Recurse)?,
                     Tok::Number => cur = self.literal(token.num)?,
-                    Tok::Text => cur = self.node(Node::Literal(Value::Text(token.text)))?,
-                    Tok::Ident => {
-                        let Some(value) = self.ident_word(values) else { return Err(self.error(token, values)) };
-                        cur = self.node(Node::Literal(value))?;
+                    Tok::Text => {
+                        let chunk = self.node(Node::Literal(Value::Text(token.text)))?;
+                        acc = self.cat(acc, chunk)?;
+                        if token.more {
+                            let frame = Self::frame(Tok::Interp, NONE, NONE, (left, pipe, acc));
+                            self.push(frame, meter)?;
+                            (left, pipe, acc) = (NONE, NONE, NONE);
+                        } else {
+                            cur = acc;
+                            acc = NONE;
+                        }
+                        self.advance(values, meter)?;
+                        continue;
                     }
+                    Tok::Ident => cur = self.name_term(token, values)?,
                     Tok::Open => {
-                        self.push(Frame { open: Tok::Open, base: NONE, start: NONE, left, pipe: NONE, acc: NONE, colon: false }, meter)?;
-                        left = NONE;
+                        self.push(Self::frame(Tok::Open, NONE, NONE, (left, pipe, acc)), meter)?;
+                        (left, pipe, acc) = (NONE, NONE, NONE);
                         self.advance(values, meter)?;
                         continue;
                     }
@@ -689,6 +706,11 @@ impl<'a> Parser<'a> {
                     cur = NONE;
                     self.advance(values, meter)?;
                 }
+                Tok::Pipe => {
+                    pipe = self.fold(pipe, left, cur)?;
+                    (cur, left) = (NONE, NONE);
+                    self.advance(values, meter)?;
+                }
                 Tok::Dot => {
                     let Some(name) = self.name_after(self.ahead) else { return Err(self.error(token, values)) };
                     self.advance(values, meter)?;
@@ -696,13 +718,27 @@ impl<'a> Parser<'a> {
                     self.advance(values, meter)?;
                 }
                 Tok::Bracket => {
-                    self.push(Frame { open: Tok::Bracket, base: cur, start: NONE, left, pipe: NONE, acc: NONE, colon: false }, meter)?;
-                    (cur, left) = (NONE, NONE);
+                    self.push(Self::frame(Tok::Bracket, cur, NONE, (left, pipe, acc)), meter)?;
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
+                Tok::Close if self.top().is_some_and(|f| f.open == Tok::Interp) => {
+                    let frame = self.pop(values)?;
+                    let joined = self.join(pipe, left, cur)?;
+                    acc = self.cat(frame.acc, joined)?;
+                    cur = NONE;
+                    (left, pipe) = (frame.left, frame.pipe);
+                    self.advance(values, meter)?;
+                }
+                Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
+                    let frame = self.pop(values)?;
+                    cur = self.fold(pipe, left, cur)?;
+                    (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }
                 // S5 owns every operator: parse the right term so the diagnostic points where the
                 // reference points, then refuse the operator itself.
-                Tok::Pipe | Tok::Op => {
+                Tok::Op => {
                     self.advance(values, meter)?;
                     if !self.cur.kind.starts_term() {
                         return Err(self.error(self.cur, values));
@@ -710,14 +746,8 @@ impl<'a> Parser<'a> {
                     return Err(self.error(token, values));
                 }
                 Tok::Eof if self.frames.as_slice().is_empty() => {
-                    let root = self.comma(left, cur)?;
+                    let root = self.fold(pipe, left, cur)?;
                     return Ok(Program { nodes: self.nodes, entries: self.entries, root });
-                }
-                Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
-                    let frame = self.pop(values)?;
-                    cur = self.comma(left, cur)?;
-                    left = frame.left;
-                    self.advance(values, meter)?;
                 }
                 _ => return Err(self.expected(token, values)),
             }
