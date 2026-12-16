@@ -1,0 +1,126 @@
+//! JSON decoding (L15a-1 §5.2): source transcoding, the stream scanner and the scalar parser.
+//! A source is scanned into candidate roots: a string at its closing quote, a literal or a number at
+//! the end of its run. Each candidate is parsed with zero-based UTF-16 positions carrying a one-based
+//! line and column, relative to the candidate.
+use super::value::{TextId, Value, Values};
+use super::{Meter, Next, QueryFail};
+use crate::fiber::Fail;
+use crate::mem::{Budget, KBytes, MemError, MemResult};
+
+/// Builds a diagnostic from fixed parts and decimal numbers; no `core::fmt` in the core.
+struct Parts {
+    out: KBytes,
+}
+
+impl Parts {
+    fn bytes(&mut self, b: &[u8]) -> MemResult<()> {
+        self.out.try_extend_from_slice(b)
+    }
+
+    fn number(&mut self, n: u64) -> MemResult<()> {
+        let mut buf = [0u8; 20];
+        self.out.try_extend_from_slice(crate::cmd::support::fmt_u64(n, &mut buf))
+    }
+}
+
+fn build(budget: &Budget, fill: impl FnOnce(&mut Parts) -> MemResult<()>) -> QueryFail {
+    let mut parts = Parts { out: KBytes::new_in(budget) };
+    match fill(&mut parts) {
+        Ok(()) => QueryFail::Parse(parts.out),
+        Err(e) => QueryFail::Fail(Fail::Mem(e)),
+    }
+}
+
+fn fail_pos(src: &[u8], base: usize, at: usize, msg: &[u8], budget: &Budget) -> QueryFail {
+    let (units, line, column) = position(src, base, at);
+    build(budget, |p| {
+        p.bytes(msg)?;
+        if !msg.ends_with(b"JSON") {
+            p.bytes(b" in JSON")?;
+        }
+        p.bytes(b" at position ")?;
+        p.number(units)?;
+        p.bytes(b" (line ")?;
+        p.number(line)?;
+        p.bytes(b" column ")?;
+        p.number(column)?;
+        p.bytes(b")")
+    })
+}
+
+fn fail_src(src: &[u8], at: usize, msg: &[u8], budget: &Budget) -> QueryFail {
+    let units = position(src, 0, at).0;
+    build(budget, |p| {
+        p.bytes(msg)?;
+        p.bytes(b" at position ")?;
+        p.number(units)
+    })
+}
+
+/// The UTF-16 length, one-based line and one-based column of `src[base..at]`.
+fn position(src: &[u8], base: usize, at: usize) -> (u64, u64, u64) {
+    let (mut units, mut line, mut column) = (0u64, 1u64, 1u64);
+    for &b in src.get(base..at).unwrap_or(&[]) {
+        match b {
+            b'\n' => {
+                units += 1;
+                line += 1;
+                column = 1;
+            }
+            0x80..=0xBF => {}
+            // A four-byte sequence is an astral scalar: two UTF-16 units at its lead byte.
+            0xF0..=0xF7 => {
+                units += 2;
+                column += 2;
+            }
+            _ => {
+                units += 1;
+                column += 1;
+            }
+        }
+    }
+    (units, line, column)
+}
+
+/// Up to ten code units from `at`, through the first whitespace (§5.2 stream boundary).
+fn excerpt(src: &[u8], at: usize) -> &[u8] {
+    let mut end = at;
+    let mut taken = 0u64;
+    while end < src.len() && taken < 10 {
+        let Some((cp, len)) = cp_at(src, end) else { break };
+        if ws_cp(cp) {
+            break;
+        }
+        taken += if cp >= 0x10000 { 2 } else { 1 };
+        end += len;
+    }
+    src.get(at..end).unwrap_or(&[])
+}
+
+/// One scalar of valid UTF-8 at `pos`; the scanner's source is always valid UTF-8.
+fn cp_at(src: &[u8], pos: usize) -> Option<(u32, usize)> {
+    src.get(pos..).map(crate::num::next_utf8_recovery)
+}
+
+/// ECMAScript whitespace (§5.2): the stream boundary and outer whitespace of `Single`.
+fn ws_cp(cp: u32) -> bool {
+    matches!(cp, 0x09..=0x0D | 0x20 | 0xA0 | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF)
+}
+
+fn hex(b: u8) -> Option<u32> {
+    match b {
+        b'0'..=b'9' => Some(u32::from(b - b'0')),
+        b'a'..=b'f' => Some(u32::from(b - b'a') + 10),
+        b'A'..=b'F' => Some(u32::from(b - b'A') + 10),
+        _ => None,
+    }
+}
+
+/// Appends one code point as UTF-8, or as its three-byte WTF-8 form for an isolated surrogate (§4.1).
+fn push_cp(out: &mut KBytes, cp: u32) -> MemResult<()> {
+    if (0xD800..0xE000).contains(&cp) {
+        let bytes = [0xE0 | (cp >> 12) as u8, 0x80 | ((cp >> 6) & 0x3F) as u8, 0x80 | (cp & 0x3F) as u8];
+        return out.try_extend_from_slice(&bytes);
+    }
+    crate::cmd::support::push_cp_utf8(out, cp)
+}
