@@ -75,11 +75,13 @@ const PH_NODE: u8 = 4;
 const PH_WALK: u8 = 5;
 const PH_END: u8 = 6;
 const PH_END_WAIT: u8 = 7;
+const PH_REF: u8 = 8;
 
 /// Tags of the one pending filesystem access.
 const PT_ROOT: u8 = 0;
 const PT_STAT: u8 = 1;
 const PT_READ: u8 = 2;
+const PT_REF: u8 = 3;
 
 /// A walk entry's tag: depth, entry kind, known emptiness and the post-order marker.
 const TAG_DEPTH: u32 = 0xFFFF;
@@ -1393,6 +1395,19 @@ impl Find {
         Ok(())
     }
 
+    /// Stores one sampled `-newer` reference time (§5.4): the reference stat is sampled once
+    /// before the walk and is not counted in `statCalls`; a missing reference never matches.
+    fn ref_reply(&mut self, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        let sampled = match reply {
+            Ok(VfsReply::Info(stat)) => (true, stat.mtime_ms),
+            _ => (false, 0),
+        };
+        self.newer_times.try_push(sampled)?;
+        self.ref_idx = self.ref_idx.saturating_add(1);
+        self.phase = PH_REF;
+        Ok(())
+    }
+
     #[inline(never)]
     fn read_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         self.read_done = true;
@@ -1697,16 +1712,39 @@ impl Find {
                 match tag {
                     PT_ROOT => self.root_reply(ctx, reply)?,
                     PT_STAT => self.stat_reply(ctx, reply)?,
+                    PT_REF => self.ref_reply(reply)?,
                     _ => self.read_reply(ctx, reply)?,
                 }
                 continue;
             }
             match self.phase {
                 PH_ROOT => {
-                    let Some(raw) = self.roots.pop() else {
-                        return Ok(CmdPoll::Done(self.status));
-                    };
-                    self.begin_root(raw.as_slice())?;
+                    if !self.refs_done && !self.newers.is_empty() {
+                        self.phase = PH_REF;
+                    } else {
+                        let Some(raw) = self.roots.pop() else {
+                            return Ok(CmdPoll::Done(self.status));
+                        };
+                        self.begin_root(raw.as_slice())?;
+                    }
+                }
+                PH_REF => {
+                    if (self.ref_idx as usize) >= self.newers.len() {
+                        self.refs_done = true;
+                        self.phase = PH_ROOT;
+                    } else if let Some(raw) = self.newers.as_slice().get(self.ref_idx as usize) {
+                        match ctx.vfs().resolve(ctx.cwd(), raw.as_slice()) {
+                            Ok(path) => {
+                                let access = VfsAccess::stat(ctx, path.as_slice(), true)?;
+                                self.probe = Some(access);
+                                self.probe_tag = PT_REF;
+                            }
+                            Err(_) => {
+                                self.newer_times.try_push((false, 0))?;
+                                self.ref_idx = self.ref_idx.saturating_add(1);
+                            }
+                        }
+                    }
                 }
                 PH_STAT => {
                     let key = if self.root_disp.is_empty() { b".".as_slice() } else { self.root_disp.as_slice() };
