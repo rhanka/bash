@@ -1048,6 +1048,11 @@ impl Fiber {
         if self.failed.is_none() {
             let written = match channel {
                 Chan::Body => self.body.try_append(chunk).map_err(Fail::Mem),
+                // Host byte output carries one Latin-1 character per byte (the
+                // just-bash string form); bear high bytes as their UTF-8 scalar
+                // form so input bytes cannot forge the sentinel form of a lone
+                // surrogate. Generated sentinels never enter through this call.
+                Chan::StdoutBytes => self.recover_latin1(chunk).and_then(|rec| self.write_out(channel, &rec)),
                 c => self.write_out(c, chunk),
             };
             if let Err(f) = written {
@@ -1055,6 +1060,20 @@ impl Fiber {
             }
         }
         Ok(())
+    }
+
+    /// Bears host Latin-1 bytes as UTF-8 scalars (see the `StdoutBytes` arm above).
+    fn recover_latin1(&self, chunk: &[u8]) -> Result<KBytes, Fail> {
+        let mut rec = KBytes::new_in(&self.live);
+        for &b in chunk {
+            if b < 0x80 {
+                rec.try_push(b).map_err(Fail::Mem)?;
+            } else {
+                let mut enc = [0u8; 4];
+                rec.try_extend_from_slice((b as char).encode_utf8(&mut enc).as_bytes()).map_err(Fail::Mem)?;
+            }
+        }
+        Ok(rec)
     }
 
     pub fn assign_variable(
