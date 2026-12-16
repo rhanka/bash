@@ -1,0 +1,59 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/18b-errors-and-unknown-calls",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'nosuchfn'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try nosuchfn catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error(\"Unknown function: x\")'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error'",
+      "stdin": "\"boom\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error(\"boom\")'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error(empty) catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error(1,2)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] + 1'",
+      "stdin": "[1,\"a\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try (.[] + 1) catch .'",
+      "stdin": "[1,\"a\"]"
+    }
+  ],
+  "title": "Uncaught diagnostics, the unknown call and an error without argument"
+}
