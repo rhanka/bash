@@ -1,0 +1,18 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5-fix/01-builtin-loop-vars",
+  "steps": [
+    { "script": "awk 'BEGIN { a[\"x\"]=1; a[\"y\"]=2; for (NR in a) print NR; print \"after\", NR }'" },
+    { "script": "awk 'BEGIN { a[\"x\"]=1; for (OFS in a) print \"a\",\"b\"; print \"[\" OFS \"]\" }'" },
+    { "script": "awk 'BEGIN { FS=\":\"; a[\"x\"]=1; for (FS in a) print FS; print \"[\" FS \"]\" } { print NR, NF, $1, $2 }'", "stdin": "a:b\n" },
+    { "script": "awk '{ a[\"x\"]=1; for (NF in a) print NF; print \"after\", NF }'", "stdin": "a b c\n" },
+    { "script": "awk '{ a[\"x\"]=1; a[\"y\"]=2; for (FNR in a) print FNR; print \"after\", FNR }'", "stdin": "r1\nr2\n" },
+    { "script": "awk '{ a[\"x\"]=1; for (FILENAME in a) print \"[\" FILENAME \"]\"; print \"after\", \"[\" FILENAME \"]\" }'", "stdin": "r1\n" },
+    { "script": "awk 'BEGIN { a[\"x\"]=1; for (SUBSEP in a) print \"[\" SUBSEP \"]\"; for (OFMT in a) print \"[\" OFMT \"]\"; for (ORS in a) print \"[\" ORS \"]\"; for (RSTART in a) print RSTART; for (RLENGTH in a) print RLENGTH; for (ARGC in a) print ARGC; print \"done\", SUBSEP==\"\\034\", OFMT, RLENGTH, ARGC }'" },
+    { "script": "awk 'BEGIN { a[\"x\"]=1; a[\"y\"]=2; for (ARGV in a) print ARGV; print \"argc\", ARGC, ARGV[0] }'" },
+    { "script": "awk 'BEGIN { a[\"x\"]=1; for (ENVIRON in a) print ENVIRON; print \"envdone\" }'" },
+    { "script": "awk 'BEGIN { a[\"x\"]=1; a[\"y\"]=2; for (NR in a) { NR=5; print NR } print \"after\", NR }'" },
+    { "script": "awk '{ a[\"x\"]=1; a[\"y\"]=2; print NF, $0; for (NF in a) print NF; print NF, $0 }'", "stdin": "a b c\n" }
+  ],
+  "title": "for-in over scalar builtins keeps their values; ARGV and ENVIRON bind normally"
+}

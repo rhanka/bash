@@ -35,7 +35,7 @@ Implement slice S5 of lot L14a (`spec/lots/L14a.md` §2 row S5 and §6 case grou
 - **Exception process**: declare `BRxx-EXn` in `## Feedback Loop` before touching a conditional or forbidden path.
 
 ## Feedback Loop
-- None yet.
+- `BR14a-S5-EX1` (fix round 1, review-192-r1 B1-B6): governing brief directs the new oracle cases under `test/cases/l14a-s5-fix/**` with `test/parity/l14a-s5-fix.test.mjs` and direct resource tests at `test/l14a-s5-fix.test.mjs`, outside the frozen S5 lists above. No frozen S1-S5 acceptance material changes; `size-budget.json` stays read-only.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & oracle cases**: S4 base `591,894 B` gzip (`R4 3590`, `R1 43`, `R3 44`, `R5 0`, `R6 20`, `R10 265`); 21 S5 cases recorded from `just-bash@3.6.0` in `test/cases/l14a-s5/`.
