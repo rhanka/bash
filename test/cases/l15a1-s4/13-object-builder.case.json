@@ -1,0 +1,134 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s4/13-object-builder",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:1,b,b:2}'",
+      "stdin": "{\"b\":9}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(\"a\",\"b\"):(1,2)}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:(1,2),b:(3,4)}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:empty}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(2):3}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{$x}'",
+      "stdin": "{\"x\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{\"a b\":1}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:1,a:2}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a,b}'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{}'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:{b:1}}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(.):1}'",
+      "stdin": "\"k\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a}'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{1:2}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:1,}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:1 b:2}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:{b:(1,2)}}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{if:1}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(.a):(.b)}'",
+      "stdin": "{\"a\":\"k\",\"b\":3}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:1}|.a'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{A:1,a:2}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:1,b:(2,3)}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{(1,2):3}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:[1,2]}'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Object builder: entry products, shorthand, key validation and replace order"
+}
