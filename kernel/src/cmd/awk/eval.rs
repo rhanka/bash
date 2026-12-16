@@ -16,6 +16,9 @@ use core::cmp::Ordering;
 pub(crate) trait Runner {
     fn work(&mut self, u: u64) -> Res<()>;
     fn cov(&mut self, feat: &str) -> Res<()>;
+    /// True when the host slice is spent and execution must suspend at the next
+    /// statement-machine checkpoint. The default runner never suspends.
+    fn poll_yield(&mut self) -> bool { false }
 }
 
 #[derive(Clone, Copy)]
@@ -210,6 +213,22 @@ struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, val: Val }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sig { None, Break, Continue, Return }
 
+/// Outcome of one statement-machine pump: the control stack emptied, or the
+/// host slice ended with the stack preserved in `State` for a later resume.
+pub(crate) enum RunOut { Done, Yield }
+
+/// Heap control frames for statement execution. Loop, `for-in`, `delete` and
+/// record-rule state lives here (never on the native stack), so a pump can
+/// suspend at any checkpoint and resume without replaying side effects.
+#[derive(Clone, Copy)]
+enum Ctrl {
+    Slice { start: u32, idx: u16, count: u16 },
+    Rules { ri: u32 },
+    Loop { body: u32, cond: u32, step: u32, kind: u8, await_body: bool, iters: u64 },
+    ForIn { var: u32, arr: u32, body: u32, start: u32, len: u32, pos: u32, phase: u8 },
+    Delete { vid: u32, single: bool, bucket: u32, idx: u32, prev: u32 },
+}
+
 const COV_NAMES: &str = "expr_stmt\0print\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple";
 #[repr(u8)] #[derive(Clone, Copy)]
 enum Cov { ExprStmt, Print, If, While, DoWhile, For, ForIn, Break, Del = 13, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple }
@@ -246,6 +265,12 @@ pub(crate) struct State {
     range_on: KBytes,
     vals: KVec<Val>,
     tasks: KVec<Task>,
+    ctrl: KVec<Ctrl>,
+    pub(crate) mid_record: bool,
+    pub(crate) blk_ix: usize,
+    // In-progress snapshot scratch (collect/sort phases of one for-in). Idle
+    // while any for-in body runs, so a nested for-in may reuse it safely.
+    snap_scan: u32, snap_gap: u32, snap_si: u32, snap_sj: u32, snap_sv: u64, snap_on: bool,
     print_vals: KVec<Val>,
     str_pool: KVec<KBytes>,
     str_rc: KVec<u32>,
@@ -316,12 +341,13 @@ fn float_precision_limit(budget: &Budget, limit: &'static str) -> Fail {
 
 #[inline(never)]
 fn loop_limit(budget: &Budget, kind: &[u8], cap: u64) -> Fail {
-    let (mut text, mut buf) = (KBytes::new_in(budget), [0u8; 20]);
-    let num = super::super::support::fmt_u64(cap, &mut buf);
-    for s in [b"awk: awk: ".as_slice(), kind, b" loop exceeded maximum iterations (", num, b")"] {
-        if let Err(m) = text.try_extend_from_slice(s) { return Fail::Mem(m); }
-    }
-    Fail::RawLimit { text, limit: "maxAwkIterations" }
+    let mut text = KBytes::new_in(budget);
+    let build = (|| -> Res<()> {
+        for s in [b"awk: awk: ".as_slice(), kind, b" loop exceeded maximum iterations ("] { text.try_extend_from_slice(s).map_err(Fail::Mem)?; }
+        push_u64(&mut text, cap)?;
+        text.try_push(b')').map_err(Fail::Mem)
+    })();
+    match build { Ok(()) => Fail::RawLimit { text, limit: "maxAwkIterations" }, Err(e) => e }
 }
 
 fn f64_floor_i32(n: f64) -> i32 {
@@ -353,7 +379,9 @@ impl State {
             lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget), dyn_re: KVec::new_in(budget),
             dyn_pat: KBytes::new_in(budget), dyn_set: false, fs_re: KVec::new_in(budget),
             fs_pat: KBytes::new_in(budget), fs_set: false, range_on: KBytes::new_in(budget),
-            vals: KVec::new_in(budget), tasks: KVec::new_in(budget), print_vals: KVec::new_in(budget),
+            vals: KVec::new_in(budget), tasks: KVec::new_in(budget), ctrl: KVec::new_in(budget), mid_record: false, blk_ix: 0,
+            snap_scan: 0, snap_gap: 0, snap_si: 0, snap_sj: 0, snap_sv: 0, snap_on: false,
+            print_vals: KVec::new_in(budget),
             str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
             tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget),
             tmp_b: KBytes::new_in(budget), out: KBytes::new_in(budget), err_msg: KBytes::new_in(budget),
@@ -370,6 +398,7 @@ impl State {
         self.fields.clear(); self.fields.shrink_to_fit(); self.lit_re.clear(); self.lit_re.shrink_to_fit();
         self.dyn_re.clear(); self.dyn_re.shrink_to_fit(); self.fs_re.clear(); self.fs_re.shrink_to_fit();
         self.vals.clear(); self.vals.shrink_to_fit(); self.tasks.clear(); self.tasks.shrink_to_fit();
+        self.ctrl.clear(); self.ctrl.shrink_to_fit(); self.mid_record = false;
         self.print_vals.clear(); self.print_vals.shrink_to_fit();
         while let Some(mut s) = self.str_pool.pop() { rel_bytes(&mut s); core::mem::forget(s); }
         self.str_pool.shrink_to_fit();
@@ -398,6 +427,7 @@ impl State {
     #[inline(never)]
     pub(crate) fn init(&mut self, prog: &Program, args: &[KBytes], env: &Env, limits: RunLimits) -> Res<()> {
         self.limits = limits; self.recs = 0; self.err_code = 0; self.out.clear(); self.err_msg.clear();
+        self.ctrl.clear(); self.mid_record = false; self.blk_ix = 0;
         self.next_rec = false; self.next_file = false; self.exiting = false; self.exit_code = 0;
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
         self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
