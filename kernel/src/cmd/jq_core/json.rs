@@ -161,4 +161,35 @@ impl Parser<'_> {
             p.bytes(src.get(self.base..self.end).unwrap_or(&[]))?;
             p.bytes(b"\" is not valid JSON")
         })
+    }
+
+    fn hex4(&mut self, budget: &Budget) -> Result<u32, QueryFail> {
+        let mut cp = 0u32;
+        for _ in 0..4 {
+            match self.src.get(self.pos).copied().and_then(hex) {
+                Some(d) => {
+                    cp = cp * 16 + d;
+                    self.pos += 1;
+                }
+                None => return Err(fail_pos(self.src, self.base, self.pos, b"Bad Unicode escape", budget)),
+            }
+        }
+        Ok(cp)
+    }
+
+    /// Consumes `\uDC00`-`\uDFFF` after a high surrogate, leaving the position untouched otherwise.
+    fn low_surrogate(&mut self) -> Option<u32> {
+        let mut cp = 0u32;
+        for i in 0..6 {
+            let c = *self.src.get(self.pos + i)?;
+            if (i == 0 && c == b'\\') || (i == 1 && c == b'u') {
+                continue;
+            }
+            cp = cp * 16 + hex(c)?;
+        }
+        if !(0xDC00..0xE000).contains(&cp) {
+            return None;
+        }
+        self.pos += 6;
+        Some(cp)
     }}
