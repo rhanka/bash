@@ -3,6 +3,7 @@
 pub(crate) mod emit;
 pub(crate) mod json;
 pub(crate) mod value;
+pub(crate) mod text;
 pub(crate) mod walk;
 #[cfg(test)]
 mod tests;
