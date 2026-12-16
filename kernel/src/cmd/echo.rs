@@ -168,6 +168,14 @@ fn escape(ctx: &mut CmdCtx<'_>, text: &[u8]) -> Result<Option<usize>, Fail> {
             return Ok(Some(2));
         }
     };
-    ctx.stdout(&[byte])?;
+    // Escape-decoded bytes are borne as Latin-1 scalars (as in ANSI-C quoting):
+    // a byte at or above 0x80 becomes the UTF-8 form of U+00XX, never a raw byte,
+    // so input text cannot forge the kernel sentinel form of a lone surrogate.
+    if byte < 0x80 {
+        ctx.stdout(&[byte])?;
+    } else {
+        let mut enc = [0u8; 4];
+        ctx.stdout((byte as char).encode_utf8(&mut enc).as_bytes())?;
+    }
     Ok(Some(consumed))
 }

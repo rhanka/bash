@@ -77,6 +77,19 @@ fn one_fuel_unit_resumes_echo_with_partial_output() {
 }
 
 #[test]
+fn echo_e_escape_bytes_are_latin1_scalars() -> Result<(), &'static str> {
+    // Per-byte Latin-1 recovery: the sentinel byte pattern stays three Latin-1
+    // characters and a valid UTF-8 pair stays two (just-bash `echo -e` shape).
+    let sh = shell(1, &[], 0, &[]);
+    let mut f = fib(&sh, "echo -e '\\xf5\\x98\\x81'; echo -e '\\xc3\\xa9'");
+    let result = run_done(&mut f);
+    if result.exit != 0 || drain(&mut f, false) != "\u{00f5}\u{0098}\u{0081}\n\u{00c3}\u{00a9}\n" {
+        return Err("echo -e escape bytes were not recovered as Latin-1 scalars");
+    }
+    Ok(())
+}
+
+#[test]
 fn path_lookup_resumes_inside_one_stage() {
     let sh = shell(1, &[], 0, &[]);
     let path = "missing:".repeat(1024) + "/bin";
