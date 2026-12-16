@@ -283,3 +283,104 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// One open group of the parser: the token that opened it and, for a bracket, the base node.
+#[derive(Clone, Copy)]
+struct Frame {
+    open: Tok,
+    base: u32,
+}
+
+/// The parser state: one token of lookahead, the arena, and the frame stack.
+struct Parser<'a> {
+    lex: Lexer<'a>,
+    cur: Token,
+    ahead: Token,
+    nodes: KVec<Node>,
+    frames: KVec<Frame>,
+}
+
+impl<'a> Parser<'a> {
+    fn new(src: &'a [u8], values: &Values) -> Result<Parser<'a>, QueryFail> {
+        let mut nodes = KVec::new_in(values.budget());
+        nodes.try_push(Node::Identity)?;
+        let frames = KVec::new_in(values.budget());
+        Ok(Parser { lex: Lexer::new(src), cur: Token::eof(), ahead: Token::eof(), nodes, frames })
+    }
+
+    fn node(&mut self, node: Node) -> Result<u32, QueryFail> {
+        let id = u32::try_from(self.nodes.len()).unwrap_or(NONE);
+        self.nodes.try_push(node)?;
+        Ok(id)
+    }
+
+    /// A number node: the digits of a number term.
+    fn literal(&mut self, num: f64) -> Result<u32, QueryFail> {
+        self.node(Node::Literal(Value::Num(num)))
+    }
+
+    fn advance(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        self.cur = self.ahead;
+        self.ahead = self.lex.next(values, meter)?;
+        Ok(())
+    }
+
+    fn top(&self) -> Option<Frame> {
+        self.frames.as_slice().last().copied()
+    }
+
+    fn push(&mut self, frame: Frame, meter: &mut Meter) -> Result<(), QueryFail> {
+        meter.parse_depth(self.frames.len() as u64 + 1)?;
+        self.frames.try_push(frame)?;
+        Ok(())
+    }
+
+    /// The name a token spells after a `.`: only an adjacent name or string is a field (§5.3).
+    fn name_after(&self, token: Token) -> Option<TextId> {
+        match token.kind {
+            Tok::Ident | Tok::Text if token.adjacent => Some(token.text),
+            _ => None,
+        }
+    }
+
+    /// `true`, `false` and `null` are literals; S5 owns every other bare name and `not`.
+    fn ident_word(&self, values: &Values) -> Option<Value> {
+        match values.text(self.cur.text) {
+            b"true" => Some(Value::Bool(true)),
+            b"false" => Some(Value::Bool(false)),
+            b"null" => Some(Value::Null),
+            _ => None,
+        }
+    }
+
+    fn pop(&mut self, values: &Values) -> Result<Frame, QueryFail> {
+        match self.frames.pop() {
+            Some(frame) => Ok(frame),
+            None => Err(self.error(self.cur, values)),
+        }
+    }
+
+    /// `Unexpected token KIND at position P`.
+    fn error(&self, token: Token, values: &Values) -> QueryFail {
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Unexpected token ")?;
+            p.bytes(token.kind.name())?;
+            p.bytes(b" at position ")?;
+            p.number(token.at as u64)
+        })
+    }
+
+    /// `Expected '<closer>' at position P, got KIND`, or the plain unexpected form at the filter top.
+    fn expected(&self, token: Token, values: &Values) -> QueryFail {
+        let Some(open) = self.top().map(|f| f.open) else { return self.error(token, values) };
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Expected '")?;
+            p.bytes(open.closer())?;
+            p.bytes(b"' at position ")?;
+            p.number(token.at as u64)?;
+            p.bytes(b", got ")?;
+            p.bytes(token.kind.name())
+        })
+    }
+}
