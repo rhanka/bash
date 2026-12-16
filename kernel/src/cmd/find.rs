@@ -1155,6 +1155,148 @@ fn push_and(
     Ok(ops.try_push(OPS_AND)?)
 }
 
+/// The anchored regex source the oracle builds for one glob pattern (§5.2 case 34): `*` and
+/// `?` become `.*` and `.`, a character class is copied verbatim, the metacharacters
+/// `\.+()|^${}` are escaped and a backslash stays a literal backslash.
+fn glob_regex(pattern: &[u8], b: &Budget) -> Result<KBytes, Fail> {
+    let mut out = KBytes::new_in(b);
+    out.try_push(b'^')?;
+    let mut i = 0usize;
+    while i < pattern.len() {
+        match pattern[i] {
+            b'*' => {
+                out.try_extend_from_slice(b".*")?;
+                i += 1;
+            }
+            b'?' => {
+                out.try_push(b'.')?;
+                i += 1;
+            }
+            b'[' => {
+                out.try_push(b'[')?;
+                i += 1;
+                let mut fresh = true;
+                while i < pattern.len() {
+                    let c = pattern[i];
+                    out.try_push(c)?;
+                    i += 1;
+                    if c == b'\\' && i < pattern.len() {
+                        out.try_push(pattern[i])?;
+                        i += 1;
+                        fresh = false;
+                    } else if c == b']' && !fresh {
+                        break;
+                    } else if c != b'^' {
+                        fresh = false;
+                    }
+                }
+            }
+            b'.' | b'+' | b'(' | b')' | b'|' | b'^' | b'$' | b'{' | b'}' => {
+                out.try_push(b'\\')?;
+                out.try_push(pattern[i])?;
+                i += 1;
+            }
+            b'\\' => {
+                out.try_extend_from_slice(b"\\\\")?;
+                i += 1;
+            }
+            c => {
+                out.try_push(c)?;
+                i += 1;
+            }
+        }
+    }
+    out.try_push(b'$')?;
+    Ok(out)
+}
+
+/// One character of a converted character class at `at`: its byte value and raw length.
+fn class_char(conv: &[u8], at: usize) -> (u8, usize) {
+    match (conv.get(at), conv.get(at + 1)) {
+        (Some(b'\\'), Some(&escaped)) => (escaped, 2),
+        (Some(&c), _) => (c, 1),
+        _ => (0, 1),
+    }
+}
+
+/// The first character-class defect of a converted regex, in Go syntax terms: the message and
+/// the fragment span (the trailing `$` anchor belongs to the text, so `[a-` reads range `a-$`).
+fn glob_class_error(conv: &[u8]) -> Option<(&'static [u8], usize, usize)> {
+    const MISSING: &[u8] = b"missing closing ]";
+    const RANGE: &[u8] = b"invalid character class range";
+    let mut i = 1usize;
+    while i < conv.len() {
+        if conv[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if conv[i] != b'[' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        if conv.get(i) == Some(&b'^') {
+            i += 1;
+        }
+        let mut first = true;
+        loop {
+            if i >= conv.len() {
+                return Some((MISSING, start, conv.len()));
+            }
+            let (lo, raw) = class_char(conv, i);
+            let first_close = first && lo == b']' && raw == 1;
+            first = false;
+            let after = i + raw;
+            if conv.get(after) == Some(&b'-') {
+                let hi_at = after + 1;
+                if hi_at < conv.len() && conv[hi_at] != b']' {
+                    let (hi, hraw) = class_char(conv, hi_at);
+                    if lo > hi {
+                        return Some((RANGE, i, hi_at + hraw));
+                    }
+                    i = hi_at + hraw;
+                    if conv.get(i) == Some(&b']') {
+                        i += 1;
+                        break;
+                    }
+                    continue;
+                }
+            }
+            i = after;
+            if !first_close && conv.get(i) == Some(&b']') {
+                i += 1;
+                break;
+            }
+            if i >= conv.len() {
+                return Some((MISSING, start, conv.len()));
+            }
+        }
+    }
+    None
+}
+
+/// Writes the oracle's invalid-glob diagnostic for `pattern` when its converted regex has a
+/// class defect (§5.2 case 34); `Ok(true)` when a diagnostic was written.
+fn glob_diag(ctx: &mut CmdCtx<'_>, pattern: &[u8]) -> Result<bool, Fail> {
+    let b = ctx.live_budget().clone();
+    let conv = glob_regex(pattern, &b)?;
+    let Some((msg, lo, hi)) = glob_class_error(conv.as_slice()) else {
+        return Ok(false);
+    };
+    let parts = [
+        b"find: Invalid regular expression: /".as_slice(),
+        conv.as_slice(),
+        b"/: error parsing regexp: ".as_slice(),
+        msg,
+        b": `".as_slice(),
+        conv.get(lo..hi).unwrap_or(b""),
+        b"`\n".as_slice(),
+    ];
+    support::write_stderr_parts(ctx, &parts)?;
+    Ok(true)
+}
+
 /// One `-name`/`-iname` match against the budgeted glob engine, charging its work units.
 fn glob_hit(ctx: &mut CmdCtx<'_>, glob: &CompiledGlob, subject: &[u8]) -> Result<bool, Fail> {
     let b = ctx.live_budget().clone();
