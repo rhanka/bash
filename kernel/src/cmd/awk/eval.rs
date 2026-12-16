@@ -889,6 +889,36 @@ impl<'a> Ctx<'a> {
         self.push_ctrl(Ctrl::Slice { start: body, idx: 0, count: 1 })?;
         Ok(None)
     }
+    /// One record-pattern evaluation per step; a matched action is pushed as a
+    /// child slice (or prints directly) and the next rule follows its completion.
+    #[inline(never)]
+    fn step_rules(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
+        let Ctrl::Rules { ri } = frame else { return Ok(None) };
+        if child.is_some() { return Ok(None); }
+        if self.stop_flags() || ri as usize >= self.prog.rules.len() { return Ok(Some(Sig::None)); }
+        let rule = self.prog.rules[ri as usize];
+        let matched = match rule.pat {
+            Pat::All => true,
+            Pat::Expr(eid) => self.eval_cond(eid)?,
+            Pat::Range(s_eid, e_eid) => if self.range_on[ri as usize] == 0 {
+                let hit = self.eval_cond(s_eid)?;
+                if hit { self.range_on[ri as usize] = u8::from(!self.eval_cond(e_eid)?); }
+                hit
+            } else {
+                if self.eval_cond(e_eid)? { self.range_on[ri as usize] = 0; }
+                true
+            },
+        };
+        if self.stop_flags() { return Ok(Some(Sig::None)); }
+        self.set_top(Ctrl::Rules { ri: ri + 1 });
+        if matched {
+            match rule.action {
+                Some((s, c)) => self.push_ctrl(Ctrl::Slice { start: s, idx: 0, count: c })?,
+                None => { let r = self.st.print_rec0(self.prog); self.res(r)?; }
+            }
+        }
+        Ok(None)
+    }
     #[inline(never)]
     fn run_block(&mut self, start: u32, count: u16) -> ERes<()> { self.exec_slice(start, count).map(|_| ()) }
     #[inline(never)]
