@@ -158,6 +158,13 @@ impl Eval {
         self.current.lists.as_slice().get(which).and_then(|l| l.as_slice().get(at)).copied()
     }
 
+    fn last_len(&self) -> usize {
+        self.current.lists.as_slice().last().map_or(0, KVec::len)
+    }
+
+    fn last(&self, at: usize) -> Option<Value> {
+        self.current.lists.as_slice().last().and_then(|l| l.as_slice().get(at)).copied()
+    }
 
     fn acc(&mut self, value: Value) -> Result<(), QueryFail> {
         self.current.acc.try_push(value)?;
@@ -168,6 +175,9 @@ impl Eval {
         self.current.phase = phase;
     }
 
+    fn cut(&mut self, keep: usize) {
+        self.current.lists.truncate(keep);
+    }
 
     fn emit(&mut self, value: Value) -> Result<(), QueryFail> {
         self.acc(value)?;
@@ -175,6 +185,13 @@ impl Eval {
         Ok(())
     }
 
+    /// Moves the child stream just completed into the accumulating result.
+    fn absorb(&mut self) -> Result<(), QueryFail> {
+        if let Some(list) = self.current.lists.pop() {
+            self.current.acc.try_extend_from_slice(list.as_slice())?;
+        }
+        Ok(())
+    }
 
     /// Pushes the frame of `node` on `input` and moves this one to the phase that reads its stream.
     fn spawn(&mut self, node: u32, input: Value) -> Result<(), QueryFail> {
@@ -273,6 +290,75 @@ impl Eval {
         })
     }
 
+    /// `BASE[START:END]` on arrays and text (§5.4): unit offsets, clamping and the scalar failure.
+    fn slice(&mut self, values: &mut Values, base: Value, start: f64, end: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match base {
+            Value::Null => Ok(Value::Null),
+            Value::Array(id) => {
+                let (a, b) = span(start, end, values.array(id).len());
+                self.items.clear();
+                self.items.try_extend_from_slice(values.array(id).get(a..b).unwrap_or(&[]))?;
+                let out = values.try_array()?;
+                let mut at = 0;
+                while at < self.items.len() {
+                    meter.iteration()?;
+                    if let Some(item) = self.items.as_slice().get(at) {
+                        values.try_push(out, *item)?;
+                    }
+                    at += 1;
+                }
+                Ok(Value::Array(out))
+            }
+            Value::Text(id) => {
+                let (a, b) = span(start, end, values.units(id));
+                meter.charge((b - a) as u64)?;
+                self.text.clear();
+                let (mut unit, mut at) = (0, 0);
+                let bytes = values.text(id);
+                while at < bytes.len() && unit < b {
+                    let (cp, len) = scalar(bytes, at);
+                    let width = if cp >= 0x10000 { 2 } else { 1 };
+                    let (from, to) = (unit, unit + width);
+                    let piece = bytes.get(at..at.saturating_add(len)).unwrap_or(&[]);
+                    at = at.saturating_add(len);
+                    unit = to;
+                    if to <= a {
+                        continue;
+                    }
+                    if from >= b {
+                        break;
+                    }
+                    if from >= a && to <= b {
+                        self.text.try_extend_from_slice(piece)?;
+                        continue;
+                    }
+                    let mut index = from.max(a);
+                    while index < to.min(b) {
+                        put_unit(unit_of(cp, index - from), &mut self.text)?;
+                        index += 1;
+                    }
+                }
+                Ok(Value::Text(values.try_text(self.text.as_slice(), (b - a) as u32)?))
+            }
+            other => Err(self.slice_error(values, other, meter)),
+        }
+    }
+
+    /// `Cannot slice <kind> (<compact value>)`.
+    fn slice_error(&mut self, values: &Values, base: Value, meter: &mut Meter) -> QueryFail {
+        let shown = match self.compact(values, base, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Cannot slice ")?;
+            p.bytes(kind(base))?;
+            p.bytes(b" (")?;
+            p.bytes(shown.as_slice())?;
+            p.bytes(b")")
+        })
+    }
 
     /// The compact rendering of a value, through the one writer, into a diagnostic part.
     fn compact(&mut self, values: &Values, value: Value, meter: &mut Meter) -> Result<KVec<u8>, QueryFail> {
