@@ -8,7 +8,7 @@ use crate::mem::{Budget, KRc, LimitId};
 use crate::shell::{Config, G_CUSTOM, Shell};
 
 fn wf(v: &crate::fs::Vfs, path: &'static [u8], data: &[u8]) {
-    v.op(Op::WriteFile { path, data, offset: None, truncate: true, mode: Some(0o644), mtime_ms: None }).unwrap();
+    if v.op(Op::WriteFile { path, data, offset: None, truncate: true, mode: Some(0o644), mtime_ms: None }).is_err() { return; }
 }
 
 fn completion_fiber(script: &[u8], overrides: &[(&str, u64)], custom: &[&str]) -> Result<Fiber, &'static str> {
@@ -26,93 +26,97 @@ fn completion_fiber(script: &[u8], overrides: &[(&str, u64)], custom: &[&str]) -
 const KW_LIST: &str = "!\n[[\n]]\ncase\ndo\ndone\nelif\nelse\nesac\nfi\nfor\nfunction\nif\nin\nthen\ntime\nuntil\nwhile\n{\n}\n";
 
 #[test]
-fn wordlist_prefix_and_no_match_exit() {
+fn wordlist_prefix_and_no_match_exit() -> Result<(), &'static str> {
     let (code, out, err) = run("compgen -W 'aa bb cc' -- a; echo rc:$?; compgen -W 'aa bb cc' -- zz; echo rc:$?");
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "aa\nrc:0\nrc:1\n", ""));
+    if (code, out.as_str(), err.as_str()) !=  (0, "aa\nrc:0\nrc:1\n", "") { return Err("wordlist_prefix_and_no_match_exit"); }
+    Ok(())
 }
 
 #[test]
-fn wordlist_no_operand_and_empty_list() {
+fn wordlist_no_operand_and_empty_list() -> Result<(), &'static str> {
     let (code, out, err) = run("compgen -W 'aa bb'; echo rc:$?; compgen -W ''; echo rc:$?; compgen -- a; echo rc:$?");
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "aa\nbb\nrc:0\nrc:0\nrc:1\n", ""));
+    if (code, out.as_str(), err.as_str()) !=  (0, "aa\nbb\nrc:0\nrc:0\nrc:1\n", "") { return Err("wordlist_no_operand_and_empty_list"); }
+    Ok(())
 }
 
 #[test]
-fn wordlist_last_wins_and_extra_operands_ignored() {
+fn wordlist_last_wins_and_extra_operands_ignored() -> Result<(), &'static str> {
     let (code, out, err) = run("compgen -W 'aa bb' -W 'cc dd' -- c; compgen -W 'aa bb cc' a zz; echo rc:$?");
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "cc\naa\nrc:0\n", ""));
+    if (code, out.as_str(), err.as_str()) !=  (0, "cc\naa\nrc:0\n", "") { return Err("wordlist_last_wins_and_extra_operands_ignored"); }
+    Ok(())
 }
 
 #[test]
-fn glued_and_bundled_option_words_are_ignored() {
+fn glued_and_bundled_option_words_are_ignored() -> Result<(), &'static str> {
     let (code, out, err) = run("compgen -W'aa bb' -- b; echo rc:$?; compgen -fa -- ''; echo rc:$?; compgen -Afile -- a; echo rc:$?");
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "rc:1\nrc:1\nrc:1\n", ""));
+    if (code, out.as_str(), err.as_str()) !=  (0, "rc:1\nrc:1\nrc:1\n", "") { return Err("glued_and_bundled_option_words_are_ignored"); }
+    Ok(())
 }
 
 #[test]
-fn scan_errors_unknown_action_and_option() {
+fn scan_errors_unknown_action_and_option() -> Result<(), &'static str> {
     let (code, out, err) = run("compgen -A nosuchact -- x; echo rc:$?; compgen -o nosort; echo rc:$?; compgen -o nosuchopt; echo rc:$?");
-    assert_eq!(
-        (code, out.as_str(), err.as_str()),
-        (0, "rc:2\nrc:2\nrc:2\n", "compgen: nosuchact: invalid action name\ncompgen: nosort: invalid option name\ncompgen: nosuchopt: invalid option name\n")
-    );
+    if (code, out.as_str(), err.as_str()) != (0, "rc:2\nrc:2\nrc:2\n", "compgen: nosuchact: invalid action name\ncompgen: nosort: invalid option name\ncompgen: nosuchopt: invalid option name\n") {
+        return Err("scan_errors_unknown_action_and_option");
+    }
+    Ok(())
 }
 
 #[test]
-fn scan_errors_missing_option_values() {
+fn scan_errors_missing_option_values() -> Result<(), &'static str> {
     let (code, out, err) = run("compgen -W; echo rc:$?; compgen -F; echo rc:$?; compgen -A; echo rc:$?; compgen -o; echo rc:$?");
-    assert_eq!(
-        (code, out.as_str(), err.as_str()),
-        (
-            0,
-            "rc:2\nrc:2\nrc:2\nrc:2\n",
-            "compgen: -W: option requires an argument\ncompgen: -F: option requires an argument\ncompgen: -A: option requires an argument\ncompgen: -o: option requires an argument\n"
-        )
-    );
+    if (code, out.as_str(), err.as_str()) != (0, "rc:2\nrc:2\nrc:2\nrc:2\n", "compgen: -W: option requires an argument\ncompgen: -F: option requires an argument\ncompgen: -A: option requires an argument\ncompgen: -o: option requires an argument\n") {
+        return Err("scan_errors_missing_option_values");
+    }
+    Ok(())
 }
 
 #[test]
-fn unknown_options_and_g_are_ignored() {
+fn unknown_options_and_g_are_ignored() -> Result<(), &'static str> {
     let (code, out, err) = run("compgen -Z -W 'aa' -- a; compgen --foo -W 'bb' -- b; compgen -G '/w' -W 'cc' -- c; compgen -Z; echo rc:$?");
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "aa\nbb\ncc\nrc:0\n", ""));
+    if (code, out.as_str(), err.as_str()) !=  (0, "aa\nbb\ncc\nrc:0\n", "") { return Err("unknown_options_and_g_are_ignored"); }
+    Ok(())
 }
 
 #[test]
-fn files_listing_includes_dotfiles_sorted() {
+fn files_listing_includes_dotfiles_sorted() -> Result<(), &'static str> {
     let (code, _, _, out, err, _) = run_with("compgen -f -- /w/; echo rc:$?", &[], |v| {
-        v.op(Op::Mkdir { path: b"/w/d", recursive: true, mode: Some(0o755) }).unwrap();
+        if v.op(Op::Mkdir { path: b"/w/d", recursive: true, mode: Some(0o755) }).is_err() { return; }
         wf(v, b"/w/f", b"x");
         wf(v, b"/w/.hid", b"");
         wf(v, b"/w/a.txt", b"");
     });
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "/w/.hid\n/w/a.txt\n/w/d\n/w/f\nrc:0\n", ""));
+    if (code, out.as_str(), err.as_str()) !=  (0, "/w/.hid\n/w/a.txt\n/w/d\n/w/f\nrc:0\n", "") { return Err("files_listing_includes_dotfiles_sorted"); }
+    Ok(())
 }
 
 #[test]
-fn files_dirpart_base_and_missing_directory() {
+fn files_dirpart_base_and_missing_directory() -> Result<(), &'static str> {
     let (code, _, _, out, err, _) = run_with(
         "compgen -f -- /w/d/; compgen -f -- /w/d/.; compgen -f -- /w/none/; echo rc:$?; compgen -f -- /w/d/..; echo rc:$?",
         &[],
         |v| {
-            v.op(Op::Mkdir { path: b"/w/d", recursive: true, mode: Some(0o755) }).unwrap();
+            if v.op(Op::Mkdir { path: b"/w/d", recursive: true, mode: Some(0o755) }).is_err() { return; }
             wf(v, b"/w/d/k", b"");
             wf(v, b"/w/d/.h", b"");
         },
     );
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "/w/d/.h\n/w/d/k\n/w/d/.h\nrc:1\nrc:1\n", ""));
+    if (code, out.as_str(), err.as_str()) !=  (0, "/w/d/.h\n/w/d/k\n/w/d/.h\nrc:1\nrc:1\n", "") { return Err("files_dirpart_base_and_missing_directory"); }
+    Ok(())
 }
 
 #[test]
-fn dirnames_prints_before_default_with_duplicates_kept() {
+fn dirnames_prints_before_default_with_duplicates_kept() -> Result<(), &'static str> {
     let (code, _, _, out, err, _) = run_with("compgen -o default -o dirnames -- /w/; echo rc:$?", &[], |v| {
-        v.op(Op::Mkdir { path: b"/w/d", recursive: true, mode: Some(0o755) }).unwrap();
+        if v.op(Op::Mkdir { path: b"/w/d", recursive: true, mode: Some(0o755) }).is_err() { return; }
         wf(v, b"/w/f", b"");
     });
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "/w/d\n/w/d\n/w/f\nrc:0\n", ""));
+    if (code, out.as_str(), err.as_str()) !=  (0, "/w/d\n/w/d\n/w/f\nrc:0\n", "") { return Err("dirnames_prints_before_default_with_duplicates_kept"); }
+    Ok(())
 }
 
 #[test]
-fn wordlist_expansion_substitutions_split_fields() {
+fn wordlist_expansion_substitutions_split_fields() -> Result<(), &'static str> {
     for (script, want) in [
         ("V='alpha beta'; compgen -W '$V gamma'", "alpha\nbeta\ngamma\n"),
         ("compgen -W '$(echo gen1 gen2)'", "gen1\ngen2\n"),
@@ -120,36 +124,40 @@ fn wordlist_expansion_substitutions_split_fields() {
         ("compgen -W 'pre$(echo hi)post'", "prehipost\n"),
     ] {
         let (code, out, err) = run(script);
-        assert_eq!((code, out.as_str(), err.as_str()), (0, want, ""), "script: {script}");
+        if (code, out.as_str(), err.as_str()) !=  (0, want, "") { return Err("wordlist_expansion_substitutions_split_fields"); }
     }
+    Ok(())
 }
 
 #[test]
-fn wordlist_expansion_quotes_backslash_and_glob_literal() {
+fn wordlist_expansion_quotes_backslash_and_glob_literal() -> Result<(), &'static str> {
     for (script, want) in [
         ("compgen -W '\"a b\"'", "a\nb\n"),
         ("compgen -W 'x\\ y z'", "x y\nz\n"),
         ("compgen -W '*.txt'", "*.txt\n"),
     ] {
         let (code, out, err) = run(script);
-        assert_eq!((code, out.as_str(), err.as_str()), (0, want, ""), "script: {script}");
+        if (code, out.as_str(), err.as_str()) !=  (0, want, "") { return Err("wordlist_expansion_quotes_backslash_and_glob_literal"); }
     }
+    Ok(())
 }
 
 #[test]
-fn wordlist_brace_comma_family() {
+fn wordlist_brace_comma_family() -> Result<(), &'static str> {
     let (code, out, err) = run("compgen -W 'a{b,c}d x{1,2,3}y {a,b} a{b}d a{b,c{d,e}}'");
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "ab\ncd\nx1\n2\n3y\na\nb\na{b}d\nab\ncd\ne\n", ""));
+    if (code, out.as_str(), err.as_str()) !=  (0, "ab\ncd\nx1\n2\n3y\na\nb\na{b}d\nab\ncd\ne\n", "") { return Err("wordlist_brace_comma_family"); }
+    Ok(())
 }
 
 #[test]
-fn wordlist_tilde_rules() {
+fn wordlist_tilde_rules() -> Result<(), &'static str> {
     let (code, out, err) = run("HOME=/h compgen -W '~/x ~ ~root'");
-    assert_eq!((code, out.as_str(), err.as_str()), (0, "/h/x\n~\n~root\n", ""));
+    if (code, out.as_str(), err.as_str()) !=  (0, "/h/x\n~\n~root\n", "") { return Err("wordlist_tilde_rules"); }
+    Ok(())
 }
 
 #[test]
-fn wordlist_custom_ifs_splitting() {
+fn wordlist_custom_ifs_splitting() -> Result<(), &'static str> {
     for (script, want) in [
         ("IFS=: compgen -W 'a:b c:d'", "a\nb c\nd\n"),
         ("IFS=: compgen -W 'a\\:b:c'", "a:b\nc\n"),
@@ -158,8 +166,9 @@ fn wordlist_custom_ifs_splitting() {
         ("compgen -W 'a:b c'", "a:b\nc\n"),
     ] {
         let (code, out, err) = run(script);
-        assert_eq!((code, out.as_str(), err.as_str()), (0, want, ""), "script: {script}");
+        if (code, out.as_str(), err.as_str()) !=  (0, want, "") { return Err("wordlist_custom_ifs_splitting"); }
     }
+    Ok(())
 }
 
 #[test]
@@ -498,8 +507,7 @@ fn c_exit_inside_ends_exec_with_candidates_printed() {
 #[test]
 fn candidate_cap_fires_at_max_array_elements() {
     let (code, st, lim, out, err, _) = run_with("compgen -W 'a b c d'; echo unreachable", &[("maxArrayElements", 2)], |_| {});
-    assert_eq!(
-        (code, st, lim.as_deref(), out.as_str(), err.as_str()),
-        (126, Status::LimitExceeded, Some("maxArrayElements"), "", "bash: compgen: array element limit exceeded (2)\n")
-    );
+    if (code, st, lim.as_deref(), out.as_str(), err.as_str()) != (126, Status::LimitExceeded, Some("maxArrayElements"), "", "bash: compgen: array element limit exceeded (2)\n") {
+        return Err("candidate_cap_fires_at_max_array_elements");
+    }
 }
