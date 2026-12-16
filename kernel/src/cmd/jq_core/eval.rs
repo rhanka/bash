@@ -623,6 +623,7 @@ impl Eval {
                     }
                     self.phase(DONE);
                 }
+                Node::Binary { .. } => self.phase(DONE),
                 Node::Iterate { base } => {
                     if phase == 0 {
                         self.spawn(base, input)?;
