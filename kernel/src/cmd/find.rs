@@ -66,6 +66,7 @@ const PH_END_WAIT: u8 = 7;
 const PT_ROOT: u8 = 0;
 const PT_STAT: u8 = 1;
 const PT_READ: u8 = 2;
+const PT_ROOTCHK: u8 = 3;
 
 /// A walk entry's tag: depth, entry kind, known emptiness and the post-order marker.
 const TAG_DEPTH: u32 = 0xFFFF;
@@ -404,6 +405,7 @@ struct Find {
     phase: u8,
     status: i32,
     start_ns: u64,
+    root_size: u64,
     stat_done: bool,
     read_done: bool,
     post: bool,
@@ -452,6 +454,7 @@ impl Find {
             phase: PH_ROOT,
             status: 0,
             start_ns: 0,
+            root_size: 0,
             stat_done: false,
             read_done: false,
             post: false,
@@ -869,14 +872,16 @@ impl Find {
                 self.stats.readdir_calls = 0;
                 self.stats.eval_calls = 0;
                 self.stats.results_found = 0;
-                self.count_node(ctx, 0)?;
-                if self.has_empty {
-                    self.stat_done = true;
-                    let empty = stat.kind != Kind::Dir && stat.size == 0;
-                    self.pending_tag = node_tag(0, stat.kind, empty, false);
+                self.root_size = stat.size;
+                if stat.kind == Kind::Symlink {
+                    // A dangling explicit symlink root is a missing operand, not a node: check
+                    // followed existence here, keep the no-follow kind for the walk itself.
+                    let access = VfsAccess::exists(ctx, self.root_res.as_slice())?;
+                    self.probe = Some(access);
+                    self.probe_tag = PT_ROOTCHK;
+                    return Ok(());
                 }
-                self.phase = PH_NODE;
-                Ok(())
+                self.root_ready(ctx)
             }
             Ok(_) => {
                 self.root_diag(ctx, Code::Io)?;
@@ -889,6 +894,35 @@ impl Find {
                 Ok(())
             }
         }
+    }
+
+    /// Counts the root node and applies the stat-gated `-empty` shortcut once its kind is settled.
+    fn root_ready(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        self.count_node(ctx, 0)?;
+        if self.has_empty {
+            self.stat_done = true;
+            let kind = tag_kind(self.pending_tag);
+            let empty = kind != Kind::Dir && self.root_size == 0;
+            self.pending_tag = node_tag(0, kind, empty, false);
+        }
+        self.phase = PH_NODE;
+        Ok(())
+    }
+
+    /// The followed-existence answer for a symlink root: a missing target ends this root (§5.1).
+    fn root_check_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        match reply {
+            Ok(VfsReply::Flag(true)) => self.root_ready(ctx),
+            Ok(_) => self.root_missing(ctx, Code::NotFound),
+            Err(code) => self.root_missing(ctx, code),
+        }
+    }
+
+    fn root_missing(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Fail> {
+        self.root_diag(ctx, code)?;
+        self.pending = None;
+        self.phase = PH_ROOT;
+        Ok(())
     }
 
     fn stat_reply(&mut self, _ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
@@ -1102,6 +1136,7 @@ impl Find {
                 match tag {
                     PT_ROOT => self.root_reply(ctx, reply)?,
                     PT_STAT => self.stat_reply(ctx, reply)?,
+                    PT_ROOTCHK => self.root_check_reply(ctx, reply)?,
                     _ => self.read_reply(ctx, reply)?,
                 }
                 continue;
@@ -1338,6 +1373,7 @@ mod tests {
             phase: 0,
             status: 0,
             start_ns: 0,
+            root_size: 0,
             stat_done: false,
             read_done: false,
             post: false,
@@ -1377,6 +1413,9 @@ mod tests {
         eq(globals, Vec::from(&b"find: invalid argument `x' to `-maxdepth'\n"[..]), "global pre-pass wins")?;
         let (code, out, file) = run("find nope dir; echo \"m=$?\"")?;
         eq((code, out), (0, Vec::from(&b"dir\ndir/c.txt\ndir/sub\ndir/sub/z\nm=1\n"[..])), "missing root keeps walking")?;
-        eq(file, Vec::from(&b"find: nope: No such file or directory\n"[..]), "missing root diagnostic")
+        eq(file, Vec::from(&b"find: nope: No such file or directory\n"[..]), "missing root diagnostic")?;
+        let (code, out, dangling) = run("ln -s missing broken; find broken a; echo \"s=$?\"")?;
+        eq((code, out), (0, Vec::from(&b"a\ns=1\n"[..])), "dangling symlink root keeps walking")?;
+        eq(dangling, Vec::from(&b"find: broken: No such file or directory\n"[..]), "dangling root diagnostic")
     }
 }
