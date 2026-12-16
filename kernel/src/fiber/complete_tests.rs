@@ -171,6 +171,16 @@ fn scope_subshell_isolates_pipeline_and_substitution_leak() -> Result<(), String
 }
 
 #[test]
+fn compopt_touch_dedupes_o_options_even_without_edits() -> Result<(), String> {
+    check(
+        "complete -o nospace -o bashdefault -o nospace d1; compopt +o plusdirs d1; complete -p d1; complete -o nospace -o bashdefault -o nospace d2; compopt d2; echo rc:$?; complete -p d2; compopt -o bashdefault d1; complete -p d1",
+        0,
+        "complete -o nospace -o bashdefault d1\nrc:0\ncomplete -o nospace -o bashdefault d2\ncomplete -o nospace -o bashdefault d1\n",
+        "",
+    )
+}
+
+#[test]
 fn dash_led_names_print_after_double_dash_separator() -> Result<(), String> {
     check(
         "complete -- -p; complete -p -- -p; complete -- -; complete -p -- -; complete -- -9x; complete -- '-a b'; complete -p -- '-a b'; complete -p; echo rc:$?",

@@ -269,6 +269,49 @@ impl Fiber {
                 self.register_empty(name)?;
             }
             let Some(at) = self.comp_find(name)? else { continue };
+            // Oracle-pinned: any compopt touch rebuilds the `-o` prefix as
+            // an ordered set (first occurrence wins), even with no edits.
+            let mut pos = 0usize;
+            loop {
+                let seg = {
+                    let Some(blob) = self.vm.comps.get(2 * at + 1) else { break };
+                    let Some(rest) = blob.get(pos..) else { break };
+                    if !rest.starts_with(b" -o ") {
+                        break;
+                    }
+                    let start = pos + 4;
+                    let end = blob
+                        .get(start..)
+                        .and_then(|r| r.iter().position(|&c| c == b' '))
+                        .map_or(blob.len(), |e| start + e);
+                    let mut dup = false;
+                    let mut q = 0usize;
+                    while q < pos {
+                        let qs = q + 4;
+                        let qe = blob
+                            .get(qs..)
+                            .and_then(|r| r.iter().position(|&c| c == b' '))
+                            .map_or(blob.len(), |e| qs + e);
+                        if blob.get(qs..qe) == blob.get(start..end) {
+                            dup = true;
+                            break;
+                        }
+                        q = qe;
+                    }
+                    (start, end, dup, blob.len())
+                };
+                let (start, end, dup, blen) = seg;
+                self.charge_work(1)?;
+                if dup {
+                    self.charge_work(1 + (blen - end) as u64 / BYTE_CHUNK as u64)?;
+                    let Some(blob) = self.vm.comps.get_mut(2 * at + 1) else { break };
+                    let len = blob.len();
+                    blob.copy_within(end..len, start - 4);
+                    blob.truncate(len - (end - (start - 4)));
+                } else {
+                    pos = end;
+                }
+            }
             for &(add, v_idx) in ops.iter() {
                 let Some(v) = args.get(v_idx).map(KBytes::as_slice) else { continue };
                 self.ch(v)?;
