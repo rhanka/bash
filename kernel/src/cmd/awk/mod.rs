@@ -460,15 +460,15 @@ impl<'a> Parser<'a> {
         for &id in items { let r = self.prog.print_args.try_push(id); self.mem(r)?; }
         Ok((start, count))
     }
-    /// `print`/`printf` arguments, then an optional `> file` or `>> file` target at
-    /// concatenation precedence. `printf` always needs at least one expression.
+    /// `print`/`printf` arguments, then an optional `> file` or `>> file` primary
+    /// target. `printf` always needs at least one expression.
     #[inline(never)]
     fn print_stmt(&mut self, is_printf: bool) -> PRes<Stmt> {
         use lex::Kind::*;
         self.advance()?;
         self.op(1)?;
         let mut items: KVec<u32> = KVec::new_in(self.budget);
-        if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
+        if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof | Gt | Append) {
             loop {
                 let e = self.parse_expr(0, true)?;
                 let r = items.try_push(e); self.mem(r)?;
@@ -491,8 +491,8 @@ impl<'a> Parser<'a> {
         // `printf` needs its format expression, unlike a bare `print`.
         if is_printf && count == 0 { let tok = self.cur; return self.unexpected(&tok); }
         let (target, append) = match self.cur.kind {
-            Gt => { self.advance()?; self.op(1)?; (self.parse_expr(15, false)?, false) }
-            Append => { self.advance()?; self.op(1)?; (self.parse_expr(15, false)?, true) }
+            Gt => { self.advance()?; self.op(1)?; (self.parse_primary()?, false) }
+            Append => { self.advance()?; self.op(1)?; (self.parse_primary()?, true) }
             _ => (u32::MAX, false),
         };
         self.op(1)?;
@@ -1082,6 +1082,7 @@ mod tests {
         eq("BEGIN { print 1 >> \"f\"; print 2 > \"f\" }", &caps, (0, "", ""))?;
         eq("BEGIN { printf }", &caps, (1, "", "awk: Unexpected token: RBRACE at line 1:16\n"))?;
         eq("BEGIN { printf() }", &caps, (1, "", "awk: Unexpected token: RPAREN at line 1:16\n"))?;
+        eq("BEGIN { print >> \"f\" }", &caps, (0, "", ""))?;
         Ok(())
     }
 
