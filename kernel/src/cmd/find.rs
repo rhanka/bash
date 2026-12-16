@@ -753,14 +753,6 @@ impl Find {
         total
     }
 
-    fn push_node(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], tag: u32) -> Result<(), Fail> {
-        let mut slot = KBytes::new_in(ctx.live_budget());
-        slot.try_extend_from_slice(display)?;
-        self.stack.try_push(slot)?;
-        self.stack_tags.try_push(tag)?;
-        ctx.charge_work(1)
-    }
-
     /// Handles one popped entry: counts it, then asks the VFS for what the expression needs.
     fn pop_node(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, tag: u32) -> Result<(), Fail> {
         if tag_post(tag) {
@@ -837,22 +829,11 @@ impl Find {
                 return Ok(());
             }
         }
-        self.begin_push(ctx, display, tag)
-    }
-
-    /// Opens the child-queue phase of a finished node: marks a `-depth` directory for its post
-    /// visit, then queues its sorted children in PH_PUSH. Other nodes end the visit here.
-    fn begin_push(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, tag: u32) -> Result<(), Fail> {
-        let (kind, depth, empty, post) = (tag_kind(tag), tag_depth(tag), tag_empty(tag), tag_post(tag));
-        let descend = kind == Kind::Dir && depth < self.maxdepth;
         if descend && !post {
-            if self.post {
-                let mark = node_tag(depth, kind, empty, true);
-                self.push_node(ctx, display.as_slice(), mark)?;
-            }
             // Children queue in PH_PUSH, one per yield check: the sorted entries still pop from
             // the end, so the last name is queued first and the stack pops the first name first.
             self.pending = Some(display);
+            self.push_marked = false;
             self.phase = PH_PUSH;
             return Ok(());
         }
@@ -867,6 +848,24 @@ impl Find {
         loop {
             if ctx.should_yield() {
                 return Ok(Some(CmdPoll::Yield));
+            }
+            if self.post && !self.push_marked {
+                // `-depth` marks a descended directory for its post visit before its children.
+                self.push_marked = true;
+                let tag = self.pending_tag;
+                let mark = node_tag(tag_depth(tag), tag_kind(tag), tag_empty(tag), true);
+                let mut slot = KBytes::new_in(ctx.live_budget());
+                {
+                    let Some(display) = self.pending.as_ref() else {
+                        self.phase = PH_WALK;
+                        return Ok(None);
+                    };
+                    slot.try_extend_from_slice(display.as_slice())?;
+                }
+                self.stack.try_push(slot)?;
+                self.stack_tags.try_push(mark)?;
+                ctx.charge_work(1)?;
+                continue;
             }
             let Some((name, kind)) = self.entries.pop() else {
                 self.pending = None;
@@ -1072,16 +1071,17 @@ impl Find {
     fn root_check_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match reply {
             Ok(VfsReply::Flag(true)) => self.root_ready(ctx),
-            Ok(_) => self.root_missing(ctx, Code::NotFound),
-            Err(code) => self.root_missing(ctx, code),
+            Ok(_) | Err(_) => {
+                let code = match reply {
+                    Err(code) => code,
+                    _ => Code::NotFound,
+                };
+                self.root_diag(ctx, code)?;
+                self.pending = None;
+                self.phase = PH_ROOT;
+                Ok(())
+            }
         }
-    }
-
-    fn root_missing(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Fail> {
-        self.root_diag(ctx, code)?;
-        self.pending = None;
-        self.phase = PH_ROOT;
-        Ok(())
     }
 
     fn stat_reply(&mut self, _ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
