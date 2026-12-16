@@ -48,18 +48,16 @@ pub(crate) fn utf16_len(bytes: &[u8]) -> u64 { syntax::utf16_len(bytes) }
 use syntax::Ast;
 use vm::{ResolveOutcome, Vm};
 
-/// True at a generated lone-surrogate sentinel: lead `0xF5` (never a valid UTF-8 lead byte) and two
-/// continuation bytes carrying the UTF-16 half (see `compgen::push_lone_surrogate`).
-fn is_surrogate_sentinel(chunk: &[u8], at: usize) -> bool {
-    chunk.get(at) == Some(&0xF5)
-        && matches!(chunk.get(at + 1), Some(&b) if (b & 0xE0) == 0x80)
-        && matches!(chunk.get(at + 2), Some(&b) if (b & 0xC0) == 0x80)
+/// True for a generated lone-surrogate sentinel window: lead `0xF5` (never a valid UTF-8 lead byte)
+/// and two continuation bytes carrying the UTF-16 half (see `compgen::push_lone_surrogate`).
+fn is_surrogate_sentinel(window: &[u8]) -> bool {
+    matches!(window, [0xF5, b, c] if (b & 0xE0) == 0x80 && (c & 0xC0) == 0x80)
 }
 
 /// True when `chunk` holds the sentinel pattern anywhere: the one byte shape whose later text
 /// reading could be mistaken for a generated lone-surrogate half.
 fn contains_surrogate_sentinel(chunk: &[u8]) -> bool {
-    chunk.windows(3).enumerate().any(|(at, _)| is_surrogate_sentinel(chunk, at))
+    chunk.windows(3).any(is_surrogate_sentinel)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1079,8 +1077,8 @@ impl Fiber {
             if b < 0x80 {
                 rec.try_push(b).map_err(Fail::Mem)?;
             } else {
-                let mut enc = [0u8; 4];
-                rec.try_extend_from_slice((b as char).encode_utf8(&mut enc).as_bytes()).map_err(Fail::Mem)?;
+                // The UTF-8 form of the Latin-1 scalar U+00XX is these two bytes.
+                rec.try_extend_from_slice(&[0xC0 | (b >> 6), 0x80 | (b & 0x3F)]).map_err(Fail::Mem)?;
             }
         }
         Ok(rec)
@@ -1098,10 +1096,8 @@ impl Fiber {
         }
         let mut out = KBytes::with_capacity_in(chunk.len(), &self.live).map_err(Fail::Mem)?;
         let mut run = 0;
-        let mut at = 0;
-        while at < chunk.len() {
-            if !is_surrogate_sentinel(chunk, at) {
-                at += 1;
+        for (at, window) in chunk.windows(3).enumerate() {
+            if !is_surrogate_sentinel(window) {
                 continue;
             }
             let Some(ok) = chunk.get(run..at) else { return Ok(None) };
@@ -1110,8 +1106,7 @@ impl Fiber {
             }
             out.try_extend_from_slice(ok).map_err(Fail::Mem)?;
             out.try_extend_from_slice(&[0xEF, 0xBF, 0xBD]).map_err(Fail::Mem)?;
-            at += 3;
-            run = at;
+            run = at + 3;
         }
         let Some(tail) = chunk.get(run..) else { return Ok(None) };
         if core::str::from_utf8(tail).is_err() {
@@ -1124,14 +1119,7 @@ impl Fiber {
     /// `encode_surrogates` over a whole stream: a command's stdin is a byte stream.
     #[inline(never)]
     pub(super) fn encode_surrogates_stream(&mut self, chunks: KChunks) -> Result<KChunks, Fail> {
-        let mut found = false;
-        for chunk in chunks.chunks() {
-            if chunk.contains(&0xF5) {
-                found = true;
-                break;
-            }
-        }
-        if !found {
+        if !chunks.chunks().any(|chunk| chunk.contains(&0xF5)) {
             return Ok(chunks);
         }
         let mut out = KChunks::new_in(&self.live);

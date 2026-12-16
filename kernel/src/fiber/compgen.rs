@@ -70,6 +70,7 @@ impl CompgenCollect {
         self.mode == MODE_C
     }
 
+    #[inline(never)]
     fn new(b: &Budget) -> Result<Self, Fail> {
         let prog = KRc::try_new_in(
             Program { source: KBytes::new_in(b), ast: Ast::new_in(b), source_name: None },
@@ -90,17 +91,21 @@ impl CompgenCollect {
     }
 }
 
+#[inline(never)]
 fn nul_next<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     if rest.is_empty() {
         return None;
     }
-    match rest.iter().position(|&b| b == 0) {
+    let data = *rest;
+    match data.iter().position(|&b| b == 0) {
         Some(i) => {
-            let s = rest.get(..i).unwrap_or(b"");
-            *rest = rest.get(i.saturating_add(1)..).unwrap_or(b"");
-            Some(s)
+            *rest = &data[i + 1..];
+            Some(&data[..i])
         }
-        None => Some(core::mem::take(rest)),
+        None => {
+            *rest = &[];
+            Some(data)
+        }
     }
 }
 
@@ -109,9 +114,7 @@ fn nul_next<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
 /// host can tell a generated half from ordinary invalid UTF-8.
 fn push_lone_surrogate(out: &mut KBytes, u: u16) -> Result<(), Fail> {
     let v = u - 0xD800;
-    out.try_push(0xF5)?;
-    out.try_push(0x80 | ((v >> 6) & 0x1F) as u8)?;
-    out.try_push(0x80 | (v & 0x3F) as u8)?;
+    out.try_extend_from_slice(&[0xF5, 0x80 | ((v >> 6) & 0x1F) as u8, 0x80 | (v & 0x3F) as u8])?;
     Ok(())
 }
 
@@ -130,6 +133,34 @@ fn ilog2(k: u64) -> u64 {
 }
 
 impl Fiber {
+    /// Takes the collect state out, leaving a fresh one behind (the continuation hand-off shape).
+    #[inline(never)]
+    fn compgen_swap(&self, st: &mut CompgenCollect) -> Result<CompgenCollect, Fail> {
+        Ok(core::mem::replace(st, CompgenCollect::new(&self.live)?))
+    }
+
+    /// Charges `bytes` prospectively, then copies it into `out`.
+    #[inline(never)]
+    fn compgen_push_charged(&self, out: &mut KVec<KBytes>, bytes: &[u8]) -> Result<(), Fail> {
+        self.charge_work(1 + (bytes.len() / BYTE_CHUNK) as u64)?;
+        out.try_push(bytes_in(bytes, &self.live)?)?;
+        Ok(())
+    }
+
+    /// Copies `bytes` into `out` (no work charge).
+    #[inline(never)]
+    fn compgen_push_copy(&self, out: &mut KVec<KBytes>, bytes: &[u8]) -> Result<(), Fail> {
+        out.try_push(bytes_in(bytes, &self.live)?)?;
+        Ok(())
+    }
+
+    /// Pushes the token built in `cur` and starts a fresh one.
+    #[inline(never)]
+    fn compgen_flush_tok(&self, toks: &mut KVec<KBytes>, cur: &mut KBytes) -> Result<(), Fail> {
+        toks.try_push(core::mem::replace(cur, KBytes::new_in(&self.live)))?;
+        Ok(())
+    }
+
     #[inline(never)]
     fn compgen_diag(&mut self, parts: &[&[u8]]) -> Result<(), Fail> {
         self.write_out(Chan::Stderr, b"compgen: ")?;
@@ -191,10 +222,10 @@ impl Fiber {
                         }
                     }
                 }
-                b"-f" => st.actions.try_push(bytes_in(b"file", &self.live)?)?,
-                b"-d" => st.actions.try_push(bytes_in(b"directory", &self.live)?)?,
-                b"-v" => st.actions.try_push(bytes_in(b"variable", &self.live)?)?,
-                b"-k" => st.actions.try_push(bytes_in(b"keyword", &self.live)?)?,
+                b"-f" => self.compgen_push_copy(&mut st.actions, b"file")?,
+                b"-d" => self.compgen_push_copy(&mut st.actions, b"directory")?,
+                b"-v" => self.compgen_push_copy(&mut st.actions, b"variable")?,
+                b"-k" => self.compgen_push_copy(&mut st.actions, b"keyword")?,
                 b"-a" | b"-b" | b"-c" | b"-e" | b"-g" | b"-j" | b"-s" | b"-u" => {}
                 _ if arg.len() > 1 && arg.first() == Some(&b'-') => {}
                 _ => {
@@ -356,10 +387,7 @@ impl Fiber {
         let was = self.opts.noglob;
         self.opts.noglob = true;
         let r = match self.fields_word_job(&prog.ast, slot, Src::Word(wid)) {
-            Ok(Some(ev)) => match self.finish_fields(&prog.ast, &ev.segs, out, false) {
-                Ok(()) => Ok(true),
-                Err(f) => Err(f),
-            },
+            Ok(Some(ev)) => self.finish_fields(&prog.ast, &ev.segs, out, false).map(|()| true),
             Ok(None) => Ok(false),
             Err(f) => Err(f),
         };
@@ -448,7 +476,7 @@ impl Fiber {
                     st.piece_idx += 1;
                     continue;
                 }
-                let mut collect = core::mem::replace(st, CompgenCollect::new(&self.live)?);
+                let mut collect = self.compgen_swap(st)?;
                 collect.mode = MODE_W;
                 collect.prog = prog;
                 collect.job_word = Some(wid);
@@ -482,15 +510,15 @@ impl Fiber {
             Some(w) => bytes_in(w, &self.live)?,
             None => bytes_in(b"", &self.live)?,
         };
-        let mut collect = core::mem::replace(st, CompgenCollect::new(&self.live)?);
+        let mut collect = self.compgen_swap(st)?;
         collect.mode = MODE_F;
         self.compgen_fill_saved(&mut collect)?;
         self.compgen_setup_comp()?;
         self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)?))?;
         let mut fargs = KVec::new_in(&self.live);
-        fargs.try_push(bytes_in(b"compgen", &self.live)?)?;
+        self.compgen_push_copy(&mut fargs, b"compgen")?;
         fargs.try_push(word2)?;
-        fargs.try_push(bytes_in(b"", &self.live)?)?;
+        self.compgen_push_copy(&mut fargs, b"")?;
         let mut last = KBytes::new_in(&self.live);
         // A pushed call reports `Flow::Next`, which the continuation applies itself: the
         // flow is consumed here instead of the whole `Option` being dropped (R10).
@@ -515,7 +543,7 @@ impl Fiber {
                 let idx = self.vm.pipes.len();
                 self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
                 let saved_fd1 = core::mem::replace(&mut self.fds.std[1], FdEntry::Pipe(idx));
-                let mut collect = core::mem::replace(st, CompgenCollect::new(&self.live)?);
+                let mut collect = self.compgen_swap(st)?;
                 collect.mode = MODE_C;
                 collect.pipe = idx;
                 collect.saved_fd1 = saved_fd1;
@@ -604,17 +632,14 @@ impl Fiber {
             b"directory" => self.compgen_listing_set(st, true, out),
             b"variable" => {
                 for (name, _) in self.env.iter() {
-                    self.charge_work(1 + (name.bytes().len() / BYTE_CHUNK) as u64)?;
-                    out.try_push(bytes_in(name.bytes(), &self.live)?)?;
+                    self.compgen_push_charged(out, name.bytes())?;
                 }
                 for name in self.arrays.arrays.keys() {
-                    self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
-                    out.try_push(bytes_in(name, &self.live)?)?;
+                    self.compgen_push_charged(out, name)?;
                 }
                 // A materialized PIPESTATUS was already charged and copied in the loop above.
                 if self.arrays.pipestatus.is_some() {
-                    self.charge_work(1)?;
-                    out.try_push(bytes_in(b"PIPESTATUS", &self.live)?)?;
+                    self.compgen_push_charged(out, b"PIPESTATUS")?;
                 }
                 Ok(())
             }
@@ -629,8 +654,7 @@ impl Fiber {
             }
             b"function" => {
                 for name in self.vm.functions.keys() {
-                    self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
-                    out.try_push(bytes_in(name, &self.live)?)?;
+                    self.compgen_push_charged(out, name)?;
                 }
                 Ok(())
             }
@@ -646,8 +670,7 @@ impl Fiber {
             b"builtin" | b"helptopic" => {
                 for feat in COVERAGE_FEATURES.iter() {
                     if let Some(name) = feat.as_bytes().strip_prefix(b"bash:builtin:") {
-                        self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
-                        out.try_push(bytes_in(name, &self.live)?)?;
+                        self.compgen_push_charged(out, name)?;
                     }
                 }
                 Ok(())
@@ -656,10 +679,8 @@ impl Fiber {
             b"keyword" => self.compgen_keyword_set(out),
             b"shopt" => self.compgen_shopt_set(out),
             b"user" => {
-                self.charge_work(1)?;
-                out.try_push(bytes_in(b"nobody", &self.live)?)?;
-                self.charge_work(1)?;
-                out.try_push(bytes_in(b"root", &self.live)?)?;
+                self.compgen_push_charged(out, b"nobody")?;
+                self.compgen_push_charged(out, b"root")?;
                 Ok(())
             }
             _ => Ok(()),
@@ -670,18 +691,15 @@ impl Fiber {
     fn compgen_command_set(&mut self, st: &CompgenCollect, out: &mut KVec<KBytes>) -> Result<(), Fail> {
         self.compgen_action_set(st, b"builtin", out)?;
         for spec in self.shell.commands.iter() {
-            self.charge_work(1 + (spec.name.len() / BYTE_CHUNK) as u64)?;
-            out.try_push(bytes_in(spec.name.as_bytes(), &self.live)?)?;
+            self.compgen_push_charged(out, spec.name.as_bytes())?;
         }
         for name in self.shell.custom.borrow().iter() {
-            self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
-            out.try_push(bytes_in(name.as_bytes(), &self.live)?)?;
+            self.compgen_push_charged(out, name.as_bytes())?;
         }
         self.compgen_action_set(st, b"alias", out)?;
         self.compgen_action_set(st, b"function", out)?;
         for name in st.path_names.iter() {
-            self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
-            out.try_push(bytes_in(name, &self.live)?)?;
+            self.compgen_push_charged(out, name)?;
         }
         Ok(())
     }
@@ -690,12 +708,10 @@ impl Fiber {
     fn compgen_keyword_set(&mut self, out: &mut KVec<KBytes>) -> Result<(), Fail> {
         let mut rest = KW_TOKS;
         while let Some(kw) = nul_next(&mut rest) {
-            self.charge_work(1 + (kw.len() / BYTE_CHUNK) as u64)?;
-            out.try_push(bytes_in(kw, &self.live)?)?;
+            self.compgen_push_charged(out, kw)?;
         }
         for extra in [&b"!"[..], b"[[", b"]]", b"{"] {
-            self.charge_work(1 + (extra.len() / BYTE_CHUNK) as u64)?;
-            out.try_push(bytes_in(extra, &self.live)?)?;
+            self.compgen_push_charged(out, extra)?;
         }
         Ok(())
     }
@@ -707,13 +723,11 @@ impl Fiber {
             let mut rest = table;
             while let Some(name) = nul_next(&mut rest) {
                 if name != b"globskipdots" {
-                    self.charge_work(1 + (name.len() / BYTE_CHUNK) as u64)?;
-                    out.try_push(bytes_in(name, &self.live)?)?;
+                    self.compgen_push_charged(out, name)?;
                 }
             }
         }
-        self.charge_work(1)?;
-        out.try_push(bytes_in(b"assoc_expand_once", &self.live)?)?;
+        self.compgen_push_charged(out, b"assoc_expand_once")?;
         Ok(())
     }
 
@@ -820,7 +834,7 @@ impl Fiber {
                 cur.try_push(b)?;
                 if lo_splits {
                     push_lone_surrogate(&mut cur, (0xD800 + ((cp - 0x1_0000) >> 10)) as u16)?;
-                    toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                    self.compgen_flush_tok(&mut toks, &mut cur)?;
                 } else {
                     cur.try_extend_from_slice(&list[i + 1..i + 1 + w])?;
                 }
