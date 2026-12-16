@@ -10,17 +10,32 @@ use crate::mem::KVec;
 pub(crate) enum Node {
     Identity,
     Recurse,
+    Empty,
     Literal(Value),
     Field { base: u32, name: TextId },
     Index { base: u32, index: u32 },
     Slice { base: u32, start: u32, end: u32 },
     Iterate { base: u32 },
     Comma { left: u32, right: u32 },
+    /// A builder; `NONE` is the empty array.
+    Array { inner: u32 },
+    /// A builder over the `len` entries from `first` of `Program::entries` (§5.4).
+    Object { first: u32, len: u32 },
 }
 
-/// A parsed filter: the arena and its root, node 0 being the implicit input (`.`).
+/// One object entry: the filter that gives its key and the one that gives its value (§5.4).
+#[derive(Clone, Copy)]
+pub(crate) struct Entry {
+    pub(crate) key: u32,
+    pub(crate) value: u32,
+    /// The entry this one follows in the same object, NONE at the first.
+    pub(crate) prior: u32,
+}
+
+/// A parsed filter: the node arena, the object entries and the root, node 0 being the implicit input.
 pub(crate) struct Program {
     pub(crate) nodes: KVec<Node>,
+    pub(crate) entries: KVec<Entry>,
     pub(crate) root: u32,
 }
 
@@ -359,6 +374,7 @@ struct Parser<'a> {
     cur: Token,
     ahead: Token,
     nodes: KVec<Node>,
+    entries: KVec<Entry>,
     frames: KVec<Frame>,
 }
 
@@ -367,7 +383,8 @@ impl<'a> Parser<'a> {
         let mut nodes = KVec::new_in(values.budget());
         nodes.try_push(Node::Identity)?;
         let frames = KVec::new_in(values.budget());
-        Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), ahead: Token::eof(), nodes, frames })
+        let entries = KVec::new_in(values.budget());
+        Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), ahead: Token::eof(), nodes, entries, frames })
     }
 
     fn node(&mut self, node: Node) -> Result<u32, QueryFail> {
@@ -566,7 +583,7 @@ impl<'a> Parser<'a> {
                 }
                 Tok::Eof if self.frames.as_slice().is_empty() => {
                     let root = self.comma(left, cur)?;
-                    return Ok(Program { nodes: self.nodes, root });
+                    return Ok(Program { nodes: self.nodes, entries: self.entries, root });
                 }
                 Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
                     let frame = self.pop(values)?;

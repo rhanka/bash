@@ -498,6 +498,7 @@ impl Eval {
                 Node::Identity => self.emit(input)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
+                Node::Empty => self.phase(DONE),
                 Node::Comma { left, right } => {
                     if phase == 0 {
                         self.spawn(left, input)?;
@@ -565,6 +566,35 @@ impl Eval {
                         at += 1;
                     }
                     self.phase(1);
+                }
+                Node::Array { inner } => {
+                    if phase == 0 && inner != NONE {
+                        self.spawn(inner, input)?;
+                        continue;
+                    }
+                    let out = values.try_array()?;
+                    let mut at = 0;
+                    while at < self.last_len() {
+                        let Some(value) = self.last(at) else { break };
+                        meter.member(true, at)?;
+                        values.try_push(out, value)?;
+                        at += 1;
+                    }
+                    self.emit(Value::Array(out))?;
+                }
+                Node::Object { first, len } => {
+                    let pairs = (len as usize).saturating_mul(2);
+                    if (self.current.j as usize) < pairs {
+                        let at = (first as usize).saturating_add(self.current.j / 2);
+                        let Some(entry) = prog.entries.as_slice().get(at).copied() else { self.phase(DONE); continue };
+                        let node = if self.current.j % 2 == 0 { entry.key } else { entry.value };
+                        self.current.j = self.current.j.saturating_add(1);
+                        self.phase(0);
+                        self.spawn(node, input)?;
+                        continue;
+                    }
+                    self.product(len, values, meter)?;
+                    self.phase(DONE);
                 }
                 Node::Slice { base, start, end } => {
                     if phase == 0 {
