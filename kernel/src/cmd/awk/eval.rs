@@ -1505,4 +1505,73 @@ mod tests {
         }
         Ok(())
     }
+
+    struct YieldRunner { polls: u64, yields: u64 }
+    impl Runner for YieldRunner {
+        fn work(&mut self, _: u64) -> Res<()> { Ok(()) }
+        fn cov(&mut self, _: &str) -> Res<()> { Ok(()) }
+        fn poll_yield(&mut self) -> bool {
+            self.polls += 1;
+            if self.polls % 7 == 0 { self.yields += 1; true } else { false }
+        }
+    }
+
+    fn parse_test_prog(budget: &Budget, src: &[u8]) -> Result<Program, &'static str> {
+        let caps = super::super::Caps::roomy();
+        let mut prog = Program::empty(budget);
+        super::super::parse_program(src, budget, &caps, &mut prog, &mut |_| Ok(()))
+            .map_err(|_| "parse")?;
+        Ok(prog)
+    }
+
+    #[test]
+    fn pump_suspends_inside_loops_snapshot_and_delete() -> Result<(), &'static str> {
+        let cases: &[(&[u8], &[u8], u64)] = &[
+            (b"BEGIN { for(i=0;i<100000;i++); print i }", b"100000\n", 1000),
+            (b"BEGIN { for(j=0;j<1000;j++) a[j]=j; s=0; for(k in a) s+=a[k]; delete a; print s, (\"0\" in a) }", b"499500 0\n", 50),
+        ];
+        for &(src, want, min_yields) in cases {
+            let budget = crate::mem::Budget::root(crate::mem::LimitId::HEADROOM, 1 << 30).map_err(|_| "budget")?;
+            let prog = parse_test_prog(&budget, src)?;
+            let env = Env::new_in(&budget);
+            let mut st = State::idle(&budget);
+            st.init(&prog, &[], &env, RunLimits::default()).map_err(|_| "init")?;
+            let mut runner = YieldRunner { polls: 0, yields: 0 };
+            let mut guard = 0u64;
+            loop {
+                guard += 1;
+                if guard > 20_000_000 { return Err("pump did not finish"); }
+                match st.run_blocks(&prog, prog.begins.as_slice(), &mut runner, false).map_err(|_| "run")? {
+                    RunOut::Done => break,
+                    RunOut::Yield => {}
+                }
+            }
+            if st.out.as_slice() != want { return Err("unexpected output"); }
+            if runner.yields <= min_yields { return Err("pump barely suspended inside the operations"); }
+            if !st.ctrl.is_empty() { return Err("control stack not empty after completion"); }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn counter_overwrite_keeps_the_string_pool_bounded() -> Result<(), &'static str> {
+        let budget = crate::mem::Budget::root(crate::mem::LimitId::HEADROOM, 1 << 30).map_err(|_| "budget")?;
+        let prog = parse_test_prog(&budget, b"{ NR=$1; FNR=$1 }")?;
+        let env = Env::new_in(&budget);
+        let mut st = State::idle(&budget);
+        st.init(&prog, &[], &env, RunLimits::default()).map_err(|_| "init")?;
+        let mut noop = NoopRunner;
+        let line = [b'x'; 200];
+        for name in [b"a".as_slice(), b"b".as_slice()] {
+            st.set_filename(name).map_err(|_| "filename")?;
+            for _ in 0..5000 {
+                let mut out = st.step_record(&prog, &line, &mut noop, false).map_err(|_| "record")?;
+                while matches!(out, RunOut::Yield) {
+                    out = st.resume_record(&prog, &mut noop, false).map_err(|_| "resume")?;
+                }
+            }
+        }
+        if st.str_pool.len() > 64 { return Err("string pool grew over counter overwrites"); }
+        Ok(())
+    }
 }
