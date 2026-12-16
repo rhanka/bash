@@ -1,0 +1,65 @@
+{
+  "capture": {
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s7/30-find-help-roots-and-trace",
+  "steps": [
+    {
+      "script": "ln -s dir link"
+    },
+    {
+      "script": "find --help"
+    },
+    {
+      "script": "find"
+    },
+    {
+      "script": "find . -maxdepth 0"
+    },
+    {
+      "script": "find \"\""
+    },
+    {
+      "script": "find / -maxdepth 0"
+    },
+    {
+      "script": "find // -maxdepth 0"
+    },
+    {
+      "script": "find dir/"
+    },
+    {
+      "script": "find dir//"
+    },
+    {
+      "script": "find dir// -maxdepth 0 -name \"dir/\""
+    },
+    {
+      "script": "find missing; echo \"m=$?\""
+    },
+    {
+      "script": "find missing dir -maxdepth 0; echo \"x=$?\""
+    },
+    {
+      "script": "find dir a"
+    }
+  ],
+  "tags": [
+    "s7",
+    "find"
+  ],
+  "title": "find help, default/empty/root/one and two trailing slashes, missing roots, multiple paths and trace"
+}

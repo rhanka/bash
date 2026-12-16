@@ -190,6 +190,17 @@ impl CmdCtx<'_> {
     ) -> Result<(), Fail> {
         self.fiber.emit_find_trace(raw_search_path, start_ns, end_ns, stats)
     }
+    /// The `find` frame variant of `emit_find_trace`: the path is the walk's display root, kept
+    /// verbatim (§5.3).
+    pub(crate) fn emit_find_trace_exact(
+        &mut self,
+        search_path: &[u8],
+        start_ns: u64,
+        end_ns: u64,
+        stats: &FindTraceStats,
+    ) -> Result<(), Fail> {
+        self.fiber.emit_find_trace_exact(search_path, start_ns, end_ns, stats)
+    }
 }
 
 // ------------------------------------------------------------------------------------- VfsAccess
@@ -738,7 +749,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 374);
+        assert_eq!(COVERAGE_FEATURES.len(), 382);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
