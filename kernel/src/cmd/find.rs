@@ -244,6 +244,84 @@ fn depth_value(v: &[u8]) -> Option<u32> {
     Some(n)
 }
 
+/// The largest numeric bound the oracle accepts for `-size`/`-mtime`: 2^53-1 (§5.2 cases 36-37).
+const NUM_MAX: u128 = 9_007_199_254_740_991;
+
+/// Parses `[+-]digits` within `NUM_MAX` into (relation, value): relation -1/0/1 for `-`/none/`+`.
+fn signed_num(v: &[u8]) -> Option<(i8, u64)> {
+    let (rel, digits) = match v.first() {
+        Some(b'-') => (-1, v.get(1..).unwrap_or(b"")),
+        Some(b'+') => (1, v.get(1..).unwrap_or(b"")),
+        _ => (0, v),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut n: u128 = 0;
+    for &c in digits {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        n = n * 10 + u128::from(c - b'0');
+        if n > NUM_MAX {
+            return None;
+        }
+    }
+    Some((rel, n as u64))
+}
+
+/// Parses a `-size` operand `[+-]N[c|k|M|G|b]` of §5.2; the unit class drives the exact form.
+fn size_spec(v: &[u8]) -> Option<SizeSpec> {
+    let (rel, rest) = match v.first() {
+        Some(b'-') => (-1, v.get(1..).unwrap_or(b"")),
+        Some(b'+') => (1, v.get(1..).unwrap_or(b"")),
+        _ => (0, v),
+    };
+    let split = rest.iter().position(|c| !c.is_ascii_digit()).unwrap_or(rest.len());
+    let digits = rest.get(..split).unwrap_or(b"");
+    let (unit, cls) = match rest.get(split..) {
+        None => (512, 1),
+        Some(suf) if suf.len() == 1 => match suf[0] {
+            b'c' => (1, 0),
+            b'b' => (512, 1),
+            b'k' => (1024, 2),
+            b'M' => (1 << 20, 2),
+            b'G' => (1 << 30, 2),
+            _ => return None,
+        },
+        Some(_) => return None,
+    };
+    let (_, n) = signed_num(digits)?;
+    Some(SizeSpec { n, unit, rel, cls })
+}
+
+/// Parses a `-mtime` operand `[+-]N` of §5.2.
+fn mtime_spec(v: &[u8]) -> Option<MtimeSpec> {
+    let (rel, n) = signed_num(v)?;
+    Some(MtimeSpec { n, rel })
+}
+
+/// Parses a `-perm` operand `[MODE|-MODE|/MODE]` of §5.2 into its packed aux word: the kind
+/// (0 exact, 1 all, 2 any) above the mode, which is one to four octal digits (up to `07777`).
+fn perm_spec(v: &[u8]) -> Option<u32> {
+    let (kind, mode) = match v.first() {
+        Some(b'-') => (1, v.get(1..).unwrap_or(b"")),
+        Some(b'/') => (2, v.get(1..).unwrap_or(b"")),
+        _ => (0, v),
+    };
+    if mode.is_empty() || mode.len() > 4 {
+        return None;
+    }
+    let mut m = 0u32;
+    for &c in mode {
+        if !(b'0'..=b'7').contains(&c) {
+            return None;
+        }
+        m = m * 8 + u32::from(c - b'0');
+    }
+    Some((kind << 12) | m)
+}
+
 /// Writes a `find: <pre><arg><post>` diagnostic line and reports that the scan stopped.
 fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bool, Fail> {
     support::write_stderr_parts(ctx, &[b"find: ", pre, arg, post, b"\n"])?;
@@ -722,6 +800,24 @@ impl Find {
                 Ok(index)
             }
             Err(GlobError::Mem(err)) => Err(err.into()),
+            Err(_) => Ok(NO_GLOB),
+        }
+    }
+
+    /// Compiles one `-regex`/`-iregex` pattern on the shared extended engine; a syntax error
+    /// keeps `NO_GLOB` and never matches, while an engine cap fails loudly (§5.2).
+    fn push_regex(&mut self, ctx: &CmdCtx<'_>, pattern: &[u8], nocase: bool) -> Result<u32, Fail> {
+        use crate::regex::{CompileLimits, CompiledRegex, RegexError, RegexFlags, RegexMode};
+        let b = ctx.live_budget().clone();
+        let flags = RegexFlags { ignore_case: nocase, ..RegexFlags::default() };
+        match CompiledRegex::compile(pattern, RegexMode::Extended, flags, CompileLimits::default(), &b) {
+            Ok(re) => {
+                let index = self.regexes.len() as u32;
+                self.regexes.try_push(re)?;
+                Ok(index)
+            }
+            Err(RegexError::Mem(e)) => Err(e.into()),
+            Err(RegexError::CompileCap(_)) => Err(Fail::Work),
             Err(_) => Ok(NO_GLOB),
         }
     }
