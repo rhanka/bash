@@ -705,6 +705,8 @@ impl State {
             if cx.run_block(s, c as u16).is_err() { return Err(fail); }
             if cx.err_code != 0 || cx.exiting { break; }
         }
+        // Phase-local signals never cross the phase boundary (B4).
+        cx.st.next_rec = false; cx.st.next_file = false;
         Ok(())
     }
     #[inline(never)]
