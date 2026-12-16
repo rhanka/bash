@@ -1,29 +1,33 @@
 //! Query evaluation (L15a-1 §5.4): one continuation stack over the node arena. A selector materialises
-//! the base stream it needs in its own frame, so no filter or value depth reaches the Rust stack and
-//! every result stays a value ID of the one pool. S3a evaluates the selectors that take no key of their
-//! own; S3b adds the index and the slice, whose key and bounds are streams.
+//! the child streams it needs in its own frame, so no filter or value depth reaches the Rust stack and
+//! every result stays a value ID of the one pool.
 use super::json::build;
 use super::query::{Node, Program};
 use super::render::{Style, Writer};
-use super::value::{TextId, Value, Values};
+use super::value::{scalar, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
 /// The phase of a frame whose value is complete.
 const DONE: u8 = 255;
 
-/// One node being evaluated: its input, the child stream it collected, and the values it builds.
+/// One node being evaluated: its input, the child streams it collected, and the value it builds.
 struct Frame {
     node: u32,
     input: Value,
     phase: u8,
+    cur: Value,
+    start: f64,
+    i: usize,
+    j: usize,
     lists: KVec<KVec<Value>>,
     acc: KVec<Value>,
 }
 
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
-        Frame { node, input, phase: 0, lists: KVec::new_in(budget), acc: KVec::new_in(budget) }
+        let lists = KVec::new_in(budget);
+        Frame { node, input, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, lists, acc: KVec::new_in(budget) }
     }
 }
 
@@ -34,7 +38,62 @@ pub(crate) struct Eval {
     budget: Budget,
     items: KVec<Value>,
     keys: KVec<TextId>,
+    text: KVec<u8>,
     chunks: KChunks,
+}
+
+/// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
+/// base cannot carry.
+fn get(values: &Values, base: Value, index: Value) -> Value {
+    match (base, index) {
+        (Value::Object(id), Value::Text(key)) => values.object_get(id, key).unwrap_or(Value::Null),
+        (Value::Array(id), Value::Num(num)) => element(values.array(id), num).unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+/// The element `num` names, negatives from the end, past either end nothing.
+fn element(items: &[Value], num: f64) -> Option<Value> {
+    let at = num.trunc();
+    let len = items.len() as f64;
+    let at = if at < 0.0 { at + len } else { at };
+    if !at.is_finite() || at < 0.0 || at >= len {
+        return None;
+    }
+    items.get(at as usize).copied()
+}
+
+/// An explicit slice bound as a number: null and false are 0, true is 1, a numeric string is its value
+/// and anything else has no offset (§5.4).
+fn bound(values: &Values, value: Value) -> f64 {
+    match value {
+        Value::Num(num) if !num.is_nan() => num,
+        Value::Bool(true) => 1.0,
+        Value::Text(id) => crate::num::parse_f64_strict(values.text(id)).unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+/// The half-open window `[start, end)` of `len` units: a negative start gains the length before it is
+/// floored, a negative stop never does, the stop is ceiled and both clamp into the collection (§5.4).
+fn span(start: f64, end: f64, len: usize) -> (usize, usize) {
+    let full = len as f64;
+    let low = start.floor();
+    let low = if low < 0.0 { low + full } else { low };
+    let high = end.ceil();
+    let high = if high < 0.0 { high + full } else { high };
+    let from = clamp(low, full);
+    (from, clamp(high, full).max(from))
+}
+
+fn clamp(at: f64, len: f64) -> usize {
+    if at.is_nan() || at <= 0.0 {
+        0
+    } else if at >= len {
+        len as usize
+    } else {
+        at as usize
+    }
 }
 
 /// The jq kind name a diagnostic spells.
@@ -49,6 +108,38 @@ fn kind(value: Value) -> &'static [u8] {
     }
 }
 
+/// The code unit at `index` of the scalar `cp` (one unit, or half of a pair).
+fn unit_of(cp: u32, index: usize) -> u32 {
+    if cp < 0x10000 {
+        return cp;
+    }
+    if index == 0 {
+        0xD800 + ((cp - 0x10000) >> 10)
+    } else {
+        0xDC00 + ((cp - 0x10000) & 0x3FF)
+    }
+}
+
+/// One code unit appended in WTF-8, so an isolated surrogate survives a slice (§4.1).
+fn put_unit(unit: u32, out: &mut KVec<u8>) -> Result<(), QueryFail> {
+    let bytes = if unit < 0x80 {
+        [unit as u8, 0, 0]
+    } else if unit < 0x800 {
+        [0xC0 | (unit >> 6) as u8, 0x80 | (unit & 0x3F) as u8, 0]
+    } else {
+        [0xE0 | (unit >> 12) as u8, 0x80 | ((unit >> 6) & 0x3F) as u8, 0x80 | (unit & 0x3F) as u8]
+    };
+    let len = if unit < 0x80 {
+        1
+    } else if unit < 0x800 {
+        2
+    } else {
+        3
+    };
+    out.try_extend_from_slice(bytes.get(..len).unwrap_or_default())?;
+    Ok(())
+}
+
 impl Eval {
     pub(crate) fn new(budget: &Budget) -> Eval {
         Eval {
@@ -57,9 +148,11 @@ impl Eval {
             budget: budget.clone(),
             items: KVec::new_in(budget),
             keys: KVec::new_in(budget),
+            text: KVec::new_in(budget),
             chunks: KChunks::new_in(budget),
         }
     }
+
 
     fn len(&self, which: usize) -> usize {
         self.current.lists.as_slice().get(which).map_or(0, KVec::len)
@@ -67,6 +160,14 @@ impl Eval {
 
     fn get(&self, which: usize, at: usize) -> Option<Value> {
         self.current.lists.as_slice().get(which).and_then(|l| l.as_slice().get(at)).copied()
+    }
+
+    fn last_len(&self) -> usize {
+        self.current.lists.as_slice().last().map_or(0, KVec::len)
+    }
+
+    fn last(&self, at: usize) -> Option<Value> {
+        self.current.lists.as_slice().last().and_then(|l| l.as_slice().get(at)).copied()
     }
 
     fn acc(&mut self, value: Value) -> Result<(), QueryFail> {
@@ -78,9 +179,21 @@ impl Eval {
         self.current.phase = phase;
     }
 
+    fn cut(&mut self, keep: usize) {
+        self.current.lists.truncate(keep);
+    }
+
     fn emit(&mut self, value: Value) -> Result<(), QueryFail> {
         self.acc(value)?;
         self.phase(DONE);
+        Ok(())
+    }
+
+    /// Moves the child stream just completed into the accumulating result.
+    fn absorb(&mut self) -> Result<(), QueryFail> {
+        if let Some(list) = self.current.lists.pop() {
+            self.current.acc.try_extend_from_slice(list.as_slice())?;
+        }
         Ok(())
     }
 
@@ -167,6 +280,76 @@ impl Eval {
         })
     }
 
+    /// `BASE[START:END]` on arrays and text (§5.4): unit offsets, clamping and the scalar failure.
+    fn slice(&mut self, values: &mut Values, base: Value, start: f64, end: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
+        match base {
+            Value::Null => Ok(Value::Null),
+            Value::Array(id) => {
+                let (a, b) = span(start, end, values.array(id).len());
+                self.items.clear();
+                self.items.try_extend_from_slice(values.array(id).get(a..b).unwrap_or(&[]))?;
+                let out = values.try_array()?;
+                let mut at = 0;
+                while at < self.items.len() {
+                    meter.iteration()?;
+                    if let Some(item) = self.items.as_slice().get(at) {
+                        values.try_push(out, *item)?;
+                    }
+                    at += 1;
+                }
+                Ok(Value::Array(out))
+            }
+            Value::Text(id) => {
+                let (a, b) = span(start, end, values.units(id));
+                meter.charge((b - a) as u64)?;
+                self.text.clear();
+                let (mut unit, mut at) = (0, 0);
+                let bytes = values.text(id);
+                while at < bytes.len() && unit < b {
+                    let (cp, len) = scalar(bytes, at);
+                    let width = if cp >= 0x10000 { 2 } else { 1 };
+                    let (from, to) = (unit, unit + width);
+                    let piece = bytes.get(at..at.saturating_add(len)).unwrap_or(&[]);
+                    at = at.saturating_add(len);
+                    unit = to;
+                    if to <= a {
+                        continue;
+                    }
+                    if from >= b {
+                        break;
+                    }
+                    if from >= a && to <= b {
+                        self.text.try_extend_from_slice(piece)?;
+                        continue;
+                    }
+                    let mut index = from.max(a);
+                    while index < to.min(b) {
+                        put_unit(unit_of(cp, index - from), &mut self.text)?;
+                        index += 1;
+                    }
+                }
+                Ok(Value::Text(values.try_text(self.text.as_slice(), (b - a) as u32)?))
+            }
+            other => Err(self.slice_error(values, other, meter)),
+        }
+    }
+
+    /// `Cannot slice <kind> (<compact value>)`.
+    fn slice_error(&mut self, values: &Values, base: Value, meter: &mut Meter) -> QueryFail {
+        let shown = match self.compact(values, base, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Cannot slice ")?;
+            p.bytes(kind(base))?;
+            p.bytes(b" (")?;
+            p.bytes(shown.as_slice())?;
+            p.bytes(b")")
+        })
+    }
+
     /// `string ("a") cannot be negated` (§5.4): a sign refuses a string operand and no other kind.
     fn neg_error(&mut self, values: &Values, value: Value, meter: &mut Meter) -> QueryFail {
         let shown = match self.compact(values, value, meter) {
@@ -198,7 +381,6 @@ impl Eval {
         }
         Ok(out)
     }
-
     /// Every result of `root` on `input`, in order, through the explicit stack.
     pub(crate) fn run(
         &mut self,
@@ -227,6 +409,18 @@ impl Eval {
                 Node::Identity => self.emit(input)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
+                Node::Comma { left, right } => {
+                    if phase == 0 {
+                        self.spawn(left, input)?;
+                        continue;
+                    }
+                    self.absorb()?;
+                    if phase == 1 {
+                        self.spawn(right, input)?;
+                        continue;
+                    }
+                    self.phase(DONE);
+                }
                 Node::Field { base, name } => {
                     if phase == 0 {
                         self.spawn(base, input)?;
@@ -265,7 +459,81 @@ impl Eval {
                     }
                     self.phase(DONE);
                 }
+                Node::Index { base, index } => {
+                    if phase == 0 {
+                        self.spawn(base, input)?;
+                        continue;
+                    }
+                    if phase == 1 {
+                        let at = self.current.i;
+                        if at >= self.len(0) {
+                            self.phase(DONE);
+                            continue;
+                        }
+                        let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
+                        self.current.cur = value;
+                        self.current.i = at.saturating_add(1);
+                        self.cut(1);
+                        self.spawn(index, value)?;
+                        continue;
+                    }
+                    let base = self.current.cur;
+                    let mut at = 0;
+                    while at < self.last_len() {
+                        if let Some(index) = self.last(at) {
+                            let value = get(values, base, index);
+                            self.acc(value)?;
+                        }
+                        at += 1;
+                    }
+                    self.phase(1);
+                }
+                Node::Slice { base, start, end } => {
+                    if phase == 0 {
+                        self.spawn(base, input)?;
+                        continue;
+                    }
+                    if phase == 1 {
+                        let at = self.current.i;
+                        if at >= self.len(0) {
+                            self.phase(DONE);
+                            continue;
+                        }
+                        let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
+                        self.current.cur = value;
+                        self.current.i = at.saturating_add(1);
+                        self.cut(1);
+                        self.spawn(start, input)?;
+                        continue;
+                    }
+                    if phase == 2 {
+                        let at = self.current.j;
+                        if at >= self.len(1) {
+                            self.current.start = 0.0;
+                            self.phase(1);
+                            continue;
+                        }
+                        let Some(value) = self.get(1, at) else { self.phase(1); continue };
+                        self.current.start = bound(values, value);
+                        self.cut(2);
+                        self.spawn(end, input)?;
+                        continue;
+                    }
+                    let (base, low, at) = (self.current.cur, self.current.start, self.current.j);
+                    let mut k = 0;
+                    while k < self.last_len() {
+                        let high = self.last(k).map_or(0.0, |value| bound(values, value));
+                        let value = self.slice(values, base, low, high, meter)?;
+                        self.acc(value)?;
+                        k += 1;
+                    }
+                    self.current.start = low;
+                    self.current.j = at.saturating_add(1);
+                    self.cut(2);
+                    self.phase(2);
+                }
             }
         }
     }
 }
+

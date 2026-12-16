@@ -12,7 +12,10 @@ pub(crate) enum Node {
     Recurse,
     Literal(Value),
     Field { base: u32, name: TextId },
+    Index { base: u32, index: u32 },
+    Slice { base: u32, start: u32, end: u32 },
     Iterate { base: u32 },
+    Comma { left: u32, right: u32 },
     Neg { base: u32 },
 }
 
@@ -122,6 +125,7 @@ impl<'a> Lexer<'a> {
             self.gap = true;
         }
     }
+
 
     /// One punctuation token, or the kind the byte spells.
     fn punct(&mut self, b: u8) -> Option<Tok> {
@@ -264,11 +268,15 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// One open group of the parser: the token that opened it, its base node and the signs its level read.
+/// One open group of the parser: the value the enclosing level had accumulated, and, for an index, the
+/// base node, the start bound a `:` introduced, and whether it did, plus the signs its level read.
 #[derive(Clone, Copy)]
 struct Frame {
     open: Tok,
     base: u32,
+    start: u32,
+    left: u32,
+    colon: bool,
     signs: u32,
 }
 
@@ -295,6 +303,19 @@ impl<'a> Parser<'a> {
         Ok(id)
     }
 
+    /// A number node, created on demand for an omitted slice bound.
+    fn literal(&mut self, num: f64) -> Result<u32, QueryFail> {
+        self.node(Node::Literal(Value::Num(num)))
+    }
+
+    /// Folds a parsed expression with the comma chain its level accumulated.
+    fn comma(&mut self, left: u32, right: u32) -> Result<u32, QueryFail> {
+        match left {
+            NONE => Ok(right),
+            prev => self.node(Node::Comma { left: prev, right }),
+        }
+    }
+
     fn advance(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         (self.cur, self.ahead) = (self.ahead, self.lex.next(values, meter)?);
         Ok(())
@@ -302,12 +323,40 @@ impl<'a> Parser<'a> {
 
     fn top(&self) -> Option<Frame> { self.frames.as_slice().last().copied() }
 
+    /// The innermost group when it is an index, which is what makes `]` and `:` its punctuation.
+    fn index_top(&self) -> Option<Frame> {
+        self.top().filter(|f| f.base != NONE)
+    }
+
+    /// Opens the stop bound of the innermost index with the start node parsed so far.
+    fn open_colon(&mut self, start: u32) {
+        if let Some(frame) = self.frames.as_mut_slice().last_mut() {
+            frame.start = start;
+            frame.colon = true;
+        }
+    }
+
     /// Opens a group: the signs the interrupted level read wait in the frame until it closes.
     fn push(&mut self, mut frame: Frame, meter: &mut Meter) -> Result<(), QueryFail> {
         meter.parse_depth(self.frames.len() as u64 + 1)?;
         frame.signs = core::mem::take(&mut self.signs);
         self.frames.try_push(frame)?;
         Ok(())
+    }
+
+
+    /// The node an index frame closes with: iteration, one index, or a slice whose omitted bound is a
+    /// literal (0 for a start, an unbounded stop).
+    fn close_index(&mut self, frame: Frame, end: u32) -> Result<u32, QueryFail> {
+        if !frame.colon {
+            return match end {
+                NONE => self.node(Node::Iterate { base: frame.base }),
+                index => self.node(Node::Index { base: frame.base, index }),
+            };
+        }
+        let start = if frame.start == NONE { self.literal(0.0)? } else { frame.start };
+        let end = if end == NONE { self.literal(f64::INFINITY)? } else { end };
+        self.node(Node::Slice { base: frame.base, start, end })
     }
 
     /// The name a token spells after a `.`: only an adjacent name or string is a field (§5.3).
@@ -362,7 +411,7 @@ impl<'a> Parser<'a> {
     fn program(mut self, values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
         self.cur = self.lex.next(values, meter)?;
         self.ahead = self.lex.next(values, meter)?;
-        let mut cur = NONE;
+        let (mut cur, mut left) = (NONE, NONE);
         loop {
             let token = self.cur;
             let ready = cur != NONE;
@@ -372,13 +421,18 @@ impl<'a> Parser<'a> {
                     cur = self.node(Node::Neg { base: cur })?;
                 }
             }
-            if token.kind == Tok::BracketEnd && self.top().is_some_and(|f| f.open == Tok::Bracket) {
-                if ready {
-                    // The key of a bracket is S3b: refuse it instead of reading it as an iteration.
-                    return Err(self.error(token, values));
-                }
+            if token.kind == Tok::Colon && self.index_top().is_some_and(|f| !f.colon) {
+                let start = if ready { self.comma(left, cur)? } else { NONE };
+                self.open_colon(start);
+                (cur, left) = (NONE, NONE);
+                self.advance(values, meter)?;
+                continue;
+            }
+            if token.kind == Tok::BracketEnd && self.index_top().is_some() {
                 let frame = self.pop(values)?;
-                cur = self.node(Node::Iterate { base: frame.base })?;
+                let end = if ready { self.comma(left, cur)? } else { NONE };
+                cur = self.close_index(frame, end)?;
+                left = frame.left;
                 self.advance(values, meter)?;
                 continue;
             }
@@ -403,7 +457,8 @@ impl<'a> Parser<'a> {
                         cur = self.node(Node::Literal(value))?;
                     }
                     Tok::Open => {
-                        self.push(Frame { open: Tok::Open, base: NONE, signs: 0 }, meter)?;
+                        self.push(Frame { open: Tok::Open, base: NONE, start: NONE, left, colon: false, signs: 0 }, meter)?;
+                        left = NONE;
                         self.advance(values, meter)?;
                         continue;
                     }
@@ -422,6 +477,11 @@ impl<'a> Parser<'a> {
                 continue;
             }
             match token.kind {
+                Tok::Comma => {
+                    left = self.comma(left, cur)?;
+                    cur = NONE;
+                    self.advance(values, meter)?;
+                }
                 Tok::Dot => {
                     let Some(name) = self.name_after(self.ahead) else { return Err(self.error(token, values)) };
                     self.advance(values, meter)?;
@@ -429,8 +489,8 @@ impl<'a> Parser<'a> {
                     self.advance(values, meter)?;
                 }
                 Tok::Bracket => {
-                    self.push(Frame { open: Tok::Bracket, base: cur, signs: 0 }, meter)?;
-                    cur = NONE;
+                    self.push(Frame { open: Tok::Bracket, base: cur, start: NONE, left, colon: false, signs: 0 }, meter)?;
+                    (cur, left) = (NONE, NONE);
                     self.advance(values, meter)?;
                 }
                 // S5 owns every operator: parse the right term so the diagnostic points where the
@@ -443,10 +503,13 @@ impl<'a> Parser<'a> {
                     return Err(self.error(token, values));
                 }
                 Tok::Eof if self.frames.as_slice().is_empty() => {
-                    return Ok(Program { nodes: self.nodes, root: cur });
+                    let root = self.comma(left, cur)?;
+                    return Ok(Program { nodes: self.nodes, root });
                 }
                 Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
-                    self.pop(values)?;
+                    let frame = self.pop(values)?;
+                    cur = self.comma(left, cur)?;
+                    left = frame.left;
                     self.advance(values, meter)?;
                 }
                 _ => return Err(self.expected(token, values)),

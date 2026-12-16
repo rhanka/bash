@@ -1,6 +1,5 @@
-//! Native proof of S1, S2 and S3a: the recorded oracle cases replayed through the decoder, the writer,
-//! the query lexer and parser, the value model, the selectors that take no key, the renderer styles and
-//! the typed limits of §7.
+//! Native proof of S1 and S2: the recorded oracle cases replayed through the decoder and the writer,
+//! the value model, the single-root mode, the renderer styles and the typed limits of §7.
 use super::value::{text_cmp, Value, Values};
 use super::{parse, Caps, Eval, JsonMode, Meter, Next, QueryFail, Reader, Style, Writer};
 use crate::fiber::Fail;
@@ -504,7 +503,7 @@ fn render_limits_are_typed() -> T {
     Ok(())
 }
 
-/// The S3a recorded cases: the query grammar, the dot fields and the traversal orders.
+/// The S3 recorded cases: the query grammar, the selector rules and the iteration orders.
 const S3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s3");
 
 /// One recorded `jq` script as a shell word list: single quotes group, spaces separate.
@@ -567,6 +566,8 @@ fn recorded_query_cases_replay() -> T {
     for case in [
         "06-grammar-and-error-offsets",
         "07-dot-fields-and-bases",
+        "08-index-values-and-context",
+        "09-slice-bounds-and-units",
         "10-iterate-and-recurse",
         "11-signs-and-escaped-scalars",
     ] {
@@ -623,14 +624,21 @@ fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
 }
 
 #[test]
-fn query_fields_and_traversal() -> T {
+fn query_selectors_and_slices() -> T {
     ok(query_of(b"5", b".a") == Err(b"Cannot index number with string \"a\"".to_vec()), "field on a number")?;
     ok(query_of(b"[[1]]", b".a") == Err(b"Cannot index array with string \"a\"".to_vec()), "field on an array")?;
-    ok(query_of(b"{\"a\":{\"b\":[1,2]}}", b".a.b") == Ok(b"[1,2]\n".to_vec()), "field chain")?;
-    ok(query_of(b"{\"a\":[1,2]}", b".a[]") == Ok(b"1\n2\n".to_vec()), "iterate after a field")?;
+    ok(query_of(b"5", b".[\"x\"]") == Ok(b"null\n".to_vec()), "index of a scalar is null")?;
+    ok(query_of(b"[1,2]", b".[true]") == Ok(b"null\n".to_vec()), "boolean index of an array is null")?;
+    ok(query_of(b"[7,8,9]", b".[-9]") == Ok(b"null\n".to_vec()), "past the end is null")?;
+    ok(query_of(b"[7,8,9]", b".[2.9]") == Ok(b"9\n".to_vec()), "index truncates")?;
+    ok(query_of(b"[0,1,2,3]", b".[2:1]") == Ok(b"[]\n".to_vec()), "an inverted slice is empty")?;
+    ok(query_of("\"a\u{1f600}b\"".as_bytes(), b".[2:4]") == Ok(b"\"\\ude00b\"\n".to_vec()), "astral units slice")?;
+    ok(query_of("\"\u{1f600}b\"".as_bytes(), b".[0:1]") == Ok(b"\"\\ud83d\"\n".to_vec()), "a slice cuts the lead half")?;
+    ok(query_of("\"\u{1f600}b\"".as_bytes(), b".[:1]") == Ok(b"\"\\ud83d\"\n".to_vec()), "an omitted start cuts the lead half")?;
+    ok(query_of("\"\u{1f600}b\"".as_bytes(), b".[1:2]") == Ok(b"\"\\ude00\"\n".to_vec()), "a slice cuts the trail half")?;
+    ok(query_of("\"\u{1f600}b\"".as_bytes(), b".[0:2]") == Ok("\"\u{1f600}\"\n".as_bytes().to_vec()), "a whole pair stays whole")?;
     ok(query_of(b"5", b".[]") == Ok(Vec::new()), "iteration of a scalar is empty")?;
     ok(query_of(b"{\"2\":\"a\",\"1\":\"b\"}", b"..") == Ok(b"{\"1\":\"b\",\"2\":\"a\"}\n\"b\"\n\"a\"\n".to_vec()), "preorder")?;
-    ok(query_of(b"[1]", b".[0]") == Err(b"Unexpected token RBRACKET at position 3".to_vec()), "a bracket key is S3b")?;
     ok(query_of(b"1", b"1e+") == Ok(b"null\n".to_vec()), "a malformed exponent is nonfinite")?;
     ok(query_of(b"1", b"# only a comment") == Err(b"Unexpected token EOF at position 16".to_vec()), "comment to EOF")?;
     Ok(())
