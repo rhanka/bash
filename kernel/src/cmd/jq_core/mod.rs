@@ -6,7 +6,7 @@ pub(crate) mod value;
 mod tests;
 
 pub(crate) use json::{JsonMode, Reader};
-pub(crate) use value::{TextId, Value, Values};
+pub(crate) use value::{ArrayId, ObjectId, TextId, Value, Values};
 
 use crate::fiber::{Fail, BYTE_CHUNK};
 use crate::limits::Resolved;
@@ -37,7 +37,7 @@ impl From<MemError> for QueryFail {
     }
 }
 
-/// The limits of one invocation (§7): the rows the decoder charges, bound once per source.
+/// The limits of one invocation (§7).
 #[derive(Clone, Copy)]
 pub(crate) struct Caps {
     pub work: u64,
@@ -60,17 +60,18 @@ impl Caps {
     }
 }
 
-/// Work meter (§7): every charge is reserved before the growth it covers, so a refused charge
-/// leaves no partial member behind.
+/// Work and membership meter (§7): every charge is reserved before the growth it covers, so a
+/// refused charge leaves no partial member behind.
 pub(crate) struct Meter {
     caps: Caps,
     work: u64,
+    elements: u64,
     budget: Budget,
 }
 
 impl Meter {
     pub(crate) fn new(caps: Caps, budget: &Budget) -> Meter {
-        Meter { caps, work: 0, budget: budget.clone() }
+        Meter { caps, work: 0, elements: 0, budget: budget.clone() }
     }
 
     /// Charges `n` bytes scanned or copied, in `BYTE_CHUNK` units.
@@ -78,6 +79,32 @@ impl Meter {
         let chunk = BYTE_CHUNK as u64;
         self.work = self.work.saturating_add(n / chunk + u64::from(n % chunk != 0));
         self.over(self.work, self.caps.work, b"query work", false, "maxWorkUnits")
+    }
+
+    /// Charges one decoded member: `maxQueryElements`, plus `maxArrayElements` for the array whose
+    /// next index would be `len`.
+    pub(crate) fn member(&mut self, array: bool, len: usize) -> Result<(), QueryFail> {
+        self.charge(1)?;
+        let next = self.elements.saturating_add(1);
+        self.over(next, self.caps.elements, b"query input element", false, "maxQueryElements")?;
+        if array {
+            self.over(len as u64 + 1, self.caps.array, b"query array index", false, "maxArrayElements")?;
+        }
+        self.elements = next;
+        Ok(())
+    }
+
+    /// Charges the comparisons of ordering `n` members — `n·⌈log2 n⌉` in the worst case — before the
+    /// sort moves anything, so a crafted object is refused by `maxWorkUnits` instead of running
+    /// invisibly (§7).
+    pub(crate) fn sort(&mut self, n: usize) -> Result<(), QueryFail> {
+        let n = n as u64;
+        self.work = self.work.saturating_add(n.saturating_mul(u64::from(n.max(1).ilog2()) + 1));
+        self.over(self.work, self.caps.work, b"query work", false, "maxWorkUnits")
+    }
+
+    pub(crate) fn depth(&self, levels: u64) -> Result<(), QueryFail> {
+        self.over(levels, self.caps.depth, b"query depth", false, "maxQueryDepth")
     }
 
     pub(crate) fn string(&self, units: u64) -> Result<(), QueryFail> {

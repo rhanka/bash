@@ -1,0 +1,16 @@
+{
+  "env": { "TZ": "UTC" },
+  "id": "l15a1-s1/02-stream-errors",
+  "steps": [
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "01" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "1." },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "1e" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "1-2" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "+1" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "1,2" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "1\nz abc" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "[1}" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "{\"x\":[1" }
+  ],
+  "title": "JSON stream and decimal scanner diagnostics with positions"
+}

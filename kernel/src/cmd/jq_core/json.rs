@@ -1,11 +1,12 @@
-//! JSON decoding (L15a-1 §5.2): source transcoding, the stream scanner and the scalar parser.
-//! A source is scanned into candidate roots: a string at its closing quote, a literal or a number at
-//! the end of its run. Each candidate is parsed with zero-based UTF-16 positions carrying a one-based
-//! line and column, relative to the candidate.
-use super::value::{TextId, Value, Values};
+//! JSON decoding (L15a-1 §5.2): source transcoding, the stream scanner and the iterative parser.
+//! A source is scanned into candidate roots: a container at its balanced closer, a string at its
+//! closing quote, a literal or a number at the end of its run. Each candidate is parsed with an
+//! explicit stack, so nesting never reaches the Rust stack; positions are zero-based UTF-16 offsets
+//! with one-based line and column, relative to the candidate.
+use super::value::{ArrayId, ObjectId, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
 use crate::fiber::Fail;
-use crate::mem::{Budget, KBytes, MemError, MemResult};
+use crate::mem::{Budget, KBytes, KVec, MemError, MemResult};
 
 /// Builds a diagnostic from fixed parts and decimal numbers; no `core::fmt` in the core.
 struct Parts {
@@ -135,6 +136,13 @@ struct Parser<'a> {
     base: usize,
     pos: usize,
     end: usize,
+    stack: KVec<Frame>,
+}
+
+#[derive(Clone, Copy)]
+enum Frame {
+    Array(ArrayId),
+    Object(ObjectId, TextId),
 }
 
 impl Parser<'_> {
@@ -199,6 +207,7 @@ impl Parser<'_> {
         Some(cp)
     }
 
+    /// `Unexpected token '<c>', "<candidate>" is not valid JSON` for a token no value can start with.
     fn string(&mut self, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
         let mut out = KBytes::new_in(values.budget());
         let mut units = 0u64;
@@ -263,6 +272,7 @@ impl Parser<'_> {
         }
     }
 
+    /// Four hexadecimal digits of a `\u` escape, or the position of the first one that is not.
     fn number(&mut self, budget: &Budget) -> Result<f64, QueryFail> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
@@ -304,38 +314,137 @@ impl Parser<'_> {
         }
     }
 
-    fn literal(&mut self, word: &[u8], value: Value, budget: &Budget) -> Result<Value, QueryFail> {
+    /// `"name"` and the `:` after it, leaving the position on the value.
+    fn key(&mut self, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
+        self.ws();
+        if self.peek() != Some(b'"') {
+            let budget = values.budget();
+            return Err(fail_pos(self.src, self.base, self.pos, b"Expected double-quoted property name", budget));
+        }
+        let key = self.string(values, meter)?;
+        self.ws();
+        if self.peek() != Some(b':') {
+            let budget = values.budget();
+            return Err(fail_pos(self.src, self.base, self.pos, b"Expected ':' after property name", budget));
+        }
+        self.pos += 1;
+        Ok(key)
+    }
+
+    fn literal(&mut self, word: &[u8], value: Value, budget: &Budget) -> Result<Option<Value>, QueryFail> {
         if self.src.get(self.pos..self.pos + word.len()) == Some(word) {
             self.pos += word.len();
-            return Ok(value);
+            return Ok(Some(value));
         }
         Err(self.token(budget))
     }
 
-    /// Reads one complete scalar value; the container continuation lands with the container parser.
-    fn open(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Value, QueryFail> {
+    /// Reads the start of a value: `Some` when it is complete, `None` when the member of a container
+    /// it just opened comes next.
+    fn open(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Option<Value>, QueryFail> {
         self.ws();
         let Some(&b) = self.src.get(self.pos) else {
             let budget = values.budget();
             return Err(fail_pos(self.src, self.base, self.pos, b"Unexpected end of JSON input", budget));
         };
         match b {
-            b'"' => Ok(Value::Text(self.string(values, meter)?)),
+            b'[' => {
+                self.pos += 1;
+                meter.depth(self.stack.len() as u64 + 1)?;
+                let id = values.try_array()?;
+                self.ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(Some(Value::Array(id)));
+                }
+                self.stack.try_push(Frame::Array(id))?;
+                Ok(None)
+            }
+            b'{' => {
+                self.pos += 1;
+                meter.depth(self.stack.len() as u64 + 1)?;
+                let id = values.try_object()?;
+                self.ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(Some(Value::Object(id)));
+                }
+                let key = self.key(values, meter)?;
+                self.stack.try_push(Frame::Object(id, key))?;
+                Ok(None)
+            }
+            b'"' => Ok(Some(Value::Text(self.string(values, meter)?))),
             b't' => self.literal(b"true", Value::Bool(true), values.budget()),
             b'f' => self.literal(b"false", Value::Bool(false), values.budget()),
             b'n' => self.literal(b"null", Value::Null, values.budget()),
-            b'-' | b'0'..=b'9' => Ok(Value::Num(self.number(values.budget())?)),
+            b'-' | b'0'..=b'9' => Ok(Some(Value::Num(self.number(values.budget())?))),
             _ => Err(self.token(values.budget())),
         }
     }
 
     fn parse(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Value, QueryFail> {
-        let value = self.open(values, meter)?;
-        if self.pos < self.end {
-            let budget = values.budget();
-            return Err(fail_pos(self.src, self.base, self.pos, b"Unexpected non-whitespace character after JSON", budget));
+        let mut value;
+        'value: loop {
+            match self.open(values, meter)? {
+                Some(v) => value = v,
+                None => continue 'value,
+            }
+            loop {
+                let Some(top) = self.stack.as_slice().last().copied() else {
+                    if self.pos < self.end {
+                        let budget = values.budget();
+                        return Err(fail_pos(self.src, self.base, self.pos, b"Unexpected non-whitespace character after JSON", budget));
+                    }
+                    return Ok(value);
+                };
+                match top {
+                    Frame::Array(id) => {
+                        meter.member(true, values.array(id).len())?;
+                        values.try_push(id, value)?;
+                        self.ws();
+                        match self.peek() {
+                            Some(b',') => {
+                                self.pos += 1;
+                                continue 'value;
+                            }
+                            Some(b']') => {
+                                self.pos += 1;
+                                value = Value::Array(id);
+                                self.stack.pop();
+                            }
+                            _ => {
+                                let budget = values.budget();
+                                return Err(fail_pos(self.src, self.base, self.pos, b"Expected ',' or ']' after array element", budget));
+                            }
+                        }
+                    }
+                    Frame::Object(id, key) => {
+                        meter.member(false, values.object_len(id))?;
+                        values.try_set(id, key, value)?;
+                        self.ws();
+                        match self.peek() {
+                            Some(b',') => {
+                                self.pos += 1;
+                                let next = self.key(values, meter)?;
+                                if let Some(Frame::Object(_, slot)) = self.stack.as_mut_slice().last_mut() {
+                                    *slot = next;
+                                }
+                                continue 'value;
+                            }
+                            Some(b'}') => {
+                                self.pos += 1;
+                                value = Value::Object(id);
+                                self.stack.pop();
+                            }
+                            _ => {
+                                let budget = values.budget();
+                                return Err(fail_pos(self.src, self.base, self.pos, b"Expected ',' or '}' after property value", budget));
+                            }
+                        }
+                    }
+                }
+            }
         }
-        Ok(value)
     }
 }
 
@@ -380,14 +489,14 @@ impl Reader {
         if self.done {
             return Ok(Next::End);
         }
-        let Some((start, end)) = self.candidate(values)? else {
+        let Some((start, end)) = self.candidate(values, meter)? else {
             self.done = true;
             return Ok(Next::End);
         };
         meter.charge((end - start) as u64)?;
         let value = {
             let src = self.src.as_slice();
-            let mut parser = Parser { src, base: start, pos: start, end };
+            let mut parser = Parser { src, base: start, pos: start, end, stack: KVec::new_in(values.budget()) };
             parser.parse(values, meter)?
         };
         self.pos = end;
@@ -403,13 +512,14 @@ impl Reader {
         Ok(Next::Item(value))
     }
 
-    /// The byte range of the next scalar candidate root, or `None` at the end of the source.
-    fn candidate(&mut self, values: &mut Values) -> Result<Option<(usize, usize)>, QueryFail> {
+    /// The byte range of the next candidate root, or `None` at the end of the source.
+    fn candidate(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Option<(usize, usize)>, QueryFail> {
         self.skip_ws();
         let budget = values.budget();
         let start = self.pos;
         let Some(&first) = self.src.as_slice().get(start) else { return Ok(None) };
         match first {
+            b'{' | b'[' => self.balanced(start, budget, meter)?,
             b'"' => self.string_end(),
             b'-' | b'0'..=b'9' => {
                 let run = b"0123456789+-.eE";
@@ -451,6 +561,48 @@ impl Reader {
             }
         }
         self.pos = self.src.len();
+    }
+
+    /// Consumes a container root through its balanced closer, charging depth per opener so an
+    /// unclosed over-deep source reports the typed limit and not the allocator (§7).
+    fn balanced(&mut self, start: usize, budget: &Budget, meter: &mut Meter) -> Result<(), QueryFail> {
+        let mut delims = KVec::new_in(budget);
+        let Some(&open) = self.src.as_slice().get(start) else { return Ok(()) };
+        meter.depth(1)?;
+        delims.try_push(open)?;
+        self.pos = start + 1;
+        loop {
+            let Some(&b) = self.src.as_slice().get(self.pos) else { break };
+            match b {
+                b'"' => self.string_end(),
+                b'{' | b'[' => {
+                    meter.depth(delims.len() as u64 + 1)?;
+                    delims.try_push(b)?;
+                    self.pos += 1;
+                }
+                b'}' | b']' => {
+                    if delims.as_slice().last() != Some(&if b == b'}' { b'{' } else { b'[' }) {
+                        let src = self.src.as_slice();
+                        return Err(fail_src(src, self.pos, b"Mismatched JSON delimiter", budget));
+                    }
+                    delims.pop();
+                    self.pos += 1;
+                    if delims.is_empty() {
+                        return Ok(());
+                    }
+                }
+                _ => self.pos += 1,
+            }
+        }
+        let src = self.src.as_slice();
+        let units = position(src, 0, src.len()).0;
+        Err(build(budget, |p| {
+            p.bytes(b"Unexpected end of JSON input at position ")?;
+            p.number(units)?;
+            p.bytes(b" (unclosed ")?;
+            p.bytes(&[open])?;
+            p.bytes(b")")
+        }))
     }
 
     fn invalid(&self, start: usize, budget: &Budget) -> QueryFail {
