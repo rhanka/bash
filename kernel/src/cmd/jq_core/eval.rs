@@ -102,18 +102,13 @@ impl Eval {
             self.acc(value)?;
             match value {
                 Value::Array(id) => {
-                    let items = values.array(id);
-                    let mut at = items.len();
-                    while at > 0 {
-                        at -= 1;
-                        self.items.try_push(items[at])?;
+                    for item in values.array(id).iter().rev() {
+                        self.items.try_push(*item)?;
                     }
                 }
                 Value::Object(id) => {
-                    values.keys_in_order(id, &mut self.keys)?;
-                    let mut at = self.keys.len();
-                    while at > 0 {
-                        at -= 1;
+                    values.keys_in_order(id, &mut self.keys, meter)?;
+                    for at in (0..self.keys.len()).rev() {
                         if let Some(key) = self.keys.as_slice().get(at).copied() {
                             if let Some(item) = values.object_get(id, key) {
                                 self.items.try_push(item)?;
@@ -130,26 +125,21 @@ impl Eval {
 
     /// `.[]`: the elements of an array in order, the values of an object by key order (§5.4).
     fn members(&mut self, base: Value, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
-        let mut at = 0;
         match base {
             Value::Array(id) => {
-                while at < values.array(id).len() {
+                for item in values.array(id).iter() {
                     meter.iteration()?;
-                    if let Some(item) = values.array(id).get(at) {
-                        self.acc(*item)?;
-                    }
-                    at += 1;
+                    self.acc(*item)?;
                 }
             }
             Value::Object(id) => {
-                values.keys_in_order(id, &mut self.keys)?;
-                while at < self.keys.len() {
+                values.keys_in_order(id, &mut self.keys, meter)?;
+                for at in 0..self.keys.len() {
                     meter.iteration()?;
                     let key = self.keys.as_slice().get(at).copied();
                     if let Some(item) = key.and_then(|key| values.object_get(id, key)) {
                         self.acc(item)?;
                     }
-                    at += 1;
                 }
             }
             _ => {}
@@ -238,12 +228,10 @@ impl Eval {
                         self.spawn(base, input)?;
                         continue;
                     }
-                    let mut at = 0;
-                    while at < self.len(0) {
+                    for at in 0..self.len(0) {
                         let Some(value) = self.get(0, at) else { break };
                         let field = self.field_of(values, value, name, meter)?;
                         self.acc(field)?;
-                        at += 1;
                     }
                     self.phase(DONE);
                 }
@@ -252,11 +240,9 @@ impl Eval {
                         self.spawn(base, input)?;
                         continue;
                     }
-                    let mut at = 0;
-                    while at < self.len(0) {
+                    for at in 0..self.len(0) {
                         let Some(value) = self.get(0, at) else { break };
                         self.members(value, values, meter)?;
-                        at += 1;
                     }
                     self.phase(DONE);
                 }

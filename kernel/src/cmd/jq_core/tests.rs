@@ -509,21 +509,15 @@ const S3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s3");
 
 /// One recorded `jq` script as a shell word list: single quotes group, spaces separate.
 fn jq_words(script: &[u8]) -> Vec<Vec<u8>> {
-    let (mut words, mut word, mut quoted) = (Vec::new(), Vec::new(), false);
+    let (mut words, mut quoted) = (vec![Vec::new()], false);
     for &byte in script {
         match byte {
             b'\'' => quoted = !quoted,
-            b' ' if !quoted => {
-                if !word.is_empty() {
-                    words.push(core::mem::take(&mut word));
-                }
-            }
-            _ => word.push(byte),
+            b' ' if !quoted => words.push(Vec::new()),
+            _ => if let Some(word) = words.last_mut() { word.push(byte) },
         }
     }
-    if !word.is_empty() {
-        words.push(word);
-    }
+    words.retain(|word| !word.is_empty());
     words
 }
 
@@ -549,10 +543,7 @@ fn jq_step(script: &[u8]) -> Result<(Style, Vec<u8>), Bad> {
             return Err(bad(format!("two filters in {}", show(script))));
         }
     }
-    match filter {
-        Some(filter) => Ok((style, filter)),
-        None => Ok((style, Vec::new())),
-    }
+    Ok((style, filter.unwrap_or_default()))
 }
 
 /// Every result of `filter` on the roots of `src`, rendered with `style`.
@@ -620,11 +611,10 @@ fn replay_query(case: &str) -> T {
 
 /// The diagnostic text of one query over `src`, or the bytes it printed.
 fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
-    match query_bytes(src, filter, compact()) {
-        Ok(bytes) => Ok(bytes),
-        Err(QueryFail::Parse(detail)) => Err(detail.as_slice().to_vec()),
-        Err(_) => Err(b"<failure>".to_vec()),
-    }
+    query_bytes(src, filter, compact()).map_err(|fail| match fail {
+        QueryFail::Parse(detail) => detail.as_slice().to_vec(),
+        _ => b"<failure>".to_vec(),
+    })
 }
 
 #[test]
