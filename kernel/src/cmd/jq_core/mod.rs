@@ -3,6 +3,7 @@
 pub(crate) mod json;
 pub(crate) mod value;
 
+pub(crate) use json::{JsonMode, Reader};
 pub(crate) use value::{TextId, Value, Values};
 
 use crate::fiber::{Fail, BYTE_CHUNK};

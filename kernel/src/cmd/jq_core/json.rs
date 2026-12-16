@@ -333,3 +333,146 @@ impl Parser<'_> {
         Ok(value)
     }
 }
+
+/// Whether one source holds a single value or a stream of roots (§4.1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JsonMode {
+    Single,
+    Stream,
+}
+
+pub(crate) struct Reader {
+    src: KBytes,
+    pos: usize,
+    mode: JsonMode,
+    done: bool,
+}
+
+impl Reader {
+    /// Transcodes `raw` (one leading BOM stripped; Latin-1 when it is not valid UTF-8) and prepares
+    /// the scan of one source.
+    pub(crate) fn new(raw: &[u8], mode: JsonMode, budget: &Budget) -> Result<Reader, QueryFail> {
+        let raw = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
+        let mut src = KBytes::new_in(budget);
+        match core::str::from_utf8(raw) {
+            Ok(_) => src.try_extend_from_slice(raw)?,
+            // Latin-1: every byte is one code point, including bytes of an otherwise valid run.
+            Err(_) => {
+                for &b in raw {
+                    if b < 0x80 {
+                        src.try_push(b)?;
+                    } else {
+                        src.try_extend_from_slice(&[0xC0 | (b >> 6), 0x80 | (b & 0x3F)])?;
+                    }
+                }
+            }
+        }
+        Ok(Reader { src, pos: 0, mode, done: false })
+    }
+
+    /// Advances to the next root. `Single` accepts exactly one root with outer whitespace.
+    pub(crate) fn next(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Next<Value>, QueryFail> {
+        if self.done {
+            return Ok(Next::End);
+        }
+        let Some((start, end)) = self.candidate(values)? else {
+            self.done = true;
+            return Ok(Next::End);
+        };
+        meter.charge((end - start) as u64)?;
+        let value = {
+            let src = self.src.as_slice();
+            let mut parser = Parser { src, base: start, pos: start, end };
+            parser.parse(values, meter)?
+        };
+        self.pos = end;
+        if let JsonMode::Single = self.mode {
+            self.skip_ws();
+            if self.pos < self.src.len() {
+                let budget = values.budget();
+                let src = self.src.as_slice();
+                return Err(fail_src(src, self.pos, b"Unexpected non-whitespace character after JSON", budget));
+            }
+            self.done = true;
+        }
+        Ok(Next::Item(value))
+    }
+
+    /// The byte range of the next scalar candidate root, or `None` at the end of the source.
+    fn candidate(&mut self, values: &mut Values) -> Result<Option<(usize, usize)>, QueryFail> {
+        self.skip_ws();
+        let budget = values.budget();
+        let start = self.pos;
+        let Some(&first) = self.src.as_slice().get(start) else { return Ok(None) };
+        match first {
+            b'"' => self.string_end(),
+            b'-' | b'0'..=b'9' => {
+                let run = b"0123456789+-.eE";
+                while matches!(self.src.as_slice().get(self.pos), Some(&b) if run.contains(&b)) {
+                    self.pos += 1;
+                }
+            }
+            b't' => self.word(b"true", budget)?,
+            b'f' => self.word(b"false", budget)?,
+            b'n' => self.word(b"null", budget)?,
+            _ => return Err(self.invalid(start, budget)),
+        }
+        Ok(Some((start, self.pos)))
+    }
+
+    /// Consumes a literal, or reports the invalid root start it belongs to.
+    fn word(&mut self, word: &[u8], budget: &Budget) -> Result<(), QueryFail> {
+        let start = self.pos;
+        match self.src.as_slice().get(start..start + word.len()) {
+            Some(found) if found == word => {
+                self.pos = start + word.len();
+                Ok(())
+            }
+            _ => Err(self.invalid(start, budget)),
+        }
+    }
+
+    /// Consumes a string root through its closing quote; an unterminated one runs to the source end.
+    fn string_end(&mut self) {
+        self.pos += 1;
+        while let Some(&b) = self.src.as_slice().get(self.pos) {
+            match b {
+                b'\\' => self.pos += 2,
+                b'"' => {
+                    self.pos += 1;
+                    return;
+                }
+                _ => self.pos += 1,
+            }
+        }
+        self.pos = self.src.len();
+    }
+
+    fn invalid(&self, start: usize, budget: &Budget) -> QueryFail {
+        let src = self.src.as_slice();
+        let units = position(src, 0, start).0;
+        build(budget, |p| {
+            p.bytes(b"Invalid JSON at position ")?;
+            p.number(units)?;
+            p.bytes(b": unexpected '")?;
+            p.bytes(excerpt(src, start))?;
+            p.bytes(b"'")
+        })
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.src.as_slice().get(self.pos) {
+            if b < 0x80 {
+                if !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C) {
+                    return;
+                }
+                self.pos += 1;
+            } else {
+                match cp_at(self.src.as_slice(), self.pos) {
+                    Some((cp, len)) if ws_cp(cp) => self.pos += len,
+                    _ => return,
+                }
+            }
+        }
+    }
+}
