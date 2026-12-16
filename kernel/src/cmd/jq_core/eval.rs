@@ -2,7 +2,7 @@
 //! the child streams it needs in its own frame, so no filter or value depth reaches the Rust stack and
 //! every result stays a value ID of the one pool.
 use super::json::build;
-use super::query::{Node, Program};
+use super::query::{Node, Program, NONE};
 use super::render::{Style, Writer};
 use super::value::{scalar, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
@@ -40,6 +40,7 @@ pub(crate) struct Eval {
     keys: KVec<TextId>,
     text: KVec<u8>,
     chunks: KChunks,
+    dims: KVec<u32>,
 }
 
 /// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
@@ -116,6 +117,18 @@ fn unit_of(cp: u32, index: usize) -> u32 {
     0xDC00 + ((cp - 0x10000) & 0x3FF)
 }
 
+/// The UTF-16 length of UTF-8 or WTF-8 bytes, which is what an interpolation contributes (§5.3).
+fn count_units(bytes: &[u8]) -> usize {
+    let mut units = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let (cp, len) = scalar(bytes, at);
+        units += if cp >= 0x10000 { 2 } else { 1 };
+        at = at.saturating_add(len);
+    }
+    units
+}
+
 /// One code unit appended in WTF-8, so an isolated surrogate survives a slice (§4.1).
 fn put_unit(unit: u32, out: &mut KVec<u8>) -> Result<(), QueryFail> {
     let bytes = if unit < 0x80 {
@@ -146,6 +159,7 @@ impl Eval {
             keys: KVec::new_in(budget),
             text: KVec::new_in(budget),
             chunks: KChunks::new_in(budget),
+            dims: KVec::new_in(budget),
         }
     }
 
@@ -379,7 +393,80 @@ impl Eval {
         }
         Ok(out)
     }
-    /// Every result of `root` on `input`, in order, through the explicit stack.
+    /// The index the odometer of a builder product holds on stream `at`.
+    fn dim(&self, at: usize) -> usize {
+        self.dims.as_slice().get(at).map_or(0, |d| *d as usize)
+    }
+
+    /// Advances a builder odometer, the last stream fastest; false when every combination ran (§5.4).
+    fn next_dim(&mut self) -> bool {
+        let mut at = self.dims.len();
+        while at > 0 {
+            at -= 1;
+            let total = self.len(at);
+            let next = self.dims.as_slice().get(at).copied().unwrap_or(0).saturating_add(1);
+            if (next as usize) < total {
+                if let Some(slot) = self.dims.as_mut_slice().get_mut(at) {
+                    *slot = next;
+                }
+                return true;
+            }
+            if let Some(slot) = self.dims.as_mut_slice().get_mut(at) {
+                *slot = 0;
+            }
+        }
+        false
+    }
+
+    /// The objects one builder produces: the left-to-right product of its entry streams, the last
+    /// stream fastest, each entry inserted in source order so a repeated key replaces in place (§5.4).
+    fn product(&mut self, len: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let pairs = (len as usize).saturating_mul(2);
+        self.dims.clear();
+        let mut empty = false;
+        let mut at = 0;
+        while at < pairs {
+            empty = empty || self.len(at) == 0;
+            self.dims.try_push(0)?;
+            at += 1;
+        }
+        if empty {
+            return Ok(());
+        }
+        loop {
+            let out = values.try_object()?;
+            let mut i = 0;
+            while i < len as usize {
+                let key = self.get(2 * i, self.dim(2 * i)).unwrap_or(Value::Null);
+                let Value::Text(name) = key else { return Err(self.key_error(values, key, meter)) };
+                meter.member(false, 0)?;
+                let value = self.get(2 * i + 1, self.dim(2 * i + 1)).unwrap_or(Value::Null);
+                values.try_set(out, name, value)?;
+                i += 1;
+            }
+            self.acc(Value::Object(out))?;
+            if !self.next_dim() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// `Cannot use <kind> (<compact value>) as object key` (§5.4).
+    fn key_error(&mut self, values: &Values, key: Value, meter: &mut Meter) -> QueryFail {
+        let shown = match self.compact(values, key, meter) {
+            Ok(bytes) => bytes,
+            Err(fail) => return fail,
+        };
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Cannot use ")?;
+            p.bytes(kind(key))?;
+            p.bytes(b" (")?;
+            p.bytes(shown.as_slice())?;
+            p.bytes(b") as object key")
+        })
+    }
+
     pub(crate) fn run(
         &mut self,
         prog: &Program,
