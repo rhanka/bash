@@ -12,7 +12,10 @@ pub(crate) enum Node {
     Recurse,
     Literal(Value),
     Field { base: u32, name: TextId },
+    Index { base: u32, index: u32 },
+    Slice { base: u32, start: u32, end: u32 },
     Iterate { base: u32 },
+
 }
 
 /// A parsed filter: the arena and its root, node 0 being the implicit input (`.`).
@@ -131,6 +134,7 @@ impl<'a> Lexer<'a> {
             }
         }
     }
+
 
     /// One punctuation token, or the kind the byte spells.
     fn punct(&mut self, b: u8) -> Option<Tok> {
@@ -283,11 +287,15 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// One open group of the parser: the token that opened it and, for a bracket, the base node.
+/// One open group of the parser: the value the enclosing level had accumulated, and, for an index, the
+/// base node, the start bound a `:` introduced, and whether it did.
 #[derive(Clone, Copy)]
 struct Frame {
     open: Tok,
     base: u32,
+    start: u32,
+    left: u32,
+    colon: bool,
 }
 
 /// The parser state: one token of lookahead, the arena, and the frame stack.
@@ -313,10 +321,11 @@ impl<'a> Parser<'a> {
         Ok(id)
     }
 
-    /// A number node: the digits of a number term.
+    /// A number node, created on demand for an omitted slice bound.
     fn literal(&mut self, num: f64) -> Result<u32, QueryFail> {
         self.node(Node::Literal(Value::Num(num)))
     }
+
 
     fn advance(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         self.cur = self.ahead;
@@ -328,10 +337,38 @@ impl<'a> Parser<'a> {
         self.frames.as_slice().last().copied()
     }
 
+    /// The innermost group when it is an index, which is what makes `]` and `:` its punctuation.
+    fn index_top(&self) -> Option<Frame> {
+        self.top().filter(|f| f.base != NONE)
+    }
+
+    /// Opens the stop bound of the innermost index with the start node parsed so far.
+    fn open_colon(&mut self, start: u32) {
+        if let Some(frame) = self.frames.as_mut_slice().last_mut() {
+            frame.start = start;
+            frame.colon = true;
+        }
+    }
+
     fn push(&mut self, frame: Frame, meter: &mut Meter) -> Result<(), QueryFail> {
         meter.parse_depth(self.frames.len() as u64 + 1)?;
         self.frames.try_push(frame)?;
         Ok(())
+    }
+
+
+    /// The node an index frame closes with: iteration, one index, or a slice whose omitted bound is a
+    /// literal (0 for a start, an unbounded stop).
+    fn close_index(&mut self, frame: Frame, end: u32) -> Result<u32, QueryFail> {
+        if !frame.colon {
+            return match end {
+                NONE => self.node(Node::Iterate { base: frame.base }),
+                index => self.node(Node::Index { base: frame.base, index }),
+            };
+        }
+        let start = if frame.start == NONE { self.literal(0.0)? } else { frame.start };
+        let end = if end == NONE { self.literal(f64::INFINITY)? } else { end };
+        self.node(Node::Slice { base: frame.base, start, end })
     }
 
     /// The name a token spells after a `.`: only an adjacent name or string is a field (§5.3).
@@ -434,6 +471,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             match token.kind {
+
                 Tok::Dot => {
                     let Some(name) = self.name_after(self.ahead) else { return Err(self.error(token, values)) };
                     self.advance(values, meter)?;
