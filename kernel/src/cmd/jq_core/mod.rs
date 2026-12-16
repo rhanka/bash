@@ -1,0 +1,87 @@
+//! `jq` core (L15a-1 §4): the shared value model and the JSON decoder. S1–S9 are native test
+//! entries; `cmd/jq.rs` registers the command at S10.
+
+use crate::fiber::{Fail, BYTE_CHUNK};
+use crate::limits::Resolved;
+use crate::mem::{Budget, KBytes, MemError};
+
+// `limits.rs` owns the rows; the indices stay local until S10 lands the command.
+const I_WORK: usize = 10;
+const I_QUERY_DEPTH: usize = 12;
+const I_QUERY_ELEMENTS: usize = 13;
+const I_ARRAY_ELEMENTS: usize = 23;
+const I_STRING: usize = 30;
+
+/// One item or the end of the source (§4.1).
+pub(crate) enum Next<T> {
+    Item(T),
+    End,
+}
+
+/// `jq: parse error: <detail>`, or a terminal failure the command layer reports unchanged.
+pub(crate) enum QueryFail {
+    Parse(KBytes),
+    Fail(Fail),
+}
+
+impl From<MemError> for QueryFail {
+    fn from(e: MemError) -> Self {
+        QueryFail::Fail(Fail::Mem(e))
+    }
+}
+
+/// The limits of one invocation (§7): the rows the decoder charges, bound once per source.
+#[derive(Clone, Copy)]
+pub(crate) struct Caps {
+    pub work: u64,
+    pub elements: u64,
+    pub array: u64,
+    pub depth: u64,
+    pub string: u64,
+}
+
+impl Caps {
+    pub(crate) fn of_limits(lim: &Resolved) -> Caps {
+        let v = &lim.vals;
+        Caps {
+            work: v[I_WORK],
+            elements: v[I_QUERY_ELEMENTS],
+            array: v[I_ARRAY_ELEMENTS],
+            depth: v[I_QUERY_DEPTH],
+            string: v[I_STRING],
+        }
+    }
+}
+
+/// Work meter (§7): every charge is reserved before the growth it covers, so a refused charge
+/// leaves no partial member behind.
+pub(crate) struct Meter {
+    caps: Caps,
+    work: u64,
+    budget: Budget,
+}
+
+impl Meter {
+    pub(crate) fn new(caps: Caps, budget: &Budget) -> Meter {
+        Meter { caps, work: 0, budget: budget.clone() }
+    }
+
+    /// Charges `n` bytes scanned or copied, in `BYTE_CHUNK` units.
+    pub(crate) fn charge(&mut self, n: u64) -> Result<(), QueryFail> {
+        let chunk = BYTE_CHUNK as u64;
+        self.work = self.work.saturating_add(n / chunk + u64::from(n % chunk != 0));
+        self.over(self.work, self.caps.work, b"query work", false, "maxWorkUnits")
+    }
+
+    pub(crate) fn string(&self, units: u64) -> Result<(), QueryFail> {
+        self.over(units, self.caps.string, b"query string length", true, "maxStringLength")
+    }
+
+    fn over(&self, got: u64, cap: u64, what: &[u8], bytes: bool, limit: &'static str) -> Result<(), QueryFail> {
+        if got <= cap {
+            return Ok(());
+        }
+        let fail = crate::cmd::support::build_limit(&self.budget, b"jq", what, cap, bytes, limit, false);
+        Err(QueryFail::Fail(fail))
+    }
+}
