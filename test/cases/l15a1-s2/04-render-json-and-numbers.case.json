@@ -1,0 +1,15 @@
+{
+  "env": { "TZ": "UTC" },
+  "id": "l15a1-s2/04-render-json-and-numbers",
+  "steps": [
+    { "replaceEnv": true, "script": "jq .", "stdin": "{\"a\":1,\"b\":[1,2],\"c\":{\"d\":null},\"e\":[],\"f\":{},\"g\":[{\"h\":true}]}" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "{\"a\":1,\"b\":[1,2],\"c\":{\"d\":null},\"e\":[],\"f\":{},\"g\":[{\"h\":true}]}" },
+    { "replaceEnv": true, "script": "jq .", "stdin": "-0" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "-0 0 1.0 -1.50 100 1e2" },
+    { "replaceEnv": true, "script": "jq .", "stdin": "[] {} \"\" 0 -1.5e-8" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "1e21 1e-7 1.5e300 -1e-300 1234567890123456789012 5e-324" },
+    { "replaceEnv": true, "script": "jq -c .", "stdin": "[1e400,-1e400,1e-400]" },
+    { "replaceEnv": true, "script": "jq .", "stdin": "{\"nested\":{\"deep\":[1,[2,[3]]]}}" }
+  ],
+  "title": "Default and compact identity: indentation, inline empty containers, number spelling"
+}

@@ -1,0 +1,18 @@
+{
+  "env": { "TZ": "UTC" },
+  "id": "l15a1-s2/05-render-options-and-order",
+  "steps": [
+    { "replaceEnv": true, "script": "jq --tab .", "stdin": "{\"a\":{\"b\":[1,2]},\"c\":[]}" },
+    { "replaceEnv": true, "script": "jq --tab -c .", "stdin": "{\"a\":{\"b\":[1,2]},\"c\":[]}" },
+    { "replaceEnv": true, "script": "jq -S .", "stdin": "{\"b\":1,\"a\":{\"d\":1,\"c\":2},\"ab\":[{\"z\":1,\"y\":2}]}" },
+    { "replaceEnv": true, "script": "jq -cS .", "stdin": "{\"10\":\"a\",\"9\":\"b\",\"x\":1,\"a\":2,\"B\":3}" },
+    { "replaceEnv": true, "script": "jq -cS .", "stdin": "{\"\\ue000\":1,\"\\ud83d\\ude00\":2,\"\\u00e9\":3,\"z\":4}" },
+    { "replaceEnv": true, "script": "jq -r .", "stdin": "\"line\\nbreak\\ttab\\u0000nul\\\\slash\\\"quote\"" },
+    { "replaceEnv": true, "script": "jq -rj .", "stdin": "\"a\" \"b\" \"c\"" },
+    { "replaceEnv": true, "script": "jq -j .", "stdin": "1 2.5 true null" },
+    { "replaceEnv": true, "script": "jq .", "stdin": "\"line\\nbreak\\ttab\\u0000nul\\u0001soh\\u001f\"" },
+    { "replaceEnv": true, "script": "jq -r .", "stdin": "[1,\"two\"]" },
+    { "replaceEnv": true, "script": "jq .", "stdin": "\"caf\\u00e9 \\ud83d\\ude00\"" }
+  ],
+  "title": "Tab indent, sorted keys, UTF-16 key order and raw or joined result framing"
+}
