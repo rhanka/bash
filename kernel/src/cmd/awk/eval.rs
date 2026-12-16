@@ -203,6 +203,7 @@ enum Task {
     AssignVar(AssignOp, u32), AssignFieldIdx(AssignOp, u32), AssignFieldVal(AssignOp),
     AssignArrRhs(AssignOp, u32, u32), AssignArrApply(AssignOp, u32),
     IncField(bool, bool), IncArr(u32, bool, bool),
+    Call(u32, u32, u16),
 }
 
 #[derive(Clone, Copy)]
@@ -942,12 +943,17 @@ impl<'a> Ctx<'a> {
             }
             Stmt::Signal(sig, e) => {
                 self.hit(Cov::Break as u8 + sig as u8)?;
+                if matches!(sig, SigKind::Return) {
+                    let v = if e != u32::MAX { eval_expr(self, e)? } else { Val::Uninit };
+                    self.st.set_ret(v);
+                    return Ok(Sig::Return);
+                }
                 let code = if e != u32::MAX { let v = eval_expr(self, e)?; let n = to_num(&self.st, self.prog, v); self.st.drop_val(v); f64_floor_i32(n) } else { 0 };
                 Ok(match sig {
-                    SigKind::Break => Sig::Break, SigKind::Continue => Sig::Continue, SigKind::Return => Sig::Return,
+                    SigKind::Break => Sig::Break, SigKind::Continue => Sig::Continue,
                     SigKind::Next => { self.st.next_rec = true; Sig::Return }
                     SigKind::Nextfile => { self.st.next_file = true; Sig::Return }
-                    SigKind::Exit => { self.st.exiting = true; self.st.exit_code = code; Sig::Return }
+                    _ => { self.st.exiting = true; self.st.exit_code = code; Sig::Return }
                 })
             }
         }
@@ -995,6 +1001,7 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
         Expr::In(_, _) => Cov::In, Expr::Ternary(_, _, _) => Cov::Tern, Expr::Assign(_, _, _) => Cov::Assign,
         Expr::Inc(_, true, false) => Cov::PreInc, Expr::Inc(_, false, false) => Cov::PreDec,
         Expr::Inc(_, true, true) => Cov::PostInc, Expr::Inc(_, false, true) => Cov::PostDec, Expr::Tuple(_, _) => Cov::Tuple,
+        Expr::Call(_, _, _) => Cov::Call,
     };
     st.hit(cidx as u8)?;
     let (t, next) = match expr {
@@ -1022,8 +1029,59 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
         Expr::Assign(op, LValue::Array(vid, idx_e), rhs) => (Task::AssignArrRhs(op, vid, idx_e), rhs),
         Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => (Task::IncField(is_inc, is_post), idx_e),
         Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => (Task::IncArr(vid, is_inc, is_post), idx_e),
+        Expr::Call(vid, pstart, pcount) => {
+            // The core reserved names resolve ahead of any user definition.
+            let name = var_name(st.prog, vid);
+            if name.is_some_and(|n| n == b"system" || n == b"systime" || n == b"strftime" || n == b"mktime") {
+                let r = stub_error(&mut st.st, st.prog, vid); st.res(r)?;
+                return st.push_v(vals, Val::Uninit);
+            }
+            let mut hit = None;
+            for i in 0..st.prog.funcs.len() {
+                let f = st.prog.funcs.as_slice()[i];
+                if f.name == vid { hit = Some((i as u32, f)); }
+            }
+            let Some((fi, f)) = hit else { return call_builtin(st, vals, tasks, vid, pstart, pcount) };
+            // Extra actuals are never evaluated, so only the bound ones are pushed.
+            let n = if u32::from(pcount) < f.pcount { pcount } else { f.pcount as u16 };
+            st.push_t(tasks, Task::Call(fi, pstart, n))?;
+            return push_rev_args(st, tasks, pstart, n);
+        }
     };
     st.push_eval(tasks, t, next)
+}
+
+/// The interned name of a user variable (`None` for a builtin slot).
+fn var_name<'a>(prog: &'a Program, vid: u32) -> Option<&'a [u8]> {
+    let ix = (vid as usize).checked_sub(super::BUILTIN_VARS.len())?;
+    prog.vars.get(ix).map(|k| k.as_slice())
+}
+
+/// Calls that are neither user functions nor core reserved names: `close` evaluates its
+/// arguments and returns 0, and anything else returns empty without evaluating them.
+fn call_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, vid: u32, pstart: u32, pcount: u16) -> ERes<()> {
+    if var_name(st.prog, vid).is_some_and(|n| n == b"close") {
+        st.push_t(tasks, Task::Call(u32::MAX, pstart, pcount))?;
+        return push_rev_args(st, tasks, pstart, pcount);
+    }
+    st.push_v(vals, Val::Uninit)
+}
+
+/// `awk: function 'NAME()' is not implemented`, or the dedicated `system()` refusal.
+fn stub_error(st: &mut State, prog: &Program, vid: u32) -> Res<()> {
+    let name = var_name(prog, vid).unwrap_or(b"");
+    st.err_msg.clear();
+    let r = (|| -> Res<()> {
+        if name == b"system" {
+            return st.err_msg.try_extend_from_slice(
+                b"awk: system() is not supported - shell execution not allowed in sandboxed environment\n").map_err(Fail::Mem);
+        }
+        st.err_msg.try_extend_from_slice(b"awk: function '").map_err(Fail::Mem)?;
+        st.err_msg.try_extend_from_slice(name).map_err(Fail::Mem)?;
+        st.err_msg.try_extend_from_slice(b"()' is not implemented\n").map_err(Fail::Mem)
+    })();
+    st.err_code = 2;
+    r
 }
 
 #[inline(never)]
@@ -1111,10 +1169,77 @@ fn pop_key(st: &mut Ctx<'_>, vals: &mut KVec<Val>) -> ERes<()> {
     let r = val_to_tmp_rec(&mut st.st, strs, b, v); st.st.drop_val(v); st.res(r)
 }
 
+/// The array identity of a call-local formal whose actual was not a plain variable:
+/// distinct per active call, and outside every interned name.
+const SYNTH_AID: u32 = 0x4000_0000;
+
+/// Runs one user function: binds the formals, aliases every formal's array to its
+/// actual, then runs the body. A formal also keeps a scalar copy, so a scalar actual is
+/// untouched by a scalar write while an array write still lands in the caller's array.
+#[inline(never)]
+fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u16, base: usize) -> ERes<Val> {
+    let depth = st.st.depth;
+    if u64::from(depth) >= st.st.limits.max_depth {
+        return Err(st.set_fail(recursion_limit(st.budget, st.st.limits.max_depth)));
+    }
+    let synth = SYNTH_AID.wrapping_add(depth);
+    let mut used_synth = false;
+    let r = (|| -> Res<()> {
+        for i in 0..f.pcount {
+            let fvid = st.prog.params.as_slice()[f.pstart as usize + i as usize];
+            let arg_e = if i < u32::from(nargs) { st.prog.print_args.as_slice()[pstart as usize + i as usize] } else { u32::MAX };
+            let (aid, val) = match arg_e {
+                u32::MAX => (synth, Val::Uninit),
+                e => {
+                    let v = vals[base + i as usize];
+                    let kept = st.st.retain_val(v)?;
+                    let aid = match st.prog.exprs.as_slice()[e as usize] { Expr::Var(vid) => vid, _ => synth };
+                    (aid, kept)
+                }
+            };
+            if aid == synth { used_synth = true; }
+            st.st.call_vids.try_push(fvid).map_err(Fail::Mem)?;
+            let old = st.st.vars[fvid as usize];
+            st.st.vars[fvid as usize] = val;
+            st.st.call_vals.try_push(old).map_err(Fail::Mem)?;
+            st.st.alias.try_push(pack_u64(fvid, aid)).map_err(Fail::Mem)?;
+        }
+        Ok(())
+    })();
+    st.res(r)?;
+    st.st.depth = depth + 1;
+    let sig = st.exec_slice(f.bstart, f.bcount as u16);
+    st.st.depth = depth;
+    let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
+    sig?;
+    for _ in 0..f.pcount {
+        st.st.alias.pop();
+        let (fvid, old) = match (st.st.call_vids.pop(), st.st.call_vals.pop()) {
+            (Some(a), Some(b)) => (a, b),
+            _ => return Err(st.set_fail(Fail::Mem(MemError::Overflow))),
+        };
+        let cur = st.st.vars[fvid as usize];
+        st.st.vars[fvid as usize] = old;
+        st.st.drop_val(cur);
+    }
+    if used_synth { st.st.arr_del(synth, false); }
+    Ok(out)
+}
+
 #[inline(never)]
 fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()> {
     let budget = st.budget;
     match task {
+        Task::Call(fi, pstart, pcount) => {
+            let base = vals.len().saturating_sub(pcount as usize);
+            // Only `close` reaches this task without a body: it returns 0 after its
+            // arguments have been evaluated.
+            let out = if fi == u32::MAX { Val::Num(0.0) } else {
+                call_user(st, vals, st.prog.funcs.as_slice()[fi as usize], pstart, pcount, base)?
+            };
+            for _ in 0..pcount { if let Some(v) = vals.pop() { st.st.drop_val(v); } }
+            st.push_v(vals, out)
+        }
         Task::ArrRead(vid) => { pop_key(st, vals)?; let r = st.st.arr_get_tmp(vid); let out = st.res(r)?; st.push_v(vals, out) }
         Task::InKey(vid) => { pop_key(st, vals)?; let hit = st.st.arr_has(vid, st.st.tmp_rec.as_slice()); st.push_bool(vals, hit) }
         Task::InTuple(vid, count) => {
