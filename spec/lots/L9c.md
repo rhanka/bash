@@ -745,3 +745,107 @@ have none in L9b.
 - S4: `tree &["-a", "-d", "-L", "-f"]`
 - S5: `du &["-a", "-h", "-s", "-c"]`
 - S6: `file &["-b", "-i", "-L"]`
+
+### 5.9 `--help` texts
+
+The texts below are exact (each recorded byte for byte from the reference, case `01-help` of its
+slice). Each is the content of its command file's `const HELP: &str` (section 4.1) — `SPEC` has no
+`help` field — printed with status 0 through `support::help` when the `--help` row of its command
+applies. `od` defines no `HELP` and never prints one (section 5.1); no other command native to
+this lot is without help. Note that the `strings` text documents encodings and a minimum the
+scan rows of section 5.2.1 govern, and the `split` text documents `-n` as equal-sized files:
+the help is data, the sections above are the behaviour.
+
+`strings`:
+
+```
+strings - print the sequences of printable characters in files
+
+Usage: strings [OPTION]... [FILE]...
+
+Description:
+  For each FILE, print the printable character sequences that are at least MIN characters long. If no FILE is specified, standard input is read.
+
+Options:
+  -n MIN       Print sequences of at least MIN characters (default: 4)
+  -t FORMAT    Print offset before each string (o=octal, x=hex, d=decimal)
+  -a           Scan the entire file (default behavior)
+  -e ENCODING  Select character encoding (s=7-bit, S=8-bit)
+
+Examples:
+  strings file.bin          # Extract strings (min 4 chars)
+  strings -n 8 file.bin     # Extract strings (min 8 chars)
+  strings -t x file.bin     # Show hex offset
+  echo 'hello' | strings    # Read from stdin
+```
+
+`split`:
+
+```
+split - split a file into pieces
+
+Usage: split [OPTION]... [FILE [PREFIX]]
+
+Description:
+  Output pieces of FILE to PREFIXaa, PREFIXab, ...; default size is 1000 lines, and default PREFIX is 'x'.
+
+Options:
+  -l N         Put N lines per output file
+  -b SIZE      Put SIZE bytes per output file (K, M, G suffixes)
+  -n CHUNKS    Split into CHUNKS equal-sized files
+  -d           Use numeric suffixes (00, 01, ...) instead of alphabetic
+  -a LENGTH    Use suffixes of length LENGTH (default: 2)
+  --additional-suffix=SUFFIX  Append SUFFIX to file names
+
+Examples:
+  split -l 100 file.txt        # Split into 100-line chunks
+  split -b 1M file.bin         # Split into 1MB chunks
+  split -n 5 file.txt          # Split into 5 equal parts
+  split -d file.txt part_      # part_00, part_01, ...
+  split -a 3 -d file.txt x     # x000, x001, ...
+```
+
+`tree`:
+
+```
+tree - list contents of directories in a tree-like format
+
+Usage: tree [OPTION]... [DIRECTORY]...
+
+Options:
+  -a          include hidden files
+  -d          list directories only
+  -L LEVEL    limit depth of directory tree
+  -f          print full path prefix for each file
+      --help  display this help and exit
+```
+
+`du`:
+
+```
+du - estimate file space usage
+
+Usage: du [OPTION]... [FILE]...
+
+Options:
+  -a          write counts for all files, not just directories
+  -h          print sizes in human readable format
+  -s          display only a total for each argument
+  -c          produce a grand total
+  --max-depth=N  print total for directory only if N or fewer levels deep
+      --help  display this help and exit
+```
+
+`file`:
+
+```
+file - determine file type
+
+Usage: file [OPTION]... FILE...
+
+Options:
+  -b, --brief          do not prepend filenames to output
+  -i, --mime           output MIME type strings
+  -L, --dereference    follow symlinks
+      --help           display this help and exit
+```
