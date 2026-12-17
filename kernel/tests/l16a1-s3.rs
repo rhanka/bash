@@ -1,0 +1,108 @@
+use sentropic_bash_kernel::{base64, inflate, mem};
+#[path = "../src/cmd/parts/def_bits.rs"]
+mod def_bits;
+#[path = "../src/cmd/parts/def_tree.rs"]
+mod def_tree;
+#[path = "../src/cmd/parts/deflate.rs"]
+mod deflate;
+#[path = "../src/cmd/parts/lz77.rs"]
+mod lz77;
+
+use deflate::{Encoder, Error};
+use mem::{Budget, KBytes, LimitId};
+
+type Check = Result<(), &'static str>;
+
+fn budget() -> Result<Budget, &'static str> {
+    Budget::root(LimitId(3), 2 << 20).map_err(|_| "budget")
+}
+
+fn encode(b: &Budget, level: u8, input: &[u8], cap: u64, slice: u64) -> Result<KBytes, Error> {
+    let mut encoder = Encoder::new(b, level, cap)?;
+    for _ in 0..2_000_000 {
+        let mut fuel = slice;
+        let done = encoder.poll(input, &mut fuel)?;
+        if fuel > slice || slice - fuel > 4096 || (!done && slice == fuel) {
+            return Err(Error::Field);
+        }
+        if done {
+            if !encoder.poll(input, &mut 0)? {
+                return Err(Error::Field);
+            }
+            return encoder.into_output().ok_or(Error::Field);
+        }
+    }
+    Err(Error::Field)
+}
+
+fn round_trip(b: &Budget, member: &[u8], plain: &[u8]) -> Check {
+    let mut decoder = inflate::Decoder::new(b, plain.len() as u64);
+    while !decoder.poll(member, &mut 1).map_err(|_| "invalid gzip")? {}
+    let output = decoder.into_output().ok_or("no plaintext")?;
+    if output.as_slice() != plain {
+        return Err("wrong plaintext");
+    }
+    Ok(())
+}
+
+// Both fixture files contain plain ASCII with no JSON escapes.
+fn check_recording(case: &str, snap: &str, levels: [u8; 3], count: bool) -> Check {
+    let b = budget()?;
+    let data = case.split_once("\"/f\":\"").ok_or("file f")?.1;
+    let plain = data.split_once('"').ok_or("end of f")?.0.as_bytes();
+    let mut outputs = snap.split("\"stdout\": \"").skip(1);
+    for level in levels {
+        let field = outputs.next().ok_or("missing observation")?;
+        let text = field.split_once('"').ok_or("base64")?.0.replace("\\n", "");
+        let limits = base64::Base64Limits {
+            max_string_length: 512,
+            max_output_size: 512,
+            max_array_elements: 512,
+        };
+        let expected = base64::decode(
+            text.as_bytes(),
+            base64::Base64DecodeMode::Strict,
+            limits,
+            &b,
+            &mut |_| Ok(()),
+        )
+        .map_err(|_| "bad snapshot")?;
+        let cap = expected.len() as u64;
+        let member = encode(&b, level, plain, cap, 1).map_err(|_| "exact cap")?;
+        if member.as_slice() != expected.as_slice() {
+            return Err("gzip member differs");
+        }
+        round_trip(&b, member.as_slice(), plain)?;
+        if !matches!(encode(&b, level, plain, cap - 1, 4096), Err(Error::Limit)) {
+            return Err("compressed size limit");
+        }
+    }
+    if count && (plain.len() != 3720 || !outputs.next().is_some_and(|s| s.starts_with("3720\\n\"")))
+    {
+        return Err("wrong byte count");
+    }
+    if outputs.next().is_some() {
+        return Err("untested observation");
+    }
+    Ok(())
+}
+
+#[test]
+fn dynamic_and_decompressed_count() -> Check {
+    check_recording(
+        include_str!("../../test/cases/l16a1-s3/13-dynamic.case.json"),
+        include_str!("../../test/cases/l16a1-s3/13-dynamic.snap.json"),
+        [6, 1, 9],
+        true,
+    )
+}
+
+#[test]
+fn fast_best_and_six() -> Check {
+    check_recording(
+        include_str!("../../test/cases/l16a1-s3/14-levels.case.json"),
+        include_str!("../../test/cases/l16a1-s3/14-levels.snap.json"),
+        [1, 9, 6],
+        false,
+    )
+}
