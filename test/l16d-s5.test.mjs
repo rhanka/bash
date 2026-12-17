@@ -152,3 +152,20 @@ test("rg suppresses all match events for binary files but retains their JSON tot
       [1, 0, 6, 0]);
   }
 });
+
+test("rg limits multiline spans before counting rows and replays JSON lines under tiny fuel", async () => {
+  const shell = new Bash({ cwd: "/", [INTERNAL]: tiny, files: {
+    "/a": "foo\nbar\nx\nfoo\nbar", "/b": "foo foo\n",
+  } });
+  const sep = ".".repeat(600);
+  const groups = await shell.exec("rg -U --context-separator " + sep + " 'foo\\nbar' a");
+  assert.equal(groups.stdout, "foo\nbar\n" + sep + "\nfoo\nbar\n", groups.stderr);
+  const r = await shell.exec("rg -U -m1 --json 'foo\\nbar|foo' a b");
+  assert.equal(r.exitCode, 0, r.stderr);
+  const events = r.stdout.trimEnd().split("\n").map(JSON.parse);
+  assert.deepEqual(events.map(e => e.type),
+    ["begin", "match", "match", "end", "begin", "match", "end", "summary"]);
+  assert.deepEqual(events.filter(e => e.type === "match").map(e => e.data.submatches.length), [1, 1, 2]);
+  assert.deepEqual(events.filter(e => e.data.stats).map(({ data: { stats } }) =>
+    [stats.matches, stats.matched_lines]), [[1, 1], [1, 1], [2, 2]]);
+});

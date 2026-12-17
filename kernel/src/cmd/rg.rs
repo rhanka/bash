@@ -51,6 +51,7 @@ struct Search {
     offset: u64,
     units: u64,
     events: Events,
+    json_rows: bool,
     totals: Stats,
     hits: Matches,
     whole: KVec<Span>,
@@ -65,6 +66,7 @@ struct Search {
     pending: Option<Span>,
     staged: u64,
     selected: Option<u64>,
+    gap: Option<usize>,
     count: u64,
     occurrences: u64,
     input: KBytes,
@@ -83,11 +85,11 @@ fn start_rg(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         saved: None, many: false, stdin: false, binary: false,
         decoder: None, compressed: 0, expanded: 0, entries: 0, bound: 0,
         project: Projection::default(), base: 0, end: 0, number: 0,
-        offset: 0, units: 0, events: Events::default(), totals: Stats::default(),
+        offset: 0, units: 0, events: Events::default(), json_rows: false, totals: Stats::default(),
         whole: KVec::new_in(b), spans: KVec::new_in(b), first: 0, row_len: 0, continued: false,
         replace: Replacement::default(), rendered: KBytes::new_in(b),
         pieces: KVec::new_in(b), token: 0, pending: None, staged: 0,
-        hits: Matches::new(b), selected: None, count: 0, occurrences: 0,
+        hits: Matches::new(b), selected: None, gap: None, count: 0, occurrences: 0,
         walk: Walk::new(ctx), path: KBytes::new_in(b), input: KBytes::new_in(b),
         lines: Lines::default(), out: KChunks::new_in(b), written: 0, hit: false,
     };
@@ -174,7 +176,19 @@ impl CmdFrame for Search {
                     Scan::Exit(code) => return Ok(CmdPoll::Done(code)),
                     Scan::Ready if self.opts.flags.files => self.stage = Stage::Walk,
                     Scan::Ready => {
-                        let f = &self.opts.flags;
+                        let f = &mut self.opts.flags;
+                        if f.multiline {
+                            f.passthru = false;
+                            if f.invert {
+                                f.before = 0;
+                                f.after = 0;
+                            }
+                            if f.only_matching {
+                                f.line_number.get_or_insert(f.column || f.vimgrep);
+                                // -c and -v select rows even with -o.
+                                f.only_matching = !f.count && !f.invert;
+                            }
+                        }
                         self.matcher = Matcher::new(Policy {
                             fixed: f.fixed, whole_word: f.word, whole_line: f.line, multiline: f.multiline,
                             ignore_case: (f.case != Case::Smart).then_some(f.case == Case::Ignore),
@@ -301,7 +315,8 @@ impl CmdFrame for Search {
                         continue;
                     }
                     self.totals.bytes_searched += self.units;
-                    if self.binary {
+                    // Quiet text search still accounts for all input after the first hit.
+                    if self.binary || (f.multiline && f.quiet && !f.json && self.totals.files_matched != 0) {
                         self.stage = Stage::Walk;
                     } else if f.multiline {
                         self.base = 0;
@@ -374,7 +389,7 @@ impl CmdFrame for Search {
                         self.end = row.base + row.text.len();
                         self.continued = row.continued;
                         self.spans.clear();
-                        if self.opts.flags.multiline {
+                        if self.opts.flags.multiline && !self.json_rows {
                             self.row_len = row.spans.len();
                             self.stage = Stage::Select;
                         } else {
@@ -390,10 +405,15 @@ impl CmdFrame for Search {
                 }
                 Stage::Map => {
                     // The matcher keeps captures. Only the spans cross into the two sinks.
-                    let multi = self.opts.flags.multiline;
+                    let multi = self.opts.flags.multiline && !self.json_rows;
                     let spans = if multi { &mut self.whole } else { &mut self.spans };
-                    if let Some(span) = self.hits.span(spans.len()) {
+                    // -U limits whole matches before projecting them onto rows.
+                    if multi && matches!(self.opts.flags.max_count, Some(n) if n > 0 && spans.len() as u64 == n) {
+                        self.stage = Stage::Project;
+                    } else if let Some(span) = self.hits.span(spans.len()) {
                         spans.try_push(span)?;
+                    } else if self.json_rows {
+                        self.stage = Stage::Json;
                     } else {
                         self.stage = if multi { Stage::Project } else { Stage::Select };
                     }
@@ -409,20 +429,28 @@ impl CmdFrame for Search {
                         self.first += 1;
                         continue;
                     }
-                    self.selected = None;
+                    let previous = self.selected.take();
                     self.rendered.clear();
                     self.stage = if f.json { Stage::Project } else { Stage::Show };
-                    if (self.continued || !self.spans.is_empty()) != f.invert {
+                    if (self.continued || !self.spans.is_empty()) != f.invert
+                        && !(f.multiline && f.invert && f.count_matches) {
                         self.count += 1;
                         self.occurrences += self.spans.len() as u64;
-                        self.selected = Some(self.count);
+                        self.selected = Some(if f.multiline { 1 } else { self.count });
                         if f.json {
-                            if !f.quiet {
+                            if !f.quiet && !f.multiline {
                                 self.stage = if self.count == 1 { Stage::Begin } else { Stage::Json };
                             }
                             continue;
                         }
-                        if f.only_matching && f.multiline && !f.passthru {
+                        // Without context, multiline groups still have separators.
+                        // With context the line sink already joins adjacent windows.
+                        if f.multiline && !f.invert && previous.is_none() && self.count > 1
+                            && f.before == 0 && f.after == 0 && !f.quiet && !f.count
+                            && !f.count_matches && !f.files_with_matches && !f.files_without_match {
+                            self.gap = Some(0);
+                        }
+                        if f.only_matching && f.multiline {
                             if let Some(last) = self.spans.last() {
                                 self.end = self.end.max(self.base + last.end);
                             }
@@ -460,7 +488,7 @@ impl CmdFrame for Search {
                     if !self.events.poll(ctx, &mut self.out, &self.path, Event::Begin)? {
                         return Ok(CmdPoll::Yield);
                     }
-                    self.stage = Stage::Json;
+                    self.stage = if self.json_rows { Stage::Project } else { Stage::Json };
                 }
                 Stage::Json => {
                     let line = rg_events::Line {
@@ -474,6 +502,18 @@ impl CmdFrame for Search {
                     self.stage = Stage::Project;
                 }
                 Stage::Show => {
+                    if let Some(pos) = self.gap {
+                        let rest = self.opts.separator().get(pos..).ok_or(Fail::Arguments)?;
+                        let n = rest.len().min(BYTE_CHUNK);
+                        support::check_out_len(ctx, "rg", self.out.len() + rest.len() as u64 + 1)?;
+                        self.out.try_append(rest.get(..n).ok_or(Fail::Arguments)?)?;
+                        if n < rest.len() {
+                            self.gap = Some(pos + n);
+                            continue;
+                        }
+                        self.out.try_append(b"\n")?;
+                        self.gap = None;
+                    }
                     let file = File { opts: &self.opts, path: &self.path, input: &self.input,
                         names: self.many, numbers: self.many || self.stdin };
                     let line = Line { number: self.number, base: self.base,
@@ -494,13 +534,24 @@ impl CmdFrame for Search {
                 Stage::Finish => {
                     let f = &self.opts.flags;
                     let matched = self.count > 0;
+                    let spans = f.count_matches || f.only_matching || (f.multiline && !f.count);
                     let stats = Stats { searches: 1, files_matched: u64::from(matched),
-                        bytes_searched: self.units, matches: if (f.count_matches || f.only_matching)
-                            && !f.invert { self.occurrences } else { self.count } };
+                        bytes_searched: self.units,
+                        matches: if spans && !f.invert { self.occurrences } else { self.count } };
                     if f.json && !f.files {
+                        // Only the counters use limited whole-file spans. JSON match
+                        // events search each row independently in a matching file.
+                        if matched && !f.quiet && f.multiline && !self.json_rows {
+                            self.json_rows = true;
+                            self.project = Projection::default();
+                            self.whole.clear();
+                            self.stage = Stage::Begin;
+                            continue;
+                        }
                         if matched && !f.quiet && !self.events.poll(ctx, &mut self.out, &self.path, Event::End(stats))? {
                             return Ok(CmdPoll::Yield);
                         }
+                        self.json_rows = false;
                         self.hit |= matched;
                     } else {
                         let file = File { opts: &self.opts, path: &self.path, input: &self.input,

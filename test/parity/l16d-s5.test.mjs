@@ -7,10 +7,10 @@ import { loadCases } from "../../harness/parity/validate.mjs";
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const casesDir = path("../cases/l16d-s5");
-test("rg registration includes source acquisition and binary input probes", () => {
+test("rg registration includes source acquisition, binary input and multiline statistics", () => {
   const { cases, invalid } = loadCases(casesDir);
   assert.deepEqual(invalid, []);
-  assert.deepEqual(cases.map(c => c.name), ["09-roots", "10-zip", "18-binary"]);
+  assert.deepEqual(cases.map(c => c.name), ["09-roots", "10-zip", "18-binary", "19-multiline"]);
 });
 
 defineParityTests({
