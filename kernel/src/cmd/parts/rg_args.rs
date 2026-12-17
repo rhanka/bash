@@ -340,3 +340,110 @@ impl Scanner {
         Ok(())
     }
 }
+
+impl Scanner {
+    fn step(&mut self, opts: &mut Options, cap: u64) -> Result<Step, Fail> {
+        if let Some(number) = &mut self.number {
+            if number.step(opts) { self.number = None; }
+            return Ok(Step::More);
+        }
+        let i = self.word;
+        let Some(arg) = opts.args.get(i).map(KBytes::as_slice) else {
+            // Delay the implicit pattern until all -e/-f requests and --files are known.
+            if opts.patterns.is_empty() && !opts.flags.files {
+                let Some(&loc) = opts.operands.first() else { return Ok(Step::Missing) };
+                self.argument(opts, b'e', loc, cap)?;
+                opts.first_root = 1;
+            }
+            return Ok(Step::Ready);
+        };
+        if !arg.starts_with(b"-") || arg == b"-" {
+            if opts.operands.len() as u64 >= cap { return Err(Fail::Elements); }
+            opts.operands.try_push((i, 0))?;
+            self.word += 1;
+            return Ok(Step::More);
+        }
+
+        let long = arg.starts_with(b"--");
+        let offset = if long { 0 } else { self.offset.max(1) };
+        let end = if long { arg.len() } else { offset + 1 };
+        let opt = arg.get(offset..end).ok_or(Fail::Arguments)?;
+        let f = &mut opts.flags;
+        match opt {
+            b"--help" => return Ok(Step::List(HELP)),
+            b"--type-list" => return Ok(Step::List(TYPE_LIST)),
+            b"i" | b"--ignore-case" => f.case = Case::Ignore,
+            b"s" | b"--case-sensitive" => f.case = Case::Sensitive,
+            b"S" | b"--smart-case" => f.case = Case::Smart,
+            b"F" | b"--fixed-strings" => f.fixed = true,
+            b"w" | b"--word-regexp" => f.word = true,
+            b"x" | b"--line-regexp" => f.line = true,
+            b"v" | b"--invert-match" => f.invert = true,
+            b"c" | b"--count" => f.count = true,
+            b"--count-matches" => f.count_matches = true,
+            b"l" | b"--files-with-matches" => f.files_with_matches = true,
+            b"--files-without-match" => f.files_without_match = true,
+            b"--files" => f.files = true,
+            b"o" | b"--only-matching" => f.only_matching = true,
+            b"q" | b"--quiet" => f.quiet = true,
+            b"--stats" => f.stats = true,
+            b"n" | b"--line-number" => f.line_number = Some(true),
+            b"N" | b"--no-line-number" => f.line_number = Some(false),
+            b"I" | b"--no-filename" => f.no_filename = true,
+            b"0" | b"--null" => f.null = true,
+            b"b" | b"--byte-offset" => f.byte_offset = true,
+            b"--column" => f.column = true,
+            b"--vimgrep" => f.vimgrep = true,
+            b"--json" => f.json = true,
+            b"U" | b"--multiline" => f.multiline = true,
+            b"z" | b"--search-zip" => f.zip = true,
+            b"L" | b"--follow" => f.follow = true,
+            b"u" | b"--unrestricted" => {
+                self.unrestricted = self.unrestricted.saturating_add(1);
+                f.no_ignore = true;
+                f.hidden |= self.unrestricted >= 2;
+                f.text |= self.unrestricted >= 3;
+            }
+            b"a" | b"--text" => f.text = true,
+            b"--hidden" => f.hidden = true,
+            b"--no-ignore" => f.no_ignore = true,
+            b"--heading" => f.heading = true,
+            b"--passthru" => f.passthru = true,
+            b"--include-zero" => f.include_zero = true,
+            _ => {
+                let key = match opt {
+                    b"e" | b"--regexp" => b'e',
+                    b"f" | b"--file" => b'f',
+                    b"r" | b"--replace" => b'r',
+                    b"m" | b"--max-count" => b'm',
+                    b"g" | b"--glob" => b'g',
+                    b"t" | b"--type" => b't',
+                    b"T" | b"--type-not" => b'T',
+                    b"d" | b"--max-depth" => b'd',
+                    [k @ (b'A' | b'B' | b'C')] => *k,
+                    b"--context-separator" => SEPARATOR,
+                    b"--sort" => SORT,
+                    _ => return Ok(Step::Invalid((i, offset))),
+                };
+                let loc = if end < arg.len() {
+                    (i, end)
+                } else if i + 1 < opts.args.len() {
+                    (i + 1, 0)
+                } else {
+                    return Ok(Step::Invalid((i, offset)));
+                };
+                self.argument(opts, key, loc, cap)?;
+                self.word = loc.0 + 1;
+                self.offset = 0;
+                return Ok(Step::More);
+            }
+        }
+        if end == arg.len() {
+            self.word += 1;
+            self.offset = 0;
+        } else {
+            self.offset = end;
+        }
+        Ok(Step::More)
+    }
+}
