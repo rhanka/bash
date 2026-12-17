@@ -14,10 +14,7 @@ and command registration unchanged. Pin the 08-parse case from the lot design.
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `kernel/src/cmd/parts/curl_args.rs`
-  - `kernel/tests/l16b-s5.rs`
-  - `test/l16b-s5.test.mjs`
   - `test/parity/l16b-s5.test.mjs`
-  - `test/registry/l16b-s5.json`
   - `test/cases/l16b-s5/08-parse.case.json` (unchanged import)
   - `test/cases/l16b-s5/08-parse.snap.json` (unchanged import)
 - **Forbidden Paths (must not change in this branch)**:
@@ -30,6 +27,8 @@ and command registration unchanged. Pin the 08-parse case from the lot design.
   - Record BR16b-EXn with reason, impact and rollback before any exception.
 
 ## Feedback Loop
+Round 1 of PR #259 covers help precedence, short bundles, redirect counts,
+silent parse errors and the bare dash. Regressions live in curl_args.rs.
 No exceptions requested. Refer ambiguities to the conductor.
 
 ## Plan / Todo (lot-based)
