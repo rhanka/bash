@@ -37,6 +37,7 @@ pub(crate) struct Target {
     keep: bool,
     offset: usize,
     inode: Option<u64>,
+    volume: Option<u64>,
 }
 
 impl Target {
@@ -97,12 +98,79 @@ impl Target {
         {
             return Err(Code::Permission.into());
         }
-        Ok(Some(Self { path, root_len, directory, keep, offset: 0, inode: None }))
+        Ok(Some(Self { path, root_len, directory, keep, offset: 0, inode: None, volume: None }))
     }
 
     /// For -v only. Never pass this to a separate filesystem operation.
     pub(crate) fn relative(&self) -> &[u8] {
         let suffix = self.path.get(self.root_len..).unwrap_or_default();
         suffix.strip_prefix(b"/").unwrap_or(suffix)
+    }
+}
+
+/// L7b has no atomic confined host write. Never start a host request, even
+/// for a granted mount or a lazy stub. Kernel mounts change device at their
+/// mount point, including when intermediate directories are absent.
+fn local_stat(vfs: &Vfs, path: &[u8]) -> Result<Option<Stat>, Error> {
+    if vfs.resolve_host_mount(path).is_some() {
+        return Err(Code::Unsupported.into());
+    }
+    match vfs.op_detailed(Op::Lstat(path)) {
+        Ok(Ok_::Info(s)) if s.kind == Kind::Symlink => Err(Code::Permission.into()),
+        Ok(Ok_::Info(s)) => Ok(Some(s)),
+        Ok(_) => Err(Code::Io.into()),
+        Err((Code::NotFound, _)) => Ok(None),
+        Err((e, _)) => Err(e.into()),
+    }
+}
+
+impl Target {
+    /// Called afresh immediately before each mutation. Lstat follows
+    /// ancestors, so inspect them in order, starting above the -C root.
+    /// Missing parents below that root may be created by the write itself.
+    fn check(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Error> {
+        let root = local_stat(ctx.vfs(), b"/")?.ok_or(Code::NotFound)?;
+        if self.volume.is_some_and(|dev| dev != root.dev) {
+            return Err(Code::CrossDevice.into());
+        }
+        self.volume = Some(root.dev);
+        let mut depth = 0u64;
+        let mut missing = false;
+        let path = self.path.as_slice();
+        for end in (1..path.len()).filter(|&i| path.get(i) == Some(&b'/')).chain([path.len()]) {
+            // Each lstat walks from / again. Account for that repeated work
+            // without allowing another fiber to run inside this critical section.
+            depth += 1;
+            let work = depth + end.div_ceil(BYTE_CHUNK) as u64;
+            ctx.charge_work(work).map_err(Error::Limit)?;
+            ctx.fiber.burn_ticks(work);
+            let prefix = path.get(..end).ok_or(Code::Invalid)?;
+            let Some(s) = local_stat(ctx.vfs(), prefix)? else {
+                if end <= self.root_len || self.inode.is_some() {
+                    return Err(Code::NotFound.into());
+                }
+                missing = true;
+                continue;
+            };
+            if s.dev != root.dev { return Err(Code::CrossDevice.into()); }
+            if missing { return Err(Code::Invalid.into()); }
+            if end < path.len() {
+                if s.kind != Kind::Dir { return Err(Code::NotDirectory.into()); }
+                continue;
+            }
+            match (self.directory, s.kind) {
+                (true, Kind::Dir) => {}
+                (true, _) => return Err(Code::NotDirectory.into()),
+                (false, Kind::File) => {}
+                (false, _) => return Err(Code::IsDirectory.into()),
+            }
+            if let Some(ino) = self.inode {
+                if s.ino != ino || s.size != self.offset as u64 {
+                    return Err(Code::Busy.into());
+                }
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
