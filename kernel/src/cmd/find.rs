@@ -5,7 +5,7 @@ use super::{
     finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, FindTraceStats, KBytes, KVec, Outcome,
     VfsAccess, VfsPoll, VfsReply,
 };
-use crate::format::{process_format_escapes, FormatLimitKind};
+use crate::format::{format_strftime, process_format_escapes, FormatLimitKind};
 use crate::fs::{Code, Kind};
 use crate::glob::{CompiledGlob, GlobError, GlobOptions};
 use crate::limits::{self, I_CALL_DEPTH, I_STRING_LENGTH, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
@@ -213,6 +213,22 @@ fn fmt_cap(fmt: &[u8]) -> Option<&'static str> {
     None
 }
 
+/// The `%T` letters the reference accepts (§5.2): the strftime format each one stands for. A
+/// letter outside this set keeps its directive text instead of a time.
+fn t_suffix(suffix: u8) -> Option<&'static [u8]> {
+    match suffix {
+        b'Y' => Some(b"%Y"),
+        b'm' => Some(b"%m"),
+        b'd' => Some(b"%d"),
+        b'H' => Some(b"%H"),
+        b'M' => Some(b"%M"),
+        b'S' => Some(b"%S"),
+        b'F' => Some(b"%Y-%m-%d"),
+        b'T' => Some(b"%H:%M:%S"),
+        _ => None,
+    }
+}
+
 /// True when the format reads sampled metadata (§5.4): only those `-printf` formats make the
 /// walk stat every entry it visits.
 fn fmt_needs_stat(fmt: &[u8]) -> bool {
@@ -223,7 +239,7 @@ fn fmt_needs_stat(fmt: &[u8]) -> bool {
             continue;
         }
         let Some(f) = field_at(fmt, i) else { return false };
-        if matches!(f.conv, b's' | b'm' | b'M') {
+        if matches!(f.conv, b's' | b'm' | b'M' | b't') || (f.conv == b'T' && t_suffix(f.suffix).is_some()) {
             return true;
         }
         i = f.end;
@@ -1908,10 +1924,66 @@ impl Find {
                 support::mode_fmt::mode_string(kind, self.meta_mode, &mut mode);
                 &mode
             }
+            b't' => return self.strf(ctx, b"%a %b %e %H:%M:%S %Y", f),
+            b'T' if f.suffix == b'@' => return self.epoch_at(ctx, f),
+            b'T' => match t_suffix(f.suffix) {
+                Some(sfx) => return self.strf(ctx, sfx, f),
+                None => {
+                    // A letter the reference does not know stays text, but still a field: the
+                    // width pads it and the precision truncates it (§5.2 case 40).
+                    let mut txt = [b'%', b'T', f.suffix];
+                    let n = if f.suffix == 0 { 2 } else { 3 };
+                    return put_field(ctx, f, &[txt.get(..n).unwrap_or(b"%T")]);
+                }
+            },
             b'%' if !f.digits && f.prec < 0 => return ctx.stdout(b"%"),
             _ => return put_spec(ctx, f),
         };
         put_field(ctx, f, &[value])
+    }
+
+    /// Writes one strftime-backed field (§5.2): `%t` and the `%T` letters share the renderer of
+    /// `date`, and the padding of a field applies to the bytes it returns.
+    fn strf(&self, ctx: &mut CmdCtx<'_>, fmt: &[u8], f: &Field) -> Result<(), Fail> {
+        let mut noop = |_: u64| Ok(());
+        let text = format_strftime(fmt, self.meta_mtime.div_euclid(1000), None, 1024, 4096, ctx.live_budget(), &mut noop)
+            .map_err(|e| match e {
+                FormatLimitKind::Mem(err) => Fail::Mem(err),
+                _ => Fail::Mem(MemError::Ceiling),
+            })?;
+        put_field(ctx, f, &[text.as_slice()])
+    }
+
+    /// Writes `%T@` (§5.2): the epoch seconds, then the milliseconds behind a dot with their
+    /// trailing zeros dropped, and no dot at all for a whole second.
+    fn epoch_at(&self, ctx: &mut CmdCtx<'_>, f: &Field) -> Result<(), Fail> {
+        let sec = self.meta_mtime.div_euclid(1000);
+        let ms = self.meta_mtime.rem_euclid(1000);
+        let mut sb = [0u8; 24];
+        let mut fb = [0u8; 4];
+        let mut parts: [&[u8]; 3] = [b"", b"", b""];
+        let mut n = 0usize;
+        if sec < 0 {
+            parts[n] = b"-";
+            n = n.saturating_add(1);
+            parts[n] = digits(&mut sb, sec.unsigned_abs(), 10);
+        } else {
+            parts[n] = digits(&mut sb, sec as u64, 10);
+        }
+        n = n.saturating_add(1);
+        if ms != 0 {
+            fb[0] = b'.';
+            fb[1] = b'0' + (ms / 100) as u8;
+            fb[2] = b'0' + ((ms / 10) % 10) as u8;
+            fb[3] = b'0' + (ms % 10) as u8;
+            let mut len = 4usize;
+            while len > 2 && fb.get(len - 1) == Some(&b'0') {
+                len = len.saturating_sub(1);
+            }
+            parts[n] = fb.get(..len).unwrap_or(b"");
+            n = n.saturating_add(1);
+        }
+        put_field(ctx, f, parts.get(..n).unwrap_or(&[]))
     }
 
     #[inline(never)]
