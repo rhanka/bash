@@ -100,53 +100,44 @@ impl Od {
                     continue;
                 }
             }
-            // Reserve the prefix at the left of a stack row, then check the
-            // entire line before growing the budgeted output.
-            let mut line = [b' '; 23 + 16 * 4 + 1];
-            let mut start = 23;
-            let mut end = 23;
+            // Append fixed-width fields directly. At most one 16-byte row precedes each cap check.
             if self.filled == 0 {
+                if !self.hide && self.offset != 0 { address(&mut self.out, self.offset, b'\n')?; }
                 self.done = true;
-                if self.hide || self.offset == 0 { break; }
-                start = address(&mut line, self.offset);
-                end = 22;
-            } else {
-                let fmt = *self.formats.get(self.row).ok_or(Fail::Output)?;
+            } else if let Some(&fmt) = self.formats.get(self.row) {
                 if !self.hide {
-                    start = if self.row == 0 { address(&mut line, self.offset) } else { 15 };
+                    if self.row == 0 { address(&mut self.out, self.offset, b' ')?; }
+                    else { self.out.try_append(b"        ")?; }
                 }
-                let pad = usize::from(fmt == b'x' && !self.chars);
                 for &byte in self.block.iter().take(self.filled) {
-                    for &ch in cell(fmt, byte).iter().skip(pad) {
-                        *line.get_mut(end).ok_or(Fail::Output)? = ch;
-                        end += 1;
-                    }
+                    let field = cell(fmt, byte);
+                    let pad = usize::from(fmt == b'x' && !self.chars);
+                    self.out.try_append(field.get(pad..).ok_or(Fail::Output)?)?;
                 }
+                self.out.try_append(b"\n")?;
                 self.row += 1;
-                if self.row == self.formats.len() {
-                    self.offset += self.filled as u64;
-                    self.filled = 0;
-                    self.row = 0;
-                }
+            } else {
+                self.offset += self.filled as u64;
+                self.filled = 0;
+                self.row = 0;
             }
-            *line.get_mut(end).ok_or(Fail::Output)? = b'\n';
-            let row = line.get(start..=end).ok_or(Fail::Output)?;
-            support::check_out_len(ctx, "od", self.out.len().saturating_add(row.len() as u64))?;
-            self.out.try_append(row)?;
+            support::check_out_len(ctx, "od", self.out.len())?;
         }
         support::flush_chunks(ctx, &self.out, &mut self.written)
     }
 }
 
-// The largest u64 needs 22 octal digits. Keep at least seven, including zeroes.
-fn address(line: &mut [u8], mut n: u64) -> usize {
-    let mut i = 22;
-    while n != 0 || i > 15 {
+fn address(out: &mut KChunks, mut n: u64, end: u8) -> Result<(), Fail> {
+    let mut buf = [b'0'; 23];
+    buf[22] = end;
+    let mut i = 22usize;
+    while n != 0 {
         i -= 1;
-        if let Some(d) = line.get_mut(i) { *d = b'0' + (n & 7) as u8; }
+        if let Some(d) = buf.get_mut(i) { *d += (n & 7) as u8; }
         n >>= 3;
     }
-    i
+    out.try_append(buf.get(i.min(15)..).ok_or(Fail::Output)?)?;
+    Ok(())
 }
 
 fn hex(n: u8) -> u8 { if n < 10 { b'0' + n } else { b'a' + (n - 10) } }
@@ -167,12 +158,15 @@ mod tests {
     #[test]
     fn address_keeps_high_octal_digits() -> Result<(), &'static str> {
         for (offset, expected) in [
-            (0, "0000000"), (16, "0000020"), (0o7777777, "7777777"),
-            (0o10000000, "10000000"), (u64::MAX, "1777777777777777777777"),
+            (0, "0000000\n"), (16, "0000020\n"), (0o7777777, "7777777\n"),
+            (0o10000000, "10000000\n"), (u64::MAX, "1777777777777777777777\n"),
         ] {
-            let mut buf = [0; 22];
-            let start = address(&mut buf, offset);
-            if buf.get(start..) != Some(expected.as_bytes()) { return Err("octal address"); }
+            let budget = crate::mem::Budget::root(crate::mem::LimitId(30), 4096).map_err(|_| "budget")?;
+            let mut out = super::KChunks::new_in(&budget);
+            address(&mut out, offset, b'\n').map_err(|_| "address")?;
+            let mut buf = [0; 23];
+            let n = out.read_at(0, &mut buf);
+            if buf.get(..n) != Some(expected.as_bytes()) { return Err("octal address"); }
         }
         Ok(())
     }
