@@ -1,0 +1,108 @@
+//! Tar extraction on the shell volume. A path is never evidence that a write
+//! is safe: the actual no-follow checks belong in the same turn as the write.
+use crate::cmd::CmdCtx;
+use crate::fiber::{Fail, BYTE_CHUNK};
+use crate::fs::{Code, Kind, Ok_, Op, Stat, Vfs};
+use crate::limits::{self, I_FS_BYTES, I_STRING_LENGTH, I_TRAVERSAL_DEPTH};
+use crate::mem::{KBytes, MemError};
+use crate::util::bytes_in;
+
+// The final walk cannot suspend. Bound even a long-name extension or a
+// caller-supplied -C before normalizing it or allocating a path buffer.
+const PATH_BYTES: usize = 4096;
+
+#[derive(Debug)]
+pub(crate) enum Error {
+    Refused(Code),
+    Limit(Fail),
+}
+
+impl From<MemError> for Error {
+    fn from(e: MemError) -> Self { Self::Limit(e.into()) }
+}
+
+impl From<Code> for Error {
+    fn from(e: Code) -> Self {
+        match e {
+            Code::NoSpace => MemError::Limit(limits::id_of_index(I_FS_BYTES)).into(),
+            _ => Self::Refused(e),
+        }
+    }
+}
+
+pub(crate) struct Target {
+    path: KBytes,
+    root_len: usize,
+    directory: bool,
+    keep: bool,
+    offset: usize,
+    inode: Option<u64>,
+}
+
+impl Target {
+    /// Pass the original member name even with --strip and -P. None means
+    /// stripping removed the entire member, or the directory denotes ".".
+    pub(crate) fn new(
+        ctx: &mut CmdCtx<'_>, root: &[u8], name: &[u8], mut strip: usize,
+        typeflag: u8, keep: bool,
+    ) -> Result<Option<Self>, Error> {
+        let directory = match typeflag {
+            0 | b'0' => false,
+            b'5' => true,
+            // Includes devices, FIFOs, hard links and symbolic links.
+            _ => return Err(Code::Unsupported.into()),
+        };
+        let cwd_len = if root.starts_with(b"/") { 0 } else { ctx.cwd().len() };
+        let base_len = cwd_len.saturating_add(root.len());
+        if name.len() > PATH_BYTES || base_len > PATH_BYTES {
+            return Err(Code::TooLarge.into());
+        }
+        let work = (base_len + name.len()).div_ceil(BYTE_CHUNK) as u64 + 1;
+        ctx.charge_work(work).map_err(Error::Limit)?;
+        ctx.fiber.burn_ticks(work);
+        if name.is_empty() || name.starts_with(b"/") || root.contains(&0)
+            || name.iter().any(|b| matches!(b, 0 | b'\\' | b':'))
+            || (!directory && (name.ends_with(b"/") || name.ends_with(b"/.")))
+        {
+            return Err(Code::Invalid.into());
+        }
+        let base = ctx.vfs().resolve(ctx.cwd(), root)?;
+        let mut path = bytes_in(&base, ctx.live_budget())?;
+        let root_len = path.len();
+        let mut depth = 0u64;
+        for part in name.split(|&b| b == b'/') {
+            match part {
+                b"" | b"." => continue,
+                b".." => return Err(Code::Invalid.into()),
+                _ if strip > 0 => { strip -= 1; continue; }
+                _ => {}
+            }
+            depth += 1;
+            if depth > ctx.limits().vals[I_TRAVERSAL_DEPTH] {
+                return Err(MemError::Limit(limits::id_of_index(I_TRAVERSAL_DEPTH)).into());
+            }
+            if path.len() > 1 { path.try_push(b'/')?; }
+            let len = path.len() + part.len();
+            if len > PATH_BYTES { return Err(Code::TooLarge.into()); }
+            if len as u64 > ctx.limits().vals[I_STRING_LENGTH] {
+                return Err(Error::Limit(Fail::StringLength));
+            }
+            path.try_extend_from_slice(part)?;
+        }
+        if depth == 0 {
+            return Ok(None);
+        }
+        if path.contains(&0) || matches!(path.as_slice(), b"/dev" | b"/proc")
+            || path.starts_with(b"/dev/") || path.starts_with(b"/proc/")
+        {
+            return Err(Code::Permission.into());
+        }
+        Ok(Some(Self { path, root_len, directory, keep, offset: 0, inode: None }))
+    }
+
+    /// For -v only. Never pass this to a separate filesystem operation.
+    pub(crate) fn relative(&self) -> &[u8] {
+        let suffix = self.path.get(self.root_len..).unwrap_or_default();
+        suffix.strip_prefix(b"/").unwrap_or(suffix)
+    }
+}
