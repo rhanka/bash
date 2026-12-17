@@ -145,7 +145,9 @@ impl Lists {
             } else {
                 let files = if self.exclude { &opts.exclude_from } else { &opts.files_from };
                 if let Some(path) = files.last() {
-                    if path.len() > NAME_MAX || path.contains(&0) { return Err(Code::Invalid.into()); }
+                    if ctx.cwd().len().saturating_add(path.len()) > NAME_MAX || path.contains(&0) {
+                        return Err(Code::Invalid.into());
+                    }
                     let cap = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.used);
                     self.access = Some(VfsAccess::read_all_metered(ctx, path, cap)?);
                     continue;
@@ -328,6 +330,13 @@ impl Create {
             self.name.try_push(b'/')?;
         } else if st.kind != Kind::File {
             return Err(Code::Unsupported.into());
+        } else if ctx.vfs().resolve_host_mount(&self.path).is_none() {
+            // A source link may resolve to a virtual device even when its
+            // archive name is ordinary. Check the local target as well.
+            let Ok_::Path(real) = ctx.vfs().op(Op::RealPath(&self.path))? else {
+                return Err(Code::Io.into());
+            };
+            checked_path(&real)?;
         }
         let b = ctx.live_budget();
         let h = Header {
@@ -371,6 +380,16 @@ impl Create {
             if outcome.is_none() && ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
             ctx.charge_work(1)?;
             if let Some((request, mut access)) = self.access.take() {
+                // Stat can itself request a lazy file. Meter its publication
+                // and reject a known oversize body before staging a copy.
+                access.mode = crate::cmd::AccessMode::Metered;
+                if matches!(access.wait, crate::cmd::Wait::Lazy(_))
+                    && matches!(outcome, Some(Outcome::Completed))
+                    && ctx.fiber.body.len() > self.archive.entry_cap
+                {
+                    ctx.fiber.body.clear();
+                    return Err(limit(index(ENTRY)?));
+                }
                 let reply = match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(p) => {
                         self.access = Some((request, access));
@@ -558,6 +577,12 @@ mod tests {
             })?;
             run(&mut f, &["-cPf", "t", path], 2)?;
         }
+        let mut f = fiber_with(0, &[], |v| {
+            wf(v, b"/dev/target", b"data")?;
+            v.op(Op::Symlink { source: b"/dev/target", target: b"/alias" })?;
+            Ok(())
+        })?;
+        run(&mut f, &["-cf", "t", "alias"], 2)?;
         let mut f = fiber_with(0, &[], |v| wf(v, b"/empty", b"\n"))?;
         run(&mut f, &["-cf", "t", "-T", "empty"], 2)?;
         chk(output(&mut f, true) == tar_args::EMPTY.as_bytes(), "empty list")
