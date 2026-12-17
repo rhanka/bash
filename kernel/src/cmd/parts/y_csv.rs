@@ -9,14 +9,22 @@ use crate::num::{next_utf8_recovery, PrintfFloatScan};
 #[derive(Default)]
 struct Cursor {
     pos: usize,
-    quoted: bool,
-    started: bool,
+    field: Field,
     matched: usize,
+}
+
+#[derive(Default)]
+enum Field {
+    #[default]
+    Start,
+    Plain,
+    Seek { at: usize, close: Option<usize> },
+    Quoted { end: usize, after: usize },
 }
 
 enum Part<'a> {
     Data(&'a [u8], u32),
-    Quote,
+    Skip,
     Separator,
     End,
 }
@@ -38,30 +46,62 @@ impl Cursor {
     fn next<'a>(&mut self, input: &'a [u8], delimiter: &[u8]) -> Part<'a> {
         let tail = input.get(self.pos..).unwrap_or_default();
         let Some(&byte) = tail.first() else { return Part::End };
-        if byte == b'"' && (!self.started || self.quoted) {
-            self.pos += 1;
-            if self.quoted && tail.get(1) == Some(&b'"') {
+        match self.field {
+            Field::Start if byte == b'"' => {
                 self.pos += 1;
-                return Part::Data(b"\"", 1);
+                self.field = Field::Seek { at: self.pos, close: None };
+                return Part::Skip;
             }
-            self.started = true;
-            self.quoted = !self.quoted;
-            return Part::Quote;
+            // Locate a valid closing quote before collapsing any pairs.
+            // Without one, the oracle keeps the entire remainder verbatim.
+            Field::Seek { at, close } => {
+                let rest = input.get(at..).unwrap_or_default();
+                if let Some(end) = close {
+                    let Some(found) = self.separator(rest, delimiter) else { return Part::Skip };
+                    if found || matches!(rest.first(), None | Some(b'\r' | b'\n')) {
+                        self.field = Field::Quoted { end, after: at };
+                        return Part::Skip;
+                    }
+                    if rest.first().is_some_and(u8::is_ascii_whitespace) {
+                        self.field = Field::Seek { at: at + 1, close };
+                        return Part::Skip;
+                    }
+                }
+                self.field = if rest.is_empty() {
+                    Field::Quoted { end: at, after: at }
+                } else if rest.starts_with(b"\"\"") {
+                    Field::Seek { at: at + 2, close: None }
+                } else {
+                    Field::Seek { at: at + 1, close: rest.starts_with(b"\"").then_some(at) }
+                };
+                return Part::Skip;
+            }
+            Field::Quoted { end, after } => {
+                if self.pos == end {
+                    self.pos = after;
+                    self.field = Field::Plain;
+                    return Part::Skip;
+                }
+                if end < input.len() && tail.starts_with(b"\"\"") {
+                    self.pos += 2;
+                    return Part::Data(b"\"", 1);
+                }
+            }
+            Field::Start | Field::Plain => {
+                if matches!(byte, b'\n' | b'\r') {
+                    self.pos += 1 + usize::from(tail.starts_with(b"\r\n"));
+                    self.field = Field::Start;
+                    return Part::End;
+                }
+                let Some(found) = self.separator(tail, delimiter) else { return Part::Skip };
+                if found {
+                    self.pos += delimiter.len();
+                    self.field = Field::Start;
+                    return Part::Separator;
+                }
+                self.field = Field::Plain;
+            }
         }
-        if !self.quoted {
-            if matches!(byte, b'\n' | b'\r') {
-                self.pos += 1 + usize::from(tail.starts_with(b"\r\n"));
-                self.started = false;
-                return Part::End;
-            }
-            let Some(found) = self.separator(tail, delimiter) else { return Part::Quote };
-            if found {
-                self.pos += delimiter.len();
-                self.started = false;
-                return Part::Separator;
-            }
-        }
-        self.started = true;
         let (cp, width) = next_utf8_recovery(tail);
         self.pos += width;
         let bytes = if width == 1 && byte >= 128 { "�".as_bytes() } else { tail.get(..width).unwrap_or_default() };
@@ -97,9 +137,9 @@ impl Sample {
 
     fn step(&mut self, input: &[u8], meter: &mut Meter) -> Result<Option<&'static [u8]>, QueryFail> {
         let Some(&delimiter) = CANDIDATES.get(self.index) else { return Ok(self.selected) };
-        let end = (self.cursor.pos + BYTE_CHUNK).min(input.len());
         meter.charge(BYTE_CHUNK as u64)?;
-        while self.cursor.pos < end && self.rows < self.widths.len() {
+        for _ in 0..BYTE_CHUNK {
+            if self.cursor.pos == input.len() || self.rows == self.widths.len() { break; }
             let part = self.cursor.next(input, delimiter);
             if matches!(part, Part::Data(..)) { self.data = true; }
             if matches!(part, Part::Separator) { self.separators += 1; }
@@ -401,12 +441,12 @@ impl CsvReader {
                 if !self.active {
                     match part {
                         Part::End => break,
-                        Part::Quote => continue,
+                        Part::Skip => continue,
                         _ => self.begin(doc)?,
                     }
                 }
                 match part {
-                    Part::Quote => {}
+                    Part::Skip => {}
                     Part::Data(bytes, units) => {
                         if self.header && self.field.is_empty() && bytes == BOM { continue; }
                         self.units += u64::from(units);
@@ -654,6 +694,27 @@ mod tests {
     }
 
     #[test]
+    fn closing_quote_must_reach_a_boundary() -> Test {
+        for (data, json) in [
+            ("\"x\"y", r#"[{"a":"x\"y"}]"#),
+            ("\"x\" ,2", r#"[{"a":"x","b":2}]"#),
+            ("\"a\"x,2", r#"[{"a":"a\"x,2"}]"#),
+            ("\"x\"y\"z", r#"[{"a":"x\"y\"z"}]"#),
+            ("\"42\"x", r#"[{"a":"42\"x"}]"#),
+            ("\"a\"\"", r#"[{"a":"a\"\""}]"#),
+            ("\"a\"\"\n\"", r#"[{"a":"a\"\n"}]"#),
+        ] {
+            let input = [b"a,b\n".as_slice(), data.as_bytes(), b"\n"].concat();
+            if run(&input, true, &[])?.trim_ascii_end() != json.as_bytes() { return Err(data); }
+        }
+        let input = [b"a;b\n\"x\"".as_slice(), &vec![b' '; 9000], b";2"].concat();
+        if run(&input, true, &[])?.trim_ascii_end() != br#"[{"a":"x","b":2}]"# {
+            return Err("padding across chunks");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn headerless_and_binary() -> Test {
         let result = run(b"n,x\n1,2\n", false, &[("maxCsvRows", 2), ("maxCsvCells", 4)])?;
         if result != b"[[\"n\",\"x\"],[1,2]]\n" { return Err("headerless rows"); }
@@ -719,13 +780,13 @@ mod tests {
             let mut doc = Doc { options: &options, values: &mut values, meter: &mut m, csv: &mut csv };
             let input = [b"a,b\n1,\"".as_slice(), &vec![b'x'; 4096]].concat();
             let mut reader = CsvReader::new(&doc);
-            for _ in 0..100 {
+            for _ in 0..input.len() {
                 let mut spent = false;
                 let result = reader.poll(&input, &mut doc, || core::mem::replace(&mut spent, true));
                 if !matches!(result, Ok(None)) { return Err("expected suspension"); }
                 if reader.field.len() >= BYTE_CHUNK { break; }
             }
-            if reader.field.len() != 2 * BYTE_CHUNK - 1 {
+            if !(BYTE_CHUNK..2 * BYTE_CHUNK).contains(&reader.field.len()) {
                 return Err("quoted field did not suspend");
             }
         }
