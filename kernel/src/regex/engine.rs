@@ -477,31 +477,7 @@ impl<'a> ExecCtx<'a> {
     }
 
     pub(crate) fn captures_at(&mut self, at: usize) -> Result<Option<KVec<Option<Span>>>, MatchError> {
-        self.charge(1)?;
-        if at > self.haystack.len() {
-            return Ok(None);
-        }
-        let m = if self.has_backrefs {
-            self.backref_search(at)?
-        } else {
-            let search_start = match self.prefilter {
-                Prefilter::Exact(lit) => match find_bytes(self.haystack, at, lit) {
-                    Some(pos) => pos,
-                    None => return Ok(None),
-                },
-                Prefilter::Substring(lit) => {
-                    if find_bytes(self.haystack, at, lit).is_none() {
-                        return Ok(None);
-                    }
-                    at
-                }
-                Prefilter::None => at,
-            };
-            if let Some(false) = self.dfa_is_match(search_start)? {
-                return Ok(None);
-            }
-            self.pikevm_search(search_start, true)?
-        };
+        let m = self.match_full_at(at, true)?;
         self.capture_slots(m)
     }
 
