@@ -350,3 +350,89 @@ impl Scanner {
         Ok(Scan::Yield)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::diff::input::tests::{chk, fiber_with, TRes};
+    use crate::cmd::{dyn_frame, CmdFrame};
+    use crate::fiber::{Fiber, Outcome, Step as Run};
+    use crate::mem::KBox;
+    use crate::util::bytes_in;
+
+    struct Probe(Scanner, Options, fn(&Options) -> bool);
+
+    // Distinguish the handoff from a successful --help or a parser diagnostic.
+    const READY: i32 = 42;
+
+    impl CmdFrame for Probe {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            Ok(match self.0.poll(ctx, &mut self.1)? {
+                Scan::Ready if (self.2)(&self.1) => CmdPoll::Done(READY),
+                Scan::Ready => CmdPoll::Done(99),
+                Scan::Exit(n) => CmdPoll::Done(n),
+                Scan::Yield => CmdPoll::Yield,
+            })
+        }
+    }
+
+    fn probe(args: &[&[u8]], limits: &[(&str, u64)], check: fn(&Options) -> bool) -> Result<Fiber, String> {
+        let mut f = fiber_with(0, limits, |_| Ok(()))?;
+        let b = f.live_budget();
+        let mut argv = KVec::new_in(b);
+        for word in args {
+            argv.try_push(bytes_in(word, b).map_err(|_| "arg")?).map_err(|_| "argv")?;
+        }
+        let probe = Probe(Scanner::default(), Options::new(argv), check);
+        f.active = Some(dyn_frame(KBox::try_new_in(probe, b).map_err(|_| "frame")?));
+        Ok(f)
+    }
+
+    fn verify(mut f: Fiber, code: i32, stdout: &[u8], stderr: &[u8]) -> TRes {
+        for _ in 0..50_000 {
+            match f.run(1) {
+                Run::OutOfFuel => continue,
+                Run::Host { .. } => return Err("unexpected host request".into()),
+                Run::Done(r) => {
+                    chk(r.exit == code, "status or option mismatch")?;
+                    let mut bytes = Vec::new();
+                    for (err, expected) in [(false, stdout), (true, stderr)] {
+                        f.drain_output(err, 1 << 20, |part| bytes.extend_from_slice(part));
+                        chk(bytes == expected, "output mismatch")?;
+                        bytes.clear();
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        Err("parser stalled".into())
+    }
+
+    fn ready(args: &[&[u8]], check: fn(&Options) -> bool) -> TRes {
+        verify(probe(args, &[], check)?, READY, b"", b"")
+    }
+
+    #[test]
+    fn parse_08_local_exits() -> TRes {
+        verify(probe(&[b"--help"], &[], |_| false)?, 0, HELP.as_bytes(), b"")?;
+        let missing: &[&[&[u8]]] = &[&[], &[b"-X"], &[b"-o"]];
+        for args in missing {
+            verify(probe(args, &[], |_| false)?, 2, b"", b"curl: no URL specified\n")?;
+        }
+        verify(probe(&[b"--bad"], &[], |_| false)?, 1, b"", b"curl: unrecognized option '--bad'\n")?;
+        verify(probe(&[b"-Z"], &[], |_| false)?, 1, b"", b"curl: invalid option -- 'Z'\n")
+    }
+
+    #[test]
+    fn parse_08_handoffs() -> TRes {
+        ready(&[b"bad"], |o| o.url.as_slice() == b"https://bad" && o.method() == b"GET")?;
+        ready(&[b"--max-time", b"bad", b"http://127.0.0.1:47301/v1/ok"], |o| {
+            o.url.as_slice() == b"http://127.0.0.1:47301/v1/ok" && o.max_time_ms.is_none()
+                && o.follow_redirects && o.max_redirects.is_none()
+        })?;
+        ready(&[b"-d", b"@missing", b"http://127.0.0.1:47301/v1/echo"], |o| {
+            o.url.as_slice() == b"http://127.0.0.1:47301/v1/echo" && o.method() == b"POST"
+                && matches!(o.actions.as_slice(), [Action::Data(p)] if o.value(*p) == b"@missing")
+        })
+    }
+}
