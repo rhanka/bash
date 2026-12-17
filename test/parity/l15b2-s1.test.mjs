@@ -20,6 +20,7 @@ test("X1 covers the XML input groups and review regressions", () => {
     ["l15b2-s1/01-xml", 7], ["l15b2-s1/02-attributes", 4],
     ["l15b2-s1/03-values", 9],
     ["l15b2-s1/04-segments", 9],
+    ["l15b2-s1/05-loose-attributes", 8],
   ]);
 });
 

@@ -152,8 +152,8 @@ enum State {
     Tag,
     Prefix(usize),
     Attribute,
-    Equals(TextId),
-    Quote(TextId),
+    Equals,
+    Quote,
     Quoted(TextId, u8),
     Close,
     Content(usize),
@@ -284,37 +284,40 @@ impl XmlReader {
         }
         let Some(&b) = src.first() else { return Err(invalid(doc)) };
         let space = b.is_ascii_whitespace();
+        let empty_end = src.starts_with(b"/>") || src.starts_with(b"?>");
         match self.state {
             Name if space || matches!(b, b'/' | b'>') || src.starts_with(b"?>") => {
                 return self.open(doc);
             }
-            Tag | Equals(_) | Quote(_) if space => {}
-            Tag if b == b'>' => self.state = Body,
-            Tag if src.starts_with(b"/>") || src.starts_with(b"?>") => {
+            Tag | Equals | Quote if space => {}
+            Tag | Equals | Quote | Attribute if b == b'>' => self.state = Body,
+            Tag | Equals | Quote | Attribute if empty_end => {
                 self.pos += 1;
                 self.state = Close;
             }
-            Tag if !matches!(b, b'=' | b'<' | b'/' | b'"' | b'\'') => {
+            Attribute if space || b == b'=' => {
+                self.state = if space { Equals } else { Quote };
+            }
+            Equals if b == b'=' => self.state = Quote,
+            Quote if matches!(b, b'"' | b'\'') => {
                 doc.meter.member(false, 0)?;
+                let key = self.token.intern(doc)?;
+                self.token.clear();
+                self.state = Quoted(key, b);
+            }
+            // A bare name or unquoted value contributes no member. Start the
+            // next candidate at the current byte, including after a missing quote.
+            Tag | Equals | Quote if !matches!(b, b'=' | b'<' | b'"' | b'\'') => {
                 self.token.clear();
                 self.state = Prefix(0);
                 return Ok(());
-            }
-            Attribute if space || b == b'=' => {
-                let key = self.token.intern(doc)?;
-                self.state = if space { Equals(key) } else { Quote(key) };
-            }
-            Equals(key) if b == b'=' => self.state = Quote(key),
-            Quote(key) if matches!(b, b'"' | b'\'') => {
-                self.token.clear();
-                self.state = Quoted(key, b);
             }
             Quoted(key, quote) if b == quote => {
                 let value = self.token.intern(doc)?;
                 self.top()?.attributes.try_push((key, value))?;
                 self.state = Tag;
             }
-            Name | Attribute if matches!(b, b'<' | b'>' | b'/' | b'=' | b'"' | b'\'') => {
+            Name | Attribute if matches!(b, b'<' | b'=' | b'"' | b'\'') => {
                 return Err(invalid(doc));
             }
             Quoted(_, _) => {
@@ -530,6 +533,12 @@ mod tests {
             include_bytes!("../../../../test/cases/l15b2-s1/04-segments.snap.json"), 9)
     }
 
+    #[test]
+    fn recorded_loose_attributes() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b2-s1/05-loose-attributes.case.json"),
+            include_bytes!("../../../../test/cases/l15b2-s1/05-loose-attributes.snap.json"), 8)
+    }
+
     fn with_doc(check: impl FnOnce(&mut Doc<'_>, Caps) -> Test) -> Test {
         let budget = budget()?;
         let limits = Resolved::of_profile(0);
@@ -557,6 +566,8 @@ mod tests {
             boundary(doc, Caps { array: 2, ..caps }, b"<a/><a/>", b"<a/><a/><a/>", "maxArrayElements")?;
             boundary(doc, Caps { elements: 3, ..caps }, b"<a/><a/>", b"<a/><a/><b/>", "maxQueryElements")?;
             boundary(doc, Caps { elements: 2, ..caps }, b"<a x='1'/>", b"<a x='1'>x</a>", "maxQueryElements")?;
+            boundary(doc, Caps { elements: 2, ..caps }, b"<r a=1 b c='2'/>",
+                b"<r a=1 b c='2' d='3'/>", "maxQueryElements")?;
             boundary(doc, Caps { string: 3, ..caps }, b"<r a='1'/>", b"<r ab='1'/>", "maxStringLength")?;
             boundary(doc, Caps { string: 2, ..caps }, "<r>🦀</r>".as_bytes(),
                 "<r>🦀x</r>".as_bytes(), "maxStringLength")?;
