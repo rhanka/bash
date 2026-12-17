@@ -243,3 +243,152 @@ impl Forward {
         (self.last.len() == self.last.capacity()).then_some((self.last, primary))
     }
 }
+
+/// Produce one block from the remaining source. The returned input count is
+/// also the exact prefix to checksum. Never split a four-byte marker from its count.
+pub(crate) struct RunEncoder {
+    output: KBytes,
+    len: usize,
+    at: usize,
+    run: u8,
+    byte: u8,
+    done: bool,
+}
+
+impl RunEncoder {
+    pub(crate) fn new(budget: &Budget, len: usize, block_cap: usize) -> Result<Self> {
+        if block_cap == 0 || block_cap > MAX_BLOCK {
+            return Err(Error::Invalid);
+        }
+        let capacity = block_cap.min(len.saturating_add(len / 4));
+        Ok(Self {
+            output: KBytes::with_capacity_in(capacity, budget)?,
+            len,
+            at: 0,
+            run: 0,
+            byte: 0,
+            done: len == 0,
+        })
+    }
+
+    pub(crate) fn poll(&mut self, source: &[u8], fuel: &mut u64) -> Result<bool> {
+        if source.len() != self.len {
+            return Err(Error::Invalid);
+        }
+        for _ in 0..(*fuel).min(QUANTUM) {
+            if self.done {
+                break;
+            }
+            *fuel -= 1;
+            let byte = *source.get(self.at).ok_or(Error::Invalid)?;
+            if byte != self.byte || self.run == 255 {
+                self.byte = byte;
+                self.run = 0;
+            }
+            if self.run >= 4 {
+                *self.output.last_mut().ok_or(Error::Invalid)? = self.run - 3;
+            } else {
+                let room = self.output.capacity() - self.output.len();
+                if room == 0 || (room == 1 && self.run == 3) {
+                    self.done = true;
+                    break;
+                }
+                self.output.try_push(byte)?;
+                if self.run == 3 {
+                    self.output.try_push(0)?;
+                }
+            }
+            self.run += 1;
+            self.at += 1;
+            self.done = self.at == self.len;
+        }
+        Ok(self.done)
+    }
+
+    pub(crate) fn finish(self) -> Option<(KBytes, usize)> {
+        self.done.then_some((self.output, self.at))
+    }
+}
+
+/// Validate and size the entire block before reserving its exact expansion.
+/// The second pass emits at most one byte per tick, including repeated bytes.
+pub(crate) struct RunDecoder {
+    output: KBytes,
+    len: usize,
+    cap: u64,
+    at: usize,
+    total: usize,
+    byte: u8,
+    copies: usize,
+    writing: bool,
+}
+
+impl RunDecoder {
+    pub(crate) fn new(budget: &Budget, len: usize, cap: u64) -> Result<Self> {
+        if len == 0 || len > MAX_BLOCK {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            output: KBytes::new_in(budget),
+            len,
+            cap,
+            at: 0,
+            total: 0,
+            byte: 0,
+            copies: 0,
+            writing: false,
+        })
+    }
+
+    fn read_run(&mut self, input: &[u8]) -> Result<usize> {
+        self.byte = *input.get(self.at).ok_or(Error::Invalid)?;
+        let mut n = 1;
+        self.at += 1;
+        while n < 4 && input.get(self.at) == Some(&self.byte) {
+            n += 1;
+            self.at += 1;
+        }
+        if n == 4 {
+            n += *input.get(self.at).ok_or(Error::Invalid)? as usize;
+            self.at += 1;
+        }
+        Ok(n)
+    }
+
+    pub(crate) fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool> {
+        if input.len() != self.len {
+            return Err(Error::Invalid);
+        }
+        for _ in 0..(*fuel).min(QUANTUM) {
+            if self.at == self.len && self.copies == 0 {
+                break;
+            }
+            *fuel -= 1;
+            if !self.writing {
+                self.total += self.read_run(input)?;
+                if self.total as u64 > self.cap {
+                    return Err(Error::Limit);
+                }
+                if self.at == self.len {
+                    self.output.try_reserve_exact(self.total)?;
+                    self.writing = true;
+                    self.at = 0;
+                }
+            } else {
+                if self.copies == 0 {
+                    self.copies = self.read_run(input)?;
+                }
+                if self.output.len() >= self.total {
+                    return Err(Error::Invalid);
+                }
+                self.output.try_push(self.byte)?;
+                self.copies -= 1;
+            }
+        }
+        Ok(self.writing && self.output.len() == self.total)
+    }
+
+    pub(crate) fn finish(self) -> Option<KBytes> {
+        (self.writing && self.output.len() == self.total).then_some(self.output)
+    }
+}
