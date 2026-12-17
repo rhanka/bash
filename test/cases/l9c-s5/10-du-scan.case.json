@@ -1,0 +1,51 @@
+{
+  "id": "l9c-s5/10-du-scan",
+  "title": "option scan errors and the --max-depth argument row",
+  "tags": [
+    "l9c-s5",
+    "du"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "123456",
+    "/home/user/e.txt": "",
+    "/home/user/d/f.txt": "123",
+    "/home/user/d/sub/g.txt": "1234",
+    "/home/user/d/sub/deep/h.txt": "12345"
+  },
+  "steps": [
+    {
+      "script": "du -x d"
+    },
+    {
+      "script": "du --bogus d"
+    },
+    {
+      "script": "du -m d"
+    },
+    {
+      "script": "du --summarize d"
+    },
+    {
+      "script": "du --all d"
+    },
+    {
+      "script": "du -d 1 d"
+    },
+    {
+      "script": "du -L d"
+    },
+    {
+      "script": "du --apparent-size d"
+    },
+    {
+      "script": "du --max-depth"
+    },
+    {
+      "script": "du --block-size=512 a.txt"
+    },
+    {
+      "script": "du d -h"
+    }
+  ]
+}
