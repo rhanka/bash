@@ -39,8 +39,8 @@ impl FileOutput {
     fn unknown(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, src: &[u8])
         -> Result<Option<CmdPoll>, Fail>
     {
-        self.phase = Phase::Unknown;
         let done = self.report.failure(ctx, opts, src, Problem::Suffix)?;
+        self.phase = if done { Phase::Done(1) } else { Phase::Unknown };
         Ok(Some(if done { CmdPoll::Done(1) } else { CmdPoll::Yield }))
     }
 
@@ -49,6 +49,7 @@ impl FileOutput {
     pub fn prepare(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, args: &[KBytes], src: &[u8])
         -> Result<Option<CmdPoll>, Fail>
     {
+        if matches!(self.phase, Phase::Done(1)) { return Ok(Some(CmdPoll::Done(1))); }
         if matches!(self.phase, Phase::Unknown) {
             return self.unknown(ctx, opts, src);
         }
@@ -79,6 +80,7 @@ impl FileOutput {
                     suffix, b" suffix -- unchanged\n",
                 ])?;
             }
+            self.phase = Phase::Done(1);
             return Ok(Some(CmdPoll::Done(1)));
         }
         if opts.to_stdout(false) {
@@ -200,7 +202,14 @@ mod tests {
         fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
             if let Some(poll) = self.opts.poll(ctx, &self.args)? { return Ok(poll); }
             let src = self.opts.operands.first().and_then(|&i| self.args.get(i)).ok_or(Fail::Output)?;
-            if let Some(poll) = self.file.prepare(ctx, &self.opts, &self.args, src)? { return Ok(poll); }
+            if let Some(poll) = self.file.prepare(ctx, &self.opts, &self.args, src)? {
+                // A rejected operand stays rejected without repeating its diagnostic.
+                if matches!(poll, CmdPoll::Done(1)) {
+                    let again = self.file.prepare(ctx, &self.opts, &self.args, src)?;
+                    if !matches!(again, Some(CmdPoll::Done(1))) { return Err(Fail::Output); }
+                }
+                return Ok(poll);
+            }
             if self.opts.list {
                 let name = FileOutput::list_name(src, self.opts.suffix(&self.args));
                 let n = self.data.len();
