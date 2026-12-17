@@ -107,3 +107,101 @@ fn recorded_zcat_members() -> Test {
     if count != 10 || b.used() != 0 { return Err(format!("{count} cases, {} retained", b.used())); }
     Ok(())
 }
+
+const HEADER: [u8; 10] = [31, 139, 8, 0, 0, 0, 0, 0, 0, 3];
+
+fn stored(data: &[u8]) -> Vec<u8> {
+    let mut input = HEADER.to_vec();
+    let n = data.len() as u16;
+    input.push(1);
+    input.extend(n.to_le_bytes());
+    input.extend((!n).to_le_bytes());
+    input.extend(data);
+    input.extend(crc32(0, data).to_le_bytes());
+    input.extend((n as u32).to_le_bytes());
+    input
+}
+
+#[test]
+fn crc_and_optional_fields_across_yields() -> Test {
+    let b = budget()?;
+    if crc32(crc32(0, b"123"), b"456789") != 0xcbf4_3926 { return Err("crc32".into()); }
+    let mut gzip = HEADER.to_vec();
+    gzip[3] = 31;
+    gzip.extend(512u16.to_le_bytes());
+    gzip.extend([0xff; 512]);
+    gzip.extend([b'a'; 257]);
+    gzip.extend([0, b'b', 0]);
+    gzip.extend((crc32(0, &gzip) as u16).to_le_bytes());
+    let bytes = [0xab; 514];
+    gzip.extend(&stored(&bytes)[10..]);
+    let data = run(&gzip, &b, 514, 1).map_err(|e| format!("{e:?}"))?;
+    if data.as_slice() != bytes { return Err("optional fields".into()); }
+    gzip[20] ^= 1;
+    if run(&gzip, &b, 514, 1).err() != Some(Error::Header) { return Err("header crc".into()); }
+    Ok(())
+}
+
+#[test]
+fn bounded_output_and_release() -> Test {
+    let b = budget()?;
+    let input = [stored(b"ABC"), stored(b"DE")].concat();
+    let mut decoder = Decoder::new(&b, 5);
+    if decoder.poll(&input, &mut 0) != Ok(false) || decoder.into_output().is_some() {
+        return Err("zero fuel".into());
+    }
+    if run(&input, &b, 4, 1).err() != Some(Error::OutputLimit) {
+        return Err("aggregate limit".into());
+    }
+    if run(&input, &b, 5, 1).map_err(|e| format!("{e:?}"))?.as_slice() != b"ABCDE" {
+        return Err("aggregate exact".into());
+    }
+    let mut cancelled = Decoder::new(&b, 5);
+    if cancelled.poll(&input, &mut 4) != Ok(false) || b.used() == 0 {
+        return Err("expected suspended member".into());
+    }
+    drop(cancelled);
+    if b.used() != 0 { return Err("cancel retained data".into()); }
+    b.set_cap(0);
+    if run(&input, &b, 5, 1).err() != Some(Error::Memory(MemError::Limit(LimitId(40)))) {
+        return Err("allocation failure".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_and_cross_member_backrefs() -> Test {
+    let b = budget()?;
+    for (body, want) in [
+        (&[7][..], Error::Block),
+        (&[1, 0, 0, 0, 0], Error::Block),
+        (&[5, 0, 0, 0, 0], Error::Tree),
+        (&[5, 255, 255], Error::Tree),
+        (&[3, 2, 0], Error::Distance), // fixed length 3, distance 1 before any literal
+    ] {
+        let input = [&stored(b"ABC")[..], &HEADER, body].concat();
+        let got = run(&input, &b, 64, 1).err();
+        if got != Some(want) { return Err(format!("got {got:?}, expected {want:?}")); }
+    }
+    let mut tree = Tree::empty();
+    for lens in [&[1, 1, 1][..], &[2, 2], &[16]] {
+        if tree.build(lens, false) != Err(Error::Tree) { return Err("invalid lengths".into()); }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_truncation_and_small_mutations_terminate() -> Test {
+    let b = budget()?;
+    let input = stored(b"small");
+    for n in 0..input.len() {
+        if run(&input[..n], &b, 64, 1).is_ok() { return Err(format!("prefix {n}")); }
+    }
+    for i in 0..input.len() * 8 {
+        let mut damaged = input.clone();
+        damaged[i / 8] ^= 1 << (i % 8);
+        let _ = run(&damaged, &b, 128, 1);
+    }
+    if b.used() != 0 { return Err("retained memory".into()); }
+    Ok(())
+}
