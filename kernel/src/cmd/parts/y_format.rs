@@ -306,3 +306,116 @@ impl Scanner {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::jq_core::{Caps, JsonMode, Next, Reader};
+    use crate::mem::{Budget, LimitId};
+    use crate::util::bytes_in;
+
+    type Test<T = ()> = Result<T, &'static str>;
+
+    fn budget() -> Test<Budget> {
+        crate::mem::testing::reset(1 << 30);
+        Budget::root(LimitId(40), 1 << 40).map_err(|_| "root budget")
+    }
+
+    fn meter(budget: &Budget) -> Meter {
+        Meter::new(Caps::of_limits(&Resolved::of_profile(0)), budget)
+    }
+
+    fn argv(words: &[&[u8]], budget: &Budget) -> Test<Vec<KBytes>> {
+        words.iter().map(|w| bytes_in(w, budget).map_err(|_| "argument")).collect()
+    }
+
+    // Give each poll one tick. A stuck cursor fails the test instead of spinning.
+    fn scan<'a>(args: &'a [KBytes], meter: &mut Meter) -> Test<Scan<'a>> {
+        let mut scanner = Scanner::default();
+        for _ in 0..100 {
+            let mut spent = false;
+            let result = scanner.poll(args, meter, || core::mem::replace(&mut spent, true));
+            match result {
+                Ok(Scan::Yield) => continue,
+                Ok(result) => return Ok(result),
+                Err(_) => return Err("unexpected scan failure"),
+            }
+        }
+        Err("scanner failed to advance")
+    }
+
+    fn field(values: &mut Values, root: Value, name: &[u8]) -> Test<Value> {
+        let Value::Object(object) = root else { return Err("expected object") };
+        let key = values.try_text(name, name.len() as u32).map_err(|_| "key")?;
+        values.object_get(object, key).ok_or("missing field")
+    }
+
+    fn text<'a>(values: &'a mut Values, root: Value, name: &[u8]) -> Test<&'a [u8]> {
+        let Value::Text(id) = field(values, root, name)? else { return Err("expected text") };
+        Ok(values.text(id))
+    }
+
+    fn steps(src: &[u8], values: &mut Values, meter: &mut Meter) -> Test<Vec<Value>> {
+        let mut reader = Reader::new(src, JsonMode::Single, values.budget()).map_err(|_| "reader")?;
+        let Ok(Next::Item(root)) = reader.next(values, meter) else { return Err("fixture") };
+        let Value::Array(id) = field(values, root, b"steps")? else { return Err("steps") };
+        Ok(values.array(id).to_vec())
+    }
+
+    fn replay(case: &[u8], snapshot: &[u8], formats: &[Format]) -> Test {
+        let budget = budget()?;
+        let mut values = Values::new_in(&budget);
+        let mut meter = meter(&budget);
+        let inputs = steps(case, &mut values, &mut meter)?;
+        let expected = steps(snapshot, &mut values, &mut meter)?;
+        if inputs.len() != formats.len() || inputs.len() != expected.len() { return Err("step count"); }
+        for (i, ((step, snap), &format)) in inputs.into_iter().zip(expected).zip(formats).enumerate() {
+            // The only quoted word in these two cases is '[1,2]'.
+            let script = text(&mut values, step, b"script")?.strip_prefix(b"yq ").ok_or("command")?;
+            let words: Vec<_> = script.split(|&b| b == b' ').map(|w| {
+                w.strip_prefix(b"'").and_then(|s| s.strip_suffix(b"'")).unwrap_or(w)
+            }).collect();
+            let args = argv(&words, &budget)?;
+            let status = field(&mut values, snap, b"exitCode")?;
+            match scan(&args, &mut meter)? {
+                Scan::Error(code, parts) => {
+                    if status != Value::Num(f64::from(code)) || parts.concat() != text(&mut values, snap, b"stderr")? {
+                        return Err("usage diagnostic");
+                    }
+                }
+                Scan::Help if i == 0 && text(&mut values, snap, b"stdout")?.starts_with(b"yq - ") => {}
+                Scan::Ready(o) => {
+                    if o.input != format || o.indent != 2 || o.xml_attribute_prefix != b"+@"
+                        || o.xml_content_name != b"+content" || !o.csv_header || o.csv_delimiter.is_some() {
+                        return Err("inference or defaults");
+                    }
+                    if formats.len() == 7 {
+                        let output = if i < 2 { Format::Yaml } else { Format::Json };
+                        if o.output != output || o.filter != b"." || o.file != args.last().map(KBytes::as_slice)
+                            || status != Value::Num(0.0) { return Err("02-auto"); }
+                    } else {
+                        match i {
+                            6 if o.output == Format::Json && o.file == Some(b"nope") && status == Value::Num(2.0) => {}
+                            7 if o.flags.null_input && o.output == Format::Yaml && o.filter == b"." => {}
+                            8 if o.flags.null_input && o.output == Format::Json && o.flags.compact
+                                && o.filter == b"[1,2]" => {}
+                            _ => return Err("01-formats"),
+                        }
+                    }
+                }
+                _ => return Err("unexpected scan outcome"),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recorded_options_and_formats() -> Test {
+        use Format::*;
+        replay(include_bytes!("../../../../test/cases/l15b1-s1/01-formats.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s1/01-formats.snap.json"), &[Yaml; 9])?;
+        replay(include_bytes!("../../../../test/cases/l15b1-s1/02-auto.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s1/02-auto.snap.json"),
+            &[Json, Csv, Ini, Toml, Xml, Csv, Yaml])
+    }
+}
