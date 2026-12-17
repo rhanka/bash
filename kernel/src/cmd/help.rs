@@ -85,52 +85,90 @@ const BODIES: [&[u8]; 59] = [
     b"Wait for job completion and return exit status.\n    Waits for each process identified by an ID, which may be a process ID or a\n    job specification, and reports its termination status.\n    Exit Status:\n    Returns the status of the last ID; fails if ID is invalid or an invalid\n    option is given.\n", // wait
 ];
 
-use super::{parts::topics, KChunks, BYTE_CHUNK};
-use crate::glob::GlobError;
+use super::{parts::topics::TOPICS, KChunks, BYTE_CHUNK};
+use crate::glob::{CompiledGlob, GlobError};
+
+// Join B6's syntax lines to their descriptions at compile time. A row
+// needs only an offset and the lengths of its name and first line.
+// The source slices and their pointer tables stay out of the core.
+const COUNT: usize = TOPICS.len();
+const TOTAL: usize = {
+    let (mut i, mut len) = (0, 0);
+    while i < COUNT {
+        len += TOPICS[i].1.len() + 1 + BODIES[i].len();
+        i += 1;
+    }
+    len
+};
+struct Pages {
+    index: [(u16, u8, u8); COUNT + 1],
+    text: [u8; TOTAL],
+}
+static PAGES: Pages = {
+    let mut pages = Pages { index: [(0, 0, 0); COUNT + 1], text: [0; TOTAL] };
+    let (mut i, mut pos) = (0, 0);
+    while i < COUNT {
+        let (name, syntax) = TOPICS[i];
+        pages.index[i] = (pos as u16, name.len() as u8, (syntax.len() + 1) as u8);
+        let line = syntax.as_bytes();
+        pages.text.split_at_mut(pos).1.split_at_mut(line.len()).0.copy_from_slice(line);
+        pos += line.len();
+        pages.text[pos] = b'\n';
+        pos += 1;
+        let body = BODIES[i];
+        pages.text.split_at_mut(pos).1.split_at_mut(body.len()).0.copy_from_slice(body);
+        pos += body.len();
+        i += 1;
+    }
+    pages.index[COUNT].0 = pos as u16;
+    pages
+};
+
+fn name(i: usize) -> Option<&'static [u8]> {
+    let &(at, len, _) = PAGES.index.get(i)?;
+    if len == 0 { return None; }
+    PAGES.text.get(at as usize..at as usize + len as usize)
+}
 
 fn overview(out: &mut KChunks) -> Result<(), Fail> {
     out.try_append(b"just-bash shell builtins\nThese shell commands are defined internally. Type `help' to see this list.\nType `help name' to find out more about the function `name'.\n\n")?;
-    let rows = topics::TOPICS.len().div_ceil(2);
-    for (i, &(name, _)) in topics::TOPICS.iter().take(rows).enumerate() {
-        out.try_append(name.as_bytes())?;
-        if let Some(&(other, _)) = topics::TOPICS.get(i + rows) {
-            out.try_append(b"                                    ".get(name.len()..).unwrap_or_default())?;
-            out.try_append(other.as_bytes())?;
+    let rows = COUNT.div_ceil(2);
+    for i in 0..rows {
+        let left = name(i).unwrap_or_default();
+        out.try_append(left)?;
+        if let Some(right) = name(i + rows) {
+            out.try_append(b"                                    ".get(left.len()..).unwrap_or_default())?;
+            out.try_append(right)?;
         }
         out.try_append(b"\n")?;
     }
     Ok(())
 }
 
-fn select(ctx: &CmdCtx<'_>, pat: &[u8], short: bool, out: &mut KChunks) -> Result<bool, Fail> {
-    let fiber = &*ctx.fiber;
-    fiber.charge_work(topics::TOPICS.len() as u64)?;
+fn select(ctx: &CmdCtx<'_>, pat: &[u8], short: bool, out: &mut KChunks) -> Result<(), Fail> {
+    ctx.fiber.charge_work(COUNT as u64)?;
     // Only * and ? are special here. No topic contains a closing bracket
     // or backslash, so a character class cannot be a match.
-    if pat.contains(&b']') || pat.contains(&b'\\') { return Ok(false); }
-    let mut result = Ok(());
-    let count = topics::select(pat, Default::default(), ctx.live_budget(),
-        &mut |n| fiber.charge_work(n).map_err(|_| ()), |name, syntax| {
-            if result.is_ok() {
-                let body = if short { None } else {
-                    topics::index_of(name.as_bytes()).and_then(|i| BODIES.get(i))
-                };
-                result = append_topic(out, syntax, body.copied().unwrap_or_default());
+    if pat.contains(&b']') || pat.contains(&b'\\') { return Ok(()); }
+    let budget = ctx.live_budget();
+    let glob = match CompiledGlob::compile(pat, Default::default(), budget) {
+        Ok(g) => g,
+        Err(GlobError::Mem(e)) => return Err(e.into()),
+        Err(_) => return Ok(()),
+    };
+    for (i, &(start, _, line)) in PAGES.index.iter().take(COUNT).enumerate() {
+        let Some(topic) = name(i) else { continue };
+        match glob.is_match(topic, budget, &mut |n| ctx.fiber.charge_work(n).map_err(|_| ())) {
+            Ok(true) => {
+                let Some(&(end, ..)) = PAGES.index.get(i + 1) else { break };
+                let end = if short { start + line as u16 } else { end };
+                if let Some(page) = PAGES.text.get(start as usize..end as usize) { out.try_append(page)?; }
             }
-        });
-    result?;
-    match count {
-        Ok(n) => Ok(n != 0),
-        Err(GlobError::Mem(e)) => Err(e.into()),
-        Err(GlobError::FuelExhausted) => Err(Fail::Work),
-        Err(_) => Ok(false),
+            Err(GlobError::Mem(e)) => return Err(e.into()),
+            Err(GlobError::FuelExhausted) => return Err(Fail::Work),
+            _ => {}
+        }
     }
-}
-
-fn append_topic(out: &mut KChunks, syntax: &str, body: &[u8]) -> Result<(), Fail> {
-    out.try_append(syntax.as_bytes())?;
-    out.try_append(b"\n")?;
-    out.try_append(body)?;
     Ok(())
 }
 
@@ -222,12 +260,11 @@ impl Help {
             }
             if end < word.len() && self.used <= self.pattern.len() { self.offset = end; continue; }
             let before = self.out.len();
-            let found = match self.pattern.get(..self.used) {
-                Some(pat) => select(ctx, pat, self.short, &mut self.out)?,
-                None => false,
-            };
+            if let Some(pat) = self.pattern.get(..self.used) {
+                select(ctx, pat, self.short, &mut self.out)?;
+            }
             let mut bytes = self.out.len() - before;
-            if !found {
+            if bytes == 0 {
                 bytes = diagnostic(word).iter().map(|s| s.len() as u64).sum();
                 self.err_len = self.err_len.checked_add(bytes).ok_or(Fail::Output)?;
                 self.keep(self.missed, self.at);
