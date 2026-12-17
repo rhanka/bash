@@ -1,1 +1,1 @@
-[{"name":"split","kind":"Standard","flags":[]}]
+[{"name":"split","kind":"Standard","flags":["-l","-b","-a","-d","-n"]}]
