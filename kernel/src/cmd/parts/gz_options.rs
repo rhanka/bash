@@ -141,7 +141,7 @@ impl Options {
             dialect, decompress: dialect != Dialect::Gzip, stdout: dialect == Dialect::Zcat,
             force: false, keep: false, list: false, test: false, name: None,
             quiet: false, recursive: false, verbose: false, level: 6,
-            operands: KVec::new_in(budget), suffix: None, arg: 0, pos: 1,
+            operands: KVec::new_in(budget), suffix: None, arg: 0, pos: 0,
             literal: false, unknown: Report::default(),
         }
     }
@@ -186,6 +186,13 @@ impl Options {
 impl Options {
     /// None means parsing succeeded. Return any poll to the VM before opening input.
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Option<CmdPoll>, Fail> {
+        // Position zero marks the first poll, before any short option bundle.
+        if self.pos == 0 {
+            self.pos = 1;
+            if support::wants_help(args) {
+                return self.dialect.help(ctx).map(Some);
+            }
+        }
         let cmd = self.dialect.name();
         while let Some(word) = args.get(self.arg).map(KBytes::as_slice) {
             if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
@@ -194,8 +201,6 @@ impl Options {
                 self.operands.try_push(self.arg)?;
             } else if word == b"--" {
                 self.literal = true;
-            } else if word == b"--help" {
-                return self.dialect.help(ctx).map(Some);
             } else if word.starts_with(b"--suffix=") {
                 self.suffix = Some((self.arg, b"--suffix=".len()));
             } else {
@@ -499,6 +504,11 @@ mod tests {
     #[test]
     fn quiet_verbose_integrity() -> TRes {
         compare(fixture!("91-quiet-test.case.json"), fixture!("91-quiet-test.snap.json"), 7)
+    }
+
+    #[test]
+    fn exact_help_precedes_parsing() -> TRes {
+        compare(fixture!("92-help-check.case.json"), fixture!("92-help-check.snap.json"), 6)
     }
 
     #[test]
