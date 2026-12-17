@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Bash, ReadWriteFs } from "../host/index.js";
+
+const INTERNAL = Symbol.for("@sentropic/bash.internal");
+function probed(executionLimits, extra = {}) {
+  const last = {}; let mem = () => 0n;
+  const bash = new Bash({
+    executionLimitProfile: "normal", executionLimits, ...extra,
+    [INTERNAL]: {
+      onEngine(e) {
+        mem = () => e.usage?.().used ?? 0n;
+        const w = (orig) => function (...a) {
+          const r = orig.apply(this, a);
+          if (r.tag === "done") Object.assign(last, { status: r.val.status, limit: r.val.limitName });
+          return r;
+        };
+        e.Fiber.prototype.run = w(e.Fiber.prototype.run); e.Fiber.prototype.resume = w(e.Fiber.prototype.resume);
+      }, ...extra[INTERNAL],
+    },
+  });
+  return { bash, last, mem: () => mem() };
+}
+
+const FIXTURES = { "/w/a": " a  02\tZ\nb:3\n", "/w/b": "x,y\nend" };
+
+test("S7 Group D input budget: explicit reads share the main account (63, S-L14a-4)", async () => {
+  const p = probed({ maxInputBytes: 20 }, { cwd: "/w", files: { ...FIXTURES } });
+  const r = await p.bash.exec("awk '{ print NR, $0 } END { print \"pre\"; print (getline v < \"b\"), v; print \"post\" }' a b; echo follow");
+  assert.deepEqual([r.exitCode, p.last.status, p.last.limit, r.stdout, r.stderr],
+    [126, "limit-exceeded", "maxInputBytes", "1  a  02\tZ\n2 b:3\n3 x,y\n4 end\npre\n", "awk: aggregate input size limit exceeded (20 bytes)\n"]);
+  const q = probed({ maxInputBytes: 20 }, { cwd: "/w", files: { ...FIXTURES } });
+  const ok = await q.bash.exec("awk 'BEGIN { print (getline v < \"b\"), v; print (getline v < \"b\"), v }'");
+  assert.deepEqual([ok.exitCode, ok.stdout, ok.stderr], [0, "1 x,y\n1 end\n", ""]);
+});
+
+test("S7 Group D descriptor cap: retained cursors are bounded (63b, S-L14a-3)", async () => {
+  const p = probed({ maxFileDescriptors: 2 }, { cwd: "/w", files: { "/w/b": "x,y\nend", "/w/c": "c1\nc2\n", "/w/d": "d1\nd2\n" } });
+  const r = await p.bash.exec("awk 'BEGIN { print (getline v < \"b\"), v; print (getline v < \"c\"), v; print (getline v < \"d\"), v; print \"done\" }'; echo follow");
+  assert.deepEqual([r.exitCode, p.last.status, p.last.limit, r.stdout, r.stderr],
+    [126, "limit-exceeded", "maxFileDescriptors", "1 x,y\n1 c1\n", "awk: file cursor limit exceeded (2)\n"]);
+  const q = probed({ maxFileDescriptors: 2 }, { cwd: "/w", files: { "/w/b": "x,y\nend" } });
+  assert.equal((await q.bash.exec("awk 'BEGIN { print (getline v < \"b\"), v; print (getline v < \"./b\"), v }'")).stdout, "1 x,y\n1 end\n");
+});
+
+test("S7 first-open suspension resumes in print args, while conditions and for steps", async () => {
+  const p = probed({}, { cwd: "/w", files: { ...FIXTURES } });
+  assert.equal((await p.bash.exec("awk 'BEGIN { i=0; print i++, (getline v < \"b\"), i, v }'")).stdout, "0 1 1 x,y\n");
+  assert.equal((await p.bash.exec("awk 'BEGIN { while ((getline v < \"b\") > 0) print v }'")).stdout, "x,y\nend\n");
+  assert.equal((await p.bash.exec("awk 'BEGIN { for (i=0; i<2; (i++, (getline v < \"b\") > 0)) print i, \"[\" v \"]\" }'")).stdout, "0 []\n1 [x,y]\n");
+  assert.equal((await p.bash.exec("awk 'function f() { return (getline v < \"b\") } BEGIN { print f(), v; print f(), v }'")).stdout, "1 x,y\n1 end\n");
+});
+
+test("S7 host and lazy files open through the suspended metered read", async () => {
+  const dir = mkdtempSync(join(process.cwd(), "tmp", "awk-s7-host-"));
+  try {
+    writeFileSync(join(dir, "h.txt"), "7\n".repeat(50));
+    const hostTags = [];
+    const hBash = probed({}, { cwd: "/", fs: new ReadWriteFs({ root: dir }), [INTERNAL]: { onHostCall: (q) => hostTags.push(q.tag) } });
+    const hr = await hBash.bash.exec("awk 'BEGIN { while ((getline v < \"h.txt\") > 0) s += v; print s }'");
+    assert.deepEqual([hr.exitCode, hr.stdout, hr.stderr], [0, "350\n", ""]);
+    assert.ok(hostTags.includes("fs-batch"));
+    let lazyCalls = 0;
+    const lBash = probed({}, { files: { "/l.txt": () => { lazyCalls++; return "4\n".repeat(400); } } });
+    const lr = await lBash.bash.exec("awk 'BEGIN { while ((getline v < \"/l.txt\") > 0) s += v; print s }'");
+    assert.deepEqual([lr.exitCode, lr.stdout, lr.stderr], [0, "1600\n", ""]);
+    assert.equal(lazyCalls, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("S7 getline loops keep references balanced over long runs", async () => {
+  const p = probed({}, { cwd: "/w", files: { "/w/f": "x\n".repeat(2000) } });
+  const prog = "awk 'BEGIN { for (i = 0; i < 2000; i++) { r = (getline v < \"f\"); printf \"%d\", r > \"out\" } }'";
+  assert.equal((await p.bash.exec(prog)).exitCode, 0);
+  const before = p.mem();
+  assert.equal((await p.bash.exec(prog)).exitCode, 0);
+  assert.ok(p.mem() <= before + 8192n);
+  const q = probed({}, {});
+  const main = "awk '{ n++; while ((getline) > 0) n++ } END { print n }'";
+  assert.equal((await q.bash.exec(main, { stdin: "y\n".repeat(2000) })).stdout, "2000\n");
+  const beforeMain = q.mem();
+  assert.equal((await q.bash.exec(main, { stdin: "y\n".repeat(2000) })).stdout, "2000\n");
+  assert.ok(q.mem() <= beforeMain + 8192n);
+});
