@@ -524,3 +524,80 @@ the slash-joined entry names from the root down. The root line itself stays the 
 file root prints the operand as typed (never the resolved path). Without `-f`, labels are entry names
 only.
 
+### 5.5 `du` (S5)
+
+Usage: `du [OPTION]... [FILE]...`. Prints one `<count>\t<label>\n` line per directory (post-order:
+children before their parent), plus file lines under `-a`, plus a `total` line under `-c`. With no
+operand the root is `.`.
+
+#### 5.5.1 Word scan (`ref`, cases `l9c-s5/01`, `l9c-s5/06`, `l9c-s5/10`)
+
+The scan permutes like `tree`'s (options after operands act; first `--` ends it) and short words are
+bundles scanned letter by letter. A usage error writes only to stderr, exits 1, and prints nothing:
+
+| Word | Effect |
+|---|---|
+| `-a` | Also print file lines (section 5.5.2) |
+| `-h` | Human-readable counts (section 5.5.3) |
+| `-s` | Summarize: one line per directory operand (section 5.5.2) |
+| `-c` | Grand total line after all operands (section 5.5.2) |
+| `--max-depth=N` or `--max-depth N` | Depth filter (section 5.5.2), value read with JS `parseInt(word, 10)` (`support::parse_js_int`): no digit → prints nothing at all for directory lines (exit stays 0); a number `N` filters as below. Attached rest (after `=`) or the next word is the value; with neither: `du: option '--max-depth' requires an argument`, 1 |
+| Any other short letter `X` | `du: invalid option -- 'X'`, 1, one UTF-8 scalar (L9b-1 rule 7) |
+| Any other word starting with `--` | `du: unrecognized option '<word>'`, 1 |
+
+#### 5.5.2 Counting, labels and lines (`ref`, cases `l9c-s5/03` to `l9c-s5/06`, `l9c-s5/08`, `l9c-s5/09`)
+
+- **Bytes.** Each visited node contributes a byte size: a regular file its `Stat.size`; a symlink its
+  own stored target length (the `Stat.size` of its `lstat` — never its target's size, and a symlink is
+  never descended, operand or entry); a directory 0 of its own. Hard links contribute per path (no
+  inode de-duplication). A node's *total* is the sum over its subtree. Every printed count derives from
+  a total `B` bytes: without `-h`, `max(1, ceil(B / 1024))`; with `-h`, section 5.5.3 applied to `B`
+  itself (so an empty file reads `1` plain and `0` human — case `l9c-s5/07` pins the plain rows; the
+  human zero is `unverified`, section 9.3). The walk reads each directory once with
+  `read_dir(path, plus = true)` (`EntriesPlus`: name and `Stat` per entry) and processes entries in the
+  returned order, which is byte-lexicographic by name within a directory (the VFS key order; case
+  `l9c-s5/09` pins the order). Hidden entries are ordinary entries for `du` (no filter exists).
+- **Labels.** A directory line's label is built by string joins from the operand as typed: the root
+  label is the operand itself; a child's label is `parent + "/" + name`, except under the root `.`
+  (operand exactly `.`, or the implicit default), whose children are labelled by their bare name (`du
+  .` prints `d/sub`, never `./d/sub`). Nothing is normalised: `du d/` prints `d//sub`, `du
+  d/sub/..` prints `d/sub/../sub`, `du ''` (the cwd) prints `/d/sub` and an empty root label, `du
+  /home/user/d` prints absolute labels (case `l9c-s5/08`). File lines under `-a` use the same join.
+- **Lines.** Without `-s`: for each operand, its directory subtree prints post-order (a directory's line
+  after all its descendants'); under `-a`, file lines (and symlink lines) print for every non-directory
+  entry, in the same traversal (a file line appears at its entry position, before its parent directory's
+  line). A file operand prints its own line (with or without `-a`). `--max-depth=N` (numeric `N`)
+  suppresses *directory* lines deeper than `N` below their operand (operand = depth 0) but never
+  suppresses file lines under `-a`, whose ancestor directory lines may therefore be missing while the
+  files still print (case `l9c-s5/06` steps 7-8); with a non-numeric value every directory line is
+  suppressed and file lines under `-a` still print. The traversal itself always descends fully.
+- **`-s`.** Only the total line of each *directory* operand prints. A file operand prints nothing under
+  `-s` (with or without `-a`) but its bytes still add to a `-c` total. `--max-depth` does not suppress
+  the `-s` line of its operand at depth 0 (a negative or non-numeric depth does: `unverified`, section
+  9.3).
+- **`-c`.** After all operands, one line `<count>\ttotal` prints, its byte total being the sum of the
+  operand totals that were read successfully (each operand once, whatever `-s`/`-a` printed), formatted
+  like any count — so `-c` over only a missing operand prints `1\ttotal` (the `max(1, …)` floor over a
+  zero sum). The label is the word `total` in all modes.
+- **Failures.** An operand whose `stat(operand, follow = false)` fails (missing, below a file, dangling
+  link target never followed because `follow` is false — a dangling symlink operand instead *succeeds*
+  with its own size) is diagnosed `du: cannot access '<operand>': <reason>` through `fs_err::diag`
+  (verb `access`), contributes nothing, and the remaining operands still run; exit 1 if any operand
+  failed. A directory that cannot be read mid-walk is diagnosed the same way with its label and treated
+  as a leaf of its own size. Diagnostics print after the stdout, in operand order. Lines of completed
+  operands are written as the walk proceeds (the frame is resumable per operand); a traversal-bound
+  failure (section 4.3) ends the exec with no line for the operand in progress.
+- No operands at all behaves as the single operand `.`. Stdin is never read (`du -` is a file operand
+  named `-` and fails as above).
+
+#### 5.5.3 Human format (`ref`, case `l9c-s5/07`)
+
+For a byte total `B`: while `B ≥ 1024` and the unit is below the last of `K M G T P E`, divide by 1024
+keeping the integer remainder path exact. Below 1024 the count is `B` in decimal with no unit. At or
+above, the count is the value in the chosen unit with exactly one decimal digit, JS `toFixed(1)`
+semantics (round half up on the exact rational: tenths = `floor((20·B + unit) / (2·unit))` in integer
+arithmetic on the pre-division total, then `<tenths/10>.<tenths%10><unit>`; 1280 → `1.3K`, 2304 →
+`2.3K`, 1048575 → `1024.0K` — the unit is chosen by magnitude before rounding, never promoted after).
+Units above `M` cannot be fixtured in a case file of sane size; their rows (same algorithm) are
+`unverified` (section 9.3).
+
