@@ -36,8 +36,8 @@ impl Cursor {
             return Part::Quote;
         }
         if !self.quoted {
-            if byte == b'\n' || tail.starts_with(b"\r\n") {
-                self.pos += 1 + usize::from(byte == b'\r');
+            if matches!(byte, b'\n' | b'\r') {
+                self.pos += 1 + usize::from(tail.starts_with(b"\r\n"));
                 self.started = false;
                 return Part::End;
             }
@@ -61,6 +61,7 @@ const CANDIDATES: [&[u8]; 3] = [b",", b"\t", b";"];
 struct Sample {
     cursor: Cursor,
     separators: usize,
+    data: bool,
     rows: usize,
     first: usize,
     matches: usize,
@@ -78,16 +79,17 @@ impl Sample {
         let end = (self.cursor.pos + BYTE_CHUNK).min(cap);
         meter.charge(BYTE_CHUNK as u64)?;
         while self.cursor.pos < end && self.rows < 10 {
-            let empty = !self.cursor.started && self.separators == 0;
             let part = self.cursor.next(input, delimiter);
+            if matches!(part, Part::Data(..)) { self.data = true; }
             if matches!(part, Part::Separator) { self.separators += 1; }
             if matches!(part, Part::End) {
-                if empty { continue; }
+                if !self.data && self.separators == 0 { continue; }
             } else if self.cursor.pos < input.len() {
                 continue;
             }
             if self.rows == 0 { self.first = self.separators; }
             self.matches += usize::from(self.first == self.separators && self.first > 0);
+            self.data = false;
             self.separators = 0;
             self.rows += 1;
         }
@@ -344,18 +346,22 @@ impl CsvReader {
             }
             let start = self.cursor.pos;
             doc.meter.charge(BYTE_CHUNK as u64)?;
-            if !self.active {
-                let tail = input.get(start..).unwrap_or_default();
-                if tail.is_empty() { return Ok(Some(self.root.map_or(Value::Null, Value::Array))); }
-                if tail.starts_with(b"\n") || tail.starts_with(b"\r\n") {
-                    self.cursor.pos += 1 + usize::from(tail.starts_with(b"\r"));
-                    continue;
-                }
-                self.begin(doc)?;
+            if !self.active && start == input.len() {
+                return Ok(Some(self.root.map_or(Value::Null, Value::Array)));
             }
             doc.meter.charge(BYTE_CHUNK as u64)?;
             while self.cursor.pos - start < BYTE_CHUNK {
-                match self.cursor.next(input, delimiter) {
+                let part = self.cursor.next(input, delimiter);
+                // A lone empty field (even quoted) consumes no row or cell.
+                // A separator commits the row, including its empty first cell.
+                if !self.active {
+                    match part {
+                        Part::End => break,
+                        Part::Quote => continue,
+                        _ => self.begin(doc)?,
+                    }
+                }
+                match part {
                     Part::Quote => {}
                     Part::Data(bytes, units) => {
                         self.units += u64::from(units);
@@ -529,6 +535,22 @@ mod tests {
         let input = b"a\tb\n-0.5\t\"2e3\"\n1\t\tfalse\ttext\n";
         let json = br#"[{"a":-0.5,"b":2000},{"a":1,"b":null,"__parsed_extra":[false,"text"]}]"#;
         if run(input, true, &[])?.trim_ascii_end() != json { return Err("typed cells"); }
+        Ok(())
+    }
+
+    #[test]
+    fn record_endings_and_empty_fields() -> Test {
+        for input in [b"a,b\r1,2\r\r3,4\r".as_slice(), b"a,b\r\n1,2\r3,4\n"] {
+            if run(input, true, &[])?.trim_ascii_end() != br#"[{"a":1,"b":2},{"a":3,"b":4}]"# {
+                return Err("record endings");
+            }
+        }
+        let input = b"a;b\r\"\"\r\"\";x\r\"\"\r";
+        let result = run(input, true, &[("maxCsvRows", 2), ("maxCsvCells", 4)])?;
+        if result.trim_ascii_end() != br#"[{"a":null,"b":"x"}]"# { return Err("empty record"); }
+        if run(b"a\n\"\"\n1\n", true, &[])?.trim_ascii_end() != br#"[{"a":1}]"# {
+            return Err("quoted blank line");
+        }
         Ok(())
     }
 
