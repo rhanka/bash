@@ -15,25 +15,33 @@ fn invalid(doc: &mut Doc<'_>) -> QueryFail {
     json::build(doc.values.budget(), |p| p.bytes(detail))
 }
 
-/// Count UTF-16 units during collection. Remember the end of the last
-/// non-space scalar so that closing a mixed element needs no reverse scan.
+/// Track the start of this segment and the last retained byte and UTF-16
+/// unit counts. A segment boundary never needs to scan backwards.
 struct Text {
     bytes: KBytes,
     units: u64,
+    start: usize,
     end: usize,
     kept: u64,
 }
 
 impl Text {
     fn new(budget: &Budget) -> Self {
-        Self { bytes: KBytes::new_in(budget), units: 0, end: 0, kept: 0 }
+        Self { bytes: KBytes::new_in(budget), units: 0, start: 0, end: 0, kept: 0 }
     }
 
     fn clear(&mut self) {
         self.bytes.clear();
         self.units = 0;
+        self.start = 0;
         self.end = 0;
         self.kept = 0;
+    }
+
+    fn next_segment(&mut self) {
+        self.bytes.truncate(self.end);
+        self.units = self.kept;
+        self.start = self.end;
     }
 
     // Normalize XML payloads before counting units. Custom labels stay literal.
@@ -50,7 +58,7 @@ impl Text {
         let ch = head.utf8_chunks().next().and_then(|c| c.valid().chars().next())
             .ok_or_else(|| invalid(doc))?;
         let space = trim && (ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace()));
-        if !space || self.end != 0 {
+        if !space || self.end != self.start {
             self.units += ch.len_utf16() as u64;
             doc.meter.string(self.units)?;
             self.bytes.try_extend_from_slice(src.get(..ch.len_utf8()).ok_or(MemError::Overflow)?)?;
@@ -338,6 +346,10 @@ impl XmlReader {
             self.token.clear();
             (State::Name, 1)
         };
+        // Comments are transparent even to internal spaces.
+        if !matches!(state, State::Comment) {
+            if let Some(frame) = self.stack.last_mut() { frame.text.next_segment(); }
+        }
         self.state = state;
         self.pos += width;
         Ok(())
@@ -353,6 +365,7 @@ impl XmlReader {
                 self.state = Body;
             }
             Cdata if src.starts_with(b"]]>") => {
+                if let Some(frame) = self.stack.last_mut() { frame.text.next_segment(); }
                 self.pos += 3;
                 self.state = Body;
             }
@@ -364,7 +377,7 @@ impl XmlReader {
             EndTag | Comment => self.pos += 1,
             _ => {
                 if let Some(frame) = self.stack.last_mut() {
-                    self.pos += frame.text.payload(src, true, doc)?;
+                    self.pos += frame.text.payload(src, matches!(self.state, Body), doc)?;
                 } else {
                     self.pos += 1;
                 }
@@ -511,6 +524,12 @@ mod tests {
             include_bytes!("../../../../test/cases/l15b2-s1/03-values.snap.json"), 9)
     }
 
+    #[test]
+    fn recorded_segments() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b2-s1/04-segments.case.json"),
+            include_bytes!("../../../../test/cases/l15b2-s1/04-segments.snap.json"), 9)
+    }
+
     fn with_doc(check: impl FnOnce(&mut Doc<'_>, Caps) -> Test) -> Test {
         let budget = budget()?;
         let limits = Resolved::of_profile(0);
@@ -543,6 +562,8 @@ mod tests {
                 "<r>🦀x</r>".as_bytes(), "maxStringLength")?;
             boundary(doc, Caps { string: 3, ..caps }, b"<r a='x\r\ny'/>",
                 b"<r a='x\r\nyz'/>", "maxStringLength")?;
+            boundary(doc, Caps { string: 4, ..caps }, b"<r>a  <![CDATA[ b ]]> </r>",
+                b"<r>a  <![CDATA[ b ]]> c</r>", "maxStringLength")?;
             let payload = "x".repeat(BYTE_CHUNK * 8);
             let cdata = |extra: &str| ["<a><![CDATA[", &payload, extra, "]]></a>"].concat();
             boundary(doc, Caps { string: payload.len() as u64, ..caps },
@@ -608,8 +629,8 @@ mod tests {
     fn tiny_fuel_and_cancellation() -> Test {
         with_doc(|doc, _| {
             let long = "雪".repeat(BYTE_CHUNK * 3);
-            let input = ["<r z = '", &long, "' a=\"x>y\"> before<!--", &long,
-                "--><a>1</a><b/><a>2</a><![CDATA[", &long, "]]><a>3</a>after </r>"].concat();
+            let input = ["<r z = '", &long, "' a=\"x>y\"> before <!--", &long,
+                "--><a>1</a><b/><a>2</a><![CDATA[ ", &long, " ]]><a>3</a> after </r>"].concat();
             let mut reader = XmlReader::new(doc.values.budget());
             let mut polls = 0;
             let root = loop {
@@ -626,7 +647,7 @@ mod tests {
                 if polls > input.len() { return Err("stalled reader"); }
             };
             let r = field(doc.values, root, b"r")?;
-            if bytes(doc.values, r, b"+content")? != ["before", &long, "after"].concat().as_bytes()
+            if bytes(doc.values, r, b"+content")? != ["before ", &long, " after"].concat().as_bytes()
                 || bytes(doc.values, r, b"+@z")? != long.as_bytes()
                 || bytes(doc.values, r, b"+@a")? != b"x>y" {
                 return Err("mixed content or quoted attribute");
