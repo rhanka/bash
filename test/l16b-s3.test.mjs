@@ -121,3 +121,77 @@ test("reject bad endpoints, unsupported URLs and invalid fields without leaking 
   }
   assert.equal(calls.length, 0);
 });
+
+test("bound chunked bodies by bytes across chunks, including the WIT request cap", async t => {
+  const calls = sockets(t, socket => {
+    socket.push("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1000\r\n");
+    socket.push(Buffer.alloc(4096, 65));
+    setImmediate(() => socket.push("\r\n1\r\n!\r\n0\r\n\r\n"));
+  });
+  const { body } = await exchange(target, { url }, undefined, 4097);
+  assert.deepEqual(Buffer.from(body), Buffer.from("A".repeat(4096) + "!"));
+  for (const [cap, maxResponseBytes] of [[4096, 8192n], [8192, 4096n]]) {
+    await assert.rejects(exchange(target, { url, maxResponseBytes }, undefined, cap), error => {
+      assert.ok(error instanceof ResponseTooLargeError);
+      assert.equal(error.code, "response-too-large");
+      assert.equal(error.message, "Response body too large (max: 4096 bytes)");
+      assert.equal(error.body, undefined);
+      return true;
+    });
+    assert.ok(calls.at(-1).socket.destroyed);
+  }
+});
+
+test("zero cap allows HEAD metadata but aborts a declared nonempty GET before body", async t => {
+  const calls = sockets(t, socket => {
+    socket.push("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n");
+  });
+  const res = await exchange(target, { url, method: "HEAD" }, undefined, 0);
+  assert.equal(res.body.length, 0);
+  assert.deepEqual(res.headers, [field("content-length", "1")]);
+  await assert.rejects(exchange(target, { url }, undefined, 0), ResponseTooLargeError);
+  assert.ok(calls[1].socket.destroyed);
+});
+
+test("premature close rejects even after data was received", async t => {
+  sockets(t, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc");
+  await assert.rejects(exchange(target, { url }), network);
+});
+
+test("absolute deadline covers connection and streaming even during progress", async t => {
+  const calls = sockets(t, socket => {
+    socket.push("HTTP/1.1 200 OK\r\nContent-Length: 10000\r\n\r\n");
+    const timer = setInterval(() => socket.push("a"), 5);
+    socket.once("close", () => clearInterval(timer));
+  });
+  await assert.rejects(exchange(target, { url, timeoutMs: 0 }), timeout);
+  assert.equal(calls.length, 0);
+  await assert.rejects(exchange(target, { url, timeoutMs: 50 }), timeout);
+  assert.ok(calls[0].socket.destroyed);
+});
+
+test("cancellation closes the socket and detaches listeners without exposing the reason", async t => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const calls = sockets(t, socket => {
+    socket.push("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na");
+    setImmediate(() => controller.abort(new Error("private")));
+  });
+  const aborted = { name: "AbortError", message: "The operation was aborted" };
+  await assert.rejects(exchange(target, { url }, signal), aborted);
+  assert.ok(calls[0].socket.destroyed);
+  assert.deepEqual(getEventListeners(signal, "abort"), []);
+  await assert.rejects(exchange(target, { url }, signal), aborted);
+  await assert.rejects(exchange(target, { url }, AbortSignal.abort(new DOMException("", "TimeoutError"))), timeout);
+  assert.equal(calls.length, 1);
+});
+
+test("completion releases the caller's abort listener on every hop", async t => {
+  sockets(t, empty);
+  const { signal } = new AbortController();
+  for (let i = 0; i < 12; i++) {
+    const res = await exchange(target, { url }, signal, 0);
+    assert.equal(res.body.length, 0);
+    assert.deepEqual(getEventListeners(signal, "abort"), []);
+  }
+});
