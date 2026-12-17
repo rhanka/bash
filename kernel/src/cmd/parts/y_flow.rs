@@ -191,22 +191,48 @@ impl Flow {
 enum Mark {
     Point,
     Comment,
-    Pair(usize),
+    Span(usize),
 }
 
-// Only scan the visible diagnostic suffix. A comma inside quotes or a
-// nested collection does not delimit the offending mapping pair.
-fn pair_end(line: &[u8], colon: usize) -> usize {
+// Bound diagnostic lookahead after the second colon. Ignore separators in quoted or nested values.
+fn bad_pair(src: &[u8], start: usize, colon: usize) -> Problem {
+    let mut problem = Problem::new(b"Block collections are not allowed within flow collections", start);
+    let mut key = None;
+    let mut line = start;
+    let mut comment = false;
     let mut depth = 0;
     let mut quote = None;
     let mut escaped = false;
-    for (i, &b) in line.iter().enumerate().skip(colon + 1) {
+    for (i, &b) in src.iter().enumerate().skip(colon + 1).take(80) {
+        if b == b'\n' { line = i + 1; comment = false; }
+        if comment { continue; }
         if let Some(q) = quote {
             if !escaped && b == q { quote = None; }
             escaped = !escaped && q == b'"' && b == b'\\';
         } else {
+            if b.is_ascii_whitespace() { continue; }
+            if b == b'#' && src.get(i - 1).is_some_and(u8::is_ascii_whitespace) {
+                if key.is_some() || line == start { break; }
+                comment = true;
+                continue;
+            }
+            let first = *key.get_or_insert(i);
+            let initial = src.get(first);
             match b {
-                b',' | b'}' | b']' if depth == 0 => return i,
+                b',' | b'}' | b']' if depth == 0 => {
+                    if first != i && first == line {
+                        problem = Problem::new(b"Implicit map keys need to be followed by map values", first);
+                    }
+                    let end = if first == i && line != start { colon + 1 } else { i };
+                    problem.mark = Mark::Span(end.saturating_sub(problem.at));
+                    break;
+                }
+                b':' | b'?' if depth == 0 && (b == b':' || first == i) && !matches!(initial, Some(b'[' | b'{')) => {
+                    if line != start && (first >= line || i == line) { break; }
+                    if matches!(initial, Some(b'\'' | b'"')) || separated(src.get(i + 1..).unwrap_or_default(), true) {
+                        return Problem::new(b"Nested mappings are not allowed in compact mappings", first);
+                    }
+                }
                 b'[' | b'{' => depth += 1,
                 b']' | b'}' => depth -= 1,
                 b'\'' | b'"' => quote = Some(b),
@@ -214,7 +240,7 @@ fn pair_end(line: &[u8], colon: usize) -> usize {
             }
         }
     }
-    0
+    problem
 }
 
 /// Lazily locate the line only on error. Y3 may use the same cursor for block errors.
@@ -268,7 +294,7 @@ impl Problem {
         let span = match self.mark {
             Mark::Point => 0,
             Mark::Comment => after,
-            Mark::Pair(colon) => pair_end(line, colon),
+            Mark::Span(n) => n,
         };
         let width = support::utf8::utf16_len(line.get(..span).unwrap_or_default()).max(1);
         let carets = [b'^'; 80];
@@ -552,25 +578,25 @@ impl Flow {
                 let collection = matches!(value, Value::Array(_) | Value::Object(_));
                 if b == b':' && !collection {
                     if list {
-                        if let Some(pos) = self.special {
+                        if !matches!(src.get(self.start), Some(b'\'' | b'"'))
+                            && !separated(src.get(self.at + 1..).unwrap_or_default(), true) {
+                            let span = src.iter().skip(self.at).take(80).take_while(|b| !b",[]{}\r\n".contains(b)).count();
+                            let msg = b"Missing space after : in flow sequence";
+                            self.phase = Phase::Error(Problem { mark: Mark::Span(span), ..Problem::new(msg, self.at) });
+                        } else if let Some(pos) = self.special {
                             self.error(b"Implicit keys of flow sequence pairs need to be on a single line", pos);
                         } else {
                             self.open(b, doc)?;
                             return self.accept(value, doc);
                         }
-                        return Ok(None);
-                    }
-                    if self.special == Some(self.start) {
+                    } else if self.special == Some(self.start) {
                         self.error(b"Implicit keys need to be on a single line", self.start);
-                        return Ok(None);
+                    } else if self.special.is_some() {
+                        self.error(missing, self.at);
+                    } else {
+                        self.phase = Phase::Error(bad_pair(src, self.start, self.at));
                     }
-                    if self.special.is_none() {
-                        let msg = b"Block collections are not allowed within flow collections";
-                        self.phase = Phase::Error(Problem {
-                            mark: Mark::Pair(self.at - self.start), ..Problem::new(msg, self.start)
-                        });
-                        return Ok(None);
-                    }
+                    return Ok(None);
                 }
                 if !delimiter {
                     self.error(if collection && b == b'[' { b"Unexpected flow-seq-start at node end" }
@@ -771,41 +797,22 @@ mod tests {
         })
     }
 
-    #[test]
-    fn recorded_scalars() -> Test {
-        replay(include_bytes!("../../../../test/cases/l15b1-s2/03-scalars.case.json"),
-            include_bytes!("../../../../test/cases/l15b1-s2/03-scalars.snap.json"))
+    macro_rules! y2_case {
+        ($test:ident, $name:literal) => {
+            #[test]
+            fn $test() -> Test {
+                replay(include_bytes!(concat!("../../../../test/cases/l15b1-s2/", $name, ".case.json")),
+                    include_bytes!(concat!("../../../../test/cases/l15b1-s2/", $name, ".snap.json")))
+            }
+        };
     }
 
-    #[test]
-    fn recorded_flow() -> Test {
-        replay(include_bytes!("../../../../test/cases/l15b1-s2/04-flow.case.json"),
-            include_bytes!("../../../../test/cases/l15b1-s2/04-flow.snap.json"))
-    }
-
-    #[test]
-    fn recorded_review_keys() -> Test {
-        replay(include_bytes!("../../../../test/cases/l15b1-s2/review-keys.case.json"),
-            include_bytes!("../../../../test/cases/l15b1-s2/review-keys.snap.json"))
-    }
-
-    #[test]
-    fn recorded_review_lines() -> Test {
-        replay(include_bytes!("../../../../test/cases/l15b1-s2/review-lines.case.json"),
-            include_bytes!("../../../../test/cases/l15b1-s2/review-lines.snap.json"))
-    }
-
-    #[test]
-    fn recorded_review_messages() -> Test {
-        replay(include_bytes!("../../../../test/cases/l15b1-s2/review-messages.case.json"),
-            include_bytes!("../../../../test/cases/l15b1-s2/review-messages.snap.json"))
-    }
-
-    #[test]
-    fn recorded_review_pairs() -> Test {
-        replay(include_bytes!("../../../../test/cases/l15b1-s2/review-pairs.case.json"),
-            include_bytes!("../../../../test/cases/l15b1-s2/review-pairs.snap.json"))
-    }
+    y2_case!(recorded_scalars, "03-scalars");
+    y2_case!(recorded_flow, "04-flow");
+    y2_case!(recorded_review_keys, "review-keys");
+    y2_case!(recorded_review_lines, "review-lines");
+    y2_case!(recorded_review_messages, "review-messages");
+    y2_case!(recorded_review_pairs, "review-pairs");
 
     #[test]
     fn delimiters_tags_and_cursor() -> Test {
@@ -897,6 +904,11 @@ mod tests {
             let want = [b"[\"a b\",\"xy\",\"c".as_slice(), &gap, b"d\"]\n"].concat();
             if render(v, doc)? != want || folded.get(end..) != Some(b" tail") {
                 return Err("resuming whitespace");
+            }
+            let pair = [b"['k'".as_slice(), &gap, b": [x: 2]] tail"].concat();
+            let (v, end) = one(&pair, 0, 0, doc).map_err(|_| "split pair")?;
+            if render(v, doc)? != b"[{\"k\":[{\"x\":2}]}]\n" || pair.get(end..) != Some(b" tail") {
+                return Err("resuming pair");
             }
             let mut long = vec![b'#'];
             long.extend(vec![b'z'; BYTE_CHUNK * 8]);

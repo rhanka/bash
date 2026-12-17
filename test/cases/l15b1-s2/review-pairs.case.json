@@ -194,6 +194,81 @@
       "replaceEnv": true,
       "script": "yq -p yaml -o json -c .",
       "stdin": "[a: [1] {}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: c: d]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{a: b: c: d}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: c\nd: e]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: 'c':d]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: https://a:b]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: {e: 2, t: v}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b:\nc]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{a: b:\nc}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b:\n# x\nc]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b:\n c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b:\nc: d]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b:\n]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: ? c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a #hi\n :word]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "['a' #hi\n :word]"
     }
   ]
 }

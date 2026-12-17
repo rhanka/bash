@@ -16,7 +16,7 @@ test("Y2 covers the scalar and flow groups", () => {
   assert.deepEqual(invalid, []);
   assert.deepEqual(cases.map(({ name, obj }) => [name, obj.steps.length]),
     [["03-scalars", 6], ["04-flow", 5], ["review-keys", 8], ["review-lines", 12],
-      ["review-messages", 19], ["review-pairs", 38]]);
+      ["review-messages", 19], ["review-pairs", 53]]);
 });
 
 for (const entry of cases) {

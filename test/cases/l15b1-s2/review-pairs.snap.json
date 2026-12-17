@@ -1,6 +1,6 @@
 {
   "case": "l15b1-s2/review-pairs",
-  "caseHash": "45f17842818e3dce57cc032676006619d07e1f37088851b24b86e94bee0edad9",
+  "caseHash": "2859392eba858a85b5ee7eacc778162f79b6a2fb41e5db887dd0831f155ddad0",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -310,6 +310,126 @@
       },
       "exitCode": 5,
       "stderr": "yq: parse error: Unexpected flow-map-start at node end at line 1, column 9:\n\n[a: [1] {}]\n        ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Nested mappings are not allowed in compact mappings at line 1, column 8:\n\n[a: b: c: d]\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Nested mappings are not allowed in compact mappings at line 1, column 8:\n\n{a: b: c: d}\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Nested mappings are not allowed in compact mappings at line 1, column 8:\n\n[a: b: c\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Nested mappings are not allowed in compact mappings at line 1, column 8:\n\n[a: b: 'c':d]\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b: https://a:b]\n    ^^^^^^^^^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b: {e: 2, t: v}]\n    ^^^^^^^^^^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit map keys need to be followed by map values at line 2, column 1:\n\n[a: b:\nc]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit map keys need to be followed by map values at line 2, column 1:\n\n{a: b:\nc}\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit map keys need to be followed by map values at line 3, column 1:\n\n# x\nc]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b:\n    ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b:\n    ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b:\n    ^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Nested mappings are not allowed in compact mappings at line 1, column 8:\n\n[a: b: ? c]\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Missing space after : in flow sequence at line 2, column 2:\n\n[a #hi\n :word]\n ^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit keys of flow sequence pairs need to be on a single line at line 1, column 9:\n\n['a' #hi\n        ^\n\n",
       "stdout": ""
     }
   ]
