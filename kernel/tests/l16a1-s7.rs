@@ -230,3 +230,25 @@ fn compression_conflicts_and_stdio() -> Check {
     }
     Ok(())
 }
+
+#[test]
+fn strip_decimal_prefix_and_errors() -> Check {
+    let b = budget()?;
+    for (v, expected) in [("+1", 1), (" 1", 1), ("1x", 1), ("1.5", 1), ("0x10", 0), ("-0", 0),
+        ("\u{a0}2", 2), ("18446744073709551616", u64::MAX), ("99999999999999999999999", u64::MAX),
+        (&["0".repeat(600), "1".into()].concat(), 1)] {
+        let word = ["--strip=", v].concat();
+        let opts = parse_words(&b, &["-xOf", "t", &word], 1).map_err(|_| "strip")?.ok_or("help")?;
+        if opts.strip != expected { return Err("decimal prefix"); }
+    }
+    for v in ["", "abc", "-1", "+-1", " -2x"] {
+        let word = ["--strip=", v].concat();
+        let Err(Error::Strip(prefix, value, suffix)) = parse_words(&b, &["-t", &word], 1)
+            else { return Err("invalid strip accepted"); };
+        if prefix != "tar: invalid number for --strip: '" || value.as_slice() != v.as_bytes()
+            || suffix != "'\n" { return Err("strip diagnostic"); }
+    }
+    if ready("-t --strip-components=2")?.strip != 2
+        || !matches!(parse(&b, "-t --strip 1", 1), Err(Error::Unknown(1))) { return Err("strip syntax"); }
+    Ok(())
+}

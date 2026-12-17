@@ -2,7 +2,6 @@
 //! Check should_yield between polls and charge consumed fuel even on errors.
 
 use crate::mem::{Budget, KBytes, KVec, MemError};
-use crate::util::parse_u64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Operation { Create, Append, Update, Extract, List }
@@ -18,6 +17,8 @@ pub enum Error {
     Unknown(usize),
     Invalid(usize, usize),
     Missing(u8),
+    // Status 2. Stream the three parts in order without copying the offending value.
+    Strip(&'static str, KBytes, &'static str),
     Usage(&'static str),
 }
 
@@ -150,10 +151,6 @@ impl Options {
             b'T' => self.files_from.try_push(word)?,
             b'X' => self.exclude_from.try_push(word)?,
             EXCLUDE => self.excludes.try_push(word)?,
-            STRIP => {
-                self.strip = (word.len() <= 20).then(|| parse_u64(&word)).flatten()
-                    .ok_or(Error::Usage("tar: invalid strip count\n"))?;
-            }
             _ => return self.name(word),
         }
         Ok(())
@@ -186,7 +183,7 @@ fn long(name: &[u8]) -> Option<u8> {
         b"absolute-names" => b'P',
         b"files-from" => b'T',
         b"exclude-from" => b'X',
-        b"strip" => STRIP,
+        b"strip" | b"strip-components" => STRIP,
         b"exclude" => EXCLUDE,
         b"wildcards" => WILDCARDS,
         _ => return None,
@@ -253,6 +250,36 @@ pub struct Parser {
     // Traditional keys consume following words while the bundle is still active.
     bundle: Option<(usize, usize, bool)>,
     value: Option<Value>,
+    strip: Option<Strip>,
+}
+
+// Parse the decimal prefix one character per poll step, including across long runs of zeroes.
+struct Strip {
+    word: KBytes,
+    pos: usize,
+    negative: Option<bool>,
+    number: Option<u64>,
+}
+
+impl Strip {
+    fn step(&mut self) -> bool {
+        let rest = self.word.get(self.pos..).unwrap_or_default();
+        let Some(&c) = rest.first() else { return false; };
+        if self.negative.is_none() {
+            if let Some(width) = (1..=3).find(|&n| rest.get(..n).and_then(|b| core::str::from_utf8(b).ok())
+                .and_then(|s| s.chars().next()).is_some_and(|ch|
+                    (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}')) {
+                self.pos += width;
+                return true;
+            }
+            self.negative = Some(c == b'-');
+            if matches!(c, b'+' | b'-') { self.pos += 1; return true; }
+        }
+        if !c.is_ascii_digit() { return false; }
+        self.number = Some(self.number.unwrap_or(0).saturating_mul(10).saturating_add((c - b'0') as u64));
+        self.pos += 1;
+        true
+    }
 }
 
 pub enum Parsed { Yield, Help, Ready }
@@ -279,6 +306,16 @@ impl Parser {
                 self.checked += 1;
                 continue;
             }
+            if let Some(mut strip) = self.strip.take() {
+                if strip.step() {
+                    self.strip = Some(strip);
+                } else if let Some(n) = strip.number.filter(|&n| n == 0 || strip.negative != Some(true)) {
+                    out.strip = n;
+                } else {
+                    return Err(Error::Strip("tar: invalid number for --strip: '", strip.word, "'\n"));
+                }
+                continue;
+            }
             if let Some(Value { key, index, start, copied }) = self.value.take() {
                 let word = args.get_mut(index).ok_or(Error::Missing(key))?;
                 let len = word.len().checked_sub(start).ok_or(Error::Missing(key))?;
@@ -295,7 +332,12 @@ impl Parser {
                 }
                 word.truncate(len);
                 let empty = KBytes::new_in(word.budget());
-                out.value(key, core::mem::replace(word, empty))?;
+                let word = core::mem::replace(word, empty);
+                if key == STRIP {
+                    self.strip = Some(Strip { word, pos: 0, negative: None, number: None });
+                } else {
+                    out.value(key, word)?;
+                }
                 continue;
             }
             if let Some((i, offset, traditional)) = self.bundle {
@@ -335,9 +377,10 @@ impl Parser {
             } else if word.as_slice() == b"--" {
                 self.operands = true;
             } else if let Some(rest) = word.strip_prefix(b"--") {
-                let split = rest.iter().take(16).position(|&c| c == b'=');
+                let split = rest.iter().take(17).position(|&c| c == b'=');
                 let name = split.and_then(|n| rest.get(..n)).unwrap_or(rest);
                 let key = long(name).ok_or(Error::Unknown(i))?;
+                if key == STRIP && split.is_none() { return Err(Error::Unknown(i)); }
                 if takes_value(key) {
                     if let Some(n) = split {
                         self.take(key, i, n + 3);
