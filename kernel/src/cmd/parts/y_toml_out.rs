@@ -427,4 +427,77 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn dotted_paths_and_table_arrays() -> Test {
+        let src = br#"{"a.b":{"d e":{"":4}},"z-1":3,"o\"k":4,"3":false,"2":true}"#;
+        if render(src, &[], true)? != b"2 = true\n3 = false\nz-1 = 3\n\"o\\\"k\" = 4\n\n[\"a.b\".\"d e\"]\n\"\" = 4\n\n" {
+            return Err("key order or quoting");
+        }
+        let src = br#"{"a":[{"p":1,"x":{"k":2}},{"p":2}],"z":1}"#;
+        if render(src, &[], true)? != b"z = 1\n\n[[a]]\np = 1\n\n[a.x]\nk = 2\n\n[[a]]\np = 2\n\n" {
+            return Err("array path");
+        }
+        for (src, want) in [
+            (br#"{"root":{"x":"3"}}"#.as_slice(), b"[root]\nx = \"3\"\n\n".as_slice()),
+            (br#"{"a":{"b":[{"c":2}]}}"#, b"[[a.b]]\nc = 2\n\n"),
+            (br#"{"a":{},"b":{"r":3}}"#, b"[a]\n[b]\nr = 3\n\n"),
+            (br#"{"a":[{},{}]}"#, b"[[a]]\n\n[[a]]\n\n"),
+            (br#"{"n":null}"#, b"\n\n"),
+            (br#"{"v":[1,{"a":2},[false,[]]]}"#, b"v = [ 1, { a = 2 }, [ false, [] ] ]\n\n"),
+        ] {
+            if render(src, &[], true)? != want { return Err("table layout"); }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn text_and_key_chunk_boundaries() -> Test {
+        let key = "k".repeat(BYTE_CHUNK * 3);
+        let text = "é".repeat(BYTE_CHUNK);
+        let src = ["{\"", &key, " \":\"", &text, "\\u000b\\u007f\\t\\n\\r\\b\\f\\\"\\\\\"}"].concat();
+        let want = ["\"", &key, " \" = \"", &text, "\\u000b\\u007f\\t\\n\\r\\b\\f\\\"\\\\\"\n\n"].concat();
+        if render(src.as_bytes(), &[], true)? != want.as_bytes() { return Err("basic string"); }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_caps_and_one_over() -> Test {
+        let doc = br#"{"a":[{"b":1}]}"#;
+        let expected = b"[[a]]\nb = 1\n\n";
+        for (name, cap) in [
+            ("maxQueryDepth", 3), ("maxQueryElements", 3), ("maxArrayElements", 1),
+            ("maxStringLength", expected.len() as u64), ("maxOutputSize", expected.len() as u64),
+        ] {
+            if render(doc, &[(name, cap)], true)? != expected { return Err("exact cap"); }
+            if render(doc, &[(name, cap - 1)], true) != Err(name) { return Err(name); }
+        }
+        if render(doc, &[("maxWorkUnits", 0)], true) != Err("maxWorkUnits") { return Err("work"); }
+        if render(br#"{"a":[1,null]}"#, &[], true) != Err("null item") { return Err("null item"); }
+        if render(br#"{"a":[null]}"#, &[], true) != Err("null table") { return Err("null table"); }
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_releases_the_stack_and_staged_bytes() -> Test {
+        let b = budget()?;
+        let mut values = Values::new_in(&b);
+        let root = parse(br#"{"a":[{"x":12,"nested":{"z":0}}]}"#, &mut values)?;
+        let lim = Resolved::of_profile(0);
+        let mut csv = Csv::new(&lim);
+        let mut meter = Meter::new(Caps::of_limits(&lim), &b);
+        let Ok(Scan::Ready(options)) = Scanner::default().poll(&[], &mut meter, || false)
+            else { return Err("options") };
+        let mut doc = Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv };
+        let before = b.used();
+        {
+            let mut out = KChunks::new_in(&b);
+            let mut writer = TomlWriter::new(&b);
+            let mut ticks = 0;
+            let result = writer.poll(root, &mut doc, &mut out, || { ticks += 1; ticks > 16 });
+            if !matches!(result, Ok(false)) || out.is_empty() { return Err("mid-write suspension"); }
+        }
+        if b.used() != before { return Err("retained allocation"); }
+        Ok(())
+    }
 }
