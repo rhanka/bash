@@ -222,3 +222,113 @@ impl TomlWriter {
         Ok(())
     }
 }
+
+impl TomlWriter {
+    fn children(&mut self, mut t: Table, doc: &mut Doc<'_>) -> Result<(), QueryFail> {
+        if t.next == t.deferred {
+            self.depth -= 1;
+            return Ok(());
+        }
+        let Some(&key) = t.keys.get(t.next) else { return Ok(()) };
+        let child = doc.values.object_get(t.id, key);
+        t.next += 1;
+        self.tasks.try_push(Task::Children(t))?;
+        self.path.try_push(key)?;
+        self.tasks.try_push(Task::PopPath)?;
+        match child {
+            Some(Value::Object(id)) => self.tasks.try_push(Task::Open(id, Kind::Section, 0))?,
+            Some(Value::Array(id)) => {
+                self.enter(doc)?;
+                self.tasks.try_push(Task::Tables(id, 0))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn array(&mut self, id: ArrayId, at: usize, tables: bool, doc: &mut Doc<'_>, out: &mut KChunks)
+        -> Result<(), QueryFail> {
+        if let Some(&item) = doc.values.array(id).get(at) {
+            doc.meter.member(true, at)?;
+            if let (true, Value::Object(child)) = (tables, item) {
+                self.tasks.try_push(Task::Tables(id, at + 1))?;
+                self.tasks.try_push(Task::Open(child, Kind::Element, 0))?;
+            } else {
+                put(out, doc.meter, if at == 0 { b" " } else { b", " })?;
+                self.tasks.try_push(Task::Array(id, at + 1))?;
+                self.tasks.try_push(Task::Value(item))?;
+            }
+        } else {
+            self.depth -= 1;
+            if !tables { put(out, doc.meter, if at == 0 { b"]" } else { b" ]" })?; }
+        }
+        Ok(())
+    }
+
+    fn value(&mut self, value: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
+        match value {
+            Value::Null => return null_error(doc, false),
+            Value::Text(id) => self.quote(id, doc, out)?,
+            Value::Num(n) => number(n, out, doc.meter, &mut self.number)?,
+            Value::Bool(b) => put(out, doc.meter, if b { b"true" } else { b"false" })?,
+            Value::Array(id) => {
+                self.enter(doc)?;
+                put(out, doc.meter, b"[")?;
+                self.tasks.try_push(Task::Array(id, 0))?;
+            }
+            Value::Object(id) => {
+                put(out, doc.meter, b"{")?;
+                self.tasks.try_push(Task::Open(id, Kind::Inline, 0))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Resume with the same arena and staged sink. A cancelled invocation drops both.
+    pub(crate) fn poll(&mut self, root: Value, doc: &mut Doc<'_>, out: &mut KChunks,
+        mut should_yield: impl FnMut() -> bool) -> Result<bool, QueryFail> {
+        while !should_yield() {
+            doc.meter.charge(1)?;
+            if !self.started {
+                self.started = true;
+                let Value::Object(id) = root else { return Ok(true) };
+                self.tasks.try_push(Task::Finish)?;
+                self.tasks.try_push(Task::Open(id, Kind::Root, 0))?;
+            }
+            let Some(task) = self.tasks.pop() else { return Ok(true) };
+            match task {
+                Task::Open(id, kind, at) => self.open(id, kind, at, doc)?,
+                Task::Rows(t, scan) => self.rows(t, scan, doc, out)?,
+                Task::Children(t) => self.children(t, doc)?,
+                Task::Tables(id, at) => self.array(id, at, true, doc, out)?,
+                Task::PopPath => { self.path.pop(); }
+                Task::Header(at, double) => {
+                    if let Some(&id) = self.path.get(at) {
+                        if at != 0 { put(out, doc.meter, b".")?; }
+                        self.tasks.try_push(Task::Header(at + 1, double))?;
+                        self.tasks.try_push(Task::Key(id, 0))?;
+                    } else {
+                        put(out, doc.meter, if double { b"]]\n" } else { b"]\n" })?;
+                    }
+                }
+                Task::Key(id, at) => self.key(id, at, doc, out)?,
+                Task::Text(id, at, quoted) => self.text(id, at, quoted, doc, out)?,
+                Task::Value(value) => self.value(value, doc, out)?,
+                Task::Array(id, at) => self.array(id, at, false, doc, out)?,
+                Task::Bytes(bytes) => put(out, doc.meter, bytes)?,
+                Task::Finish => {
+                    put(out, doc.meter, b"\n")?;
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Y1 adapter for a single result. A command frame can poll TomlWriter directly.
+pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
+    let mut writer = TomlWriter::new(doc.values.budget());
+    writer.poll(root, doc, out, || false)?;
+    Ok(())
+}
