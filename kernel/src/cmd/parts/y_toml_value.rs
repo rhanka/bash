@@ -33,10 +33,10 @@ impl Number {
         (Self { radix, ..Self::default() }, if radix == 10 { 0 } else { 2 })
     }
 
-    fn take(&mut self, b: u8, next: Option<&u8>, buf: &mut KBytes) -> Result<bool, MemError> {
+    fn take(&mut self, b: u8, buf: &mut KBytes, meter: &Meter) -> Result<bool, QueryFail> {
         if b == b'_' && self.digit {
             self.digit = false;
-            return Ok(next.is_some_and(|&c| char::from(c).is_digit(self.radix)));
+            return Ok(true);
         }
         if self.radix != 10 {
             let Some(n) = char::from(b).to_digit(self.radix) else { return Ok(false) };
@@ -55,6 +55,7 @@ impl Number {
             b'0'..=b'9' => {}
             _ => return Ok(false),
         }
+        meter.string(buf.len() as u64 + 1)?;
         buf.try_push(b)?;
         self.digit = b.is_ascii_digit();
         Ok(true)
@@ -445,12 +446,23 @@ impl Scanner {
                             return self.finish(Value::Num(n), doc);
                         }
                         None => return Ok(Numeric),
-                        Some(None) => {}
+                        Some(None) => {
+                            if self.number.radix == 10 || self.pos > self.start + 2 { self.pos = self.start; }
+                            return Ok(Bad(b"unfinished numeric value"));
+                        }
                     }
                 } else if let Some(c) = b {
-                    if self.number.take(c, src.get(1), &mut self.buf)? {
+                    if self.number.take(c, &mut self.buf, doc.meter)? {
                         self.pos += 1;
                         return Ok(Numeric);
+                    }
+                    if self.number.radix != 10 || !matches!(self.buf.as_slice(), [] | [b'+' | b'-']) {
+                        if c == b'_' { return Ok(Bad(b"illegal underscore")); }
+                        if self.number.zero && !self.number.fraction && !self.number.exponent {
+                            self.pos = self.start;
+                            return Ok(Bad(b"illegal leading zero"));
+                        }
+                        return Ok(Bad(b"illegal character in numeric literal"));
                     }
                 }
                 self.pos = self.start;
@@ -778,6 +790,18 @@ mod tests {
     }
 
     #[test]
+    fn numeric_diagnostics() -> Test {
+        run(|doc| {
+            invalid(doc, b"0o8", 2, b"illegal character in numeric literal")?;
+            invalid(doc, b"0b2", 2, b"illegal character in numeric literal")?;
+            invalid(doc, b"0_0", 0, b"illegal leading zero")?;
+            invalid(doc, b"01.5", 0, b"illegal leading zero")?;
+            invalid(doc, b"1__2", 2, b"illegal underscore")?;
+            invalid(doc, b"0x", 2, b"unfinished numeric value")
+        })
+    }
+
+    #[test]
     fn malformed_inputs() -> Test {
         run(|doc| {
             for src in [b"".as_slice(), b"[,", b"[1,,2]", b"{a=1,a=2}", b"{a=1,a.b=2}",
@@ -836,6 +860,7 @@ mod tests {
                 (b"{a.b=1}", Caps { elements: 2, ..caps }, Caps { elements: 1, ..caps }, "maxQueryElements"),
                 (b"[1,2]", Caps { array: 2, ..caps }, Caps { array: 1, ..caps }, "maxArrayElements"),
                 (b"\"\\U0001f603\"", Caps { string: 2, ..caps }, Caps { string: 1, ..caps }, "maxStringLength"),
+                (b"1_23", Caps { string: 3, ..caps }, Caps { string: 2, ..caps }, "maxStringLength"),
                 (b"true", Caps { work: 1, ..caps }, Caps { work: 0, ..caps }, "maxWorkUnits"),
             ] {
                 *doc.meter = Meter::new(exact, doc.values.budget());
