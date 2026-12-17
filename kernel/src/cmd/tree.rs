@@ -132,6 +132,7 @@ impl Tree {
         if name.is_empty() {
             if self.stack.is_empty() {
                 self.pending = None;
+                self.next += 1;
                 self.walking = false;
                 return Ok(());
             }
@@ -302,18 +303,20 @@ impl Tree {
                     VfsPoll::Pending(p) => return Ok(p),
                     VfsPoll::Ready(r) => r,
                 };
-                let reading = matches!(access.req, super::Req::ReadDir(_));
-                if !reading { self.next += 1; }
-                let root = if reading { access.a.as_slice() } else { root };
                 match reply {
                     Ok(VfsReply::Info(stat)) => {
+                        // Keep the operand current through both probes and the entire walk.
+                        self.link = matches!(access.req, super::Req::Stat(true));
+                        if stat.kind == Kind::Symlink && !self.link {
+                            access.req = super::Req::Stat(true);
+                            continue;
+                        }
                         support::check_out_len(ctx, "tree", self.out.len() + root.len() as u64 + 1)?;
                         append(&mut self.out, &[root, b"\n"])?;
-                        self.link = stat.kind == Kind::Symlink;
                         if stat.kind == Kind::File {
                             self.files += 1;
                         } else if self.levels > 0 {
-                            // Reuse the normalized operand of the completed lstat.
+                            // Reuse the normalized operand of the completed stat.
                             access.req = super::Req::ReadDir(false);
                             continue;
                         }
@@ -332,12 +335,16 @@ impl Tree {
                     }
                     Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
                     other => {
-                        let code = other.err().unwrap_or(Code::Io);
+                        let code = match other {
+                            Err(Code::LinkLoop) => Code::NotFound,
+                            _ => other.err().unwrap_or(Code::Io),
+                        };
                         support::write_stderr_parts(ctx, &[b"tree: ", root, b": ", support::fs_err::reason(code).as_bytes(), b"\n"])?;
                         self.status = 1;
                     }
                 }
                 self.pending = None;
+                self.next += 1;
             } else if n < self.roots.max(1) {
                 io::charge_resolve(ctx, root)?;
                 self.pending = Some(VfsAccess::stat(ctx, root, false)?);
