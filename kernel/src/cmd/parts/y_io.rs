@@ -1,6 +1,6 @@
 //! L15b-1 S6. The command frame owns one input and publishes staged results only on success.
-use super::y_format::Options;
-use crate::cmd::jq_core::{Meter, QueryFail};
+use super::y_format::{Doc, Options};
+use crate::cmd::jq_core::{json, JsonMode, Meter, Next, QueryFail, Reader, Style, Value, Writer};
 use crate::cmd::{support, CmdCtx, CmdPoll, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::Code;
@@ -165,4 +165,107 @@ impl Output {
             VfsPoll::Ready(Err(c)) => file_error(ctx, path, c),
         }
     }
+}
+
+/// Prepay the single-root reader's source copy and scan at fuel checkpoints.
+/// The shared decoder consumes one complete root per next call.
+#[derive(Default)]
+pub(crate) struct JsonReader {
+    pos: usize,
+    location: Option<(KBytes, u64, u64, u64)>,
+}
+
+impl JsonReader {
+    pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
+        mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>, QueryFail> {
+        let src = input.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(input);
+        if self.location.is_none() {
+            while self.pos < src.len() {
+                if should_yield() { return Ok(None); }
+                let n = BYTE_CHUNK.min(src.len() - self.pos);
+                doc.meter.charge((n * 2) as u64)?;
+                self.pos += n;
+            }
+            if should_yield() { return Ok(None); }
+            let mut reader = Reader::new(input, JsonMode::Single, doc.values.budget())?;
+            let detail = match reader.next(doc.values, doc.meter) {
+                Ok(Next::Item(value)) => return Ok(Some(value)),
+                Ok(Next::End) => return Ok(Some(Value::Null)),
+                Err(QueryFail::Parse(detail)) => detail,
+                Err(e) => return Err(e),
+            };
+            if detail.starts_with(b"Invalid JSON at position ") {
+                doc.meter.charge(BYTE_CHUNK as u64)?;
+                return Err(invalid_token(src, &detail, doc));
+            }
+            let trailing = b"Unexpected non-whitespace character after JSON at position ";
+            let Some(units) = detail.strip_prefix(trailing).and_then(crate::util::parse_u64) else {
+                return Err(QueryFail::Parse(detail));
+            };
+            self.pos = 0;
+            self.location = Some((detail, units, 1, 1));
+        }
+        // The jq diagnostic already contains the UTF-16 offset. Add yq's line and column.
+        let Some((detail, left, line, col)) = &mut self.location else { return Ok(None) };
+        while *left != 0 && self.pos < src.len() {
+            if should_yield() { return Ok(None); }
+            doc.meter.charge(BYTE_CHUNK as u64)?;
+            let stop = self.pos.saturating_add(BYTE_CHUNK);
+            while self.pos < stop && *left != 0 {
+                let Some(&b) = src.get(self.pos) else { break };
+                self.pos += 1;
+                let n = match b { 0x80..=0xbf => continue, 0xf0..=0xf7 => 2, _ => 1 };
+                *left = left.saturating_sub(n);
+                if b == b'\n' { *line += 1; *col = 1; } else { *col += n; }
+            }
+        }
+        Err(json::build(doc.values.budget(), |p| {
+            p.bytes(detail)?;
+            p.bytes(b" (line ")?;
+            p.number(*line)?;
+            p.bytes(b" column ")?;
+            p.number(*col)?;
+            p.bytes(b")")
+        }))
+    }
+}
+
+fn invalid_token(input: &[u8], detail: &[u8], doc: &Doc<'_>) -> QueryFail {
+    // The reader quotes the offending word. Keep a bounded excerpt for long sources.
+    let word = detail.splitn(2, |&b| b == b'\'').nth(1).unwrap_or_default();
+    let token = word.get(..support::utf8::next_char_len(word)).unwrap_or_default();
+    let mut end = 0;
+    for _ in 0..20 {
+        let Some(rest) = input.get(end..).filter(|s| !s.is_empty()) else { break };
+        end += support::utf8::next_char_len(rest.get(..4).unwrap_or(rest));
+    }
+    json::build(doc.values.budget(), |p| {
+        p.bytes(b"Unexpected token '")?;
+        p.bytes(token)?;
+        p.bytes(b"', \"")?;
+        p.bytes(input.get(..end).unwrap_or_default())?;
+        if end < input.len() { p.bytes(b"\"...")?; } else { p.bytes(b"\"")?; }
+        p.bytes(b" is not valid JSON")
+    })
+}
+
+pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value, QueryFail> {
+    let mut reader = JsonReader::default();
+    loop {
+        if let Some(value) = reader.poll(input, doc, || false)? { return Ok(value); }
+    }
+}
+
+/// Y7 can retain this writer across yields. Each poll stages one bounded piece.
+pub(crate) fn writer(doc: &Doc<'_>) -> Writer {
+    let flags = doc.options.flags;
+    Writer::new(Style {
+        compact: flags.compact, raw: flags.raw, join: flags.join, ..Style::default()
+    }, doc.values.budget())
+}
+
+pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
+    let mut w = writer(doc);
+    while let Next::Item(()) = w.poll(root, doc.values, doc.meter, out)? {}
+    Ok(())
 }
