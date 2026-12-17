@@ -32,6 +32,7 @@ enum Phase {
     Alias(Alias),
     Header(usize),
     Block(Block),
+    Tag(bool),
     Delimit,
     Token(Flow, usize),
     Parsed(Value),
@@ -213,6 +214,11 @@ impl YamlReader {
         for _ in 0..BYTE_CHUNK {
             match input.get(self.at) {
                 Some(b' ' | b'\t') => {}
+                Some(b'#') if !self.comment && self.at > self.line
+                    && !input.get(self.at - 1).is_some_and(u8::is_ascii_whitespace) => {
+                    self.error(b"Comments must be separated from other tokens by white space characters", self.at);
+                    return None;
+                }
                 Some(b'#') => self.comment = true,
                 Some(b'\n' | b'\r') => {
                     self.comment = false;
@@ -358,6 +364,30 @@ impl YamlReader {
         Ok(())
     }
 
+    // A tag may precede an anchored collection. Keep such brackets visible
+    // to the frame stack and leave scalar tag resolution to Y2.
+    fn tag(&mut self, input: &[u8], mut space: bool, doc: &Doc<'_>) {
+        for _ in 0..BYTE_CHUNK {
+            let next = input.get(self.at);
+            match next {
+                Some(b' ' | b'\t') => space = true,
+                Some(b'[' | b'{' | b'&' | b'*' | b'!' | b'|' | b'>') if space || matches!(next, Some(b'[' | b'{')) => {
+                    self.phase = Phase::Gap(Gap::Value);
+                    return;
+                }
+                Some(_) if !space && !matches!(next, Some(b',' | b']' | b'}' | b'\r' | b'\n' | b'[' | b'{')) => {}
+                _ => {
+                    self.phase = if self.frames.last().is_some_and(|f| f.flow)
+                        && !matches!(next, Some(b'\'' | b'"')) { Phase::Delimit }
+                    else { Phase::Token(Flow::new(self.start, self.depth(), doc.values.budget()), input.len()) };
+                    return;
+                }
+            }
+            self.at += 1;
+        }
+        self.phase = Phase::Tag(space);
+    }
+
     fn delimit(&mut self, input: &[u8], doc: &Doc<'_>) {
         for _ in 0..BYTE_CHUNK {
             match input.get(self.at) {
@@ -418,6 +448,7 @@ impl YamlReader {
                 self.phase = Phase::Name(b == Some(b'*'), 0);
                 self.at += 1;
             }
+            Some(b'!') if self.links => self.phase = Phase::Tag(false),
             Some(b'[' | b'{') if self.links => {
                 self.open(b == Some(b'['), true, doc)?;
                 self.phase = Phase::Gap(Gap::Item);
@@ -498,6 +529,7 @@ impl YamlReader {
                         self.phase = Phase::Gap(Gap::Line);
                     }
                 }
+                Phase::Tag(space) => { let space = *space; self.tag(input, space, doc); }
                 Phase::Delimit => self.delimit(input, doc),
                 Phase::Token(token, end) => {
                     let src = input.get(..*end).ok_or(MemError::Overflow)?;
@@ -635,6 +667,9 @@ mod tests {
                 b"{\"key\":[\"hi\",{\"v\":true}],\"copy\":[\"hi\",{\"v\":true}]}\n", doc, caps)?;
             check(b"p: \"\\0\xff\"\r\n# eof", "{\"p\":\"\\u0000ÿ\"}\n".as_bytes(), doc, caps)?;
             check(b" # no document", b"null\n", doc, caps)?;
+            check(b"a: &k !tag [!!str 2, !!str \"x,y\"]\nb: *k",
+                b"{\"a\":[\"2\",\"x,y\"],\"b\":[\"2\",\"x,y\"]}\n", doc, caps)?;
+            if !matches!(read(b"k: 'word'#bad", doc), Err(QueryFail::Parse(_))) { return Err("comment"); }
             let name = vec![b'z'; BYTE_CHUNK * 4];
             let long = [b"a: &".as_slice(), &name, b" 1\nb: *", &name].concat();
             check(&long, b"{\"a\":1,\"b\":1}\n", doc, caps)
@@ -671,12 +706,14 @@ mod tests {
             limit(src, doc, Caps { elements: 24, ..caps }, "maxQueryElements")?;
             limit(src, doc, Caps { depth: 3, ..caps }, "maxQueryDepth")?;
             limit(src, doc, Caps { array: 1, ..caps }, "maxArrayElements")?;
-            for cycle in [b"a: &x [*x]".as_slice(), b"a: &x\n  b: *x", b"&x {k: [*x]}"] {
+            for cycle in [b"a: &x [*x]".as_slice(), b"a: &x\n  b: *x", b"&x {k: [*x]}", b"x: &x !!seq [*x]"] {
                 limit(cycle, doc, caps, "maxQueryElements")?;
             }
             let mut doubled = b"start: &a []".to_vec();
             for key in b'b'..=b'z' {
-                doubled.extend_from_slice(&[10, key, 58, 32, 38, key, 32, 91, 42, key-1, 44, 42, key-1, 93]);
+                let prev = key - 1;
+                doubled.extend_from_slice(&[b'\n', key, b':', b' ', b'&', key, b' ',
+                    b'[', b'*', prev, b',', b'*', prev, b']']);
             }
             limit(&doubled, doc, Caps { elements: 2048, ..base }, "maxQueryElements")
         })
