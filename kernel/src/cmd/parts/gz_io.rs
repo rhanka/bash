@@ -308,4 +308,81 @@ mod tests {
         file(&f, b"/b.gz", Some(&b))?;
         chk(matches!(f.shell.root.op(Op::Stat(b"/b.gz")), Ok(Ok_::Info(s)) if s.mode == 0o644), "mode")
     }
+
+    #[test]
+    fn suffix_keep_and_overwrite() -> TRes {
+        let f = fiber_with(0, &[], |v| wf(v, b"/d/x", b"raw"))?;
+        run(&f, "gzip -k -S .Z d/x", b"packed", 0, b"")?;
+        run(&f, "gunzip -c -S .Z d/x.Z", b"raw", 0, b"")?;
+        run(&f, "gzip -kS.Z ./d/x", b"new", 1,
+            b"gzip: /d/x.Z already exists; not overwritten\n")?;
+        file(&f, b"/d/x.Z", Some(b"packed"))?;
+        run(&f, "gunzip -fk --suffix=.Z d/x.Z", b"new", 0, b"")?;
+        file(&f, b"/d/x", Some(b"new"))?;
+        file(&f, b"/d/x.Z", Some(b"packed"))?;
+        run(&f, "gzip -f -S .Z d/x.Z", b"", 1,
+            b"gzip: d/x.Z already has .Z suffix -- unchanged\n")?;
+        run(&f, "zcat -f d/x", b"", 1, b"zcat: d/x: unknown suffix -- ignored\n")?;
+        run(&f, "gunzip -c d/x", b"", 1, b"gunzip: d/x: unknown suffix -- ignored\n")?;
+        for cmd in ["gzip -t d/x", "gzip -c d/x", "gzip -", "gunzip -"] {
+            run(&f, cmd, b"ignored", 0, b"")?;
+        }
+        file(&f, b"/d/x", Some(b"new"))?;
+        file(&f, b"/d/x.gz", None)?;
+        file(&f, b"/-.gz", None)
+    }
+
+    #[test]
+    fn exact_quota_and_one_over() -> TRes {
+        let data = [0xff; 8193];
+        for extra in [0, 1] {
+            let mut f = fiber_with(0, &[], |v| { wf(v, b"/x", b"abc")?; wf(v, b"/x.gz", b"old") })?;
+            let root = f.shell.root.clone();
+            root.set_content_cap(root.retained_content_bytes() - 3 + data.len() as u64 - extra);
+            let frame = probe(&f, "gzip -f x", &data)?;
+            let (exit, state, _, yields) = run_frame(&mut f, frame, 1)?;
+            if extra == 0 {
+                chk(exit == 0 && yields > 0, "bounded writes")?;
+                file(&f, b"/x.gz", Some(&data))?;
+                file(&f, b"/x", None)?;
+            } else {
+                chk(exit == 126 && state == Status::LimitExceeded, "volume limit")?;
+                file(&f, b"/x.gz", Some(b"old"))?;
+                file(&f, b"/x", Some(b"abc"))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refuse_directory_and_link_even_with_force() -> TRes {
+        let f = fiber_with(0, &[], |v| {
+            wf(v, b"/a", b"a")?;
+            wf(v, b"/b", b"b")?;
+            wf(v, b"/a.gz/k", b"k")?;
+            v.op(Op::Symlink { source: b"/b", target: b"/b.gz" })?;
+            Ok(())
+        })?;
+        run(&f, "gzip -f a", b"", 1, b"gzip: a: Is a directory\n")?;
+        run(&f, "gzip -f b", b"", 1, b"gzip: b: Too many levels of symbolic links\n")?;
+        file(&f, b"/a.gz/k", Some(b"k"))?;
+        file(&f, b"/a", Some(b"a"))?;
+        file(&f, b"/b", Some(b"b"))
+    }
+
+    #[test]
+    fn empty_output_and_work_limit() -> TRes {
+        let f = fiber_with(0, &[], |v| wf(v, b"/a.gz", b"compressed"))?;
+        run(&f, "gunzip a.gz", b"", 0, b"")?;
+        file(&f, b"/a", Some(b""))?;
+        file(&f, b"/a.gz", None)?;
+        drop(f);
+        let mut f = fiber_with(0, &[("maxWorkUnits", 25)], |v| wf(v, b"/a", b"source"))?;
+        let frame = probe(&f, "gzip a", &[42; 8192])?;
+        let (exit, status, limit, _) = run_frame(&mut f, frame, 1)?;
+        chk(exit == 126 && status == Status::LimitExceeded && limit.as_deref() == Some("maxWorkUnits"),
+            "work limit")?;
+        file(&f, b"/a", Some(b"source"))
+    }
+
 }
