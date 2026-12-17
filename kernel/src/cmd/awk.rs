@@ -120,6 +120,22 @@ impl Runner for CmdCtx<'_> {
         out.try_extend_from_slice(&p).map_err(Fail::Mem)
     }
     fn poll_yield(&mut self) -> bool { CmdCtx::should_yield(self) }
+    fn read_file_sync(&mut self, path: &[u8], max: u64, cap: u64) -> Result<Option<KChunks>, Fail> {
+        let mut acc = VfsAccess::read_all_metered(self, path, max).map_err(Fail::Mem)?;
+        loop {
+            match acc.poll(self, None)? {
+                VfsPoll::Pending(CmdPoll::Yield) => continue,
+                VfsPoll::Pending(CmdPoll::Host(_)) => return Err(Fail::Work),
+                VfsPoll::Pending(_) => return Err(Fail::Work),
+                VfsPoll::Ready(Err(Code::TooLarge)) => {
+                    return Err(raw_limit(self.live_budget(), b"awk: aggregate input size", cap, true, "maxInputBytes"));
+                }
+                VfsPoll::Ready(Err(_)) => return Ok(None),
+                VfsPoll::Ready(Ok(VfsReply::Bytes(chunks))) => return Ok(Some(chunks)),
+                VfsPoll::Ready(Ok(_)) => return Ok(None),
+            }
+        }
+    }
 }
 
 #[inline(never)]
@@ -221,6 +237,7 @@ impl Frame {
     fn records_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
         let (b, max_s, cov_on) = (ctx.live_budget().clone(), self.max_str, ctx.coverage_enabled());
         let o = &mut *self.owned;
+        o.st.rem_input = self.rem_input;
         let res = (|| -> Result<bool, Fail> {
             if o.st.mid_record {
                 if matches!(o.st.resume_record(&o.prog, ctx, cov_on)?, RunOut::Yield) { return Ok(false); }
@@ -240,7 +257,7 @@ impl Frame {
                 if o.st.next_file { o.st.next_file = false; return Ok(true); }
             }
         })();
-        match res {
+        let done = match res {
             Ok(false) => Ok(false),
             Ok(true) => {
                 if o.st.err_code != 0 { self.code = o.st.err_code; self.phase = Phase::Flush; }
@@ -250,7 +267,9 @@ impl Frame {
                 Ok(true)
             }
             Err(e) => Err(e),
-        }
+        };
+        self.rem_input = o.st.rem_input;
+        done
     }
     /// Applies the queued redirect writes, one `VfsAccess` at a time. A write that the
     /// VFS refuses is dropped: the statement itself has already succeeded.
@@ -285,7 +304,9 @@ impl Frame {
             match self.phase {
                 Phase::Begin => {
                     let o = &mut *self.owned;
+                    o.st.rem_input = self.rem_input;
                     if matches!(o.st.run_blocks(&o.prog, o.prog.begins.as_slice(), ctx, cov_on)?, RunOut::Yield) { return Ok(CmdPoll::Yield); }
+                    self.rem_input = o.st.rem_input;
                     if o.st.err_code != 0 { self.code = o.st.err_code; self.phase = Phase::Flush; }
                     else if o.st.exiting {
                         self.code = o.st.exit_code;
@@ -309,7 +330,9 @@ impl Frame {
                 Phase::Records => if !self.records_step(ctx)? { return Ok(CmdPoll::Yield); },
                 Phase::End => {
                     let o = &mut *self.owned;
+                    o.st.rem_input = self.rem_input;
                     if matches!(o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), ctx, cov_on)?, RunOut::Yield) { return Ok(CmdPoll::Yield); }
+                    self.rem_input = o.st.rem_input;
                     self.code = if o.st.err_code != 0 { o.st.err_code } else { o.st.exit_code };
                     self.phase = Phase::Flush;
                 }

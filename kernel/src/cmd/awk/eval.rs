@@ -320,9 +320,9 @@ pub(crate) struct State {
     main_on: bool,
     gl_raw: KBytes,
     cursors: KVec<Cursor>,
-    gl_norm: KBytes,
-    open_failed: bool,
-    rem_input: u64,
+    pub(crate) gl_norm: KBytes,
+    pub(crate) open_failed: bool,
+    pub(crate) rem_input: u64,
 }
 
 fn cached_regex<'a>(
