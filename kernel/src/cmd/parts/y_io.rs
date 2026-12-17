@@ -182,9 +182,8 @@ pub(crate) struct JsonReader {
     end: usize,
     escaped: bool,
     quoted: bool,
-    control: Option<usize>,
-    location: Location,
-    trailing: Option<u64>,
+    control: bool,
+    diagnostic: Option<Diagnostic>,
 }
 
 impl JsonReader {
@@ -204,46 +203,34 @@ impl JsonReader {
                     self.end = self.pos + n;
                 }
                 if self.escaped { self.escaped = false; }
-                else if cp == 34 { self.quoted = !self.quoted; }
+                else if cp == u32::from(b'"') { self.quoted = !self.quoted; }
                 else if self.quoted {
-                    self.escaped = cp == 92;
-                    if cp < 32 { self.control.get_or_insert(self.pos - self.start); }
+                    self.escaped = cp == u32::from(b'\\');
+                    self.control |= cp < 32;
                 }
                 self.pos += n;
             }
         }
         let src = input.get(self.start..self.end).unwrap_or_default();
-        if self.trailing.is_none() {
+        if self.diagnostic.is_none() {
             if should_yield() { return Ok(None); }
             let mut reader = Reader::new(src, JsonMode::Single, doc.values.budget())?;
-            let detail = match reader.next(doc.values, doc.meter) {
-                Ok(Next::Item(_)) if self.control.is_some() => {
-                    self.location.advance(src, self.control.unwrap_or_default());
-                    return Err(self.location.error(doc, b"Bad control character in string literal"));
-                }
-                Ok(Next::Item(value)) => return Ok(Some(value)),
+            match reader.next(doc.values, doc.meter) {
+                Ok(Next::Item(value)) if !self.control => return Ok(Some(value)),
                 Ok(Next::End) => return Ok(Some(Value::Null)),
-                Err(QueryFail::Parse(detail)) => detail,
-                Err(e) => return Err(e),
-            };
-            if detail.starts_with(b"Invalid JSON at position ") {
-                doc.meter.charge(BYTE_CHUNK as u64)?;
-                return Err(invalid_token(src, 0, doc));
+                Err(e @ QueryFail::Fail(_)) => return Err(e),
+                Err(QueryFail::Parse(_)) | Ok(Next::Item(_)) => {}
             }
-            let trailing = b"Unexpected non-whitespace character after JSON at position ";
-            let Some(units) = detail.strip_prefix(trailing).and_then(crate::util::parse_u64) else {
-                return Err(QueryFail::Parse(detail));
-            };
-            self.trailing = Some(units);
+            self.diagnostic = Some(Diagnostic { close: KBytes::new_in(doc.values.budget()),
+                want: Want::Item, loc: Location::default() });
         }
-        let loc = &mut self.location;
-        while loc.units < self.trailing.unwrap_or_default() && loc.at < src.len() {
+        let Some(d) = &mut self.diagnostic else { return Ok(None) };
+        loop {
             if should_yield() { return Ok(None); }
             doc.meter.charge(BYTE_CHUNK as u64)?;
-            let stop = loc.at.saturating_add(BYTE_CHUNK).min(src.len());
-            while loc.at < stop && loc.units < self.trailing.unwrap_or_default() { loc.advance(src, 1); }
+            let stop = d.loc.at.saturating_add(BYTE_CHUNK);
+            while d.loc.at < stop { d.step(src, doc)?; }
         }
-        Err(loc.error(doc, b"Unexpected non-whitespace character after JSON"))
     }
 }
 
@@ -599,12 +586,24 @@ mod tests {
             (b"\"\x01\"", "Bad control character in string literal in JSON at position 1 (line 1 column 2)"),
             (b"[\"a\nb\"]", "Bad control character in string literal in JSON at position 3 (line 1 column 4)"),
             (b" 1\rx ", "Unexpected non-whitespace character after JSON at position 2 (line 2 column 1)"),
+            (b"{", "Expected property name or '}' in JSON at position 1 (line 1 column 2)"),
+            (b"{a:1}", "Expected property name or '}' in JSON at position 1 (line 1 column 2)"),
+            (b"{'a':1}", "Expected property name or '}' in JSON at position 1 (line 1 column 2)"),
+            (b"{\"a\":1,}", "Expected double-quoted property name in JSON at position 7 (line 1 column 8)"),
+            (b"[1,2", "Expected ',' or ']' after array element in JSON at position 4 (line 1 column 5)"),
+            (b"[[[[", "Unexpected end of JSON input"),
+            (b"tru", "Unexpected end of JSON input"),
+            (b"nul", "Unexpected end of JSON input"),
+            (b"[}", "Unexpected token '}', \"[}\" is not valid JSON"),
+            (b"[1111111111111111111111111111, bad]", "Unexpected token 'b', ...\"11111111, bad]\" is not valid JSON"),
+            (b"[1,2,3,4,5,6,7,8,9,10,bad]", "Unexpected token 'b', ...\",7,8,9,10,bad]\" is not valid JSON"),
+            ("1\u{2028}x".as_bytes(), "Unexpected non-whitespace character after JSON at position 1 (line 1 column 2)"),
             (b"NaN", "\"NaN\" is not valid JSON"),
             (b"aaaaaaaaaaaaaaaaaaaaa", "Unexpected token 'a', \"aaaaaaaaaa\"... is not valid JSON"),
             ("ééééééééééééééééééééééé".as_bytes(), "Unexpected token 'é', \"éééééééééé\"... is not valid JSON"),
             (b"{\"a\":1}\n{\"a\":2}", "Unexpected non-whitespace character after JSON at position 8 (line 2 column 1)")] {
             let Err(QueryFail::Parse(msg)) = read(src, &mut doc) else { return Err("invalid JSON".into()) };
-            chk(msg.as_slice() == detail.as_bytes(), "parse detail")?;
+            if msg.as_slice() != detail.as_bytes() { return Err(String::from_utf8_lossy(&msg).into_owned()); }
         }
         let Value::Object(id) = read(br#"{"x":"ok"}"#, &mut doc).map_err(|_| "object")?
             else { return Err("object root".into()) };
