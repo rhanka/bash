@@ -19,8 +19,8 @@ test("the generated registry sorts standard commands and filters each shell", as
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
   const bash = new Bash();
-  assert.deepEqual(getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "find", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
-  assert.deepEqual(bash.getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "find", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
+  assert.deepEqual(getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "find", "fold", "grep", "head", "hostname", "join", "ln", "ls", "md5sum", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sha1sum", "sha256sum", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
+  assert.deepEqual(bash.getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "find", "fold", "grep", "head", "hostname", "join", "ln", "ls", "md5sum", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sha1sum", "sha256sum", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,7 +71,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [382, 382]);
+  assert.deepEqual([names.length, new Set(names).size], [391, 391]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:awk:-F", "cmd:flag:awk:-v", "cmd:flag:base64:-d", "cmd:flag:base64:-w",
@@ -103,28 +103,30 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:ln:-v", "cmd:flag:ls:-a", "cmd:flag:ls:-d", "cmd:flag:ls:-l",
     "cmd:flag:ls:-r", "cmd:flag:ls:-t", "cmd:flag:ls:-S", "cmd:flag:ls:-R",
     "cmd:flag:ls:-A", "cmd:flag:ls:-1", "cmd:flag:ls:-F", "cmd:flag:ls:-h",
-    "cmd:flag:mkdir:-p", "cmd:flag:mkdir:-v", "cmd:flag:mktemp:-d", "cmd:flag:mktemp:-u",
-    "cmd:flag:mktemp:-q", "cmd:flag:mktemp:-p", "cmd:flag:mktemp:-t", "cmd:flag:mv:-f",
-    "cmd:flag:mv:-n", "cmd:flag:mv:-v", "cmd:flag:nl:-b", "cmd:flag:nl:-n",
-    "cmd:flag:nl:-w", "cmd:flag:nl:-s", "cmd:flag:nl:-v", "cmd:flag:nl:-i",
-    "cmd:flag:paste:-d", "cmd:flag:paste:-s", "cmd:flag:printf:-v", "cmd:flag:readlink:-f",
-    "cmd:flag:readlink:-e", "cmd:flag:rm:-r", "cmd:flag:rm:-f", "cmd:flag:rm:-v",
-    "cmd:flag:rmdir:-p", "cmd:flag:rmdir:-v", "cmd:flag:sed:-n", "cmd:flag:sed:-e",
-    "cmd:flag:sed:-i", "cmd:flag:sed:-E", "cmd:flag:sed:-r", "cmd:flag:seq:-w",
-    "cmd:flag:seq:-s", "cmd:flag:sh:-c", "cmd:flag:sort:-r", "cmd:flag:sort:-n",
-    "cmd:flag:sort:-u", "cmd:flag:sort:-f", "cmd:flag:sort:-h", "cmd:flag:sort:-V",
-    "cmd:flag:sort:-d", "cmd:flag:sort:-M", "cmd:flag:sort:-b", "cmd:flag:sort:-s",
-    "cmd:flag:sort:-k", "cmd:flag:sort:-t", "cmd:flag:stat:-c", "cmd:flag:stat:-L",
-    "cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q", "cmd:flag:tail:-v",
-    "cmd:flag:tee:-a", "cmd:flag:time:-p", "cmd:flag:timeout:-k", "cmd:flag:timeout:-s",
-    "cmd:flag:timeout:--preserve-status", "cmd:flag:timeout:--foreground", "cmd:flag:touch:-a", "cmd:flag:touch:-c",
-    "cmd:flag:touch:-d", "cmd:flag:touch:-m", "cmd:flag:tr:-c", "cmd:flag:tr:-C",
-    "cmd:flag:tr:-d", "cmd:flag:tr:-s", "cmd:flag:unexpand:-t", "cmd:flag:unexpand:-a",
-    "cmd:flag:uniq:-c", "cmd:flag:uniq:-d", "cmd:flag:uniq:-u", "cmd:flag:uniq:-i",
-    "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c", "cmd:flag:wc:-m",
-    "cmd:flag:which:-a", "cmd:flag:which:-s", "cmd:flag:xargs:-I", "cmd:flag:xargs:-d",
-    "cmd:flag:xargs:-n", "cmd:flag:xargs:-0", "cmd:flag:xargs:-t", "cmd:flag:xargs:-r",
-    "cmd:flag:unalias:-a",
+    "cmd:flag:md5sum:-b", "cmd:flag:md5sum:-c", "cmd:flag:md5sum:-t", "cmd:flag:mkdir:-p",
+    "cmd:flag:mkdir:-v", "cmd:flag:mktemp:-d", "cmd:flag:mktemp:-u", "cmd:flag:mktemp:-q",
+    "cmd:flag:mktemp:-p", "cmd:flag:mktemp:-t", "cmd:flag:mv:-f", "cmd:flag:mv:-n",
+    "cmd:flag:mv:-v", "cmd:flag:nl:-b", "cmd:flag:nl:-n", "cmd:flag:nl:-w",
+    "cmd:flag:nl:-s", "cmd:flag:nl:-v", "cmd:flag:nl:-i", "cmd:flag:paste:-d",
+    "cmd:flag:paste:-s", "cmd:flag:printf:-v", "cmd:flag:readlink:-f", "cmd:flag:readlink:-e",
+    "cmd:flag:rm:-r", "cmd:flag:rm:-f", "cmd:flag:rm:-v", "cmd:flag:rmdir:-p",
+    "cmd:flag:rmdir:-v", "cmd:flag:sed:-n", "cmd:flag:sed:-e", "cmd:flag:sed:-i",
+    "cmd:flag:sed:-E", "cmd:flag:sed:-r", "cmd:flag:seq:-w", "cmd:flag:seq:-s",
+    "cmd:flag:sh:-c", "cmd:flag:sha1sum:-b", "cmd:flag:sha1sum:-c", "cmd:flag:sha1sum:-t",
+    "cmd:flag:sha256sum:-b", "cmd:flag:sha256sum:-c", "cmd:flag:sha256sum:-t", "cmd:flag:sort:-r",
+    "cmd:flag:sort:-n", "cmd:flag:sort:-u", "cmd:flag:sort:-f", "cmd:flag:sort:-h",
+    "cmd:flag:sort:-V", "cmd:flag:sort:-d", "cmd:flag:sort:-M", "cmd:flag:sort:-b",
+    "cmd:flag:sort:-s", "cmd:flag:sort:-k", "cmd:flag:sort:-t", "cmd:flag:stat:-c",
+    "cmd:flag:stat:-L", "cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q",
+    "cmd:flag:tail:-v", "cmd:flag:tee:-a", "cmd:flag:time:-p", "cmd:flag:timeout:-k",
+    "cmd:flag:timeout:-s", "cmd:flag:timeout:--preserve-status", "cmd:flag:timeout:--foreground", "cmd:flag:touch:-a",
+    "cmd:flag:touch:-c", "cmd:flag:touch:-d", "cmd:flag:touch:-m", "cmd:flag:tr:-c",
+    "cmd:flag:tr:-C", "cmd:flag:tr:-d", "cmd:flag:tr:-s", "cmd:flag:unexpand:-t",
+    "cmd:flag:unexpand:-a", "cmd:flag:uniq:-c", "cmd:flag:uniq:-d", "cmd:flag:uniq:-u",
+    "cmd:flag:uniq:-i", "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c",
+    "cmd:flag:wc:-m", "cmd:flag:which:-a", "cmd:flag:which:-s", "cmd:flag:xargs:-I",
+    "cmd:flag:xargs:-d", "cmd:flag:xargs:-n", "cmd:flag:xargs:-0", "cmd:flag:xargs:-t",
+    "cmd:flag:xargs:-r", "cmd:flag:unalias:-a",
   ]);
   const fs = engine.Vfs.create(128n << 20n);
   const shell = engine.Shell.create(fs, {
