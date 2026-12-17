@@ -93,6 +93,7 @@ pub struct Matches {
     at: usize,
     pattern: usize,
     cursor: usize,
+    compared: (usize, usize),
     search: Option<PikeSearch>,
     done: bool,
 }
@@ -101,7 +102,7 @@ impl Matches {
     pub fn new(b: &Budget) -> Self {
         Self {
             hits: KVec::new_in(b), best: None, at: 0, pattern: 0,
-            cursor: 0, search: None, done: false,
+            cursor: 0, compared: (0, 0), search: None, done: false,
         }
     }
 
@@ -120,5 +121,82 @@ impl Matches {
     pub fn capture(&self, i: usize, group: usize) -> Option<Span> {
         let hit = self.hits.get(i)?;
         if group == 0 { Some(hit.span) } else { hit.groups.as_ref()?.group(group) }
+    }
+}
+
+impl Matches {
+    /// Commit the first of equal starts only after checking earlier patterns.
+    fn finish_round(&mut self, ctx: &CmdCtx<'_>, input: &[u8]) -> Result<(), Fail> {
+        let Some(hit) = self.best.take() else {
+            self.done = true;
+            return Ok(());
+        };
+        if self.hits.len() as u64 >= ctx.limits().vals[I_ARRAY_ELEMENTS] {
+            return Err(Fail::Elements);
+        }
+        let Span { start, end } = hit.span;
+        self.hits.try_push(hit)?;
+        self.at = end;
+        if start == end {
+            if end >= input.len() {
+                self.done = true;
+            } else {
+                self.at += decode_scalar(input, end).1;
+            }
+        }
+        self.cursor = self.at;
+        self.pattern = 0;
+        Ok(())
+    }
+
+    // Skip a candidate only at scalar boundaries. Compare folded scalars using
+    // L8a since matching case variants need not have the same encoded length.
+    fn literal(&mut self, ctx: &mut CmdCtx<'_>, input: &[u8], pat: &[u8], fold: bool)
+        -> Result<Option<Span>, Fail>
+    {
+        let stop = self.best.as_ref().map_or(input.len() + 1, |h| h.span.start);
+        if !fold && pat.is_ascii() && !pat.is_empty() {
+            let count = (WINDOW / pat.len()).min(stop - self.cursor);
+            let end = input.len().min(self.cursor + count + pat.len() - 1);
+            charge(ctx, count * pat.len())?;
+            let bytes = input.get(self.cursor..end).ok_or(Fail::Input)?;
+            let found = support::fields::find_subslice(bytes, pat);
+            let base = self.cursor;
+            self.cursor += count;
+            return Ok(found.map(|i| Span { start: base + i, end: base + i + pat.len() }));
+        }
+        let mut left = WINDOW;
+        while self.cursor < stop && left > 0 {
+            let (mut p, mut end) = (self.compared.0, self.cursor + self.compared.1);
+            while p < pat.len() && end < input.len() {
+                if left < 4 {
+                    self.compared = (p, end - self.cursor);
+                    charge(ctx, WINDOW)?;
+                    return Ok(None);
+                }
+                let (ch, n) = decode_scalar(input, end);
+                let (want, m) = decode_scalar(pat, p);
+                left -= n;
+                if ch != want && !(fold && char_matches_icase(want, ch)) { break; }
+                p += m;
+                end += n;
+            }
+            self.compared = (0, 0);
+            if p == pat.len() {
+                charge(ctx, WINDOW - left)?;
+                return Ok(Some(Span { start: self.cursor, end }));
+            }
+            if self.cursor >= input.len() { self.cursor = stop; break; }
+            self.cursor += decode_scalar(input, self.cursor).1;
+        }
+        charge(ctx, WINDOW - left)?;
+        Ok(None)
+    }
+}
+
+fn match_error(e: MatchError) -> Fail {
+    match e {
+        MatchError::Mem(e) => Fail::Mem(e),
+        _ => Fail::Work,
     }
 }
