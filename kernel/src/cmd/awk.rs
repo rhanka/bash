@@ -347,7 +347,6 @@ impl Frame {
                     o.st.rem_input = self.rem_input;
                     if matches!(o.st.run_blocks(&o.prog, o.prog.begins.as_slice(), ctx, cov_on)?, RunOut::Yield) {
                         self.rem_input = o.st.rem_input;
-                        if o.st.pend_open { continue; }
                         return Ok(CmdPoll::Yield);
                     }
                     self.rem_input = o.st.rem_input;
@@ -371,16 +370,12 @@ impl Frame {
                     }
                     if let Some(p) = self.open_step(ctx, outcome.take())? { return Ok(p); }
                 }
-                Phase::Records => if !self.records_step(ctx)? {
-                    if self.owned.st.pend_open { continue; }
-                    return Ok(CmdPoll::Yield);
-                },
+                Phase::Records => if !self.records_step(ctx)? { return Ok(CmdPoll::Yield); },
                 Phase::End => {
                     let o = &mut *self.owned;
                     o.st.rem_input = self.rem_input;
                     if matches!(o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), ctx, cov_on)?, RunOut::Yield) {
                         self.rem_input = o.st.rem_input;
-                        if o.st.pend_open { continue; }
                         return Ok(CmdPoll::Yield);
                     }
                     self.rem_input = o.st.rem_input;
