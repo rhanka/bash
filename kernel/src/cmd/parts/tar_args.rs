@@ -232,3 +232,115 @@ Examples:
   tar -xOf archive.tar file.txt        Extract file to stdout
   tar -xf archive.tar --wildcards '*.txt'  Extract matching files
 ";
+
+struct Value { key: u8, index: usize, start: usize, copied: usize }
+
+#[derive(Default)]
+pub struct Parser {
+    checked: usize,
+    next: usize,
+    operands: bool,
+    // Traditional keys consume following words while the bundle is still active.
+    bundle: Option<(usize, usize, bool)>,
+    value: Option<Value>,
+}
+
+pub enum Parsed { Yield, Help, Ready }
+
+impl Parser {
+    fn take(&mut self, key: u8, index: usize, start: usize) {
+        self.value = Some(Value { key, index, start, copied: 0 });
+    }
+
+    fn following(&mut self, key: u8) {
+        self.take(key, self.next, 0);
+        self.next += 1;
+    }
+
+    /// Pass the same argument vector (without argv[0]) on each poll.
+    /// Move whole words out and compact attached values in bounded pieces.
+    pub fn poll(&mut self, args: &mut [KBytes], out: &mut Options, fuel: &mut u64)
+        -> Result<Parsed, Error>
+    {
+        while *fuel != 0 {
+            *fuel -= 1;
+            if let Some(word) = args.get(self.checked) {
+                if word.as_slice() == b"--help" { return Ok(Parsed::Help); }
+                self.checked += 1;
+                continue;
+            }
+            if let Some(Value { key, index, start, copied }) = self.value.take() {
+                let word = args.get_mut(index).ok_or(Error::Missing(key))?;
+                if start != 0 {
+                    let len = word.len().checked_sub(start).ok_or(Error::Missing(key))?;
+                    if copied > len { return Err(Error::Missing(key)); }
+                    let end = len.min(copied.saturating_add(256));
+                    word.copy_within(start + copied..start + end, copied);
+                    if end < len {
+                        self.value = Some(Value { key, index, start, copied: end });
+                        continue;
+                    }
+                    word.truncate(len);
+                }
+                let empty = KBytes::new_in(word.budget());
+                out.value(key, core::mem::replace(word, empty))?;
+                continue;
+            }
+            if let Some((i, offset, traditional)) = self.bundle {
+                let Some(word) = args.get(i) else { return Err(Error::Invalid(i, offset)); };
+                let Some(&key) = word.get(offset) else {
+                    self.bundle = None;
+                    continue;
+                };
+                self.bundle = Some((i, offset + 1, traditional));
+                if key <= EXCLUDE {
+                    return Err(Error::Invalid(i, offset));
+                } else if takes_value(key) {
+                    if !traditional && offset + 1 < word.len() {
+                        self.bundle = None;
+                        self.take(key, i, offset + 1);
+                    } else {
+                        self.following(key);
+                    }
+                } else {
+                    out.flag(key, i, offset)?;
+                }
+                continue;
+            }
+            let i = self.next;
+            let Some(word) = args.get(i) else {
+                if out.operation.is_none() { return Err(Error::Usage(REQUIRED)); }
+                if out.files_from.is_empty() { out.check_sources()?; }
+                return Ok(Parsed::Ready);
+            };
+            self.next += 1;
+            if self.operands || word.as_slice() == b"-" {
+                self.take(0, i, 0);
+            } else if word.as_slice() == b"--" {
+                self.operands = true;
+            } else if let Some(rest) = word.strip_prefix(b"--") {
+                let split = rest.iter().take(16).position(|&c| c == b'=');
+                let name = split.and_then(|n| rest.get(..n)).unwrap_or(rest);
+                let key = long(name).ok_or(Error::Unknown(i))?;
+                if takes_value(key) {
+                    if let Some(n) = split {
+                        self.take(key, i, n + 3);
+                    } else {
+                        self.following(key);
+                    }
+                } else if split.is_some() {
+                    return Err(Error::Unknown(i));
+                } else {
+                    out.flag(key, i, 0)?;
+                }
+            } else if word.starts_with(b"-") {
+                self.bundle = Some((i, 1, false));
+            } else if i == 0 {
+                self.bundle = Some((i, 0, true));
+            } else {
+                self.take(0, i, 0);
+            }
+        }
+        Ok(Parsed::Yield)
+    }
+}
