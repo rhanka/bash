@@ -119,7 +119,14 @@ fn local_stat(vfs: &Vfs, path: &[u8]) -> Result<Option<Stat>, Error> {
         Ok(Ok_::Info(s)) if s.kind == Kind::Symlink => Err(Code::Permission.into()),
         Ok(Ok_::Info(s)) => Ok(Some(s)),
         Ok(_) => Err(Code::Io.into()),
-        Err((Code::NotFound, _)) => Ok(None),
+        Err((Code::NotFound, _)) => {
+            // L7a permits removing a mounted volume's own /. Such a mount
+            // has no stat.dev to check. The router still returns Busy for
+            // its mount point before the same-key rename (a guaranteed
+            // no-op even for a missing key, L7a §5.1) reaches the volume.
+            vfs.op(Op::Rename { source: path, target: path })?;
+            Ok(None)
+        }
         Err((e, _)) => Err(e.into()),
     }
 }
@@ -130,6 +137,7 @@ impl Target {
     /// Missing parents below that root may be created by the write itself.
     fn check(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Error> {
         let root = local_stat(ctx.vfs(), b"/")?.ok_or(Code::NotFound)?;
+        if root.kind != Kind::Dir { return Err(Code::NotDirectory.into()); }
         if self.volume.is_some_and(|dev| dev != root.dev) {
             return Err(Code::CrossDevice.into());
         }
@@ -506,5 +514,34 @@ mod tests {
         chk(matches!(Target::new(&mut ctx, b"/", &name, 0, 0, false), Ok(Some(_))), "path cap")?;
         chk(matches!(Target::new(&mut ctx, b"/", &[b'f'; PATH_BYTES], 0, 0, false),
             Err(Error::Refused(Code::TooLarge))), "long path")
+    }
+
+    #[test]
+    fn kernel_mount_with_removed_root() -> TRes {
+        let mut f = fiber_with(0, &[], setup)?;
+        let t = plan(&mut f, b"m/f", 0, false)?;
+        let v = Vfs::create(1 << 20, limits::id_of_index(I_FS_BYTES)).map_err(|_| "volume")?;
+        let v = KRc::try_new_in(v, f.live_budget()).map_err(|_| "volume allocation")?;
+        v.op(Op::Remove { path: b"/", recursive: true, force: false }).map_err(|_| "remove root")?;
+        f.shell.root.mount_vfs(b"/o/m", v.clone()).map_err(|_| "mount")?;
+        let (exit, ..) = run_frame(&mut f, Write(t, b"data", None, None), 1)?;
+        chk(exit == 2, "rootless mount")?;
+        chk(matches!(v.op(Op::Lstat(b"/f")), Err(Code::NotFound)), "wrote on mount")
+    }
+
+    #[test]
+    fn granted_mount_conflicts_never_request_host_io() -> TRes {
+        for (name, flag) in [(b"m/file".as_slice(), 0), (b"m/file/", b'5'), (b"m/file/sub", 0)] {
+            let mut f = fiber_with(G_HOST_FS, &[], |v| {
+                wf(v, b"/o/m/file", b"old")?;
+                v.mount_host(b"/o/m", 3)
+            })?;
+            let t = plan(&mut f, name, flag, false)?;
+            let (exit, ..) = run_frame(&mut f, Write(t, b"", None, None), 1)?;
+            chk(exit == 2, "granted mount conflict")?;
+            f.shell.root.unmount(b"/o/m").map_err(|_| "unmount")?;
+            contents(&f.shell.root, b"/o/m/file", b"old")?;
+        }
+        Ok(())
     }
 }
