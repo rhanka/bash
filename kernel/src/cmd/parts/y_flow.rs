@@ -91,7 +91,8 @@ enum Phase {
     Recover(usize),
     Quote(u8),
     Colon,
-    Comma,
+    // Delay sequence insertion until the next token rules out a pair.
+    Comma(Value),
     Error(Problem),
 }
 
@@ -290,13 +291,10 @@ impl Flow {
 
     fn accept(&mut self, value: Value, doc: &mut Doc<'_>) -> Read<Option<Value>> {
         self.force_text = false;
-        self.phase = Phase::Comma;
+        self.phase = Phase::Comma(value);
         match self.stack.last_mut() {
             None => return Ok(Some(value)),
-            Some(Frame::List(id)) => {
-                doc.meter.member(true, doc.values.array(*id).len())?;
-                doc.values.try_push(*id, value)?;
-            }
+            Some(Frame::List(_)) => {}
             Some(Frame::Map(id, key)) => {
                 if let Some(name) = key.take() {
                     doc.values.try_set(*id, name, value)?;
@@ -541,52 +539,52 @@ impl Flow {
         if let Some(top) = self.stack.last().copied() {
             let list = matches!(top, Frame::List(_));
             let close = if list { b']' } else { b'}' };
-            let Some(b) = next else {
+            let Some(b) = next.filter(|&b| !matches!(b, b']' | b'}') || b == close) else {
                 let msg: &[u8] = if list { b"Flow sequence must end with a ]" }
                     else { b"Flow map must end with a }" };
                 self.error(msg, self.at);
                 return Ok(None);
             };
-            if matches!(top, Frame::Map(_, Some(_))) {
-                if b == b',' || b == close {
-                    return self.accept(Value::Null, doc);
-                }
-                if matches!(self.phase, Phase::Colon) {
-                    if b == b':' {
-                        self.at += 1;
-                        self.phase = Phase::Start;
-                    } else {
-                        self.error(b"Missing : between flow map key and value", self.at);
-                    }
+            let delimiter = b == b',' || b == close;
+            if let Phase::Comma(value) = self.phase {
+                if !delimiter {
+                    let collection = matches!(value, Value::Array(_) | Value::Object(_));
+                    self.error(if collection && b == b'[' { b"Unexpected flow-seq-start at node end" }
+                        else if collection && b == b'{' { b"Unexpected flow-map-start at node end" }
+                        else if list { b"Missing , or : between flow sequence items" }
+                        else { b"Missing , between flow map items" }, self.at);
                     return Ok(None);
                 }
+                if let Frame::List(id) = top {
+                    doc.meter.member(true, doc.values.array(id).len())?;
+                    doc.values.try_push(id, value)?;
+                }
+                if b == b',' {
+                    self.at += 1;
+                    self.phase = Phase::Start;
+                    return Ok(None);
+                }
+            } else if delimiter && matches!(top, Frame::Map(_, Some(_))) {
+                return self.accept(Value::Null, doc);
+            } else if matches!(self.phase, Phase::Colon) {
+                if b == b':' {
+                    self.at += 1;
+                    self.phase = Phase::Start;
+                } else {
+                    self.error(b"Missing : between flow map key and value", self.at);
+                }
+                return Ok(None);
             }
             if b == close {
                 self.at += 1;
                 self.stack.pop();
-                let value = match top {
+                return self.accept(match top {
                     Frame::List(id) => Value::Array(id),
                     Frame::Map(id, _) => Value::Object(id),
-                };
-                return self.accept(value, doc);
+                }, doc);
             }
-            if matches!(self.phase, Phase::Comma) {
-                if b == b',' {
-                    self.at += 1;
-                    self.phase = Phase::Start;
-                } else {
-                    self.error(if list { b"Missing , or : between flow sequence items" }
-                        else { b"Missing , between flow map items" }, self.at);
-                }
-                return Ok(None);
-            }
-            if matches!(b, b',' | b']' | b'}') {
-                let msg: &[u8] = match (b, list) {
-                    (b',', true) => b"Unexpected , in flow sequence",
-                    (b',', false) => b"Unexpected , in flow map",
-                    _ => b"Unexpected flow collection indicator",
-                };
-                self.error(msg, self.at);
+            if b == b',' {
+                self.error(if list { b"Unexpected , in flow sequence" } else { b"Unexpected , in flow map" }, self.at);
                 return Ok(None);
             }
         }
