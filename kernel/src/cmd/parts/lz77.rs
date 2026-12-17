@@ -185,6 +185,7 @@ pub(crate) struct Matcher {
     window: Window,
     policy: Policy,
     tokens: KVec<Token>,
+    token_limit: usize,
     histogram: Histogram,
     cursor: usize,
     end: usize,
@@ -201,6 +202,7 @@ impl Matcher {
             window: Window::new(budget)?,
             policy,
             tokens: KVec::new_in(budget),
+            token_limit: usize::MAX,
             histogram: Histogram::empty_block(),
             cursor: 0,
             end: 0,
@@ -213,14 +215,41 @@ impl Matcher {
     /// Start the next contiguous block with an exclusive end offset.
     /// Reserve the worst case before polling so emission cannot resize the buffer.
     pub(crate) fn start_block(&mut self, end: usize) -> Result<(), Error> {
-        if self.cursor != self.end || end < self.cursor || end - self.cursor > u16::MAX as usize {
+        if end.saturating_sub(self.cursor) > u16::MAX as usize {
             return Err(Error::InvalidBlock);
         }
-        self.tokens.try_reserve_exact((end - self.cursor).saturating_sub(self.tokens.len()))?;
+        self.begin(end, usize::MAX)
+    }
+
+    /// The default zlib literal buffer has 16 Ki slots, with one held back.
+    /// Search through the full input so a match can cross any byte boundary.
+    pub(crate) fn start_tokens(&mut self, end: usize) -> Result<(), Error> {
+        self.begin(end, (1 << 14) - 1)
+    }
+
+    fn begin(&mut self, end: usize, token_limit: usize) -> Result<(), Error> {
+        if self.cursor != self.end || end < self.cursor {
+            return Err(Error::InvalidBlock);
+        }
+        let count = token_limit.min(end - self.cursor);
+        self.tokens.try_reserve_exact(count.saturating_sub(self.tokens.len()))?;
+        self.token_limit = token_limit;
         self.tokens.clear();
         self.histogram = Histogram::empty_block();
         self.end = end;
         Ok(())
+    }
+
+    pub(crate) fn block_end(&self) -> usize {
+        self.end
+    }
+
+    // Lazy matching drains its final pending literal after the flush check.
+    // Otherwise a full buffer at EOF still precedes an empty final block.
+    pub(crate) fn final_block(&self, size: usize) -> bool {
+        let lazy_literal = self.policy.good != 0
+            && matches!(self.tokens.as_slice().last(), Some(Token::Literal(_)));
+        self.end == size && (self.tokens.len() < self.token_limit || lazy_literal)
     }
 
     pub(crate) fn block(&self) -> Option<(&[Token], &Histogram)> {
@@ -274,13 +303,15 @@ impl Matcher {
 impl Matcher {
     fn finish_search(&mut self, input: &[u8], best: Match) -> Result<(), Error> {
         let at = self.cursor;
+        let pending = self.pending.take();
+        if pending.is_some_and(|m| best.length > m.length) {
+            // Retain the completed search if this literal fills the block.
+            return self.emit_literal(input, at - 1);
+        }
         self.search = None;
         self.cursor += 1;
-        if let Some(previous) = self.pending.take() {
-            if best.length <= previous.length {
-                return self.emit_match(at - 1, previous);
-            }
-            self.emit_literal(input, at - 1)?;
+        if let Some(previous) = pending {
+            return self.emit_match(at - 1, previous);
         }
         // Lazy levels discard distant triples after searching for longer matches.
         let too_far = self.policy.good != 0 && best.length == 3 && best.distance > 4096;
@@ -303,18 +334,20 @@ impl Matcher {
     }
 
     fn emit_match(&mut self, at: usize, found: Match) -> Result<(), Error> {
-        self.emit(Token::Match { length: found.length, distance: found.distance })?;
         self.skip_until = at + usize::from(found.length);
         // Greedy levels index the interior of short matches only.
         if self.policy.good == 0 && found.length > self.policy.cutoff {
             self.cursor = self.skip_until;
         }
-        Ok(())
+        self.emit(Token::Match { length: found.length, distance: found.distance })
     }
 
     fn emit(&mut self, token: Token) -> Result<(), Error> {
         self.tokens.try_push(token)?;
         self.histogram.count(token);
+        if self.tokens.len() == self.token_limit {
+            self.end = self.cursor.max(self.skip_until);
+        }
         Ok(())
     }
 }

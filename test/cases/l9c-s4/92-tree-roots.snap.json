@@ -1,0 +1,97 @@
+{
+  "case": "l9c-s4/92-tree-roots",
+  "caseHash": "8c3dd1594ea10484892afc4ee620fb9e1ecbe7da5fd17c524f8b9682c92d82e3",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/dang": {
+      "kind": "symlink",
+      "target": "miss"
+    },
+    "/dir": {
+      "kind": "symlink",
+      "target": "d/b"
+    },
+    "/fl": {
+      "kind": "symlink",
+      "target": "d/a"
+    },
+    "/fl2": {
+      "kind": "symlink",
+      "target": "fl"
+    },
+    "/self": {
+      "kind": "symlink",
+      "target": "self"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "fl\n\n0 directories, 1 file\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "fl\n\n0 directories\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "fl2\n\n0 directories, 1 file\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tree: dang: No such file or directory\n",
+      "stdout": "\n0 directories, 0 files\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tree: ./dang: No such file or directory\n",
+      "stdout": "\n0 directories, 0 files\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tree: self: No such file or directory\n",
+      "stdout": "\n0 directories, 0 files\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tree: self: No such file or directory\n",
+      "stdout": "fl\n\n0 directories, 1 file\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tree: dang: No such file or directory\n",
+      "stdout": "dir\n|-- /dir/aa\n`-- /dir/n\nfl\nd/b\n|-- /d/b/aa\n`-- /d/b/n\n    `-- /d/b/n/leaf\n./fl\n\n2 directories, 5 files\n"
+    }
+  ]
+}

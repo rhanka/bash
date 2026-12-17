@@ -1,0 +1,84 @@
+{
+  "case": "l9c-s4/21-order",
+  "caseHash": "cce3f44a45ace4c33cca41777c709179c748c4c56ed1d79b16ad07b12e6ea9cf",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "n\n|-- a\n`-- n\n\n0 directories, 2 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".\n|-- b\n|-- n\n|   |-- a\n|   `-- n\n`-- ZZ\n\n1 directory, 4 files\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tree: option requires an argument -- 'L'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "n\n\n0 directories, 0 files\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tree: miss: No such file or directory\n",
+      "stdout": ".\n|-- b\n|-- n\n|   |-- a\n|   `-- n\n`-- ZZ\n\n1 directory, 4 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "n/\n|-- /p/n/a\n`-- /p/n/n\n\n0 directories, 2 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".\n`-- n\n\n1 directory\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "n/a\n\n0 directories\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tree: unrecognized option '--dirsfirst'\n",
+      "stdout": ""
+    }
+  ]
+}

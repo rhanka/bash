@@ -1,0 +1,84 @@
+{
+  "case": "l16b-s5/08-parse",
+  "caseHash": "3f9a14901afb9bdc82990f6efc6e6a50c838bb5dd17f10a5a256d11f24564c62",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "curl - transfer a URL\n\nUsage: curl [OPTIONS] URL\n\nOptions:\n  -X, --request METHOD  HTTP method (GET, POST, PUT, DELETE, etc.)\n  -H, --header HEADER   Add header (can be used multiple times)\n  -d, --data DATA       HTTP POST data (DATA=@file reads from file, strips newlines)\n  -G, --get             Append data payloads to URL query string\n      --data-raw DATA   HTTP POST data (no @ interpretation)\n      --data-binary DATA  HTTP POST binary data (DATA=@file reads file verbatim)\n      --data-urlencode DATA  URL-encode and POST data (supports @file and name@file)\n  -F, --form NAME=VALUE  Multipart form data\n  -u, --user USER:PASS  HTTP authentication\n  -A, --user-agent STR  Set User-Agent header\n  -e, --referer URL     Set Referer header\n  -b, --cookie DATA     Send cookies (name=value or @file)\n  -c, --cookie-jar FILE Save cookies to file\n  -T, --upload-file FILE  Upload file (PUT)\n  -o, --output FILE     Write output to file\n  -O, --remote-name     Write to file named from URL\n  -D, --dump-header FILE  Write response headers to FILE (`-` for stdout)\n  -I, --head            Show headers only (HEAD request)\n  -i, --include         Include response headers in output\n  -s, --silent          Silent mode (no progress)\n  -S, --show-error      Show errors even when silent\n  -f, --fail            Fail silently on HTTP errors (no output)\n  -L, --location        Follow redirects (default)\n      --max-redirs NUM  Maximum redirects (default: 20)\n  -m, --max-time SECS   Maximum time for request\n      --connect-timeout SECS  Connection timeout\n  -w, --write-out FMT   Output format after completion\n  -v, --verbose         Verbose output\n      --help            Display this help and exit\n  \n  Note: Network access must be configured via BashEnv network option.\n        curl is not available by default for security reasons.\n"
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "curl: no URL specified\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "curl: unrecognized option '--bad'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "curl: no URL specified\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "7"
+      },
+      "exitCode": 7,
+      "stderr": "curl: (7) Network access denied: URL not in allow-list: https://bad\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\n"
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "curl: no URL specified\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "curl: invalid option -- 'Z'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "curl: (1) ENOENT: no such file or directory, open '/home/user/missing'\n",
+      "stdout": ""
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/26-magic",
+  "caseHash": "f7bcf29c9d90fbcace5ef44fe48a61fb82ed1f1ebc19e25a44298cdee3fb0111",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "avi: RIFF (little-endian) data, AVI\nbadLength: UTF-8 Unicode text, with CRLF line terminators\nbadXZ: UTF-8 Unicode text\nbig32: Mach-O binary\ncentral: ASCII text\ndb: SQLite 3.x database\ngi: ASCII text\ngif: GIF image data\nidat: PNG image data\niend: UTF-8 Unicode text, with CRLF line terminators\nmach32: Mach-O binary\nmach64: Mach-O binary\nmixed: Zip archive data\nps: PostScript\nsqlite: SQLite 3.x database\ntar0: ASCII text\ntar1: ASCII text\ntar2: ASCII text\ntar3: ASCII text\ntar4: POSIX tar archive\ntar5: POSIX tar archive\nwav: ASCII text\nweb: ASCII text\nxz: XZ compressed data\nzip: Zip archive data\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "avi: video/vnd.avi\nbadLength: text/plain; charset=utf-8\nbadXZ: text/plain; charset=utf-8\nbig32: application/x-mach-binary\ncentral: text/plain\ndb: application/x-sqlite3\ngi: text/plain\ngif: image/gif\nidat: image/png\niend: text/plain; charset=utf-8\nmach32: application/x-mach-binary\nmach64: application/x-mach-binary\nmixed: application/zip\nps: application/postscript\nsqlite: application/x-sqlite3\ntar0: text/plain\ntar1: text/plain\ntar2: text/plain\ntar3: text/plain\ntar4: application/x-tar\ntar5: application/x-tar\nwav: text/plain\nweb: text/plain\nxz: application/x-xz\nzip: application/zip\n"
+    }
+  ]
+}
