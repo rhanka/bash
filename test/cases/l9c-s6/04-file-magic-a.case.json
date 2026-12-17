@@ -1,0 +1,69 @@
+{
+  "id": "l9c-s6/04-file-magic-a",
+  "title": "ELF, gzip, PDF and Zip signatures with their minimum lengths",
+  "tags": [
+    "l9c-s6",
+    "file"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/elf64.dat": {
+      "base64": "f0VMRgIBAQAAAAAAAAAAAAIAPgABAAAA"
+    },
+    "/home/user/elf4.dat": {
+      "base64": "f0VMRg=="
+    },
+    "/home/user/elf3.dat": {
+      "base64": "f0VM"
+    },
+    "/home/user/gz2.dat": {
+      "base64": "H4s="
+    },
+    "/home/user/gz3.dat": {
+      "base64": "H4sI"
+    },
+    "/home/user/gzip.dat": {
+      "base64": "H4sIAAAAAAAAAw=="
+    },
+    "/home/user/pdf5.dat": "%PDF-",
+    "/home/user/zip.dat": {
+      "base64": "UEsDBBQAAAAAAA=="
+    },
+    "/home/user/zipempty.dat": {
+      "base64": "UEsFBgAAAAA="
+    },
+    "/home/user/pk2.dat": "PK"
+  },
+  "steps": [
+    {
+      "script": "file elf64.dat"
+    },
+    {
+      "script": "file elf4.dat"
+    },
+    {
+      "script": "file elf3.dat"
+    },
+    {
+      "script": "file gz2.dat"
+    },
+    {
+      "script": "file gz3.dat"
+    },
+    {
+      "script": "file gzip.dat"
+    },
+    {
+      "script": "file pdf5.dat"
+    },
+    {
+      "script": "file zip.dat"
+    },
+    {
+      "script": "file zipempty.dat"
+    },
+    {
+      "script": "file pk2.dat"
+    }
+  ]
+}
