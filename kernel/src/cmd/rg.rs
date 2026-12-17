@@ -3,9 +3,10 @@ use super::{finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, Comma
 use crate::{fiber::BYTE_CHUNK, fs::Code, limits::I_INPUT_BYTES, mem::MemError};
 use super::parts::{
     rg_args::{self, Case, Options, Pattern, PatternScan, Scan, Scanner},
-    rg_match::{Matcher, Policy},
-    rg_lines::{File, Lines},
-    rg_walk::{Next, Walk},
+    rg_match::{Matcher, Matches, Policy},
+    rg_events::{self, Projection},
+    rg_lines::{File, Line, Lines},
+    rg_walk::{Candidate, Next, Walk},
 };
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -16,7 +17,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
     start: start_rg,
 }];
 
-enum Stage { Args, Pattern, Read, Copy, Compile, Walk, Finish, Flush }
+enum Stage { Args, Pattern, Read, Copy, Compile, Walk, Project, Match, Show, Finish, Flush }
 
 struct Search {
     opts: Options,
@@ -29,7 +30,19 @@ struct Search {
     chunks: KChunks,
     remaining: u64,
     walk: Walk,
+    saved: Option<Candidate>,
+    many: bool,
+    stdin: bool,
+    binary: bool,
     path: KBytes,
+    project: Projection,
+    base: usize,
+    end: usize,
+    number: u64,
+    hits: Matches,
+    selected: Option<u64>,
+    count: u64,
+    occurrences: u64,
     input: KBytes,
     lines: Lines,
     out: KChunks,
@@ -43,6 +56,9 @@ fn start_rg(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         opts: Options::new(args), scanner: Scanner::default(), stage: Stage::Args,
         request: 0, scan: PatternScan::default(), matcher: Matcher::new(Policy::default(), b),
         io: None, chunks: KChunks::new_in(b), remaining: ctx.limits().vals[I_INPUT_BYTES],
+        saved: None, many: false, stdin: false, binary: false,
+        project: Projection::default(), base: 0, end: 0, number: 0,
+        hits: Matches::new(b), selected: None, count: 0, occurrences: 0,
         walk: Walk::new(ctx), path: KBytes::new_in(b), input: KBytes::new_in(b),
         lines: Lines::default(), out: KChunks::new_in(b), written: 0, hit: false,
     };
@@ -77,7 +93,13 @@ impl CmdFrame for Search {
                 Stage::Pattern => {
                     self.scan = PatternScan::default();
                     match self.opts.patterns.get(self.request) {
-                        None => return Ok(CmdPoll::Done(1)),
+                        None if self.opts.roots().is_empty() && !ctx.stdin().is_empty() => {
+                            self.stdin = true;
+                            self.path.try_extend_from_slice(b"<stdin>")?;
+                            self.chunks = core::mem::replace(ctx.stdin(), KChunks::new_in(self.input.budget()));
+                            self.stage = Stage::Copy;
+                        }
+                        None => self.stage = Stage::Walk,
                         Some(Pattern::Text(_)) => self.stage = Stage::Compile,
                         Some(&Pattern::File(loc)) => {
                             let path = self.opts.value(loc);
@@ -94,6 +116,11 @@ impl CmdFrame for Search {
                         VfsPoll::Ready(Ok(VfsReply::Bytes(data))) => self.chunks = data,
                         VfsPoll::Ready(Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
                         VfsPoll::Ready(Err(Code::TooLarge)) => return Err(Fail::Input),
+                        _ if self.request == self.opts.patterns.len() => {
+                            self.io = None;
+                            self.stage = Stage::Walk;
+                            continue;
+                        }
                         _ => return Ok(CmdPoll::Done(2)),
                     }
                     self.io = None;
@@ -103,9 +130,16 @@ impl CmdFrame for Search {
                     let mut buf = [0; BYTE_CHUNK];
                     let n = self.chunks.read_at(0, &mut buf);
                     self.remaining = self.remaining.checked_sub(n as u64).ok_or(Fail::Input)?;
-                    self.input.try_extend_from_slice(buf.get(..n).ok_or(Fail::Input)?)?;
+                    let bytes = buf.get(..n).ok_or(Fail::Input)?;
+                    self.binary |= bytes.contains(&0);
+                    self.input.try_extend_from_slice(bytes)?;
                     self.chunks.drain_front(n, |_| {});
-                    if self.chunks.is_empty() { self.stage = Stage::Compile; }
+                    if self.chunks.is_empty() {
+                        self.stage = if self.request < self.opts.patterns.len() { Stage::Compile }
+                            else if self.binary && !self.opts.flags.text {
+                                if self.stdin { Stage::Flush } else { Stage::Walk }
+                            } else { Stage::Project };
+                    }
                 }
                 Stage::Compile => {
                     let pat = self.opts.patterns.get(self.request).ok_or(Fail::Arguments)?;
@@ -129,22 +163,80 @@ impl CmdFrame for Search {
                         }
                     }
                 }
-                Stage::Walk => match self.walk.poll(ctx, &self.opts, outcome.take())? {
-                    Next::Pending(p) => return Ok(p),
-                    Next::End => self.stage = Stage::Flush,
-                    Next::File(file) => {
-                        self.path = file.display;
-                        self.stage = Stage::Finish;
+                Stage::Walk => {
+                    // Look ahead once. A missing second root leaves one explicit file unprefixed.
+                    let next = if self.many && self.saved.is_some() {
+                        Next::File(self.saved.take().ok_or(Fail::Input)?)
+                    } else { self.walk.poll(ctx, &self.opts, outcome.take())? };
+                    let file = match next {
+                        Next::Pending(p) => return Ok(p),
+                        Next::End => match self.saved.take() {
+                            Some(file) => file,
+                            None => { self.stage = Stage::Flush; continue; }
+                        },
+                        Next::File(file) if self.opts.flags.files => {
+                            self.path = file.display;
+                            self.stage = Stage::Finish;
+                            continue;
+                        }
+                        Next::File(file) if self.many => file,
+                        Next::File(file) => {
+                            self.many = !file.explicit || self.saved.is_some();
+                            let Some(first) = self.saved.replace(file) else { continue; };
+                            first
+                        }
+                    };
+                    self.input.clear();
+                    self.binary = false;
+                    self.path = file.display;
+                    self.io = Some(VfsAccess::read_all_metered(ctx, &file.read, self.remaining)?);
+                    self.stage = Stage::Read;
+                }
+                Stage::Project => match self.project.poll(ctx, &self.input, &[])? {
+                    rg_events::Next::Yield => return Ok(CmdPoll::Yield),
+                    rg_events::Next::Done => self.stage = Stage::Finish,
+                    rg_events::Next::Line(row) => {
+                        self.number = row.number;
+                        self.base = row.base;
+                        self.end = row.base + row.text.len();
+                        self.hits = Matches::new(ctx.live_budget());
+                        self.stage = Stage::Match;
                     }
                 },
+                Stage::Match => {
+                    let text = self.input.get(self.base..self.end).ok_or(Fail::Input)?;
+                    if !self.hits.poll(ctx, &mut self.matcher, text)? { return Ok(CmdPoll::Yield); }
+                    self.selected = None;
+                    if self.hits.selected(self.opts.flags.invert) {
+                        self.count += 1;
+                        self.occurrences += self.hits.len() as u64;
+                        self.selected = Some(self.count);
+                    }
+                    self.stage = Stage::Show;
+                }
+                Stage::Show => {
+                    let file = File { opts: &self.opts, path: &self.path, input: &self.input,
+                        names: self.many, numbers: self.many || self.stdin };
+                    let line = Line { number: self.number, base: self.base,
+                        text: self.input.get(self.base..self.end).ok_or(Fail::Input)?,
+                        hit: self.selected, spans: &[], rendered: &[] };
+                    match self.lines.poll_line(ctx, &mut self.out, &file, &line)? {
+                        CmdPoll::Done(_) => self.stage = Stage::Project,
+                        pending => return Ok(pending),
+                    }
+                }
                 Stage::Finish => {
                     let file = File { opts: &self.opts, path: &self.path, input: &self.input,
-                        names: false, numbers: false };
-                    match self.lines.finish(ctx, &mut self.out, &file, 0, 0)? {
+                        names: self.many, numbers: self.many || self.stdin };
+                    match self.lines.finish(ctx, &mut self.out, &file, self.count, self.occurrences)? {
                         CmdPoll::Done(code) => self.hit |= code == 0,
                         pending => return Ok(pending),
                     }
-                    self.stage = Stage::Walk;
+                    self.project = Projection::default();
+                    self.lines = Lines::default();
+                    self.count = 0;
+                    self.occurrences = 0;
+                    self.stage = if self.stdin { Stage::Flush } else { Stage::Walk };
                 }
                 Stage::Flush => return match support::flush_chunks(ctx, &self.out, &mut self.written)? {
                     CmdPoll::Done(_) => Ok(CmdPoll::Done(i32::from(!self.hit))),
