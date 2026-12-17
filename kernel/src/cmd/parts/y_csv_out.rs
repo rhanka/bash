@@ -307,4 +307,82 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn options_and_ordered_columns() -> Test {
+        let b = budget()?;
+        let rows = br#"[{"z|a":true,"2":"x,y","1":-0.5},{"1":false,"new":2,"z|a":"|"}]"#;
+        let (out, result) = render(&b, rows, &[b"--csv-delimiter=|"], &[], true)?;
+        if result.is_err() || out != b"1|2|\"z|a\"\r\n-0.5|x,y|true\r\nfalse||\"|\"\n" {
+            return Err("projection or quoting");
+        }
+        let (out, result) = render(&b, rows, &[b"--no-csv-header", b"-j"], &[], false)?;
+        if result.is_err() || out != b"-0.5,\"x,y\",true\r\nfalse,,|" {
+            return Err("headerless or joined");
+        }
+        let binary = br#"[["a\u0000b","c\rd","\ud800"],["=1+1"]]"#;
+        let (out, result) = render(&b, binary, &[b"--csv-delimiter=\t"], &[], true)?;
+        if result.is_err() || out != b"a\0b\t\"c\rd\"\t\xef\xbf\xbd\r\n=1+1\n" {
+            return Err("binary, CR or literal formula");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn late_delimiter_and_quotes_across_chunks() -> Test {
+        let b = budget()?;
+        let mut src = br#"[[""#.to_vec();
+        let mut expected = vec![b'"'];
+        let run = vec![b'x'; BYTE_CHUNK * 40 - 1];
+        src.extend_from_slice(&run);
+        expected.extend_from_slice(&run);
+        src.extend_from_slice("§\\\"z\"]]".as_bytes());
+        expected.extend_from_slice("§\"\"z\"\n".as_bytes());
+        for tiny in [true, false] {
+            let (out, status) = render(&b, &src, &["--csv-delimiter=§".as_bytes()], &[], tiny)?;
+            if status.is_err() || out != expected { return Err("chunk boundary"); }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn csv_and_output_caps() -> Test {
+        let b = budget()?;
+        let rows = br#"[{"a":"x","b":1},{"b":2}]"#;
+        let expected = b"a,b\r\nx,1\r\n,2\n";
+        for (name, cap) in [("maxCsvRows", 2), ("maxCsvCells", 4),
+            ("maxOutputSize", expected.len() as u64), ("maxStringLength", expected.len() as u64)] {
+            let (out, result) = render(&b, rows, &[], &[(name, cap)], true)?;
+            if result.is_err() || out != expected { return Err(name); }
+            let (out, result) = render(&b, rows, &[], &[(name, cap - 1)], true)?;
+            if out.len() >= expected.len() ||
+                !matches!(result, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name) {
+                return Err(name);
+            }
+        }
+        let (out, result) = render(&b, rows, &[], &[("maxWorkUnits", 0)], false)?;
+        if !out.is_empty() || !matches!(result,
+            Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. }))) {
+            return Err("work refusal");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wide_row_is_reserved_before_emission() -> Test {
+        let b = budget()?;
+        let mut src = b"[[".to_vec();
+        src.extend_from_slice(&b"null,".repeat(512));
+        src.extend_from_slice(b"true]]");
+        let (out, status) = render(&b, &src, &[], &[("maxCsvCells", 513)], true)?;
+        if status.is_err() || out != [b",".repeat(512), b"true\n".to_vec()].concat() {
+            return Err("wide row");
+        }
+        let (out, status) = render(&b, &src, &[], &[("maxCsvCells", 512)], true)?;
+        if !out.is_empty() || !matches!(status,
+            Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxCsvCells", .. }))) {
+            return Err("wide row refusal");
+        }
+        Ok(())
+    }
 }
