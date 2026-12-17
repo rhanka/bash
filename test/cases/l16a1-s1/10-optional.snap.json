@@ -1,0 +1,20 @@
+{
+  "case": "l16a1-s1/10-optional",
+  "caseHash": "5df9b02c82b3e1831531d41266e3a0e04c8dc57e9bd00b307e9e405678b578ba",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "abc"
+    }
+  ]
+}

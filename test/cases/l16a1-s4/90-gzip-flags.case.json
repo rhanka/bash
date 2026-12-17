@@ -1,0 +1,1 @@
+{"id":"l16a1-s4/90-gzip-flags","title":"90 gzip flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"gzip -c -d -f -k -l -n -N -q -r -S -t -v -1 -9 --help | head -c 0"}]}
