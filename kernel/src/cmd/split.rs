@@ -36,14 +36,14 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     ctx.charge_work(args.len() as u64 + 1)?;
     let (mut mode, mut size, mut width) = (b'l', 1000, 2);
     let (mut zero, mut extra) = (b'a', b"".as_slice());
-    let (mut input, mut prefix) = (None, None);
+    let (mut input, mut prefix, mut surplus) = (None, None, None);
     let mut options = true;
     let mut words = args.iter().map(KBytes::as_slice);
     while let Some(w) = words.next() {
         if !options || !w.starts_with(b"-") || w == b"-" {
             if input.is_none() { input = Some(w); }
             else if prefix.is_none() { prefix = Some(w); }
-            else { return invalid(ctx, b"extra operand", w); }
+            else if surplus.is_none() { surplus = Some(w); }
         } else if w == b"--" {
             options = false;
         } else if matches!(w, b"-d" | b"--numeric-suffixes") {
@@ -73,6 +73,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             return support::unknown_option(ctx, "split", w);
         }
     }
+    if let Some(w) = surplus { return invalid(ctx, b"extra operand", w); }
     let prefix = prefix.unwrap_or(b"x");
     let len = u64::from(width) + prefix.len() as u64 + extra.len() as u64;
     let cap = ctx.limits().vals[crate::limits::I_STRING_LENGTH].min(usize::MAX as u64);
