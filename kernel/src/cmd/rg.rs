@@ -1,9 +1,10 @@
 use super::{finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail,
     KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
+use crate::regex::Span;
 use crate::{fiber::BYTE_CHUNK, fs::Code, limits::I_INPUT_BYTES, mem::MemError};
 use super::parts::{
     rg_args::{self, Case, Options, Pattern, PatternScan, Scan, Scanner},
-    rg_match::{Matcher, Matches, Policy},
+    rg_match::{Matcher, Matches, Policy, Replacement},
     rg_events::{self, Projection},
     rg_lines::{File, Line, Lines},
     rg_walk::{Candidate, Next, Walk},
@@ -17,7 +18,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
     start: start_rg,
 }];
 
-enum Stage { Args, Pattern, Read, Copy, Compile, Walk, Project, Match, Show, Finish, Flush }
+enum Stage { Args, Pattern, Read, Copy, Compile, Walk, Project, Match, Map, Select, Replace, Show, Finish, Flush }
 
 struct Search {
     opts: Options,
@@ -40,6 +41,13 @@ struct Search {
     end: usize,
     number: u64,
     hits: Matches,
+    whole: KVec<Span>,
+    spans: KVec<Span>,
+    first: usize,
+    row_len: usize,
+    continued: bool,
+    replace: Replacement,
+    rendered: KBytes,
     selected: Option<u64>,
     count: u64,
     occurrences: u64,
@@ -58,6 +66,8 @@ fn start_rg(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         io: None, chunks: KChunks::new_in(b), remaining: ctx.limits().vals[I_INPUT_BYTES],
         saved: None, many: false, stdin: false, binary: false,
         project: Projection::default(), base: 0, end: 0, number: 0,
+        whole: KVec::new_in(b), spans: KVec::new_in(b), first: 0, row_len: 0, continued: false,
+        replace: Replacement::default(), rendered: KBytes::new_in(b),
         hits: Matches::new(b), selected: None, count: 0, occurrences: 0,
         walk: Walk::new(ctx), path: KBytes::new_in(b), input: KBytes::new_in(b),
         lines: Lines::default(), out: KChunks::new_in(b), written: 0, hit: false,
@@ -138,6 +148,11 @@ impl CmdFrame for Search {
                         self.stage = if self.request < self.opts.patterns.len() { Stage::Compile }
                             else if self.binary && !self.opts.flags.text {
                                 if self.stdin { Stage::Flush } else { Stage::Walk }
+                            } else if self.opts.flags.multiline {
+                                self.base = 0;
+                                self.end = self.input.len();
+                                self.hits = Matches::new(ctx.live_budget());
+                                Stage::Match
                             } else { Stage::Project };
                     }
                 }
@@ -192,25 +207,73 @@ impl CmdFrame for Search {
                     self.io = Some(VfsAccess::read_all_metered(ctx, &file.read, self.remaining)?);
                     self.stage = Stage::Read;
                 }
-                Stage::Project => match self.project.poll(ctx, &self.input, &[])? {
+                Stage::Project => match self.project.poll(ctx, &self.input, &self.whole)? {
                     rg_events::Next::Yield => return Ok(CmdPoll::Yield),
                     rg_events::Next::Done => self.stage = Stage::Finish,
                     rg_events::Next::Line(row) => {
                         self.number = row.number;
                         self.base = row.base;
                         self.end = row.base + row.text.len();
-                        self.hits = Matches::new(ctx.live_budget());
-                        self.stage = Stage::Match;
+                        self.continued = row.continued;
+                        self.spans.clear();
+                        if self.opts.flags.multiline {
+                            self.row_len = row.spans.len();
+                            self.stage = Stage::Select;
+                        } else {
+                            self.hits = Matches::new(ctx.live_budget());
+                            self.stage = Stage::Match;
+                        }
                     }
                 },
                 Stage::Match => {
                     let text = self.input.get(self.base..self.end).ok_or(Fail::Input)?;
                     if !self.hits.poll(ctx, &mut self.matcher, text)? { return Ok(CmdPoll::Yield); }
+                    self.stage = Stage::Map;
+                }
+                Stage::Map => {
+                    // The matcher keeps captures. Only the spans cross into the two sinks.
+                    let multi = self.opts.flags.multiline;
+                    let spans = if multi { &mut self.whole } else { &mut self.spans };
+                    if let Some(span) = self.hits.span(spans.len()) {
+                        spans.try_push(span)?;
+                    } else {
+                        self.stage = if multi { Stage::Project } else { Stage::Select };
+                    }
+                }
+                Stage::Select => {
+                    let f = &self.opts.flags;
+                    if self.spans.len() < self.row_len {
+                        let s = self.whole.get(self.first).ok_or(Fail::Input)?;
+                        self.spans.try_push(Span {
+                            start: s.start.checked_sub(self.base).ok_or(Fail::Input)?,
+                            end: s.end.checked_sub(self.base).ok_or(Fail::Input)?,
+                        })?;
+                        self.first += 1;
+                        continue;
+                    }
                     self.selected = None;
-                    if self.hits.selected(self.opts.flags.invert) {
+                    self.rendered.clear();
+                    self.stage = Stage::Show;
+                    if (self.continued || !self.spans.is_empty()) != f.invert {
                         self.count += 1;
-                        self.occurrences += self.hits.len() as u64;
+                        self.occurrences += self.spans.len() as u64;
                         self.selected = Some(self.count);
+                        if f.only_matching && f.multiline && !f.passthru {
+                            if let Some(last) = self.spans.last() {
+                                self.end = self.end.max(self.base + last.end);
+                            }
+                        }
+                        if f.replace.is_some() && !f.multiline && !f.invert {
+                            self.replace = Replacement::default();
+                            self.stage = Stage::Replace;
+                        }
+                    }
+                }
+                Stage::Replace => {
+                    let text = self.input.get(self.base..self.end).ok_or(Fail::Input)?;
+                    let template = self.opts.value(self.opts.flags.replace.ok_or(Fail::Arguments)?);
+                    if !self.replace.poll(ctx, &self.matcher, &self.hits, text, template, &mut self.rendered)? {
+                        return Ok(CmdPoll::Yield);
                     }
                     self.stage = Stage::Show;
                 }
@@ -219,7 +282,9 @@ impl CmdFrame for Search {
                         names: self.many, numbers: self.many || self.stdin };
                     let line = Line { number: self.number, base: self.base,
                         text: self.input.get(self.base..self.end).ok_or(Fail::Input)?,
-                        hit: self.selected, spans: &[], rendered: &[] };
+                        hit: self.selected, spans: &self.spans,
+                        rendered: if self.opts.flags.replace.is_some() && !self.opts.flags.multiline
+                            && !self.opts.flags.invert { core::slice::from_ref(&self.rendered) } else { &[] } };
                     match self.lines.poll_line(ctx, &mut self.out, &file, &line)? {
                         CmdPoll::Done(_) => self.stage = Stage::Project,
                         pending => return Ok(pending),
@@ -234,6 +299,8 @@ impl CmdFrame for Search {
                     }
                     self.project = Projection::default();
                     self.lines = Lines::default();
+                    self.whole.clear();
+                    self.first = 0;
                     self.count = 0;
                     self.occurrences = 0;
                     self.stage = if self.stdin { Stage::Flush } else { Stage::Walk };
