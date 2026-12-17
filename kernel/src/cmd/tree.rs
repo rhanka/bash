@@ -18,7 +18,42 @@ struct Directory {
     path: KBytes,
     entries: KVec<(KBytes, Kind)>,
     scan: usize,
+    build: usize,
+    sift: Option<usize>,
     order: KVec<usize>,
+}
+
+impl Directory {
+    // A min-heap keeps the next display index at the front. Break folded
+    // ties by original position so identical keys retain VFS order.
+    fn less(&self, i: usize, j: usize) -> bool {
+        let Some((&a, &b)) = self.order.get(i).zip(self.order.get(j)) else { return false };
+        let Some((left, right)) = self.entries.get(a).zip(self.entries.get(b)) else { return false };
+        left.0.iter().map(u8::to_ascii_lowercase)
+            .cmp(right.0.iter().map(u8::to_ascii_lowercase))
+            .then(a.cmp(&b)).is_lt()
+    }
+
+    // One level per tick, both during heap construction and after extraction.
+    fn sift_step(&mut self) -> bool {
+        let parent = if let Some(p) = self.sift.take() {
+            p
+        } else if self.build > 0 {
+            self.build -= 1;
+            self.build
+        } else {
+            return false;
+        };
+        let mut child = parent * 2 + 1;
+        if child < self.order.len() {
+            if self.less(child + 1, child) { child += 1; }
+            if self.less(child, parent) {
+                self.order.as_mut_slice().swap(child, parent);
+                self.sift = Some(child);
+            }
+        }
+        true
+    }
 }
 
 fn check(ctx: &CmdCtx<'_>, index: usize, value: u64) -> Result<(), Fail> {
@@ -34,26 +69,30 @@ impl Tree {
     fn walk(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let depth = self.stack.len();
         let Some(dir) = self.stack.as_mut_slice().last_mut() else { return Ok(()) };
+        let units = dir.entries.get(dir.scan).map_or(1, |(name, _)| 1 + name.len() as u64);
+        self.work = self.work.saturating_add(units);
+        check(ctx, self.work_index, self.work)?;
+        ctx.charge_work(units)?;
         if let Some((name, kind)) = dir.entries.get(dir.scan) {
-            let units = 1 + name.len() as u64;
-            self.work = self.work.saturating_add(units);
-            check(ctx, self.work_index, self.work)?;
-            ctx.charge_work(units)?;
             if (self.all || !name.starts_with(b".")) && (!self.dirs_only || *kind == Kind::Dir) {
                 dir.order.try_push(dir.scan)?;
             }
+            dir.build = dir.order.len() / 2;
             dir.scan += 1;
             return Ok(());
         }
 
-        let Some(index) = dir.order.pop() else {
+        if dir.sift_step() { return Ok(()); }
+        if dir.order.is_empty() {
             // Drain even a completely filtered listing one entry per tick.
             if dir.entries.pop().is_none() {
                 self.stack.pop();
                 self.prefix.truncate(self.prefix.len().saturating_sub(4));
             }
             return Ok(());
-        };
+        }
+        let index = dir.order.swap_remove(0);
+        dir.sift = Some(0);
         let last = dir.order.is_empty();
         let Some((name, kind)) = dir.entries.get(index) else { return Ok(()) };
         let descend = *kind == Kind::Dir && !self.link && (depth as i64) < self.levels;
@@ -213,7 +252,7 @@ impl CmdFrame for Tree {
                         }
                         self.stack.try_push(Directory {
                             path: core::mem::replace(&mut access.a, KBytes::new_in(ctx.live_budget())),
-                            entries, scan: 0, order: KVec::new_in(ctx.live_budget()),
+                            entries, scan: 0, build: 0, sift: None, order: KVec::new_in(ctx.live_budget()),
                         })?;
                     }
                     Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
