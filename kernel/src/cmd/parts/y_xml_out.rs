@@ -33,6 +33,10 @@ fn error(doc: &mut Doc<'_>, detail: &[u8]) -> Result {
 }
 
 enum Task {
+    Element(Name, Value, usize, usize),
+    Attributes(Fields, usize, usize, bool),
+    Children(Fields, usize, usize),
+    Items(ArrayId, Option<Name>, usize, usize, usize),
     Bytes(&'static [u8]),
     Indent(usize),
     Text(TextId, usize, bool),
@@ -44,11 +48,13 @@ enum Task {
 pub(crate) struct XmlWriter {
     tasks: KVec<Task>,
     number: KString,
+    root: Option<Value>,
+    mark: u64,
 }
 
 impl XmlWriter {
-    pub(crate) fn new(budget: &Budget) -> Self {
-        Self { tasks: KVec::new_in(budget), number: KString::new_in(budget) }
+    pub(crate) fn new(root: Value, budget: &Budget) -> Self {
+        Self { root: Some(root), mark: 0, tasks: KVec::new_in(budget), number: KString::new_in(budget) }
     }
 
     fn push(&mut self, task: Task) -> Result {
@@ -106,6 +112,26 @@ impl XmlWriter {
     fn emit(&mut self, task: Task, doc: &mut Doc<'_>, out: &mut KChunks) -> Result {
         use Task::*;
         match task {
+            Element(name, value, level, depth) => self.element(name, value, level, depth, doc),
+            Attributes(fields, level, depth, pi) => self.fields(fields, level, depth, pi, doc),
+            Children(mut fields, level, depth) => {
+                if let Some((key, value)) = fields.next(doc) {
+                    self.push(Children(fields, level, depth))?;
+                    self.child(Name::Key(key), value, level, depth, doc)?;
+                }
+                Ok(())
+            }
+            Items(id, name, i, level, depth) => {
+                if let Some(&value) = doc.values.array(id).get(i) {
+                    self.push(Items(id, name, i + 1, level, depth))?;
+                    if let Some(key) = name {
+                        self.push(Element(key, value, level, depth))?;
+                    } else {
+                        self.child(Name::Index(i), value, level, depth, doc)?;
+                    }
+                }
+                Ok(())
+            }
             Bytes(bytes) => put(out, doc.meter, bytes),
             Index(i) => put(out, doc.meter, fmt_u64(i as u64, &mut [0; 20])),
             Indent(n) => {
@@ -226,4 +252,108 @@ impl XmlWriter {
         }
         Ok(())
     }
+}
+
+impl XmlWriter {
+    fn child(&mut self, name: Name, value: Value, level: usize, depth: usize, doc: &Doc<'_>) -> Result {
+        if let Value::Array(id) = value {
+            doc.meter.depth(depth as u64 + 1)?;
+            self.push(Task::Items(id, Some(name), 0, level, depth + 1))
+        } else {
+            self.push(Task::Element(name, value, level, depth))
+        }
+    }
+
+    fn element(&mut self, name: Name, value: Value, level: usize, depth: usize, doc: &mut Doc<'_>) -> Result {
+        use Task::*;
+        let pi = matches!(name, Name::Key(key) if doc.values.text(key).first() == Some(&b'?'));
+        if !doc.options.flags.compact { self.push(Bytes(b"\n"))?; }
+        if !pi && value != Value::Null {
+            self.push(Bytes(b">"))?;
+            self.name(name)?;
+            self.push(Bytes(b"</"))?;
+        }
+        match value {
+            Value::Object(id) => {
+                let fields = Fields::new(id, depth + 1, doc)?;
+                self.push(Attributes(fields, level + 1, depth + 1, pi))?;
+            }
+            _ if pi => self.push(Bytes(b"?>"))?,
+            Value::Null => self.push(Bytes(b"/>"))?,
+            Value::Array(id) => {
+                doc.meter.depth(depth as u64 + 1)?;
+                if !doc.values.array(id).is_empty() {
+                    self.indent(level, doc)?;
+                    self.push(Items(id, None, 0, level + 1, depth + 1))?;
+                }
+                self.push(Bytes(if doc.options.flags.compact || doc.values.array(id).is_empty() { b">" } else { b">\n" }))?;
+            }
+            _ => {
+                self.push(Scalar(value))?;
+                self.push(Bytes(b">"))?;
+            }
+        }
+        self.name(name)?;
+        self.push(Bytes(b"<"))?;
+        self.indent(level, doc)
+    }
+
+    fn fields(&mut self, mut fields: Fields, level: usize, depth: usize, pi: bool, doc: &mut Doc<'_>) -> Result {
+        use Task::*;
+        match fields.scan(doc)? {
+            Field::More => self.push(Attributes(fields, level, depth, pi)),
+            Field::Attribute(key, value) => {
+                self.push(Attributes(fields, level, depth, pi))?;
+                if level == 0 { return Ok(()); }
+                self.attribute(key, value, doc.options.xml_attribute_prefix.len())
+            }
+            Field::Done if pi => self.push(Bytes(b"?>")),
+            Field::Done => {
+                let block = fields.kept != 0;
+                if block { self.indent(level.saturating_sub(1), doc)?; }
+                if let Some(value) = fields.content { self.push(Scalar(value))?; }
+                if block { self.push(Children(fields, level, depth))?; }
+                if level != 0 {
+                    self.push(Bytes(if block && !doc.options.flags.compact { b">\n" } else { b">" }))?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Retain the staged output across polls. True means the complete record is ready.
+    pub(crate) fn poll(&mut self, doc: &mut Doc<'_>, out: &mut KChunks,
+        mut should_yield: impl FnMut() -> bool) -> Result<bool> {
+        use Task::*;
+        for _ in 0..32 {
+            if should_yield() { break; }
+            doc.meter.charge(1)?;
+            if let Some(root) = self.root.take() {
+                self.mark = out.len();
+                match root {
+                    Value::Array(id) => {
+                        doc.meter.depth(1)?;
+                        self.push(Items(id, None, 0, 0, 1))?;
+                    }
+                    Value::Object(id) => self.push(Attributes(Fields::new(id, 1, doc)?, 0, 1, false))?,
+                    Value::Text(id) => self.push(Units(id, 0, 0))?,
+                    Value::Null => return error(doc, b"Cannot read properties of null (reading '?xml')").map(|_| true),
+                    _ => {}
+                }
+            } else if let Some(task) = self.tasks.pop() {
+                self.emit(task, doc, out)?;
+            } else {
+                if out.len() > self.mark && !doc.options.flags.join { put(out, doc.meter, b"\n")?; }
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// L15b-1 Write entry. Cooperative callers retain XmlWriter and supply their fuel callback.
+pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result {
+    let mut writer = XmlWriter::new(root, doc.values.budget());
+    while !writer.poll(doc, out, || false)? {}
+    Ok(())
 }
