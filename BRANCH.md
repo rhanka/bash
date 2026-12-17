@@ -2,6 +2,7 @@
 
 ## Objective
 Parse rg options and publish ordered pattern requests, roots and filters for later slices.
+Resolve PR #235 review findings on long values, listing priority, numbers and sort order.
 
 ## Scope / Guardrails
 - Worktree tmp/plan-r1, branch feat/l16d-s1, commits via make commit in tmp/lane-clone.
@@ -27,7 +28,7 @@ Parse rg options and publish ordered pattern requests, roots and filters for lat
 - No exceptions. R5 owns registration and full command replay.
 
 ## Plan / Todo (lot-based)
-- [ ] Establish baseline and import the two recorded pairs.
-- [ ] Implement bounded argument scanning and type selection.
-- [ ] Verify native transformations, pinned hashes, release tests, build and size.
+- [x] Establish baseline and import the two recorded pairs.
+- [x] Implement bounded argument scanning and type selection.
+- [ ] Recheck scanner regressions, pinned hashes, release tests, build and size.
 - [ ] Conductor removes this scope file before integration.
