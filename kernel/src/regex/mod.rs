@@ -316,6 +316,24 @@ impl CompiledRegex {
         self.exec_ctx(haystack, budget, work).is_match_window(search, bytes)
     }
 
+    /// Resume on the same input and program. A provisional match can still
+    /// lose to a higher-priority thread, even at a window boundary.
+    pub(crate) fn poll_captures(
+        &mut self, haystack: &[u8], at: usize, state: &mut Option<PikeSearch>,
+        budget: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    ) -> Result<core::task::Poll<Option<Captures>>, MatchError> {
+        if self.has_backrefs { return Err(MatchError::BacktrackLimitExceeded); }
+        if at > haystack.len() { return Ok(core::task::Poll::Ready(None)); }
+        work(1).map_err(|_| MatchError::FuelExhausted)?;
+        let search = match state {
+            Some(search) => search,
+            None => state.insert(PikeSearch::new(at, self.insts.len(), budget)?),
+        };
+        // Same instruction budget as is_match_window, including EOF work.
+        let bytes = (4096 / self.insts.len().max(1)).max(1);
+        self.exec_ctx(haystack, budget, work).captures_window(search, bytes)
+    }
+
     pub fn find_at(
         &mut self,
         haystack: &[u8],
