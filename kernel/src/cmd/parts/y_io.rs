@@ -562,4 +562,60 @@ mod tests {
         }
         Ok(())
     }
+
+    use crate::fiber::{CancelReason, HostReq, Status, Step};
+
+    fn install(f: &mut Fiber, probe: Probe) -> TRes {
+        let frame = crate::mem::KBox::try_new_in(probe, f.live_budget()).map_err(|_| "frame")?;
+        f.active = Some(crate::cmd::dyn_frame(frame));
+        Ok(())
+    }
+
+    #[test]
+    fn suspended_read_and_cancelled_publication() -> TRes {
+        let mut f = fiber_with(0, &[], |v| v.op(Op::WriteLazy {
+            path: b"/doc", mode: 0o644, mtime_ms: None,
+        }).map(|_| ()))?;
+        let probe = Probe::new(&f, &[b".", b"doc"], Some(b"x"), b"ok\n")?;
+        install(&mut f, probe)?;
+        let Step::Host { epoch, req: HostReq::LazyFile(_) } = f.run(100)
+            else { return Err("expected lazy read".into()) };
+        f.body.try_append(b"x").map_err(|_| "lazy body")?;
+        let mut step = f.resume(epoch, Outcome::Completed).map_err(|_| "resume")?;
+        while matches!(step, Step::OutOfFuel) { step = f.run(10); }
+        chk(matches!(step, Step::Done(r) if r.exit == 0) && drain(&mut f, false) == b"ok\n", "lazy result")?;
+        drop(f);
+        let mut f = fiber_with(0, &[], |v| wf(v, b"/doc", b"old"))?;
+        let probe = Probe::new(&f, &[b"-i", b".", b"doc"], Some(b"old"), &[b'a'; 16384])?;
+        install(&mut f, probe)?;
+        chk(matches!(f.run(1), Step::OutOfFuel), "yield before publication")?;
+        chk(f.cancel(CancelReason::Aborted).status == Status::Aborted, "cancel")?;
+        content(&f, b"/doc", b"old")
+    }
+
+    #[test]
+    fn byte_limits_blank_and_split_fence() -> TRes {
+        let payload = vec![b'x'; BYTE_CHUNK * 20 - 9];
+        let src = [b"---\r\n".as_slice(), &payload, b"\r\n---\r\nbody"].concat();
+        let expected = [&payload[..], b"\r\n"].concat();
+        for extra in [0, 1] {
+            let mut f = fiber_with(0, &[("maxInputBytes", src.len() as u64 - extra)], |_| Ok(()))?;
+            f.stdin.try_append(&src).map_err(|_| "stdin")?;
+            let probe = Probe::new(&f, &[b"-f", b".", b"-"], Some(&expected), b"ok")?;
+            let (exit, _, limit, yields) = run_frame(&mut f, probe, 1)?;
+            if extra == 0 {
+                chk(exit == 0 && yields > 0 && drain(&mut f, false) == b"ok", "exact input cap")?;
+            } else {
+                chk(exit == 126 && limit.as_deref() == Some("maxInputBytes"), "over input cap")?;
+            }
+        }
+        for (words, src) in [("-n . missing", "ignored"), (". -", "  \n"), ("-f .", "---\n \n---")] {
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            f.stdin.try_append(src.as_bytes()).map_err(|_| "stdin")?;
+            let words: Vec<_> = words.split(' ').map(str::as_bytes).collect();
+            let probe = Probe::new(&f, &words, None, b"null\n")?;
+            chk(run_frame(&mut f, probe, 1)?.0 == 0 && drain(&mut f, false) == b"null\n", "null input")?;
+        }
+        Ok(())
+    }
 }
