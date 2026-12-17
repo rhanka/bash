@@ -131,9 +131,15 @@ impl Scan {
     }
 }
 
+// The oracle reserves at least 20 columns for a continued scalar.
+const LINE: usize = 80;
+const PREFIX: usize = LINE - 20;
+const SIMPLE_KEY: usize = 1024;
+
 struct Payload {
     style: Style,
     fold: bool,
+    used: Option<usize>,
     id: TextId,
     at: usize,
     pad: usize,
@@ -156,7 +162,7 @@ impl Payload {
         // appending its record separator. Never stage these bytes against the cap.
         let end = if last { scan.content_end } else { body.unwrap_or(bytes).len() };
         if !last || end != 0 { put(out, meter, b"\n")?; }
-        Ok(Self { id, at: 0, pad, end, style: Style::Literal, fold: false })
+        Ok(Self { id, at: 0, pad, end, style: Style::Literal, fold: false, used: None })
     }
 
     fn step(&mut self, values: &Values, pad: &mut usize, out: &mut KChunks, meter: &mut Meter)
@@ -167,9 +173,15 @@ impl Payload {
         let tail = body.get(self.at..).unwrap_or_default();
         let piece = tail.get(..BYTE_CHUNK).unwrap_or(tail);
         meter.charge(piece.len() as u64)?;
-        if matches!(self.style, Style::Quoted) {
-            self.quoted(body, piece.len(), pad, out, meter)?;
-            if self.at == self.end { put(out, meter, b"\"")?; }
+        if matches!(self.style, Style::Quoted) || self.used.is_some() {
+            self.flow(body, piece.len(), pad, out, meter)?;
+            if self.at == self.end {
+                match self.style {
+                    Style::Quoted => put(out, meter, b"\"")?,
+                    Style::Single => put(out, meter, b"'")?,
+                    _ => {}
+                }
+            }
             return Ok(self.at == self.end);
         }
         let n = piece.iter().position(|&b| b == b'\n');
@@ -182,11 +194,13 @@ impl Payload {
     }
 
     // Flush unchanged spans directly. A surrogate may straddle the piece boundary.
-    fn quoted(&mut self, bytes: &[u8], count: usize, pad: &mut usize,
+    fn flow(&mut self, bytes: &[u8], count: usize, pad: &mut usize,
         out: &mut KChunks, meter: &mut Meter) -> Result<(), QueryFail>
     {
+        let first = self.at == 0;
         let mut start = self.at;
         let end = start + count;
+        let mut space = None;
         while self.at < end {
             let i = self.at;
             let Some(&b) = bytes.get(i) else { break };
@@ -196,7 +210,9 @@ impl Payload {
             self.at += 1;
             let hex = |n: u32| char::from_digit(n & 15, 16).unwrap_or('0') as u8;
             let buf;
+            let double = matches!(self.style, Style::Quoted);
             let escape: &[u8] = match b {
+                _ if !double => b"",
                 0 => b"\\0",
                 7 => b"\\a",
                 8 => b"\\b",
@@ -204,6 +220,7 @@ impl Payload {
                 10 if self.fold && next.is_some() => {
                     put(out, meter, bytes.get(start..i).unwrap_or_default())?;
                     put(out, meter, if prev == Some(&10) { b"\n" } else { b"\n\n" })?;
+                    self.used = self.used.map(|_| self.pad.min(PREFIX));
                     if next != Some(&10) || self.at + 1 == self.end { *pad = self.pad; }
                     return Ok(());
                 }
@@ -227,10 +244,40 @@ impl Payload {
                     buf = [b'\\', b'u', b'd', hex(n >> 8), hex(n >> 4), hex(n)];
                     &buf
                 }
-                _ => continue,
+                _ => b"",
             };
+            // Flow scalars can break at spaces. Only double quotes allow a hard break. Keep
+            // each escape intact and count UTF-16 columns, including the quotes.
+            if let Some(used) = self.used {
+                let units = if !escape.is_empty() { escape.len() } else if b < 0x80 { 1 } else {
+                    let (cp, len) = scalar(bytes, i);
+                    self.at = i + len;
+                    if cp >= 0x10000 { 2 } else { 1 }
+                };
+                if b == b' ' && prev != Some(&b' ') && next != Some(&b' ') && next.is_some() {
+                    space = Some(i);
+                }
+                let tail = bytes.get(self.at..).unwrap_or_default();
+                // A space or escape at the margin provides its own break point.
+                let boundary = matches!(tail.first(), Some(0..=32 | b'"' | b'\\'))
+                    || matches!(tail, [0xed, 0xa0..=0xbf, ..]);
+                let fits = used + units < LINE
+                    || (used + units == LINE && (boundary || (first && tail.is_empty())));
+                if !fits && (double || space.is_some()) {
+                    let cut = space.unwrap_or(i);
+                    put(out, meter, bytes.get(start..cut).unwrap_or_default())?;
+                    put(out, meter, if space.is_some() { b"\n" } else { b"\\\n" })?;
+                    self.at = cut + usize::from(space.is_some());
+                    self.used = Some(self.pad.min(PREFIX));
+                    *pad = self.pad;
+                    return Ok(());
+                }
+                self.used = Some(used + units);
+            }
+            if escape.is_empty() { continue; }
             put(out, meter, bytes.get(start..i).unwrap_or_default())?;
             put(out, meter, escape)?;
+            space = None;
             start = self.at;
         }
         put(out, meter, bytes.get(start..self.at).unwrap_or_default())
@@ -263,6 +310,7 @@ pub(crate) struct YamlWriter {
     pad: usize,
     scan: Option<(TextId, Scan)>,
     payload: Option<Payload>,
+    key_prefix: Option<usize>,
     number: KString,
 }
 
@@ -273,7 +321,7 @@ impl YamlWriter {
             walk: Walk::new(budget), phase: Phase::Open(root),
             width: match doc.options.indent { 0 => 2, n => usize::from(n) },
             column: 0, remaining: 0, pad: 0,
-            scan: None, payload: None, number: KString::new_in(budget),
+            scan: None, payload: None, key_prefix: None, number: KString::new_in(budget),
         }
     }
 
@@ -296,20 +344,34 @@ impl YamlWriter {
                         self.payload = Some(literal);
                     }
                     _ => {
+                        let prefix = self.key_prefix.take().unwrap_or(self.column);
+                        if key {
+                            let quotes = if matches!(style, Style::Plain) { 0 } else { 2 };
+                            let span = doc.values.units(*id) + quotes + scan.extra;
+                            if span > SIMPLE_KEY { put(out, meter, b"? ")?; }
+                            self.key_prefix = Some(span + 2);
+                        }
                         match style {
                             Style::Single => put(out, meter, b"'")?,
                             Style::Quoted => put(out, meter, b"\"")?,
                             _ => {}
                         }
-                        let fold = !key && doc.values.units(*id) + scan.extra + 2 >= 40;
+                        let length = doc.values.units(*id) + scan.extra + 2;
+                        let fold = !key && length >= 40;
+                        let wrap = !key && length + self.column > LINE + 1;
                         self.payload = Some(Payload { id: *id, style, at: 0, pad: self.column,
-                            end: bytes.len(), fold });
+                            end: bytes.len(), fold, used: wrap.then_some(prefix.min(PREFIX) + 1) });
                     }
                 }
                 self.scan = None;
             }
         } else if let Some(payload) = &mut self.payload {
             if payload.step(doc.values, &mut self.pad, out, meter)? {
+                if self.key_prefix.is_some_and(|n| n > SIMPLE_KEY + 2) {
+                    put(out, meter, b"\n")?;
+                    self.pad = self.column.saturating_sub(self.width);
+                    self.key_prefix = None;
+                }
                 self.payload = None;
             }
         }
@@ -360,6 +422,7 @@ impl YamlWriter {
             Phase::Open(value) => self.open(value, doc, out)?,
             Phase::Next => match self.walk.step(doc.values) {
                 Some(Step::Member { first, key, value, .. }) => {
+                    self.key_prefix = None;
                     self.remaining -= 1;
                     if !first {
                         put(out, doc.meter, b"\n")?;
@@ -384,7 +447,10 @@ impl YamlWriter {
                 self.phase = Phase::Open(value);
             }
             Phase::Colon(value) => {
-                if block(value, doc.values) {
+                let wide = self.key_prefix.is_some_and(|n| n > PREFIX)
+                    && matches!(value, Value::Text(id) if doc.values.units(id) > (LINE - 1).saturating_sub(self.column));
+                if wide || block(value, doc.values) {
+                    self.key_prefix = None;
                     put(out, doc.meter, b":\n")?;
                     self.pad = self.column;
                 } else {
@@ -600,7 +666,21 @@ mod tests {
             b"\"\\0\\a\\v\\e\\x01\\x0f\\x1a\\x1f\\b\\t\\r\\f\\n\"\n")?;
         let prefix = "x".repeat(BYTE_CHUNK - 1);
         let src = ["\"", &prefix, r#"\ud800\\\"\u001b""#].concat();
-        let expected = ["\"", &prefix, "\\ud800\\\\\\\"\\e\"\n"].concat();
+        let line = ["\\\n", &"x".repeat(79)].concat();
+        let expected = ["\"", &"x".repeat(78), &line.repeat(2), "\\\n",
+            &"x".repeat(19), "\\ud800\\\\\\\"\\e\"\n"].concat();
+        check(src.as_bytes(), expected.as_bytes())
+    }
+
+    #[test]
+    fn quoted_continuations() -> Test {
+        let word = "w".repeat(50);
+        let plain = ["\"", &word, " ", &word, "\""].concat();
+        check(plain.as_bytes(), [word.as_str(), "\n", &word, "\n"].concat().as_bytes())?;
+        let run = "x".repeat(90);
+        let src = [r#"[""#, &run, r#"\u0085",{"k":""#, &run, r#"\u0001"}]"#].concat();
+        let expected = ["- \"", &"x".repeat(76), "\\\n  ", &"x".repeat(14), "\u{85}\"\n- k: \"",
+            &"x".repeat(75), "\\\n    ", &"x".repeat(15), "\\x01\"\n"].concat();
         check(src.as_bytes(), expected.as_bytes())
     }
 
@@ -648,7 +728,9 @@ mod tests {
         let key = "k".repeat(4 * BYTE_CHUNK - 1);
         let digits = "9".repeat(3 * BYTE_CHUNK);
         let src = [r#"{""#, &key, r#": v":""#, &digits, r#""}"#].concat();
-        let expected = ["\"", &key, ": v\": \"", &digits, "\"\n"].concat();
+        let line = ["\\\n  ", &"9".repeat(77)].concat();
+        let expected = ["? \"", &key, ": v\"\n: \"", &"9".repeat(76), &line.repeat(8),
+            "\\\n  ", &"9".repeat(76), "\"\n"].concat();
         check(src.as_bytes(), expected.as_bytes())?;
         let src = [r#"[""#, &key, r#"π\n\nend\n","b\nc","x\n\n"]"#].concat();
         let expected = ["- |\n  ", &key, "π\n\n  end\n- |-\n  b\n  c\n- |+\n  x\n"].concat();
