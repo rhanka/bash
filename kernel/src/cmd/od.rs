@@ -94,6 +94,10 @@ impl Od {
             inputs.write_failures(ctx)?;
             return Ok(CmdPoll::Done(1));
         }
+        let cap = crate::limits::index_of("maxLoopIterations")
+            .and_then(|i| ctx.limits().vals.get(i).copied()).unwrap_or(u64::MAX);
+        // Each format emits one field per byte, across all operands.
+        let max_bytes = cap / self.formats.len().max(1) as u64;
         while !self.done {
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
@@ -108,6 +112,9 @@ impl Od {
                 }
             }
             // Append fixed-width fields directly. At most one 16-byte row precedes each cap check.
+            if self.offset + self.filled as u64 > max_bytes {
+                return Err(support::limit(ctx, "od", "format work", cap, false, "maxLoopIterations"));
+            }
             if self.filled == 0 {
                 if !self.hide && self.offset != 0 { address(&mut self.out, self.offset, b'\n')?; }
                 self.done = true;

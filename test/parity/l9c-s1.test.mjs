@@ -18,9 +18,9 @@ for (const entry of cases) {
   });
 }
 
-test("od replays all six pinned cases", () => {
+test("od replays all seven pinned cases", () => {
   const report = buildReport(outcomes, invalid);
   writeReport(report, path("../../tmp/parity-report-l9c-s1.json"));
   assert.deepEqual(invalid, []);
-  assert.equal(report.passed, 6);
+  assert.equal(report.passed, 7);
 });
