@@ -14,11 +14,15 @@ fn budget() -> Check<Budget> {
 }
 
 fn parse(b: &Budget, args: &str, max: u64) -> Result<Option<Options>, Error> {
-    let mut argv = args.split_ascii_whitespace().map(|s| util::bytes_in(s.as_bytes(), b))
+    parse_words(b, &args.split_ascii_whitespace().collect::<Vec<_>>(), max)
+}
+
+fn parse_words(b: &Budget, args: &[&str], max: u64) -> Result<Option<Options>, Error> {
+    let mut argv = args.iter().map(|s| util::bytes_in(s.as_bytes(), b))
         .collect::<Result<Vec<_>, _>>()?;
     let mut opts = Options::new(b, max);
     let mut parser = Parser::default();
-    for _ in 0..(args.len() + 1) * 5 {
+    for _ in 0..(args.iter().map(|w| w.len() + 1).sum::<usize>() + 1) * 5 {
         match parser.poll(&mut argv, &mut opts, &mut 1)? {
             Parsed::Yield => {}
             Parsed::Ready => return Ok(Some(opts)),
@@ -203,5 +207,26 @@ fn cancellation_releases_partial_line() -> Check {
     if b.used() != before || !opts.names.is_empty() { return Err("partial name or leak"); }
     load(&mut opts, b"d/\xff\n", false).map_err(|_| "binary list")?;
     if !selected(&opts, b"d/\xff")? || selected(&opts, b"d/x")? { return Err("binary name"); }
+    Ok(())
+}
+
+#[test]
+fn compression_conflicts_and_stdio() -> Check {
+    let b = budget()?;
+    for args in ["-czjf t x", "-cjJf t x", "-cJz", "-cz --zstd", "-tj --zstd", "--xz --zstd -x"] {
+        if !matches!(parse(&b, args, 1), Err(Error::Usage(
+            "tar: You may not specify more than one compression option\n"))) { return Err("codec conflict"); }
+    }
+    for args in ["-czzf t x", "-cz --gzip x", "-cazf t x", "--get --gunzip --preserve-permissions"] {
+        if ready(args)?.compression != Compression::Gzip { return Err("compatible flags"); }
+    }
+    if !matches!(parse(&b, "-czjQ", 1), Err(Error::Invalid(0, 4)))
+        || !matches!(parse(&b, "-ct -f", 1), Err(Error::Missing(b'f')))
+        || !matches!(parse(&b, "-czj --help", 1), Ok(None)) { return Err("error precedence"); }
+    for args in [&["-cf", "", "x"][..], &["--file=", "-c", "x"], &["-tf", ""]] {
+        if !parse_words(&b, args, 1).map_err(|_| "empty file")?.ok_or("help")?.stdio() {
+            return Err("empty archive must use stdio");
+        }
+    }
     Ok(())
 }

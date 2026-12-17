@@ -46,12 +46,15 @@ pub struct Options {
     pub exclude_from: KVec<KBytes>,
     pub names: KVec<KBytes>,
     pub excludes: KVec<KBytes>,
+    conflicting_ops: bool,
+    conflicting_codecs: bool,
     max_entries: u64,
 }
 
 impl Options {
     pub fn new(b: &Budget, max_entries: u64) -> Self {
         Self {
+            conflicting_ops: false, conflicting_codecs: false,
             operation: None, compression: Compression::Plain, auto: false,
             verbose: false, stdout: false, keep: false, touch: false,
             preserve: false, wildcards: false, strip: 0, archive: None,
@@ -61,7 +64,7 @@ impl Options {
     }
 
     pub fn stdio(&self) -> bool {
-        self.archive.as_deref().is_none_or(|a| a == b"-")
+        self.archive.as_deref().is_none_or(|a| a.is_empty() || a == b"-")
     }
 
     pub fn writing(&self) -> bool {
@@ -92,10 +95,17 @@ impl Options {
             _ => {
                 match key {
                     b'a' => self.auto = true,
-                    b'z' => self.compression = Compression::Gzip,
-                    b'j' => self.compression = Compression::Bzip2,
-                    b'J' => self.compression = Compression::Xz,
-                    ZSTD => self.compression = Compression::Zstd,
+                    b'z' | b'j' | b'J' | ZSTD => {
+                        let codec = match key {
+                            b'z' => Compression::Gzip,
+                            b'j' => Compression::Bzip2,
+                            b'J' => Compression::Xz,
+                            _ => Compression::Zstd,
+                        };
+                        self.conflicting_codecs |= self.compression != Compression::Plain
+                            && self.compression != codec;
+                        self.compression = codec;
+                    }
                     b'v' => self.verbose = true,
                     b'O' => self.stdout = true,
                     b'k' => self.keep = true,
@@ -109,7 +119,7 @@ impl Options {
                 return Ok(());
             }
         };
-        if self.operation.is_some_and(|old| old != op) { return Err(Error::Usage(CONFLICT)); }
+        self.conflicting_ops |= self.operation.is_some_and(|old| old != op);
         self.operation = Some(op);
         Ok(())
     }
@@ -159,11 +169,11 @@ fn long(name: &[u8]) -> Option<u8> {
         b"create" => b'c',
         b"append" => b'r',
         b"update" => b'u',
-        b"extract" => b'x',
+        b"extract" | b"get" => b'x',
         b"list" => b't',
         b"file" => b'f',
         b"auto-compress" => b'a',
-        b"gzip" => b'z',
+        b"gzip" | b"gunzip" => b'z',
         b"bzip2" => b'j',
         b"xz" => b'J',
         b"zstd" => ZSTD,
@@ -172,7 +182,7 @@ fn long(name: &[u8]) -> Option<u8> {
         b"keep-old-files" => b'k',
         b"touch" => b'm',
         b"directory" => b'C',
-        b"preserve" => b'p',
+        b"preserve" | b"preserve-permissions" => b'p',
         b"absolute-names" => b'P',
         b"files-from" => b'T',
         b"exclude-from" => b'X',
@@ -312,6 +322,10 @@ impl Parser {
             let i = self.next;
             let Some(word) = args.get(i) else {
                 if out.operation.is_none() { return Err(Error::Usage(REQUIRED)); }
+                if out.conflicting_ops { return Err(Error::Usage(CONFLICT)); }
+                if out.conflicting_codecs {
+                    return Err(Error::Usage("tar: You may not specify more than one compression option\n"));
+                }
                 if out.files_from.is_empty() { out.check_sources()?; }
                 return Ok(Parsed::Ready);
             };
