@@ -1,6 +1,6 @@
 {
   "case": "l15b1-s4/08b-render-regressions",
-  "caseHash": "cea47120dae123be65f4eaab4546ec887b7293e23f23ac2aea4476f018cde04f",
+  "caseHash": "225c93171e78215fc6eedfab7afd2ee9555cbe6823b7330ef3f0b8446978e398",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -151,6 +151,54 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\nmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm:\n  a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  bc\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: a a a a a a a a a a a a\n  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  a a a a a a\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  a a a a a a\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  a a a a a a\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  a a a a a a\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: a a a a a a a a a a a a 界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界🙂\n  next word\n"
     }
   ]
 }
