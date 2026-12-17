@@ -10,9 +10,9 @@ const snapshotsDir = fileURLToPath(new URL("../cases/l15b1-s6", import.meta.url)
 const { cases, invalid } = loadCases(snapshotsDir);
 const registered = existsSync(new URL("../../kernel/src/cmd/yq.rs", import.meta.url));
 
-test("Y6 includes all three oracle pairs", () => {
+test("Y6 includes the original and review oracle pairs", () => {
   assert.deepEqual(invalid, []);
-  assert.deepEqual(cases.map(({ name }) => name), ["11-edit", "12-json", "90-yq-flags"]);
+  assert.deepEqual(cases.map(({ name }) => name), ["11-edit", "12-json", "90-yq-flags", "91-boundaries"]);
 });
 
 for (const entry of cases) {
