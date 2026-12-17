@@ -1,0 +1,35 @@
+{
+  "case": "l16a1-s11/30-bzip-read",
+  "caseHash": "844a30ed2e35369f0f345c67c8e890024d2a704323688819e23f178d7846e22b",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "A"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "X"
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "tar: Invalid tar archive format\n",
+      "stdout": ""
+    }
+  ]
+}

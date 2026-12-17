@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s5/35-controls",
+  "caseHash": "456a778035bc1b2b3bb48b921d5ca0b3f723f41bde88854db5008ab2e832481f",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\tc/a\tb\n1\tc/a b\n1\tc/Aa\n1\tc/a\u0001b\n1\tc/a\u0002b\n1\tc/a\u001fb\n1\tc/ab\n1\tc/ab\n1\tc\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\td/\u0001a\n1\td/\u0002a\n1\td/a\n1\td/a\u0001\n1\td/a\n1\td/A\n1\td\n"
+    }
+  ]
+}

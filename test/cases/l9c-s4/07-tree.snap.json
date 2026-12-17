@@ -1,0 +1,108 @@
+{
+  "case": "l9c-s4/07-tree",
+  "caseHash": "e04774cccb21e0ca59dd965c2faca43060cd2fce69da33268712af837998fdf9",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "tree - list contents of directories in a tree-like format\n\nUsage: tree [OPTION]... [DIRECTORY]...\n\nOptions:\n  -a          include hidden files\n  -d          list directories only\n  -L LEVEL    limit depth of directory tree\n  -f          print full path prefix for each file\n      --help  display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d\n|-- a\n|-- b\n|   |-- aa\n|   `-- n\n|       `-- leaf\n|-- z\n`-- ZZ\n\n2 directories, 5 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d\n|-- .dot\n|-- a\n|-- b\n|   |-- aa\n|   `-- n\n|       `-- leaf\n|-- z\n`-- ZZ\n\n2 directories, 6 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d\n`-- b\n    `-- n\n\n2 directories\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d\n|-- a\n|-- b\n|-- z\n`-- ZZ\n\n1 directory, 3 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d\n|-- /d/a\n|-- /d/b\n|   |-- /d/b/aa\n|   `-- /d/b/n\n|       `-- /d/b/n/leaf\n|-- /d/z\n`-- /d/ZZ\n\n2 directories, 5 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d\n`-- /d/b\n    `-- /d/b/n\n\n2 directories\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d/b\n|-- aa\n`-- n\n    `-- leaf\nd/b/n\n`-- leaf\n\n1 directory, 3 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d/a\n\n0 directories, 1 file\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tree: miss: No such file or directory\n",
+      "stdout": "\n0 directories, 0 files\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tree: invalid option -- 'X'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d\n|-- a\n|-- b\n|-- z\n`-- ZZ\n\n1 directory, 3 files\n"
+    }
+  ]
+}
