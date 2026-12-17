@@ -34,6 +34,8 @@ pub(crate) enum Node {
     Call { name: TextId, arg: u32 },
     /// One branch per condition result; `NONE` as `alt` answers the input itself (§5.4).
     If { cond: u32, then: u32, alt: u32 },
+    /// A body and the handler its failure runs; `NONE` as `handler` swallows the failure (§5.5).
+    Try { body: u32, handler: u32 },
     /// One `then` or `elif` section while its `if` is still open; the parser folds the chain (§5.4).
     Branch { cond: u32, then: u32, prior: u32 },
 }
@@ -141,18 +143,22 @@ enum Tok {
     Elif,
     Else,
     End,
+    /// `try` and `catch`, and the postfix `?` that keeps the body alone (§5.5).
+    Try,
+    Catch,
+    Question,
     /// The frame an interpolation opens; never a token of the source.
     Interp,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 37] = [
+        const NAMES: [&[u8]; 40] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
-            b"INTERP",
+            b"TRY", b"CATCH", b"QUESTION", b"INTERP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -162,7 +168,7 @@ impl Tok {
         matches!(
             self,
             Tok::Dot | Tok::Recurse | Tok::Open | Tok::Bracket | Tok::Brace | Tok::Number | Tok::Text
-                | Tok::Ident | Tok::Neg | Tok::Not
+                | Tok::Ident | Tok::Neg | Tok::Not | Tok::Try
         )
     }
 
@@ -177,6 +183,16 @@ impl Tok {
     }
 }
 
+/// The tokens that end a `try` group: it has no closing keyword, so the level around it takes over at
+/// the first of these, after the body and after the handler alike (§5.5).
+fn ends_try(kind: Tok) -> bool {
+    matches!(
+        kind,
+        Tok::Pipe | Tok::Comma | Tok::Close | Tok::BracketEnd | Tok::BraceEnd | Tok::Eof | Tok::Then
+            | Tok::Elif | Tok::Else | Tok::End
+    )
+}
+
 /// The kind a bare word spells: one of the keywords of the boolean policy (§5.4), or an identifier.
 fn keyword(name: &[u8]) -> Tok {
     match name {
@@ -188,6 +204,8 @@ fn keyword(name: &[u8]) -> Tok {
         b"elif" => Tok::Elif,
         b"else" => Tok::Else,
         b"end" => Tok::End,
+        b"try" => Tok::Try,
+        b"catch" => Tok::Catch,
         _ => Tok::Ident,
     }
 }
@@ -352,6 +370,7 @@ impl<'a> Lexer<'a> {
                     _ => Tok::Op,
                 }
             }
+            b'?' => Tok::Question,
             b'&' => Tok::Op,
             _ => return None,
         };
@@ -612,6 +631,11 @@ impl<'a> Parser<'a> {
             frame.start = start;
             frame.colon = true;
         }
+    }
+
+    /// The innermost group when it is a `try`, which no closing keyword ever ends (§5.5).
+    fn try_top(&self) -> Option<Frame> {
+        self.top().filter(|f| f.open == Tok::Try)
     }
 
     /// The innermost group when it is an `if`, whose keywords close one section at a time (§5.4).
@@ -911,6 +935,21 @@ impl<'a> Parser<'a> {
             let end = self.cur.end;
             let token = if end { Token { kind: Tok::Eof, ..self.cur } } else { self.cur };
             let ready = cur != NONE;
+            // A `try` group has no closing keyword: the level around it takes over here, and the token
+            // that ended it is read again at that level (§5.5).
+            if let Some(frame) = self.try_top().filter(|_| ends_try(token.kind)) {
+                if !ready {
+                    return Err(self.error(token, values));
+                }
+                let done = self.section(true, pipe, left, cur, token, values)?;
+                let (body, handler) = if frame.phase == 1 { (frame.base, done) } else { (done, NONE) };
+                self.frames.pop();
+                self.floor = frame.floor as usize;
+                self.signs = frame.signs;
+                cur = self.node(Node::Try { body, handler })?;
+                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+                continue;
+            }
             // A term is final once the token cannot extend it; the signs this level read wrap it here.
             if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
                 for _ in 0..core::mem::take(&mut self.signs) {
@@ -1029,6 +1068,13 @@ impl<'a> Parser<'a> {
                     Tok::Ident => cur = self.name_term(token, values)?,
                     // `not` is the one nullary keyword call of the library (§5.5).
                     Tok::Not => cur = self.node(Node::Call { name: token.text, arg: NONE })?,
+                    // `try` opens a group that only `catch` or the level around it ends (§5.5).
+                    Tok::Try => {
+                        self.push(Self::frame(Tok::Try, NONE, NONE, (left, pipe, acc)), meter)?;
+                        (left, pipe, acc) = (NONE, NONE, NONE);
+                        self.advance(values, meter)?;
+                        continue;
+                    }
                     // `if` opens the group its four keywords close (§5.4).
                     Tok::If => {
                         self.push(Self::frame(Tok::If, NONE, NONE, (left, pipe, acc)), meter)?;
@@ -1130,6 +1176,20 @@ impl<'a> Parser<'a> {
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }
+                // `catch` keeps the body of the open `try` and opens its handler (§5.5).
+                Tok::Catch if self.try_top().is_some_and(|f| f.phase == 0) => {
+                    let body = self.section(ready, pipe, left, cur, token, values)?;
+                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                        (slot.base, slot.phase) = (body, 1);
+                    }
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
+                // `?` is the `try` of one filter: it keeps the body alone (§5.5).
+                Tok::Question => {
+                    cur = self.node(Node::Try { body: cur, handler: NONE })?;
+                    self.advance(values, meter)?;
+                }
                 // `then` closes the condition of the open `if` and opens its first branch (§5.4).
                 Tok::Then if self.if_top().is_some_and(|f| f.phase == 0) => {
                     let cond = self.section(ready, pipe, left, cur, token, values)?;
@@ -1190,9 +1250,8 @@ impl<'a> Parser<'a> {
                 // A binary operator after a complete term (§5.3): a looser one waits above a tighter
                 // one, and `-` here subtracts where a term slot would negate.
                 // A key is a bare name or one group: an operator or a pipe after it closes no entry (§5.4).
-                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Pipe
-                | Tok::Eq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt | Tok::And
-                | Tok::Or
+                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Eq | Tok::Ne
+                | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt | Tok::And | Tok::Or
                     if self.key_state() =>
                 {
                     let bare = self.top().is_some_and(|f| f.base != NONE);

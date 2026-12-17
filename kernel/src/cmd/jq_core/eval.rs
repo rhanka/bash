@@ -1210,6 +1210,45 @@ impl Eval {
         self.stack.clear();
         self.current = Frame::new(root, input, &self.budget);
         loop {
+            // A failure runs the nearest `try` of the frame stack, and any other one ends the run.
+            match self.advance(prog, values, meter) {
+                Ok(results) => return Ok(results),
+                Err(fail) => self.recover(prog, fail, values)?,
+            }
+        }
+    }
+
+    /// Hands a caught failure to the nearest `try`, whose handler then reads the value it carries, and
+    /// lets every other failure through to the caller (§5.5).
+    fn recover(&mut self, prog: &Program, fail: QueryFail, values: &mut Values) -> Result<(), QueryFail> {
+        let payload = match fail {
+            // A diagnostic caught here surfaces as its message, the way a raised text does (§5.5).
+            QueryFail::Parse(ref text) => {
+                let units = u32::try_from(count_units(text.as_slice())).unwrap_or(u32::MAX);
+                Value::Text(values.try_text(text.as_slice(), units)?)
+            }
+            QueryFail::Raise(_, value) => value,
+            QueryFail::Fail(_) => return Err(fail),
+        };
+        while let Some(frame) = self.stack.pop() {
+            let node = prog.nodes.as_slice().get(frame.node as usize).copied();
+            let Some(Node::Try { handler, .. }) = node else { continue };
+            self.current = frame;
+            self.current.lists.clear();
+            self.current.acc.clear();
+            (self.current.i, self.current.j) = (0, 0);
+            self.current.node = handler;
+            self.current.input = payload;
+            self.current.phase = if handler == NONE { DONE } else { 0 };
+            return Ok(());
+        }
+        Err(fail)
+    }
+
+    /// The machine itself: the current frame, the child streams it waits for, and the results of a
+    /// completed root, with no `try` in sight (§5.4).
+    fn advance(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<KVec<Value>, QueryFail> {
+        loop {
             let (node, phase, input) = (self.current.node, self.current.phase, self.current.input);
             if phase == DONE {
                 let mut done = Frame::new(0, Value::Null, &self.budget);
@@ -1355,6 +1394,16 @@ impl Eval {
                     }
                     self.cut(1);
                     self.spawn(branch, input)?;
+                }
+                // A `try` answers its body's stream; a failure unwinds to it and runs its handler, so
+                // reaching this frame with a phase means the body completed (§5.5).
+                Node::Try { body, .. } => {
+                    if phase == 0 {
+                        self.spawn(body, input)?;
+                        continue;
+                    }
+                    self.absorb()?;
+                    self.phase(DONE);
                 }
                 // A section the parser folded into an `if`; the root never names one (§5.4).
                 Node::Branch { .. } => self.phase(DONE),
