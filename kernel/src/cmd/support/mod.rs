@@ -14,6 +14,7 @@ pub(crate) mod fs_err;
 pub(crate) mod hashsum_line;
 pub(crate) mod hashsum_digest;
 pub(crate) mod hashsum_verify;
+pub(crate) mod hashsum_check;
 mod inputs;
 pub(crate) mod lines;
 pub(crate) mod mode_fmt;
