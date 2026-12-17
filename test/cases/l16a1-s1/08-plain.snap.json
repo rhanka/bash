@@ -1,0 +1,20 @@
+{
+  "case": "l16a1-s1/08-plain",
+  "caseHash": "f1c23cc5ab05e2ebd4b096bd246f17fca383e9275a08e161200d2cfcf4ed9606",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "zcat: f.gz: not in gzip format\n",
+      "stdout": ""
+    }
+  ]
+}
