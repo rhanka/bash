@@ -1,0 +1,26 @@
+{
+  "id": "l9c-s5/35-controls",
+  "title": "du ignores C0 controls and DEL in name and case comparisons but sorts whitespace",
+  "env": { "TZ": "UTC" },
+  "cwd": "/p",
+  "files": {
+    "/p/c/ab": "x",
+    "/p/c/a\tb": "x",
+    "/p/c/a\u0001b": "x",
+    "/p/c/a\u0002b": "x",
+    "/p/c/a\u001fb": "x",
+    "/p/c/a\u007fb": "x",
+    "/p/c/Aa": "x",
+    "/p/c/a b": "x",
+    "/p/d/a": "x",
+    "/p/d/\u0001a": "x",
+    "/p/d/\u0002a": "x",
+    "/p/d/A": "x",
+    "/p/d/a\u0001": "x",
+    "/p/d/\u007fa": "x"
+  },
+  "steps": [
+    { "replaceEnv": true, "script": "du -a c" },
+    { "replaceEnv": true, "script": "du -a d" }
+  ]
+}
