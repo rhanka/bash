@@ -1,0 +1,290 @@
+{
+  "case": "l9c-s3/02-coverage",
+  "caseHash": "70c92784da6cc459a05da21a085a17fedb9afc405f8b4e3834a4451705dc9837",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:split:-l",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:split:-b",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:split:-n",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:split:-d",
+    "cmd:flag:split:-l",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:split:-a",
+    "cmd:flag:split:-l"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/home/user/covaaaa": {
+      "content": {
+        "base64": "bDEK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covaaab": {
+      "content": {
+        "base64": "bDIK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covaaac": {
+      "content": {
+        "base64": "bDMK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covaaad": {
+      "content": {
+        "base64": "bDQK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covaaae": {
+      "content": {
+        "base64": "bDUK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covbaa": {
+      "content": {
+        "base64": "AAECAw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covbab": {
+      "content": {
+        "base64": "BAUGBw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covbac": {
+      "content": {
+        "base64": "CAkKCw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covbad": {
+      "content": {
+        "base64": "DA0ODw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covbae": {
+      "content": {
+        "base64": "EBESEw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covd00": {
+      "content": {
+        "base64": "bDEK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covd01": {
+      "content": {
+        "base64": "bDIK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covd02": {
+      "content": {
+        "base64": "bDMK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covd03": {
+      "content": {
+        "base64": "bDQK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covd04": {
+      "content": {
+        "base64": "bDUK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covlaa": {
+      "content": {
+        "base64": "bDEKbDIK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covlab": {
+      "content": {
+        "base64": "bDMKbDQK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covlac": {
+      "content": {
+        "base64": "bDUK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covnaa": {
+      "content": {
+        "base64": "bDEKbDIKbDM="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/covnab": {
+      "content": {
+        "base64": "Cmw0Cmw1Cg=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}
