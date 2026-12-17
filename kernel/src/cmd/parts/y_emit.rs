@@ -214,3 +214,111 @@ impl YamlWriter {
         Ok(())
     }
 }
+
+impl YamlWriter {
+    fn open(&mut self, value: Value, doc: &mut Doc<'_>, out: &mut KChunks)
+        -> Result<(), QueryFail>
+    {
+        self.phase = Phase::Next;
+        let meter = &mut *doc.meter;
+        match value {
+            Value::Null => put(out, meter, b"null"),
+            Value::Bool(true) => put(out, meter, b"true"),
+            Value::Bool(false) => put(out, meter, b"false"),
+            Value::Num(n) => number(n, out, meter, &mut self.number),
+            Value::Text(id) => {
+                self.scan = Some((id, Scan::default()));
+                Ok(())
+            }
+            Value::Array(id) if doc.values.array(id).is_empty() => put(out, meter, b"[]"),
+            Value::Object(id) if doc.values.object_len(id) == 0 => put(out, meter, b"{}"),
+            Value::Array(id) => {
+                self.column = self.column.saturating_add(self.width.max(2));
+                self.walk.push_array(id, meter)
+            }
+            Value::Object(id) => {
+                // The shared walk ranks up to ten decimal bytes per key and
+                // reserves comparison work before sorting the index view.
+                meter.charge((doc.values.object_len(id) as u64).saturating_mul(10))?;
+                self.column = self.column.saturating_add(self.width);
+                self.walk.push_object(id, doc.values, false, doc.values.budget(), meter)
+            }
+        }
+    }
+
+    // A dash and its separator always occupy at least two columns.
+    fn unit(&self, array: bool) -> usize {
+        if array { self.width.max(2) } else { self.width }
+    }
+
+    fn advance(&mut self, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
+        match self.phase {
+            Phase::Open(value) => self.open(value, doc, out)?,
+            Phase::Next => match self.walk.step(doc.values) {
+                Some(Step::Member { first, key, value, .. }) => {
+                    if !first {
+                        put(out, doc.meter, b"\n")?;
+                        self.pad = self.column.saturating_sub(self.unit(key.is_none()));
+                    }
+                    self.phase = Phase::Member(key, value);
+                }
+                Some(Step::Close { bracket, .. }) => {
+                    self.column = self.column.saturating_sub(self.unit(bracket == b']'));
+                }
+                None => {
+                    if !doc.options.flags.join { put(out, doc.meter, b"\n")?; }
+                    self.phase = Phase::Done;
+                }
+            },
+            Phase::Member(Some(key), value) => {
+                self.scan = Some((key, Scan::default()));
+                self.phase = Phase::Colon(value);
+            }
+            Phase::Member(None, value) => {
+                put(out, doc.meter, b"- ")?;
+                if block(value, doc.values) { self.pad = self.width.saturating_sub(2); }
+                self.phase = Phase::Open(value);
+            }
+            Phase::Colon(value) => {
+                if block(value, doc.values) {
+                    put(out, doc.meter, b":\n")?;
+                    self.pad = self.column;
+                } else {
+                    put(out, doc.meter, b": ")?;
+                }
+                self.phase = Phase::Open(value);
+            }
+            Phase::Done => {}
+        }
+        Ok(())
+    }
+
+    /// Keep the same document and staged chunks until completion. Cancellation
+    /// drops the writer and chunks without flushing any part of this result.
+    pub(crate) fn poll(&mut self, doc: &mut Doc<'_>, out: &mut KChunks,
+        mut should_yield: impl FnMut() -> bool) -> Result<bool, QueryFail>
+    {
+        for _ in 0..64 {
+            if matches!(self.phase, Phase::Done) { return Ok(true); }
+            if should_yield() { break; }
+            doc.meter.charge(1)?;
+            if self.pad != 0 || self.scan.is_some() || self.literal.is_some() || self.text.pending() {
+                self.payload(doc, out)?;
+            } else {
+                // Never batch multiple wide ordered-key views in a single poll.
+                let wide = matches!(self.phase, Phase::Open(Value::Object(id))
+                    if doc.values.object_len(id) > BYTE_CHUNK);
+                self.advance(doc, out)?;
+                if wide { break; }
+            }
+        }
+        Ok(matches!(self.phase, Phase::Done))
+    }
+}
+
+/// Y1 document interface. Command frames resume YamlWriter directly.
+pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
+    let mut writer = YamlWriter::new(root, doc);
+    while !writer.poll(doc, out, || false)? {}
+    Ok(())
+}
