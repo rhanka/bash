@@ -179,3 +179,66 @@ fn ordered_command_globs() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn exact_limits_and_interruption() -> Test {
+    let b = budget()?;
+    let mut rules = Rules::new(Source::Ignore, &b);
+    push(&mut rules, b"**/**/**/**/**", 0)?;
+    if !matches!(
+        rules.push(b"**/**/**/**/**/**", 0, &mut |_| Ok(())),
+        Err(Fail::GlobStarsCap)
+    ) || !matches!(rules.push(b"x", 0, &mut |_| Err(())), Err(Fail::Work))
+        || rules.cutoff() != 1
+    {
+        return Err("failed compile modified stack");
+    }
+    push(&mut rules, b"a/b", 0)?;
+    let mut limits = limits::Resolved::of_profile(0);
+    for cap in ["maxGlobOperations", "maxTraversalWork"] {
+        limits.set(cap, 2);
+        let mut work = Work::new(&limits);
+        let mut cursor = rules.start();
+        let mut tick = || rules.advance(&mut cursor, b"a/b", false, &mut work, &mut |_| Ok(()));
+        if !matches!(tick(), Ok(Poll::Pending)) || !matches!(tick(), Ok(Poll::Ready(Some(false)))) {
+            return Err("two ticks should suffice");
+        }
+        let error = rules.advance(
+            &mut rules.start(),
+            b"a/b",
+            false,
+            &mut work,
+            &mut |_| Ok(()),
+        );
+        match error {
+            Err(Fail::GlobLimit(2)) if cap == "maxGlobOperations" => {}
+            Err(Fail::Mem(MemError::Limit(id))) if limits::name_of(id) == cap => {}
+            _ => return Err("incorrect limit"),
+        }
+        limits.set(cap, 100);
+    }
+    let before = b.used();
+    let mut work = Work::new(&limits);
+    let mut fuel = 1u64;
+    let interrupted = rules.advance(&mut rules.start(), b"a/b", false, &mut work, &mut |n| {
+        fuel = fuel.checked_sub(n).ok_or(())?;
+        Ok(())
+    });
+    if !matches!(interrupted, Err(Fail::Work)) || b.used() != before {
+        return Err("matcher ignored exhaustion or leaked scratch");
+    }
+    drop(rules);
+    if b.used() != 0 {
+        return Err("rules leaked");
+    }
+    let tiny = Budget::root(LimitId(43), 1).map_err(|_| "tiny budget")?;
+    let mut rules = Rules::new(Source::Ignore, &tiny);
+    if !matches!(
+        rules.push(b"*", 0, &mut |_| Ok(())),
+        Err(Fail::Mem(MemError::Limit(LimitId(43))))
+    ) || tiny.used() != 0
+    {
+        return Err("allocation failure");
+    }
+    Ok(())
+}
