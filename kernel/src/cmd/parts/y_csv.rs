@@ -4,7 +4,7 @@ use crate::cmd::jq_core::{ArrayId, Meter, QueryFail, TextId, Value, Values};
 use crate::cmd::support::fmt_u64;
 use crate::fiber::BYTE_CHUNK;
 use crate::mem::{Budget, KBytes, KMap, KVec, MemError};
-use crate::num::{next_utf8_recovery, parse_f64_strict};
+use crate::num::{next_utf8_recovery, PrintfFloatScan};
 
 #[derive(Default)]
 struct Cursor {
@@ -109,24 +109,47 @@ fn intern(doc: &mut Doc<'_>, bytes: &[u8], units: u64) -> Result<TextId, QueryFa
     Ok(doc.values.try_text(bytes, u32::try_from(units).map_err(|_| MemError::Overflow)?)?)
 }
 
-fn typed(doc: &mut Doc<'_>, bytes: &[u8], units: u64) -> Result<Value, QueryFail> {
-    match bytes {
-        b"" => return Ok(Value::Null),
-        b"true" | b"TRUE" => return Ok(Value::Bool(true)),
-        b"false" | b"FALSE" => return Ok(Value::Bool(false)),
-        _ => {}
+// PrintfFloatScan accepts a prefix. Track the CSV decimal grammar during
+// tokenization so trailing data keeps the original cell as text.
+#[derive(Default, Clone, Copy)]
+enum Decimal {
+    #[default]
+    Start,
+    Sign, Integer, Point, Fraction, Exponent, PowerSign, Power, Trailing, Text,
+}
+
+impl Decimal {
+    fn feed(&mut self, byte: u8) {
+        use Decimal::*;
+        *self = match (*self, byte) {
+            (Start, b'-') => Sign,
+            (Start | Sign | Integer, b'0'..=b'9') => Integer,
+            (Start | Sign, b'.') => Point,
+            (Integer, b'.') | (Point | Fraction, b'0'..=b'9') => Fraction,
+            (Integer | Fraction, b'e' | b'E') => Exponent,
+            (Exponent, b'+' | b'-') => PowerSign,
+            (Exponent | PowerSign | Power, b'0'..=b'9') => Power,
+            (Start, b' ' | b'\t' | b'\r' | b'\n') => Start,
+            (Integer | Fraction | Power | Trailing, b' ' | b'\t' | b'\r' | b'\n') => Trailing,
+            _ => Text,
+        };
     }
-    // Restrict the shared Number parser to decimal syntax and exact JS integers.
-    doc.meter.charge(bytes.len() as u64)?;
-    let number = bytes.trim_ascii();
-    if matches!(number.first(), Some(b'-' | b'.' | b'0'..=b'9'))
-        && !matches!(number.get(1), Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O')) {
-        doc.meter.charge(number.len() as u64)?;
-        if let Some(n) = parse_f64_strict(number) {
-            if n.abs() < 9007199254740992.0 { return Ok(Value::Num(n)); }
-        }
+
+    fn complete(self) -> bool {
+        matches!(self, Self::Integer | Self::Fraction | Self::Power | Self::Trailing)
     }
-    Ok(Value::Text(intern(doc, bytes, units)?))
+}
+
+fn typed(doc: &mut Doc<'_>, bytes: &[u8], units: u64, number: Option<f64>) -> Result<Value, QueryFail> {
+    Ok(match bytes {
+        b"" => Value::Null,
+        b"true" | b"TRUE" => Value::Bool(true),
+        b"false" | b"FALSE" => Value::Bool(false),
+        _ => match number {
+            Some(n) if n.abs() < 9007199254740992.0 => Value::Num(n),
+            _ => Value::Text(intern(doc, bytes, units)?),
+        },
+    })
 }
 
 // Reserve every literal name first, so a generated suffix never takes the
@@ -233,6 +256,8 @@ pub(crate) struct CsvReader {
     active: bool,
     field: KBytes,
     units: u64,
+    decimal: Decimal,
+    pending: Option<(bool, PrintfFloatScan)>,
 }
 
 impl CsvReader {
@@ -243,6 +268,7 @@ impl CsvReader {
             headers: Headers::new(budget), header: doc.options.csv_header,
             root: None, record: Record::default(), active: false,
             field: KBytes::new_in(budget), units: 0,
+            decimal: Decimal::Start, pending: None,
         }
     }
 
@@ -267,16 +293,17 @@ impl CsvReader {
         Ok(())
     }
 
-    fn finish(&mut self, doc: &mut Doc<'_>, end: bool) -> Result<(), QueryFail> {
+    fn finish(&mut self, doc: &mut Doc<'_>, end: bool, number: Option<f64>) -> Result<(), QueryFail> {
         if self.header {
             let key = intern(doc, &self.field, self.units)?;
             self.headers.add(key)?;
         } else {
-            let value = typed(doc, &self.field, self.units)?;
+            let value = typed(doc, &self.field, self.units, number)?;
             self.record.append(doc, &self.headers, value)?;
         }
         self.field.clear();
         self.units = 0;
+        self.decimal = Decimal::Start;
         if end {
             if let (Some(root), Some(row)) = (self.root, self.record.row) {
                 push(doc, root, row)?;
@@ -303,6 +330,18 @@ impl CsvReader {
                 self.headers.rename(doc, &mut self.field)?;
                 continue;
             }
+            if let Some((end, scan)) = &mut self.pending {
+                doc.meter.charge(BYTE_CHUNK as u64)?;
+                for _ in 0..BYTE_CHUNK {
+                    if let Some(number) = scan.step(&self.field) {
+                        let end = *end;
+                        self.pending = None;
+                        self.finish(doc, end, number)?;
+                        break;
+                    }
+                }
+                continue;
+            }
             let start = self.cursor.pos;
             doc.meter.charge(BYTE_CHUNK as u64)?;
             if !self.active {
@@ -321,10 +360,16 @@ impl CsvReader {
                     Part::Data(bytes, units) => {
                         self.units += u64::from(units);
                         doc.meter.string(self.units)?;
+                        if let Some(&first) = bytes.first() { self.decimal.feed(first); }
                         self.field.try_extend_from_slice(bytes)?;
                     }
                     part => {
-                        self.finish(doc, matches!(part, Part::End))?;
+                        let end = matches!(part, Part::End);
+                        if !self.header && self.decimal.complete() {
+                            self.pending = Some((end, PrintfFloatScan::default()));
+                        } else {
+                            self.finish(doc, end, None)?;
+                        }
                         break;
                     }
                 }
@@ -513,6 +558,18 @@ mod tests {
         boundary(b"a,b\n", "maxCsvCells", 2)?;
         if run(input, true, &[("maxWorkUnits", 1)]) != Err("maxWorkUnits") {
             return Err("sampling work");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn long_numeric_fields_resume_without_accepting_prefixes() -> Test {
+        let mut input = b"a,b,c,d,e\n".to_vec();
+        input.extend(vec![b'0'; BYTE_CHUNK * 16]);
+        input.extend_from_slice(b"42,1e+,0x10,.25, 1E-1 ");
+        if run(&input, true, &[])?.trim_ascii_end()
+            != br#"[{"a":42,"b":"1e+","c":"0x10","d":0.25,"e":0.1}]"# {
+            return Err("decimal syntax or resume");
         }
         Ok(())
     }
