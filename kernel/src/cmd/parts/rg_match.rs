@@ -267,7 +267,13 @@ pub struct Replacement {
     pos: usize,
     template: Option<usize>,
     pending: Option<Span>,
+    reference: Option<Reference>,
     done: bool,
+}
+
+enum Reference {
+    Number(usize),
+    Name,
 }
 
 impl Replacement {
@@ -282,24 +288,38 @@ impl Replacement {
                 if end == span.end { self.pending = None; } else { span.start = end; }
             } else if let Some(at) = self.template {
                 let rest = template.get(at..).ok_or(Fail::Input)?;
-                if rest.is_empty() {
+                if let Some(mut token) = self.reference.take() {
+                    let mut n = 0;
+                    for &ch in rest.iter().take(BYTE_CHUNK) {
+                        match &mut token {
+                            Reference::Number(g) if ch.is_ascii_digit() => {
+                                *g = g.saturating_mul(10).saturating_add(usize::from(ch - b'0'));
+                            }
+                            Reference::Name if ch.is_ascii_alphanumeric() || ch == b'_' => {}
+                            _ => break,
+                        }
+                        n += 1;
+                    }
+                    self.template = Some(at + n);
+                    if n == BYTE_CHUNK {
+                        self.reference = Some(token);
+                    } else if let Reference::Number(group) = token {
+                        self.pending = hits.capture(self.index, group);
+                    }
+                } else if rest.is_empty() {
                     self.template = None;
                     self.index += 1;
                 } else if rest.first() == Some(&b'$') {
-                    let mut digits = 0;
-                    let mut group = 0;
-                    for &ch in rest.iter().skip(1).take(3) {
-                        if !ch.is_ascii_digit() { break; }
-                        digits += 1;
-                        group = group * 10 + usize::from(ch - b'0');
+                    self.template = Some(at + 1);
+                    match rest.get(1) {
+                        Some(b'&') => {
+                            self.pending = hits.span(self.index);
+                            self.template = Some(at + 2);
+                        }
+                        Some(b'0'..=b'9') => self.reference = Some(Reference::Number(0)),
+                        Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => self.reference = Some(Reference::Name),
+                        _ => append(ctx, out, b"$")?,
                     }
-                    if digits == 0 {
-                        append(ctx, out, b"$")?;
-                        digits = usize::from(rest.get(1) == Some(&b'$'));
-                    } else {
-                        self.pending = hits.capture(self.index, group);
-                    }
-                    self.template = Some(at + digits + 1);
                 } else {
                     let n = rest.iter().take(BYTE_CHUNK).take_while(|&&c| c != b'$').count();
                     append(ctx, out, rest.get(..n).ok_or(Fail::Input)?)?;
@@ -391,6 +411,23 @@ mod tests {
         let mut reverse = compile(ctx, &[b"food", b"foo"])?;
         if scan(ctx, &mut reverse, input)?.span(0) != Some(Span { start: 0, end: 4 }) {
             return Err(Fail::Input);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dollar_references_span_chunks() -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut m = compile(ctx, &[b"f(o+)"])?;
+        let input = b"foo food";
+        let hits = scan(ctx, &mut m, input)?;
+        let mut t = bytes_in(b"$", ctx.live_budget())?;
+        t.try_resize(BYTE_CHUNK + 20, b'0')?;
+        t.try_extend_from_slice(b"1|$123456789012345678901|$$|$$1|$$$1|$x|a$b|$&")?;
+        let out = replace(ctx, &hits, input, &t)?;
+        if &*out != b"oo||$$|$oo|$$oo||a|foo oo||$$|$oo|$$oo||a|food" {
+            return Err(Fail::Output);
         }
         Ok(())
     }
