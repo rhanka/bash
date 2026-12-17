@@ -1,0 +1,177 @@
+{
+  "case": "l16d-s3/16-review",
+  "caseHash": "5c57cebd7274ecdfe03bd69c506887564fdc36de205e7ceb57b2a5c2e3b1c915",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/src/bad": {
+      "kind": "symlink",
+      "target": "missing"
+    },
+    "/src/linkd": {
+      "kind": "symlink",
+      "target": "sub"
+    },
+    "/src/linkf": {
+      "kind": "symlink",
+      "target": "a.js"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\nz.ts\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "sub/t.js\nsub/t.js\nsub/u.js\nsub/u.js\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\nsub-1\nsub.js\nsub/t.js\nsub/t.js\nsub/u.js\nsub/u.js\nz.ts\n𝄞\nＸ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\nsub-1\nsub.js\nsub/t.js\nsub/u.js\nz.ts\n𝄞\nＸ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\nsub-1\nsub.js\nsub/t.js\nsub/u.js\nz.ts\n𝄞\nＸ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\nsub/t.js\nsub/u.js\nsub-1\nsub.js\nz.ts\n𝄞\nＸ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "z.ts\na.js\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".gitignore\n.hdir/.gitignore\n.ignore\na.js\nsub-1\nsub.js\nsub/t.js\nsub/u.js\nz.ts\n𝄞\nＸ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".gitignore\n.hdir/.gitignore\n.ignore\na.js\nsub-1\nsub.js\nsub/t.js\nsub/u.js\nz.ts\n𝄞\nＸ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".gitignore\n.hdir/.gitignore\n.ignore\na.js\nsub-1\nsub.js\nsub/t.js\nsub/u.js\nz.ts\n𝄞\nＸ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".gitignore\n.hdir/.gitignore\n.ignore\na.js\nsub-1\nsub.js\nsub/t.js\nsub/u.js\nz.ts\n𝄞\nＸ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".gitignore\n.hdir/.gitignore\n.hdir/secret\n.ignore\na.js\nsub-1\nsub.js\nsub/t.js\nsub/u.js\nx.js\ny.js\nz.ts\n𝄞\nＸ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".gitignore\n.hdir/.gitignore\n.hdir/secret\n.ignore\na.js\nsub-1\nsub.js\nsub/t.js\nsub/u.js\nx.js\ny.js\nz.ts\n𝄞\nＸ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "linkd/t.js\nlinkd/u.js\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "linkf\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "linkd/t.js\nlinkd/u.js\nlinkf\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\nlinkd/t.js\nlinkd/u.js\nlinkf\nsub-1\nsub.js\nsub/t.js\nsub/u.js\nz.ts\n𝄞\nＸ\n"
+    }
+  ]
+}
