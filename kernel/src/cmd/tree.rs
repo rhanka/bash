@@ -5,6 +5,7 @@ use super::{
 };
 use crate::fiber::io;
 use crate::fs::{Code, Kind};
+use crate::{limits, mem::MemError};
 use crate::util::bytes_in;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -13,7 +14,79 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 
 const HELP: &str = "tree - list contents of directories in a tree-like format\n\nUsage: tree [OPTION]... [DIRECTORY]...\n\nOptions:\n  -a          include hidden files\n  -d          list directories only\n  -L LEVEL    limit depth of directory tree\n  -f          print full path prefix for each file\n      --help  display this help and exit\n";
 
+struct Directory {
+    path: KBytes,
+    entries: KVec<(KBytes, Kind)>,
+    scan: usize,
+    order: KVec<usize>,
+}
+
+fn check(ctx: &CmdCtx<'_>, index: usize, value: u64) -> Result<(), Fail> {
+    if value > ctx.limits().vals[index] {
+        return Err(MemError::Limit(limits::id_of_index(index)).into());
+    }
+    Ok(())
+}
+
+impl Tree {
+    // Keep the listing in its VFS buffer. Only visible indices participate in
+    // connector selection, but every examined name consumes the traversal budget.
+    fn walk(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let depth = self.stack.len();
+        let Some(dir) = self.stack.as_mut_slice().last_mut() else { return Ok(()) };
+        if let Some((name, kind)) = dir.entries.get(dir.scan) {
+            let units = 1 + name.len() as u64;
+            self.work = self.work.saturating_add(units);
+            check(ctx, self.work_index, self.work)?;
+            ctx.charge_work(units)?;
+            if (self.all || !name.starts_with(b".")) && (!self.dirs_only || *kind == Kind::Dir) {
+                dir.order.try_push(dir.scan)?;
+            }
+            dir.scan += 1;
+            return Ok(());
+        }
+
+        let Some(index) = dir.order.pop() else {
+            // Drain even a completely filtered listing one entry per tick.
+            if dir.entries.pop().is_none() {
+                self.stack.pop();
+                self.prefix.truncate(self.prefix.len().saturating_sub(4));
+            }
+            return Ok(());
+        };
+        let last = dir.order.is_empty();
+        let Some((name, kind)) = dir.entries.get(index) else { return Ok(()) };
+        let descend = *kind == Kind::Dir && !self.link && (depth as i64) < self.levels;
+        if *kind == Kind::Dir { self.dirs += 1; } else { self.files += 1; }
+        let mut path = KBytes::new_in(ctx.live_budget());
+        if self.full || descend {
+            io::charge_path(ctx, dir.path.len() + name.len())?;
+            path.try_extend_from_slice(&dir.path)?;
+            if !path.ends_with(b"/") { path.try_push(b'/')?; }
+            path.try_extend_from_slice(name)?;
+        }
+        let label = if self.full { &path } else { name };
+        let bytes = self.prefix.len() as u64 + 5 + label.len() as u64;
+        support::check_out_len(ctx, "tree", self.out.len() + bytes)?;
+        self.out.try_append(&self.prefix)?;
+        self.out.try_append(if last { b"`-- " } else { b"|-- " })?;
+        self.out.try_append(label)?;
+        self.out.try_append(b"\n")?;
+        if descend {
+            check(ctx, limits::I_TRAVERSAL_DEPTH, depth as u64)?;
+            self.pending = Some(VfsAccess::read_dir(ctx, &path, false)?);
+        }
+        Ok(())
+    }
+}
+
 struct Tree {
+    stack: KVec<Directory>,
+    prefix: KBytes,
+    link: bool,
+    seen: u64,
+    work: u64,
+    work_index: usize,
     args: KVec<KBytes>,
     roots: KVec<usize>,
     next: usize,
@@ -37,6 +110,8 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
     let b = ctx.live_budget();
     args.try_push(bytes_in(b".", b)?)?;
     finish_frame(ctx, Tree {
+        stack: KVec::new_in(b), prefix: KBytes::new_in(b), link: false, seen: 0, work: 0,
+        work_index: limits::index_of("maxTraversalWork").ok_or(MemError::Ceiling)?,
         args, roots: KVec::new_in(b), next: 0, flag: 0, literal: false,
         all: false, dirs_only: false, full: false, levels: i64::MAX,
         pending: None, dirs: 0, files: 0, status: 0,
@@ -103,23 +178,43 @@ impl CmdFrame for Tree {
                 continue;
             }
             if self.roots.is_empty() { self.roots.try_push(end)?; }
-            let Some(root) = self.roots.get(self.next - end).and_then(|&i| self.args.get(i)) else {
-                self.summary()?;
-                break;
-            };
+            if self.pending.is_none() && !self.stack.is_empty() {
+                self.walk(ctx)?;
+                continue;
+            }
+            let root = self.roots.get(self.next - end).and_then(|&i| self.args.get(i));
             if let Some(access) = &mut self.pending {
                 let reply = match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(p) => return Ok(p),
                     VfsPoll::Ready(r) => r,
                 };
-                self.pending = None;
-                self.next += 1;
+                let mut access = self.pending.take().ok_or(MemError::Ceiling)?;
+                let reading = matches!(access.req, super::Req::ReadDir(_));
+                if !reading { self.next += 1; }
+                let root = if reading { &access.a } else { root.ok_or(MemError::Ceiling)? };
                 match reply {
                     Ok(VfsReply::Info(stat)) => {
                         support::check_out_len(ctx, "tree", self.out.len() + root.len() as u64 + 1)?;
                         self.out.try_append(root)?;
                         self.out.try_append(b"\n")?;
-                        if stat.kind == Kind::File { self.files += 1; }
+                        self.link = stat.kind == Kind::Symlink;
+                        if stat.kind == Kind::File {
+                            self.files += 1;
+                        } else if self.levels > 0 {
+                            io::charge_path(ctx, root.len())?;
+                            self.pending = Some(VfsAccess::read_dir(ctx, root, false)?);
+                        }
+                    }
+                    Ok(VfsReply::Entries(entries)) => {
+                        self.seen = self.seen.saturating_add(entries.len() as u64);
+                        check(ctx, limits::I_TRAVERSAL_ENTRIES, self.seen)?;
+                        if let Some(parent) = self.stack.last() {
+                            self.prefix.try_extend_from_slice(if parent.order.is_empty() { b"    " } else { b"|   " })?;
+                        }
+                        self.stack.try_push(Directory {
+                            path: core::mem::replace(&mut access.a, KBytes::new_in(ctx.live_budget())),
+                            entries, scan: 0, order: KVec::new_in(ctx.live_budget()),
+                        })?;
                     }
                     Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
                     other => {
@@ -128,9 +223,11 @@ impl CmdFrame for Tree {
                         self.status = 1;
                     }
                 }
-            } else {
+            } else if let Some(root) = root {
                 io::charge_resolve(ctx, root)?;
                 self.pending = Some(VfsAccess::stat(ctx, root, false)?);
+            } else {
+                self.summary()?;
             }
         }
         support::check_out_len(ctx, "tree", self.out.len())?;
