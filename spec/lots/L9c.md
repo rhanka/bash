@@ -136,3 +136,116 @@ recomputed counts of items 1 and 2.
   hit of a command flag is emitted by the existing dispatch (section 5.8); no command of this lot calls
   `hit_coverage`.
 
+## 3. Allowed paths
+
+Global for every slice (plus its own row below). A path not listed is read-only.
+
+```
+kernel/src/cmd/mod.rs            (only section 2.3 item 1: the COVERAGE_FEATURES.len() literal)
+test/l1b-exec.test.mjs, test/l2.test.mjs
+                                 (only section 2.3 item 2)
+spec/lots/L9c.md                 (only a narrow unverified amendment, below)
+BRANCH.md
+```
+
+A **narrow unverified amendment** to `spec/lots/L9c.md` touches only: the `unverified` sentence(s) the
+owning section names — by name: the `split` write-failure text of section 5.3, the generic-RIFF MIME of
+section 5.6, the MP3 second-byte boundary of section 5.6, the exotic-script name order of section 5.4,
+the `du` units above `M` of section 5.5, and the `file` read bound of section 5.6 — the section 5 row and
+section 6 case line they belong to, that section 9.3 list entry, and one line in section 9 recording the
+pin. It replaces the `unverified` text and tag with the recorded text and cites the case id (or the
+direct test) in the report (section 8, item 4). It may never change a `ref` row, another slice's
+sections, sections 2-4 interfaces (this authorization included), section 5.7 limits, section 5.8 flag
+tables or section 9.1 rows; a recording that contradicts a `ref` row stops the lane as a spec issue
+(section 1, rule 1) and is not amended around.
+
+| Slice | Allowed paths (in addition to the global list) |
+|---|---|
+| S1 | `kernel/src/cmd/od.rs`, `test/parity/l9c-s1.test.mjs`, `test/l9c-s1-*.test.mjs` |
+| S2 | `kernel/src/cmd/strings.rs`, `test/parity/l9c-s2.test.mjs`, `test/l9c-s2-*.test.mjs` |
+| S3 | `kernel/src/cmd/split.rs`, `test/parity/l9c-s3.test.mjs`, `test/l9c-s3-*.test.mjs` |
+| S4 | `kernel/src/cmd/tree.rs`, `test/parity/l9c-s4.test.mjs`, `test/l9c-s4-*.test.mjs` |
+| S5 | `kernel/src/cmd/du.rs`, `test/parity/l9c-s5.test.mjs`, `test/l9c-s5-*.test.mjs` |
+| S6 | `kernel/src/cmd/file.rs`, `test/parity/l9c-s6.test.mjs`, `test/l9c-s6-*.test.mjs` |
+
+Native unit tests of a command live in its own file under `#[cfg(test)]` (the pattern of
+`kernel/src/cmd/support/tests_*.rs`). Read-only for this lot: `kernel/build.rs`, `kernel/src/mem/**`,
+`kernel/src/fs.rs`, `kernel/src/limits.rs`, `kernel/src/num/**`, `kernel/src/format/**`,
+`kernel/src/base64.rs`, `kernel/src/regex/**`, `kernel/src/glob/**`, `kernel/src/fiber/**`,
+`kernel/src/fiber.rs`, every other file of `kernel/src/cmd/` (in particular every `support/` file and the
+command files of other slices), `host/**`, `types/**`, `wit/**`, `tools/**`, `harness/**`,
+`test/cases/**` (evidence, section 1 rule 1), `DIVERGENCES.md` and `test/parity/exclusions.json` (both
+conductor-owned). No `BR<n>-EX<k>` scope exception is expected in this lot; in particular no slice adds a
+support module, a `CmdCtx` accessor or a registry entry by hand.
+
+## 4. Interfaces
+
+### 4.1 Command contract and existing helpers (on `main`, unchanged)
+
+The contract is L9b-1 section 4.1 (`CommandSpec`, `CmdFrame`, `CmdCtx`, `VfsAccess`) with the L9b section
+4.1 clarifications: rule 5 (no partial output) binds `od`, `strings`, `tree`, `du` and the stdout shape of
+`file` — the command knows the full length of its stdout before the first `stdout` call — and does not
+bind the VFS effects of `split`, which are visible piece by piece (L9b section 4.3 rule 2). Exit-status
+aggregation (L9b section 4.1): a *usage error* (option scan, missing operand, a value that fails its
+grammar) ends the command before any operand is touched; an *operand failure* is diagnosed, the other
+operands are still processed where the command's section says so, and the final status is 1 when at least
+one operand failed. Two commands state their own output order because the reference does: `strings` prints
+the operands before its first failure (section 5.2), and `file` writes `cannot open` lines to stdout in
+operand order (section 5.6). Otherwise diagnostics print after the whole stdout, in operand order.
+
+**Help (the pattern on `main`, binding for every command of this lot).** `CommandSpec` has exactly the
+fields `name, kind, flags, start` (`kernel/src/cmd/mod.rs`); there is no `help` field and none is added. A
+command that answers `--help` defines one file-private constant `const HELP: &str = "<text of section
+5.9>";` and its `start` begins with `if support::wants_help(&args) { return support::help(ctx, HELP); }`,
+where its scan table allows the word anywhere (`tree`, `du`, `file`, `strings`, `split`, all `ref`). `od`
+defines no `HELP` and never calls `support::help` (section 5.1). No command embeds a second usage string
+except `file`'s no-operand line, which is a diagnostic, not a help text (section 5.6).
+
+Existing shared code the slices consume unchanged (read-only): `support::{Inputs, Dash, wants_help, help,
+unknown_option, invalid_bundle_opt, usage_error, limit, parse_js_int, fmt_u64, flush_chunks,
+check_out_cap, check_out_len, write_failures}` through `Inputs` (L9b-1 section 4.2; `parse_js_int` is the
+JS `parseInt(s, 10)` over bytes), `support::fs_err::{diag, diag_to, reason, fail_of}` (L9b section 4.2;
+the `Code` reason table is unchanged), `VfsAccess::{stat, exists, read_link, real_path, read_dir, walk,
+read_all, write_all}` with `poll`/`VfsReply` (L9b-1 section 4.1, L7a), `crate::fs::{Code, Stat, Kind}` and
+the VFS path resolver `ctx.vfs().resolve(cwd, operand)`. Limit indices come from
+`crate::limits::{I_INPUT_BYTES, I_TRAVERSAL_ENTRIES, I_TRAVERSAL_DEPTH, index_of}`; no limit value is
+written as a literal in a command file. `Stat` has exactly the fields `kind, size, mode, mtime_ms, dev,
+ino` (`kernel/src/fs.rs`). Every `VfsAccess` constructor takes `ctx` as its first argument and is driven
+with `poll` until `VfsPoll::Ready`; the calls in section 5 omit `ctx` and that loop, and name the
+remaining arguments in order.
+
+### 4.2 Reused helpers per slice (the whole allowed surface; no new module)
+
+| Slice | Helpers it consumes | Frame shape it adds |
+|---|---|---|
+| S1 `od` | `Inputs` with `set_repeat_stdin()` and `set_stop_on_failure()`, `write_failures`, `fmt_u64`, `check_out_len` | Own frame: parsed formats and address flag, the acquired inputs held by `Inputs`, a render cursor |
+| S2 `strings` | `Inputs` with both opt-ins, `write_failures`, `fmt_u64`, `check_out_len` | Own frame: minimum (as `f64` bits or a clamped `u64` plus the section 5.2 rule), radix, render cursor |
+| S3 `split` | `Inputs` (single input; stdin once or by `-`), `write_failures`, `fs_err::fail_of`, `VfsAccess::write_all(auto_parents = true)` | Own frame: mode, size/chunks/lines, suffix state, piece cursor |
+| S4 `tree` | `VfsAccess::{stat, read_dir}`, `ctx.vfs().resolve`, `fmt_u64` | Own walk frame on the `ls` pattern: operand cursor, directory stack, entry cursor, counters |
+| S5 `du` | `VfsAccess::{stat, read_dir}`, `fs_err::{diag_to, fail_of}`, `fmt_u64` | Own walk frame: operand cursor, directory stack, byte sums, label builder |
+| S6 `file` | `VfsAccess::{stat, read_link, read_all}`, `fmt_u64` (none needed), `support::limit` for the read bound | Own frame: operand cursor, one in-flight access at a time, classification tables as `static` data in the file |
+
+`Inputs` failure words are already the reference shape for S1 and S2 (`<cmd>: <operand-as-typed>: No such
+file or directory`, `inputs.rs` `write_failures`): a directory operand and an operand below a file fail
+acquisition with the same line in the reference (Annex A), so neither slice rewords a diagnostic. S3 reads
+its single input through `Inputs` too and reports its failure with the same `write_failures` line
+(`split: <operand>: No such file or directory`, `ref`). The aggregate-input opt-in of `Inputs`
+(`set_aggregate`) is used by S1, S2 and S3 exactly as L9b S3 used it (section 5.7 row 1).
+
+### 4.3 Traversal bounds (S4 `tree`, S5 `du`)
+
+Neither walk uses kernel `walk` alone, following L9b section 5.32 row 12's procedure in the form its
+commands can carry: the frame counts every entry it examines (for `tree`, hidden-filtered entries and
+`.`/`..` pseudo-entries are not examined and never counted; for `du`, every directory entry read) against
+`maxTraversalEntries`, and every recursion level below an operand (operand = level 0) against
+`maxTraversalDepth`, charging one work unit per entry in addition to the reads' own work (section 5.7
+rows 2-3). A bound failure is `Fail::Mem(MemError::Limit(limits::id_of_index(index)))` with the exceeded
+name's index, ends the exec at 126, and writes no stdout of the command (for `tree`, not even the summary;
+for `du`, no line of the current operand — lines of earlier operands are already written, as in `ls`).
+Entries are judged before depth at each step, as in L9b row 12. `split` has no traversal; its bound is the
+input aggregate of section 5.7 row 1.
+
+Work charging follows L9b-1 section 4.1 rule 4 (one unit per 256 bytes acquired, scanned or written,
+rounded up, at least one per operand and per output line) and L9b section 5.32 row 3 for the scan work of
+S1, S2 and S6 (one unit per `BYTE_CHUNK` piece scanned). `Fail::Work` propagates unchanged.
+
