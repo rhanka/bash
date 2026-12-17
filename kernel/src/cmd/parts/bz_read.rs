@@ -249,3 +249,93 @@ impl Decoder {
         }
     }
 }
+
+impl Decoder {
+    /// Supply the same immutable stream each time. Errors are terminal.
+    pub(crate) fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool> {
+        let quota = (*fuel).min(4096);
+        let mut left = quota;
+        let result = self.advance(input, &mut left);
+        *fuel -= quota - left;
+        if result.is_err() {
+            self.stage = Stage::Failed;
+        }
+        result
+    }
+
+    fn advance(&mut self, input: &[u8], left: &mut u64) -> Result<bool> {
+        let mut wire = Wire::resume(input, self.pos)?;
+        while *left != 0 {
+            let budget = self.output.budget();
+            if !matches!(
+                self.stage,
+                Stage::Invert(_) | Stage::Expand(_) | Stage::Done
+            ) {
+                *left -= 1;
+            }
+            self.stage = match &mut self.stage {
+                Stage::Header => {
+                    if wire.read(24)? != 0x425a68 {
+                        return Err(Invalid);
+                    }
+                    let level = wire.read(8)? as u8;
+                    if !matches!(level, b'1'..=b'9') {
+                        return Err(Invalid);
+                    }
+                    self.max = usize::from(level - b'0') * 100_000;
+                    Stage::Marker
+                }
+                Stage::Marker => self.marker(&mut wire)?,
+                Stage::Read(data) => {
+                    if !data.step(&mut wire, &mut self.block, self.max)? {
+                        continue;
+                    }
+                    Stage::Invert(Some(Inverse::new(budget, self.block.len(), data.primary)?))
+                }
+                Stage::Invert(state) => {
+                    if !state.as_mut().ok_or(Invalid)?.poll(&self.block, left)? {
+                        break;
+                    }
+                    self.block = state.take().and_then(Inverse::finish).ok_or(Invalid)?;
+                    let remaining = self.cap - self.output.len() as u64;
+                    Stage::Expand(Some(RunDecoder::new(budget, self.block.len(), remaining)?))
+                }
+                Stage::Expand(state) => {
+                    if !state.as_mut().ok_or(Invalid)?.poll(&self.block, left)? {
+                        break;
+                    }
+                    self.block = state.take().and_then(RunDecoder::finish).ok_or(Invalid)?;
+                    Stage::Check(Crc::new(), 0)
+                }
+                Stage::Check(crc, at) => {
+                    if let Some(&byte) = self.block.get(*at) {
+                        crc.update(byte);
+                        // Transfer the first block without a second allocation.
+                        if !self.output.is_empty() {
+                            self.output.try_push(byte)?;
+                        }
+                        *at += 1;
+                        continue;
+                    }
+                    if core::mem::replace(crc, Crc::new()).finish() != self.expected {
+                        return Err(Invalid);
+                    }
+                    self.combined = fold_crc(self.combined, self.expected);
+                    let bytes = core::mem::replace(&mut self.block, KBytes::new_in(budget));
+                    if self.output.is_empty() {
+                        self.output = bytes;
+                    }
+                    Stage::Marker
+                }
+                Stage::Done => break,
+                Stage::Failed => return Err(Invalid),
+            };
+        }
+        self.pos = wire.pos;
+        Ok(matches!(self.stage, Stage::Done))
+    }
+
+    pub(crate) fn finish(self) -> Option<KBytes> {
+        matches!(self.stage, Stage::Done).then_some(self.output)
+    }
+}
