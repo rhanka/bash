@@ -525,4 +525,68 @@ mod tests {
         inspect(&f, &data, b"d/f\nd/f\n", payload.as_bytes())?;
         chk(output(&mut f, true).is_empty(), "quiet create")
     }
+
+    #[test]
+    fn ordered_lists_filter_and_prune_before_stat() -> TRes {
+        let mut f = fiber_with(0, &[], |v| {
+            wf(v, b"/names", b"# files\n x \r\nd\n")?;
+            wf(v, b"/skip", b"omit\n")?;
+            wf(v, b"/base/d/z", &[0xff, 0])?;
+            wf(v, b"/base/d/a", b"A")?;
+            wf(v, b"/base/d/b.txt", b"skip")?;
+            wf(v, b"/base/x", b"X")?;
+            v.op(Op::Symlink { source: b"a", target: b"/base/d/link" })?;
+            v.op(Op::Symlink { source: b".", target: b"/base/d/omit" })?;
+            Ok(())
+        })?;
+        let data = run(&mut f, &["-cf", "t", "-C", "base", "-T", "names", "-X", "skip",
+            "--exclude=*.txt"], 0)?;
+        inspect(&f, &data, b"x\nd/\nd/a\nd/link\nd/z\n", b"XAA\xff\0")
+    }
+
+    #[test]
+    fn missing_empty_and_rejected_sources() -> TRes {
+        let mut f = fiber_with(0, &[], source)?;
+        run(&mut f, &["-cf", "t", "missing"], 2)?;
+        chk(output(&mut f, true) == b"tar: missing: ENOENT: no such file or directory, stat '/missing'\n",
+            "missing source diagnostic")?;
+        for path in ["d", "../d", "/d", "d/../d", "D:dir", "a\\b"] {
+            let mut f = fiber_with(0, &[], |v| {
+                source(v)?;
+                v.op(Op::Symlink { source: b".", target: b"/d/loop" })?;
+                Ok(())
+            })?;
+            run(&mut f, &["-cPf", "t", path], 2)?;
+        }
+        let mut f = fiber_with(0, &[], |v| wf(v, b"/empty", b"\n"))?;
+        run(&mut f, &["-cf", "t", "-T", "empty"], 2)?;
+        chk(output(&mut f, true) == tar_args::EMPTY.as_bytes(), "empty list")
+    }
+
+    #[test]
+    fn archive_and_traversal_limits() -> TRes {
+        for (key, exact) in [(ENTRY, 4), (COUNT, 2), (SIZE, 2560), ("maxTraversalEntries", 2)] {
+            for cap in [exact, exact - 1] {
+                let mut f = fiber_with(0, &[(key, cap)], source)?;
+                let job = frame(&mut f, &["-cf", "t", "d"])?;
+                let (exit, status, name, _) = run_frame(&mut f, job, 1)?;
+                if cap == exact {
+                    chk(exit == 0 && output(&mut f, false).len() == 2560, key)?;
+                } else {
+                    chk(exit == 126 && status == Status::LimitExceeded
+                        && name.as_deref() == Some(key) && output(&mut f, false).is_empty(), key)?;
+                }
+            }
+        }
+        let mut path = b"/d".repeat(50);
+        path.extend_from_slice(b"/f");
+        for depth in [49, 50] {
+            let mut f = fiber_with(0, &[("maxTraversalDepth", depth)], |v| wf(v, &path, b"x"))?;
+            let job = frame(&mut f, &["-cf", "t", "d"])?;
+            let (exit, _, name, n) = run_frame(&mut f, job, 1)?;
+            chk(n > 50 && if depth == 50 { exit == 0 }
+                else { exit == 126 && name.as_deref() == Some("maxTraversalDepth") }, "deep walk")?;
+        }
+        Ok(())
+    }
 }
