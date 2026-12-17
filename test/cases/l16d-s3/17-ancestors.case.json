@@ -6,7 +6,7 @@
   },
   "files": {
     "/.ignore": "/src/sub/deep/root.txt\n*.tmp\n",
-    "/src/.gitignore": "*.js\n!keep.js\n/sub/deep/at.txt\n/side/omit.txt\n/sub/deep/mask\n",
+    "/src/.gitignore": "*.js\n!keep.js\n/sub/deep/at.txt\n/side/omit.txt\n/sub/deep/mask\n*.bak\n!sub/deep/n\n",
     "/src/.ignore": "*.log\n!keep.log\n",
     "/src/sub/.ignore": "/deep/parent.txt\n!drop.js\n",
     "/src/sub/deep/.gitignore": "!drop.js\n!drop.log\nlocal.txt\n",
@@ -37,7 +37,14 @@
     "/src/side/keep.js": "x",
     "/other/sub/t.js": "x",
     "/other/sub/nested.txt": "x",
-    "/other/sub/x.tmp": "x"
+    "/other/sub/x.tmp": "x",
+    "/.gitignore": "/src/sub/deep/dironly/\n",
+    "/src2/t.js": "x",
+    "/src2/a.ts": "x",
+    "/src/sub/deep/dironly/v.ts": "x",
+    "/src/sub/deep/dironly/d/v.ts": "x",
+    "/src/sub/deep/n/saved.bak": "x",
+    "/src/sub/deep/lost.bak": "x"
   },
   "cwd": "/src/sub/deep",
   "steps": [
@@ -140,6 +147,38 @@
     {
       "replaceEnv": true,
       "script": "rg --files mask/x"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files dironly"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files dironly/d/v.ts"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --hidden"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /other /other/sub"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /src2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files n/saved.bak"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files n/drop.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --no-ignore /other"
     }
   ]
 }
