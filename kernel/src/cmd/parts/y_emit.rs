@@ -48,6 +48,9 @@ struct Scan {
     newline: bool,
     control: bool,
     first_content: Option<u8>,
+    content_end: usize,
+    line_start: usize,
+    keep: bool,
 }
 
 enum Style {
@@ -68,9 +71,14 @@ impl Scan {
             let i = self.at;
             let Some(&b) = bytes.get(i) else { break };
             if b != b'\n' { self.first_content.get_or_insert(b); }
+            if !matches!(b, b' ' | b'\t' | b'\n') { self.content_end = i + 1; }
             self.numeric.take(b);
             match b {
-                b'\n' => self.newline = true,
+                b'\n' => {
+                    self.newline = true;
+                    self.keep = self.content_end <= self.line_start;
+                    self.line_start = i + 1;
+                }
                 0..=31 | 127 => self.control = true,
                 b':' if space(bytes.get(i + 1)) => self.quote = true,
                 b'#' if space(i.checked_sub(1).and_then(|n| bytes.get(n))) => self.quote = true,
@@ -104,34 +112,33 @@ struct Literal {
     id: TextId,
     at: usize,
     pad: usize,
+    end: usize,
 }
 
 impl Literal {
     // The next member separator (or record terminator) supplies the final LF.
-    fn start(id: TextId, bytes: &[u8], width: usize, column: usize, leading_space: bool,
+    fn start(id: TextId, bytes: &[u8], pad: usize, scan: &Scan, last: bool,
         meter: &mut Meter, out: &mut KChunks) -> Result<Self, QueryFail>
     {
-        let marker: &[u8] = if !bytes.ends_with(b"\n") { b"-" }
-            else if bytes == b"\n" || bytes.ends_with(b"\n\n") { b"+" }
-            else { b"" };
+        let body = bytes.strip_suffix(b"\n");
         put(out, meter, b"|")?;
-        // Without an explicit indicator the reader would eat leading spaces.
-        let mut pad = column.max(width);
-        if leading_space {
-            let unit = width.min(9);
-            put(out, meter, &[b'0' + unit as u8])?;
-            pad = pad.saturating_sub(width).saturating_add(unit);
+        if scan.first_content == Some(b' ') && scan.content_end != 0 {
+            put(out, meter, if pad == 0 { b"1" } else { b"2" })?;
         }
-        put(out, meter, marker)?;
-        put(out, meter, b"\n")?;
-        Ok(Self { id, at: 0, pad })
+        if body.is_none() { put(out, meter, b"-")?; }
+        else if scan.keep { put(out, meter, b"+")?; }
+        // The command trims the document tail, including blank lines, before
+        // appending its record separator. Never stage these bytes against the cap.
+        let end = if last { scan.content_end } else { body.unwrap_or(bytes).len() };
+        if !last || end != 0 { put(out, meter, b"\n")?; }
+        Ok(Self { id, at: 0, pad, end })
     }
 
     fn step(&mut self, values: &Values, pad: &mut usize, out: &mut KChunks, meter: &mut Meter)
         -> Result<bool, QueryFail>
     {
         let bytes = values.text(self.id);
-        let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+        let body = bytes.get(..self.end).unwrap_or_default();
         let tail = body.get(self.at..).unwrap_or_default();
         let piece = tail.get(..BYTE_CHUNK).unwrap_or(tail);
         meter.charge(piece.len() as u64)?;
@@ -165,6 +172,8 @@ pub(crate) struct YamlWriter {
     phase: Phase,
     width: usize,
     column: usize,
+    // Unvisited members across all open containers.
+    remaining: usize,
     pad: usize,
     scan: Option<(TextId, Scan)>,
     literal: Option<Literal>,
@@ -178,7 +187,7 @@ impl YamlWriter {
         Self {
             walk: Walk::new(budget), phase: Phase::Open(root),
             width: match doc.options.indent { 0 => 2, n => usize::from(n) },
-            column: 0, pad: 0,
+            column: 0, remaining: 0, pad: 0,
             scan: None, literal: None, text: Text::new(budget), number: KString::new_in(budget),
         }
     }
@@ -195,9 +204,9 @@ impl YamlWriter {
             if let Some(style) = scan.step(bytes, key, meter)? {
                 match style {
                     Style::Literal => {
-                        let literal = Literal::start(*id, bytes, self.width, self.column,
-                            scan.first_content == Some(b' '), meter, out)?;
-                        if !bytes.starts_with(b"\n") { self.pad = literal.pad; }
+                        let last = self.remaining == 0;
+                        let literal = Literal::start(*id, bytes, self.column, scan, last, meter, out)?;
+                        if !last || literal.end != 0 { self.pad = literal.pad; }
                         self.literal = Some(literal);
                     }
                     _ => self.text.start(*id, matches!(style, Style::Quoted), doc.values, out, meter)?,
@@ -233,22 +242,24 @@ impl YamlWriter {
             Value::Array(id) if doc.values.array(id).is_empty() => put(out, meter, b"[]"),
             Value::Object(id) if doc.values.object_len(id) == 0 => put(out, meter, b"{}"),
             Value::Array(id) => {
-                self.column = self.column.saturating_add(self.width.max(2));
+                self.remaining += doc.values.array(id).len();
+                self.column = self.column.saturating_add(2);
                 self.walk.push_array(id, meter)
             }
             Value::Object(id) => {
                 // The shared walk ranks up to ten decimal bytes per key and
                 // reserves comparison work before sorting the index view.
                 meter.charge((doc.values.object_len(id) as u64).saturating_mul(10))?;
+                self.remaining += doc.values.object_len(id);
                 self.column = self.column.saturating_add(self.width);
                 self.walk.push_object(id, doc.values, false, doc.values.budget(), meter)
             }
         }
     }
 
-    // A dash and its separator always occupy at least two columns.
+    // A dash and its separator always occupy two columns.
     fn unit(&self, array: bool) -> usize {
-        if array { self.width.max(2) } else { self.width }
+        if array { 2 } else { self.width }
     }
 
     fn advance(&mut self, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
@@ -256,6 +267,7 @@ impl YamlWriter {
             Phase::Open(value) => self.open(value, doc, out)?,
             Phase::Next => match self.walk.step(doc.values) {
                 Some(Step::Member { first, key, value, .. }) => {
+                    self.remaining -= 1;
                     if !first {
                         put(out, doc.meter, b"\n")?;
                         self.pad = self.column.saturating_sub(self.unit(key.is_none()));
@@ -276,7 +288,6 @@ impl YamlWriter {
             }
             Phase::Member(None, value) => {
                 put(out, doc.meter, b"- ")?;
-                if block(value, doc.values) { self.pad = self.width.saturating_sub(2); }
                 self.phase = Phase::Open(value);
             }
             Phase::Colon(value) => {
@@ -440,14 +451,19 @@ mod tests {
     }
 
     fn check(src: &[u8], expected: &[u8]) -> Test {
+        check_at(2, src, expected)
+    }
+
+    fn check_at(indent: u8, src: &[u8], expected: &[u8]) -> Test {
         let budget = budget()?;
         let limits = Resolved::of_profile(0);
         let mut caps = Caps::of_limits(&limits);
         let mut meter = Meter::new(caps, &budget);
         let mut values = Values::new_in(&budget);
         let root = read(src, &mut values, &mut meter)?;
-        let Ok(Args::Ready(options)) = Scanner::default().poll(&[], &mut meter, || false)
+        let Ok(Args::Ready(mut options)) = Scanner::default().poll(&[], &mut meter, || false)
             else { return Err("defaults") };
+        options.indent = indent;
         let mut csv = Csv::new(&limits);
         let render: Write = write;
         for short in [false, true] {
@@ -480,6 +496,24 @@ mod tests {
     }
 
     #[test]
+    fn dash_columns_and_literal_indicators() -> Test {
+        check_at(4, br#"[{"x":1,"y":2},[1,2],{"s":" x\ny\n"}]"#,
+            b"- x: 1\n  y: 2\n- - 1\n  - 2\n- s: |2\n       x\n      y\n")?;
+        check_at(3, br#"{"b":[1,{"c":"x\ny\n"}]}"#, b"b:\n   - 1\n   - c: |\n        x\n        y\n")?;
+        check_at(32, br#"{"s":" x\ny\n"}"#,
+            b"s: |2\n                                 x\n                                y\n")?;
+        check_at(4, br#"" x\ny\n""#, b"|1\n x\ny\n")
+    }
+
+    #[test]
+    fn blank_literal_lines_and_document_tail() -> Test {
+        check(br#"["\n","\na\n","\n\n x\n","\nx\n\n",0]"#,
+            b"- |+\n  \n- |\n  \n  a\n- |2\n  \n\n   x\n- |+\n  \n  x\n\n- 0\n")?;
+        check(br#"{"a":["\n"]}"#, b"a:\n  - |+\n")?;
+        check(br#""\na\n""#, b"|\n\na\n")
+    }
+
+    #[test]
     fn chunk_boundaries_and_literal_lines() -> Test {
         let key = "k".repeat(4 * BYTE_CHUNK - 1);
         let digits = "9".repeat(3 * BYTE_CHUNK);
@@ -487,7 +521,7 @@ mod tests {
         let expected = ["\"", &key, ": v\": \"", &digits, "\"\n"].concat();
         check(src.as_bytes(), expected.as_bytes())?;
         let src = [r#"[""#, &key, r#"π\n\nend\n","b\nc","x\n\n"]"#].concat();
-        let expected = ["- |\n  ", &key, "π\n\n  end\n- |-\n  b\n  c\n- |+\n  x\n\n"].concat();
+        let expected = ["- |\n  ", &key, "π\n\n  end\n- |-\n  b\n  c\n- |+\n  x\n"].concat();
         check(src.as_bytes(), expected.as_bytes())
     }
 
@@ -551,7 +585,7 @@ mod tests {
             bytes_in(b"1", &budget).map_err(|_| "indent")?];
         let Ok(Args::Ready(options)) = Scanner::default().poll(&args, &mut meter, || false)
             else { return Err("options") };
-        let expected = b"null\nk:\n - a: 1\n   b: 2\ns: |1\n  x\n y\n";
+        let expected = b"null\nk:\n - a: 1\n   b: 2\ns: |2\n  x\n y\n";
         let mut csv = Csv::new(&limits);
         caps.output = expected.len() as u64;
         let mut meter = Meter::new(caps, &budget);
