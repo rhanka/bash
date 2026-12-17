@@ -317,7 +317,7 @@ impl TomlWriter {
                 Task::Array(id, at) => self.array(id, at, false, doc, out)?,
                 Task::Bytes(bytes) => put(out, doc.meter, bytes)?,
                 Task::Finish => {
-                    put(out, doc.meter, b"\n")?;
+                    if !doc.options.flags.join { put(out, doc.meter, b"\n")?; }
                     return Ok(true);
                 }
             }
@@ -369,6 +369,10 @@ mod tests {
     }
 
     fn render(src: &[u8], limits: &[(&str, u64)], tiny: bool) -> Test<Vec<u8>> {
+        run(src, limits, tiny, false)
+    }
+
+    fn run(src: &[u8], limits: &[(&str, u64)], tiny: bool, join: bool) -> Test<Vec<u8>> {
         let b = budget()?;
         let mut values = Values::new_in(&b);
         let root = parse(src, &mut values)?;
@@ -378,6 +382,7 @@ mod tests {
             else { return Err("options") };
         options.input = Format::Json;
         options.output = Format::Toml;
+        options.flags.join = join;
         for &(name, cap) in limits {
             if !lim.set(name, cap) { return Err("unknown limit"); }
         }
@@ -447,6 +452,23 @@ mod tests {
             (br#"{"v":[1,{"a":2},[false,[]]]}"#, b"v = [ 1, { a = 2 }, [ false, [] ] ]\n\n"),
         ] {
             if render(src, &[], true)? != want { return Err("table layout"); }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn joined_records_keep_the_table_terminator() -> Test {
+        if run(br#"{"a":1}"#, &[], true, true)? != b"a = 1\n" { return Err("joined table"); }
+        if run(b"{}", &[], false, true)? != b"\n" { return Err("empty table"); }
+        if !run(b"[]", &[], true, true)?.is_empty() { return Err("non-map"); }
+        Ok(())
+    }
+
+    #[test]
+    fn deep_paths_stop_before_output() -> Test {
+        let deep = [r#"{"a":"#.repeat(512), "1".into(), "}".repeat(512)].concat();
+        if render(deep.as_bytes(), &[("maxQueryDepth", 511)], true) != Err("maxQueryDepth") {
+            return Err("nested section depth");
         }
         Ok(())
     }
