@@ -13,6 +13,7 @@ pub(crate) mod date_parse;
 pub(crate) mod fs_err;
 pub(crate) mod hashsum_line;
 pub(crate) mod hashsum_digest;
+pub(crate) mod hashsum_verify;
 mod inputs;
 pub(crate) mod lines;
 pub(crate) mod mode_fmt;
