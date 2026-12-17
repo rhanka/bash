@@ -1,0 +1,34 @@
+{
+  "id": "l9c-s6/09-file-operands",
+  "title": "operands continue after failures; cannot-open lines are on stdout",
+  "tags": [
+    "l9c-s6",
+    "file"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\nworld\n",
+    "/home/user/e.txt": "",
+    "/home/user/d/k.txt": "k\n"
+  },
+  "steps": [
+    {
+      "script": "file a.txt missing e.txt"
+    },
+    {
+      "script": "file -b missing"
+    },
+    {
+      "script": "file -b a.txt e.txt"
+    },
+    {
+      "script": "file ''"
+    },
+    {
+      "script": "file d"
+    },
+    {
+      "script": "file -"
+    }
+  ]
+}

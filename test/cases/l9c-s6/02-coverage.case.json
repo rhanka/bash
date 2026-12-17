@@ -1,0 +1,27 @@
+{
+  "id": "l9c-s6/02-coverage",
+  "title": "exact flag words of section 5.33 for S6",
+  "tags": [
+    "l9c-s6",
+    "file",
+    "coverage"
+  ],
+  "cwd": "/home/user",
+  "capture": {
+    "coverage": true
+  },
+  "files": {
+    "/home/user/a.txt": "hello\nworld\n"
+  },
+  "steps": [
+    {
+      "script": "file -b a.txt"
+    },
+    {
+      "script": "file -i a.txt"
+    },
+    {
+      "script": "file -L a.txt"
+    }
+  ]
+}
