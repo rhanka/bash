@@ -128,17 +128,21 @@ fn fixed_stored_and_cross_block_history() -> Check {
         }
         round_trip(&b, gzip.as_slice(), input)?;
     }
-    let mut mixed = vec![0; 65_535];
+    // Unique triples fill the token buffer without any matches.
+    let mut mixed: Vec<u8> = (0..8192)
+        .flat_map(|n| [128 + (n >> 7) as u8, (n & 127) as u8])
+        .take(16_383)
+        .collect();
     mixed.extend_from_slice(&binary);
-    let first = encode(&b, 9, &mixed, 1024, 1).map_err(|_| "dynamic then stored")?;
+    let first = encode(&b, 9, &mixed, 20000, 1).map_err(|_| "dynamic then stored")?;
     if first.get(10).map(|byte| byte & 7) != Some(4) {
         return Err("expected a non-final dynamic block");
     }
     round_trip(&b, first.as_slice(), &mixed)?;
-    // The second block begins mid-byte and can refer to the first window.
-    let repeated = binary.repeat(270);
-    let a = encode(&b, 6, &repeated, 1024, 7).map_err(|_| "cross-block match")?;
-    let z = encode(&b, 6, &repeated, 1024, u64::MAX).map_err(|_| "large fuel")?;
+    // Revisit the first block across the unaligned boundary.
+    let repeated = mixed.repeat(5);
+    let a = encode(&b, 6, &repeated, 20000, 7).map_err(|_| "cross-block match")?;
+    let z = encode(&b, 6, &repeated, 20000, u64::MAX).map_err(|_| "large fuel")?;
     if a.as_slice() != z.as_slice() {
         return Err("fuel changed the wire bytes");
     }

@@ -161,7 +161,7 @@ impl Cost {
         })
     }
 
-    // Each block spans at most 65535 bytes, so even the worst case fits u32.
+    // Each block holds at most 16383 tokens, so even the worst case fits u32.
     fn add(&mut self, t: &Trees, token: Token) -> Result<(), Error> {
         let symbol = match token {
             Token::Literal(byte) => u16::from(byte),
@@ -302,7 +302,7 @@ enum Stage {
     Start,
     Match,
     Emit,
-    Checksum,
+    Checksum { last: bool },
     Done,
     Failed,
 }
@@ -368,41 +368,42 @@ impl Encoder {
                 _ if *fuel == 0 => return Ok(false),
                 Stage::Start => {
                     *fuel -= 1;
-                    self.end = input
-                        .len()
-                        .min(self.start.saturating_add(u16::MAX as usize));
-                    self.matcher.start_block(self.end).map_err(matcher_error)?;
+                    self.matcher.start_tokens(input.len()).map_err(matcher_error)?;
                     self.stage = Stage::Match;
                 }
                 Stage::Match => {
                     if !self.matcher.poll(input, fuel).map_err(matcher_error)? {
                         return Ok(false);
                     }
+                    self.end = self.matcher.block_end();
                     self.block = Some(Block::new(self.matcher.block().ok_or(Field)?.1)?);
                     self.stage = Stage::Emit;
                 }
                 Stage::Emit => {
                     let source = input.get(self.start..self.end).ok_or(Field)?;
-                    let last = self.end == input.len();
+                    let last = self.matcher.final_block(input.len());
                     let block = self.block.as_mut().ok_or(Field)?;
                     if !block.poll(&mut self.out, source, last, &self.matcher, fuel)? {
                         return Ok(false);
                     }
                     self.block = None;
-                    self.stage = Stage::Checksum;
+                    self.stage = Stage::Checksum { last };
                 }
-                Stage::Checksum => {
+                Stage::Checksum { last } => {
                     let n = (self.end - self.start).min(*fuel as usize);
                     let next = self.start + n;
                     *fuel -= n as u64;
                     self.crc = crc32(self.crc, input.get(self.start..next).ok_or(Field)?);
                     self.start = next;
-                    if next == input.len() {
+                    if next != self.end {
+                        continue;
+                    }
+                    if last {
                         self.out.align()?;
                         self.out.put(self.crc, 32)?;
                         self.out.put(next as u32, 32)?;
                         self.stage = Stage::Done;
-                    } else if next == self.end {
+                    } else {
                         self.stage = Stage::Start;
                     }
                 }
