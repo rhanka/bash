@@ -170,7 +170,7 @@ impl Tok {
         matches!(
             self,
             Tok::Dot | Tok::Recurse | Tok::Open | Tok::Bracket | Tok::Brace | Tok::Number | Tok::Text
-                | Tok::Ident | Tok::Neg | Tok::Not | Tok::Try
+                | Tok::Ident | Tok::Neg | Tok::Not | Tok::Try | Tok::If
         )
     }
 
