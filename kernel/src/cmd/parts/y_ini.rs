@@ -250,3 +250,44 @@ impl IniReader {
         Ok(())
     }
 }
+
+impl IniReader {
+    pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
+        mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>> {
+        while !should_yield() {
+            if let Some(part) = self.pending {
+                let section = matches!(part, Part::Section);
+                if let Some(last) = self.field.step(input, section, &mut self.buf, doc.meter)? {
+                    self.finish(part, last, input, doc)?;
+                    self.buf.clear();
+                }
+                continue;
+            }
+            if self.at > input.len() {
+                return Ok(Some(self.root.map_or(Value::Null, Value::Object)));
+            }
+            doc.meter.charge(BYTE_CHUNK as u64)?;
+            if self.at == 0 && input.starts_with(b"\xef\xbb\xbf") { self.at = 3; }
+            for _ in 0..BYTE_CHUNK {
+                let at = self.at;
+                self.at += 1;
+                match input.get(at) {
+                    Some(b'\n' | b'\r') | None => {
+                        self.begin(input, doc)?;
+                        break;
+                    }
+                    Some(&b) => self.row.scan(at, b),
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Y1 entry point. A command frame can retain IniReader across fuel grants.
+pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value> {
+    let mut reader = IniReader::new(doc);
+    loop {
+        if let Some(root) = reader.poll(input, doc, || false)? { return Ok(root); }
+    }
+}
