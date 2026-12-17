@@ -110,13 +110,11 @@ impl FileOutput {
             if let Phase::Error(code) = self.phase {
                 if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
                 if code == Code::Exists {
-                    if !opts.quiet {
-                        let path = crate::cmd::absolute(ctx, &self.name)?;
-                        support::write_stderr_parts(ctx, &[
-                            opts.dialect.name().as_bytes(), b": ", &path,
-                            b" already exists; not overwritten\n",
-                        ])?;
-                    }
+                    let path = crate::cmd::absolute(ctx, &self.name)?;
+                    support::write_stderr_parts(ctx, &[
+                        opts.dialect.name().as_bytes(), b": ", &path,
+                        b" already exists; not overwritten\n",
+                    ])?;
                 } else if !self.report.failure(ctx, opts, src, Problem::File(code))? {
                     return Ok(CmdPoll::Yield);
                 }
@@ -253,18 +251,20 @@ mod tests {
         }
     }
 
+    const SNAP: &str = include_str!("../../../../test/cases/l16a1-s19/38-files.snap.json");
+
+    fn member(f: &Fiber, text: &str, marker: &str) -> Result<KBytes, String> {
+        let encoded = text.split_once(marker).ok_or("marker")?.1
+            .split(['"', '\\']).next().ok_or("base64")?;
+        let limits = Base64Limits { max_string_length: 64, max_output_size: 64, max_array_elements: 64 };
+        decode(encoded.as_bytes(), Base64DecodeMode::Strict, limits, f.live_budget(), &mut |_| Ok(()))
+            .map_err(|_| "member".into())
+    }
+
     #[test]
     fn case_38_files() -> TRes {
-        const SNAP: &str = include_str!("../../../../test/cases/l16a1-s19/38-files.snap.json");
         const ABC: &str = include_str!("../../../../test/cases/l16a1-s2/11-lengths.snap.json");
         let f = fiber_with(0, &[], |v| { wf(v, b"/a", b"abc")?; wf(v, b"/b", b"bbb") })?;
-        let member = |text: &str, marker: &str| -> Result<KBytes, String> {
-            let encoded = text.split_once(marker).ok_or("marker")?.1
-                .split(['"', '\\']).next().ok_or("base64")?;
-            let limits = Base64Limits { max_string_length: 64, max_output_size: 64, max_array_elements: 64 };
-            decode(encoded.as_bytes(), Base64DecodeMode::Strict, limits, f.live_budget(), &mut |_| Ok(()))
-                .map_err(|_| "member".into())
-        };
         let stdout = |i| -> Result<String, String> {
             SNAP.split("\"stdout\": \"").nth(i).and_then(|t| t.split_once('"'))
                 .map(|(s, _)| s.replace("\\n", "\n")).ok_or_else(|| "stdout".into())
@@ -283,8 +283,8 @@ mod tests {
             child.drain_output(false, 1024, |p| listing.extend_from_slice(p));
             Ok(())
         };
-        let a = member(ABC, "\"stdout\": \"")?;
-        let b = member(SNAP, "\"base64\": \"")?;
+        let a = member(&f, ABC, "\"stdout\": \"")?;
+        let b = member(&f, SNAP, "\"base64\": \"")?;
         run(&f, "gzip a", &a, 0, b"")?;
         file(&f, b"/a", None)?;
         file(&f, b"/a.gz", Some(&a))?;
@@ -330,6 +330,22 @@ mod tests {
         file(&f, b"/d/x", Some(b"new"))?;
         file(&f, b"/d/x.gz", None)?;
         file(&f, b"/-.gz", None)
+    }
+
+    #[test]
+    fn quiet_reports_overwrite_but_silences_suffix_errors() -> TRes {
+        let f = fiber_with(0, &[], |v| { wf(v, b"/a", b"abc")?; wf(v, b"/a.gz", b"old") })?;
+        run(&f, "gzip -q a", b"packed", 1, b"gzip: /a.gz already exists; not overwritten\n")?;
+        run(&f, "gzip -q a.gz", b"", 1, b"")?;
+        run(&f, "gunzip -q a", b"", 1, b"")?;
+        file(&f, b"/a", Some(b"abc"))?;
+        file(&f, b"/a.gz", Some(b"old"))?;
+
+        let packed = member(&f, SNAP, "\"base64\": \"")?;
+        let g = fiber_with(0, &[], |v| { wf(v, b"/a", b"abc")?; wf(v, b"/a.gz", &packed) })?;
+        run(&g, "gunzip -q a.gz", b"bbb", 1, b"gunzip: /a already exists; not overwritten\n")?;
+        file(&g, b"/a", Some(b"abc"))?;
+        file(&g, b"/a.gz", Some(&packed))
     }
 
     #[test]
