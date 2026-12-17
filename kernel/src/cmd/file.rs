@@ -140,8 +140,10 @@ impl Frame {
 
 // Triples in priority order. A single byte string avoids pointers and lengths
 // for each field. The first byte selects a special check or a literal prefix.
-// @ and & select RIFF and Ogg subtypes, ? and ^ select container and offset
-// checks. = escapes a literal, * requires no BOM, # ranks scripts, . marks suffixes.
+// @, & and + select RIFF, Ogg and JPEG 2000 subtypes. ^ selects special
+// checks. = and ? list alternative prefixes for file bytes and ISO brands.
+// The bare ? matches any remaining brand. * requires no BOM, # ranks scripts,
+// and . marks suffixes.
 const TYPES: &[u8] = b"\
 BM|PC bitmap|image/bmp|\
 BZh|bzip2 compressed data|application/x-bzip2|\
@@ -150,8 +152,8 @@ GIF|GIF image data|image/gif|\
 \x1f\x8b\x08|gzip compressed data|application/gzip|\
 OTTO\0|OpenType Font|font/otf|\
 ttcf|collection font|font/collection|\
-wOFF|Web Open Font Format|font/woff|\
-wOF2|Web Open Font Format 2|font/woff2|\
+=wOFF\0\x01\0\0,wOFFOTTO|Web Open Font Format|font/woff|\
+=wOF2\0\x01\0\0,wOF2OTTO|Web Open Font Format 2|font/woff2|\
 \xff\xd8\xff\xf7|JLS image data|image/jls|\
 \xff\x4f\xff\x51|J2C image data|image/j2c|\
 II\xbc|VND.MS PHOTO image data|image/vnd.ms-photo|\
@@ -162,12 +164,12 @@ FLIF|FLIF image data|image/flif|\
 gimp xcf |X XCF image data|image/x-xcf|\
 FUJIFILMCCD-RAW|X FUJIFILM RAF image data|image/x-fujifilm-raf|\
 \x06\x06\xed\xf5\xd8\x1d\x46\xe5\xbd\x31\xef\xe7\xfe\x74\xb7\x1d|Adobe InDesign|application/x-indesign|\
-\x1f|Z data|application/x-compress|\
+=\x1f\x9d,\x1f\xa0|Z data|application/x-compress|\
 \x28\xb5\x2f\xfd|Zstandard compressed data|application/zstd|\
 \x04\x22\x4d\x18|LZ4 data|application/x-lz4|\
 LZIP|lzip compressed data|application/x-lzip|\
 \xed\xab\xee\xdb|RPM package|application/x-rpm|\
-MSCF|Microsoft Cabinet archive|application/vnd.ms-cab-compressed|\
+=MSCF,ISc(|Microsoft Cabinet archive|application/vnd.ms-cab-compressed|\
 \x60\xea|ARJ data|application/x-arj|\
 Cr24|CRX data|application/x-google-chrome-extension|\
 x\x01|Apple disk image|application/x-apple-diskimage|\
@@ -183,8 +185,8 @@ NES\x1a|NES data|application/x-nintendo-nes-rom|\
 {\\rtf|RTF data|application/rtf|\
 BEGIN:VCALENDAR|iCalendar data|text/calendar|\
 BEGIN:VCARD|vCard data|text/vcard|\
-WEBVTT|VTT data|text/vtt|\
-\xd4\xc3\xb2\xa1|pcap capture file|application/vnd.tcpdump.pcap|\
+=WEBVTT\0,WEBVTT\t,WEBVTT\n,WEBVTT\r,WEBVTT |VTT data|text/vtt|\
+=\xd4\xc3\xb2\xa1,\xa1\xb2\xc3\xd4|pcap capture file|application/vnd.tcpdump.pcap|\
 \xc5\xd0\xd3\xc6|EPS data|application/eps|\
 !deb|Debian binary package|application/x-deb|\
 !ar|Unix ar archive|application/x-unix-archive|\
@@ -202,13 +204,13 @@ FORM|AIFF audio|audio/aiff|\
 =#!AMR|AMR audio|audio/amr|\
 IMPM|X IT audio|audio/x-it|\
 Extended Module:|X XM audio|audio/x-xm|\
-MPCK|X MUSEPACK audio|audio/x-musepack|\
+=MPCK,MP+|X MUSEPACK audio|audio/x-musepack|\
 DSD |X DSF audio|audio/x-dsf|\
 MAC |Monkey's Audio|audio/ape|\
-=wvpk|WAVPACK audio|audio/wavpack|\
+wvpk|WAVPACK audio|audio/wavpack|\
 @QLCM|QCELP audio|audio/qcelp|\
 FLV\x01|Flash Video|video/x-flv|\
-FWS|Adobe Flash|application/x-shockwave-flash|\
+=FWS,CWS|Adobe Flash|application/x-shockwave-flash|\
 =.RMF|RM data|application/vnd.rn-realmedia|\
 \x06\x0e\x2b\x34\x02\x05\x01\x01\x0d\x01\x02\x01\x01\x02|MXF data|application/mxf|\
 \x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9|ASF data|application/vnd.ms-asf|\
@@ -222,43 +224,43 @@ FWS|Adobe Flash|application/x-shockwave-flash|\
 ^m|Matroska data|video/matroska|\
 ^d|DCM data|application/dicom|\
 ^t|MPEG transport stream|video/mp2t|\
-?qt|ISO Media, Apple QuickTime movie|video/quicktime|\
-?av|AVIF image|image/avif|\
-?ic|HEIC image|image/heic|\
-?vc|HEIC image|image/heic-sequence|\
-?mi|HEIC image|image/heif|\
-?ms|HEIC image|image/heif-sequence|\
-?cr|X CANON CR3 image data|image/x-canon-cr3|\
-?M4|MPEG-4 audio|audio/x-m4a|\
-?MV|MPEG-4 video|video/x-m4v|\
-?mp|MP4 audio|audio/mp4|\
-?mv|MP4 video|video/mp4|\
+?qt  ,qt \0|ISO Media, Apple QuickTime movie|video/quicktime|\
+?avif,avis|AVIF image|image/avif|\
+?heic,heix|HEIC image|image/heic|\
+?hevc,hevx|HEIC image|image/heic-sequence|\
+?mif1|HEIC image|image/heif|\
+?msf1|HEIC image|image/heif-sequence|\
+?crx ,crx\0|X CANON CR3 image data|image/x-canon-cr3|\
+?M4A ,M4A\0|MPEG-4 audio|audio/x-m4a|\
+?M4V ,M4V\0,M4VH,M4VP|MPEG-4 video|video/x-m4v|\
+?F4A ,F4A\0,F4B ,F4B\0,M4B ,M4B\0|MP4 audio|audio/mp4|\
+?F4V ,F4V\0,F4P ,F4P\0,M4P ,M4P\0|MP4 video|video/mp4|\
+?3g2|3GPP2 multimedia|video/3gpp2|\
 ?3g|3GPP multimedia|video/3gpp|\
-?32|3GPP2 multimedia|video/3gpp2|\
-?is|ISO Media, MPEG-4|video/mp4|\
-?j2|JP2 image data|image/jp2|\
-?jx|JPX image data|image/jpx|\
-?jm|JPM image data|image/jpm|\
-?mj|MJ2 image data|image/mj2|\
-?c2|X CANON CR2 image data|image/x-canon-cr2|\
-?ti|TIFF image data|image/tiff|\
-?m1|MPEG video|video/MP1S|\
-?m2|MPEG video|video/MP2P|\
-?mg|MPEG video|video/mpeg|\
+?|ISO Media, MPEG-4|video/mp4|\
++jp2 |JP2 image data|image/jp2|\
++jpx |JPX image data|image/jpx|\
++jpm |JPM image data|image/jpm|\
++mjp2|MJ2 image data|image/mj2|\
+:c2|X CANON CR2 image data|image/x-canon-cr2|\
+:ti|TIFF image data|image/tiff|\
+:m1|MPEG video|video/MP1S|\
+:m2|MPEG video|video/MP2P|\
+:mg|MPEG video|video/mpeg|\
 A|AAC audio|audio/aac|\
 @AVI|RIFF (little-endian) data, AVI|video/vnd.avi|\
 @WAVE|RIFF (little-endian) data, WAVE audio|audio/wav|\
 @WEBP|WebP image data|image/webp|\
 I|Audio file with ID3|audio/mpeg|\
 m|MPEG audio|audio/mpeg|\
-\xff\x0a|JPEG XL image|image/jxl|\
+=\xff\x0a,\0\0\0\x0cJXL \r\n\x87\n|JPEG XL image|image/jxl|\
 \xfe|Mach-O binary|application/x-mach-binary|\
 \xca|Java class file|application/java-vm|\
 MThd|MIDI audio|audio/midi|\
 %!|PostScript|application/postscript|\
-Rar!\x1a\x07|RAR archive data|application/x-rar-compressed|\
+=Rar!\x1a\x07\0,Rar!\x1a\x07\x01|RAR archive data|application/x-rar-compressed|\
 SQLi|SQLite 3.x database|application/x-sqlite3|\
-\xfd7zXZ|XZ compressed data|application/x-xz|\
+\xfd7zXZ\0|XZ compressed data|application/x-xz|\
 u|POSIX tar archive|application/x-tar|\
 *\0\x01\0\0\0|TrueType Font|font/ttf|\
 *\0\0\x01\0|MS Windows icon resource|image/x-icon|\
@@ -388,34 +390,10 @@ impl Scan {
     }
 }
 
-// Select the matching ? row for containers that share a signature.
+// Select the matching : row for containers that share a signature.
 fn container(scan: &Scan, tar: bool) -> Option<&'static [u8; 2]> {
     let d = &scan.head;
     let atom = d.get(4..8)?;
-    if atom == b"ftyp" && d[8] & 0x60 != 0 {
-        return Some(match d.get(8..12)? {
-            b"avif" | b"avis" => b"av",
-            b"heic" | b"heix" => b"ic",
-            b"hevc" | b"hevx" => b"vc",
-            b"mif1" => b"mi", b"msf1" => b"ms",
-            b"crx " | b"crx\0" => b"cr",
-            b"qt  " | b"qt \0" => b"qt",
-            b"M4A " | b"M4A\0" => b"M4",
-            b"M4V " | b"M4V\0" | b"M4VH" | b"M4VP" => b"MV",
-            [b'F', b'4', b'A' | b'B', 0 | 32] | [b'M', b'4', b'B', 0 | 32] => b"mp",
-            [b'F', b'4', b'V' | b'P', 0 | 32] | [b'M', b'4', b'P', 0 | 32] => b"mv",
-            [b'3', b'g', b'2', _] => b"32",
-            [b'3', b'g', ..] => b"3g",
-            _ => b"is",
-        });
-    }
-    if matches!(atom, b"moov" | b"mdat" | b"free" | b"wide") { return Some(b"qt"); }
-    if d.starts_with(b"\0\0\0\x0cjP  \r\n\x87\n") {
-        return match d.get(20..24)? {
-            b"jp2 " => Some(b"j2"), b"jpx " => Some(b"jx"),
-            b"jpm " => Some(b"jm"), b"mjp2" => Some(b"mj"), _ => None,
-        };
-    }
     if !scan.bom && !tar && d.starts_with(b"\0\0\x01") {
         return match d[3] {
             0xba if d[4] & 0xf1 == 0x21 => Some(b"m1"),
@@ -481,6 +459,14 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
         _ => 0,
     };
     let tar = data.get(257..262) == Some(b"ustar") && matches!(data[262], 0 | 32);
+    let ogg = data.starts_with(b"OggS") && scan.header_len >= 36;
+    let riff = data.starts_with(b"RIFF");
+    let jp2 = data.starts_with(b"\0\0\0\x0cjP  \r\n\x87\n");
+    let brand = match &data[4..8] {
+        b"ftyp" if data[8] & 0x60 != 0 => data.get(8..12),
+        b"moov" | b"mdat" | b"free" | b"wide" => Some(b"qt  ".as_slice()),
+        _ => None,
+    };
     let subtype = container(scan, tar);
     let png = data.starts_with(b"\x89PNG\r\n\x1a\n") && data[8] < 128;
     let fat = data.starts_with(b"\xca\xfe\xba\xbe");
@@ -491,35 +477,30 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
         let (&tag, rest) = key.split_first()?;
         let found = match tag {
             b'.' => path.get(path.len().saturating_sub(key.len())..).is_some_and(|s| s.eq_ignore_ascii_case(key)),
-            b'<' if key == b"<html" => markup.get(..5)?.eq_ignore_ascii_case(key),
+            b'<' if key == b"<html" => markup[..5].eq_ignore_ascii_case(key),
             b'<' => markup.starts_with(key),
             b'*' => !scan.bom && data.starts_with(rest),
-            b'w' => data.starts_with(key) && matches!(data.get(4..8), Some(b"\0\x01\0\0" | b"OTTO")),
-            0x1f if rest.is_empty() => matches!(data, [0x1f, 0x9d | 0xa0, ..]),
-            b'M' if key == b"MSCF" => data.starts_with(key) || data.starts_with(b"ISc("),
-            0xd4 => data.starts_with(key) || data.starts_with(b"\xa1\xb2\xc3\xd4"),
-            0xc5 => data.starts_with(key) || (data.starts_with(b"%!PS-Adobe-") && data.get(14..20) == Some(b" EPSF-")),
+            0xc5 => data.starts_with(key) || (data.starts_with(b"%!PS-Adobe-") && &data[14..20] == b" EPSF-"),
             b'!' => scan.header_len >= 21 && data.starts_with(b"!<arch>")
-                && (rest == b"ar" || data.get(8..21) == Some(b"debian-binary")),
-            b'W' => data.starts_with(key) && matches!(data[6], 0 | 9 | 10 | 13 | 32),
-            b'=' => data.starts_with(rest),
+                && (rest == b"ar" || &data[8..21] == b"debian-binary"),
+            b'=' | b'?' => {
+                let bytes = if tag == b'=' { data.as_slice() }
+                    else if let Some(brand) = brand { brand } else { continue };
+                rest.split(|&b| b == b',').any(|sig| bytes.starts_with(sig))
+            }
             b'^' => rest.first() == Some(&offset),
-            b'&' => data.starts_with(b"OggS") && scan.header_len >= 36 && data.get(28..36)?.starts_with(rest),
-            b'M' if key == b"MPCK" => data.starts_with(key) || data.starts_with(b"MP+"),
-            b'F' if key == b"FWS" => data.starts_with(key) || data.starts_with(b"CWS"),
+            b'&' => ogg && data[28..36].starts_with(rest),
             0x30 => data.starts_with(key) && (scan.header_len < 55 || data.get(16..24) != Some(&[0; 8])),
-            b'?' => subtype.is_some_and(|id| id == rest),
-            b'@' => data.starts_with(b"RIFF") && data.get(8..)?.starts_with(rest),
+            b'+' => jp2 && &data[20..24] == rest,
+            b':' => subtype.is_some_and(|id| id == rest),
+            b'@' => riff && data[8..].starts_with(rest),
             b'u' => tar && !data.starts_with(b"<?xml "),
-            0xff if key == b"\xff\x0a" => data.starts_with(key) || data.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n"),
-            0xfd => data.starts_with(key) && data[5] == 0,
             0x89 => png && (data.get(8..16) == Some(b"\0\0\0\rIHDR")
                 || matches!(data.get(12..16), Some(b"IDAT" | b"CgBI"))),
-            b'a' if key == b"acTL" => png && data.get(12..16) == Some(key),
+            b'a' => png && data.get(12..16) == Some(key),
             0xca => fat && (data[6] != 0 || data[7] > 30),
             0xfe => matches!(data, [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..] | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..])
                 || (fat && matches!(data, [_, _, _, _, 0, 0, 0, 1..=30, ..])),
-            b'R' if key.starts_with(b"Rar") => data.starts_with(key) && data[6] <= 1,
             b'P' if rest.is_empty() => matches!(data, [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..]),
             b'A' | b'm' if rest.is_empty() => audio == tag,
             b'I' if rest.is_empty() => audio == tag || scan.skip != 0,
