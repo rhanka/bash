@@ -1,0 +1,101 @@
+{
+  "id": "l9c-s6/06-file-magic-c",
+  "title": "audio, RIFF, document and database signatures",
+  "tags": [
+    "l9c-s6",
+    "file"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/id3short.dat": "ID3",
+    "/home/user/id3.dat": "ID3.......",
+    "/home/user/mp3fb.dat": {
+      "base64": "//uQAA=="
+    },
+    "/home/user/mp3f1.dat": {
+      "base64": "//EAAA=="
+    },
+    "/home/user/mp3fe.dat": {
+      "base64": "//4="
+    },
+    "/home/user/mp3e0.dat": {
+      "base64": "/+AAAA=="
+    },
+    "/home/user/mp4.dat": {
+      "base64": "AAAAAGZ0eXBpc29tAAAAAA=="
+    },
+    "/home/user/mid.dat": {
+      "base64": "TVRoZAAAAAYAAAAB"
+    },
+    "/home/user/wav.dat": {
+      "base64": "UklGRiQAAABXQVZF"
+    },
+    "/home/user/webp.dat": {
+      "base64": "UklGRgAAAABXRUJQAAAAAA=="
+    },
+    "/home/user/riffavi.dat": {
+      "base64": "UklGRgAAAABBVkkg"
+    },
+    "/home/user/ps.dat": "%!PS-Adobe-3.0\n",
+    "/home/user/rtf.dat": "{\\rtf1 hello\n",
+    "/home/user/sqlite.dat": {
+      "base64": "U1FMaXRlIGZvcm1hdCAzAAAAAA=="
+    },
+    "/home/user/html.dat": "<!DOCTYPE html>\n<html>\n",
+    "/home/user/html2.dat": "<html>\n<body>\n",
+    "/home/user/xml.dat": "<?xml version=\"1.0\"?>\n<root/>\n"
+  },
+  "steps": [
+    {
+      "script": "file id3short.dat"
+    },
+    {
+      "script": "file id3.dat"
+    },
+    {
+      "script": "file mp3fb.dat"
+    },
+    {
+      "script": "file mp3f1.dat"
+    },
+    {
+      "script": "file mp3fe.dat"
+    },
+    {
+      "script": "file mp3e0.dat"
+    },
+    {
+      "script": "file mp4.dat"
+    },
+    {
+      "script": "file mid.dat"
+    },
+    {
+      "script": "file wav.dat"
+    },
+    {
+      "script": "file webp.dat"
+    },
+    {
+      "script": "file riffavi.dat"
+    },
+    {
+      "script": "file ps.dat"
+    },
+    {
+      "script": "file rtf.dat"
+    },
+    {
+      "script": "file sqlite.dat"
+    },
+    {
+      "script": "file html.dat"
+    },
+    {
+      "script": "file html2.dat"
+    },
+    {
+      "script": "file xml.dat"
+    }
+  ]
+}
