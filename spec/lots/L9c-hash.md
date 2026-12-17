@@ -76,7 +76,9 @@ operand reads standard input.
 ### 4.1 Line grammar
 
 Each line is matched against `^([0-9a-fA-F]+)\s+\*?(.+)$` — hex run, one **whitespace run**, one
-optional `*`, then the name:
+optional `*`, then the name. Split lists on LF. The separator uses JavaScript whitespace,
+including U+FEFF and excluding U+0085 and U+200B. A CR, U+2028 or U+2029 in the name
+invalidates the line, including a trailing CR from CRLF. All three can occur in the separator.
 
 - A line that does not match is **skipped silently** (comment lines, blank lines, prose, a leading
   space, a hex word with no separator after it). No diagnostic, no count, and a check file with no

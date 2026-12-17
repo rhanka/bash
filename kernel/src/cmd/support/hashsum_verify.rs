@@ -2,7 +2,7 @@
 //! file, digest it and print the verdict. A named file that cannot be read is a failed line, never a
 //! fatal error, and the reference keeps walking the list.
 use super::hashsum_digest::{feed, Feed, Hasher};
-use super::hashsum_line::{hex_eq, parse_line};
+use super::hashsum_line::parse_line;
 use crate::cmd::{CmdCtx, CmdPoll, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::Fail;
 use crate::fs::Code;
@@ -64,7 +64,7 @@ impl Verify {
                         let mut hex = [0u8; 64];
                         let hn = done.hex(&mut hex);
                         self.hasher = Some(Hasher::new(alg));
-                        if hex_eq(&hex, hn, line.get(..hex_end).unwrap_or(b"")) {
+                        if hex.get(..hn).is_some_and(|h| h.eq_ignore_ascii_case(line.get(..hex_end).unwrap_or(b""))) {
                             b": OK\n"
                         } else {
                             b": FAILED\n"
