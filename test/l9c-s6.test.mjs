@@ -82,7 +82,7 @@ test("file scans text across chunk boundaries and resets its classifier per path
     "/exact": "a".repeat(1024),
     "/code.js": "#!/usr/bin/env sh -e\n",
     "/empty.rs": "",
-    "/plain.zip": "\0\x01",
+    "/plain.zip": "\0\x01\x02\x03",
   };
   const { bash } = probe({ files }, true);
   const result = await bash.exec("file -b crlf exact code.js empty.rs plain.zip");
@@ -91,13 +91,13 @@ test("file scans text across chunk boundaries and resets its classifier per path
     "POSIX shell script, ASCII text executable\nempty\nASCII text\n"]);
 });
 
-test("file requires IHDR in the right position and keeps short prefixes safe", async () => {
+test("file recognizes IHDR and IDAT after a PNG length of 13 and rejects partial headers", async () => {
   const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
-  const files = { "/png": png, "/wrong": Buffer.concat([png.subarray(0, 12), Buffer.from("IDAT")]) };
+  const files = { "/png": png, "/idat": Buffer.concat([png.subarray(0, 12), Buffer.from("IDAT")]) };
   for (let i = 0; i < png.length; i++) files["/p" + i] = png.subarray(0, i);
-  const script = "file -bi png wrong " + Array.from({ length: png.length }, (_, i) => "p" + i).join(" ");
+  const script = "file -bi png idat " + Array.from({ length: png.length }, (_, i) => "p" + i).join(" ");
   const result = await new Bash({ cwd: "/", files }).exec(script);
-  assert.equal(result.stdout, "image/png\ntext/plain; charset=utf-8\ninode/x-empty\n" +
+  assert.equal(result.stdout, "image/png\nimage/png\ninode/x-empty\n" +
     "text/plain; charset=utf-8\n".repeat(15));
 });
 

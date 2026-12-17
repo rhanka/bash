@@ -154,30 +154,29 @@ const TYPES: &[u8] = b"\
 BM|PC bitmap|image/bmp|\
 BZh|bzip2 compressed data|application/x-bzip2|\
 \x7fELF|ELF executable|application/x-elf|\
-GIF8|GIF image data|image/gif|\
+GIF|GIF image data|image/gif|\
 \x1f\x8b\x08|gzip compressed data|application/gzip|\
 \xff\xd8\xff|JPEG image data|image/jpeg|\
 %PDF|PDF document|application/pdf|\
-\x89PNG\r\n\x1a\n|PNG image data|image/png|\
+\x89PNG\r\n\x1a\n\0\0\0\r|PNG image data|image/png|\
 \0asm|WebAssembly (wasm) binary module|application/wasm|\
-PK\x03\x04|Zip archive data|application/zip|\
-PK\x05\x06|Zip archive data|application/zip|\
+PK|Zip archive data|application/zip|\
 MZ|PE32 executable|application/x-msdownload|\
 7z\xbc\xaf\x27\x1c|7-zip archive data|application/x-7z-compressed|\
 \xff\xf1|AAC audio|audio/aac|\
-@AVI |RIFF (little-endian) data, AVI|video/vnd.avi|\
+@AVI|RIFF (little-endian) data, AVI|video/vnd.avi|\
 @WAVE|RIFF (little-endian) data, WAVE audio|audio/wav|\
 @WEBP|WebP image data|image/webp|\
 ID3|Audio file with ID3|audio/mpeg|\
 \xff\xfb|Audio file with ID3|audio/mpeg|\
 \xff\x0a|JPEG XL image|image/jxl|\
-\xfe\xed\xfa\xcf|Mach-O binary|application/x-mach-binary|\
+\xfe|Mach-O binary|application/x-mach-binary|\
 MThd|MIDI audio|audio/midi|\
-%!PS|PostScript|application/postscript|\
+%!|PostScript|application/postscript|\
 Rar!\x1a\x07|RAR archive data|application/x-rar-compressed|\
-SQLite format 3\0|SQLite 3.x database|application/x-sqlite3|\
+SQLite|SQLite 3.x database|application/x-sqlite3|\
+\xfd7zXZ|XZ compressed data|application/x-xz|\
 ustar|POSIX tar archive|application/x-tar|\
-\xfd7zXZ\0|XZ compressed data|application/x-xz|\
 #bash|Bourne-Again shell script, ASCII text executable|text/x-shellscript|\
 #sh|POSIX shell script, ASCII text executable|text/x-shellscript|\
 #node|JavaScript script, ASCII text executable|text/javascript|\
@@ -219,9 +218,12 @@ fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<&'static [u8]> {
         let media = fields.next()?;
         let found = match key {
             [b'.', ..] => path.ends_with(key),
-            [b'@', kind @ ..] => data.starts_with(b"RIFF") && data.get(8..12) == Some(kind),
-            b"ustar" => data.get(257..262) == Some(key),
-            [0x89, ..] => data.starts_with(key) && data.get(12..16) == Some(b"IHDR"),
+            [b'@', kind @ ..] => data.starts_with(b"RIFF") && data.get(8..).is_some_and(|s| s.starts_with(kind)),
+            b"ustar" => data.get(257..262) == Some(key) && matches!(data.get(262), None | Some(0 | b' ')),
+            [0xfd, ..] => data.starts_with(key) && matches!(data.get(5), None | Some(0)),
+            [0x89, ..] => data.starts_with(key) && matches!(data.get(12..16), Some(b"IHDR" | b"IDAT")),
+            [0xfe] => matches!(data, [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..] | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..]),
+            b"PK" => matches!(data, [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..]),
             b"#!" => shell.is_some(),
             [b'#', name @ ..] => shell == Some(name),
             _ => data.starts_with(key),
