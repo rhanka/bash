@@ -1,7 +1,7 @@
 # Feature — L9c S3 split
 
 ## Objective
-Implement split from L9c §5.3 and replay the five recorded S3 cases.
+Implement split from L9c §5.3 and resolve PR #230 review findings B1–B4.
 
 ## Scope / Guardrails
 - Work in tmp/plan-l3 with commits via make commit and the attribution hook.
@@ -17,7 +17,7 @@ Implement split from L9c §5.3 and replay the five recorded S3 cases.
   - `test/l9c-s3.test.mjs`
   - `test/parity/l9c-s3.test.mjs`
   - `test/registry/l9c-s3.json`
-  - `test/cases/l9c-s3/**` (unchanged from origin/spec/remaining)
+  - `test/cases/l9c-s3/**` (preserve the five pinned pairs and add oracle regressions)
 - **Forbidden Paths (must not change in this branch)**
   - Every unlisted path, including other commands, shared infrastructure, specs,
     budgets, exclusions, Makefile, manifests, workflows, hooks and LICENSE.
@@ -27,9 +27,9 @@ Implement split from L9c §5.3 and replay the five recorded S3 cases.
   - Record BRxx-EXn with rationale, impact and rollback before any exception.
 
 ## Feedback Loop
-Report size, gates and divergences to the conductor in tmp/REPORT.md.
+Report size, gates and divergences to the conductor in tmp/REPORT-fix.md.
 
 ## Plan / Todo (lot-based)
-- [ ] Measure the origin/main baseline and import the recorded pairs.
-- [ ] Implement and register split with resumable VFS writes.
-- [ ] Verify release tests, parity, build and size. Leave integration to the conductor.
+- [ ] Check option precedence, safe integer and suffix bounds against the oracle.
+- [ ] Preflight the output limit in all modes before writing.
+- [ ] Verify release tests, parity, build and size against the PR base.
