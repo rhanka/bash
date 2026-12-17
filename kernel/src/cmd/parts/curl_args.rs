@@ -184,20 +184,22 @@ impl Scanner {
                 let key = word.get(start..split).ok_or(Fail::Arguments)?;
                 let loc = if split < len { (i, split + usize::from(long)) } else { (i + 1, 0) };
                 let action = match key {
-                    b"H" | b"--header" => Argument::Action(Action::Header(loc)),
                     b"u" | b"--user" => Argument::Action(Action::User(loc)),
                     b"A" | b"--user-agent" => Argument::Action(Action::UserAgent(loc)),
                     b"e" | b"--referer" => Argument::Action(Action::Referer(loc)),
                     b"b" | b"--cookie" => Argument::Action(Action::Cookie(loc)),
                     b"d" | b"--data" => Argument::Action(Action::Data(loc)),
+                    b"X" | b"--request" => Argument::Request,
+                    b"D" | b"--dump-header" => Argument::Output(Output::DumpHeader(loc)),
+                    // Only the short forms above accept an attached value.
+                    _ if !long && end < len => return Ok(Step::Invalid((i, start))),
+                    b"H" | b"--header" => Argument::Action(Action::Header(loc)),
                     b"--data-raw" => Argument::Action(Action::Raw(loc)),
                     b"--data-binary" => Argument::Action(Action::Binary(loc)),
                     b"--data-urlencode" => Argument::Action(Action::UrlEncode(loc)),
                     b"F" | b"--form" => Argument::Action(Action::Form(loc)),
                     b"T" | b"--upload-file" => Argument::Action(Action::Upload(loc)),
-                    b"X" | b"--request" => Argument::Request,
                     b"o" | b"--output" => Argument::Output(Output::File(loc)),
-                    b"D" | b"--dump-header" => Argument::Output(Output::DumpHeader(loc)),
                     b"c" | b"--cookie-jar" => Argument::Output(Output::CookieJar(loc)),
                     b"w" | b"--write-out" => Argument::Output(Output::WriteOut(loc)),
                     b"--max-redirs" => Argument::Redirects,
@@ -473,10 +475,30 @@ mod tests {
     }
 
     #[test]
-    fn short_values_must_start_the_word() -> TRes {
-        let invalid: &[&[&[u8]]] = &[&[b"-sXPOST", b"h"], &[b"-sX", b"POST", b"h"]];
-        for args in invalid {
-            verify(probe(args, &[], |_| false)?, 1, b"", b"curl: invalid option -- 'X'\n")?;
+    fn short_value_forms() -> TRes {
+        // Each row mirrors a denied-URL probe. Only parser successes reach policy.
+        for (flag, long, value, attached) in [
+            ('X', "request", "POST", true), ('d', "data", "DATA", true),
+            ('u', "user", "user:pass", true), ('A', "user-agent", "agent", true),
+            ('e', "referer", "REF", true), ('D', "dump-header", "hdr", true),
+            ('b', "cookie", "name=val", true), ('H', "header", "X:A", false),
+            ('F', "form", "name=val", false), ('T', "upload-file", "/f", false),
+            ('o', "output", "out", false), ('c', "cookie-jar", "jar", false),
+            ('w', "write-out", "fmt", false), ('m', "max-time", "5", false),
+        ] {
+            let err = format!("curl: invalid option -- '{flag}'\n");
+            for (form, valid) in [
+                (format!("-{flag}{value}"), attached), (format!("-{flag}={value}"), attached),
+                (format!("-{flag}s"), attached), (format!("-{flag} {value}"), true),
+                (format!("-{flag} -s"), true), (format!("--{long}={value}"), true),
+                (format!("-s{flag}{value}"), false), (format!("-s{flag} {value}"), false),
+            ] {
+                let mut args: Vec<_> = form.split_ascii_whitespace().map(str::as_bytes).collect();
+                args.push(b"badurlzz");
+                let f = probe(&args, &[], |o| o.url.as_slice() == b"https://badurlzz" && !o.silent)?;
+                let (code, stderr) = if valid { (READY, "") } else { (1, err.as_str()) };
+                verify(f, code, b"", stderr.as_bytes()).map_err(|e| format!("{form}: {e}"))?;
+            }
         }
         verify(probe(&[b"-so"], &[], |_| false)?, 1, b"", b"curl: invalid option -- 'o'\n")?;
         ready(&[b"-XPOST", b"h"], |o| o.method() == b"POST")?;
@@ -579,7 +601,7 @@ mod tests {
     fn resume_large_values_and_diagnostics() -> TRes {
         let num = String::from("--max-time=") + &"0".repeat(4096) + "1.125";
         let host = vec![b'x'; 8192];
-        ready(&[b"-m2", num.as_bytes(), b"--connect-timeout=.5", b"--max-redirs", b"1", &host], |o| {
+        ready(&[b"-m", b"2", num.as_bytes(), b"--connect-timeout=.5", b"--max-redirs", b"1", &host], |o| {
             o.max_time_ms == Some(1125) && o.connect_timeout_ms == Some(500) && o.max_redirects == Some(1)
                 && o.url.strip_prefix(b"https://").is_some_and(|v| v.len() == 8192 && v.iter().all(|&b| b == b'x'))
         })?;
