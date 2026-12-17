@@ -435,4 +435,89 @@ mod tests {
             || scan(ctx, &mut dots, b"x\x001")?.len() != 1 { return Err(Fail::Input); }
         Ok(())
     }
+
+    // Decode the LF-only text fields of these two pinned fixtures. Node validates
+    // the complete JSON and the hashes, including the ordered script list.
+    fn field<'a>(row: &'a str, key: &str) -> Result<&'a str, Fail> {
+        row.split_once(key).and_then(|(_, s)| s.split_once('"')).map(|(s, _)| s).ok_or(Fail::Input)
+    }
+
+    fn probe(ctx: &mut CmdCtx<'_>, input: &[u8], pat: &[u8], flags: &[u8], row: &str)
+        -> Result<(), Fail>
+    {
+        let policy = Policy {
+            ignore_case: if flags.contains(&b'i') { Some(true) }
+                else if flags.contains(&b's') { Some(false) } else { None },
+            whole_line: flags.contains(&b'x'), whole_word: flags.contains(&b'w'),
+            fixed: flags.contains(&b'F'), multiline: flags.contains(&b'U'),
+        };
+        let mut m = Matcher::new(policy, ctx.live_budget());
+        let mut out = KBytes::new_in(ctx.live_budget());
+        let mut err = KBytes::new_in(ctx.live_budget());
+        let mut status = b'1';
+        if !m.push(ctx, pat)? {
+            status = b'2';
+            err.try_extend_from_slice(b"rg: invalid regex: ")?;
+            err.try_extend_from_slice(pat)?;
+            err.try_push(b'\n')?;
+        } else {
+            if flags.contains(&b'e') && !m.push(ctx, b"food")? { return Err(Fail::Input); }
+            let body = input.strip_suffix(b"\n").ok_or(Fail::Input)?;
+            for line in body.split(|&c| !policy.multiline && c == b'\n') {
+                let hits = scan(ctx, &mut m, line)?;
+                if !hits.selected(flags.contains(&b'v')) { continue; }
+                status = b'0';
+                if policy.multiline || flags.contains(&b'o') {
+                    for i in 0..hits.len() {
+                        let s = hits.span(i).ok_or(Fail::Input)?;
+                        out.try_extend_from_slice(line.get(s.start..s.end).ok_or(Fail::Input)?)?;
+                        out.try_push(b'\n')?;
+                    }
+                } else {
+                    if flags.contains(&b'r') {
+                        out.try_extend_from_slice(&replace(ctx, &hits, line, b"x$1")?)?;
+                    } else {
+                        out.try_extend_from_slice(line)?;
+                    }
+                    out.try_push(b'\n')?;
+                }
+            }
+        }
+        if row.as_bytes().first() != Some(&status)
+            || field(row, "\"stdout\": \"")?.replace("\\n", "\n").as_bytes() != &*out
+            || field(row, "\"stderr\": \"")?.replace("\\n", "\n").as_bytes() != &*err {
+            return Err(Fail::Output);
+        }
+        Ok(())
+    }
+
+    fn replay(case: &str, snap: &str, probes: &[(&[u8], &[u8])]) -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let input = field(case, "\"/src/a.js\":\"")?.replace("\\n", "\n");
+        let mut rows = snap.split("\"exitCode\": ").skip(1);
+        for &(pat, flags) in probes {
+            probe(ctx, input.as_bytes(), pat, flags, rows.next().ok_or(Fail::Input)?)?;
+        }
+        if rows.next().is_some() { return Err(Fail::Input); }
+        Ok(())
+    }
+
+    #[test]
+    fn oracle_03_case() -> Result<(), Fail> {
+        replay(include_str!("../../../../test/cases/l16d-s2/03-case.case.json"),
+               include_str!("../../../../test/cases/l16d-s2/03-case.snap.json"), &[
+            (b"foo", b""), (b"FOO", b""), (b"FOO", b"i"), (b"foo", b"S"),
+            (b"foo", b"s"), (b"foo", b"Sw"), (b"foo", b"x"), (b".", b"F"), (b"foo", b"v"),
+        ])
+    }
+
+    #[test]
+    fn oracle_04_pattern() -> Result<(), Fail> {
+        replay(include_str!("../../../../test/cases/l16d-s2/04-pattern.case.json"),
+               include_str!("../../../../test/cases/l16d-s2/04-pattern.snap.json"), &[
+            (b"(", b""), (b"f.o+", b""), (b"f(o+)", b"o"), (b"f(o+)", b"r"),
+            (br"nil\nfoo", b"U"), (b"^", b""), (b"foo", b"eo"),
+        ])
+    }
 }
