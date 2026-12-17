@@ -387,4 +387,83 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn ustar_boundaries_and_binary_names() -> Check {
+        let b = budget()?;
+        let mut path = [0xff; 256];
+        path[155] = b'/';
+        path[255] = b'/';
+        let mut h = sample(&b, &path, 0)?;
+        h.link = bytes_in(&[0x80; 100], &b).map_err(|_| "link")?;
+        let block = emit(&h).map_err(|_| "full width fields")?;
+        let decoded = read(&block, &b)?;
+        if decoded.name.as_slice() != path || decoded.link.as_slice() != h.link.as_slice()
+            || decoded.kind != b'5' || decoded.mode != h.mode || decoded.mtime != h.mtime
+            || &block[345..500] != &path[..155] || &block[..100] != &path[156..]
+        {
+            return Err("ustar prefix or metadata");
+        }
+        path[155] = b'a';
+        path[156] = b'/';
+        h.name = bytes_in(&path, &b).map_err(|_| "prefix")?;
+        if !matches!(emit(&h), Err(NeedsPax)) { return Err("oversize prefix"); }
+        for name in [b"".as_slice(), b"a\0b", b"a\0"] {
+            if !matches!(emit(&sample(&b, name, 0)?), Err(Invalid)) { return Err("invalid name"); }
+        }
+        h = sample(&b, b"z", 1 << 33)?;
+        if !matches!(emit(&h), Err(Invalid)) { return Err("overflowing size"); }
+        h.size -= 1;
+        let block = emit(&h).map_err(|_| "largest size")?;
+        if read(&block, &b)?.size != h.size { return Err("size narrowed"); }
+        Ok(())
+    }
+
+    #[test]
+    fn truncation_checksum_and_bad_fields() -> Check {
+        let b = budget()?;
+        let block = emit(&sample(&b, b"a", 0)?).map_err(|_| "valid block")?;
+        for n in 0..BLOCK {
+            if !matches!(parse(&block[..n], &b), Err(Invalid)) { return Err("short header"); }
+            let mut bad = block;
+            bad[n] ^= 1;
+            if !matches!(parse(&bad, &b), Err(Invalid)) { return Err("one-bit corruption"); }
+        }
+        for (at, byte) in [(2, b'b'), (100, b'8'), (124, 0), (130, b'-'), (143, b'9'), (160, b'a'), (350, 1)] {
+            let mut bad = block;
+            bad[at] = byte;
+            put_octal(checksum(&bad), &mut bad[148..154]).map_err(|_| "checksum")?;
+            if !matches!(parse(&bad, &b), Err(Invalid)) { return Err("invalid signed block"); }
+        }
+        if !matches!(parse(&[0; BLOCK], &b), Ok(None)) || !matches!(parse(&END, &b), Err(Invalid)) {
+            return Err("wrong block size or terminator");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn archive_and_memory_caps() -> Check {
+        if next_offset(512, 513, 513, 1536) != Ok(1536)
+            || next_offset(512, 513, 512, 1536) != Err(EntryLimit)
+            || next_offset(512, 513, 513, 1535) != Err(ArchiveLimit)
+            || next_offset(0, u64::MAX, u64::MAX, u64::MAX) != Err(ArchiveLimit)
+            || next_offset(usize::MAX, 1, 1, u64::MAX) != Err(ArchiveLimit)
+            || [0, 1, 511, 512, 513].map(padding) != [0, 511, 1, 0, 511]
+        {
+            return Err("offset arithmetic");
+        }
+        let b = budget()?;
+        let mut h = sample(&b, b"a", 0)?;
+        h.link = bytes_in(b"b", &b).map_err(|_| "link")?;
+        let block = emit(&h).map_err(|_| "ordinary block")?;
+        let exact = Budget::root(LimitId(42), 2).map_err(|_| "exact budget")?;
+        let short = Budget::root(LimitId(42), 1).map_err(|_| "short budget")?;
+        if !matches!(parse(&block, &exact), Ok(Some(_)))
+            || !matches!(parse(&block, &short), Err(Memory(MemError::Limit(LimitId(42)))))
+            || short.used() != 0
+        {
+            return Err("header budget or rollback");
+        }
+        Ok(())
+    }
 }
