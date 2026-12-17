@@ -2,7 +2,7 @@
 use super::y_format::Doc;
 use crate::cmd::jq_core::{json, ObjectId, QueryFail, TextId, Value};
 use crate::fiber::BYTE_CHUNK;
-use crate::mem::{Budget, KBytes, KVec, MemError};
+use crate::mem::{Budget, KBytes, KMap, KVec, MemError};
 
 type Result<T> = core::result::Result<T, QueryFail>;
 
@@ -66,13 +66,14 @@ struct Element {
     name: TextId,
     text: Text,
     children: Option<ObjectId>,
+    deepest: u64,
     attributes: KVec<(TextId, TextId)>,
 }
 
 impl Element {
     fn new(name: TextId, budget: &Budget) -> Self {
         Self {
-            name, text: Text::new(budget), children: None,
+            name, text: Text::new(budget), children: None, deepest: 0,
             attributes: KVec::new_in(budget),
         }
     }
@@ -88,19 +89,30 @@ impl Element {
 
 /// XML elements never produce arrays directly. An existing array therefore
 /// already holds earlier siblings. Replacing the first slot preserves order.
-fn attach(parent: ObjectId, key: TextId, value: Value, depth: usize, doc: &mut Doc<'_>) -> Result<()> {
+fn attach(parent: ObjectId, key: TextId, value: Value, mut deepest: u64,
+    depths: &mut KMap<ObjectId, u64>, doc: &mut Doc<'_>) -> Result<u64> {
     doc.meter.charge(1)?;
     let array = match doc.values.object_get(parent, key) {
         None => {
             doc.meter.member(false, 0)?;
-            return Ok(doc.values.try_set(parent, key, value)?);
+            if let Value::Object(id) = value {
+                depths.try_insert(id, deepest)?;
+            }
+            doc.values.try_set(parent, key, value)?;
+            return Ok(deepest);
         }
         Some(Value::Array(id)) => {
+            doc.meter.depth(deepest + 1)?;
             doc.meter.member(true, doc.values.array(id).len())?;
             id
         }
         Some(first) => {
-            doc.meter.depth(depth as u64 + 1)?;
+            // Promotion also moves every container in the first subtree
+            // one level deeper. Check both before growing the array.
+            if let Value::Object(id) = first {
+                deepest = deepest.max(depths.remove(&id).ok_or(MemError::Overflow)?);
+            }
+            doc.meter.depth(deepest + 1)?;
             doc.meter.member(true, 0)?;
             doc.meter.member(true, 1)?;
             let id = doc.values.try_array()?;
@@ -109,7 +121,8 @@ fn attach(parent: ObjectId, key: TextId, value: Value, depth: usize, doc: &mut D
             id
         }
     };
-    Ok(doc.values.try_push(array, value)?)
+    doc.values.try_push(array, value)?;
+    Ok(deepest + 1)
 }
 
 #[derive(Clone, Copy)]
@@ -138,6 +151,7 @@ pub(crate) struct XmlReader {
     token: Text,
     stack: KVec<Element>,
     root: Option<ObjectId>,
+    depths: KMap<ObjectId, u64>,
     content: Option<TextId>,
 }
 
@@ -145,7 +159,7 @@ impl XmlReader {
     pub(crate) fn new(budget: &Budget) -> Self {
         Self {
             pos: 0, state: State::Body, token: Text::new(budget),
-            stack: KVec::new_in(budget), root: None, content: None,
+            stack: KVec::new_in(budget), root: None, content: None, depths: KMap::new_in(budget),
         }
     }
 
@@ -174,7 +188,12 @@ impl XmlReader {
             self.root = Some(root);
             root
         };
-        attach(parent, element.name, value, depth + 1, doc)?;
+        let level = depth as u64 + 1 + u64::from(matches!(value, Value::Object(_)));
+        let deepest = attach(parent, element.name, value, level.max(element.deepest),
+            &mut self.depths, doc)?;
+        if let Some(frame) = self.stack.last_mut() {
+            frame.deepest = frame.deepest.max(deepest);
+        }
         self.state = State::Body;
         Ok(())
     }
@@ -510,7 +529,11 @@ mod tests {
             let deep = b"<n>".repeat(1000);
             boundary(doc, Caps { depth: 1000, ..caps }, &deep, &b"<n>".repeat(1001), "maxQueryDepth")?;
             boundary(doc, Caps { depth: 1, ..caps }, b"<a/>", b"<a x='1'/>", "maxQueryDepth")?;
-            boundary(doc, Caps { depth: 1, ..caps }, b"<a/>", b"<a/><a/>", "maxQueryDepth")
+            boundary(doc, Caps { depth: 1, ..caps }, b"<a/>", b"<a/><a/>", "maxQueryDepth")?;
+            boundary(doc, Caps { depth: 3, ..caps }, b"<a><b><c/></b></a><d/><d/>",
+                b"<a><b><c/></b></a><a/>", "maxQueryDepth")?;
+            boundary(doc, Caps { depth: 3, ..caps }, b"<a/><a/><a><b/></a>",
+                b"<a/><a/><a><b><c/></b></a>", "maxQueryDepth")
         })
     }
 
