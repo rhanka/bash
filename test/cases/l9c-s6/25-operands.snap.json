@@ -1,0 +1,117 @@
+{
+  "case": "l9c-s6/25-operands",
+  "caseHash": "1356ec32df220a971e2f3ea1592bafa80a5547e9cc74c0ae96de415ece31d507",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/p/abs": {
+      "kind": "symlink",
+      "target": "/p/abs"
+    },
+    "/p/loop": {
+      "kind": "symlink",
+      "target": "loop"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "file: unrecognized option '--'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "file: unrecognized option '--'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "file: unrecognized option '--'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "file: invalid option -- 'z'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "file: unrecognized option '--'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "f: ASCII text\n: directory\nempty: empty\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ": inode/directory\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "directory\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "loop: cannot open (No such file or directory)\nabs: cannot open (No such file or directory)\nf: ASCII text\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "loop/sub: cannot open (No such file or directory)\nf/sub: cannot open (No such file or directory)\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "cannot open\ntext/plain\n"
+    }
+  ]
+}
