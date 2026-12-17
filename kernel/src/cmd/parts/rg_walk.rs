@@ -148,6 +148,7 @@ enum Stage {
 enum Request {
     Stat,
     Resolve(Stat),
+    LinkTarget,
     List,
     Ignore,
 }
@@ -368,6 +369,20 @@ impl Walk {
 }
 
 impl Walk {
+    fn resolved(&mut self, ctx: &CmdCtx<'_>, path: &[u8], local: Option<Stat>) -> Result<(), Fail> {
+        if path.len() > BLOCK { return Err(Fail::Work); }
+        if ctx.vfs().resolve_host_mount(path).is_some() {
+            // A local mount point's metadata does not describe the host object.
+            self.pending = Some((Request::Stat, VfsAccess::stat(ctx, path, true)?));
+        } else if let Some(info) = local {
+            self.stage = Stage::Filter(0, None, Some(info));
+        } else {
+            return Ok(()); // Dangling local link.
+        }
+        self.current.as_mut().ok_or(Fail::Work)?.read = bytes_in(path, ctx.live_budget())?;
+        Ok(())
+    }
+
     fn reply(&mut self, ctx: &CmdCtx<'_>, req: Request, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match (req, reply) {
             (_, Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
@@ -383,16 +398,24 @@ impl Walk {
                     self.stage = Stage::Filter(0, None, Some(info));
                 }
             }
-            (Request::Resolve(info), Ok(VfsReply::Path(path))) => {
-                if path.len() > BLOCK { return Err(Fail::Work); }
-                self.current.as_mut().ok_or(Fail::Work)?.read = bytes_in(&path, ctx.live_budget())?;
-                if ctx.vfs().resolve_host_mount(&path).is_some() {
-                    // The local mount point's metadata does not describe the host object.
-                    self.pending = Some((Request::Stat, VfsAccess::stat(ctx, &path, true)?));
-                } else {
-                    self.stage = Stage::Filter(0, None, Some(info));
+            // A virtual mount need not have a local directory at its root. In
+            // that case a local stat cannot follow the last link into the mount.
+            (Request::Stat, Err(Code::NotFound)) => {
+                let path = &self.current.as_ref().ok_or(Fail::Work)?.read;
+                if ctx.vfs().resolve_host_mount(path).is_none()
+                    && ctx.vfs().stat_normalized(path).is_ok_and(|s| s.kind == Kind::Symlink)
+                {
+                    self.pending = Some((Request::LinkTarget, VfsAccess::read_link(ctx, path)?));
                 }
             }
+            (Request::LinkTarget, Ok(VfsReply::Path(target))) => {
+                if target.len() > BLOCK { return Err(Fail::Work); }
+                let file = self.current.as_ref().ok_or(Fail::Work)?;
+                let parent = file.read.rsplitn(2, |&b| b == b'/').nth(1).ok_or(Fail::Work)?;
+                let path = ctx.vfs().resolve(parent, &target).map_err(|_| MemError::Ceiling)?;
+                self.resolved(ctx, &path, None)?;
+            }
+            (Request::Resolve(info), Ok(VfsReply::Path(path))) => self.resolved(ctx, &path, Some(info))?,
             (Request::List, Ok(VfsReply::Entries(list))) => self.stage = Stage::Copy(list),
             (Request::Ignore, Ok(VfsReply::Bytes(data))) => {
                 self.input_left = self.input_left.checked_sub(data.len()).ok_or(Fail::Input)?;
@@ -792,14 +815,19 @@ mod tests {
         }
         let direct = b"/mnt/.gitignore=/mnt/.gitignore\n/mnt/a=/mnt/a\n/mnt/z=/mnt/z\n";
         let linked = b"linkm/.gitignore=/mnt/.gitignore\nlinkm/a=/mnt/a\nlinkm/z=/mnt/z\n";
-        for (args, expected) in [
-            ("--hidden /mnt", direct.as_slice()),
-            ("--hidden linkm", linked),
-            ("--hidden -L linkm", linked),
+        for (args, expected, local) in [
+            ("--hidden /mnt", direct.as_slice(), false),
+            ("--hidden linkm", linked, true),
+            ("--hidden -L linkm", linked, true),
+            ("--hidden linkm", linked, false),
+            ("--hidden -L linkm", linked, false),
         ] {
             let f = probe(args, &[], |v| {
-                v.op(Op::Mkdir { path: b"/mnt", recursive: true, mode: None }).map_err(|_| "dir")?;
-                v.op(Op::Symlink { source: b"/mnt", target: b"/src/linkm" }).map_err(|_| "link")?;
+                if local {
+                    v.op(Op::Mkdir { path: b"/mnt", recursive: true, mode: None }).map_err(|_| "dir")?;
+                }
+                let source: &[u8] = if local { b"/mnt" } else { b"../mnt" };
+                v.op(Op::Symlink { source, target: b"/src/linkm" }).map_err(|_| "link")?;
                 v.mount_host(b"/mnt", 7).map_err(|_| "mount")
             }, true)?;
             run_mount(f, expected)?;
