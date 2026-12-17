@@ -539,4 +539,61 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn mixed_results_share_the_output_cap() -> Test {
+        let budget = budget()?;
+        let limits = Resolved::of_profile(0);
+        let mut caps = Caps::of_limits(&limits);
+        let mut values = Values::new_in(&budget);
+        let mut meter = Meter::new(caps, &budget);
+        let root = read(br#"{"k":[{"a":1,"b":2}],"s":" x\ny\n"}"#, &mut values, &mut meter)?;
+        let args = [bytes_in(b"-I", &budget).map_err(|_| "flag")?,
+            bytes_in(b"1", &budget).map_err(|_| "indent")?];
+        let Ok(Args::Ready(options)) = Scanner::default().poll(&args, &mut meter, || false)
+            else { return Err("options") };
+        let expected = b"null\nk:\n - a: 1\n   b: 2\ns: |1\n  x\n y\n";
+        let mut csv = Csv::new(&limits);
+        caps.output = expected.len() as u64;
+        let mut meter = Meter::new(caps, &budget);
+        let mut out = KChunks::new_in(&budget);
+        let mut doc = Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv };
+        single_ticks(Value::Null, &mut doc, &mut out)?;
+        single_ticks(root, &mut doc, &mut out)?;
+        if !matches!(write(Value::Null, &mut doc, &mut out),
+            Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxOutputSize", .. })))
+            || out.chunks().flatten().ne(expected) {
+            return Err("aggregate cap");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_literal_stops_before_a_second_output_chunk() -> Test {
+        let budget = budget()?;
+        let limits = Resolved::of_profile(0);
+        let mut caps = Caps::of_limits(&limits);
+        caps.output = KChunks::CHUNK as u64;
+        let mut meter = Meter::new(caps, &budget);
+        let mut values = Values::new_in(&budget);
+        let src = "word\n".repeat(KChunks::CHUNK);
+        let id = values.try_text(src.as_bytes(), src.len() as u32).map_err(|_| "payload")?;
+        let Ok(Args::Ready(options)) = Scanner::default().poll(&[], &mut meter, || false)
+            else { return Err("defaults") };
+        let mut csv = Csv::new(&limits);
+        let mut out = KChunks::new_in(&budget);
+        let mut doc = Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv };
+        let mut writer = YamlWriter::new(Value::Text(id), &doc);
+        if !matches!(writer.poll(&mut doc, &mut out, || false), Ok(false)) || !out.is_empty() {
+            return Err("unbounded scan");
+        }
+        for _ in 0..2000 {
+            match writer.poll(&mut doc, &mut out, || false) {
+                Ok(false) => {}
+                Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxOutputSize", .. }))
+                    if out.chunk_count() == 1 && out.len() <= caps.output => return Ok(()),
+                _ => return Err("output cap"),
+            }
+        }
+        Err("stalled")
+    }
 }
