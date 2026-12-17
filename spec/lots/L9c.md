@@ -398,7 +398,7 @@ stderr, creates nothing, and exits 1:
 | `-d` (exact) | Numeric suffixes (section 5.3.2) |
 | `-l`, `-n` or `-a` + attached rest matching `^[0-9]+$` | Value from the rest (saturating decimal `u64`): 0 gives that option's failure text below quoting the rest, 1 |
 | `-l`, `-n` or `-a` (exact) | Consumes the next word as the value (even `-1`-shaped, Annex A) and reads it as a JS `Number` that must be an integer ≥ 1 (saturating): NaN, a fraction or a value ≤ 0 gives that option's failure text quoting the word, 1. With no next word: `split: invalid option -- '<letter>'`, 1 |
-| `-b` + attached rest, or `-b` (exact) with the next word | Value read by the `-b` grammar of the table below (`-b` exact with no next word: `split: invalid option -- 'b'`, `unverified` letter shape, section 9.3) |
+| `-b` + attached rest, or `-b` (exact) with the next word | Value read by the `-b` grammar of the table below; `-b` exact with no next word: `split: invalid option -- 'b'`, 1 (Annex A) |
 | `--numeric-suffixes` (exact) | As `-d` |
 | `--additional-suffix=WORD`, or `--additional-suffix` with a next word | Additional suffix (section 5.3.2); with neither: `split: unrecognized option '--additional-suffix'`, 1 |
 | Any other word starting with `--` | `split: unrecognized option '<word>'`, 1, `=value` included (`--lines=2`, `--bytes=4`, `--verbose` all fail this way) |
@@ -411,10 +411,10 @@ stderr, creates nothing, and exits 1:
 | `-n` | `split: invalid number of chunks '<word>'` (no `l/` or `r/` forms) |
 | `-a` | `split: invalid suffix length '<word>'` (no upper bound probed; 999 works, case `l9c-s3/07`) |
 
-The fractional-spelling rows of the strict-integer reading (`-l 2.5` failing), the attached-zero rows and
-the `-b` missing-value letter are `unverified` (section 9.3): every recorded row above (`abc`, `0`,
-`-1`, `2x` separate; digit and fall-through attached) is `ref`, and the builder pins the unverified rows
-by direct test under the amendment route of section 3. Modes `-l`, `-b`, `-n` share one mode variable:
+The fractional-spelling rows of the strict-integer reading (`-l 2.5` failing) and the attached-zero rows
+are `unverified` (section 9.3): every recorded row above (`abc`, `0`, `-1`, `2x` separate; digit and
+fall-through attached; missing-value letters) is `ref`, and the builder pins the unverified rows by
+direct test under the amendment route of section 3. Modes `-l`, `-b`, `-n` share one mode variable:
 the last of the three on the command line wins outright (case `l9c-s3/10`); the other two keep no effect.
 
 #### 5.3.2 Operands, pieces and writes (`ref`, cases `l9c-s3/03` to `l9c-s3/08`)
@@ -552,8 +552,7 @@ bundles scanned letter by letter. A usage error writes only to stderr, exits 1, 
   never descended, operand or entry); a directory 0 of its own. Hard links contribute per path (no
   inode de-duplication). A node's *total* is the sum over its subtree. Every printed count derives from
   a total `B` bytes: without `-h`, `max(1, ceil(B / 1024))`; with `-h`, section 5.5.3 applied to `B`
-  itself (so an empty file reads `1` plain and `0` human — case `l9c-s5/07` pins the plain rows; the
-  human zero is `unverified`, section 9.3). The walk reads each directory once with
+  itself (an empty file reads `1` plain and `0` human, Annex A). The walk reads each directory once with
   `read_dir(path, plus = true)` (`EntriesPlus`: name and `Stat` per entry) and processes entries in the
   returned order, which is byte-lexicographic by name within a directory (the VFS key order; case
   `l9c-s5/09` pins the order). Hidden entries are ordinary entries for `du` (no filter exists).
@@ -579,11 +578,12 @@ bundles scanned letter by letter. A usage error writes only to stderr, exits 1, 
   operand totals that were read successfully (each operand once, whatever `-s`/`-a` printed), formatted
   like any count — so `-c` over only a missing operand prints `1\ttotal` (the `max(1, …)` floor over a
   zero sum). The label is the word `total` in all modes.
-- **Failures.** An operand whose `stat(operand, follow = false)` fails (missing, below a file, dangling
-  link target never followed because `follow` is false — a dangling symlink operand instead *succeeds*
-  with its own size) is diagnosed `du: cannot access '<operand>': <reason>` through `fs_err::diag`
-  (verb `access`), contributes nothing, and the remaining operands still run; exit 1 if any operand
-  failed. A directory that cannot be read mid-walk is diagnosed the same way with its label and treated
+- **Failures.** Each operand is first `stat(operand, follow = true)`: when that fails (missing, a
+  dangling symlink, an operand below a file) the operand is diagnosed `du: cannot access '<operand>':
+  <reason>` through `fs_err::diag` (verb `access`) with the failure's `Code`, contributes nothing, and
+  the remaining operands still run. When it succeeds, the operand walks as a directory only when its
+  unfollowed kind is also a directory; a symlink operand (to a file or a directory) is a leaf counted at
+  its `lstat` size. Exit 1 if any operand failed. A directory that cannot be read mid-walk is diagnosed the same way with its label and treated
   as a leaf of its own size. Diagnostics print after the stdout, in operand order. Lines of completed
   operands are written as the walk proceeds (the frame is resumable per operand); a traversal-bound
   failure (section 4.3) ends the exec with no line for the operand in progress.
@@ -600,4 +600,71 @@ arithmetic on the pre-division total, then `<tenths/10>.<tenths%10><unit>`; 1280
 `2.3K`, 1048575 → `1024.0K` — the unit is chosen by magnitude before rounding, never promoted after).
 Units above `M` cannot be fixtured in a case file of sane size; their rows (same algorithm) are
 `unverified` (section 9.3).
+
+### 5.6 `file` (S6)
+
+Usage: `file [OPTION]... FILE...`. Prints one classification line per operand. With no operand it
+prints `Usage: file [-bLi] FILE...\n` to stderr and exits 1 (the only usage line of this lot; it is not
+the help text).
+
+#### 5.6.1 Word scan (`ref`, cases `l9c-s6/01`, `l9c-s6/11`)
+
+The scan permutes and short words are bundles (`file a.txt -b` is brief, Annex A; `-bi` works). A scan
+failure exits 1 with no stdout:
+
+| Word | Effect |
+|---|---|
+| `-b`, `--brief` | Suppress the `<operand>: ` prefix (and, on a failure line, the whole `cannot open (…)` tail: `file -b missing` prints `cannot open`) |
+| `-i`, `--mime`, `--mime-type` | Print the MIME string of section 5.6.3 instead of the description |
+| `-L`, `--dereference` | Follow a final symlink (section 5.6.2) |
+| Any other short letter `X` | `file: invalid option -- 'X'`, 1 |
+| Any other word starting with `--` (including `--mime-encoding` and `--mime-type=x`) | `file: unrecognized option '<word>'`, 1 |
+
+The first `--` ends the scan. `-` is an ordinary operand (a file named `-`; stdin is never read).
+
+#### 5.6.2 Per-operand pipeline (`ref`, cases `l9c-s6/09`, `l9c-s6/10`)
+
+Operands are processed in order, one line each on **stdout** (interleaved in operand order; this command
+has no stderr diagnostics after the scan). The frame buffers the whole stdout and checks its length
+before writing (section 4.1). For each operand:
+
+1. `stat(operand, follow = -L)`. On failure, the line is `<operand>: cannot open (<reason>)` with
+   `reason` from `fs_err::reason` of the `Code` (only `No such file or directory` is case-pinned), or
+   bare `cannot open` under `-b`; the operand counts as failed.
+2. A followed kind of `Symlink` (reachable only without `-L`): `read_link(operand)`; the description is
+   `symbolic link to <target bytes as stored>` and the MIME is `inode/symlink`. A dangling link
+   classifies the same way; with `-L` it failed step 1.
+3. Kind `Dir` (the empty operand resolves to the cwd directory): `directory` / `inode/directory`.
+4. Kind `File`: read the whole content with `read_all(operand, max)` where `max` is the section 5.7
+   row 4 bound (a `TooLarge` answer maps to the step-1 cannot-open line with reason `File too large` —
+   the mechanism is stated there, the text is the `fs_err` reason word). Then classify by content in
+   this order: empty (section 5.6.3), the magic table (section 5.6.4, first matching row), the shebang
+   rule (section 5.6.5), else text (section 5.6.3).
+
+Exit is 1 when any operand produced a cannot-open line, else 0. The line is `<operand>: <text>\n`, or
+`<text>\n` under `-b`; `<operand>` is the word as typed.
+
+#### 5.6.3 Text and empty classification (`ref`, case `l9c-s6/03`)
+
+An empty content is `empty` / `inode/x-empty`. Otherwise, when no magic row and no shebang matches: if
+any byte of the whole content is ≥ 128 the base text is `UTF-8 Unicode text` with MIME
+`text/plain; charset=utf-8`, else `ASCII text` with MIME `text/plain` (validity of UTF-8 is never
+checked — a lone `0xff` byte reads UTF-8, and the 5001st byte decides, case `l9c-s6/03`). The
+description gains `, with CRLF line terminators` when the content contains `\r\n`, else `, with CR line
+terminators` when it contains `\r`; the MIME never changes. No other suffix exists (no "no line
+terminators" form).
+
+#### 5.6.5 Shebang classification (`ref`, case `l9c-s6/07`)
+
+When the content starts with `#!`, the interpreter is read from the first line: skip `#!`, skip leading
+spaces and tabs, take the first whitespace-delimited token, and take its last `/`-component as the
+interpreter word. When that word is exactly `env`, skip following tokens that start with `-` or contain
+`=` and take the next token's last component instead (no such token: the generic row). Matching, in
+order: starts with `python` → `Python script` / `text/x-python`; starts with `node` or equals `deno` →
+`JavaScript script` / `text/javascript`; starts with `ruby` → `Ruby script` / `text/x-ruby`; starts
+with `perl` → `Perl script` / `text/x-perl`; starts with `bash` → `Bourne-Again shell script` /
+`text/x-shellscript`; ends with `sh` → `POSIX shell script` / `text/x-shellscript`; otherwise generic.
+Every shebang description appends `, ASCII text executable` (the mode of the file is never consulted:
+a script-shaped file at mode `0o644` and an executable plain text file both keep their content's
+reading). The generic row is `script, ASCII text executable` / `text/plain` (`php` and `awk` land here).
 
