@@ -385,4 +385,75 @@ mod tests {
         file(&f, b"/a", Some(b"source"))
     }
 
+    #[test]
+    fn long_operand_resumes_and_missing_parent_fails() -> TRes {
+        let name = "x".repeat(12_000);
+        let mut f = fiber_with(0, &[], |v| wf(v, ["/", &name].concat().as_bytes(), b"x"))?;
+        let frame = probe(&f, &["gunzip ", &name].concat(), b"")?;
+        let (code, _, _, yields) = run_frame(&mut f, frame, 1)?;
+        let mut err = Vec::new();
+        f.drain_output(true, 65536, |p| err.extend_from_slice(p));
+        let expected = ["gunzip: ", &name, ": unknown suffix -- ignored\n"].concat();
+        chk(code == 1 && yields >= 4 && err == expected.as_bytes(), "suffix report")?;
+        run(&f, "gzip missing/f", b"x", 1, b"gzip: missing/f: No such file or directory\n")?;
+        file(&f, b"/missing/f.gz", None)
+    }
+
+    struct Reply(Option<Code>);
+    impl<'a> BatchList<'a, BatchResult<'a>> for Reply {
+        fn len(&self) -> usize { 1 }
+        fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
+            (i == 0).then(|| match self.0 {
+                Some(c) => Err((c, b"".as_slice())),
+                None => Ok(BatchOk::None),
+            })
+        }
+    }
+
+    #[test]
+    fn mounted_writes_resume_before_unlink() -> TRes {
+        // At each host boundary either acknowledge, fail, or cancel the operation.
+        for stop in [0, 1, 2, 3, 4, 5] {
+            let mut f = fiber_with(G_HOST_FS, &[], |v| v.mount_host(b"/m", 1))?;
+            let input = [0xab; BYTE_CHUNK + 1];
+            let frame = probe(&f, "gzip /m/a", &input)?;
+            f.active = Some(dyn_frame(KBox::try_new_in(frame, f.live_budget()).map_err(|_| "box")?));
+            let mut step = f.run(1);
+            let mut calls = 0;
+            loop {
+                match step {
+                    Step::OutOfFuel => step = f.run(1),
+                    Step::Done(r) => {
+                        chk((calls, r.exit) == if stop == 0 { (4, 0) } else { (stop, 1) }, "host status")?;
+                        break;
+                    }
+                    Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                        calls += 1;
+                        match (calls, ops.as_slice()) {
+                            (1, [BatchOp::CreateExclusive { path, mode: 0o644, directory: false }]) =>
+                                chk(path.as_slice() == b"/a.gz", "claim")?,
+                            (2 | 3, [BatchOp::WriteFile { path, data, offset, truncate, .. }]) => {
+                                let first = calls == 2;
+                                let bytes = if first { BYTE_CHUNK } else { 1 };
+                                chk(path.as_slice() == b"/a.gz" && data.len() == bytes
+                                    && data.iter().all(|b| *b == 0xab) && *truncate == first
+                                    && *offset == first.then_some(0), "chunk")?;
+                            }
+                            (4, [BatchOp::Remove { path, recursive: false, force: false }]) =>
+                                chk(path.as_slice() == b"/a", "unlink")?,
+                            _ => return Err("unexpected VFS operation".into()),
+                        }
+                        if stop == 5 && calls == 3 {
+                            chk(f.cancel(CancelReason::Aborted).status == Status::Aborted, "cancel")?;
+                            break;
+                        }
+                        let reply = Reply((calls == stop).then_some(Code::Permission));
+                        step = f.resume(epoch, Outcome::Fs(&reply)).map_err(|_| "resume")?;
+                    }
+                    _ => return Err("unexpected host call".into()),
+                }
+            }
+        }
+        Ok(())
+    }
 }
