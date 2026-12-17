@@ -185,6 +185,30 @@ fn basename(display: &[u8]) -> &[u8] {
     }
 }
 
+/// `%h`: the display path up to its last slash, or `.` when there is none (§5.2).
+fn dirname(display: &[u8]) -> &[u8] {
+    match display.iter().rposition(|&c| c == b'/') {
+        Some(i) if i > 0 => display.get(..i).unwrap_or(b"."),
+        _ => b".",
+    }
+}
+
+/// Writes `v` in `base` (10 or 8) at the tail of `buf` and returns the digits written (§5.2).
+fn digits(buf: &mut [u8], mut v: u64, base: u64) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i = i.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(i) {
+            *slot = b'0' + (v % base) as u8;
+        }
+        v /= base;
+        if v == 0 || i == 0 {
+            break;
+        }
+    }
+    buf.get(i..).unwrap_or(b"0")
+}
+
 /// The `%` directive of one `-printf` format (§5.2): `at` is the index of the marker, `end` the
 /// index just past the conversion byte, and `suffix` the `%T` letter (0 when none follows).
 struct Field {
@@ -1740,13 +1764,16 @@ impl Find {
         Ok(())
     }
 
-    /// Writes one parsed directive (§5.2): a path conversion takes its value from the entry, and
-    /// a lone `%%` is the marker itself.
+    /// Writes one parsed directive (§5.2): a path or depth conversion takes its value from the
+    /// entry, and a lone `%%` is the marker itself.
     fn field(&self, ctx: &mut CmdCtx<'_>, f: &Field, display: &[u8]) -> Result<(), Fail> {
+        let mut nb = [0u8; 24];
         match f.conv {
             b'p' => ctx.stdout(display),
             b'f' => ctx.stdout(basename(display)),
+            b'h' => ctx.stdout(dirname(display)),
             b'P' => ctx.stdout(self.rel(display)),
+            b'd' => ctx.stdout(digits(&mut nb, u64::from(tag_depth(self.pending_tag)), 10)),
             b'%' if !f.digits && f.prec < 0 => ctx.stdout(b"%"),
             _ => Ok(()),
         }
