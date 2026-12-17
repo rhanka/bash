@@ -17,15 +17,15 @@ test("rg resumes pattern and source reads, then decodes before testing for NUL",
   const text = "x".repeat(9000) + "Foo\ntail";
   const shell = new Bash({ cwd: "/src", [INTERNAL]: tiny, files: {
     "/src/pat": lazy("pat", "foo\ntail\n"),
-    "/src/data": lazy("data", gzipSync(text)),
-    "/src/nul": lazy("nul", gzipSync(text + "\0")),
+    "/src/data.gz": lazy("data", gzipSync(text)),
+    "/src/nul.gz": lazy("nul", gzipSync("\0" + text)),
   } });
   const list = await shell.exec("rg --files");
-  assert.deepEqual([list.stdout, seen], ["data\nnul\npat\n", []]);
-  const r = await shell.exec("rg -z -f pat -o data nul");
-  assert.deepEqual([r.exitCode, r.stderr, r.stdout], [0, "", "data:1:Foo\ndata:2:tail\n"]);
+  assert.deepEqual([list.stdout, seen], ["data.gz\nnul.gz\npat\n", []]);
+  const r = await shell.exec("rg -z -f pat -o data.gz nul.gz");
+  assert.deepEqual([r.exitCode, r.stderr, r.stdout], [0, "", "data.gz:1:Foo\ndata.gz:2:tail\n"]);
   assert.deepEqual(seen, ["pat", "data", "nul"]);
-  assert.equal((await shell.exec("rg -zuuu -o foo nul")).stdout, "Foo\n");
+  assert.equal((await shell.exec("rg -zuuu -o foo nul.gz")).stdout, "Foo\n");
 });
 
 test("rg archive caps include the exact boundary and accumulate across files", async () => {
@@ -35,10 +35,10 @@ test("rg archive caps include the exact boundary and accumulate across files", a
     ["maxArchiveEntries", 2], ["maxArchiveCompressedBytes", zip.length * 2],
   ]) {
     for (const delta of [0, -1]) {
-      const shell = new Bash({ cwd: "/", files: { "/a": zip, "/b": zip },
+      const shell = new Bash({ cwd: "/", files: { "/a.gz": zip, "/b.gz": zip },
         executionLimits: { [key]: limit + delta } });
-      const r = await shell.exec("rg -z foo a b");
-      assert.deepEqual([r.exitCode, r.stdout], delta ? [126, ""] : [0, "a:1:foo\nb:1:foo\n"], key + r.stderr);
+      const r = await shell.exec("rg -z foo a.gz b.gz");
+      assert.deepEqual([r.exitCode, r.stdout], delta ? [126, ""] : [0, "a.gz:1:foo\nb.gz:1:foo\n"], key + r.stderr);
     }
   }
 });
@@ -117,4 +117,38 @@ test("rg separates stdin patterns from stdin searches and reports failed pattern
   }
   const r = await shell.exec("rg -f missing f");
   assert.deepEqual([r.exitCode, r.stdout, r.stderr], [2, "", "rg: missing: No such file or directory\n"]);
+});
+
+test("rg tests the first 8192 UTF-16 units and counts the full file under tiny fuel", async () => {
+  // The emoji crosses the first copy boundary and shifts the NUL within its chunk.
+  const prefix = "x".repeat(255) + "🍇";
+  for (const offset of [8191, 8192]) {
+    const text = prefix.padEnd(offset - 1, "é") + "\n\0foo\n";
+    const hit = offset === 8192;
+    const shell = new Bash({ cwd: "/", [INTERNAL]: tiny, files: {
+      "/f": text, "/nul": "a\0foo\n", "/t": "foo\n",
+    } });
+    const r = await shell.exec("rg foo f");
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr], hit ? [0, "\0foo\n", ""] : [1, "", ""]);
+    const result = await shell.exec("rg --json foo f nul t");
+    assert.equal(result.exitCode, 0, result.stderr);
+    const events = result.stdout.trimEnd().split("\n").map(line => JSON.parse(line));
+    const lines = events.filter(e => e.type === "match").map(e => e.data.lines.text);
+    assert.deepEqual(lines, hit ? ["\0foo\n", "foo\n"] : ["foo\n"]);
+    const { searches, searches_with_match, bytes_searched, matches } = events.at(-1).data.stats;
+    assert.deepEqual([searches, searches_with_match, bytes_searched, matches],
+      [3, 1 + Number(hit), text.length + 10, 1 + Number(hit)]);
+  }
+});
+
+test("rg suppresses all match events for binary files but retains their JSON totals", async () => {
+  const shell = new Bash({ cwd: "/", files: { "/nul": "a\0foo\n" } });
+  for (const flag of ["", "--files-without-match"]) {
+    const r = await shell.exec("rg --json " + flag + " foo nul");
+    assert.equal(r.exitCode, flag ? 0 : 1, r.stderr);
+    const { type, data: { stats } } = JSON.parse(r.stdout);
+    assert.equal(type, "summary");
+    assert.deepEqual([stats.searches, stats.searches_with_match, stats.bytes_searched, stats.matches],
+      [1, 0, 6, 0]);
+  }
 });

@@ -37,6 +37,7 @@ struct Search {
     saved: Option<Candidate>,
     many: bool,
     stdin: bool,
+    binary: bool,
     decoder: Option<Decoder>,
     compressed: u64,
     expanded: u64,
@@ -79,7 +80,7 @@ fn start_rg(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         opts: Options::new(args), scanner: Scanner::default(), stage: Stage::Args,
         request: 0, scan: PatternScan::default(), matcher: Matcher::new(Policy::default(), b),
         io: None, chunks: KChunks::new_in(b), remaining: ctx.limits().vals[I_INPUT_BYTES],
-        saved: None, many: false, stdin: false,
+        saved: None, many: false, stdin: false, binary: false,
         decoder: None, compressed: 0, expanded: 0, entries: 0, bound: 0,
         project: Projection::default(), base: 0, end: 0, number: 0,
         offset: 0, units: 0, events: Events::default(), totals: Stats::default(),
@@ -192,6 +193,7 @@ impl CmdFrame for Search {
                     match self.opts.patterns.get(self.request) {
                         None if self.opts.roots().is_empty() && !ctx.stdin().is_empty() => {
                             self.stdin = true;
+                            self.opts.flags.text = true;
                             self.opts.flags.stats = false;
                             self.opts.flags.json = false;
                             self.path.try_extend_from_slice(b"(standard input)")?;
@@ -247,8 +249,13 @@ impl CmdFrame for Search {
                         self.units = 0;
                         self.base = 0;
                         if self.request < self.opts.patterns.len() { self.stage = Stage::Compile; }
-                        else if self.opts.flags.zip && self.input.starts_with(&[31, 139]) { self.gzip(ctx)?; }
-                        else { self.stage = Stage::Inspect; }
+                        else {
+                            self.binary = false;
+                            self.totals.searches += 1;
+                            if self.opts.flags.zip && self.path.ends_with(b".gz") && self.input.starts_with(&[31, 139]) {
+                                self.gzip(ctx)?;
+                            } else { self.stage = Stage::Inspect; }
+                        }
                     }
                 }
                 Stage::Inflate => {
@@ -273,19 +280,30 @@ impl CmdFrame for Search {
                 }
                 Stage::Inspect => {
                     let f = &self.opts.flags;
-                    if self.base < self.input.len() && (!f.text || f.stats || f.json) {
+                    // Both the NUL prefix and the reported size use UTF-16 units.
+                    const PREFIX: u64 = 8192;
+                    let sniff = !f.text && !self.binary && self.units < PREFIX;
+                    if self.base < self.input.len() && (sniff || f.stats || f.json) {
                         let mut end = self.input.len().min(self.base.saturating_add(BYTE_CHUNK));
                         for _ in 0..3 {
                             if !matches!(self.input.get(end), Some(0x80..=0xbf)) { break; }
                             end -= 1;
                         }
                         let chunk = self.input.get(self.base..end).ok_or(Fail::Input)?;
-                        if f.stats || f.json { self.units += support::utf8::utf16_len(chunk); }
-                        if !f.text && chunk.contains(&0) {
-                            self.stage = self.skip();
+                        if sniff {
+                            if let Some(n) = chunk.iter().position(|&b| b == 0) {
+                                let before = chunk.get(..n).ok_or(Fail::Input)?;
+                                self.binary = self.units + support::utf8::utf16_len(before) < PREFIX;
+                            }
                         }
+                        self.units += support::utf8::utf16_len(chunk);
                         self.base = end;
-                    } else if self.opts.flags.multiline {
+                        continue;
+                    }
+                    self.totals.bytes_searched += self.units;
+                    if self.binary {
+                        self.stage = Stage::Walk;
+                    } else if f.multiline {
                         self.base = 0;
                         self.end = self.input.len();
                         self.hits = Matches::new(ctx.live_budget());
@@ -492,9 +510,7 @@ impl CmdFrame for Search {
                             pending => return Ok(pending),
                         }
                     }
-                    self.totals.searches += 1;
                     self.totals.files_matched += stats.files_matched;
-                    self.totals.bytes_searched += stats.bytes_searched;
                     self.totals.matches += stats.matches;
                     self.project = Projection::default();
                     self.lines = Lines::default();
@@ -506,7 +522,8 @@ impl CmdFrame for Search {
                 }
                 Stage::Summary => {
                     let f = &self.opts.flags;
-                    if f.stats || f.json {
+                    if (f.stats || f.json) && self.totals.searches != 0 {
+                        self.hit |= f.json && f.files_without_match;
                         let event = if f.json { Event::Summary(self.totals) } else { Event::Stats(self.totals) };
                         if !self.events.poll(ctx, &mut self.out, b"", event)? { return Ok(CmdPoll::Yield); }
                     }
