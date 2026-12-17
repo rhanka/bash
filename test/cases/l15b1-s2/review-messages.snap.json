@@ -1,0 +1,164 @@
+{
+  "case": "l15b1-s2/review-messages",
+  "caseHash": "83154904c8dba1d6a8cd65474f9a859361044d2a89f7f1f7e9940e8eff2411b6",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n{a: b: c}\n    ^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n{a: abc: def, x: y}\n    ^^^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n{a: b: [d,e]}\n    ^^^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n{a: b: 'c,d'}\n    ^^^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected , in flow sequence at line 1, column 2:\n\n[,1]\n ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected , in flow map at line 1, column 2:\n\n{,}\n ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Comments must be separated from other tokens by white space characters at line 1, column 5:\n\n['a'#x\n    ^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Comments must be separated from other tokens by white space characters at line 1, column 5:\n\n['a'#no space\n    ^^^^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Missing , or : between flow sequence items at line 2, column 1:\n\n[a # note\nb]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Missing , between flow map items at line 2, column 1:\n\n{a: b # note\nc: d}\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected : in flow map at line 1, column 5:\n\n{a: : c}\n    ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"url\":\"https://a:b\"}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Missing , between flow map items at line 2, column 3:\n\n{a: b\n  : c}\n  ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit keys need to be on a single line at line 1, column 5:\n\n{a: b\n    ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit keys of flow sequence pairs need to be on a single line at line 1, column 2:\n\n[a\n ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit keys of flow sequence pairs need to be on a single line at line 1, column 3:\n\n[a\n  ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Map keys must be unique at line 2, column 3:\n\n{a: b,\n  a: d}\n  ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Comments must be separated from other tokens by white space characters at line 1, column 5:\n\n['x'#😀\n    ^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"foo bar\":\"val\"}\n"
+    }
+  ]
+}

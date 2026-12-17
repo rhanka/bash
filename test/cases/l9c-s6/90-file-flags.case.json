@@ -1,0 +1,1 @@
+{"id":"l9c-s6/90-file-flags","title":"90 file flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"file -b -i -L --mime --brief --dereference --help | head -c 0"}]}
