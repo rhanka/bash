@@ -1,0 +1,46 @@
+{
+  "id": "l9c-s4/02-coverage",
+  "title": "exact flag words of section 5.33 for S4",
+  "tags": [
+    "l9c-s4",
+    "tree",
+    "coverage"
+  ],
+  "cwd": "/home/user",
+  "capture": {
+    "coverage": true
+  },
+  "files": {
+    "/home/user/d/a.txt": "a\n",
+    "/home/user/d/sub/b.txt": "b\n",
+    "/home/user/d/sub/deep/c.txt": "c\n",
+    "/home/user/d/.hidden": "h\n",
+    "/home/user/d/.hd/x.txt": "x\n",
+    "/home/user/.dotfile": "dot\n",
+    "/home/user/Apple.txt": "A\n",
+    "/home/user/banana.txt": "b\n",
+    "/home/user/Cherry.txt": "C\n",
+    "/home/user/B.txt": "B\n",
+    "/home/user/a2.txt": "2\n",
+    "/home/user/C.txt": "C2\n",
+    "/home/user/10.txt": "1\n",
+    "/home/user/2.txt": "2\n",
+    "/home/user/Z.txt": "Z\n",
+    "/home/user/z.txt": "z\n",
+    "/home/user/e.txt": "e\n"
+  },
+  "steps": [
+    {
+      "script": "tree -a d"
+    },
+    {
+      "script": "tree -d d"
+    },
+    {
+      "script": "tree -L 1 d"
+    },
+    {
+      "script": "tree -f d"
+    }
+  ]
+}
