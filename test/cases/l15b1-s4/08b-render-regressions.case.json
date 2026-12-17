@@ -124,6 +124,36 @@
       "replaceEnv": true,
       "script": "yq -p json -o yaml -I 2 .",
       "stdin": "{\"k\":\"a a a a a a a a a a a a 界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界🙂 next word\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "\"a a a a a a a a a a a a bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\t next word\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"a\\\\b\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"k\\\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"t\\tz\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"\\\"foo\":\"ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab z\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 32 .",
+      "stdin": "{\"k\":{\"o\":[\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\"]}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\t\\t\\t\\t\\t\\t\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"outer\":{\"kkk\":\"a a a a a a a a a a a a bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb            \"}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  \"}"
     }
   ]
 }

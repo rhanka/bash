@@ -1,6 +1,6 @@
 {
   "case": "l15b1-s4/08b-render-regressions",
-  "caseHash": "225c93171e78215fc6eedfab7afd2ee9555cbe6823b7330ef3f0b8446978e398",
+  "caseHash": "cf77c7419c64706c1683a40eb97a6802b481ff042542974ccb3fcf67823359c3",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -199,6 +199,54 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "k: a a a a a a a a a a a a 界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界🙂\n  next word\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a a a a a a a a a a a a\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\t next word\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a\\b: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  a a a a a a a x\nk\"k: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  a a a a a a a x\nt\tz: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  a a a a a a a x\n'\"foo': ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab\n  ab ab ab ab ab ab ab ab z\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k:\n                                o:\n                                                                - a a a a a a a\n                                                                  a a a a a a a a a a\n                                                                  a a a a a a a a a a\n                                                                  a a a b\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: \"a a a a a a a a a a a a\n  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\t\\t\\t\\t\\t\\t\"\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "outer:\n  kkk: \"a a a a a a a a a a a a\n    bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb            \\\n    \"\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: \"a a a a a a a a a a a a\n  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\\n  b  \"\n"
     }
   ]
 }
