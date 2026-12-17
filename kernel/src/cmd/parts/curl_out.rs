@@ -478,4 +478,83 @@ mod tests {
         check(probe(&[url], b"", &[])?, 1, b"", b"curl: (1) fetch failed\n", &[])?;
         check(probe(&["-s", url], b"discard", &[])?, 1, b"", b"", &[])
     }
+
+    #[test]
+    fn headers_and_body() -> TRes {
+        check(probe(&["-I", OK], b"ignored", &[])?, 0, HEADER, b"", &[])?;
+        let joined = [HEADER, b"ok\n"].concat();
+        for args in [&["-D", "-", OK][..], &["-i", OK]] {
+            check(probe(args, b"ok\n", &[])?, 0, &joined, b"", &[])?;
+        }
+        check(probe(&["-sf", ERROR], b"absent\n", &[])?, 22, b"", b"", &[])?;
+        check(probe(&["-i", "-o", "f", "-w", "(%{http_code})", OK], b"ok\n", &[])?,
+            0, b"(200)", b"", &[(b"/home/user/f", &joined)])?;
+        check(probe(&["-O", "http://a/x?u=/y"], b"", &[])?, 0, b"", b"", &[(b"/home/user/x", b"")])
+    }
+
+    #[test]
+    fn binary_and_limits() -> TRes {
+        let data = [0, 255, 65].repeat(26000);
+        check(probe(&["-o", "f", OK], &data, &[])?, 0, b"", b"", &[(b"/home/user/f", &data)])?;
+        let len = data.len() as u64;
+        check(probe(&[OK], &data, &[("maxOutputSize", len)])?, 0, &data, b"", &[])?;
+        for limits in [&[("maxOutputSize", len - 1)], &[("maxWorkUnits", 50)]] {
+            let mut f = probe(&[OK], &data, limits)?;
+            let Step::Done(r) = f.run(10000) else { return Err("limit stalled".into()) };
+            chk(r.exit == 126, "resource limit")?;
+        }
+        let mut f = probe(&["-o", "cancelled", OK], &data, &[])?;
+        chk(matches!(f.run(4), Step::OutOfFuel), "bounded body")?;
+        chk(f.cancel(CancelReason::Aborted).exit == 124, "cancel")?;
+        chk(matches!(f.shell.root.op(Op::Exists(b"/home/user/cancelled")), Ok(Ok_::Flag(false))), "published early")
+    }
+
+    struct Written;
+    impl<'a> BatchList<'a, BatchResult<'a>> for Written {
+        fn len(&self) -> usize { 1 }
+        fn at(&self, i: usize) -> Option<BatchResult<'a>> { (i == 0).then_some(Ok(BatchOk::None)) }
+    }
+
+    #[test]
+    fn suspended_dump_then_body() -> TRes {
+        let args = ["-D", "/m/h", "-o", "/m/b", "-w", "%{size_download}", OK];
+        let mut f = probe(&args, b"ok\n", &[])?;
+        let mut step = f.run(1);
+        let mut writes = 0;
+        for _ in 0..100 {
+            step = match step {
+                Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                    let [BatchOp::WriteFile { data, path, truncate: true, .. }] = ops.as_slice()
+                        else { return Err("unexpected op".into()) };
+                    let (file, want) = if writes == 0 { (b"/h", HEADER) } else { (b"/b", b"ok\n".as_slice()) };
+                    chk(path.as_slice() == file && data.as_slice() == want, "wrong write")?;
+                    writes += 1;
+                    f.resume(epoch, Outcome::Fs(&Written)).map_err(|_| "resume")?
+                }
+                Step::Host { .. } => return Err("unexpected request".into()),
+                Step::OutOfFuel => f.run(1),
+                Step::Done(r) => {
+                    chk(r.exit == 0 && writes == 2, "status or repeated writes")?;
+                    let mut bytes = Vec::new();
+                    f.drain_output(false, 100, |p| bytes.extend_from_slice(p));
+                    return chk(bytes == b"3", "write-out after body");
+                }
+            };
+        }
+        Err("VFS stalled".into())
+    }
+
+    #[test]
+    fn failure_codes_and_missing_parent() -> TRes {
+        for (code, exit) in [("access-denied", 7), ("method-not-allowed", 3), ("redirect-denied", 47),
+            ("too-many-redirects", 47), ("response-too-large", 1), ("timeout", 28)] {
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            let opts = Options::new(KVec::new_in(f.live_budget()));
+            let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+            let head = Head::capture(&mut ctx, &opts, Reply::Failed(code, b"detail")).map_err(|_| "capture")?;
+            chk(head.exit == exit, code)?;
+        }
+        let args = ["-s", "-o", "missing/f", "-w", "success", OK];
+        check(probe(&args, b"x", &[])?, 1, b"", b"", &[])
+    }
 }
