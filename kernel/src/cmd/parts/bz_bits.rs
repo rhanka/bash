@@ -125,3 +125,84 @@ impl Crc {
 pub fn fold_crc(combined: u32, block: u32) -> u32 {
     combined.rotate_left(1) ^ block
 }
+
+const MAX_SYMBOLS: usize = 258;
+const MAX_BITS: usize = 20;
+
+/// Canonical codes sorted by length, then by symbol number.
+pub struct Huffman {
+    counts: [usize; MAX_BITS + 1],
+    symbols: [u16; MAX_SYMBOLS],
+    max_bits: usize,
+}
+
+impl Huffman {
+    /// Reject empty and oversubscribed tables. Incomplete tables can leave unused prefixes.
+    pub fn new(lengths: &[u8]) -> Option<Self> {
+        if lengths.is_empty() || lengths.len() > MAX_SYMBOLS {
+            return None;
+        }
+        let mut counts = [0; MAX_BITS + 1];
+        let mut max_bits = 0;
+        for &length in lengths {
+            let length = usize::from(length);
+            if length == 0 {
+                return None;
+            }
+            *counts.get_mut(length)? += 1;
+            max_bits = max_bits.max(length);
+        }
+
+        let mut slots = 1usize;
+        let mut offsets = [0; MAX_BITS + 1];
+        let mut offset = 0;
+        for (&count, start) in counts.iter().zip(offsets.iter_mut()).skip(1) {
+            slots = (slots * 2).checked_sub(count)?;
+            *start = offset;
+            offset += count;
+        }
+
+        let mut symbols = [0; MAX_SYMBOLS];
+        for (symbol, &length) in lengths.iter().enumerate() {
+            let position = offsets.get_mut(usize::from(length))?;
+            *symbols.get_mut(*position)? = symbol as u16;
+            *position += 1;
+        }
+        Some(Self { counts, symbols, max_bits })
+    }
+
+    /// Decode at most 20 bits. An invalid prefix or truncation leaves the reader unchanged.
+    pub fn read(&self, reader: &mut BitReader<'_>) -> Option<u16> {
+        let mut cursor = reader.clone();
+        let (mut code, mut first, mut offset) = (0, 0, 0);
+        for &count in self.counts.iter().skip(1).take(self.max_bits) {
+            code = (code << 1) | cursor.read(1)? as usize;
+            if let Some(index) = code.checked_sub(first).filter(|&index| index < count) {
+                let symbol = *self.symbols.get(offset + index)?;
+                *reader = cursor;
+                return Some(symbol);
+            }
+            offset += count;
+            first = (first + count) << 1;
+        }
+        None
+    }
+
+    /// Fill the writer's canonical code values in original symbol order.
+    /// Widths remain in the length array supplied to the constructor.
+    pub fn codes(&self, codes: &mut [u32]) -> Option<()> {
+        if codes.len() != self.counts.iter().sum() {
+            return None;
+        }
+        let (mut offset, mut first) = (0, 0);
+        for &count in self.counts.iter().skip(1).take(self.max_bits) {
+            let group = self.symbols.get(offset..offset + count)?;
+            for (index, &symbol) in group.iter().enumerate() {
+                *codes.get_mut(usize::from(symbol))? = (first + index) as u32;
+            }
+            offset += count;
+            first = (first + count) << 1;
+        }
+        Some(())
+    }
+}
