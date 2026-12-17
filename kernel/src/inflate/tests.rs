@@ -205,3 +205,45 @@ fn every_truncation_and_small_mutations_terminate() -> Test {
     if b.used() != 0 { return Err("retained memory".into()); }
     Ok(())
 }
+
+#[test]
+fn full_window_across_blocks_on_small_stack() -> Test {
+    std::thread::Builder::new().stack_size(64 * 1024).spawn(|| {
+        let b = budget()?;
+        let mut plain = vec![0; 32768];
+        plain[..3].copy_from_slice(b"xyz");
+        let mut input = stored(&plain);
+        input.truncate(input.len() - 8);
+        input[10] = 0; // Clear BFINAL, then add a final fixed-code block.
+        // Literal/length 257, distance 29 plus 13 one bits (distance 32768), EOB.
+        input.extend([0x03, 0xde, 0xff, 0x0f, 0]);
+        plain.extend(b"xyz");
+        input.extend(crc32(0, &plain).to_le_bytes());
+        input.extend((plain.len() as u32).to_le_bytes());
+        let out = run(&input, &b, 32771, 1).map_err(|e| format!("{e:?}"))?;
+        if out.as_slice() != plain { return Err(String::from("wrong full-window copy")); }
+        if run(&input, &b, 32770, 1).err() != Some(Error::OutputLimit) {
+            return Err(String::from("backref crossed cap"));
+        }
+        Ok(())
+    }).map_err(|e| e.to_string())?.join().map_err(|_| "small stack")?
+}
+
+#[test]
+fn overlap_and_truncation_in_dynamic_blocks() -> Test {
+    // Independent stream from node:zlib gzipSync("abacab".repeat(6000)).
+    let b = budget()?;
+    let packed = b"H4sIAAAAAAAAA+3EMQEAAAjAoKzT/h2s4QEHTdtk27Zt27Zt27Zt27Zt27Zt27Zt27Zt27Zt27Zt27Zt27Zt27Zt27Zt27Zt27Zt27Zt27Zt+8EHe6l8eKCMAAA=";
+    let limits = Base64Limits {
+        max_string_length: 256, max_output_size: 256, max_array_elements: 256,
+    };
+    let compressed = decode(packed, Base64DecodeMode::Strict, limits, &b, &mut |_| Ok(()))
+        .map_err(|e| format!("{e:?}"))?;
+    let input = compressed.as_slice();
+    for n in 0..input.len() {
+        if run(&input[..n], &b, 36000, 1).is_ok() { return Err(format!("prefix {n}")); }
+    }
+    let plain = run(input, &b, 36000, 1).map_err(|e| format!("{e:?}"))?;
+    if plain.as_slice() != b"abacab".repeat(6000) { return Err("overlapping match".into()); }
+    Ok(())
+}
