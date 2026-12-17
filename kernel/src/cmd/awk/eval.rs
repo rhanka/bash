@@ -24,6 +24,9 @@ pub(crate) trait Runner {
     /// Synchronous metered read for a first file open while a user call is active
     /// (evaluation cannot suspend there): `Ok(Some)` loaded, `Ok(None)` open failed.
     fn read_file_sync(&mut self, _path: &[u8], _max: u64, _cap: u64) -> Result<Option<KChunks>, Fail> { Ok(None) }
+    /// Whether a first open may suspend the evaluator for the frame to poll. The native
+    /// entry has no frame, so its runner answers false and opens synchronously instead.
+    fn suspends(&self) -> bool { true }
 }
 
 #[derive(Clone, Copy)]
@@ -780,8 +783,7 @@ impl State {
     fn pop_for_in(&mut self, start: usize, len: usize) { for i in start..start + len { self.free_slot(self.for_in_keys[i]); } self.for_in_keys.truncate(start); }
     /// Installs one main source: strips a leading BOM and marks the cursor current.
     pub(crate) fn set_main_source(&mut self, mut chunks: KChunks) {
-        let mut bom = [0u8; 3];
-        if chunks.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { chunks.drain_front(3, |_| {}); }
+        strip_bom_chunks(&mut chunks);
         self.main_src = chunks; self.main_pos = 0; self.main_on = true;
     }
     /// Pulls the next raw LF record of the current main source into `out`.
@@ -805,8 +807,7 @@ impl State {
     /// Caches one opened file under its normalized path, stripping a leading BOM.
     #[inline(never)]
     pub(crate) fn install_cursor(&mut self, norm: &[u8], mut chunks: KChunks) -> Res<()> {
-        let mut bom = [0u8; 3];
-        if chunks.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { chunks.drain_front(3, |_| {}); }
+        strip_bom_chunks(&mut chunks);
         let mut key = KBytes::new_in(&self.budget);
         key.try_extend_from_slice(norm).map_err(Fail::Mem)?;
         self.cursors.try_push(Cursor { norm: key, chunks, pos: 0 }).map_err(Fail::Mem)
@@ -1746,7 +1747,7 @@ fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, 
     if st.st.cursors.len() as u64 >= st.st.limits.max_fd {
         return Err(st.set_fail(raw_limit(st.budget, b"awk: file cursor", st.st.limits.max_fd, false, "maxFileDescriptors")));
     }
-    if st.st.depth == 0 {
+    if st.st.depth == 0 && st.runner.suspends() {
         // First open at top level: park the evaluator stacks and let the frame poll
         // the metered read; `Fail::GlobHost` is the internal suspend sentinel here.
         st.push_t(tasks, Task::GetlineResume(dest))?;
@@ -1768,6 +1769,13 @@ fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, 
             deliver_cursor(st, vals, dest, ix)
         }
     }
+}
+
+/// Serves one file `getline` whose normalized path is in `gl_norm`, pushing its result.
+#[inline(never)]
+fn serve_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, dest: u32) -> ERes<()> {
+    let rc = proceed_file(st, vals, tasks, dest)?;
+    st.push_v(vals, Val::Num(rc))
 }
 
 /// Extracts the next record of one cached cursor and delivers it to the destination.
@@ -1881,18 +1889,19 @@ fn eval_loop_cont(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>
                 let r = st.runner.norm(p.as_slice(), &mut st.st.gl_norm);
                 st.res(r)?;
                 st.st.open_failed = false;
-                let rc = proceed_file(st, vals, tasks, dest)?;
-                st.push_v(vals, Val::Num(rc))?;
+                serve_file(st, vals, tasks, dest)?;
             }
-            Task::GetlineResume(dest) => {
-                let rc = proceed_file(st, vals, tasks, dest)?;
-                st.push_v(vals, Val::Num(rc))?;
-            }
+            Task::GetlineResume(dest) => serve_file(st, vals, tasks, dest)?,
             _ => eval_task_slow(st, vals, task)?,
         }
     }
     if ticks > 0 { st.work_u(ticks)?; }
     st.pop_v(vals)
+}
+
+fn strip_bom_chunks(chunks: &mut KChunks) {
+    let mut bom = [0u8; 3];
+    if chunks.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { chunks.drain_front(3, |_| {}); }
 }
 
 /// Extracts one raw LF record from `chunks` at `pos` into `out` (LF excluded, CR kept).
@@ -2033,13 +2042,16 @@ fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, li
 }
 
 /// Native-entry runner: explicit files resolve against the preloaded sources.
+#[cfg(test)]
 struct SrcRunner<'a> { sources: &'a [(&'a [u8], &'a [u8])], budget: Budget }
+#[cfg(test)]
 impl Runner for SrcRunner<'_> {
     fn work(&mut self, _: u64) -> Res<()> { Ok(()) }
     fn cov(&mut self, _: &str) -> Res<()> { Ok(()) }
     fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Res<()> {
         out.clear(); out.try_extend_from_slice(path).map_err(Fail::Mem)
     }
+    fn suspends(&self) -> bool { false }
     fn read_file_sync(&mut self, path: &[u8], _max: u64, _cap: u64) -> Result<Option<KChunks>, Fail> {
         match self.sources.iter().find(|(n, _)| *n == path) {
             Some((_, data)) => {
@@ -2052,7 +2064,9 @@ impl Runner for SrcRunner<'_> {
     }
 }
 
+#[cfg(test)]
 struct NoopRunner;
+#[cfg(test)]
 impl Runner for NoopRunner {
     fn work(&mut self, _: u64) -> Res<()> { Ok(()) }
     fn cov(&mut self, _: &str) -> Res<()> { Ok(()) }
@@ -2061,6 +2075,7 @@ impl Runner for NoopRunner {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])]) -> Res<(i32, KBytes, KBytes)> {
     let mut args = KVec::new_in(budget);
     if !(sources.is_empty() || (sources.len() == 1 && sources[0].0.is_empty())) {
