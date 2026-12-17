@@ -219,7 +219,7 @@ remaining arguments in order.
 | Slice | Helpers it consumes | Frame shape it adds |
 |---|---|---|
 | S1 `od` | `Inputs` with `set_repeat_stdin()` and `set_stop_on_failure()`, `write_failures`, `fmt_u64`, `check_out_len` | Own frame: parsed formats and address flag, the acquired inputs held by `Inputs`, a render cursor |
-| S2 `strings` | `Inputs` with both opt-ins, `write_failures`, `fmt_u64`, `check_out_len` | Own frame: minimum (as `f64` bits or a clamped `u64` plus the section 5.2 rule), radix, render cursor |
+| S2 `strings` | `Inputs` with both opt-ins, `write_failures`, `fmt_u64`, `check_out_len`, `parse_js_int` | Own frame: minimum (saturating `u64`, section 5.2.1), radix, render cursor |
 | S3 `split` | `Inputs` (single input; stdin once or by `-`), `write_failures`, `fs_err::fail_of`, `VfsAccess::write_all(auto_parents = true)` | Own frame: mode, size/chunks/lines, suffix state, piece cursor |
 | S4 `tree` | `VfsAccess::{stat, read_dir}`, `ctx.vfs().resolve`, `fmt_u64` | Own walk frame on the `ls` pattern: operand cursor, directory stack, entry cursor, counters |
 | S5 `du` | `VfsAccess::{stat, read_dir}`, `fs_err::{diag_to, fail_of}`, `fmt_u64` | Own walk frame: operand cursor, directory stack, byte sums, label builder |
@@ -331,4 +331,121 @@ all — even for operands read successfully before it — and exits 1. A directo
 below a file fail with the same `No such file or directory` line (Annex A). With no operand, stdin is the
 single input. Output is then rendered whole under rule 5 with the exec output check (`check_out_len` on
 the computed length) before the first write.
+
+### 5.2 `strings` (S2)
+
+Usage: `strings [OPTION]... [FILE]...`. Prints each maximal run of printable bytes whose length is at
+least the minimum (default 4), one run per line. A byte is printable exactly when it is 9 (tab) or in
+32..126 (space to `~`); every other byte, including 11, 12, 13 and 127, ends a run (`ref`, case
+`l9c-s2/09`). The scan is a prefix parser, not a bundle scan; its fall-through rows are part of the
+behaviour:
+
+#### 5.2.1 Word scan (`ref`, cases `l9c-s2/04`, `l9c-s2/07`, `l9c-s2/08`)
+
+Words are scanned left to right; options and operands may be mixed, and the first `--` ends the scan
+(every later word is an operand, case `l9c-s2/06`). Each word starting with `-` (and not `-` alone,
+which is the stdin operand) is classified by the first matching row; a usage error writes only to stderr,
+touches nothing, and exits 1:
+
+| Word | Effect |
+|---|---|
+| `--all` (exact) | No-op (the `-a` row below) |
+| Any other word starting with `--` | `strings: unrecognized option '<word>'`, 1 — the whole word, `=value` included |
+| `-a` (exact) | No-op: the whole input is scanned either way |
+| `-n` + attached rest matching `^[0-9]+$` | Minimum from the rest (decimal `u64`, saturating): 0 gives `strings: invalid minimum string length '<rest>'`, 1 |
+| `-n` (exact) | Consumes the next word as the minimum value, read with JS `parseInt(word, 10)` over bytes (skip ASCII whitespace, optional sign, then the maximal digit prefix; `support::parse_js_int`, saturating at `i64::MAX`): no digit after the sign, or a result ≤ 0, gives `strings: invalid minimum string length '<word>'`, 1. With no next word: `strings: invalid option -- 'n'`, 1 |
+| `-t` + one attached character | Radix from that character: `o`, `d`, `x` accepted; anything else `strings: invalid radix '<rest>'`, 1 |
+| `-t` (exact) | Consumes the next word as the radix, accepted only when the whole word is `o`, `d` or `x`, else `strings: invalid radix '<word>'`, 1. With no next word: `strings: invalid option -- 't'`, 1 |
+| `-e` + one attached character | Encoding from that character: `s` and `S` accepted (both a no-op row below); anything else `strings: invalid encoding '<rest>'`, 1 |
+| `-e` (exact) | Consumes the next word, accepted only when it is exactly `s` or `S`, else `strings: invalid encoding '<word>'`, 1. With no next word: `strings: invalid option -- 'e'`, 1 |
+| Any other word starting with `-` | `strings: invalid option -- '<word without its first byte>'`, 1 — the whole remainder is quoted (`-an` reports `'an'`, `-n5x` reports `'n5x'`, `-tzz` reports `'tzz'`) |
+
+A run qualifies when its byte length is at least the minimum integer (`-n 2.5` reads 2 and admits the
+2-byte run, case `l9c-s2/04` step 5; `-n 1e1` reads 1). The last `-n`, `-t` and `-e` wins. The encodings
+change nothing (single-byte scan in both cases) and `-a`/`--all` change nothing: there is exactly one
+scan mode.
+
+#### 5.2.2 Rendering and operands (`ref`, cases `l9c-s2/03`, `l9c-s2/05`, `l9c-s2/06`)
+
+Each qualifying run prints as its raw bytes followed by `\n`. With a radix, each line is prefixed with
+the run's starting offset within its own input (offsets restart per operand), in octal, decimal or hex
+(lower-case, no leading zeros), right-aligned in width 7 (space-padded on the left, wider when the
+offset needs more), then one space. Inputs are acquired through `Inputs` with `Dash::Stdin` (a `-`
+operand reads stdin), `set_repeat_stdin()` (every `-` gets the full stdin again, case `l9c-s2/03`
+step 5) and `set_stop_on_failure()`, plus the aggregate opt-in of section 5.7 row 1.
+Operands are then processed in order: the runs of each acquired input print in order, and at the first
+unreadable operand the scan stops (later operands print nothing), the single failure is written with
+`write_failures`, and the exit is 1 (`strings a.txt missing bin.dat` prints `a.txt`'s runs only). With no
+operand, stdin is the single input. Output length is checked whole before the first write
+(`check_out_len`); the diagnostic still prints after the printed runs, because acquisition has already
+settled every operand — `write_failures` after the rendered stdout, per L9b-1 rule 6 as narrowed by
+section 4.1 for this command.
+
+### 5.3 `split` (S3)
+
+Usage: `split [OPTION]... [FILE [PREFIX]]`. Splits one input into pieces named `PREFIX` + suffix +
+additional suffix. Defaults: line mode, 1000 lines per piece, prefix `x`, alphabetic suffix of length 2.
+
+#### 5.3.1 Word scan (`ref`, cases `l9c-s3/07` to `l9c-s3/10`)
+
+Options and operands may be mixed; the first `--` ends the scan. The short-option parser is
+prefix-based, never bundle-scanning (`split -dl2` reports `invalid option -- 'dl2'`, Annex A). A word
+starting with `-` (not `-` alone) is classified by the first matching row; a usage error writes only to
+stderr, creates nothing, and exits 1:
+
+| Word | Effect |
+|---|---|
+| `-d` (exact) | Numeric suffixes (section 5.3.2) |
+| `-l`, `-n` or `-a` + attached rest matching `^[0-9]+$` | Value from the rest (saturating decimal `u64`): 0 gives that option's failure text below quoting the rest, 1 |
+| `-l`, `-n` or `-a` (exact) | Consumes the next word as the value (even `-1`-shaped, Annex A) and reads it as a JS `Number` that must be an integer ≥ 1 (saturating): NaN, a fraction or a value ≤ 0 gives that option's failure text quoting the word, 1. With no next word: `split: invalid option -- '<letter>'`, 1 |
+| `-b` + attached rest, or `-b` (exact) with the next word | Value read by the `-b` grammar of the table below (`-b` exact with no next word: `split: invalid option -- 'b'`, `unverified` letter shape, section 9.3) |
+| `--numeric-suffixes` (exact) | As `-d` |
+| `--additional-suffix=WORD`, or `--additional-suffix` with a next word | Additional suffix (section 5.3.2); with neither: `split: unrecognized option '--additional-suffix'`, 1 |
+| Any other word starting with `--` | `split: unrecognized option '<word>'`, 1, `=value` included (`--lines=2`, `--bytes=4`, `--verbose` all fail this way) |
+| Any other word starting with `-` | `split: invalid option -- '<word without its first byte>'`, 1, the whole remainder quoted (`-x`, `-e`, `-dl2`, `-n2x`, `-ld`) |
+
+| Option | Failure text |
+|---|---|
+| `-l` | `split: invalid number of lines '<word>'` |
+| `-b` | `split: invalid number of bytes '<word>'` — grammar `^[0-9]+[kKmMgGtT]?[bB]?$`, numeric part ≥ 1, multipliers 1024^1..4 for `K M G T` (either case; a trailing `b`/`B` alone multiplies by 1), saturating (case `l9c-s3/05`) |
+| `-n` | `split: invalid number of chunks '<word>'` (no `l/` or `r/` forms) |
+| `-a` | `split: invalid suffix length '<word>'` (no upper bound probed; 999 works, case `l9c-s3/07`) |
+
+The fractional-spelling rows of the strict-integer reading (`-l 2.5` failing), the attached-zero rows and
+the `-b` missing-value letter are `unverified` (section 9.3): every recorded row above (`abc`, `0`,
+`-1`, `2x` separate; digit and fall-through attached) is `ref`, and the builder pins the unverified rows
+by direct test under the amendment route of section 3. Modes `-l`, `-b`, `-n` share one mode variable:
+the last of the three on the command line wins outright (case `l9c-s3/10`); the other two keep no effect.
+
+#### 5.3.2 Operands, pieces and writes (`ref`, cases `l9c-s3/03` to `l9c-s3/08`)
+
+At most two operands: the input `FILE` and the prefix `PREFIX`. A third word is
+`split: extra operand '<word>'`, 1, before anything is read or written. With no `FILE`, stdin is the
+input; `-` as `FILE` also reads stdin (once). With no `PREFIX`, it is `x`. The single input is acquired
+whole through `Inputs` (aggregate opt-in, section 5.7 row 1); an unreadable input is the `write_failures`
+line `split: <operand>: No such file or directory`, 1, and no piece is created — a directory operand
+included. Pieces are cut from the whole content by mode:
+
+- **Lines** (`-l N`): groups of `N` newline-terminated lines; a final unterminated line belongs to the
+  last piece byte for byte; pieces keep their `\n`s. Empty input makes no piece.
+- **Bytes** (`-b S`): consecutive runs of `S` bytes; the last piece holds the remainder. Empty input
+  makes no piece.
+- **Chunks** (`-n N`): byte partition — piece size `ceil(len / N)`, pieces of that size in order (the
+  last may be short); when `N` exceeds the length, the size is 1 and there are `len` pieces (case
+  `l9c-s3/06`). Empty input makes no piece.
+
+Piece names are `PREFIX` + suffix + additional suffix, where the suffix counts pieces from 0: alphabetic
+by default (base 26, `a` = 0, most significant digit first, zero-padded a's to the `-a` length; length
+26^a capacity), numeric with `-d` or `--numeric-suffixes` (decimal from 0, zero-padded to the `-a`
+length; capacity 10^a). The piece count is computed before the first write: when it exceeds the capacity,
+the command writes `split: output file suffixes exhausted at <capacity> files` to stderr, creates
+nothing, and exits 1 (case `l9c-s3/07`; the capacity is computed with saturation, so `-a 999` never
+exhausts). Otherwise pieces are written in order with `write_all(path, bytes, append = false,
+auto_parents = true, mode = None)`: missing parent directories of a slashed prefix are created (case
+`l9c-s3/08`), and a prefix naming an existing file's subtree succeeds through the VFS literal-key map
+exactly as `cp` writes do (Annex A) — no write diagnostic is reachable that way. A volume-full failure
+mid-split is `fs_err::fail_of` (`Code::NoSpace` → `Fail::Mem`, exec ends; pieces already written stay);
+any other write failure text is `unverified` (section 9.3) because no probe in this lot reached one
+through the only writer available. Created pieces carry mode `0o644` (the VFS write default, snapshots
+pin 420). Nothing is written to stdout by a successful `split`. Exit 0 on success.
 
