@@ -656,6 +656,22 @@ fn query_comparisons() -> T {
     Ok(())
 }
 
+/// The alternative operator (§5.4): every truthy left result, or the right side once when there is
+/// none, with a fallback that binds looser than every arithmetic operator.
+#[test]
+fn query_alternative() -> T {
+    ok(query_of(b"null", b"null // 1") == Ok(b"1\n".to_vec()), "the fallback runs without a truthy left")?;
+    ok(query_of(b"null", b"false // 1") == Ok(b"1\n".to_vec()), "false falls back")?;
+    ok(query_of(b"null", b"0 // 1") == Ok(b"0\n".to_vec()), "zero is truthy")?;
+    ok(query_of(b"null", b"(1,2) // 3") == Ok(b"1\n2\n".to_vec()), "every truthy left result")?;
+    ok(query_of(b"null", b"(null,false,1) // 9") == Ok(b"1\n".to_vec()), "the falsey left results are dropped")?;
+    ok(query_of(b"null", b"empty // 3") == Ok(b"3\n".to_vec()), "an empty left side falls back")?;
+    ok(query_of(b"null", b"1 // 2 // 3") == Ok(b"1\n".to_vec()), "the ladder keeps the first truth")?;
+    ok(query_of(b"null", b"1 + 1 // 2") == Ok(b"2\n".to_vec()), "the fallback binds loosest")?;
+    ok(query_of(b"null", b"1 //") == Err(b"Unexpected token EOF at position 4".to_vec()), "a missing fallback")?;
+    Ok(())
+}
+
 /// The diagnostic text of one query over `src`, or the bytes it printed.
 fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
     query_bytes(src, filter, compact()).map_err(|fail| match fail {

@@ -32,8 +32,8 @@ pub(crate) enum Node {
     Binary { op: Op, left: u32, right: u32 },
 }
 
-/// The binary operators of the ladder (§5.3): one comparison binds looser than `+` and `-`, which bind
-/// looser than `*`, `/` and `%`.
+/// The binary operators of the ladder (§5.3): `//` binds loosest, then one comparison, then `+` and
+/// `-`, then `*`, `/` and `%`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
     Add,
@@ -47,6 +47,7 @@ pub(crate) enum Op {
     Le,
     Gt,
     Ge,
+    Alt,
 }
 
 impl Op {
@@ -61,6 +62,7 @@ impl Op {
             return 4;
         }
         match self {
+            Op::Alt => 1,
             Op::Add | Op::Sub => 5,
             _ => 6,
         }
@@ -116,6 +118,8 @@ enum Tok {
     Le,
     Gt,
     Ge,
+    /// `//`, the alternative operator (§5.4).
+    Alt,
     Op,
     /// The frame an interpolation opens; never a token of the source.
     Interp,
@@ -123,10 +127,11 @@ enum Tok {
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 28] = [
+        const NAMES: [&[u8]; 29] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
-            b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"OP", b"INTERP",
+            b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
+            b"INTERP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -282,6 +287,11 @@ impl<'a> Lexer<'a> {
             b'-' => Tok::Neg,
             b'+' => Tok::Plus,
             b'*' => Tok::Star,
+            // `//` is the alternative operator, so the second byte decides (§5.4).
+            b'/' if self.peek_at(1) == Some(b'/') => {
+                self.step();
+                Tok::Alt
+            }
             b'/' => Tok::Slash,
             b'%' => Tok::Percent,
             // The six comparisons spell one or two bytes, and so do the leftovers of later slices.
@@ -632,6 +642,7 @@ impl<'a> Parser<'a> {
             Tok::Le => Some(Op::Le),
             Tok::Gt => Some(Op::Gt),
             Tok::Ge => Some(Op::Ge),
+            Tok::Alt => Some(Op::Alt),
             _ => None,
         }
     }
@@ -996,14 +1007,14 @@ impl<'a> Parser<'a> {
                 // one, and `-` here subtracts where a term slot would negate.
                 // A key is a bare name or one group: an operator or a pipe after it closes no entry (§5.4).
                 Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Pipe | Tok::Op
-                | Tok::Eq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
+                | Tok::Eq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt
                     if self.key_state() =>
                 {
                     let bare = self.top().is_some_and(|f| f.base != NONE);
                     return Err(if bare { self.expected(token, values) } else { self.expected_colon(token, values) });
                 }
                 Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Eq | Tok::Ne | Tok::Lt
-                | Tok::Le | Tok::Gt | Tok::Ge => {
+                | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt => {
                     let Some(op) = Self::op_of(token.kind) else { return Err(self.error(token, values)) };
                     // One comparison per level: the reference reports the second one (§5.3, case 16b).
                     if op.comparison() && self.compared() {

@@ -111,6 +111,11 @@ fn comparable(value: Value) -> Value {
     }
 }
 
+/// The jq truth of a value: only `null` and `false` are falsey (§5.4).
+fn truthy(value: Value) -> bool {
+    !matches!(value, Value::Null | Value::Bool(false))
+}
+
 /// The jq kind name a diagnostic spells.
 fn kind(value: Value) -> &'static [u8] {
     match value {
@@ -657,6 +662,27 @@ impl Eval {
             }
         }
         Ok(())
+    }
+
+    /// `//` (§5.4): every truthy left result, or the right side run once on the input when there is
+    /// none; the falsey left results are never answered.
+    fn alternative(&mut self, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
+        let mut any = false;
+        for at in 0..self.len(0) {
+            let Some(value) = self.get(0, at) else { break };
+            if truthy(value) {
+                meter.iteration()?;
+                any = true;
+                self.acc(value)?;
+            }
+        }
+        self.cut(0);
+        if any {
+            self.phase(DONE);
+            return Ok(());
+        }
+        self.phase(1);
+        self.spawn(right, input)
     }
 
     /// One operator applied to one pair of values (§5.4).
@@ -1210,6 +1236,16 @@ impl Eval {
                 Node::Binary { op, left, right } => {
                     if phase == 0 {
                         self.spawn(left, input)?;
+                        continue;
+                    }
+                    // `//` keeps the truthy left results and runs the right side only without one.
+                    if op == Op::Alt {
+                        if phase == 1 {
+                            self.alternative(input, right, meter)?;
+                            continue;
+                        }
+                        self.absorb()?;
+                        self.phase(DONE);
                         continue;
                     }
                     if phase == 1 {
