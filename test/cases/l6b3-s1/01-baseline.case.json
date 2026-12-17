@@ -1,0 +1,1 @@
+{"id":"l6b3-s1/01-baseline","title":"01 baseline","env":{"TZ":"UTC"},"engine":{"commands":["ls","awk","egrep","sh","grep","xargs"]},"steps":[{"replaceEnv":true,"script":"type true false"},{"replaceEnv":true,"script":"ls -1 /bin"},{"replaceEnv":true,"script":"ls -1 /usr/bin"}]}
