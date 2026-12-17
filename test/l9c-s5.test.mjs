@@ -112,12 +112,12 @@ test("du flushes successful operands before diagnostics in operand order", async
   ]);
 });
 
-test("du retains the listing order for folded ties and applies invalid depth only to directories", async () => {
+test("du orders lowercase before uppercase on folded ties and applies invalid depth only to directories", async () => {
   const bash = new Bash({ cwd: "/p", files: {
     "/p/d/Z": "a", "/p/d/z": "bb", "/p/d/zZ": "ccc", "/p/d/A": "dddd",
   } });
   const r = await bash.exec("du -ah d --max-depth bad -c");
   assert.deepEqual([r.exitCode, r.stderr, r.stdout], [
-    0, "", "4\td/A\n1\td/Z\n2\td/z\n3\td/zZ\n10\ttotal\n",
+    0, "", "4\td/A\n2\td/z\n1\td/Z\n3\td/zZ\n10\ttotal\n",
   ]);
 });

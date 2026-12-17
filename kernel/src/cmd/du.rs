@@ -27,16 +27,27 @@ fn bare(path: &[u8]) -> &[u8] {
     path.rsplit(|&c| c == b'/').next().unwrap_or_default()
 }
 
+// Printable ASCII primary order from localeCompare. Place punctuation
+// between control whitespace and digits. Case breaks ties only after the full name.
+fn weight(c: u8) -> u8 {
+    const PUNCT: &[u8] = br#" _-,;:!?.'"()[]{}@*/\&#%`^+<=>|~$"#;
+    if c == b' ' || c.is_ascii_punctuation() {
+        return 14 + PUNCT.iter().position(|&p| p == c).unwrap_or(0) as u8;
+    }
+    c.to_ascii_lowercase()
+}
+
 impl Dir {
     fn less(&self, a: usize, b: usize) -> bool {
-        let Some(((x, left), (y, right))) = self.children.get(a).zip(self.children.get(b)) else {
+        let Some(((x, _), (y, _))) = self.children.get(a).zip(self.children.get(b)) else {
             return false;
         };
-        for (a, b) in x.iter().zip(y.iter()) {
-            let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+        for (&a, &b) in x.iter().zip(y.iter()) {
+            if a == b { continue; }
+            let (a, b) = (weight(a), weight(b));
             if a != b { return a < b; }
         }
-        (x.len(), left.ino) < (y.len(), right.ino)
+        x.len() < y.len() || (x.len() == y.len() && x.as_slice() > y.as_slice())
     }
 
     // One sift per step, bounded by the number of bits in a child index.
@@ -242,19 +253,16 @@ impl Du {
             if self.access.is_some() { continue; }
             if let Some(dir) = self.stack.last_mut() {
                 let height = dir.children.len().checked_ilog2().unwrap_or(0);
-                if let Some((name, meta)) = dir.children.get_mut(dir.built) {
+                if let Some((name, _)) = dir.children.get(dir.built) {
                     // Charge for the name and the heap height before indexing.
                     let units = 1 + name.len() as u64 + 2 * u64::from(height);
                     self.work = self.work.saturating_add(units);
                     check(ctx, TRAVERSAL_WORK, self.work)?;
                     ctx.charge_work(units)?;
-                    // Reuse the unused inode field of the private listing for a stable
-                    // tie-break. No additional allocation or persistent VFS mutation.
-                    meta.ino = dir.built as u64;
                     dir.built += 1;
                     continue;
                 }
-                // Build the min-heap bottom up, then consume in stable folded order.
+                // Build the min-heap bottom up, then consume in display order.
                 if dir.pending > 0 {
                     dir.pending -= 1;
                     dir.sift(dir.pending);
