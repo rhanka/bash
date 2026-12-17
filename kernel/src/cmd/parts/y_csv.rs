@@ -64,38 +64,40 @@ struct Sample {
     separators: usize,
     data: bool,
     rows: usize,
-    first: usize,
-    matches: usize,
+    widths: [usize; 10],
     index: usize,
     best: (usize, usize),
     selected: Option<&'static [u8]>,
 }
 
 impl Sample {
-    // Up to ten nonempty records and 8 KiB per candidate. Prefer agreement
-    // with the header width, then more columns, then candidate order.
+    // Rank the modal separator count by frequency, width, then candidate
+    // order. Sparse punctuation averaging below one separator per row
+    // does not establish a delimiter.
+    fn score(&self) -> (usize, usize) {
+        let widths = self.widths.get(..self.rows).unwrap_or_default();
+        if widths.iter().sum::<usize>() < self.rows { return (0, 0); }
+        widths.iter().map(|&n| (widths.iter().filter(|&&w| w == n).count(), n))
+            .max().unwrap_or_default()
+    }
+
     fn step(&mut self, input: &[u8], meter: &mut Meter) -> Result<Option<&'static [u8]>, QueryFail> {
         let Some(&delimiter) = CANDIDATES.get(self.index) else { return Ok(self.selected) };
-        let cap = input.len().min(8192);
-        let end = (self.cursor.pos + BYTE_CHUNK).min(cap);
+        let end = (self.cursor.pos + BYTE_CHUNK).min(input.len());
         meter.charge(BYTE_CHUNK as u64)?;
-        while self.cursor.pos < end && self.rows < 10 {
+        while self.cursor.pos < end && self.rows < self.widths.len() {
             let part = self.cursor.next(input, delimiter);
             if matches!(part, Part::Data(..)) { self.data = true; }
             if matches!(part, Part::Separator) { self.separators += 1; }
-            if matches!(part, Part::End) {
-                if !self.data && self.separators == 0 { continue; }
-            } else if self.cursor.pos < input.len() {
-                continue;
-            }
-            if self.rows == 0 { self.first = self.separators; }
-            self.matches += usize::from(self.first == self.separators && self.first > 0);
+            if !matches!(part, Part::End) && self.cursor.pos < input.len() { continue; }
+            if !self.data && self.separators == 0 { continue; }
+            *self.widths.get_mut(self.rows).ok_or(MemError::Overflow)? = self.separators;
             self.data = false;
             self.separators = 0;
             self.rows += 1;
         }
-        if self.cursor.pos < cap && self.rows < 10 { return Ok(None); }
-        let score = (self.matches, self.first.max(self.separators * usize::from(self.rows == 0)));
+        if self.cursor.pos < input.len() && self.rows < self.widths.len() { return Ok(None); }
+        let score = self.score();
         let (best, selected) = if score > self.best {
             (score, Some(delimiter))
         } else {
@@ -593,6 +595,22 @@ mod tests {
             return Err("cell BOM");
         }
         if run(&vec![b' '; 9000], true, &[])? != b"null\n" { return Err("blank document"); }
+        Ok(())
+    }
+
+    #[test]
+    fn sample_data_widths_across_chunks() -> Test {
+        let data = b"a,b\n1;2;3;4\n5;6;7;8\n";
+        let json = br#"[{"a,b":1,"__parsed_extra":[2,3,4]},{"a,b":5,"__parsed_extra":[6,7,8]}]"#;
+        if run(data, true, &[])?.trim_ascii_end() != json { return Err("semicolon data"); }
+        let data = b"a;b;c\n1,2\n3,4\n";
+        let json = br#"[{"a;b;c":1,"__parsed_extra":[2]},{"a;b;c":3,"__parsed_extra":[4]}]"#;
+        if run(data, true, &[])?.trim_ascii_end() != json { return Err("comma data"); }
+        let long = vec![b'x'; 20_000];
+        let data = [long.as_slice(), b";b\n1;2\n"].concat();
+        if !run(&data, true, &[])?.ends_with(b"\":1,\"b\":2}]\n") { return Err("long header"); }
+        let data = [b"h\n".as_slice(), &long, b";b\n1;2\n"].concat();
+        if !run(&data, true, &[])?.ends_with(b";b\"},{\"h\":\"1;2\"}]\n") { return Err("sparse data"); }
         Ok(())
     }
 
