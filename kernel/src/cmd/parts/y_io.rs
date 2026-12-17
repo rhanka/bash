@@ -256,16 +256,94 @@ pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value, QueryFail> 
     }
 }
 
-/// Y7 can retain this writer across yields. Each poll stages one bounded piece.
-pub(crate) fn writer(doc: &Doc<'_>) -> Writer {
-    let flags = doc.options.flags;
-    Writer::new(Style {
-        compact: flags.compact, raw: flags.raw, join: flags.join, ..Style::default()
-    }, doc.values.budget())
+/// Reuse jq's normal writer directly. For custom indent widths, insert whitespace
+/// into compact pieces so even -I 0 cannot hit a cap on discarded padding.
+pub(crate) struct JsonWriter {
+    writer: Writer,
+    custom: bool,
+    piece: KChunks,
+    pos: u64,
+    done: bool,
+    quoted: bool,
+    escaped: bool,
+    last: u8,
+    padded: bool,
+    depth: usize,
+    spaces: usize,
+}
+
+impl JsonWriter {
+    pub(crate) fn new(root: Value, doc: &Doc<'_>) -> Self {
+        let flags = doc.options.flags;
+        let custom = !flags.compact && doc.options.indent != 2
+            && matches!(root, Value::Array(_) | Value::Object(_));
+        let style = Style { compact: flags.compact || custom, raw: flags.raw,
+            join: flags.join, ..Style::default() };
+        let b = doc.values.budget();
+        Self { writer: Writer::new(style, b), custom, piece: KChunks::new_in(b),
+            pos: 0, done: false, quoted: false, escaped: false, last: 0, padded: false, depth: 0, spaces: 0 }
+    }
+
+    pub(crate) fn poll(&mut self, root: Value, doc: &mut Doc<'_>, out: &mut KChunks,
+        mut should_yield: impl FnMut() -> bool) -> Result<bool, QueryFail> {
+        use crate::cmd::jq_core::emit::put;
+        while !should_yield() {
+            if !self.custom {
+                if let Next::End = self.writer.poll(root, doc.values, doc.meter, out)? { return Ok(true); }
+                continue;
+            }
+            if self.spaces != 0 {
+                let n = self.spaces.min(BYTE_CHUNK);
+                put(out, doc.meter, [b' '; BYTE_CHUNK].get(..n).unwrap_or_default())?;
+                self.spaces -= n;
+                continue;
+            }
+            if self.pos == self.piece.len() {
+                if self.done { return Ok(true); }
+                self.pos = 0;
+                self.piece.clear();
+                self.done = matches!(self.writer.poll(root, doc.values, doc.meter, &mut self.piece)?, Next::End);
+                continue;
+            }
+            doc.meter.charge(BYTE_CHUNK as u64)?;
+            let mut buf = [0; BYTE_CHUNK];
+            let len = self.piece.read_at(self.pos, &mut buf);
+            let bytes = buf.get(..len).unwrap_or_default();
+            let mut start = 0;
+            for (i, &b) in bytes.iter().enumerate() {
+                if !self.quoted {
+                    let close = matches!(b, b'}' | b']');
+                    let open = matches!(self.last, b'{' | b'[');
+                    let newline = !self.padded && (self.last == b',' || close != open);
+                    if newline || self.last == b':' {
+                        put(out, doc.meter, bytes.get(start..i).unwrap_or_default())?;
+                        put(out, doc.meter, if newline { b"\n" } else { b" " })?;
+                        start = i;
+                        if newline {
+                            let depth = self.depth.saturating_sub(usize::from(close));
+                            self.spaces = depth.saturating_mul(doc.options.indent as usize);
+                            self.padded = true;
+                            self.pos += i as u64;
+                            break;
+                        }
+                    }
+                    self.padded = false;
+                    if close { self.depth = self.depth.saturating_sub(1); }
+                    if matches!(b, b'{' | b'[') { self.depth += 1; }
+                }
+                if !self.escaped && b == b'"' { self.quoted = !self.quoted; }
+                self.escaped = !self.escaped && b == b'\\';
+                self.last = b;
+                if i + 1 == len {
+                    put(out, doc.meter, bytes.get(start..).unwrap_or_default())?;
+                    self.pos += len as u64;
+                }
+            }
+        }
+        Ok(false)
+    }
 }
 
 pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
-    let mut w = writer(doc);
-    while let Next::Item(()) = w.poll(root, doc.values, doc.meter, out)? {}
-    Ok(())
+    JsonWriter::new(root, doc).poll(root, doc, out, || false).map(|_| ())
 }
