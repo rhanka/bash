@@ -277,3 +277,41 @@ fn missing_rules_binary_input_and_cancelled_cursor() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn invalid_ranges_keep_the_allowlist_and_stack_positions() -> Test {
+    let b = budget()?;
+    let mut globs = Rules::new(Source::Glob, &b);
+    // just-bash 3.6.0 lists neither file for -g '[z-a]*', both for -g '[a-z]*'.
+    for (pattern, expected) in [("[z-a]*", None), ("[a-z]*", Some(true))] {
+        push(&mut globs, pattern.as_bytes(), 0)?;
+        if globs.default_include() || globs.cutoff() != 1 {
+            return Err("positive range lost its allowlist");
+        }
+        for file in [b"a", b"b"] {
+            if decision(&globs, file, false)? != expected {
+                return Err("range selection differs from oracle");
+            }
+        }
+        if !globs.pop_to(0) || !globs.default_include() {
+            return Err("allowlist survived pop");
+        }
+    }
+
+    for source in [Source::Glob, Source::Ignore] {
+        let mut rules = Rules::new(source, &b);
+        push(&mut rules, b"a", 0)?;
+        let parent = rules.cutoff();
+        push(&mut rules, b"d/**/[z-a]*/file", 0)?;
+        if rules.cutoff() != parent + 1
+            || decision(&rules, b"d/sub/file", false)?.is_some()
+            || decision(&rules, b"d", false)?.is_some()
+            || decision(&rules, b"a", false)? != Some(source == Source::Glob)
+            || !rules.pop_to(parent)
+            || rules.cutoff() != parent
+        {
+            return Err("invalid segment matched a prefix or changed the parent stack");
+        }
+    }
+    Ok(())
+}

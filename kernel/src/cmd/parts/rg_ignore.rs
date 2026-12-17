@@ -13,7 +13,7 @@ struct Rule {
     basename: bool,
     directory: bool,
     include: bool,
-    // A globstar spans zero or more complete path components.
+    // An empty list never matches. A None part is a globstar.
     parts: KVec<Option<CompiledGlob>>,
 }
 
@@ -105,7 +105,11 @@ impl Rules {
                 match CompiledGlob::compile(segment, opts, budget) {
                     Ok(g) => Some(g),
                     Err(GlobError::Mem(e)) => return Err(e.into()),
-                    Err(GlobError::InvalidCharacterRange) => return Ok(()),
+                    Err(GlobError::InvalidCharacterRange) => {
+                        // Discard any prefix but keep the rule for cutoffs and positive -g.
+                        parts = KVec::new_in(budget);
+                        break;
+                    }
                     Err(_) => return Err(Fail::Work),
                 }
             };
@@ -174,7 +178,7 @@ impl Rules {
         };
         let rule = self.entries.get(index).ok_or(Fail::Work)?;
         let pos = &mut cursor.pos;
-        if (!rule.directory || directory) && pos.offset < path.len() {
+        if !rule.parts.is_empty() && (!rule.directory || directory) && pos.offset < path.len() {
             let (name, next) = component(path, pos.offset)?;
             if pos.depth < rule.depth || (rule.basename && next < path.len()) {
                 pos.offset = next;
