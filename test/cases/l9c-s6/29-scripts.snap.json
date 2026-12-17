@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/29-scripts",
+  "caseHash": "b5731f200a86d4958a9f8d53468f4348fbcff6986007dd4447538164602446ee",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "PYTHON3: script, ASCII text executable\nSH: script, ASCII text executable\nbash: Bourne-Again shell script, ASCII text executable\nbom: Bourne-Again shell script, ASCII text executable\nbun: JavaScript script, ASCII text executable\ncsh: POSIX shell script, ASCII text executable\ndash: POSIX shell script, ASCII text executable\ndeno: JavaScript script, ASCII text executable\nenv0: JavaScript script, ASCII text executable\nenv1: POSIX shell script, ASCII text executable\nenv10: Ruby script, ASCII text executable\nenv11: Bourne-Again shell script, ASCII text executable\nenv2: POSIX shell script, ASCII text executable\nenv3: POSIX shell script, ASCII text executable\nenv4: JavaScript script, ASCII text executable\nenv5: JavaScript script, ASCII text executable\nenv6: JavaScript script, ASCII text executable\nenv7: script, ASCII text executable\nenv8: JavaScript script, ASCII text executable\nenv9: Python script, ASCII text executable\nfish: POSIX shell script, ASCII text executable\nksh: POSIX shell script, ASCII text executable\nlate: ASCII text\nlua: script, ASCII text executable\nnext: script, ASCII text executable\nnode18: JavaScript script, ASCII text executable\nnodejs: JavaScript script, ASCII text executable\nperl5: Perl script, ASCII text executable\nphp: script, ASCII text executable\npy: script, ASCII text executable\npython: Python script, ASCII text executable\npython-3: Python script, ASCII text executable\npython2: Python script, ASCII text executable\npython3: Python script, ASCII text executable\npython3.11: Python script, ASCII text executable\npythonx: Python script, ASCII text executable\nruby3: Ruby script, ASCII text executable\nsh: POSIX shell script, ASCII text executable\ntcsh: POSIX shell script, ASCII text executable\nzsh: POSIX shell script, ASCII text executable\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "PYTHON3: text/plain\nSH: text/plain\nbash: text/x-shellscript\nbom: text/x-shellscript\nbun: text/javascript\ncsh: text/x-shellscript\ndash: text/x-shellscript\ndeno: text/javascript\nenv0: text/javascript\nenv1: text/x-shellscript\nenv10: text/x-ruby\nenv11: text/x-shellscript\nenv2: text/x-shellscript\nenv3: text/x-shellscript\nenv4: text/javascript\nenv5: text/javascript\nenv6: text/javascript\nenv7: text/plain\nenv8: text/javascript\nenv9: text/x-python\nfish: text/x-shellscript\nksh: text/x-shellscript\nlate: text/plain\nlua: text/plain\nnext: text/plain\nnode18: text/javascript\nnodejs: text/javascript\nperl5: text/x-perl\nphp: text/plain\npy: text/plain\npython: text/x-python\npython-3: text/x-python\npython2: text/x-python\npython3: text/x-python\npython3.11: text/x-python\npythonx: text/x-python\nruby3: text/x-ruby\nsh: text/x-shellscript\ntcsh: text/x-shellscript\nzsh: text/x-shellscript\n"
+    }
+  ]
+}
