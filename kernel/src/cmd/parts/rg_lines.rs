@@ -86,7 +86,7 @@ impl Lines {
         let written = if names && hit {
             self.row.write(ctx, out, &[file.path, if f.null { b"\0" } else { b"\n" }])?
         } else if !names && (f.count || f.count_matches) && (hit || f.include_zero) {
-            let count = if f.count_matches && !f.invert { matches } else { lines };
+            let count = if (f.count_matches || f.only_matching) && !f.invert { matches } else { lines };
             let mut buf = [0; 20];
             let heading = file.heading(hit);
             let path = file.prefix();
@@ -462,6 +462,13 @@ mod tests {
         check("-m 1 foo a.js", &[A], 0, b"foo food\n")?;
         // R6 supplies the JSON stream and statistics following these text rows.
         check("--stats foo a.js", &[A], 0, b"foo food\nFOO\nfoo\n")
+    }
+
+    #[test]
+    fn count_only_matching_uses_spans_unless_inverted() -> Check {
+        check("-c -o foo a.js", &[A], 0, b"4\n")?;
+        check("-c -o -m1 foo a.js", &[A], 0, b"4\n")?;
+        check("-c -o -v foo a.js", &[A], 0, b"1\n")
     }
 
     #[test]
