@@ -11,7 +11,8 @@ const HELP: &str = "file - determine file type\n\nUsage: file [OPTION]... FILE..
 struct Frame {
     paths: KVec<KBytes>, index: usize, access: Option<VfsAccess>, remaining: u64,
     out: KChunks, written: u64, failed: bool, brief: bool, mime: bool, follow: bool,
-    first: bool, kind: Option<&'static [u8]>, unicode: bool, cr: bool, crlf: bool,
+    first: bool, kind: Option<(&'static [u8], bool)>, sample: usize,
+    unicode: bool, cr: bool, has_cr: bool, crlf: bool,
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -37,7 +38,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         paths, index: 0, access: None, remaining: ctx.limits().vals[I_INPUT_BYTES],
         out: KChunks::new_in(ctx.live_budget()), written: 0, failed: false,
         brief: flags & 1 != 0, mime: flags & 2 != 0, follow: flags & 4 != 0,
-        first: true, kind: None, unicode: false, cr: false, crlf: false,
+        first: true, kind: None, sample: 0, unicode: false, cr: false, has_cr: false, crlf: false,
     }))
 }
 
@@ -94,29 +95,42 @@ impl Frame {
                     let len = data.len() as u64;
                     ctx.charge_work(2 * len.div_ceil(BYTE_CHUNK as u64))?;
                     self.remaining = self.remaining.saturating_sub(len);
+                    let mut data = data.as_slice();
                     if self.first {
                         self.first = false;
+                        self.sample = 8192;
                         self.kind = if data.is_empty() {
-                            Some(if self.mime { b"inode/x-empty" } else { b"empty" })
-                        } else { identify(data, path, self.mime) };
+                            Some((if self.mime { b"inode/x-empty" } else { b"empty" }, false))
+                        } else {
+                            data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+                            identify(data, path, self.mime)
+                        };
                         self.unicode = false;
                         self.cr = false;
+                        self.has_cr = false;
                         self.crlf = false;
                     }
-                    if self.kind.is_none() {
-                        for &byte in data.iter() {
-                            self.unicode |= !byte.is_ascii();
+                    if !matches!(self.kind, Some((_, false))) {
+                        // Only the high-byte probe is capped. CRLF can straddle any two reads.
+                        if self.sample > 0 {
+                            self.unicode |= !data.get(..self.sample).unwrap_or(data).is_ascii();
+                            self.sample = self.sample.saturating_sub(data.len());
+                        }
+                        for &byte in data {
                             self.crlf |= self.cr && byte == b'\n';
                             self.cr = byte == b'\r';
+                            self.has_cr |= self.cr;
                         }
                     }
                     if !eof { continue; }
-                    if let Some(kind) = self.kind {
+                    if self.has_cr && !self.mime {
+                        suffix = if self.crlf { b", with CRLF line terminators" } else { b", with CR line terminators" };
+                    }
+                    if let Some((kind, _)) = self.kind {
                         kind
                     } else if self.mime {
                         if self.unicode { b"text/plain; charset=utf-8" } else { b"text/plain" }
                     } else {
-                        if self.crlf { suffix = b", with CRLF line terminators"; }
                         if self.unicode { b"UTF-8 Unicode text" } else { b"ASCII text" }
                     }
                 }
@@ -210,8 +224,14 @@ fn interpreter(line: &[u8]) -> &[u8] {
 }
 
 #[inline(never)]
-fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<&'static [u8]> {
+fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<(&'static [u8], bool)> {
     let shell = data.strip_prefix(b"#!").map(interpreter);
+    let mut markup = data;
+    while !markup.is_empty() {
+        let (cp, len) = crate::num::next_utf8_recovery(markup);
+        if cp != 0xfeff && !char::from_u32(cp).is_some_and(char::is_whitespace) { break; }
+        markup = markup.get(len..)?;
+    }
     // MPEG layer bits distinguish layer III from I/II. AAC also requires bit 4.
     let layer = match data {
         [0xff, byte @ 0xe0..=0xff, ..] => byte & 6,
@@ -222,7 +242,9 @@ fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<&'static [u8]> {
         let description = fields.next()?;
         let media = fields.next()?;
         let found = match key {
-            [b'.', ..] => path.ends_with(key),
+            [b'.', ..] => path.get(path.len().saturating_sub(key.len())..).is_some_and(|s| s.eq_ignore_ascii_case(key)),
+            b"<html" => markup.get(..key.len()).is_some_and(|s| s.eq_ignore_ascii_case(key)),
+            [b'<', ..] => markup.starts_with(key),
             [b'@', kind @ ..] => data.starts_with(b"RIFF") && data.get(8..).is_some_and(|s| s.starts_with(kind)),
             b"ustar" => data.get(257..262) == Some(key) && matches!(data.get(262), None | Some(0 | b' ')),
             [0xfd, ..] => data.starts_with(key) && matches!(data.get(5), None | Some(0)),
@@ -237,7 +259,10 @@ fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<&'static [u8]> {
             [b'#', name @ ..] => shell == Some(name),
             _ => data.starts_with(key),
         };
-        if found { return Some(if mime { media } else { description }); }
+        if found {
+            let lines = !mime && key.starts_with(b".") && media.starts_with(b"text/");
+            return Some((if mime { media } else { description }, lines));
+        }
     }
     None
 }
@@ -269,7 +294,7 @@ mod tests {
             (b"<html>", b"text/html"),
             (b"<?xml version=\"1.0\"?>", b"application/xml"),
         ] {
-            if identify(bytes, b"a.json", true) != Some(expected) {
+            if identify(bytes, b"a.json", true) != Some((expected, false)) {
                 return Err("unexpected MIME type");
             }
         }
