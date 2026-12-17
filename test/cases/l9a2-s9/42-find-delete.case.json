@@ -1,0 +1,62 @@
+{
+  "id": "l9a2-s9/42-find-delete",
+  "title": "find -delete post-order, selected children only, failures, status, trace and VFS diffs",
+  "tags": [
+    "s9",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/tree/a.txt": "a",
+    "/work/tree/sub/b.txt": "b",
+    "/work/tree/sub/deep/c": "c",
+    "/work/keep/k": "k"
+  },
+  "capture": {
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "ln -s a.txt tree/link; find tree -printf '%p\\n'"
+    },
+    {
+      "script": "find tree -name b.txt -delete; echo rc=$?; find tree"
+    },
+    {
+      "script": "find tree -depth -printf '%d %p\\n'"
+    },
+    {
+      "script": "mkdir -p ne/x; find ne -maxdepth 0 -type d -delete; echo rc=$?; find ne"
+    },
+    {
+      "script": "find ne -mindepth 1 -delete; echo rc=$?; find ne"
+    },
+    {
+      "script": "find ne -delete; echo rc=$?; find . -type d"
+    },
+    {
+      "script": "find tree -name link -delete; echo rc=$?; find tree"
+    },
+    {
+      "script": "find tree -mindepth 1 -delete; echo rc=$?; find tree"
+    },
+    {
+      "script": "find tree -delete; echo rc=$?; find tree; echo rc=$?"
+    },
+    {
+      "script": "find sub -delete; echo rc=$?"
+    },
+    {
+      "script": "find keep -delete -printf '%p\\n'; echo rc=$?"
+    },
+    {
+      "script": "find . -name k -delete -o -print; echo rc=$?"
+    },
+    {
+      "script": "mkdir -p ord/x; touch ord/x/f; find ord -delete; echo rc=$?; find ."
+    }
+  ]
+}
