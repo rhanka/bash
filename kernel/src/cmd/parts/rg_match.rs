@@ -40,17 +40,18 @@ impl Policy {
 
 enum Pattern {
     Literal(KBytes, bool),
-    Regex(CompiledRegex),
+    Regex(CompiledRegex, usize),
 }
 
 pub struct Matcher {
     patterns: KVec<Pattern>,
     policy: Policy,
+    groups: usize,
 }
 
 impl Matcher {
     pub fn new(policy: Policy, b: &Budget) -> Self {
-        Self { patterns: KVec::new_in(b), policy }
+        Self { patterns: KVec::new_in(b), policy, groups: 0 }
     }
 
     /// Compile one operand per step. False leaves the offending slice with the
@@ -79,9 +80,14 @@ impl Matcher {
                 Err(RegexError::CompileCap(_)) => return Err(Fail::Work),
             };
             if p.whole_word { re.use_word_boundaries(); }
-            Pattern::Regex(re)
+            Pattern::Regex(re, self.groups)
+        };
+        let extra = match &pattern {
+            Pattern::Regex(re, _) => re.capture_count(),
+            _ => 0,
         };
         self.patterns.try_push(pattern)?;
+        self.groups += extra;
         Ok(true)
     }
 }
@@ -93,12 +99,13 @@ fn charge(ctx: &mut CmdCtx<'_>, bytes: usize) -> Result<(), Fail> {
 struct Hit {
     span: Span,
     pattern: usize,
-    groups: Option<Captures>,
+    groups: Option<(usize, Captures)>,
 }
 
 /// Create a fresh scan for each input, reusing the compiled matcher.
 pub struct Matches {
     hits: KVec<Hit>,
+    groups: usize,
     best: Option<Hit>,
     at: usize,
     pattern: usize,
@@ -111,7 +118,7 @@ pub struct Matches {
 impl Matches {
     pub fn new(b: &Budget) -> Self {
         Self {
-            hits: KVec::new_in(b), best: None, at: 0, pattern: 0,
+            hits: KVec::new_in(b), groups: 0, best: None, at: 0, pattern: 0,
             cursor: 0, compared: (0, 0), search: None, done: false,
         }
     }
@@ -130,7 +137,11 @@ impl Matches {
 
     pub fn capture(&self, i: usize, group: usize) -> Option<Span> {
         let hit = self.hits.get(i)?;
-        if group == 0 { Some(hit.span) } else { hit.groups.as_ref()?.group(group) }
+        if group == 0 { return Some(hit.span); }
+        let (base, caps) = hit.groups.as_ref()?;
+        // Repeated -e operands form one ordered alternation for replacement.
+        if group <= *base { return None; }
+        caps.group(group - base)
     }
 }
 
@@ -217,6 +228,7 @@ impl Matches {
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, matcher: &mut Matcher, input: &[u8])
         -> Result<bool, Fail>
     {
+        self.groups = matcher.groups;
         while !self.done {
             let Some(pattern) = matcher.patterns.get_mut(self.pattern) else {
                 self.finish_round(ctx, input)?;
@@ -227,7 +239,7 @@ impl Matches {
             let hit = match pattern {
                 Pattern::Literal(pat, fold) => self.literal(ctx, input, pat, *fold, matcher.policy)?
                     .map(|span| Hit { span, pattern: self.pattern, groups: None }),
-                Pattern::Regex(re) => {
+                Pattern::Regex(re, base) => {
                     let b = ctx.live_budget().clone();
                     let mut fuel = |u| ctx.charge_work(u).map_err(|_| ());
                     let result = re.poll_captures(input, self.at, &mut self.search, &b, &mut fuel)
@@ -237,7 +249,7 @@ impl Matches {
                         core::task::Poll::Ready(caps) => {
                             self.cursor = stop;
                             caps.map(|c| Hit {
-                                span: c.full(), pattern: self.pattern, groups: Some(c),
+                                span: c.full(), pattern: self.pattern, groups: Some((*base, c)),
                             })
                         }
                     }
@@ -268,6 +280,9 @@ pub struct Replacement {
     template: Option<usize>,
     pending: Option<Span>,
     reference: Option<Reference>,
+    offset: Option<usize>,
+    counted: usize,
+    utf16: u64,
     done: bool,
 }
 
@@ -281,7 +296,19 @@ impl Replacement {
                 template: &[u8], out: &mut KBytes) -> Result<bool, Fail> {
         while !self.done {
             ctx.charge_work(1)?;
-            if let Some(span) = &mut self.pending {
+            if let Some(start) = self.offset {
+                // The oracle exposes the JS callback offset in UTF-16 code units.
+                let stop = start.min(self.counted.saturating_add(BYTE_CHUNK));
+                while self.counted < stop {
+                    let (_, width) = decode_scalar(input, self.counted);
+                    self.counted += width;
+                    self.utf16 += if width == 4 { 2 } else { 1 };
+                }
+                if self.counted == start {
+                    append(ctx, out, support::fmt_u64(self.utf16, &mut [0; 20]))?;
+                    self.offset = None;
+                }
+            } else if let Some(span) = &mut self.pending {
                 let end = span.end.min(span.start.saturating_add(BYTE_CHUNK));
                 let bytes = input.get(span.start..end).ok_or(Fail::Input)?;
                 append(ctx, out, bytes)?;
@@ -304,7 +331,13 @@ impl Replacement {
                     if n == BYTE_CHUNK {
                         self.reference = Some(token);
                     } else if let Reference::Number(group) = token {
-                        self.pending = hits.capture(self.index, group);
+                        if group == hits.groups + 1 {
+                            self.offset = hits.span(self.index).map(|s| s.start);
+                        } else if group == hits.groups + 2 {
+                            self.pending = Some(Span { start: 0, end: input.len() });
+                        } else {
+                            self.pending = hits.capture(self.index, group);
+                        }
                     }
                 } else if rest.is_empty() {
                     self.template = None;
@@ -427,6 +460,25 @@ mod tests {
         t.try_extend_from_slice(b"1|$123456789012345678901|$$|$$1|$$$1|$x|a$b|$&")?;
         let out = replace(ctx, &hits, input, &t)?;
         if &*out != b"oo||$$|$oo|$$oo||a|foo oo||$$|$oo|$$oo||a|food" {
+            return Err(Fail::Output);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_argument_indices_and_utf16_offsets() -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut m = compile(ctx, &[b"f(o+)"])?;
+        let input = "é🤝foo".as_bytes();
+        let h = scan(ctx, &mut m, input)?;
+        if &*replace(ctx, &h, input, b"<$2>")? != "é🤝<3>".as_bytes() {
+            return Err(Fail::Output);
+        }
+        let mut m = compile(ctx, &[b"end", b"f(o+)", b"food"])?;
+        let input = b"FOOd end";
+        let h = scan(ctx, &mut m, input)?;
+        if &*replace(ctx, &h, input, b"<$0:$1:$2:$3>")? != b"<FOO:OO:0:FOOd end>d <end::5:FOOd end>" {
             return Err(Fail::Output);
         }
         Ok(())
