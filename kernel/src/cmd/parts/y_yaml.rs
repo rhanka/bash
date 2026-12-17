@@ -619,4 +619,86 @@ mod tests {
     recorded!(scalars, "l15b1-s2/03-scalars");
     recorded!(flow, "l15b1-s2/04-flow");
     recorded!(strings, "l15b1-s8/14-block-strings");
+
+    fn check(src: &[u8], expected: &[u8], doc: &mut Doc<'_>, caps: Caps) -> Check {
+        let root = parse(src, doc, caps).map_err(|_| "parse")?;
+        if json(root, doc).map_err(|_| "json")? != expected { return Err("JSON bytes"); }
+        Ok(())
+    }
+
+    #[test]
+    fn indentation_and_quoted_separators() -> Check {
+        session(false, |doc, caps| {
+            check(b"items:\n- 'a: b': x:y # c\n  empty:\n- - foo#ok\n  -\nend: off",
+                b"{\"items\":[{\"a: b\":\"x:y\",\"empty\":null},[\"foo#ok\",null]],\"end\":\"off\"}\n", doc, caps)?;
+            check(b"key: &k\n  - |-\n    hi\n  - {v: true}\ncopy: *k",
+                b"{\"key\":[\"hi\",{\"v\":true}],\"copy\":[\"hi\",{\"v\":true}]}\n", doc, caps)?;
+            check(b"p: \"\\0\xff\"\r\n# eof", "{\"p\":\"\\u0000ÿ\"}\n".as_bytes(), doc, caps)?;
+            check(b" # no document", b"null\n", doc, caps)?;
+            let name = vec![b'z'; BYTE_CHUNK * 4];
+            let long = [b"a: &".as_slice(), &name, b" 1\nb: *", &name].concat();
+            check(&long, b"{\"a\":1,\"b\":1}\n", doc, caps)
+        })
+    }
+
+    #[test]
+    fn stream_markers_and_document_local_anchors() -> Check {
+        session(true, |doc, caps| {
+            check(b"---\nx: 1\n---\nx: 2\n", b"[{\"x\":1},{\"x\":2}]\n", doc, caps)?;
+            check(b"---\nx: '---'\n...\n---\nk: |-\n  ---\n",
+                b"[{\"x\":\"---\"},{\"k\":\"---\"}]\n", doc, caps)?;
+            if !matches!(read(b"a: &x 1\n---\nb: *x", doc), Err(QueryFail::Parse(_))) {
+                return Err("anchor escaped document");
+            }
+            Ok(())
+        })
+    }
+
+    fn limit(src: &[u8], doc: &mut Doc<'_>, caps: Caps, expected: &'static str) -> Check {
+        *doc.meter = Meter::new(caps, doc.values.budget());
+        if matches!(parse(src, doc, caps), Err(QueryFail::Fail(Fail::CmdLimit { limit, .. }))
+            if limit == expected) { Ok(()) } else { Err(expected) }
+    }
+
+    #[test]
+    fn expanded_weights_and_cycles() -> Check {
+        session(false, |doc, base| {
+            // Three root slots plus 2 + 6 + 14 descendants.
+            let src = b"a: &a [1, 2]\nb: &b [*a, *a]\nc: [*b, *b]";
+            let caps = Caps { elements: 25, depth: 4, array: 2, ..base };
+            *doc.meter = Meter::new(caps, doc.values.budget());
+            parse(src, doc, caps).map_err(|_| "exact alias cost")?;
+            limit(src, doc, Caps { elements: 24, ..caps }, "maxQueryElements")?;
+            limit(src, doc, Caps { depth: 3, ..caps }, "maxQueryDepth")?;
+            limit(src, doc, Caps { array: 1, ..caps }, "maxArrayElements")?;
+            for cycle in [b"a: &x [*x]".as_slice(), b"a: &x\n  b: *x", b"&x {k: [*x]}"] {
+                limit(cycle, doc, caps, "maxQueryElements")?;
+            }
+            let mut doubled = b"start: &a []".to_vec();
+            for key in b'b'..=b'z' {
+                doubled.extend_from_slice(&[10, key, 58, 32, 38, key, 32, 91, 42, key-1, 44, 42, key-1, 93]);
+            }
+            limit(&doubled, doc, Caps { elements: 2048, ..base }, "maxQueryElements")
+        })
+    }
+
+    #[test]
+    fn cancellation_depth_and_output_limits() -> Check {
+        session(false, |doc, caps| {
+            let deep = b"- ".repeat(512);
+            let mut reader = YamlReader::new(doc, caps);
+            if !matches!(reader.poll(&deep, doc, || true), Ok(None)) || reader.at != 0 { return Err("cancel"); }
+            if !matches!(reader.poll(&deep, doc, || false), Ok(None)) { return Err("poll bound"); }
+            limit(&deep, doc, Caps { depth: 256, ..caps }, "maxQueryDepth")?;
+            limit(b"a: abc", doc, Caps { work: 0, ..caps }, "maxWorkUnits")?;
+            limit(b"a: |-\n  abc", doc, Caps { string: 2, ..caps }, "maxStringLength")?;
+            let src = [b"a: &x ".as_slice(), &vec![b'x'; 8192], b"\nb: *x"].concat();
+            *doc.meter = Meter::new(Caps { output: 16384, ..caps }, doc.values.budget());
+            let root = read(&src, doc).map_err(|_| "long alias")?;
+            if !matches!(json(root, doc), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxOutputSize", .. }))) {
+                return Err("expanded output");
+            }
+            Ok(())
+        })
+    }
 }
