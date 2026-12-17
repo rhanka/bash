@@ -432,4 +432,69 @@ mod tests {
     fn zero_count_keeps_miss_status() -> Check {
         verify(probe("-c --include-zero foo z.ts", &[Z], &[])?, 1, b"0\n")
     }
+
+    fn check(args: &'static str, inputs: &[Input<'_>], code: i32, expected: &[u8]) -> Check {
+        verify(probe(args, inputs, &[])?, code, expected).map_err(|_| args)
+    }
+
+    #[test]
+    fn recorded_output() -> Check {
+        check("-n foo a.js", &[A], 0, b"1:foo food\n2:FOO\n4:foo\n")?;
+        check("-NI foo a.js z.ts", &[A, Z], 0, b"foo food\nFOO\nfoo\n")?;
+        check("-b --column foo a.js", &[A], 0, b"0:1:1:foo food\n9:2:1:FOO\n17:4:1:foo\n")?;
+        check("--vimgrep foo a.js", &[A], 0,
+            b"1:1:foo food\n1:5:foo food\n2:1:FOO\n4:1:foo\n")?;
+        for args in ["--passthru foo a.js", "-C 1 foo a.js", "-B1 -A1 --context-separator SEP foo a.js"] {
+            check(args, &[A], 0, A.1)?;
+        }
+        check("-0 -l foo a.js", &[A], 0, b"a.js\0")
+    }
+
+    #[test]
+    fn recorded_counts() -> Check {
+        check("-c foo a.js z.ts", &[A, Z], 0, b"a.js:3\n")?;
+        check("-c --include-zero foo a.js z.ts", &[A, Z], 0, b"a.js:3\nz.ts:0\n")?;
+        check("--count-matches foo a.js", &[A], 0, b"4\n")?;
+        check("-l foo a.js z.ts", &[A, Z], 0, b"a.js\n")?;
+        check("--files-without-match foo a.js z.ts", &[A, Z], 0, b"z.ts\n")?;
+        check("-q foo a.js", &[A], 0, b"")?;
+        check("-q nomatch a.js", &[A], 1, b"")?;
+        check("-m 1 foo a.js", &[A], 0, b"foo food\n")?;
+        // R6 supplies the JSON stream and statistics following these text rows.
+        check("--stats foo a.js", &[A], 0, b"foo food\nFOO\nfoo\n")
+    }
+
+    #[test]
+    fn disjoint_adjacent_and_overlapping_context() -> Check {
+        let files: &[Input] = &[("f", b"a\nfoo\nb\nc\nd\ne\nfoo\nf"), ("g", b"a\nb\nfoo\nc\nd\nfoo\ne\n")];
+        check("-C1 --context-separator SEP foo f g", files, 0,
+            b"f-1-a\nf:2:foo\nf-3-b\nSEP\nf-6-e\nf:7:foo\nf-8-f\ng-2-b\ng:3:foo\ng-4-c\ng-5-d\ng:6:foo\ng-7-e\n")?;
+        check("-C1 -n foo a.js", &[A], 0, b"1:foo food\n2-FOO\n3-nil\n4:foo\n")?;
+        check("-C2 -n foo a.js", &[A], 0, b"1:foo food\n2-FOO\n3-nil\n4-foo\n")?;
+        check("-C1 -n -o foo a.js", &[A], 0, b"1:foo\n1:foo\n2-FOO\n3-nil\n4:foo\n")?;
+        check("-n --passthru foo z.ts", &[Z], 1, b"")?;
+        check("-n --passthru foo f", &[("f", b"a\nfoo\nb")], 0, b"1-a\n2:foo\n3-b\n")
+    }
+
+    #[test]
+    fn per_file_limits_and_suppression() -> Check {
+        check("-m1 -n -C1 foo a.js", &[A], 0, b"1:foo food\n2-FOO\n")?;
+        check("-m1 -o foo a.js sub", &[A, SUB], 0, b"a.js:1:foo\na.js:1:foo\nsub/t.js:1:Foo\n")?;
+        check("-m 1 --count-matches foo a.js", &[A], 0, b"4\n")?;
+        check("--files-without-match foo a.js", &[A], 1, b"")?;
+        check("--files -0", &[A, Z], 0, b"a.js\0z.ts\0")?;
+        check("-I foo a.js z.ts", &[A, Z], 0, b"1:foo food\n2:FOO\n4:foo\n")?;
+        check("-N foo a.js z.ts", &[A, Z], 0, b"a.js:foo food\na.js:FOO\na.js:foo\n")?;
+        check("-v --count-matches foo a.js", &[A], 0, b"1\n")?;
+        check("-v -o foo a.js", &[A], 0, b"")
+    }
+
+    #[test]
+    fn binary_and_unicode_positions() -> Check {
+        check("-a -b --column foo nul", &[("nul", b"a\0foo\n")], 0, b"2:1:3:a\0foo\n")?;
+        let file = ("f", "a\n💥é Foo Foo\nb\nc\nd\ne\nfoo\nf".as_bytes());
+        check("-b --column -o foo f", &[file], 0, b"6:2:5:Foo\n10:2:9:Foo\n22:7:1:foo\n")?;
+        let data = "a".repeat(BYTE_CHUNK - 1) + "💥foo";
+        check("-b -o --column foo f", &[("f", data.as_bytes())], 0, b"257:1:258:foo\n")
+    }
 }
