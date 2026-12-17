@@ -544,4 +544,89 @@ mod tests {
                 && r.data.chunks().flatten().eq(parts.iter().flat_map(|s| s.iter()))
         })
     }
+
+    #[test]
+    fn meta_10() -> TRes {
+        ready(&[b"-A", b"demo", b"-e", b"ref", b"-b", b"n=blue", b"http://127.0.0.1:47301/v1/meta"], |r|
+            r.method.as_str() == "GET" && r.url.ends_with(b"/meta") &&
+            r.headers.iter().map(|(n, v)| (n.as_str(), v.as_slice())).eq([
+                ("User-Agent", b"demo".as_slice()), ("Referer", b"ref"), ("Cookie", b"n=blue")]))?;
+        let mut f = probe(&[b"-c", b"cookies", b"http://127.0.0.1:47301/v1/cookie"], &[], |r|
+            r.method.as_str() == "GET" && r.url.ends_with(b"/cookie"))?;
+        f.cwd = bytes_in(b"/home/user", f.live_budget()).map_err(|_| "cwd")?;
+        finish(&mut f, 0)?;
+        let path = b"/home/user/cookies";
+        chk(matches!(f.shell.root.op(Op::ReadFile { path, offset: 0, len: 64 }),
+            Ok(Ok_::Data(d)) if d.as_slice() == b"demo=green"), "cookie bytes")?;
+        chk(matches!(f.shell.root.op(Op::Stat(path)), Ok(Ok_::Info(s)) if s.mode & 0o777 == 0o644), "mode")?;
+        drop(f);
+        ready(&[b"-H", b"X-Demo: xy", ECHO], |r| payload(r, "GET", b"") && header(r, "X-Demo") == Some(b"xy"))
+    }
+
+    #[test]
+    fn binary_files_fields_and_auth() -> TRes {
+        ready(&[b"-u", b"a:b", b"-b", b"@f", b"--data-binary", b"@binfile", ECHO], |r|
+            payload(r, "POST", b"\0\xff\r\n") && header(r, "Cookie") == Some(b"a; b")
+            && header(r, "Authorization") == Some(b"Basic YTpi"))?;
+        ready(&[b"--data-urlencode", b"k@binfile", b"--data-urlencode", b"@f", ECHO], |r|
+            payload(r, "POST", b"k=%00%FF%0D%0A&a%0Ab%0A"))?;
+        ready(&[b"-G", b"--data-urlencode", b"k=a +&", b"-d", b"q=2", b"h/?x=1#end"], |r|
+            r.url.as_slice() == b"https://h/?x=1&k=a+%2B%26&q=2#end" && r.data.is_empty())?;
+        ready(&[b"-H", b"content-type: test", b"-d", b"x", ECHO], |r|
+            r.headers.len() == 1 && header(r, "Content-Type") == Some(b"test"))?;
+        ready(&[b"-F", b"k=@binfile", b"-F", b"other=<f", ECHO], |r| {
+            let data: Vec<_> = r.data.chunks().flatten().copied().collect();
+            [b"filename=\"binfile\"".as_slice(), b"\0\xff\r\n", b"name=\"other\"\r\n\r\na\nb\n"]
+                .iter().all(|s| data.windows(s.len()).any(|w| w == *s))
+        })
+    }
+
+    #[test]
+    fn missing_and_silent() -> TRes {
+        for args in [&[b"-d".as_slice(), b"@missing", ECHO][..], &[b"-s", b"-T", b"missing", ECHO]] {
+            let mut f = probe(args, &[], |_| false)?;
+            f.cwd = bytes_in(b"/home/user", f.live_budget()).map_err(|_| "cwd")?;
+            finish(&mut f, 1)?;
+            let mut err = Vec::new();
+            f.drain_output(true, 2048, |p| err.extend_from_slice(p));
+            let text: &[u8] = if args.len() == 4 { b"" } else {
+                b"curl: (1) ENOENT: no such file or directory, open '/home/user/missing'\n"
+            };
+            chk(err == text, "file error")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_and_over_limits() -> TRes {
+        for (cap, code) in [(8, 0), (7, 126)] {
+            finish(&mut probe(&[b"-d", b"@f", b"-d", b"@f", ECHO], &[("maxInputBytes", cap)],
+                |r| payload(r, "POST", b"ab&ab"))?, code)?;
+        }
+        for (cap, code) in [(12, 0), (11, 126)] {
+            finish(&mut probe(&[b"--data-urlencode", b"@binfile", ECHO], &[("maxInputBytes", cap)],
+                |r| payload(r, "POST", b"%00%FF%0D%0A"))?, code)?;
+        }
+        for (len, code) in [(1012, 0), (1013, 126)] {
+            finish(&mut probe(&[b"-G", b"-d", &vec![b'x'; len], b"abc"], &[("maxStringLength", 1024)],
+                |r| r.url.len() == 1024)?, code)?;
+        }
+        finish(&mut probe(&[b"-d", &[b'a'; 32768], ECHO], &[("maxWorkUnits", 64)], |_| false)?, 126)
+    }
+
+    #[test]
+    fn lazy_resume_and_cancel() -> TRes {
+        for cancel in [false, true] {
+            let mut f = probe(&[b"-T", b"lazy", ECHO], &[], |r| payload(r, "PUT", &[b'q'; 8192]))?;
+            let Step::Host { epoch, req: HostReq::LazyFile(_) } = f.run(2) else { return Err("no lazy read".into()) };
+            if cancel {
+                chk(f.cancel(CancelReason::Aborted).status == Status::Aborted, "cancel")?;
+            } else {
+                f.body.try_append(&[b'q'; 8192]).map_err(|_| "stage")?;
+                chk(matches!(f.resume(epoch, Outcome::Completed), Ok(Step::OutOfFuel)), "copy yielded")?;
+                finish(&mut f, 0)?;
+            }
+        }
+        Ok(())
+    }
 }
