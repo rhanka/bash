@@ -206,3 +206,76 @@ impl Huffman {
         Some(())
     }
 }
+
+/// Sixteen groups of sixteen byte values in wire order, with the lowest value at the MSB.
+#[derive(Default)]
+pub struct SymbolMap([u16; 16]);
+
+impl SymbolMap {
+    pub fn include(&mut self, byte: u8) {
+        if let Some(group) = self.0.get_mut(usize::from(byte / 16)) {
+            *group |= 0x8000 >> (byte % 16);
+        }
+    }
+
+    pub fn read(reader: &mut BitReader<'_>) -> Option<Self> {
+        let mut cursor = reader.clone();
+        let groups = cursor.read(16)? as u16;
+        let mut map = Self::default();
+        for (index, group) in map.0.iter_mut().enumerate() {
+            if groups & (0x8000 >> index) != 0 {
+                *group = cursor.read(16)? as u16;
+            }
+        }
+        *reader = cursor;
+        Some(map)
+    }
+
+    pub fn put(&self, writer: &mut BitWriter) -> Result<(), WriteError> {
+        let groups = self.0.iter().fold(0u16, |mask, &group| {
+            (mask << 1) | u16::from(group != 0)
+        });
+        writer.reserve_bits(16 * (1 + groups.count_ones() as usize))?;
+        writer.put(u32::from(groups), 16)?;
+        for &group in self.0.iter().filter(|&&group| group != 0) {
+            writer.put(u32::from(group), 16)?;
+        }
+        Ok(())
+    }
+
+    /// Initialize a dense move-to-front alphabet in ascending byte order.
+    pub fn alphabet<'a>(&self, storage: &'a mut [u8; 256]) -> Option<&'a mut [u8]> {
+        let mut len = 0;
+        for (index, &group) in self.0.iter().enumerate() {
+            let mut pending = group;
+            while pending != 0 {
+                let bit = pending.leading_zeros();
+                *storage.get_mut(len)? = (index * 16 + bit as usize) as u8;
+                pending &= !(0x8000 >> bit);
+                len += 1;
+            }
+        }
+        storage.get_mut(..len)
+    }
+}
+
+/// Decode one rank and move the selected byte to the front. A bad rank leaves the list intact.
+pub fn mtf_take(alphabet: &mut [u8], rank: usize) -> Option<u8> {
+    if alphabet.len() > 256 {
+        return None;
+    }
+    let prefix = alphabet.get_mut(..=rank)?;
+    let symbol = *prefix.last()?;
+    prefix.rotate_right(1);
+    Some(symbol)
+}
+
+/// Find a byte's rank and move it to the front. A missing byte leaves the list intact.
+pub fn mtf_rank(alphabet: &mut [u8], symbol: u8) -> Option<usize> {
+    if alphabet.len() > 256 {
+        return None;
+    }
+    let rank = alphabet.iter().position(|&byte| byte == symbol)?;
+    mtf_take(alphabet, rank)?;
+    Some(rank)
+}
