@@ -200,3 +200,111 @@ pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result
     while !writer.poll(doc, out, || false)? {}
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::y_format::{Csv, Scan, Scanner, Write};
+    use crate::cmd::jq_core::{Caps, JsonMode, Next, Reader, Values};
+    use crate::limits::Resolved;
+    use crate::mem::{Budget, LimitId};
+    use crate::util::bytes_in;
+
+    type Test<T = ()> = Result<T, &'static str>;
+
+    fn budget() -> Test<Budget> {
+        crate::mem::testing::reset(1 << 30);
+        Budget::root(LimitId(40), 1 << 40).map_err(|_| "budget")
+    }
+
+    fn decode(src: &[u8], values: &mut Values) -> Test<Value> {
+        let mut meter = Meter::new(Caps::of_limits(&Resolved::of_profile(0)), values.budget());
+        let mut reader = Reader::new(src, JsonMode::Single, values.budget()).map_err(|_| "reader")?;
+        let Ok(Next::Item(v)) = reader.next(values, &mut meter) else { return Err("invalid JSON") };
+        Ok(v)
+    }
+
+    fn field(values: &mut Values, obj: Value, name: &[u8]) -> Test<Value> {
+        let Value::Object(id) = obj else { return Err("object") };
+        let key = values.try_text(name, name.len() as u32).map_err(|_| "key")?;
+        values.object_get(id, key).ok_or("missing field")
+    }
+
+    fn text<'a>(values: &'a mut Values, obj: Value, name: &[u8]) -> Test<&'a [u8]> {
+        let Value::Text(id) = field(values, obj, name)? else { return Err("text") };
+        Ok(values.text(id))
+    }
+
+    fn steps(src: &[u8], values: &mut Values) -> Test<Vec<Value>> {
+        let obj = decode(src, values)?;
+        let Value::Array(id) = field(values, obj, b"steps")? else { return Err("steps") };
+        Ok(values.array(id).to_vec())
+    }
+
+    fn render(b: &Budget, src: &[u8], args: &[&[u8]], limits: &[(&str, u64)], tiny: bool)
+        -> Test<(Vec<u8>, Result<(), QueryFail>)>
+    {
+        let mut values = Values::new_in(b);
+        let root = decode(src, &mut values)?;
+        let mut lim = Resolved::of_profile(0);
+        let argv = args.iter().map(|arg| bytes_in(arg, b)).collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "argv")?;
+        let mut scan_meter = Meter::new(Caps::of_limits(&lim), b);
+        let Ok(Scan::Ready(options)) = Scanner::default().poll(&argv, &mut scan_meter, || false)
+            else { return Err("options") };
+        for &(name, cap) in limits {
+            if !lim.set(name, cap) { return Err("limit name"); }
+        }
+        let mut meter = Meter::new(Caps::of_limits(&lim), b);
+        let mut csv = Csv::new(&lim);
+        let mut doc = Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv };
+        let mut out = KChunks::new_in(b);
+        let status = if tiny {
+            let mut writer = CsvWriter::new(root, &doc);
+            for _ in 0..10000 {
+                let before = out.len();
+                if !matches!(writer.poll(&mut doc, &mut out, || true), Ok(false)) || out.len() != before {
+                    return Err("zero fuel");
+                }
+                let mut spent = false;
+                match writer.poll(&mut doc, &mut out, || core::mem::replace(&mut spent, true)) {
+                    Ok(false) => continue,
+                    done => return Ok((out.chunks().flatten().copied().collect(), done.map(|_| ()))),
+                }
+            }
+            return Err("stalled writer");
+        } else {
+            let dispatch: Write = write;
+            dispatch(root, &mut doc, &mut out)
+        };
+        Ok((out.chunks().flatten().copied().collect(), status))
+    }
+
+    #[test]
+    fn recorded_csv_results() -> Test {
+        let b = budget()?;
+        let mut values = Values::new_in(&b);
+        let inputs = steps(include_bytes!("../../../../test/cases/l15b3-s3/05-csv-out.case.json"), &mut values)?;
+        let expected = steps(include_bytes!("../../../../test/cases/l15b3-s3/05-csv-out.snap.json"), &mut values)?;
+        if inputs.len() != 5 || expected.len() != 5 { return Err("probe count"); }
+        for (step, snap) in inputs.into_iter().zip(expected) {
+            if text(&mut values, step, b"script")? != b"yq -p json -o csv ." { return Err("script"); }
+            for tiny in [false, true] {
+                let (bytes, result) = render(&b, text(&mut values, step, b"stdin")?,
+                    &[b"-p", b"json", b"-o", b"csv", b"."], &[], tiny)?;
+                let (code, stderr) = match result {
+                    Ok(()) => (0.0, Vec::new()),
+                    Err(QueryFail::Parse(detail)) =>
+                        (5.0, [b"yq: parse error: ".as_slice(), detail.as_slice(), b"\n"].concat()),
+                    Err(_) => return Err("unexpected terminal failure"),
+                };
+                if field(&mut values, snap, b"exitCode")? != Value::Num(code)
+                    || text(&mut values, snap, b"stdout")? != bytes
+                    || text(&mut values, snap, b"stderr")? != stderr {
+                    return Err("CSV snapshot mismatch");
+                }
+            }
+        }
+        Ok(())
+    }
+}
