@@ -304,3 +304,104 @@ impl Events {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::{dyn_frame, CmdFrame, CmdPoll};
+    use crate::fiber::{CancelReason, Fiber, Opts, Outcome, Status, Step};
+    use crate::fs::Vfs;
+    use crate::mem::{Budget, KBox, KRc, LimitId};
+    use crate::shell::{Config, Shell};
+
+    type Check<T = ()> = Result<T, &'static str>;
+    const DATA: &[u8] = b"foo food\nFOO\nnil\nfoo\n";
+    const HITS: &[Span] = &[
+        Span { start: 0, end: 3 }, Span { start: 4, end: 7 },
+        Span { start: 9, end: 12 }, Span { start: 17, end: 20 },
+    ];
+
+    struct Probe {
+        data: &'static [u8], spans: &'static [Span], stats: Stats, out: KChunks,
+        projection: Projection, events: Events, pending: Option<Event<'static>>, written: u64, flushing: bool,
+    }
+
+    impl CmdFrame for Probe {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            loop {
+                if self.flushing { return support::flush_chunks(ctx, &self.out, &mut self.written); }
+                if let Some(event) = self.pending {
+                    if !self.events.poll(ctx, &mut self.out, b"a.js", event)? { return Ok(CmdPoll::Yield); }
+                    self.pending = match event {
+                        Event::Stats(_) | Event::Summary(_) => { self.flushing = true; None },
+                        Event::End(_) => Some(Event::Summary(self.stats)),
+                        _ => None,
+                    };
+                    continue;
+                }
+                match self.projection.poll(ctx, self.data, self.spans)? {
+                    Next::Yield => return Ok(CmdPoll::Yield),
+                    Next::Done => self.pending = Some(Event::End(self.stats)),
+                    Next::Line(row) => self.pending = Some(Event::Match(row)),
+                }
+            }
+        }
+    }
+
+    fn probe(data: &'static [u8], spans: &'static [Span], matches: u64, plain: bool,
+        overrides: &[(&str, u64)]) -> Check<Fiber>
+    {
+        let cap = 1 << 30;
+        crate::mem::testing::reset(cap);
+        let b = Budget::root(LimitId::HEADROOM, cap).map_err(|_| "budget")?;
+        let root = Vfs::create(1 << 20, LimitId(30)).map_err(|_| "fs")?;
+        let cfg = Config { profile: 1, overrides, ..Config::default() };
+        let sh = Shell::create(KRc::try_new_in(root, &b).map_err(|_| "vfs")?, &cfg, cap)
+            .map_err(|_| "shell")?;
+        let mut f = Fiber::spawn(KRc::try_new_in(sh, &b).map_err(|_| "rc")?, None,
+            &Opts { script: b"exit $?", ..Opts::default() }).map_err(|_| "spawn")?;
+        let stats = Stats { searches: 1, files_matched: u64::from(matches > 0), matches,
+            bytes_searched: support::utf8::utf16_len(data) };
+        let pending = if plain { Event::Stats(stats) } else if matches == 0 { Event::Summary(stats) } else { Event::Begin };
+        let p = Probe { data, spans, stats, pending: Some(pending), out: KChunks::new_in(f.live_budget()),
+            flushing: false, written: 0, projection: Projection::default(), events: Events::default() };
+        f.active = Some(dyn_frame(KBox::try_new_in(p, f.live_budget()).map_err(|_| "frame")?));
+        Ok(f)
+    }
+
+    fn run(mut f: Fiber, code: i32) -> Check<String> {
+        for _ in 0..1000 {
+            match f.run(1) {
+                Step::OutOfFuel => continue,
+                Step::Done(r) if r.exit == code && (code == 0 || r.status == Status::LimitExceeded) => {
+                    let mut out = Vec::new();
+                    f.drain_output(false, 1 << 20, |p| out.extend_from_slice(p));
+                    return String::from_utf8(out).map_err(|_| "utf8");
+                }
+                _ => return Err("unexpected result"),
+            }
+        }
+        Err("no progress")
+    }
+
+    #[test]
+    fn recorded_events_and_stats() -> Check {
+        let got = run(probe(DATA, HITS, 3, false, &[])?, 0)?;
+        let expected = r#"{"type":"begin","data":{"path":{"text":"a.js"}}}
+{"type":"match","data":{"path":{"text":"a.js"},"lines":{"text":"foo food\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"foo"},"start":0,"end":3},{"match":{"text":"foo"},"start":4,"end":7}]}}
+{"type":"match","data":{"path":{"text":"a.js"},"lines":{"text":"FOO\n"},"line_number":2,"absolute_offset":9,"submatches":[{"match":{"text":"FOO"},"start":0,"end":3}]}}
+{"type":"match","data":{"path":{"text":"a.js"},"lines":{"text":"foo\n"},"line_number":4,"absolute_offset":17,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+{"type":"end","data":{"path":{"text":"a.js"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":0,"human":"0s"},"searches":1,"searches_with_match":1,"bytes_searched":21,"bytes_printed":0,"matched_lines":3,"matches":3}}}
+{"type":"summary","data":{"elapsed_total":{"secs":0,"nanos":0,"human":"0s"},"stats":{"elapsed":{"secs":0,"nanos":0,"human":"0s"},"searches":1,"searches_with_match":1,"bytes_searched":21,"bytes_printed":0,"matched_lines":3,"matches":3}}}
+"#;
+        if got != expected { return Err("full stream"); }
+        let miss = run(probe(b"none\n", &[], 0, false, &[])?, 0)?;
+        if miss.lines().count() != 1 || !miss.starts_with(r#"{"type":"summary","#)
+            || !miss.contains(r#""searches_with_match":0,"bytes_searched":5"#) { return Err("miss"); }
+        let stats = run(probe(DATA, HITS, 3, true, &[])?, 0)?;
+        if stats != "\n3 matches\n3 matched lines\n1 files contained matches\n1 files searched\n21 bytes searched\n" {
+            return Err("stats");
+        }
+        Ok(())
+    }
+}
