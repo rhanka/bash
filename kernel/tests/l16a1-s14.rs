@@ -126,3 +126,76 @@ fn recorded_greedy_and_lazy_tokens() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn block_history_includes_exact_window_distance() -> TestResult {
+    let window = 32_768;
+    let budget = Budget::root(LimitId::CEILING, 2 << 20).map_err(|e| format!("{e:?}"))?;
+    for distance in [window, window + 1] {
+        let at = 1 + distance;
+        let key = [0xfe, 0xff, 0x81, 0x55];
+        let mut input = vec![0; at + key.len()];
+        input[1..5].copy_from_slice(&key);
+        input[at..].copy_from_slice(&key);
+        let mut matcher = Matcher::new(6, &budget).map_err(|e| format!("{e:?}"))?;
+        run_block(&mut matcher, &input, at, 4096)?;
+        run_block(&mut matcher, &input, at + 3, 1)?;
+        let (tokens, histogram) = matcher.block().ok_or("missing cross-block tokens")?;
+        if distance == window {
+            if tokens != [Token::Match { length: 3, distance: window as u16 }]
+                || histogram.literal_length[257] != 1
+                || histogram.distance[29] != 1
+            {
+                return Err("window-edge match escaped its block or used the wrong code".into());
+            }
+        } else if tokens != [Token::Literal(key[0]), Token::Literal(key[1]), Token::Literal(key[2])]
+            || histogram.distance.iter().any(|&count| count != 0)
+        {
+            return Err("match used expired history".into());
+        }
+        run_block(&mut matcher, &input, at + 3, 1)?;
+        let (tokens, histogram) = matcher.block().ok_or("missing empty block")?;
+        if !tokens.is_empty() || histogram.literal_length.iter().sum::<u32>() != 1 {
+            return Err("empty block should contain only the end symbol".into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn charged_limits_and_cancellation() -> TestResult {
+    let id = LimitId(123);
+    let budget = Budget::root(id, 2 << 20).map_err(|e| format!("{e:?}"))?;
+    let mut matcher = Matcher::new(1, &budget).map_err(|e| format!("{e:?}"))?;
+    let window_bytes = budget.used();
+    budget.set_cap(window_bytes - 1);
+    let limit = lz77::Error::Memory(mem::MemError::Limit(id));
+    if Matcher::new(1, &budget).err() != Some(limit) || budget.used() != window_bytes {
+        return Err("failed construction retained its allocation".into());
+    }
+
+    let exact = window_bytes + size_of::<Token>() as u64;
+    budget.set_cap(exact - 1);
+    if matcher.start_block(1) != Err(limit) || matcher.block().is_none() {
+        return Err("failed reservation changed the current block".into());
+    }
+    budget.set_cap(exact);
+    matcher.start_block(1).map_err(|e| format!("{e:?}"))?;
+    if budget.used() != exact || matcher.start_block(1) != Err(lz77::Error::InvalidBlock) {
+        return Err("active block did not retain its exact reservation".into());
+    }
+
+    let mut fuel = 0;
+    if matcher.poll(b"\0", &mut fuel) != Ok(false) || matcher.block().is_some() {
+        return Err("zero fuel should expose no progress".into());
+    }
+    let mut fuel = 1;
+    if matcher.poll(b"\0", &mut fuel) != Ok(false) || fuel != 0 {
+        return Err("partial initialization did not yield".into());
+    }
+    drop(matcher);
+    if budget.used() != 0 {
+        return Err("cancellation retained charged storage".into());
+    }
+    Ok(())
+}
