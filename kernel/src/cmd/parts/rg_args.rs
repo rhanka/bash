@@ -537,3 +537,138 @@ impl PatternScan {
         Ok(Next::Yield)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::{dyn_frame, CmdFrame};
+    use crate::fiber::{CancelReason, Fiber, Opts, Outcome, Status, Step as Run};
+    use crate::fs::Vfs;
+    use crate::mem::{Budget, KBox, KRc, LimitId};
+    use crate::shell::{Config, Shell};
+    use crate::util::bytes_in;
+
+    type Check = Result<(), &'static str>;
+
+    fn options(b: &Budget, args: &[&str]) -> Result<Options, &'static str> {
+        let mut v = KVec::new_in(b);
+        for word in args {
+            v.try_push(bytes_in(word.as_bytes(), b).map_err(|_| "arg")?).map_err(|_| "args")?;
+        }
+        Ok(Options::new(v))
+    }
+
+    struct Probe {
+        opts: Options,
+        scanner: Scanner,
+        lines: PatternScan,
+        data: Option<KBytes>,
+    }
+
+    impl CmdFrame for Probe {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            if let Some(data) = &self.data {
+                loop {
+                    match self.lines.poll(ctx, data, true, Case::Smart)? {
+                        Next::Yield => return Ok(CmdPoll::Yield),
+                        Next::End => return Ok(CmdPoll::Done(0)),
+                        Next::Pattern { bytes, ignore_case } => {
+                            ctx.stdout(if ignore_case { b"i:" } else { b"s:" })?;
+                            ctx.stdout(bytes)?;
+                            ctx.stdout(b"\n")?;
+                        }
+                    }
+                }
+            }
+            match self.scanner.poll(ctx, &mut self.opts)? {
+                Scan::Ready => Ok(CmdPoll::Done(0)),
+                Scan::Exit(code) => Ok(CmdPoll::Done(code)),
+                Scan::Listing(text) => { ctx.stdout(text.as_bytes())?; Ok(CmdPoll::Done(0)) }
+                Scan::Yield => Ok(CmdPoll::Yield),
+            }
+        }
+    }
+
+    fn probe(args: &[&str], data: Option<&[u8]>, overrides: &[(&str, u64)]) -> Result<Fiber, &'static str> {
+        let ceiling = 1 << 30;
+        crate::mem::testing::reset(ceiling);
+        let b = Budget::root(LimitId::HEADROOM, ceiling).map_err(|_| "budget")?;
+        let root = Vfs::create(1 << 20, LimitId(30)).map_err(|_| "fs")?;
+        let cfg = Config { profile: 1, overrides, ..Config::default() };
+        let sh = Shell::create(KRc::try_new_in(root, &b).map_err(|_| "vfs")?, &cfg, ceiling)
+            .map_err(|_| "shell")?;
+        let mut f = Fiber::spawn(KRc::try_new_in(sh, &b).map_err(|_| "rc")?, None,
+            &Opts { script: b"exit $?", ..Opts::default() }).map_err(|_| "spawn")?;
+        let frame = Probe {
+            opts: options(f.live_budget(), args)?,
+            scanner: Scanner::default(),
+            lines: PatternScan::default(),
+            data: data.map(|s| bytes_in(s, f.live_budget())).transpose().map_err(|_| "data")?,
+        };
+        f.active = Some(dyn_frame(KBox::try_new_in(frame, f.live_budget()).map_err(|_| "box")?));
+        Ok(f)
+    }
+
+    fn verify(mut f: Fiber, code: i32, stdout: &[u8], stderr: &[u8]) -> Check {
+        for _ in 0..1000 {
+            match f.run(1) {
+                Run::OutOfFuel => continue,
+                Run::Host { .. } => return Err("unexpected host"),
+                Run::Done(result) => {
+                    let mut buf = Vec::new();
+                    for (err, expected) in [(false, stdout), (true, stderr)] {
+                        f.drain_output(err, 1 << 20, |chunk| buf.extend_from_slice(chunk));
+                        if buf != expected { return Err("unexpected output"); }
+                        buf.clear();
+                    }
+                    return (result.exit == code).then_some(()).ok_or("unexpected status");
+                }
+            }
+        }
+        Err("did not make progress")
+    }
+
+    #[test]
+    fn recorded_diagnostics_and_listings() -> Check {
+        for (args, code, err) in [
+            (&[][..], 2, "rg: no pattern given\n"),
+            (&["--bad"][..], 1, "rg: unrecognized option '--bad'\n"),
+            (&["-e"][..], 1, "rg: invalid option -- 'e'\n"),
+            (&["-g"][..], 1, "rg: invalid option -- 'g'\n"),
+            (&["--", "-foo", "a.js"][..], 1, "rg: unrecognized option '--'\n"),
+        ] {
+            verify(probe(args, None, &[])?, code, b"", err.as_bytes())?;
+        }
+        for (arg, text) in [("--help", HELP), ("--type-list", TYPE_LIST)] {
+            verify(probe(&[arg], None, &[])?, 0, text.as_bytes(), b"")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tiny_fuel_resume_cancel_and_limits() -> Check {
+        let bundle = String::from("-") + &"u".repeat(10000);
+        let mut f = probe(&[&bundle, "foo"], None, &[])?;
+        if !matches!(f.run(1), Run::OutOfFuel) || f.cancel(CancelReason::Aborted).status != Status::Aborted {
+            return Err("cancel");
+        }
+        drop(f);
+        verify(probe(&[&bundle, "foo"], None, &[])?, 0, b"", b"")?;
+        let limits = [("maxArrayElements", 2)];
+        verify(probe(&[], Some(b"foo\nnone\n"), &limits)?, 0, b"i:foo\ni:none\n", b"")?;
+        let mut f = probe(&[], Some(b"a\nb\nc"), &limits)?;
+        if !matches!(f.run(100), Run::Done(r) if r.exit == 126 && r.status == Status::LimitExceeded) {
+            return Err("file pattern cap");
+        }
+        drop(f);
+        let mut f = probe(&[&bundle, "foo"], None, &[("maxWorkUnits", 100)])?;
+        if !matches!(f.run(100), Run::Done(r) if r.exit == 126 && r.status == Status::LimitExceeded) {
+            return Err("work limit");
+        }
+        drop(f);
+        verify(probe(&[], Some(b"FOO\n\0foo\nbar"), &[])?, 0, b"s:FOO\ni:\0foo\ni:bar\n", b"")?;
+        let bad = String::from("--") + &"x".repeat(8192);
+        let err = String::from("rg: unrecognized option '") + &bad + "'\n";
+        verify(probe(&[&bad], None, &[])?, 1, b"", err.as_bytes())
+    }
+}
