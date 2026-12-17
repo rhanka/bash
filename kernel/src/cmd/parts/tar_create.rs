@@ -159,3 +159,90 @@ impl Lists {
         }
     }
 }
+
+struct Directory {
+    name: KBytes,
+    id: (u64, u64),
+    children: Children,
+}
+
+enum Children {
+    Local { path: KBytes, cursor: KBytes },
+    Mounted { entries: KVec<(KBytes, Kind)>, next: usize },
+}
+
+enum Child { Name(KBytes), Advance, End }
+
+fn checked_path(path: &[u8]) -> Result<(), Error> {
+    if path.len() > NAME_MAX || path.contains(&0) { return Err(Code::Invalid.into()); }
+    if matches!(path, b"/dev" | b"/proc") || path.starts_with(b"/dev/") || path.starts_with(b"/proc/") {
+        return Err(Code::Permission.into());
+    }
+    Ok(())
+}
+
+impl Children {
+    /// Use the key cursor only on the shell volume. Mounted directories
+    /// require the routed VFS operation, which may park for a host reply.
+    fn open(ctx: &CmdCtx<'_>, path: &[u8], dev: u64) -> Result<Option<Self>, Error> {
+        let v = ctx.vfs();
+        if v.resolve_host_mount(path).is_some()
+            || !matches!(v.op(Op::Stat(b"/")), Ok(Ok_::Info(s)) if s.dev == dev)
+        {
+            return Ok(None);
+        }
+        let Ok_::Path(real) = v.op(Op::RealPath(path))? else { return Err(Code::Io.into()); };
+        checked_path(&real)?;
+        let path = bytes_in(&real, ctx.live_budget())?;
+        let mut cursor = bytes_in(&path, ctx.live_budget())?;
+        if path.len() != 1 { cursor.try_push(b'/')?; }
+        Ok(Some(Self::Local { path, cursor }))
+    }
+
+    fn next(&mut self, ctx: &CmdCtx<'_>) -> Result<Child, Error> {
+        match self {
+            Self::Mounted { entries, next } => {
+                let Some((name, _)) = entries.get_mut(*next) else { return Ok(Child::End); };
+                *next += 1;
+                Ok(Child::Name(core::mem::replace(name, KBytes::new_in(ctx.live_budget()))))
+            }
+            Self::Local { path, cursor } => {
+                // scan_dir starts inclusively. A zero byte moves past exactly
+                // one key while retaining the VFS order, even at a yield.
+                let mut child = Child::End;
+                let mut after = KBytes::new_in(ctx.live_budget());
+                ctx.vfs().scan_dir(path, Some(cursor), false, |key, entry| {
+                    if key.strip_prefix(path.as_slice()).is_some_and(|suffix|
+                        path.len() == 1 || suffix.starts_with(b"/"))
+                    {
+                        if key.len() > NAME_MAX { return Err(Error::Source(Code::TooLarge)); }
+                        after.try_extend_from_slice(key)?;
+                        after.try_push(0)?;
+                        child = match entry {
+                            Some((name, _)) => Child::Name(bytes_in(name, ctx.live_budget())?),
+                            None => Child::Advance,
+                        };
+                    }
+                    Ok(core::ops::ControlFlow::Break(()))
+                })?;
+                *cursor = after;
+                Ok(child)
+            }
+        }
+    }
+}
+
+fn member(b: &Budget, parent: &[u8], word: &[u8]) -> Result<KBytes, Error> {
+    if parent.len().saturating_add(word.len()) > NAME_MAX
+        || word.is_empty() || word.starts_with(b"/")
+        || word.iter().any(|c| matches!(c, 0 | b'\\' | b':'))
+        || word.split(|&c| c == b'/').any(|part| part == b"..")
+        || (!parent.is_empty() && (word == b"." || word.contains(&b'/')))
+    {
+        return Err(Code::Invalid.into());
+    }
+    let mut name = bytes_in(parent, b)?;
+    name.try_extend_from_slice(word)?;
+    while name.last() == Some(&b'/') { name.pop(); }
+    Ok(name)
+}
