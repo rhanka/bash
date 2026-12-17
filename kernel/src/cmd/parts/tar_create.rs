@@ -439,3 +439,90 @@ impl Create {
         self.done.then_some(self.archive.bytes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::diff::input::tests::{chk, fiber_with, run_frame, wf, TRes};
+    use crate::cmd::{dyn_frame, CmdFrame};
+    use crate::fiber::{CancelReason, Fiber, HostReq, Status, Step};
+    use crate::fs::Vfs;
+    use crate::mem::KBox;
+    use std::{string::String, vec::Vec};
+
+    struct Frame(Options, Option<Create>);
+
+    impl CmdFrame for Frame {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let create = self.1.as_mut().ok_or(Fail::Output)?;
+            if let Some(p) = create.poll(ctx, &mut self.0, o)? { return Ok(p); }
+            ctx.stdout(&self.1.take().and_then(Create::finish).ok_or(Fail::Output)?)?;
+            Ok(CmdPoll::Done(0))
+        }
+    }
+
+    fn frame(f: &mut Fiber, args: &[&str]) -> Result<Frame, String> {
+        let ctx = CmdCtx { fiber: f, xpg_echo: false };
+        let b = ctx.live_budget();
+        let mut words = Vec::new();
+        for arg in args { words.push(bytes_in(arg.as_bytes(), b).map_err(|_| "word")?); }
+        let mut opts = Options::new(b, ctx.limits().vals[limits::index_of(COUNT).ok_or("count")?]);
+        let mut parser = tar_args::Parser::default();
+        while !matches!(parser.poll(&mut words, &mut opts, &mut 1).map_err(|_| "args")?,
+            tar_args::Parsed::Ready) {}
+        Ok(Frame(opts, Some(Create::new(&ctx).map_err(|_| "create")?)))
+    }
+
+    fn output(f: &mut Fiber, err: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        f.drain_output(err, 1 << 20, |s| bytes.extend_from_slice(s));
+        bytes
+    }
+
+    fn run(f: &mut Fiber, args: &[&str], exit: i32) -> Result<Vec<u8>, String> {
+        let job = frame(f, args)?;
+        let (code, status, _, _) = run_frame(f, job, 1)?;
+        chk(code == exit && status == Status::Completed, "command status")?;
+        let data = output(f, false);
+        if exit != 0 { chk(data.is_empty(), "partial publication")?; }
+        Ok(data)
+    }
+
+    fn inspect(f: &Fiber, mut bytes: &[u8], names: &[u8], payload: &[u8]) -> TRes {
+        let mut listing = Vec::new();
+        let mut data = Vec::new();
+        while bytes.len() > END.len() {
+            let block = bytes.get(..BLOCK).ok_or("header")?;
+            let h = wire::parse(block, f.live_budget()).map_err(|_| "checksum")?.ok_or("empty")?;
+            listing.extend_from_slice(&h.name);
+            listing.push(b'\n');
+            let dir = h.name.ends_with(b"/");
+            chk(if dir { h.kind == b'5' && h.size == 0 } else { h.kind == b'0' }, "type")?;
+            let next = wire::next_offset(BLOCK, h.size, u64::MAX, bytes.len() as u64)
+                .map_err(|_| "member bounds")?;
+            let end = next - wire::padding(h.size);
+            data.extend_from_slice(bytes.get(BLOCK..end).ok_or("payload")?);
+            chk(bytes.get(end..next).ok_or("padding")?.iter().all(|&c| c == 0), "padding")?;
+            bytes = bytes.get(next..).ok_or("offset")?;
+        }
+        chk(bytes == END && listing == names && data == payload, "terminator, listing or data")
+    }
+
+    fn source(v: &Vfs) -> Result<(), Code> { wf(v, b"/d/f", b"safe") }
+
+    #[test]
+    fn case_37_tar_source() -> TRes {
+        let snap = include_str!("../../../../test/cases/l16a1-s18/37-tar-source.snap.json");
+        let mut stdout = snap.split("\"stdout\": \"").skip(1);
+        let mut f = fiber_with(0, &[], source)?;
+        let data = run(&mut f, &["-cvf", "t", "d"], 0)?;
+        let listing = stdout.next().and_then(|s| s.split_once('"')).ok_or("list")?.0.replace("\\n", "\n");
+        inspect(&f, &data, listing.as_bytes(), b"safe")?;
+        chk(output(&mut f, true) == listing.as_bytes(), "verbose")?;
+        let mut f = fiber_with(0, &[], source)?;
+        let data = run(&mut f, &["-cf", "t", "d/f", "d/f"], 0)?;
+        let payload = stdout.next().and_then(|s| s.split_once('"')).ok_or("data")?.0;
+        inspect(&f, &data, b"d/f\nd/f\n", payload.as_bytes())?;
+        chk(output(&mut f, true).is_empty(), "quiet create")
+    }
+}
