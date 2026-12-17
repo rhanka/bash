@@ -425,3 +425,139 @@ impl Walk {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::rg_args::{Scan, Scanner};
+    use crate::cmd::{dyn_frame, CmdFrame};
+    use crate::fiber::{CancelReason, Fiber, HostReq, Opts, Status, Step};
+    use crate::fs::{Op, Vfs};
+    use crate::mem::{KBox, KRc, LimitId};
+    use crate::shell::{Config, Shell, G_HOST_FS};
+
+    type Check<T = ()> = Result<T, &'static str>;
+
+    struct Probe {
+        opts: Options,
+        scanner: Scanner,
+        walk: Option<Walk>,
+        any: bool,
+        show_read: bool,
+    }
+
+    impl CmdFrame for Probe {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut out: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            if self.walk.is_none() {
+                match self.scanner.poll(ctx, &mut self.opts)? {
+                    Scan::Ready => self.walk = Some(Walk::new(ctx)),
+                    Scan::Yield => return Ok(CmdPoll::Yield),
+                    _ => return Err(Fail::Arguments),
+                }
+            }
+            let walk = self.walk.as_mut().ok_or(Fail::Work)?;
+            loop {
+                match walk.poll(ctx, &self.opts, out.take())? {
+                    Next::Pending(p) => return Ok(p),
+                    Next::End => return Ok(CmdPoll::Done(i32::from(!self.any))),
+                    Next::File(f) => {
+                        self.any = true;
+                        ctx.stdout(&f.display)?;
+                        if self.show_read { ctx.stdout(b"=")?; ctx.stdout(&f.read)?; }
+                        ctx.stdout(if self.opts.flags.null { b"\0" } else { b"\n" })?;
+                    }
+                }
+            }
+        }
+    }
+
+    fn probe(args: &str, overrides: &[(&str, u64)], setup: impl FnOnce(&Vfs) -> Check,
+             show_read: bool) -> Check<Fiber> {
+        let ceiling = 1 << 30;
+        crate::mem::testing::reset(ceiling);
+        let b = Budget::root(LimitId::HEADROOM, ceiling).map_err(|_| "budget")?;
+        let v = Vfs::create(1 << 20, LimitId(30)).map_err(|_| "vfs")?;
+        v.op(Op::Mkdir { path: b"/src", recursive: true, mode: None }).map_err(|_| "cwd")?;
+        setup(&v)?;
+        let cfg = Config { profile: 1, overrides, grants: G_HOST_FS, cwd: Some(b"/src"), ..Config::default() };
+        let sh = Shell::create(KRc::try_new_in(v, &b).map_err(|_| "root")?, &cfg, ceiling)
+            .map_err(|_| "shell")?;
+        let mut f = Fiber::spawn(KRc::try_new_in(sh, &b).map_err(|_| "rc")?, None,
+            &Opts { script: b"exit $?", ..Opts::default() }).map_err(|_| "fiber")?;
+        let mut argv = KVec::new_in(f.live_budget());
+        for word in core::iter::once("--files").chain(args.split_ascii_whitespace()) {
+            argv.try_push(bytes_in(word.as_bytes(), f.live_budget()).map_err(|_| "arg")?)
+                .map_err(|_| "argv")?;
+        }
+        let p = Probe { opts: Options::new(argv), scanner: Scanner::default(), walk: None, any: false, show_read };
+        f.active = Some(dyn_frame(KBox::try_new_in(p, f.live_budget()).map_err(|_| "frame")?));
+        Ok(f)
+    }
+
+    fn write(v: &Vfs, path: &[u8], data: &[u8]) -> Check {
+        v.op(Op::WriteFile { path, data, offset: Some(0), truncate: true, mode: None, mtime_ms: None })
+            .map(|_| ()).map_err(|_| "write")
+    }
+
+    fn finish(mut f: Fiber, expected: &[u8]) -> Check {
+        for _ in 0..10000 {
+            match f.run(1) {
+                Step::OutOfFuel => {}
+                Step::Host { .. } => return Err("unexpected host request"),
+                Step::Done(r) => {
+                    let mut buf = Vec::new();
+                    f.drain_output(false, 1 << 20, |chunk| buf.extend_from_slice(chunk));
+                    if buf != expected { return Err("listing bytes"); }
+                    if r.status != Status::Completed || r.exit != i32::from(expected.is_empty()) {
+                        return Err("listing status");
+                    }
+                    buf.clear();
+                    f.drain_output(true, 1 << 20, |chunk| buf.extend_from_slice(chunk));
+                    if !buf.is_empty() { return Err("stderr"); }
+                    return Ok(());
+                }
+            }
+        }
+        Err("stalled")
+    }
+
+    fn fixture(v: &Vfs, ignore: bool, link: bool) -> Check {
+        v.op(Op::Mkdir { path: b"/src/sub", recursive: true, mode: None }).map_err(|_| "sub")?;
+        write(v, b"/src/a.js", b"foo food\nFOO\nnil\nfoo\n")?;
+        write(v, b"/src/z.ts", b"none\n")?;
+        write(v, b"/src/sub/t.js", b"Foo\nfoo\n")?;
+        write(v, b"/src/.hidden", b"foo\n")?;
+        write(v, b"/src/log.tmp", b"foo\n")?;
+        write(v, b"/src/nul", b"a\0foo\n")?;
+        write(v, b"/src/words", b"foo\nnone\n")?;
+        if ignore {
+            write(v, b"/src/.ignore", b"*.ts\n")?;
+            write(v, b"/src/sub/.gitignore", b"t.js\n")?;
+        }
+        if link {
+            v.op(Op::Symlink { source: b"sub", target: b"/src/link" }).map_err(|_| "link")?;
+        }
+        write(v, b"/src/.gitignore", if ignore { b"*.tmp\n*.js\n!a.js\n" } else { b"*.tmp\n" })
+    }
+
+    #[test]
+    fn recorded_files_and_ignores() -> Check {
+        // The shell expands *.js before dispatch. The last probe creates its link first.
+        let files = include_str!("../../../../test/cases/l16d-s3/05-files.snap.json");
+        let ignore = include_str!("../../../../test/cases/l16d-s3/06-ignore.snap.json");
+        for (snap, scripts, second) in [
+            (files, &["", "--hidden", "-u", "-uu", "-uuu", "-d 1", "--sort path", "-0 sub", "a.js", "miss"][..], false),
+            (ignore, &["", "-g *.js", "--no-ignore", "--hidden --no-ignore", "-g sub/**", "-L"][..], true),
+        ] {
+            let mut outputs = snap.lines().filter_map(|s| s.trim().strip_prefix("\"stdout\": \""));
+            for &args in scripts {
+                let raw = outputs.next().and_then(|s| s.strip_suffix('"')).ok_or("snapshot")?;
+                let expected = raw.replace("\\n", "\n").replace("\\u0000", "\0");
+                let f = probe(args, &[], |v| fixture(v, second, args == "-L"), false)?;
+                finish(f, expected.as_bytes())?;
+            }
+            if outputs.next().is_some() { return Err("missing probe"); }
+        }
+        Ok(())
+    }
+}
