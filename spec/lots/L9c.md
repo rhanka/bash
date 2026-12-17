@@ -249,3 +249,86 @@ Work charging follows L9b-1 section 4.1 rule 4 (one unit per 256 bytes acquired,
 rounded up, at least one per operand and per output line) and L9b section 5.32 row 3 for the scan work of
 S1, S2 and S6 (one unit per `BYTE_CHUNK` piece scanned). `Fail::Work` propagates unchanged.
 
+## 5. Behavioural specification
+
+### 5.0 Conventions
+
+L9b-1 section 5.0 and L9b section 5.0 apply (word, diagnostic, `--help`, unknown option, statuses), with
+these additions:
+
+- **Statuses.** 0 success; 1 usage error or at least one failed operand; 126 with the exec ended for a
+  limit (section 5.7). No command of this lot has a status 2. `tree` reports a failed operand with 1
+  (not `ls`'s 2), and its summary still prints (section 5.4).
+- **`--help` is a per-command row.** `od` has none: the word is a dropped dash word (section 5.1). The
+  other five answer it wherever the word stands, before any scanning (`ref`, cases `l9c-s2/01`,
+  `l9c-s3/01`, `l9c-s4/01`, `l9c-s5/01`, `l9c-s6/01`). Help texts are section 5.9's.
+- **Quoting.** Operands inside diagnostics are quoted with ASCII single quotes exactly as the command's
+  table shows, operand bytes raw (never a resolved path, except where a section constructs one: `tree
+  -f` labels, section 5.4, and every `du` label, section 5.5). The `Inputs` diagnostics of S1 and S2 quote
+  the operand as typed because `write_failures` does (section 4.2).
+- **Empty operand.** Each command's section states its `''` row from observation; there is no shared rule
+  (`od ''` and `strings ''` fail as unreadable, `tree ''` lists the cwd, `du ''` totals the cwd, `file
+  ''` names the cwd directory).
+
+### 5.1 `od` (S1)
+
+Usage: `od [OPTION]... [FILE]...`. Dumps the concatenated input as sixteen-byte blocks. There is no
+`--help`: `od --help` on empty stdin prints nothing and exits 0, and `od a.txt --help` dumps `a.txt`
+(`ref`, case `l9c-s1/01`). The reference parser is a word scan with a dropped-dash defect, specified here
+in full because every row of it is observable:
+
+#### 5.1.1 Word scan (`ref`, case `l9c-s1/11`)
+
+The scan walks every word left to right, before and after operands alike; recognised words act wherever
+they stand (so `od a.txt -c` dumps characters, case `l9c-s1/09`). A word is classified exactly once:
+
+| Word | Effect |
+|---|---|
+| `-c` | Appends the character format (section 5.1.2) to the format list, once per occurrence (`-c -c` prints the block twice) |
+| `-t` | Consumes the next word as its value, whatever it is (even `-c`, `--` or a file name); with no next word it appends nothing and is otherwise ignored. The value appends a format by section 5.1.2's mapping |
+| `-An` | Suppresses the address column and the final line (section 5.1.2) |
+| `-A` followed by the word `n` | Consumes both words and suppresses the address as `-An` |
+| `-a`, `-b`, `-d`, `-o`, `-s`, `-v`, `-j`, `-N`, `-w`, `-A` (not covered above) | Recognised no-op words: dropped, consuming nothing. A following value word is therefore an operand (`od -j 4 a.txt` fails on operand `4`, case `l9c-s1/11`) |
+| Any other word starting with `-` and longer than `-` (`-x`, `--bogus`, `-tx1`, `-Antx1`, `-j4`, `--width=4`) | Silently dropped. Bundles are never scanned letter by letter |
+| `-` | The stdin operand (section 5.1.3) |
+| Anything else, including `--` handled as a dropped dash word above | A file operand. Note `--` itself starts with `-` and is dropped, never an option terminator: `od -- -c a.txt` still applies `-c` |
+
+No usage error exists in this scan: every failure below is an operand failure.
+
+#### 5.1.2 Formats and rendering (`ref`, cases `l9c-s1/03` to `l9c-s1/08`)
+
+- **Format list.** Each `-c` appends the *character* format. Each `-t` value appends a format by this
+  mapping: exactly `x1` → *hex*; exactly `c` → *character*; anything else (`o1`, `d4`, `x2`, `z9`, `-c`
+  consumed as a value) → *octal*. The shorthand words `-a -b -d -o -s` append nothing (their historical
+  types are not reproduced). If the list is then empty, it behaves as one *octal* format.
+- **Blocks.** The input bytes (section 5.1.3) are cut into blocks of 16 bytes. For each block, one line is
+  printed per format, in list order, then `\n`. A partial final block prints only its bytes. Repeated
+  blocks are never suppressed (`-v` changes nothing, case `l9c-s1/07`).
+- **Fields.** One field per byte. The token of a byte is: octal — the byte in octal, no padding inside the
+  token (`0` to `377`); hex — the byte in lower-case hex, no padding (`0` to `ff`); character — `\0` for
+  0, `\a` `\b` `\t` `\n` `\v` `\f` `\r` for 7, 8, 9, 10, 11, 12, 13, the byte itself for 32 to 126, and
+  the three-digit octal otherwise (case `l9c-s1/04` pins all 256 bytes). Each field slot is a space
+  followed by the token right-aligned in a field width `W`: `W` is 3 for octal and character, and for hex
+  `W` is 2, except 3 when the format list contains a character format anywhere (case `l9c-s1/06` pins the
+  widened stride against the single-format stride of case `l9c-s1/05`).
+- **Address column.** Unless suppressed, the first format line of a block is prefixed with the block
+  offset in octal, zero-padded to 7 digits when it fits (`0000000`) and unpadded beyond, then one space,
+  then the field slots (each slot already begins with its own space). Continuation lines take the same
+  prefix width in spaces (7 when the offset fits in 7 digits, else as many as the offset has octal
+  digits) plus that one space. With the address suppressed there is no prefix at all: lines begin with
+  the first slot's space. After the last block, if the input was non-empty and the address is not suppressed, one
+  final line prints the total length in octal zero-padded to 7 digits, alone. An empty input prints
+  nothing at all, with or without suppression (case `l9c-s1/03`).
+- Offsets count from 0 over the whole concatenated stream, not per operand (case `l9c-s1/09`).
+
+#### 5.1.3 Inputs and failures (`ref`, cases `l9c-s1/09`, `l9c-s1/10`)
+
+Inputs are acquired whole through `Inputs` with `Dash::Stdin`, `set_repeat_stdin()` and
+`set_stop_on_failure()`, and the aggregate opt-in of section 5.7 row 1: every `-` operand receives the
+full stdin again (`od - -` on `AB` dumps `ABAB`), and acquisition stops at the first unreadable operand.
+If any operand failed, the command writes that one failure with `write_failures`, writes no stdout at
+all — even for operands read successfully before it — and exits 1. A directory operand and an operand
+below a file fail with the same `No such file or directory` line (Annex A). With no operand, stdin is the
+single input. Output is then rendered whole under rule 5 with the exec output check (`check_out_len` on
+the computed length) before the first write.
+
