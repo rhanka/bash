@@ -680,6 +680,21 @@ fn batch_op_out(op: &BatchOp) -> Result<T::FsOp, MemError> {
 }
 
 #[inline(never)]
+fn fetch_out(r: &fiber::FetchRequest) -> Result<T::HostReq, MemError> {
+    let method = copy_text(&r.method)?;
+    let url = copy_text(&r.url)?;
+    let headers = collect(r.headers().iter(), |(name, value)| {
+        Ok(T::Header { name: lossy_text(name)?, value: copy(value)? })
+    })?;
+    rt::prepare_lowering(&[(headers.len(), 16, 4)])?;
+    Ok(T::HostReq::Fetch(T::FetchReq {
+        method, url, headers, input_len: r.input_len,
+        follow_redirects: r.follow_redirects, max_redirects: r.max_redirects,
+        timeout_ms: r.timeout_ms, max_response_bytes: r.max_response_bytes,
+    }))
+}
+
+#[inline(never)]
 fn req_out(r: &HostReq) -> Result<T::HostReq, MemError> {
     Ok(match r {
         HostReq::FsBatch { mount_id, ops } => {
@@ -708,22 +723,7 @@ fn req_out(r: &HostReq) -> Result<T::HostReq, MemError> {
             rt::prepare_lowering(&[(call.args.len(), 8, 4), (call.env.len(), 20, 4)])?;
             T::HostReq::CustomCommand(call)
         }
-        HostReq::FetchCall(r) => {
-            let call = T::FetchReq {
-                method: copy_text(&r.method)?,
-                url: copy_text(&r.url)?,
-                headers: collect(r.headers.iter(), |(name, value)| {
-                    Ok(T::Header { name: copy_text(name)?, value: copy(value)? })
-                })?,
-                input_len: r.input_len,
-                follow_redirects: r.follow_redirects,
-                max_redirects: r.max_redirects,
-                timeout_ms: r.timeout_ms,
-                max_response_bytes: r.max_response_bytes,
-            };
-            rt::prepare_lowering(&[(call.headers.len(), 16, 4)])?;
-            T::HostReq::Fetch(call)
-        }
+        HostReq::FetchCall(r) => return fetch_out(r),
         #[cfg(feature = "test-commands")]
         HostReq::Fetch { .. } => return Err(MemError::Overflow), // normalized by Fiber::host
         HostReq::Sleep(ms) => T::HostReq::Sleep(*ms),

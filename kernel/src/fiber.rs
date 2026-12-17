@@ -95,7 +95,7 @@ pub const TRACE_BUF_CAP: usize = 256;
 pub struct FetchRequest {
     pub(crate) method: KString,
     pub(crate) url: KString,
-    pub(crate) headers: KVec<(KString, KBytes)>,
+    headers: KVec<(KBytes, KBytes)>,
     pub follow_redirects: bool,
     pub max_redirects: Option<u32>,
     pub timeout_ms: u32,
@@ -122,11 +122,13 @@ impl FetchRequest {
     pub fn header(&mut self, name: KString, value: KBytes) -> MemResult<()> {
         let len = name.len().max(value.len());
         let bytes = 16 + name.len() as u64 + value.len() as u64;
-        self.headers.try_push((name, value))?;
+        self.headers.try_push((name.into_bytes(), value))?;
         self.longest = self.longest.max(len);
         self.wire_bytes = self.wire_bytes.saturating_add(bytes);
         Ok(())
     }
+
+    pub fn headers(&self) -> &[(KBytes, KBytes)] { &self.headers }
 
     pub fn into_host(self, budget: &Budget) -> MemResult<HostReq> {
         KBox::try_new_in(self, budget).map(HostReq::FetchCall).map_err(|(_, e)| e)
@@ -547,7 +549,8 @@ pub struct Fiber {
     state: State,
     pub(crate) body: KChunks,
     // Some, even for an empty upload, isolates fd 0 from shell stdin.
-    fetch: Option<(KChunks, u64)>,
+    fetch: Option<KChunks>,
+    response_cap: u64,
     #[cfg(feature = "test-commands")]
     fs_test_path: KBytes,
     /// Normalized path awaiting its `ResolveStat` outcome (set at emit, taken on resume).
@@ -671,6 +674,7 @@ impl Fiber {
             input_window: KBytes::new_in(&live),
             body: KChunks::new_in(&live),
             fetch: None,
+            response_cap: 0,
             #[cfg(feature = "test-commands")]
             fs_test_path: KBytes::new_in(&scratch),
             resolve_want: None,
@@ -924,14 +928,14 @@ impl Fiber {
     ) -> Result<&[u8], CallError> {
         self.check_call(epoch)?;
         Ok(if fd == 0 {
-            first_chunk(self.fetch.as_ref().map_or(&self.stdin, |(data, _)| data), max.min(1 << 20))
+            first_chunk(self.fetch.as_ref().unwrap_or(&self.stdin), max.min(1 << 20))
         } else {
             &[]
         })
     }
 
     pub(crate) fn consume_call_input(&mut self, len: usize) {
-        let source = self.fetch.as_mut().map_or(&mut self.stdin, |(data, _)| data);
+        let source = self.fetch.as_mut().unwrap_or(&mut self.stdin);
         source.drain_front(len, |_| {});
     }
 
@@ -1152,11 +1156,11 @@ impl Fiber {
         chunk: &[u8],
     ) -> Result<(), CallError> {
         self.check_call(epoch)?;
-        if let Some((_, cap)) = &self.fetch {
+        if self.fetch.is_some() {
             if channel != Chan::Body || chunk.len() > 1 << 20 {
                 return Err(CallError::Denied);
             }
-            if self.body.len().saturating_add(chunk.len() as u64) > *cap {
+            if self.body.len().saturating_add(chunk.len() as u64) > self.response_cap {
                 self.body.clear();
                 self.failed.get_or_insert(Fail::Input);
             } else if let Err(e) = self.charge_work(chunk.len() as u64) {
@@ -1403,6 +1407,7 @@ impl Fiber {
         self.state = State::Ready;
         if fetching {
             self.fetch = None;
+            self.response_cap = 0;
             self.input_window = KBytes::new_in(&self.live);
             if !matches!(outcome, Outcome::FetchReply(_)) {
                 self.body.clear();
@@ -1652,7 +1657,8 @@ impl Fiber {
             }
             self.burn_ticks(r.wire_bytes.div_ceil(BYTE_CHUNK as u64));
             let upload = core::mem::replace(&mut r.upload, KChunks::new_in(&self.live));
-            self.fetch = Some((upload, r.max_response_bytes));
+            self.fetch = Some(upload);
+            self.response_cap = r.max_response_bytes;
         }
         self.epoch += 1;
         self.state = State::Pending(pending);
@@ -2227,6 +2233,7 @@ impl Fiber {
         }
         self.stdin.clear();
         self.fetch = None;
+        self.response_cap = 0;
         self.body.clear();
         self.resolve_want = None;
         self.parked = None;
