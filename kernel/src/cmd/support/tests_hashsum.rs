@@ -21,69 +21,31 @@ fn put(v: &Vfs, path: &[u8], data: &[u8]) -> Res {
     v.op(op).map(|_| ()).map_err(|e| format!("fixture write: {e:?}"))
 }
 
-/// The fixture tree: four data files and the checksum lists of the grammar corners.
-fn fixtures() -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut big = Vec::with_capacity(40_000);
-    for _ in 0..2_500 {
-        big.extend_from_slice(b"0123456789abcdef");
+fn fixtures(v: &Vfs) -> Res {
+    put(v, b"/a.txt", b"abc\n")?;
+    put(v, b"/b.txt", b"")?;
+    put(v, b"/raw.bin", &[0, 1, 2, 3, 4])?;
+    put(v, b"/d/f", b"x\n")?;
+    put(v, b"/big", &b"0123456789abcdef".repeat(2_500))?;
+    for (path, list) in [
+        ("/ck-ok", format!("{MD5_ABC}  /a.txt\n{MD5_BIN}  /raw.bin\n")),
+        ("/ck-bad", format!("{MD5_ABC}  /b.txt\n")),
+        ("/ck-many", format!("{MD5_EMPTY}  /a.txt\n00000000000000000000000000000000  /a.txt\n{MD5_ABC}  /nope\n")),
+        ("/ck-upper", format!("{}  /a.txt\n", MD5_ABC.to_ascii_uppercase())),
+        ("/ck-grammar", format!("{MD5_ABC}  /a.txt  \n{MD5_ABC} * /a.txt\n{MD5_ABC}  \n")),
+        ("/ck-skip", format!("{MD5_ABC} \n{MD5_ABC}\n {MD5_ABC}  /a.txt\n{MD5_ABC}*/a.txt\n{MD5_ABC}**/a.txt\n# comment\n\n")),
+        ("/ck-mixed", format!("{MD5_ABC}  /a.txt\n{MD5_ABC}  /nope\n")),
+    ] {
+        put(v, path.as_bytes(), list.as_bytes())?;
     }
-    let ck = |a: &str, b: &str| Vec::from(format!("{a}{b}").into_bytes());
-    Vec::from([
-        (Vec::from(b"/a.txt".as_slice()), Vec::from(b"abc\n".as_slice())),
-        (Vec::from(b"/b.txt".as_slice()), Vec::new()),
-        (Vec::from(b"/raw.bin".as_slice()), Vec::from([0u8, 1, 2, 3, 4].as_slice())),
-        (Vec::from(b"/d/f".as_slice()), Vec::from(b"x\n".as_slice())),
-        (Vec::from(b"/big".as_slice()), big),
-        (Vec::from(b"/ck-ok".as_slice()), ck(MD5_ABC, "  /a.txt\n").into_iter().chain(ck(MD5_BIN, "  /raw.bin\n")).collect()),
-        (Vec::from(b"/ck-bad".as_slice()), ck(MD5_ABC, "  /b.txt\n")),
-        (
-            Vec::from(b"/ck-many".as_slice()),
-            ck(MD5_EMPTY, "  /a.txt\n")
-                .into_iter()
-                .chain(ck("00000000000000000000000000000000", "  /a.txt\n"))
-                .chain(ck(MD5_ABC, "  /nope\n"))
-                .collect(),
-        ),
-        (Vec::from(b"/ck-upper".as_slice()), ck("0BEE89B07A248E27C83FC3D5951213C1", "  /a.txt\n")),
-        (
-            Vec::from(b"/ck-grammar".as_slice()),
-            ck(MD5_ABC, "  /a.txt  \n")
-                .into_iter()
-                .chain(ck(MD5_ABC, " * /a.txt\n"))
-                .chain(ck(MD5_ABC, "  \n"))
-                .collect(),
-        ),
-        (
-            Vec::from(b"/ck-skip".as_slice()),
-            ck(MD5_ABC, " \n")
-                .into_iter()
-                .chain(ck(MD5_ABC, "\n"))
-                .chain(ck(" ", "0bee89b07a248e27c83fc3d5951213c1  /a.txt\n"))
-                .chain(ck(MD5_ABC, "*/a.txt\n"))
-                .chain(ck(MD5_ABC, "**/a.txt\n"))
-                .chain(ck("# comment", "\n"))
-                .chain(ck("", "\n"))
-                .collect(),
-        ),
-        (Vec::from(b"/ck-mixed".as_slice()), ck(MD5_ABC, "  /a.txt\n").into_iter().chain(ck(MD5_ABC, "  /nope\n")).collect()),
-    ])
+    Ok(())
 }
 
 pub(super) fn run(script: &str, stdin: &[u8], fuel: u64) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
-    let mut bad: Option<String> = None;
-    let (code, _, _, out, err) = run_with_vfs(script.as_bytes(), stdin, &[], fuel, |v| {
-        for (path, data) in fixtures() {
-            if bad.is_none() {
-                if let Err(m) = put(v, &path, &data) {
-                    bad = Some(m);
-                }
-            }
-        }
-    });
-    match bad {
-        Some(m) => Err(m),
-        None => Ok((code, out, err)),
-    }
+    let mut setup = Ok(());
+    let (code, _, _, out, err) = run_with_vfs(script.as_bytes(), stdin, &[], fuel, |v| setup = fixtures(v));
+    setup?;
+    Ok((code, out, err))
 }
 
 pub(super) fn same(script: &str, got: (i32, Vec<u8>, Vec<u8>), want: (i32, &str, &str)) -> Res {
