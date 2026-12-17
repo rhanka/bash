@@ -231,3 +231,108 @@ impl YamlReader {
         None
     }
 }
+
+impl YamlReader {
+    fn key(&mut self, value: Value, doc: &mut Doc<'_>) -> Read<()> {
+        if self.frames.last().is_none_or(|f| !f.flow && f.pending) {
+            self.open(false, false, doc)?;
+        }
+        let frame = self.frames.last_mut().ok_or(MemError::Overflow)?;
+        let Value::Object(id) = frame.node.value else {
+            self.error(ALIGN, self.start);
+            return Ok(());
+        };
+        if frame.pending {
+            self.error(b"Unexpected : in flow map", self.at);
+            return Ok(());
+        }
+        let number;
+        let key = if let Value::Text(id) = value { id } else {
+            let bytes: &[u8] = match value {
+                Value::Null => b"",
+                Value::Bool(true) => b"true",
+                Value::Bool(false) => b"false",
+                Value::Num(n) => {
+                    number = crate::num::f64_to_js_text(n, doc.values.budget())?;
+                    number.as_str().as_bytes()
+                }
+                _ => {
+                    self.error(b"Expected a scalar key", self.start);
+                    return Ok(());
+                }
+            };
+            doc.meter.string(bytes.len() as u64)?;
+            doc.meter.charge(bytes.len() as u64 * 2)?;
+            doc.values.try_text(bytes, bytes.len() as u32)?
+        };
+        // A typed YAML key and its quoted spelling can share a JSON slot.
+        let present = doc.values.object_get(id, key).is_some();
+        let duplicate = match (self.typed.get_mut(&(id, key)), value) {
+            (None, Value::Text(_)) => present,
+            (Some(seen), Value::Text(_)) => core::mem::replace(seen, true),
+            (Some(_), Value::Num(n)) => !n.is_nan(),
+            (Some(_), _) => true,
+            (None, _) => {
+                self.typed.try_insert((id, key), present)?;
+                false
+            }
+        };
+        if duplicate {
+            self.error(b"Map keys must be unique", self.start);
+        } else {
+            frame.key = Some(key);
+            frame.pending = true;
+            self.at += 1;
+            self.phase = Phase::Gap(Gap::Value);
+        }
+        Ok(())
+    }
+
+    fn parsed(&mut self, value: Value, input: &[u8], doc: &mut Doc<'_>) -> Read<()> {
+        for _ in 0..BYTE_CHUNK {
+            match input.get(self.at) {
+                Some(b' ' | b'\t') => self.at += 1,
+                Some(b':') => return self.key(value, doc),
+                _ => {
+                    if self.frames.last().is_some_and(|f| !f.list() && !f.pending) {
+                        self.error(b"Missing : between map key and value", self.start);
+                    } else {
+                        self.attach(Node::new(value), doc)?;
+                        self.after();
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn name(&mut self, input: &[u8], alias: bool, mut units: u64, doc: &mut Doc<'_>) -> Read<()> {
+        let limit = self.at.saturating_add(BYTE_CHUNK);
+        while self.at < limit {
+            let rest = input.get(self.at..).ok_or(MemError::Overflow)?;
+            if rest.first().is_none_or(|b| b.is_ascii_whitespace() || b"[]{},".contains(b)) {
+                let bytes = input.get(self.start + 1..self.at).ok_or(MemError::Overflow)?;
+                if bytes.is_empty() {
+                    self.error(b"Anchor or alias name must not be empty", self.start);
+                    return Ok(());
+                }
+                doc.meter.string(units)?;
+                doc.meter.charge(bytes.len() as u64 * 2)?;
+                let name = doc.values.try_text(bytes, u32::try_from(units).map_err(|_| MemError::Overflow)?)?;
+                if alias {
+                    self.phase = Phase::Alias(self.anchors.alias(name, self.depth(), doc.values, doc.meter)?);
+                } else {
+                    self.binding = Some(self.anchors.begin(name, doc.meter)?);
+                    self.phase = Phase::Gap(Gap::Value);
+                }
+                return Ok(());
+            }
+            let (cp, n) = next_utf8_recovery(rest);
+            self.at += n;
+            units += 1 + u64::from(cp > 0xffff);
+        }
+        self.phase = Phase::Name(alias, units);
+        Ok(())
+    }
+}
