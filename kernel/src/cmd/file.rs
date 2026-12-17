@@ -152,15 +152,15 @@ GIF|GIF image data|image/gif|\
 \x89|PNG image data|image/png|\
 acTL|APNG image data|image/apng|\
 \0asm|WebAssembly (wasm) binary module|application/wasm|\
-PK|Zip archive data|application/zip|\
+P|Zip archive data|application/zip|\
 MZ|PE32 executable|application/x-msdownload|\
 7z\xbc\xaf\x27\x1c|7-zip archive data|application/x-7z-compressed|\
-AAC|AAC audio|audio/aac|\
+A|AAC audio|audio/aac|\
 @AVI|RIFF (little-endian) data, AVI|video/vnd.avi|\
 @WAVE|RIFF (little-endian) data, WAVE audio|audio/wav|\
 @WEBP|WebP image data|image/webp|\
-ID3|Audio file with ID3|audio/mpeg|\
-mpeg|MPEG audio|audio/mpeg|\
+I|Audio file with ID3|audio/mpeg|\
+m|MPEG audio|audio/mpeg|\
 \xff\x0a|JPEG XL image|image/jxl|\
 \xfe|Mach-O binary|application/x-mach-binary|\
 \xca|Java class file|application/java-vm|\
@@ -169,7 +169,7 @@ MThd|MIDI audio|audio/midi|\
 Rar!\x1a\x07|RAR archive data|application/x-rar-compressed|\
 SQLi|SQLite 3.x database|application/x-sqlite3|\
 \xfd7zXZ|XZ compressed data|application/x-xz|\
-ustar|POSIX tar archive|application/x-tar|\
+u|POSIX tar archive|application/x-tar|\
 #6|Python script, ASCII text executable|text/x-python|\
 #5|JavaScript script, ASCII text executable|text/javascript|\
 #4|Bourne-Again shell script, ASCII text executable|text/x-shellscript|\
@@ -202,23 +202,45 @@ ustar|POSIX tar archive|application/x-tar|\
 .zsh|Zsh shell script|text/x-shellscript|\
 .bash|Bourne-Again shell script|text/x-shellscript";
 
-// Save the 16-byte header and the tar check at offset 257 from the first read.
+// Header state survives a declared ID3 payload spanning multiple reads.
 #[derive(Default)]
 struct Scan {
-    head: [u8; 16], tar: bool, empty: bool,
+    head: [u8; 32], header_len: usize, skip: usize, bom: bool, tar: bool, empty: bool,
     rank: u8, tail: [u8; 6], first_line: bool,
     markup: [u8; 14], used: usize,
     sample: usize, unicode: bool, cr: bool, has_cr: bool, crlf: bool,
 }
 
 impl Scan {
+    fn header(&mut self, mut data: &[u8]) {
+        if self.header_len != 0 { self.header_len += data.len(); return; }
+        loop {
+            let Some(bytes) = data.get(self.skip..) else {
+                self.skip -= data.len();
+                return;
+            };
+            self.skip = 0;
+            data = bytes;
+            if let Some(tail) = data.strip_prefix(b"\xef\xbb\xbf") {
+                self.bom = true;
+                data = tail;
+            } else if let [b'I', b'D', b'3', _, _, _, a, b, c, d, tail @ ..] = data {
+                self.skip = ((*a as usize) << 21) | ((*b as usize) << 14)
+                    | ((*c as usize) << 7) | (*d as usize & 127);
+                data = tail;
+            } else { break; }
+        }
+        self.header_len = data.len();
+        for (dst, src) in self.head.iter_mut().zip(data) { *dst = *src; }
+        self.tar = data.get(257..262) == Some(b"ustar") && matches!(data.get(262), None | Some(0 | b' '));
+    }
+
     fn push(&mut self, mut data: &[u8]) {
+        self.header(data);
         if self.sample == 0 {
             self.empty = data.is_empty();
             data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
             if data.starts_with(b"#!") { self.rank = b'0'; self.first_line = true; }
-            for (dst, src) in self.head.iter_mut().zip(data) { *dst = *src; }
-            self.tar = data.get(257..262) == Some(b"ustar") && matches!(data.get(262), None | Some(0 | b' '));
         }
         // Only the high-byte probe is capped. CRLF can straddle any two reads.
         let sample = 8192usize.saturating_sub(self.sample);
@@ -265,13 +287,12 @@ impl Scan {
 
 #[inline(never)]
 fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool)> {
-    // Unread header bytes are zero. Only ID3 requires an explicit size guard:
-    // no other prefix key can end in a zero byte.
+    // The oracle compares fixed keys against a zero-padded header.
     let data = &scan.head;
     let markup = &scan.markup;
     // Distinguish AAC and MPEG layers I/II and III by the frame bits.
     let audio = match data {
-        [0xff, byte @ 0xe0..=0xff, ..] => match byte & 6 {
+        [0xff, byte @ 0xe0..=0xff, ..] if !scan.bom => match byte & 6 {
             0 if *byte >= 0xf0 => b'A',
             2 => b'I',
             4 | 6 => b'm',
@@ -295,15 +316,14 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
             0xfd => data.starts_with(key) && data[5] == 0,
             0x89 => png && (data.get(8..16) == Some(b"\0\0\0\rIHDR")
                 || matches!(data.get(12..16), Some(b"IDAT" | b"CgBI"))),
-            b'a' => png && data.get(12..16) == Some(key),
+            b'a' if key == b"acTL" => png && data.get(12..16) == Some(key),
             0xca => fat && (data[6] != 0 || data[7] > 30),
             0xfe => matches!(data, [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..] | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..])
                 || (fat && matches!(data, [_, _, _, _, 0, 0, 0, 1..=30, ..])),
-            b'R' => data.starts_with(key) && data[6] <= 1,
-            b'P' => matches!(data, [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..]),
-            b'A' | b'm' => audio == tag,
-            b'I' => audio == tag || (scan.sample >= 10 && data.starts_with(key)
-                && data[6] | data[7] | data[8] | (data[9] & 0x7f) != 0),
+            b'R' if key.starts_with(b"Rar") => data.starts_with(key) && data[6] <= 1,
+            b'P' if rest.is_empty() => matches!(data, [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..]),
+            b'A' | b'm' if rest.is_empty() => audio == tag,
+            b'I' if rest.is_empty() => audio == tag || scan.skip != 0,
             b'#' => rest.first() == Some(&scan.rank),
             _ => data.starts_with(key),
         };
