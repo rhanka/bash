@@ -180,7 +180,10 @@ impl Rules {
         let pos = &mut cursor.pos;
         if !rule.parts.is_empty() && (!rule.directory || directory) && pos.offset < path.len() {
             let (name, next) = component(path, pos.offset)?;
-            if pos.depth < rule.depth || (rule.basename && next < path.len()) {
+            // Ignore rules can match an ancestor of an explicit operand.
+            // Keep checking components within this rule before trying older ones.
+            let ignore = self.source == Source::Ignore;
+            if pos.depth < rule.depth || (!ignore && rule.basename && next < path.len()) {
                 pos.offset = next;
                 pos.depth += 1;
                 return Ok(Pending);
@@ -204,7 +207,7 @@ impl Rules {
                     if hit {
                         pos.part += 1;
                         pos.offset = next;
-                        if next == path.len() && pos.part == rule.parts.len() {
+                        if (ignore || next == path.len()) && pos.part == rule.parts.len() {
                             return Ok(Ready(Some(rule.include)));
                         }
                         if next < path.len() && pos.part < rule.parts.len() {
@@ -213,6 +216,10 @@ impl Rules {
                     }
                 }
                 None => return Err(Fail::Work),
+            }
+            if ignore && rule.basename && next < path.len() {
+                pos.offset = next;
+                return Ok(Pending);
             }
             if let Some((part, offset)) = pos.retry {
                 let (_, after) = component(path, offset)?;

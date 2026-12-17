@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/36-tags",
+  "caseHash": "9f5e5939671a8f67d6a81329d5ef8dd100b1464ee5b800538953b7e00c946e8a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bomFrame: UTF-8 Unicode text\ndouble: GIF image data\nexact: ASCII text\nframe: Audio file with ID3\nlarge: GIF image data\nmissing: Audio file with ID3\nnone: PDF document\nshort: ASCII text\ntrailing: GIF image data\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bomFrame: text/plain; charset=utf-8\ndouble: image/gif\nexact: text/plain\nframe: audio/mpeg\nlarge: image/gif\nmissing: audio/mpeg\nnone: application/pdf\nshort: text/plain\ntrailing: image/gif\n"
+    }
+  ]
+}

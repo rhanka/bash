@@ -302,7 +302,6 @@ pub struct Scanner {
     word: usize,
     consumed: usize,
     offset: usize,
-    unrestricted: u8,
     number: Option<Number>,
     diagnostic: Option<(Value, &'static [u8])>,
 }
@@ -407,12 +406,10 @@ impl Scanner {
             b"U" | b"--multiline" => f.multiline = true,
             b"z" | b"--search-zip" => f.zip = true,
             b"L" | b"--follow" => f.follow = true,
-            b"u" | b"--unrestricted" => {
-                self.unrestricted = self.unrestricted.saturating_add(1);
-                f.no_ignore = true;
-                f.hidden |= self.unrestricted >= 2;
-                f.text |= self.unrestricted >= 3;
-            }
+            // Each -u advances from the flags already set, including long options.
+            b"u" | b"--unrestricted" if f.hidden => f.text = true,
+            b"u" | b"--unrestricted" if f.no_ignore => f.hidden = true,
+            b"u" | b"--unrestricted" => f.no_ignore = true,
             b"a" | b"--text" => f.text = true,
             b"--hidden" => f.hidden = true,
             b"--no-ignore" => f.no_ignore = true,
@@ -823,6 +820,24 @@ mod tests {
         if a.flags.max_depth != Some(crate::num::MAX_SAFE_INT) || a.flags.after != i64::MAX as u64
             || a.flags.max_count != Some(2) || b.flags.before != 0 || b.flags.after != 2
             || b.flags.max_count != Some(1) { return Err("numeric forms"); }
+        Ok(())
+    }
+
+    #[test]
+    fn unrestricted_uses_current_filters() -> Check {
+        for (args, no_ignore, text) in [
+            (&["--files", "--hidden", "-u"][..], false, true),
+            (&["--files", "--hidden", "-s", "-uu"], false, true),
+            (&["--files", "--hidden", "--unrestricted"], false, true),
+            (&["--files", "-u", "--hidden"], true, false),
+            (&["--files", "--no-ignore", "-u"], true, false),
+            (&["--files", "--hidden", "--no-ignore"], true, false),
+        ] {
+            let f = parse(args)?.flags;
+            if !f.hidden || f.no_ignore != no_ignore || f.text != text {
+                return Err("unrestricted flag order");
+            }
+        }
         Ok(())
     }
 

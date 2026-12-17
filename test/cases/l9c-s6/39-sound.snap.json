@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/39-sound",
+  "caseHash": "5ffa782402e74efea2dcf533498f6300953509529f374a73ff82cee6cff70ac6",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ac3: VND.DOLBY.DD RAW audio\naif: AIFF audio\namr: AMR audio\nape: Monkey's Audio\ndsd: X DSF audio\nflac: FLAC audio bitstream data\nflacOgg: Ogg audio\nit: X IT audio\nmp: X MUSEPACK audio\nmuse: X MUSEPACK audio\nogg: ASCII text\noggZ: OGX data\nopus: Ogg Opus audio\nqcelp: QCELP audio\nspeex: OGG audio\ntheora: Ogg video\nvorbis: ASCII text\nvorbisX: Ogg data\nwv: WAVPACK audio\nxm: X XM audio\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ac3: audio/vnd.dolby.dd-raw\naif: audio/aiff\namr: audio/amr\nape: audio/ape\ndsd: audio/x-dsf\nflac: audio/flac\nflacOgg: audio/ogg\nit: audio/x-it\nmp: audio/x-musepack\nmuse: audio/x-musepack\nogg: text/plain\noggZ: application/ogg\nopus: audio/ogg; codecs=opus\nqcelp: audio/qcelp\nspeex: audio/ogg\ntheora: video/ogg\nvorbis: text/plain\nvorbisX: audio/ogg\nwv: audio/wavpack\nxm: audio/x-xm\n"
+    }
+  ]
+}
