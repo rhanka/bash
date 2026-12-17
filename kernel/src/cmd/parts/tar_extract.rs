@@ -7,13 +7,14 @@ use crate::cmd::{support::write_stderr_parts, CmdCtx};
 use crate::fiber::{Fail, BYTE_CHUNK};
 use crate::fs::Code;
 use crate::limits;
-use crate::mem::MemError;
+use crate::mem::{KBytes, MemError};
 
 pub(crate) struct Extract {
     entries: u64,
     bytes: u64,
     target: Option<Target>,
     written: usize,
+    dotted: KBytes,
 }
 
 fn check(ctx: &CmdCtx<'_>, name: &str, size: Option<u64>) -> Result<u64, Error> {
@@ -23,11 +24,19 @@ fn check(ctx: &CmdCtx<'_>, name: &str, size: Option<u64>) -> Result<u64, Error> 
 }
 
 impl Extract {
+    // A17 normalizes away dots for writes. Only a retained dot component
+    // after --strip requires a separate display buffer.
+    fn log_name<'a>(&'a self, opts: &Options, h: &'a Header) -> &'a [u8] {
+        if opts.strip == 0 { &h.name }
+        else if !self.dotted.is_empty() { &self.dotted }
+        else { self.target.as_ref().map_or(&[], Target::relative) }
+    }
+
     /// Call before decoding, with zero compressed bytes for a plain archive.
     /// The decoder must also cap its output at maxArchiveBytes.
     pub(crate) fn new(ctx: &CmdCtx<'_>, compressed: u64) -> Result<Self, Error> {
         check(ctx, "maxArchiveCompressedBytes", Some(compressed))?;
-        Ok(Self { entries: 0, bytes: 0, target: None, written: 0 })
+        Ok(Self { entries: 0, bytes: 0, target: None, written: 0, dotted: KBytes::new_in(ctx.live_budget()) })
     }
 
     /// Pass the same options, effective header and unpadded data until true.
@@ -49,16 +58,32 @@ impl Extract {
             // paths and checks the volume immediately before each mutation.
             let root = opts.directory.as_deref().unwrap_or(b".");
             let strip = usize::try_from(opts.strip).unwrap_or(usize::MAX);
-            let Some(target) = Target::new(ctx, root, &h.name, strip, h.kind, opts.keep)? else {
-                return Ok(true);
-            };
+            let target = Target::new(ctx, root, &h.name, strip, h.kind, opts.keep)?;
             if opts.stdout && h.kind == b'5' { return Ok(true); }
-            let log = if opts.verbose { target.relative().len() as u64 + 1 } else { 0 };
+            self.target = target;
+            self.dotted.clear();
+            if opts.verbose && strip > 0 && h.name.contains(&b'.') {
+                let parts = h.name.split(|&b| b == b'/').filter(|p| !p.is_empty()).skip(strip);
+                if parts.clone().any(|p| p == b".") {
+                    for part in parts {
+                        if !self.dotted.is_empty() { self.dotted.try_push(b'/')?; }
+                        self.dotted.try_extend_from_slice(part)?;
+                    }
+                }
+            }
+            if self.target.is_none() {
+                // A directory denoting the root still logs. Fully stripped names do not.
+                let name = self.log_name(opts, h);
+                if opts.verbose && h.kind == b'5' && !name.is_empty() {
+                    write_stderr_parts(ctx, &[name, b"\n"]).map_err(Error::Limit)?;
+                }
+                return Ok(true);
+            }
+            let log = if opts.verbose { self.log_name(opts, h).len() as u64 + 1 } else { 0 };
             let body = if opts.stdout { h.size } else { 0 };
             if !ctx.fiber.out_len_ok(body.saturating_add(log)) {
                 return Err(Error::Limit(Fail::Output));
             }
-            self.target = Some(target);
         }
 
         let target = self.target.as_mut().ok_or(Code::Invalid)?;
@@ -81,12 +106,12 @@ impl Extract {
             };
             match target.poll(ctx, data, mode, time)? {
                 Progress::Yield => return Ok(false),
-                Progress::Kept => b": not overwritten, file exists\n",
-                Progress::Written => b"\n",
+                Progress::Kept if h.kind != b'5' => b": not overwritten, file exists\n",
+                Progress::Kept | Progress::Written => b"\n",
             }
         };
         if opts.verbose {
-            write_stderr_parts(ctx, &[target.relative(), suffix]).map_err(Error::Limit)?;
+            write_stderr_parts(ctx, &[self.log_name(opts, h), suffix]).map_err(Error::Limit)?;
         }
         self.target = None;
         self.written = 0;
@@ -103,7 +128,6 @@ mod tests {
     use crate::cmd::{CmdFrame, CmdPoll};
     use crate::fiber::{Fiber, Opts, Outcome};
     use crate::fs::{Kind, Ok_, Op, Vfs};
-    use crate::mem::KBytes;
     use crate::util::bytes_in;
 
     struct Frame {
@@ -225,6 +249,68 @@ mod tests {
         chk(run_frame(&mut next, job, 1)?.0 == 0, "stdout")?;
         chk(output(&mut next, false) == b"A" && output(&mut next, true) == b"d/a\n", "channels")?;
         file(&next.shell.root, b"/d/a", b"changed\n")
+    }
+
+    #[test]
+    fn verbose_keep_distinguishes_directory_and_file_records() -> TRes {
+        for (flags, existing, expected) in [
+            ("-xkvf t", "/d/n/i", "d/\nd/n/\nd/n/i: not overwritten, file exists\n"),
+            ("-xkvf t -C out --strip=1", "/out/n/i", "n\nn/i: not overwritten, file exists\n"),
+        ] {
+            let mut f = fiber_with(0, &[("maxOutputSize", expected.len() as u64)],
+                |v| wf(v, existing.as_bytes(), b"old"))?;
+            let job = frame(&f, flags, &[("d/", b""), ("d/n/", b""), ("d/n/i", b"I")])?;
+            chk(run_frame(&mut f, job, 1)?.0 == 0, flags)?;
+            chk(output(&mut f, true) == expected.as_bytes(), "existing directories")?;
+            file(&f.shell.root, existing.as_bytes(), b"old")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verbose_directory_budget_precedes_creation() -> TRes {
+        for (flags, name, expected) in [
+            ("-xvf t", "d/n/", "d/n/\n"),
+            ("-xkvf t --strip=0", "./d//n/", "./d//n/\n"),
+            ("-xvf t --strip=1", "top/d//n/", "d/n\n"),
+        ] {
+            for over in [false, true] {
+                let cap = expected.len() as u64 - u64::from(over);
+                let mut f = fiber_with(0, &[("maxOutputSize", cap)], |_| Ok(()))?;
+                let job = frame(&f, flags, &[(name, b"")])?;
+                let (exit, _, limit, _) = run_frame(&mut f, job, 1)?;
+                let stderr = output(&mut f, true);
+                let stat = f.shell.root.op(Op::Lstat(b"/d/n"));
+                if over {
+                    chk(exit == 126 && limit.as_deref() == Some("maxOutputSize"), flags)?;
+                    chk(matches!(stat, Err(Code::NotFound)), "directory created before limit")?;
+                    chk(!stderr.starts_with(name.as_bytes()), "partial directory log")?;
+                } else {
+                    chk(exit == 0 && stderr == expected.as_bytes(), flags)?;
+                    chk(matches!(stat, Ok(Ok_::Info(s)) if s.kind == Kind::Dir), name)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verbose_names_keep_dots_separate_from_destination_paths() -> TRes {
+        for (flags, expected) in [
+            ("-xvf t -C out", "./\nd/./\nd/.//n/\nd/.//n/i\nd/no-slash\n"),
+            ("-xkvf t -C out --strip=1", ".\n./n\n./n/i\nno-slash\n"),
+            ("-xvf t -C out --strip=2", "n\nn/i\n"),
+            ("-xOkvf t -C out --strip=1", "./n/i\n"),
+        ] {
+            let mut f = fiber_with(0, &[], setup)?;
+            let mut job = frame(&f, flags, &[
+                ("./", b""), ("d/./", b""), ("d/.//n/", b""), ("d/.//n/i", b"I"), ("d/no-slash", b""),
+            ])?;
+            job.members.last_mut().ok_or("directory")?.0.kind = b'5';
+            chk(run_frame(&mut f, job, 1)?.0 == 0, flags)?;
+            chk(output(&mut f, true) == expected.as_bytes(), flags)?;
+        }
+        Ok(())
     }
 
     #[test]
