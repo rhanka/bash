@@ -1,0 +1,54 @@
+{
+  "id": "l9c-hash/09-check-grammar",
+  "title": "the separator run, its backtracking and the name bytes",
+  "files": {
+    "/a.txt": "abc\n",
+    "/ck-trail.txt": "0bee89b07a248e27c83fc3d5951213c1  /a.txt  \n",
+    "/ck-starsp.txt": "0bee89b07a248e27c83fc3d5951213c1 * /a.txt\n",
+    "/ck-2sp.txt": "0bee89b07a248e27c83fc3d5951213c1  \n",
+    "/ck-3sp.txt": "0bee89b07a248e27c83fc3d5951213c1   \n",
+    "/ck-1sp-only.txt": "0bee89b07a248e27c83fc3d5951213c1 \n",
+    "/ck-nosep.txt": "0bee89b07a248e27c83fc3d5951213c1\n",
+    "/ck-lead.txt": " 0bee89b07a248e27c83fc3d5951213c1  /a.txt\n",
+    "/ck-nostar.txt": "0bee89b07a248e27c83fc3d5951213c1*/a.txt\n",
+    "/ck-2star.txt": "0bee89b07a248e27c83fc3d5951213c1**/a.txt\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum -c /ck-trail.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-starsp.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-2sp.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-3sp.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-1sp-only.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-nosep.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-lead.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-nostar.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-2star.txt",
+      "stdin": ""
+    }
+  ]
+}
