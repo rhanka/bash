@@ -140,6 +140,7 @@ struct Payload {
     style: Style,
     fold: bool,
     used: Option<usize>,
+    low: Option<[u8; 3]>,
     id: TextId,
     at: usize,
     pad: usize,
@@ -162,7 +163,7 @@ impl Payload {
         // appending its record separator. Never stage these bytes against the cap.
         let end = if last { scan.content_end } else { body.unwrap_or(bytes).len() };
         if !last || end != 0 { put(out, meter, b"\n")?; }
-        Ok(Self { id, at: 0, pad, end, style: Style::Literal, fold: false, used: None })
+        Ok(Self { id, at: 0, pad, end, style: Style::Literal, fold: false, low: None, used: None })
     }
 
     fn step(&mut self, values: &Values, pad: &mut usize, out: &mut KChunks, meter: &mut Meter)
@@ -174,7 +175,9 @@ impl Payload {
         let piece = tail.get(..BYTE_CHUNK).unwrap_or(tail);
         meter.charge(piece.len() as u64)?;
         if matches!(self.style, Style::Quoted) || self.used.is_some() {
+            if let Some(low) = self.low.take() { put(out, meter, &low)?; }
             self.flow(body, piece.len(), pad, out, meter)?;
+            if self.low.is_some() { return Ok(false); }
             if self.at == self.end {
                 match self.style {
                     Style::Quoted => put(out, meter, b"\"")?,
@@ -266,9 +269,18 @@ impl Payload {
                 if !fits && (double || space.is_some()) {
                     let cut = space.unwrap_or(i);
                     put(out, meter, bytes.get(start..cut).unwrap_or_default())?;
+                    // The oracle can fold between UTF-16 halves. The text
+                    // channel carries generated halves with its 0xf5 sentinel.
+                    if space.is_none() && b >= 0xf0 && used + 2 == LINE {
+                        let n = scalar(bytes, i).0.saturating_sub(0x10000);
+                        let half = |v: u32| [0xf5, 0x80 | (v >> 6) as u8, 0x80 | (v & 63) as u8];
+                        put(out, meter, &half(n >> 10))?;
+                        self.low = Some(half(0x400 | (n & 0x3ff)));
+                    } else {
+                        self.at = cut + usize::from(space.is_some());
+                    }
                     put(out, meter, if space.is_some() { b"\n" } else { b"\\\n" })?;
-                    self.at = cut + usize::from(space.is_some());
-                    self.used = Some(self.pad.min(PREFIX));
+                    self.used = Some(self.pad.min(PREFIX) + usize::from(self.low.is_some()));
                     *pad = self.pad;
                     return Ok(());
                 }
@@ -360,7 +372,7 @@ impl YamlWriter {
                         let fold = !key && length >= 40;
                         let wrap = !key && length + self.column > LINE + 1;
                         self.payload = Some(Payload { id: *id, style, at: 0, pad: self.column,
-                            end: bytes.len(), fold, used: wrap.then_some(prefix.min(PREFIX) + 1) });
+                            end: bytes.len(), fold, low: None, used: wrap.then_some(prefix.min(PREFIX) + 1) });
                     }
                 }
                 self.scan = None;
@@ -670,6 +682,17 @@ mod tests {
         let expected = ["\"", &"x".repeat(78), &line.repeat(2), "\\\n",
             &"x".repeat(19), "\\ud800\\\\\\\"\\e\"\n"].concat();
         check(src.as_bytes(), expected.as_bytes())
+    }
+
+    #[test]
+    fn continuation_between_utf16_halves() -> Test {
+        let face = "😀";
+        let src = ["\"", &face.repeat(95), "\\u0001\""].concat();
+        let mut expected = ["\"", &face.repeat(39), "\\\n", &face.repeat(39)].concat().into_bytes();
+        expected.extend_from_slice(b"\xf5\x80\xbd\\\n\xf5\x98\x80");
+        expected.extend_from_slice(face.repeat(16).as_bytes());
+        expected.extend_from_slice(b"\\x01\"\n");
+        check(src.as_bytes(), &expected)
     }
 
     #[test]
