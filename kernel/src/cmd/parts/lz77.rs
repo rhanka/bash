@@ -5,6 +5,8 @@ use crate::mem::{Budget, KVec, MemError, MemResult};
 const WINDOW: usize = 1 << 15;
 const MASK: usize = WINDOW - 1;
 const MAX_MATCH: u16 = 258;
+// Reserve lookahead for a full match, the next triple and one lazy step.
+const MAX_DIST: usize = WINDOW - (MAX_MATCH as usize + 3 + 1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Token {
@@ -89,19 +91,16 @@ impl Window {
         let link = self.links.as_mut_slice().get_mut(at & MASK)?;
         let previous = core::mem::replace(head, at);
         let distance = at - previous;
-        let valid = previous != 0 && distance <= WINDOW;
+        let valid = previous != 0 && distance <= MAX_DIST;
         *link = if valid { distance as u16 } else { 0 };
         valid.then_some(previous)
     }
 
     fn previous(&self, at: usize, candidate: usize) -> Option<usize> {
-        // Inserting at `at` has already overwritten the oldest slot.
-        if at - candidate == WINDOW {
-            return None;
-        }
+        // Only the head can match at exactly MAX_DIST.
         let step = *self.links.as_slice().get(candidate & MASK)?;
         let older = candidate - usize::from(step);
-        (step != 0 && at - older <= WINDOW).then_some(older)
+        (step != 0 && at - older < MAX_DIST).then_some(older)
     }
 }
 

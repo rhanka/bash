@@ -137,35 +137,60 @@ fn recorded_greedy_and_lazy_tokens() -> TestResult {
 }
 
 #[test]
-fn block_history_includes_exact_window_distance() -> TestResult {
-    let window = 32_768;
+fn block_history_respects_encoder_distance_limit() -> TestResult {
     let budget = test_budget(LimitId::CEILING)?;
-    for distance in [window, window + 1] {
+    for (distance, collision, matched) in [
+        (32_506, false, true), (32_507, false, false), (32_768, false, false),
+        (32_505, true, true), (32_506, true, false),
+    ] {
         let at = 1 + distance;
         let key = [0xfe, 0xff, 0x81, 0x55];
-        let mut input = vec![0; at + key.len()];
+        let mut input = vec![0; at + key.len() + 1];
+        input[0] = b'_';
+        if collision {
+            // Different triple with the same hash puts the key behind the head.
+            input[500..504].copy_from_slice(&[0xfe, 0xfe, 0xa1, 0x55]);
+        }
         input[1..5].copy_from_slice(&key);
-        input[at..].copy_from_slice(&key);
+        input[at..at + 4].copy_from_slice(&key);
+        input[at + 4] = b'!';
         let mut matcher = Matcher::new(6, &budget).map_err(|e| format!("{e:?}"))?;
         run_block(&mut matcher, &input, at, 4096)?;
-        run_block(&mut matcher, &input, at + 3, 1)?;
+        run_block(&mut matcher, &input, at + 4, 1)?;
         let (tokens, histogram) = matcher.block().ok_or("missing cross-block tokens")?;
-        if distance == window {
-            if tokens != [Token::Match { length: 3, distance: window as u16 }]
-                || histogram.literal_length[257] != 1
+        if matched {
+            if tokens != [Token::Match { length: 4, distance: distance as u16 }]
+                || histogram.literal_length[258] != 1
                 || histogram.distance[29] != 1
             {
                 return Err("window-edge match escaped its block or used the wrong code".into());
             }
-        } else if tokens != [Token::Literal(key[0]), Token::Literal(key[1]), Token::Literal(key[2])]
+        } else if tokens != key.map(Token::Literal)
             || histogram.distance.iter().any(|&count| count != 0)
         {
             return Err("match used expired history".into());
         }
-        run_block(&mut matcher, &input, at + 3, 1)?;
+        run_block(&mut matcher, &input, at + 4, 1)?;
         let (tokens, histogram) = matcher.block().ok_or("missing empty block")?;
         if !tokens.is_empty() || histogram.literal_length.iter().sum::<u32>() != 1 {
             return Err("empty block should contain only the end symbol".into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn position_zero_is_the_empty_chain_marker() -> TestResult {
+    let budget = test_budget(LimitId::CEILING)?;
+    for level in [1, 6, 9] {
+        let input = b"xyzAxyzBxyzC";
+        let mut matcher = Matcher::new(level, &budget).map_err(|e| format!("{e:?}"))?;
+        run_block(&mut matcher, input, input.len(), 1)?;
+        let (tokens, _) = matcher.block().ok_or("missing tokens")?;
+        if tokens.get(..8) != Some(b"xyzAxyzB".map(Token::Literal).as_slice())
+            || tokens.get(8..) != Some(&[Token::Match { length: 3, distance: 4 }, Token::Literal(b'C')])
+        {
+            return Err(format!("level {level} indexed position zero or lost the next triple").into());
         }
     }
     Ok(())
