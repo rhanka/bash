@@ -638,8 +638,8 @@ before writing (section 4.1). For each operand:
 4. Kind `File`: read the whole content with `read_all(operand, max)` where `max` is the section 5.7
    row 4 bound (a `TooLarge` answer maps to the step-1 cannot-open line with reason `File too large` —
    the mechanism is stated there, the text is the `fs_err` reason word). Then classify by content in
-   this order: empty (section 5.6.3), the magic table (section 5.6.4, first matching row), the shebang
-   rule (section 5.6.5), else text (section 5.6.3).
+   this order: empty (section 5.6.3), the magic table (section 5.6.5, first matching row), the shebang
+   rule (section 5.6.4), else text (section 5.6.3).
 
 Exit is 1 when any operand produced a cannot-open line, else 0. The line is `<operand>: <text>\n`, or
 `<text>\n` under `-b`; `<operand>` is the word as typed.
@@ -654,7 +654,7 @@ description gains `, with CRLF line terminators` when the content contains `\r\n
 terminators` when it contains `\r`; the MIME never changes. No other suffix exists (no "no line
 terminators" form).
 
-#### 5.6.5 Shebang classification (`ref`, case `l9c-s6/07`)
+#### 5.6.4 Shebang classification (`ref`, case `l9c-s6/07`)
 
 When the content starts with `#!`, the interpreter is read from the first line: skip `#!`, skip leading
 spaces and tabs, take the first whitespace-delimited token, and take its last `/`-component as the
@@ -668,3 +668,80 @@ Every shebang description appends `, ASCII text executable` (the mode of the fil
 a script-shaped file at mode `0o644` and an executable plain text file both keep their content's
 reading). The generic row is `script, ASCII text executable` / `text/plain` (`php` and `awk` land here).
 
+
+#### 5.6.5 Magic table (`ref`, cases `l9c-s6/04` to `l9c-s6/06`, `l9c-s6/08`)
+
+Rows are checked in this order against the whole content; the first match wins. "Prefix" rows need the
+content to be at least as long as the pattern; shorter contents fall through (the minimum-length rows of
+cases `l9c-s6/04` pin `elf3`, `gz2`, `jpg2`, `pk2`). Offsets are from byte 0. Anything not listed — TIFF,
+JSON, SVG, Mach-O 32-bit magics, `PK\x01\x02` — does not match (section 9.2); its boundary rows are
+`unverified` in section 9.3 (bzip2's digit, PE's two-byte minimum, the lower-case doctype prefix, the
+HTML/XML leading-whitespace set).
+
+| Match | Description | MIME |
+|---|---|---|
+| `7f 45 4c 46` at 0 | `ELF executable` | `application/x-elf` |
+| `1f 8b 08` at 0 | `gzip compressed data` | `application/gzip` |
+| `%PDF-` at 0 | `PDF document` | `application/pdf` |
+| `50 4b 03 04` or `50 4b 05 06` at 0 | `Zip archive data` | `application/zip` |
+| `ff d8 ff` at 0 | `JPEG image data` | `image/jpeg` |
+| `89 50 4e 47 0d 0a 1a 0a` at 0 and `IHDR` at 12 | `PNG image data` | `image/png` |
+| `GIF87a` or `GIF89a` at 0 | `GIF image data` | `image/gif` |
+| `BM` at 0 | `PC bitmap` | `image/bmp` |
+| `ff 0a` at 0 | `JPEG XL image` | `image/jxl` |
+| `fe ed fa cf` or `cf fa ed fe` at 0 | `Mach-O binary` | `application/x-mach-binary` |
+| `ca fe ba be` at 0 | `Java class file` | `application/java-vm` |
+| `ustar` at 257 | `POSIX tar archive` | `application/x-tar` |
+| `BZh` at 0 | `bzip2 compressed data` | `application/x-bzip2` |
+| `fd 37 7a 58 5a 00` at 0 | `XZ compressed data` | `application/x-xz` |
+| `52 61 72 21 1a 07` at 0 | `RAR archive data` | `application/x-rar-compressed` |
+| `37 7a bc af 27 1c` at 0 | `7-zip archive data` | `application/x-7z-compressed` |
+| `MZ` at 0 | `PE32 executable` | `application/x-msdownload` |
+| `00 61 73 6d` at 0 | `WebAssembly (wasm) binary module` | `application/wasm` |
+| `ID3` at 0 and length ≥ 10 | `Audio file with ID3` | `audio/mpeg` |
+| `ff` at 0, `(b1 & 0xe0) == 0xe0`, layer bits `((b1 >> 1) & 3) == 1`, version bits `((b1 >> 3) & 3) != 0` | `Audio file with ID3` | `audio/mpeg` |
+| `ff` at 0 and `(b1 & 0xf6) == 0xf0` | `AAC audio` | `audio/aac` |
+| `ff` at 0, `(b1 & 0xe0) == 0xe0`, version bits `!= 0`, not matched above | `MPEG audio` | `audio/mpeg` |
+| `ftyp` at 4 | `ISO Media, MPEG-4` | `video/mp4` |
+| `MThd` at 0 | `MIDI audio` | `audio/midi` |
+| `RIFF` at 0, `WAVE` at 8 | `RIFF (little-endian) data, WAVE audio` | `audio/wav` |
+| `RIFF` at 0, `WEBP` at 8 | `WebP image data` | `image/webp` |
+| `RIFF` at 0, `AVI ` at 8 | `RIFF (little-endian) data, AVI` | `video/vnd.avi` |
+| `RIFF` at 0 (any other form at 8) | `RIFF (little-endian) data, <form bytes 8..12, trailing spaces stripped>` | `application/octet-stream` (`unverified`, section 9.3) |
+| `SQLite format 3\0` at 0 | `SQLite 3.x database` | `application/x-sqlite3` |
+| `%!PS` at 0 | `PostScript` | `application/postscript` |
+| `{\rtf` at 0 | `RTF data` | `application/rtf` |
+| After leading ASCII whitespace (space, tab, CR, LF): `<!DOCTYPE html`, `<html` or `<HTML` | `HTML document` | `text/html` |
+| After the same skip: `<?xml` | `XML document` | `application/xml` |
+
+The MP3 rows are the observed boundary for the probed second bytes (`f1` AAC, `f2 f3 fa fb` Layer III,
+`f5 fe` generic MPEG, `e0` nothing); other second bytes follow the bit rules as written (`unverified`
+for unprobed values, section 9.3).
+
+### 5.7 Limits (each: ends the exec, exit code 126, nothing of the command's stdout is written unless the row says so)
+
+| # | Scope | Text and trigger (with `N` the profile value of the limit named) | Mechanism |
+|---|---|---|---|
+| 1 | Whole input of S1 `od`, S2 `strings`, S3 `split` | `bash: <cmd>: aggregate input size limit exceeded (N bytes)` with N = `maxInputBytes`, hit when the operands read so far plus the next one exceed it (`sandbox` row `S-L9c-1`; the reference trees in cases `l9c-s1/13`, `l9c-s2/11`, `l9c-s3/12` ignore the limit and record the unbounded answers) | `support::Inputs` with `set_aggregate(0)` (L9b-1 section 5.2, L9b section 5.32 row 1) |
+| 2 | Traversal of S4 `tree`, S5 `du` | The pilot's traversal failure for the exceeded name (`maxTraversalEntries` or `maxTraversalDepth`); for `tree` no stdout at all, for `du` no line of the operand in progress (earlier operands' lines stand) | Section 4.3 counters; `Fail::Mem(MemError::Limit(...))` (row `S-L9c-2`; cases `l9c-s4/12`, `l9c-s5/12`) |
+| 3 | Work units | The existing `Fail::Work` text (L9b-1 section 4.1 rule 4, section 4.3) | `ctx.charge_work` |
+| 4 | Per-operand read of S6 `file` | Content longer than `maxInputBytes` reads as the cannot-open line `<operand>: cannot open (File too large)` on stdout, exit 1 for that operand (row `S-L9c-3`); no case fixtures a file this large, pinned by direct test at build | `VfsAccess::read_all(operand, maxInputBytes)`; `Code::TooLarge` → cannot-open line, never `Fail` |
+| 5 | Computed output | No command of this lot adds a command output cap. A computed stdout is checked with `ctx.fiber.out_len_ok(total)` before its first write (rule 5) and the channel then bounds it | `Fail::Output` (existing text, L9b section 5.32 row 2) |
+| 6 | String length of an evaluated expression | As on `main` | Kernel (`Fail::StringLength`), unchanged |
+
+### 5.8 Coverage
+
+The hit rule is L9b-1 section 5.8 unchanged (the VM dispatch emits `cmd:<name>` and, per executed simple
+command, one `cmd:flag:<name>:<flag>` per exact flag word found in its words). Each command table below
+is the `SPEC.flags` array, in its stored order (counted in section 2.2). It was fixed behaviourally:
+each listed word as an exact word hits in the reference (case `02-coverage` of each slice), and the
+words the reference accepts but does not register — `od`'s `-a -b -d -o -s -v -w -j`, `split`'s
+`--additional-suffix`, `du`'s `--max-depth` — deliberately have no entry, exactly as `cat`'s `-E`/`-T`
+have none in L9b.
+
+- S1: `od &["-c", "-t", "-A", "-N"]`
+- S2: `strings &["-a", "-n", "-t", "-e"]`
+- S3: `split &["-l", "-b", "-n", "-d", "-a"]`
+- S4: `tree &["-a", "-d", "-L", "-f"]`
+- S5: `du &["-a", "-h", "-s", "-c"]`
+- S6: `file &["-b", "-i", "-L"]`
