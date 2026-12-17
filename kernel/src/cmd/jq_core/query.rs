@@ -542,8 +542,10 @@ struct Frame {
     colon: bool,
     signs: u32,
     floor: u32,
-    /// The section of an `if` group being parsed: 0 its condition, 1 its `then`, 2 its `else`.
+    /// The section of an `if` group being parsed: 0 its condition, 1 its `then`, 2 its `else`, and
+    /// `elif` tells the condition an `elif` opened, whose missing keyword is worded differently (§5.4).
     phase: u8,
+    elif: bool,
 }
 
 /// The parser state: one token of lookahead, the arena, the frame stack, the pending operators of the
@@ -800,17 +802,25 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `Expected '<closer>' at position P, got KIND`, or the plain unexpected form at the filter top
-    /// and inside an interpolation, whose `)` is an EOF rather than a closer (§5.3).
+    /// `Expected '<symbol>' at position P, got KIND`, or the plain unexpected form at the filter top
+    /// and inside an interpolation, whose `)` is an EOF rather than a closer (§5.3). An `if` group
+    /// wants the keyword of its section: `then` while a condition is open, and `end` in a branch (§5.4).
     fn expected(&self, token: Token, values: &Values) -> QueryFail {
-        let Some(open) = self.top().map(|f| f.open).filter(|open| *open != Tok::Interp) else {
+        let Some(frame) = self.top().filter(|frame| frame.open != Tok::Interp) else {
             return self.error(token, values);
+        };
+        let (symbol, note): (&[u8], &[u8]) = if frame.open == Tok::If && frame.phase == 0 {
+            (b"then", if frame.elif { b" after elif" } else { b"" })
+        } else {
+            (frame.open.closer(), b"")
         };
         let budget = values.budget().clone();
         build(&budget, |p| {
             p.bytes(b"Expected '")?;
-            p.bytes(open.closer())?;
-            p.bytes(b"' at position ")?;
+            p.bytes(symbol)?;
+            p.bytes(b"'")?;
+            p.bytes(note)?;
+            p.bytes(b" at position ")?;
             p.number(token.at as u64)?;
             p.bytes(b", got ")?;
             p.bytes(token.kind.name())
@@ -819,7 +829,7 @@ impl<'a> Parser<'a> {
     /// One group frame: the level it interrupts is saved to be restored on close (§5.3).
     fn frame(open: Tok, base: u32, start: u32, level: (u32, u32, u32)) -> Frame {
         let (left, pipe, acc) = level;
-        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0, phase: 0 }
+        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0, phase: 0, elif: false }
     }
 
     /// Whether the innermost frame is an object entry that still wants its key (§5.4).
@@ -1227,7 +1237,7 @@ impl<'a> Parser<'a> {
                     let then = self.section(ready, pipe, left, cur, token, values)?;
                     self.patch(then);
                     if let Some(slot) = self.frames.as_mut_slice().last_mut() {
-                        slot.phase = 0;
+                        (slot.phase, slot.elif) = (0, true);
                     }
                     (cur, left, pipe) = (NONE, NONE, NONE);
                     self.advance(values, meter)?;
@@ -1281,9 +1291,10 @@ impl<'a> Parser<'a> {
                 Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Eq | Tok::Ne | Tok::Lt
                 | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt | Tok::And | Tok::Or => {
                     let Some(op) = Self::op_of(token.kind) else { return Err(self.error(token, values)) };
-                    // One comparison per level: the reference reports the second one (§5.3, case 16b).
+                    // One comparison per level: the reference reports the second one where the level
+                    // wants its own closer (§5.3, case 16b).
                     if op.comparison() && self.compared() {
-                        return Err(self.error(token, values));
+                        return Err(self.expected(token, values));
                     }
                     let left = self.reduce(op.bp(), cur)?;
                     self.ops.try_push(Pending { op, left })?;
