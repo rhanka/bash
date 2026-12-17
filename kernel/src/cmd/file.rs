@@ -139,7 +139,8 @@ impl Frame {
 }
 
 // Triples in priority order. A single byte string avoids pointers and lengths
-// for each field. @ marks RIFF subtypes, # interpreters and . filename suffixes.
+// for each field. The first byte selects a special check or a literal prefix.
+// @ marks RIFF subtypes, # interpreter ranks and . filename suffixes.
 const TYPES: &[u8] = b"\
 BM|PC bitmap|image/bmp|\
 BZh|bzip2 compressed data|application/x-bzip2|\
@@ -158,7 +159,7 @@ AAC|AAC audio|audio/aac|\
 @WAVE|RIFF (little-endian) data, WAVE audio|audio/wav|\
 @WEBP|WebP image data|image/webp|\
 ID3|Audio file with ID3|audio/mpeg|\
-MPEG|MPEG audio|audio/mpeg|\
+mpeg|MPEG audio|audio/mpeg|\
 \xff\x0a|JPEG XL image|image/jxl|\
 \xfe|Mach-O binary|application/x-mach-binary|\
 MThd|MIDI audio|audio/midi|\
@@ -202,7 +203,7 @@ ustar|POSIX tar archive|application/x-tar|\
 // Save the 16-byte header and the tar check at offset 257 from the first read.
 #[derive(Default)]
 struct Scan {
-    head: [u8; 16], len: usize, tar: bool, empty: bool,
+    head: [u8; 16], tar: bool, empty: bool,
     rank: u8, tail: [u8; 6], first_line: bool,
     markup: [u8; 14], used: usize,
     sample: usize, unicode: bool, cr: bool, has_cr: bool, crlf: bool,
@@ -214,7 +215,6 @@ impl Scan {
             self.empty = data.is_empty();
             data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
             if data.starts_with(b"#!") { self.rank = b'0'; self.first_line = true; }
-            self.len = data.len().min(self.head.len());
             for (dst, src) in self.head.iter_mut().zip(data) { *dst = *src; }
             self.tar = data.get(257..262) == Some(b"ustar") && matches!(data.get(262), None | Some(0 | b' '));
         }
@@ -250,10 +250,12 @@ impl Scan {
             *slot = byte;
             self.used += 1;
             if self.used <= 3 && self.markup.first() != Some(&b'<') {
-                let (cp, _) = crate::num::next_utf8_recovery(self.markup.get(..self.used).unwrap_or(&self.markup));
-                if cp == 0xfeff || (cp != 0x85 && char::from_u32(cp).is_some_and(char::is_whitespace)) {
-                    self.used = 0;
-                }
+                let (cp, n) = crate::num::next_utf8_recovery(&self.markup);
+                // A lone high byte is a decoding error, even if its value is U+00A0.
+                let space = if n == 1 { matches!(cp, 9..=13 | 32) } else {
+                    cp == 0xfeff || (cp != 0x85 && char::from_u32(cp).is_some_and(char::is_whitespace))
+                };
+                if n == self.used && space { self.used = 0; }
             }
         }
     }
@@ -261,35 +263,43 @@ impl Scan {
 
 #[inline(never)]
 fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool)> {
-    let (data, markup) = (scan.head.get(..scan.len)?, scan.markup.get(..scan.used)?);
-    // MPEG layer bits distinguish layer III from I/II. AAC also requires bit 4.
-    let layer = match data {
-        [0xff, byte @ 0xe0..=0xff, ..] => byte & 6,
+    // Unread header bytes are zero. Only ID3 requires an explicit size guard:
+    // no other prefix key can end in a zero byte.
+    let data = &scan.head;
+    let markup = &scan.markup;
+    // Distinguish AAC and MPEG layers I/II and III by the frame bits.
+    let audio = match data {
+        [0xff, byte @ 0xe0..=0xff, ..] => match byte & 6 {
+            0 if *byte >= 0xf0 => b'A',
+            2 => b'I',
+            4 | 6 => b'm',
+            _ => 0,
+        },
         _ => 0,
     };
     let mut fields = TYPES.split(|&b| b == b'|');
     while let Some(key) = fields.next() {
         let description = fields.next()?;
         let media = fields.next()?;
-        let found = match key {
-            [b'.', ..] => path.get(path.len().saturating_sub(key.len())..).is_some_and(|s| s.eq_ignore_ascii_case(key)),
-            b"<html" => markup.get(..key.len()).is_some_and(|s| s.eq_ignore_ascii_case(key)),
-            [b'<', ..] => markup.starts_with(key),
-            [b'@', kind @ ..] => data.starts_with(b"RIFF") && data.get(8..).is_some_and(|s| s.starts_with(kind)),
-            b"ustar" => scan.tar && !data.starts_with(b"<?xml "),
-            [0xfd, ..] => data.starts_with(key) && matches!(data.get(5), None | Some(0)),
-            [0x89, ..] => data.starts_with(key) && matches!(data.get(12..16), Some(b"IHDR" | b"IDAT")),
-            [0xfe] => matches!(data, [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..] | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..]),
-            b"PK" => matches!(data, [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..]),
-            b"AAC" => matches!(data, [0xff, 0xf0 | 0xf1 | 0xf8 | 0xf9, ..]),
-            b"MPEG" => layer >= 4,
-            b"ID3" => layer == 2 || (data.starts_with(key) && matches!(data.get(6..10),
-                Some([a, b, c, d]) if a | b | c | (d & 0x7f) != 0)),
-            [b'#', rank] => scan.rank == *rank,
+        let (&tag, rest) = key.split_first()?;
+        let found = match tag {
+            b'.' => path.get(path.len().saturating_sub(key.len())..).is_some_and(|s| s.eq_ignore_ascii_case(key)),
+            b'<' if key == b"<html" => markup.get(..5)?.eq_ignore_ascii_case(key),
+            b'<' => markup.starts_with(key),
+            b'@' => data.starts_with(b"RIFF") && data.get(8..)?.starts_with(rest),
+            b'u' => scan.tar && !data.starts_with(b"<?xml "),
+            0xfd => data.starts_with(key) && data[5] == 0,
+            0x89 => data.starts_with(key) && matches!(data.get(12..), Some(b"IHDR" | b"IDAT")),
+            0xfe => matches!(data, [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..] | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..]),
+            b'P' => matches!(data, [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..]),
+            b'A' | b'm' => audio == tag,
+            b'I' => audio == tag || (scan.sample >= 10 && data.starts_with(key)
+                && data[6] | data[7] | data[8] | (data[9] & 0x7f) != 0),
+            b'#' => rest.first() == Some(&scan.rank),
             _ => data.starts_with(key),
         };
         if found {
-            let lines = !mime && key.starts_with(b".") && media.starts_with(b"text/");
+            let lines = tag == b'.' && media.starts_with(b"text/");
             return Some((if mime { media } else { description }, lines));
         }
     }
@@ -321,6 +331,10 @@ mod tests {
             (b"#!/usr/bin/env node\n", b"text/javascript"),
             (b"#!/bin/env\nnode", b"text/plain"),
             (b"<html>", b"text/html"),
+            (b"\xa0<html>", b"application/json"),
+            (b"\xc2\xa0<HTML>", b"text/html"),
+            (b"ID3abc\x01\0\0", b"application/json"),
+            (b"ID3abc\0\0\0\x80", b"application/json"),
             (b"<?xml version=\"1.0\"?>", b"application/xml"),
         ] {
             let mut scan = Scan::default();
