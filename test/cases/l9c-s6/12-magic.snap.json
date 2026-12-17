@@ -1,0 +1,52 @@
+{
+  "case": "l9c-s6/12-magic",
+  "caseHash": "422aa35c98584899198d67389c376af387929874d8d890387e3d1969d3074bfd",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bin: directory\nbmp: PC bitmap\nbz: bzip2 compressed data\ndev: directory\nelf: ELF executable\ngif: GIF image data\ngz: gzip compressed data\njpg: JPEG image data\njs: JavaScript script, ASCII text executable\njson: ASCII text\npdf: PDF document\npng: UTF-8 Unicode text, with CRLF line terminators\nproc: directory\nusr: directory\nwasm: WebAssembly (wasm) binary module\nxml: XML document\nzip: Zip archive data\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bin: inode/directory\nbmp: image/bmp\nbz: application/x-bzip2\ndev: inode/directory\nelf: application/x-elf\ngif: image/gif\ngz: application/gzip\njpg: image/jpeg\njs: text/javascript\njson: text/plain\npdf: application/pdf\npng: text/plain; charset=utf-8\nproc: inode/directory\nusr: inode/directory\nwasm: application/wasm\nxml: application/xml\nzip: application/zip\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "UTF-8 Unicode text, with CRLF line terminators\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "gz: application/gzip\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "cannot open\n"
+    }
+  ]
+}

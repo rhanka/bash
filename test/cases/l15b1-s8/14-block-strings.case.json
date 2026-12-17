@@ -1,0 +1,1 @@
+{"id":"l15b1-s8/14-block-strings","title":"14 block strings","env":{"TZ":"UTC"},"steps":[{"replaceEnv":true,"script":"yq -o json -c .","stdin":"k: |-\n  x\n  y\n"},{"replaceEnv":true,"script":"yq -o json -c .","stdin":"k: >+\n  a\n  b\n\n"},{"replaceEnv":true,"script":"yq -o json -c .","stdin":"a: &one hi\nb: *one\n"}]}
