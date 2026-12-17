@@ -3,6 +3,8 @@
 ## Objective
 Implement the bounded tar header and extension codec for A6. Preserve the
 oracle pairs for cases 20 and 21 and test header behavior before registration.
+Round 1 (B1) covers legacy signed checksums on read. Keep unsigned emission
+and reject empty, zero, negative or mismatched checksums.
 
 ## Scope / Guardrails
 - Work in tmp/plan-a6 and commit via make commit in its local clone.
@@ -31,7 +33,8 @@ oracle pairs for cases 20 and 21 and test header behavior before registration.
 - No exceptions requested.
 
 ## Plan / Todo (lot-based)
-- [ ] Confirm baseline and import the two pinned pairs.
-- [ ] Encode and validate ustar and extended records with checked offsets.
+- [x] Confirm baseline and import the two pinned pairs.
+- [x] Encode and validate ustar and extended records with checked offsets.
+- [ ] Reproduce B1 with a binary name and test both checksum conventions.
 - [ ] Verify native vectors, limits, library tests and paired release sizes.
 - [ ] Leave command registration and full archive replay to A13.
