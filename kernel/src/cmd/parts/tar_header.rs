@@ -120,7 +120,7 @@ fn put_octal(mut n: u64, bytes: &mut [u8]) -> Result<(), Error> {
 }
 
 // Prefer the rightmost separator that leaves a nonempty suffix, even for
-// directory names ending in '/'. Never normalize a potentially unsafe path.
+// directory names ending in '/'. Never normalize a potentially escaping path.
 fn split(name: &[u8]) -> Option<(&[u8], &[u8])> {
     if name.len() <= 100 { return Some((&[], name)); }
     if name.len() > 256 { return None; }
