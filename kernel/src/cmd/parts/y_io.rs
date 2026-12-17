@@ -629,6 +629,39 @@ mod tests {
     }
 
     #[test]
+    fn json_controls_across_yields() -> TRes {
+        let f = fiber_with(0, &[], |_| Ok(()))?;
+        let b = f.live_budget();
+        let limits = Resolved::of_profile(1);
+        let mut meter = Meter::new(Caps::of_limits(&limits), b);
+        let mut values = Values::new_in(b);
+        let mut csv = Csv::new(&limits);
+        let Ok(Scan::Ready(opt)) = Scanner::default().poll(&[], &mut meter, || false)
+            else { return Err("options".into()) };
+        let mut doc = Doc { options: &opt, values: &mut values, meter: &mut meter, csv: &mut csv };
+        // Split an escaped quote between chunks, then encounter a raw control in the key.
+        let mut prefix = b"{\"".to_vec();
+        prefix.resize(BYTE_CHUNK - 1, b'x');
+        prefix.extend_from_slice(b"\\\"");
+        for c in 0..32 {
+            let src = [prefix.as_slice(), &[c], b"\":1}"].concat();
+            let mut reader = JsonReader::default();
+            let mut rejected = false;
+            for _ in 0..8 {
+                let mut spent = false;
+                match reader.poll(&src, &mut doc, || core::mem::replace(&mut spent, true)) {
+                    Ok(None) => continue,
+                    Err(QueryFail::Parse(msg)) => rejected = msg.starts_with(b"Bad control character in string literal"),
+                    _ => return Err("raw control".into()),
+                }
+                break;
+            }
+            chk(rejected, "control diagnostic")?;
+        }
+        chk(matches!(read(br#"["\n","\u0001"]"#, &mut doc), Ok(Value::Array(_))), "escaped controls")
+    }
+
+    #[test]
     fn json_resume_and_caps() -> TRes {
         let f = fiber_with(0, &[], |_| Ok(()))?;
         let b = f.live_budget();
@@ -712,6 +745,12 @@ mod tests {
             if let Some(input) = &mut self.input {
                 if let Some(p) = input.poll(ctx, reply.take(), &opt, &mut self.meter)? { return Ok(p); }
                 if input.document() != self.expected.as_deref() { return Ok(CmdPoll::Done(8)); }
+                if opt.input == Format::Json {
+                    let mut values = Values::new_in(ctx.live_budget());
+                    let mut csv = Csv::new(ctx.limits());
+                    let mut doc = Doc { options: &opt, values: &mut values, meter: &mut self.meter, csv: &mut csv };
+                    read(input.document().unwrap_or_default(), &mut doc)?;
+                }
                 if opt.filter == b".bad[" {
                     crate::cmd::jq_core::parse(opt.filter, &mut Values::new_in(ctx.live_budget()), &mut self.meter)?;
                 }
@@ -749,12 +788,14 @@ mod tests {
             ("a.yml", "v: 1\n", ".v = 2", "v: 1\n", "v: 2\n", 0),
             ("md", "---\ntitle: hi\n---\nbody\n", ".title = \"new\"", "\ntitle: hi", "title: new\n", 0),
             ("a.yml", "v: 2\n", ".v += 1", "v: 2\n", "{\n  \"v\": 3\n}\n", 0),
+            ("bad.json", "{\"x\":\"a\nb\"}", ".", "{\"x\":\"a\nb\"}", "discard", 5),
             ("b.yml", "v: x", ".bad[", "v: x", "discard", 5),
         ] {
             let absolute = [b"/", path.as_bytes()].concat();
             let mut f = fiber_with(0, &[], |v| wf(v, &absolute, src.as_bytes()))?;
             let mut words = vec![b"-i".as_slice()];
             if path == "md" { words.push(b"-f"); }
+            if path == "bad.json" { words.extend([b"-p".as_slice(), b"json"]); }
             if staged.starts_with('{') { words.extend([b"-o".as_slice(), b"json"]); }
             words.extend([filter.as_bytes(), path.as_bytes()]);
             let frame = Probe::new(&f, &words, Some(expected.as_bytes()), staged.as_bytes())?;
