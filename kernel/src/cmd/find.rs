@@ -193,6 +193,103 @@ fn dirname(display: &[u8]) -> &[u8] {
     }
 }
 
+/// The field cap of one format (§5.2): the offending kind, or none when every field fits.
+fn fmt_cap(fmt: &[u8]) -> Option<&'static str> {
+    let mut i = 0usize;
+    while i < fmt.len() {
+        if fmt.get(i) != Some(&b'%') {
+            i = i.saturating_add(1);
+            continue;
+        }
+        let f = field_at(fmt, i)?;
+        if f.width > FMT_CAP {
+            return Some("width");
+        }
+        if f.prec > FMT_CAP as i64 {
+            return Some("precision");
+        }
+        i = f.end;
+    }
+    None
+}
+
+/// Writes one padded field (§5.2): `prec` truncates the joined value, `width` pads with spaces,
+/// and `-` pads on the right. The value arrives in parts, so no joined copy is built.
+fn put_field(ctx: &mut CmdCtx<'_>, f: &Field, parts: &[&[u8]]) -> Result<(), Fail> {
+    let mut len = 0usize;
+    for p in parts {
+        len = len.saturating_add(p.len());
+    }
+    let total = if f.prec >= 0 { len.min(f.prec as usize) } else { len };
+    let pad = (f.width as usize).saturating_sub(total);
+    if !f.left {
+        spaces(ctx, pad)?;
+    }
+    let mut left = total;
+    for p in parts {
+        if left == 0 {
+            break;
+        }
+        if let Some(take) = p.get(..left.min(p.len())) {
+            ctx.stdout(take)?;
+        }
+        left = left.saturating_sub(p.len());
+    }
+    if f.left {
+        spaces(ctx, pad)?;
+    }
+    Ok(())
+}
+
+/// Writes `n` spaces in bounded chunks: the width is capped, and a chunk keeps the frame out of a
+/// byte-at-a-time loop.
+fn spaces(ctx: &mut CmdCtx<'_>, mut n: usize) -> Result<(), Fail> {
+    const RUN: &[u8] = b"                                                                ";
+    while n > 0 {
+        let take = n.min(RUN.len());
+        if let Some(run) = RUN.get(..take) {
+            ctx.stdout(run)?;
+        }
+        n = n.saturating_sub(take);
+    }
+    Ok(())
+}
+
+/// Writes an unrecognised directive back as text (§5.2 case 40): the marker, the left flag, the
+/// width, `.`, the precision (absent is `-1`) and the byte itself, with no padding at all.
+fn put_spec(ctx: &mut CmdCtx<'_>, f: &Field) -> Result<(), Fail> {
+    let mut buf = [0u8; 56];
+    let mut n = 0usize;
+    let mut push = |b: u8| {
+        if let Some(slot) = buf.get_mut(n) {
+            *slot = b;
+            n += 1;
+        }
+    };
+    push(b'%');
+    if f.digits || f.prec >= 0 {
+        if f.left {
+            push(b'-');
+        }
+        let mut wb = [0u8; 24];
+        for &c in digits(&mut wb, f.width, 10) {
+            push(c);
+        }
+        push(b'.');
+        if f.prec < 0 {
+            push(b'-');
+        }
+        let mut pb = [0u8; 24];
+        for &c in digits(&mut pb, f.prec.unsigned_abs(), 10) {
+            push(c);
+        }
+    }
+    if f.conv != 0 {
+        push(f.conv);
+    }
+    ctx.stdout(buf.get(..n).unwrap_or(b""))
+}
+
 /// Writes `v` in `base` (10 or 8) at the tail of `buf` and returns the digits written (§5.2).
 fn digits(buf: &mut [u8], mut v: u64, base: u64) -> &[u8] {
     let mut i = buf.len();
@@ -367,6 +464,10 @@ fn del_words(code: Code) -> &'static [u8] {
 }
 
 /// The largest numeric bound the oracle accepts for `-size`/`-mtime`: 2^53-1 (§5.2 cases 36-37).
+/// The one field cap of `-printf` (§5.2): a wider field or a longer precision fails the run with
+/// that number, whatever the limits say.
+const FMT_CAP: u64 = 10_485_760;
+
 const NUM_MAX: u128 = 9_007_199_254_740_991;
 
 /// Parses `[+-]digits` within `NUM_MAX` into (relation, value): relation -1/0/1 for `-`/none/`+`.
@@ -1741,6 +1842,9 @@ impl Find {
             return Ok(());
         };
         let fmt = fmt.as_slice();
+        if let Some(what) = fmt_cap(fmt) {
+            return Err(support::limit(ctx, "format", what, FMT_CAP, true, "maxStringLength"));
+        }
         let mut i = 0usize;
         let mut lit = 0usize;
         while i < fmt.len() {
@@ -1764,19 +1868,20 @@ impl Find {
         Ok(())
     }
 
-    /// Writes one parsed directive (§5.2): a path or depth conversion takes its value from the
-    /// entry, and a lone `%%` is the marker itself.
+    /// Writes one parsed directive (§5.2): a path or depth conversion takes its padded value
+    /// from the entry, a lone `%%` is the marker itself and anything else keeps its own text.
     fn field(&self, ctx: &mut CmdCtx<'_>, f: &Field, display: &[u8]) -> Result<(), Fail> {
         let mut nb = [0u8; 24];
-        match f.conv {
-            b'p' => ctx.stdout(display),
-            b'f' => ctx.stdout(basename(display)),
-            b'h' => ctx.stdout(dirname(display)),
-            b'P' => ctx.stdout(self.rel(display)),
-            b'd' => ctx.stdout(digits(&mut nb, u64::from(tag_depth(self.pending_tag)), 10)),
-            b'%' if !f.digits && f.prec < 0 => ctx.stdout(b"%"),
-            _ => Ok(()),
-        }
+        let value: &[u8] = match f.conv {
+            b'p' => display,
+            b'f' => basename(display),
+            b'h' => dirname(display),
+            b'P' => self.rel(display),
+            b'd' => digits(&mut nb, u64::from(tag_depth(self.pending_tag)), 10),
+            b'%' if !f.digits && f.prec < 0 => return ctx.stdout(b"%"),
+            _ => return put_spec(ctx, f),
+        };
+        put_field(ctx, f, &[value])
     }
 
     #[inline(never)]
