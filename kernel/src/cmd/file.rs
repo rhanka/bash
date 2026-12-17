@@ -140,7 +140,8 @@ impl Frame {
 
 // Triples in priority order. A single byte string avoids pointers and lengths
 // for each field. The first byte selects a special check or a literal prefix.
-// @ marks RIFF subtypes, # interpreter ranks and . filename suffixes.
+// @ and & select RIFF and Ogg subtypes, ? and ^ select container and offset
+// checks. = escapes a literal, * requires no BOM, # ranks scripts, . marks suffixes.
 const TYPES: &[u8] = b"\
 BM|PC bitmap|image/bmp|\
 BZh|bzip2 compressed data|application/x-bzip2|\
@@ -430,8 +431,8 @@ fn container(scan: &Scan, tar: bool) -> Option<&'static [u8; 2]> {
             0xba | 0xb3 => Some(b"mg"), _ => None,
         };
     }
-    // Classic TIFF needs two bytes at the first directory offset, unless
-    // the camera signature precedes that directory.
+    // A classic TIFF starts with a directory offset, then a 16-bit entry
+    // count. The detector checks up to 512 entries, 12 bytes apart.
     let offset = match d.get(..4)? {
         b"II+\0" | b"MM\0+" => return Some(b"ti"),
         b"II*\0" => u32::from_le_bytes(atom.try_into().ok()?),
@@ -439,7 +440,33 @@ fn container(scan: &Scan, tar: bool) -> Option<&'static [u8; 2]> {
         _ => return None,
     } as usize;
     if offset >= 8 && d.get(8..10) == Some(b"CR") { return Some(b"c2"); }
-    (offset != 2 && offset.saturating_add(2) <= scan.header_len).then_some(b"ti")
+    let mut required = offset.checked_add(2)?;
+    if let Some(bytes) = d.get(offset..required) {
+        let pair = bytes.try_into().ok()?;
+        let n = if d[0] == b'I' { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) };
+        if (1..=512).contains(&n) { required += 12 * (n as usize - 1) + 2; }
+    }
+    (required <= scan.header_len).then_some(b"ti")
+}
+
+// Only a DocType element at an EBML element boundary identifies the format.
+fn ebml(data: &[u8]) -> Option<u8> {
+    let mut tail = data.strip_prefix(b"\x1a\x45\xdf\xa3")?;
+    let width = tail.first()?.leading_zeros() as usize + 1;
+    if width > 8 || (width == 1 && tail.first() == Some(&0x80)) { return None; }
+    tail = tail.get(width..)?;
+    loop {
+        let id_len = tail.first()?.leading_zeros() as usize + 1;
+        if id_len > 4 { return None; }
+        let size = *tail.get(id_len)?;
+        if size < 128 { return None; }
+        let body = tail.get(id_len + 1..)?;
+        let n = (size & 127) as usize;
+        if tail.starts_with(b"B\x82") {
+            return match body.get(..n)? { b"webm" => Some(b'w'), b"matroska" => Some(b'm'), _ => None };
+        }
+        tail = body.get(n..)?;
+    }
 }
 
 #[inline(never)]
@@ -449,11 +476,7 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
     let offset = if data.get(128..132) == Some(b"DICM") { b'd' }
         else if (data.first() == Some(&71) && data.get(188) == Some(&71))
             || (data.get(4) == Some(&71) && data.get(196) == Some(&71)) { b't' }
-        else if data.starts_with(b"\x1a\x45\xdf\xa3") && data.get(4) != Some(&128) {
-            if data.windows(7).any(|s| s == b"B\x82\x84webm") { b'w' }
-            else if data.windows(11).any(|s| s == b"B\x82\x88matroska") { b'm' }
-            else { 0 }
-        } else { 0 };
+        else { ebml(data).unwrap_or_default() };
     let markup = &scan.markup;
     // Distinguish AAC and MPEG layers I/II and III by the frame bits.
     let audio = match data {
