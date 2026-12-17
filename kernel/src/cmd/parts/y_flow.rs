@@ -192,3 +192,88 @@ impl Flow {
         Ok(None)
     }
 }
+
+fn separated(src: &[u8], flow: bool) -> bool {
+    src.first().is_none_or(|b| b.is_ascii_whitespace() || (flow && b",[]{}".contains(b)))
+}
+
+impl Flow {
+    fn tag(&mut self, src: &[u8]) {
+        for _ in 0..BYTE_CHUNK {
+            let rest = src.get(self.at..).unwrap_or_default();
+            if separated(rest, true) {
+                self.force_text = src.get(self.start..self.at) == Some(b"!!str");
+                self.phase = Phase::Start;
+                break;
+            }
+            self.at += 1;
+        }
+    }
+
+    fn plain(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Read<Option<Value>> {
+        let flow = !self.stack.is_empty();
+        let limit = self.at.saturating_add(BYTE_CHUNK);
+        while self.at < limit {
+            let Some(rest) = src.get(self.at..) else { break };
+            let Some(&b) = rest.first() else { break };
+            if matches!(b, b'\r' | b'\n')
+                || (flow && b",]}".contains(&b))
+                || (b == b'#' && self.at > self.end)
+                || (b == b':' && (self.key() || !flow) && separated(rest.get(1..).unwrap_or_default(), flow))
+            {
+                break;
+            }
+            let (cp, len) = next_utf8_recovery(rest);
+            self.at += len;
+            self.units += 1 + u64::from(cp > 0xffff);
+            if !matches!(b, b' ' | b'\t') { self.end = self.at; }
+        }
+        if self.at >= limit { return Ok(None); }
+        let raw = src.get(self.start..self.end).unwrap_or_default();
+        let units = self.units.saturating_sub(self.at.saturating_sub(self.end) as u64);
+        let implicit = if self.force_text || self.key() {
+            None
+        } else {
+            doc.meter.charge(raw.len() as u64)?;
+            implicit(raw)
+        };
+        let value = match implicit {
+            Some(v) => v,
+            None => text(raw, units, doc)?,
+        };
+        self.accept(value, doc)
+    }
+
+    fn quoted(&mut self, src: &[u8], quote: u8, doc: &mut Doc<'_>) -> Read<Option<Value>> {
+        let limit = self.at.saturating_add(BYTE_CHUNK);
+        while self.at < limit {
+            let rest = src.get(self.at..).unwrap_or_default();
+            let Some(&b) = rest.first() else {
+                self.error(b"Missing closing quote", self.at);
+                break;
+            };
+            let (cp, len) = if b == quote {
+                if quote == b'\'' && rest.get(1) == Some(&quote) {
+                    (u32::from(quote), 2)
+                } else {
+                    self.at += 1;
+                    let value = text(&self.decoded, self.units, doc)?;
+                    return self.accept(value, doc);
+                }
+            } else if quote == b'"' && b == b'\\' {
+                let Some((cp, n)) = escape(rest.get(1..).unwrap_or_default()) else {
+                    self.error(b"Invalid escape sequence", self.at);
+                    break;
+                };
+                (cp, n + 1)
+            } else {
+                next_utf8_recovery(rest)
+            };
+            self.units += 1 + u64::from(cp > 0xffff);
+            doc.meter.string(self.units)?;
+            support::push_cp_utf8(&mut self.decoded, cp)?;
+            self.at += len;
+        }
+        Ok(None)
+    }
+}
