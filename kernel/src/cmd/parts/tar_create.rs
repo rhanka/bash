@@ -247,6 +247,8 @@ fn member(b: &Budget, parent: &[u8], word: &[u8]) -> Result<KBytes, Error> {
     Ok(name)
 }
 
+enum Request { Stat, Entries, Data }
+
 pub(crate) struct Create {
     lists: Option<Lists>,
     archive: Archive,
@@ -256,7 +258,7 @@ pub(crate) struct Create {
     name: KBytes,
     path: KBytes,
     select: Option<Selection>,
-    access: Option<VfsAccess>,
+    access: Option<(Request, VfsAccess)>,
     remaining: u64,
     done: bool,
 }
@@ -306,7 +308,7 @@ impl Create {
         let path = ctx.vfs().resolve(&dir, &self.name)?;
         checked_path(&path)?;
         self.path = bytes_in(&path, ctx.live_budget())?;
-        self.access = Some(VfsAccess::stat(ctx, &self.path, true)?);
+        self.access = Some((Request::Stat, VfsAccess::stat(ctx, &self.path, true)?));
         Ok(())
     }
 
@@ -344,15 +346,96 @@ impl Create {
             let children = match Children::open(ctx, &self.path, st.dev)? {
                 Some(local) => local,
                 None => {
-                    self.access = Some(VfsAccess::read_dir(ctx, &self.path, false)?);
+                    self.access = Some((Request::Entries, VfsAccess::read_dir(ctx, &self.path, false)?));
                     Children::Mounted { entries: KVec::new_in(ctx.live_budget()), next: 0 }
                 }
             };
             self.stack.try_push(Directory { name: h.name, id: (st.dev, st.ino), children })?;
         } else {
             self.remaining = h.size;
-            self.access = Some(VfsAccess::read_chunk(ctx, &self.path, h.size, BYTE_CHUNK as u32)?);
+            self.access = Some((Request::Data, VfsAccess::read_chunk(ctx, &self.path, h.size, BYTE_CHUNK as u32)?));
         }
         Ok(())
+    }
+}
+
+impl Create {
+    fn drive(
+        &mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options, mut outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Error> {
+        if let Some(lists) = &mut self.lists {
+            if let Some(p) = lists.poll(ctx, opts, outcome.take())? { return Ok(Some(p)); }
+            self.lists = None;
+        }
+        while !self.done {
+            if outcome.is_none() && ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            if let Some((request, mut access)) = self.access.take() {
+                let reply = match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(p) => {
+                        self.access = Some((request, access));
+                        return Ok(Some(p));
+                    }
+                    VfsPoll::Ready(reply) => reply?,
+                };
+                match (request, reply) {
+                    (Request::Stat, VfsReply::Info(st)) => self.header(ctx, st, opts.verbose)?,
+                    (Request::Entries, VfsReply::Entries(entries)) => {
+                        let n = entries.len() as u64;
+                        if n > ctx.limits().vals[I_TRAVERSAL_ENTRIES].saturating_sub(self.visited) {
+                            return Err(limit(I_TRAVERSAL_ENTRIES));
+                        }
+                        ctx.charge_work(n)?;
+                        ctx.fiber.burn_ticks(n);
+                        let top = self.stack.last_mut().ok_or(Code::Io)?;
+                        top.children = Children::Mounted { entries, next: 0 };
+                    }
+                    (Request::Data, VfsReply::Chunk(data, eof)) => {
+                        self.remaining = self.remaining.checked_sub(data.len() as u64).ok_or(Code::Io)?;
+                        self.archive.bytes.try_extend_from_slice(&data)?;
+                        if eof {
+                            if self.remaining != 0 { return Err(Code::Io.into()); }
+                            self.archive.pad()?;
+                        } else {
+                            self.access = Some((Request::Data, access));
+                        }
+                    }
+                    _ => return Err(Code::Io.into()),
+                }
+            } else if let Some(select) = &mut self.select {
+                if let Some(keep) = select.poll(opts, &self.name, &mut 1) {
+                    self.select = None;
+                    if keep { self.start(ctx, opts)?; }
+                }
+            } else {
+                self.advance(ctx, opts)?;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Forward Yield and Host to the VM. Done(2) terminates the command.
+    /// Only None permits the caller to take the completed archive.
+    pub(crate) fn poll(
+        &mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options, outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        use crate::cmd::support::write_stderr_parts;
+        match self.drive(ctx, opts, outcome) {
+            Ok(p) => return Ok(p),
+            Err(Error::Limit(e)) => return Err(e),
+            Err(Error::Usage(s)) => write_stderr_parts(ctx, &[s.as_bytes()])?,
+            Err(Error::Source(Code::NotFound)) if !self.name.is_empty() && !self.path.is_empty() => {
+                write_stderr_parts(ctx, &[b"tar: ", &self.name,
+                    b": ENOENT: no such file or directory, stat '", &self.path, b"'\n"])?;
+            }
+            Err(Error::Source(code)) => {
+                write_stderr_parts(ctx, &[b"tar: ", code.name().as_bytes(), b"\n"])?;
+            }
+        }
+        Ok(Some(CmdPoll::Done(2)))
+    }
+
+    pub(crate) fn finish(self) -> Option<KBytes> {
+        self.done.then_some(self.archive.bytes)
     }
 }
