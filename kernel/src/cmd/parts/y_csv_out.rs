@@ -114,7 +114,9 @@ impl CsvWriter {
                 self.header = !self.keys.is_empty();
             }
             Value::Object(_) => doc.csv_cells(self.keys.len() as u64)?,
-            Value::Array(id) => doc.csv_cells(doc.values.array(id).len() as u64)?,
+            Value::Array(id) if self.keys.is_empty() =>
+                doc.csv_cells(doc.values.array(id).len() as u64)?,
+            Value::Array(_) => doc.csv_cells(self.keys.len() as u64)?,
             _ => return Err(unrecognized(doc)),
         }
         if self.row != 0 { put(out, doc.meter, b"\r\n")?; }
@@ -132,11 +134,22 @@ impl CsvWriter {
                 if self.header { Value::Text(key) }
                 else { doc.values.object_get(id, key).unwrap_or(Value::Null) }
             }),
-            Value::Array(id) => doc.values.array(id).get(self.column).copied(),
+            Value::Array(id) if self.keys.is_empty() => doc.values.array(id).get(self.column).copied(),
+            Value::Array(id) => self.keys.as_slice().get(self.column).map(|&key| {
+                let items = doc.values.array(id);
+                if doc.values.text(key) == b"length" { return Value::Num(items.len() as f64); }
+                doc.values.index_key(key).and_then(|n| items.get(n as usize)).copied().unwrap_or(Value::Null)
+            }),
             _ => return Err(unrecognized(doc)),
         };
         if let Some(v) = value {
-            if self.column != 0 { put(out, doc.meter, delimiter(doc.options.csv_delimiter))?; }
+            // Empty records keep the row break but have no field separators.
+            let empty = match row {
+                Value::Array(id) => doc.values.array(id).is_empty(),
+                Value::Object(id) => doc.values.object_len(id) == 0,
+                _ => false,
+            };
+            if self.column != 0 && !empty { put(out, doc.meter, delimiter(doc.options.csv_delimiter))?; }
             if let Value::Num(n) = v {
                 self.number.clear();
                 crate::num::fmt_f64_js(n, &mut self.number)
@@ -368,6 +381,22 @@ mod tests {
         if !out.is_empty() || !matches!(result,
             Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. }))) {
             return Err("work refusal");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn projected_arrays_reserve_header_width() -> Test {
+        let b = budget()?;
+        let rows = br#"[{"0":1,"a":2},[3,4,5],[],{}]"#;
+        let (out, status) = render(&b, rows, &[], &[("maxCsvCells", 8)], true)?;
+        if status.is_err() || out != b"0,a\r\n1,2\r\n3,\r\n\r\n\n" {
+            return Err("projected width");
+        }
+        let (out, status) = render(&b, rows, &[], &[("maxCsvCells", 5)], true)?;
+        if out != b"0,a\r\n1,2\r\n3," || !matches!(status,
+            Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxCsvCells", .. }))) {
+            return Err("missing cells count before row break");
         }
         Ok(())
     }
