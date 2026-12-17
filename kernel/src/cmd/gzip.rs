@@ -46,7 +46,6 @@ struct Gzip {
     path: KBytes,
     pending: Option<VfsAccess>,
     file: FileOutput,
-    listed: bool,
     args: KVec<KBytes>,
     opts: Options,
     phase: Phase,
@@ -72,7 +71,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<C
         plain_left: ctx.limits().vals[PLAIN], packed_left: ctx.limits().vals[PACKED],
         entries: ctx.limits().vals[COUNT],
         next: 0, status: 0, path: KBytes::new_in(b), pending: None,
-        file: FileOutput::new(b), listed: false,
+        file: FileOutput::new(b),
         args, opts: Options::new(dialect, b), phase: Phase::Parse,
         chunks: KChunks::new_in(b), input: KBytes::new_in(b), codec: None,
         output: KBytes::new_in(b), written: 0, report: Report::default(), cap: limits::I_OUTPUT_SIZE,
@@ -375,6 +374,10 @@ impl CmdFrame for Gzip {
             match self.phase {
                 Phase::Parse => {
                     if let Some(p) = self.parse(ctx)? { return Ok(p); }
+                    if self.opts.list {
+                        ctx.charge_work(1)?;
+                        ctx.stdout(b"  compressed uncompressed  ratio uncompressed_name\n")?;
+                    }
                     self.phase = Phase::Next;
                 }
                 Phase::Read | Phase::Inspect | Phase::List => {
@@ -394,6 +397,7 @@ impl CmdFrame for Gzip {
                             self.list(ctx, s)?;
                             continue;
                         }
+                        Err(Code::IsDirectory) if !self.opts.writes_data() => Phase::File(Code::NotFound),
                         Err(Code::IsDirectory) if self.opts.recursive && matches!(self.phase, Phase::Read) => {
                             self.enter(ctx)?;
                             continue;
@@ -439,13 +443,15 @@ impl CmdFrame for Gzip {
                 }
                 Phase::Send if !self.opts.writes_data() => {
                     let done = if self.opts.list {
-                        let name = FileOutput::list_name(&self.path, self.opts.suffix(&self.args));
-                        self.report.list(ctx, !self.listed, name, self.input.len() as u64, self.output.len() as u64)?
+                        // Listing reads the last member's ISIZE without inflating or checking CRC.
+                        let size = self.input.last_chunk().copied().map_or(0, u32::from_le_bytes);
+                        let name = if self.path.as_slice() == b"-" { b"".as_slice() }
+                            else { FileOutput::list_name(&self.path, b".gz") };
+                        self.report.list(ctx, false, name, self.input.len() as u64, u64::from(size))?
                     } else {
                         self.report.tested(ctx, &self.opts, &self.path)?
                     };
                     if !done { return Ok(CmdPoll::Yield); }
-                    self.listed = true;
                     self.finish(0, ctx);
                 }
                 _ if ctx.should_yield() => return Ok(CmdPoll::Yield),
@@ -461,6 +467,10 @@ impl CmdFrame for Gzip {
                         if r.is_ok() { r = self.input.try_extend_from_slice(s); }
                     });
                     r?;
+                }
+                Phase::Collect if self.opts.list => {
+                    self.phase = if self.input.starts_with(&[0x1f, 0x8b]) { Phase::Send }
+                        else { Phase::Error(b"not in gzip format") };
                 }
                 Phase::Collect => self.begin(ctx)?,
                 Phase::Code => self.code(ctx)?,
