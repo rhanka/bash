@@ -170,6 +170,55 @@ fn bounded_output_and_release() -> Test {
 }
 
 #[test]
+fn padding_does_not_hide_a_suffix() -> Test {
+    let b = budget()?;
+    for suffix in [&b"\0XYZ"[..], b"\0X", b"\0A", b"\0\x1f", b"\0\0X"] {
+        let mut input = stored(b"ABC");
+        input.extend(suffix);
+        if run(&input, &b, 5, 1).err() != Some(Error::Format) {
+            return Err(format!("accepted or misclassified {suffix:?}"));
+        }
+    }
+    for n in [1, 2, 3, 513] {
+        let mut input = stored(b"ABC");
+        input.resize(input.len() + n, 0);
+        let out = run(&input, &b, 5, 1).map_err(|e| format!("{e:?}"))?;
+        if out.as_slice() != b"ABC" { return Err("trailing padding".into()); }
+
+        // L16a-1 §5.1 requires concatenation even when zcat ignores the padded member.
+        input.extend(stored(b"DE"));
+        let out = run(&input, &b, 5, 1).map_err(|e| format!("{e:?}"))?;
+        if out.as_slice() != b"ABCDE" { return Err("padded member".into()); }
+        let crc = input.len() - 8;
+        input[crc] ^= 1;
+        if run(&input, &b, 5, 1).err() != Some(Error::Checksum) {
+            return Err("unchecked padded member".into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn long_padding_yields_before_rejecting_garbage() -> Test {
+    let b = budget()?;
+    let mut input = stored(b"ABC");
+    let start = input.len();
+    input.extend([0; 513]);
+    input.push(b'X');
+    let mut decoder = Decoder::new(&b, 3);
+    // The trailer starts the scan. One more unit still leaves a zero before the garbage.
+    if decoder.poll(&input, &mut 5) != Ok(false) || decoder.bits.pos != start + 256 ||
+        decoder.poll(&input, &mut 1) != Ok(false) || decoder.bits.pos != start + 512 {
+        return Err("incorrect padding work per unit".into());
+    }
+    if decoder.poll(&input, &mut 2) != Err(Error::Format) || decoder.into_output().is_some() {
+        return Err("released invalid stream".into());
+    }
+    if b.used() != 0 { return Err("retained output".into()); }
+    Ok(())
+}
+
+#[test]
 fn malformed_and_cross_member_backrefs() -> Test {
     let b = budget()?;
     for (body, want) in [

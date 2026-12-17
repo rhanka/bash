@@ -211,6 +211,7 @@ enum Phase {
     Stored(usize),
     Codes,
     Trailer,
+    Padding,
     Done,
     Failed(Error),
 }
@@ -290,10 +291,17 @@ impl Decoder {
         if self.bits.word(input)? != (self.out.len() - self.start) as u32 {
             return Err(Error::Size);
         }
-        match input.get(self.bits.pos) {
-            None | Some(0) => Ok(Phase::Done),
-            Some(_) => Ok(Phase::Header),
+        self.padding(input)
+    }
+
+    // Only skip zeros after a verified trailer. Leave the next magic for header().
+    fn padding(&mut self, input: &[u8]) -> Result<Phase, Error> {
+        let tail = input.get(self.bits.pos..).ok_or(Error::Truncated)?;
+        for &byte in tail.iter().take(256) {
+            if byte != 0 { return Ok(Phase::Header); }
+            self.bits.pos += 1;
         }
+        Ok(if self.bits.pos == input.len() { Phase::Done } else { Phase::Padding })
     }
 }
 
@@ -364,13 +372,15 @@ impl Decoder {
                 Ok(if n == left { self.end_block() } else { Phase::Stored(left - n) })
             }
             Phase::Trailer => self.trailer(input),
+            Phase::Padding => self.padding(input),
             Phase::Done => Ok(Phase::Done),
             Phase::Failed(e) => Err(e),
         }
     }
 
     /// Pass the same complete input on every poll. One unit covers one header step,
-    /// block setup, stored chunk, data symbol (including a match), or trailer.
+    /// block setup, stored chunk, data symbol (including a match), or trailer with up to 256 padding bytes.
+    /// Each additional padding chunk costs another unit.
     pub fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool, Error> {
         loop {
             match self.phase {
