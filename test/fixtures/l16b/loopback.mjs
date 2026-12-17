@@ -9,6 +9,7 @@ export async function startFixture() {
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString("utf8");
     const path = req.url.split("?")[0];
+    if (path === "/v1/closed") return req.socket.destroy();
     let status = 200, text = "ok\n";
     const headers = { "Content-Type": "text/plain", Connection: "close" };
     res.sendDate = false;
