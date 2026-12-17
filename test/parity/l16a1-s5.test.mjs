@@ -20,8 +20,8 @@ for (const slice of [1, 2, 3, 4, 5, 14, 15, 19]) {
   }
 }
 
-test("all 29 gzip family snapshots pass without exclusions", () => {
+test("all 30 gzip family snapshots pass without exclusions", () => {
   const report = buildReport(outcomes, []);
   writeReport(report, path("../../tmp/parity-report-l16a1-s5.json"));
-  assert.equal(report.passed, 29);
+  assert.equal(report.passed, 30);
 });

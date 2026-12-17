@@ -436,7 +436,10 @@ impl CmdFrame for Gzip {
                         Phase::File(e) => Problem::File(e),
                         _ => return Err(Fail::Input),
                     };
-                    if !self.report.failure(ctx, &self.opts, &self.path, problem)? {
+                    let label = if self.path.as_slice() == b"-" && self.opts.writes_data() {
+                        b"stdin".as_slice()
+                    } else { &self.path };
+                    if !self.report.failure(ctx, &self.opts, label, problem)? {
                         return Ok(CmdPoll::Yield);
                     }
                     self.finish(1, ctx);
