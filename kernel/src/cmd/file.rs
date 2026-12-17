@@ -315,58 +315,52 @@ impl Default for Scan {
 }
 
 impl Scan {
-    fn header(&mut self, mut data: &[u8]) {
-        while !data.is_empty() {
-            let Some(bytes) = data.get(self.skip..) else {
-                self.skip -= data.len();
-                return;
-            };
-            self.skip = 0;
-            // Stop at each possible prefix boundary, including across reads.
-            let end = match self.header_len { 0..=2 => 3, 3..=9 => 10, _ => self.head.len() };
-            let Some(dst) = self.head.get_mut(self.header_len..end) else { break; };
-            let n = dst.len().min(bytes.len());
-            for (slot, byte) in dst.iter_mut().zip(bytes) { *slot = *byte; }
-            self.header_len += n;
-            if self.header_len == 3 && self.head.starts_with(b"\xef\xbb\xbf") {
-                self.bom = true;
-            } else if self.header_len == 10 && self.head.starts_with(b"ID3") {
-                let h = &self.head;
-                self.skip = ((h[6] as usize) << 21) | ((h[7] as usize) << 14)
-                    | ((h[8] as usize) << 7) | (h[9] as usize & 127);
-            } else {
-                if end == self.head.len() { self.header_len += bytes.len() - n; return; }
-                data = bytes.get(n..).unwrap_or_default();
-                continue;
-            }
-            self.header_len = 0;
-            self.head[..10].fill(0);
-            data = bytes.get(n..).unwrap_or_default();
+    fn header_byte(&mut self, byte: u8) {
+        if self.skip != 0 {
+            self.skip -= 1;
+            return;
         }
-        self.header_len += data.len();
+        let pos = self.header_len;
+        self.header_len += 1;
+        let Some(slot) = self.head.get_mut(pos) else { return; };
+        *slot = byte;
+        // Restart after each BOM or ID3 tag, even across reads.
+        if self.header_len == 3 && self.head.starts_with(b"\xef\xbb\xbf") {
+            self.bom = true;
+        } else if self.header_len == 10 && self.head.starts_with(b"ID3") {
+            let h = &self.head;
+            self.skip = ((h[6] as usize) << 21) | ((h[7] as usize) << 14)
+                | ((h[8] as usize) << 7) | (h[9] as usize & 127);
+        } else {
+            return;
+        }
+        self.header_len = 0;
+        self.head[..10].fill(0);
     }
 
+    #[inline(never)]
     fn push(&mut self, mut data: &[u8]) {
-        self.header(data);
         if self.sample == 0 {
             self.empty = data.is_empty();
-            data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+            if let Some(rest) = data.strip_prefix(b"\xef\xbb\xbf") {
+                self.bom = true;
+                data = rest;
+            }
             if data.starts_with(b"#!") { self.rank = b'0'; self.first_line = true; }
         }
         // Only the high-byte probe is capped. CRLF can straddle any two reads.
         let sample = 8192usize.saturating_sub(self.sample);
-        self.unicode |= !data.get(..sample).unwrap_or(data).is_ascii();
         self.sample = self.sample.saturating_add(data.len());
-        for &byte in data {
+        for (i, &byte) in data.iter().enumerate() {
+            self.header_byte(byte);
+            self.unicode |= i < sample && byte >= 128;
             self.crlf |= self.cr && byte == b'\n';
             self.cr = byte == b'\r';
             self.has_cr |= self.cr;
-        }
-        // The longest interpreter name spans six bytes. Keep the highest
-        // ranked family on the first line, even when a name crosses reads.
-        if self.first_line {
-            for &byte in data {
-                if byte == b'\n' { self.first_line = false; break; }
+
+            // Keep the highest ranked interpreter on the first line across reads.
+            if byte == b'\n' { self.first_line = false; }
+            if self.first_line {
                 let [_, a, b, c, d, e] = self.tail;
                 self.tail = [a, b, c, d, e, byte];
                 let ends = |word: &[u8]| self.tail.ends_with(word);
@@ -378,13 +372,11 @@ impl Scan {
                     else if ends(b"perl") { b'1' } else { 0 };
                 self.rank = self.rank.max(rank);
             }
-        }
-        // Retain at most the longest markup prefix after leading JS whitespace.
-        for &byte in data {
-            let Some(slot) = self.markup.get_mut(self.used) else { break; };
+            // Retain the longest markup prefix after leading JS whitespace.
+            let Some(slot) = self.markup.get_mut(self.used) else { continue; };
             *slot = byte;
             self.used += 1;
-            if self.used <= 3 && self.markup.first() != Some(&b'<') {
+            if self.used <= 3 && self.markup[0] != b'<' {
                 let (cp, n) = crate::num::next_utf8_recovery(&self.markup);
                 // A lone high byte is a decoding error, even if its value is U+00A0.
                 let space = if n == 1 { matches!(cp, 9..=13 | 32) } else {
