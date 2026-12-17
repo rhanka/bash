@@ -621,4 +621,75 @@ mod tests {
         replay(include_bytes!("../../../../test/cases/l15b3-s1/02-ini-out.case.json"),
             include_bytes!("../../../../test/cases/l15b3-s1/02-ini-out.snap.json"), true)
     }
+
+    #[test]
+    fn quoting_comments_and_literal_keys() -> Test {
+        let src = b"  \"a=b\" = \"hi\\n;#\" ; ignore\r\nx=one\\;two\\#3 # x\n[s.t]\nx=false\n[s.u]\nflag\n[s.t]\na=02";
+        let expected = br##"{"a=b":"hi\n;#","x":"one;two#3","s":{"t":{"x":false,"a":"02"},"u":{"flag":true}}}"##;
+        if run(src, false, &[], true)?.trim_ascii_end() != expected { return Err("quoted fields"); }
+        if run(b"[__proto__]\nx=\xff\0$(id)", false, &[], true)? !=
+            "{\"__proto__\":{\"x\":\"�\\u0000$(id)\"}}\n".as_bytes() { return Err("literal input"); }
+        if run(b" \r\n", false, &[], true)? != b"null\n" { return Err("empty"); }
+        Ok(())
+    }
+
+    #[test]
+    fn parent_pairs_precede_children() -> Test {
+        let json = br#"{"s":{"child":{"flag":true},"a":0},"b":[],"3":3,"1":"a;b","empty":{}}"#;
+        let expected = b"1=a\\;b\n3=3\n\n[s]\na=0\n\n[s.child]\nflag=true\n\n";
+        if run(json, true, &[], true)? != expected { return Err("section order"); }
+        let long = vec![b'x'; BYTE_CHUNK * 40 - 1];
+        let json = [br#"{"key":""#.as_slice(), &long, br#";z"}"#].concat();
+        let ini = [b"key=".as_slice(), &long, b"\\;z\n\n"].concat();
+        if run(&json, true, &[], true)? != ini || run(&ini, false, &[], true)?.trim_ascii_end() != json {
+            return Err("long payload");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_limits_and_one_over() -> Test {
+        let src = b"[a.b]\nx[]=a\nx[]=b";
+        for (input, encode, name, cap) in [
+            (src.as_slice(), false, "maxQueryDepth", 4),
+            (src, false, "maxQueryElements", 5),
+            (src, false, "maxArrayElements", 2),
+            (br#"k="\ud83d\ude00""#, false, "maxStringLength", 2),
+            (br#"{"x":";"}"#, true, "maxOutputSize", 6),
+            (br#"{"a":{"b":{"c":true}}}"#, true, "maxQueryDepth", 3),
+        ] {
+            run(input, encode, &[(name, cap)], true)?;
+            if run(input, encode, &[(name, cap - 1)], true) != Err(name) { return Err(name); }
+        }
+        if run(&[b'#'; BYTE_CHUNK + 1], false, &[("maxWorkUnits", 1)], true) != Err("maxWorkUnits") {
+            return Err("unmetered comment");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_in_progress() -> Test {
+        let b = budget()?;
+        let before = b.used();
+        {
+            let Ok(Scan::Ready(options)) = Scanner::default().poll(&[], &mut meter(&b), || false)
+                else { return Err("defaults") };
+            let mut csv = Csv::new(&Resolved::of_profile(0));
+            let mut values = Values::new_in(&b);
+            let mut m = meter(&b);
+            let mut doc = Doc { options: &options, values: &mut values, meter: &mut m, csv: &mut csv };
+            let input = [b"[g]\nx=".as_slice(), &[b'a'; BYTE_CHUNK * 4]].concat();
+            let mut reader = IniReader::new(&doc);
+            for _ in 0..20 {
+                let mut spent = false;
+                if limited(reader.poll(&input, &mut doc, || core::mem::replace(&mut spent, true)))?.is_some() {
+                    return Err("missing suspension");
+                }
+                if reader.buf.len() >= BYTE_CHUNK { break; }
+            }
+            if reader.buf.len() != BYTE_CHUNK { return Err("chunk"); }
+        }
+        if b.used() != before { return Err("cancelled reader retained memory"); }
+        Ok(())
+    }
 }
