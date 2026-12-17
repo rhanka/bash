@@ -1,0 +1,51 @@
+{
+  "case": "l16a1-s6/20-header",
+  "caseHash": "bd0b9f32ee6e96b021851ca3699332627a3be4668957445a7cad3f9f73f61172",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d/\nd/a\nd/b.txt\nd/n/\nd/n/i\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "2048 t\neAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\n"
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "tar: Invalid tar archive format\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "tar: missing: Cannot open: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "A"
+    }
+  ]
+}
