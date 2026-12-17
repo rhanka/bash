@@ -397,4 +397,114 @@ mod tests {
         }
         Ok(())
     }
+
+    static DATA: [u8; 2 * BLOCK + 1] = [0xff; 2 * BLOCK + 1];
+
+    fn paused() -> Result<Fiber, String> {
+        let mut f = fiber_with(G_HOST_FS, &[], setup)?;
+        let t = plan(&mut f, b"d/f", 0, false)?;
+        let w = KBox::try_new_in(Write(t, &DATA, None, None), f.live_budget())
+            .map_err(|_| "frame allocation")?;
+        f.active = Some(dyn_frame(w));
+        for _ in 0..8 {
+            chk(matches!(f.run(1), Step::OutOfFuel), "expected suspension")?;
+            if let Ok(Ok_::Info(s)) = f.shell.root.op(Op::Lstat(b"/o/d/f")) {
+                chk(s.size == BLOCK as u64, "one block per fuel unit")?;
+                return Ok(f);
+            }
+        }
+        Err("write did not start".into())
+    }
+
+    #[test]
+    fn substitution_between_writes() -> TRes {
+        for change in 0..4 {
+            let mut f = paused()?;
+            let v = f.shell.root.clone();
+            wf(&v, b"/outside/f", b"safe").map_err(|_| "outside")?;
+            match change {
+                0 => {
+                    v.op(Op::Rename { source: b"/o/d", target: b"/old" }).map_err(|_| "move")?;
+                    v.op(Op::Symlink { source: b"/outside", target: b"/o/d" }).map_err(|_| "link")?;
+                }
+                1 => wf(&v, b"/o/d/f", &[5; BLOCK]).map_err(|_| "replace")?,
+                2 => v.mount_host(b"/o/d", 7).map_err(|_| "late mount")?,
+                _ => v.mount_host(b"/o/d/f", 8).map_err(|_| "late leaf mount")?,
+            }
+            chk(matches!(f.run(1000), Step::Done(r) if r.exit == 2), "write resumed or host called")?;
+            contents(&v, b"/outside/f", b"safe")?;
+            match change {
+                0 => contents(&v, b"/old/f", &[0xff; BLOCK])?,
+                1 => contents(&v, b"/o/d/f", &[5; BLOCK])?,
+                _ => {
+                    v.unmount(if change == 2 { b"/o/d" } else { b"/o/d/f" }).map_err(|_| "unmount")?;
+                    contents(&v, b"/o/d/f", &[0xff; BLOCK])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_and_resumed() -> TRes {
+        {
+            let mut f = paused()?;
+            chk(f.cancel(CancelReason::Aborted).status == Status::Aborted, "cancel status")?;
+            chk(matches!(f.run(1), Step::Done(_)), "cancelled fiber resumed")?;
+            contents(&f.shell.root, b"/o/d/f", &[0xff; BLOCK])?;
+        }
+        let mut f = fiber_with(0, &[], setup)?;
+        let t = plan(&mut f, b"d/f", 0, true)?;
+        let (exit, _, _, yields) = run_frame(&mut f, Write(t, &DATA, None, None), 1)?;
+        chk(exit == 0 && yields >= 2, "one-unit resumes with keep")?;
+        contents(&f.shell.root, b"/o/d/f", &DATA)
+    }
+
+    #[test]
+    fn entry_and_volume_caps_before_truncation() -> TRes {
+        for entry in [true, false] {
+            for over in [false, true] {
+                let cap = (DATA.len() - usize::from(over)) as u64;
+                let limit = if entry { "maxArchiveEntryBytes" } else { "maxFileSystemBytes" };
+                let overrides = [("maxArchiveEntryBytes", cap)];
+                let mut f = fiber_with(0, if entry { &overrides } else { &[] }, |v| {
+                    wf(v, b"/o/f", b"old")?;
+                    Ok(())
+                })?;
+                if !entry {
+                    let v = &f.shell.root;
+                    v.set_content_cap(v.retained_content_bytes() - 3 + cap);
+                }
+                let t = plan(&mut f, b"f", 0, false)?;
+                let (exit, status, id, _) = run_frame(&mut f, Write(t, &DATA, None, None), 1)?;
+                if over {
+                    chk(exit == 126 && status == Status::LimitExceeded && id.as_deref() == Some(limit),
+                        "limit result")?;
+                    contents(&f.shell.root, b"/o/f", b"old")?;
+                } else {
+                    chk(exit == 0, "exact cap")?;
+                    contents(&f.shell.root, b"/o/f", &DATA)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_paths_and_depth() -> TRes {
+        let mut f = fiber_with(0, &[("maxTraversalDepth", 3)], setup)?;
+        let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+        chk(matches!(Target::new(&mut ctx, b"/o", b"a/b/c", 0, 0, false), Ok(Some(_))), "depth")?;
+        let mut deep = b"d/".repeat(1500);
+        deep.push(b'f');
+        for name in [b"a/b/c/d".as_slice(), deep.as_slice()] {
+            chk(matches!(Target::new(&mut ctx, b"/o", name, 0, 0, false),
+                Err(Error::Limit(Fail::Mem(MemError::Limit(id))))
+                    if id == limits::id_of_index(I_TRAVERSAL_DEPTH)), "depth limit")?;
+        }
+        let name = [b'f'; PATH_BYTES - 1];
+        chk(matches!(Target::new(&mut ctx, b"/", &name, 0, 0, false), Ok(Some(_))), "path cap")?;
+        chk(matches!(Target::new(&mut ctx, b"/", &[b'f'; PATH_BYTES], 0, 0, false),
+            Err(Error::Refused(Code::TooLarge))), "long path")
+    }
 }
