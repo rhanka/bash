@@ -104,3 +104,124 @@ fn cancellation_and_wrong_input_length_release_all_stages() -> Check {
     }
     Ok(())
 }
+
+// Read the two identical groups independently of the writer's code formula.
+// All selectors must be zero and the last group must include EOB.
+fn read_lengths(bits: &mut BitReader, count: usize) -> Option<Vec<u8>> {
+    let mut lengths = Vec::new();
+    let mut width = bits.read(5)? as u8;
+    for _ in 0..count {
+        while bits.read(1)? == 1 {
+            width = if bits.read(1)? == 0 {
+                width.checked_add(1)?
+            } else {
+                width.checked_sub(1)?
+            };
+        }
+        lengths.push(width);
+    }
+    Some(lengths)
+}
+
+fn read_last(bits: &mut BitReader) -> Option<Vec<u8>> {
+    let mut storage = [0; 256];
+    let list = SymbolMap::read(bits)?.alphabet(&mut storage)?;
+    if list.is_empty() || bits.read(3)? != 2 {
+        return None;
+    }
+    let selectors = bits.read(15)? as usize;
+    for _ in 0..selectors {
+        if bits.read(1)? != 0 {
+            return None;
+        }
+    }
+    let lengths = read_lengths(bits, list.len() + 2)?;
+    if lengths != read_lengths(bits, list.len() + 2)? {
+        return None;
+    }
+    let table = Huffman::new(&lengths)?;
+    let mut last = Vec::new();
+    let mut weight = 1;
+    for i in 0..selectors * 50 {
+        let symbol = table.read(bits)? as usize;
+        if symbol == list.len() + 1 {
+            return (i / 50 + 1 == selectors).then_some(last);
+        }
+        if symbol < 2 {
+            let end = last.len() + weight * (symbol + 1);
+            if end > MAX_BLOCK {
+                return None;
+            }
+            last.resize(end, *list.first()?);
+            weight *= 2;
+        } else {
+            last.push(mtf_take(list, symbol - 1)?);
+            weight = 1;
+        }
+    }
+    None
+}
+
+fn verify(wire: &[u8], mut expected: &[u8], blocks: usize) -> Check {
+    let b = budget(16 << 20)?;
+    let mut bits = BitReader::new(wire);
+    if bits.read(32) != Some(0x425a6839) {
+        return Err(Error::Invalid);
+    }
+    let mut combined = 0u32;
+    for _ in 0..blocks {
+        if bits.read(16) != Some(0x3141) || bits.read(32) != Some(0x59265359) {
+            return Err(Error::Invalid);
+        }
+        let crc = bits.read(32).ok_or(Error::Invalid)?;
+        if bits.read(1) != Some(0) {
+            return Err(Error::Invalid);
+        }
+        let primary = bits.read(24).ok_or(Error::Invalid)? as usize;
+        let last = read_last(&mut bits).ok_or(Error::Invalid)?;
+        let mut inv = Inverse::new(&b, last.len(), primary)?;
+        let mut fuel = u64::MAX;
+        while !inv.poll(&last, &mut fuel)? {}
+        let runs = inv.finish().ok_or(Error::Invalid)?;
+        let mut rle = RunDecoder::new(&b, runs.len(), expected.len() as u64)?;
+        while !rle.poll(&runs, &mut fuel)? {}
+        let raw = rle.finish().ok_or(Error::Invalid)?;
+        expected = expected
+            .strip_prefix(raw.as_slice())
+            .ok_or(Error::Invalid)?;
+        let mut check = Crc::new();
+        for &byte in raw.iter() {
+            check.update(byte);
+        }
+        if check.finish() != crc {
+            return Err(Error::Invalid);
+        }
+        combined = combined.rotate_left(1) ^ crc;
+    }
+    if !expected.is_empty()
+        || bits.read(16) != Some(0x1772)
+        || bits.read(32) != Some(0x45385090)
+        || bits.read(32) != Some(combined)
+        || bits.clone().read(8).is_some()
+    {
+        return Err(Error::Invalid);
+    }
+    while let Some(bit) = bits.read(1) {
+        if bit != 0 {
+            return Err(Error::Invalid);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn binary_alphabets_long_runs_and_group_boundaries() -> Check {
+    for n in [0, 1, 2, 3, 4, 48, 49, 50, 51, 99, 100, 254, 255, 256] {
+        let input: Vec<u8> = (0..n).map(|x| x as u8).collect();
+        verify(&encode(&input, 1, 1024)?, &input, usize::from(n != 0))?;
+    }
+    for input in [vec![0xff; 8192], b"abc".repeat(4096)] {
+        verify(&encode(&input, 127, 4096)?, &input, 1)?;
+    }
+    Ok(())
+}
