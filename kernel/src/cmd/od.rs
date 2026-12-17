@@ -16,6 +16,7 @@ struct Od {
 
 // Like diff, release the budget handles on terminal polls and on cancellation (R10).
 struct Frame(ManuallyDrop<Od>);
+
 impl CmdFrame for Frame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         let result = self.0.poll(ctx, outcome);
@@ -99,46 +100,57 @@ impl Od {
                     continue;
                 }
             }
+            // Reserve the prefix at the left of a stack row, then check the
+            // entire line before growing the budgeted output.
+            let mut line = [b' '; 23 + 16 * 4 + 1];
+            let mut start = 23;
+            let mut end = 23;
             if self.filled == 0 {
-                if !self.hide && self.offset != 0 { address(&mut self.out, self.offset, b'\n')?; }
                 self.done = true;
-            } else if let Some(&fmt) = self.formats.get(self.row) {
-                if !self.hide {
-                    if self.row == 0 { address(&mut self.out, self.offset, b' ')?; }
-                    else { self.out.try_append(b"        ")?; }
-                }
-                for &byte in self.block.iter().take(self.filled) {
-                    let field = cell(fmt, byte);
-                    let pad = usize::from(fmt == b'x' && !self.chars);
-                    self.out.try_append(field.get(pad..).ok_or(Fail::Output)?)?;
-                }
-                self.out.try_append(b"\n")?;
-                self.row += 1;
+                if self.hide || self.offset == 0 { break; }
+                start = address(&mut line, self.offset);
+                end = 22;
             } else {
-                self.offset += self.filled as u64;
-                self.filled = 0;
-                self.row = 0;
+                let fmt = *self.formats.get(self.row).ok_or(Fail::Output)?;
+                if !self.hide {
+                    start = if self.row == 0 { address(&mut line, self.offset) } else { 15 };
+                }
+                let pad = usize::from(fmt == b'x' && !self.chars);
+                for &byte in self.block.iter().take(self.filled) {
+                    for &ch in cell(fmt, byte).iter().skip(pad) {
+                        *line.get_mut(end).ok_or(Fail::Output)? = ch;
+                        end += 1;
+                    }
+                }
+                self.row += 1;
+                if self.row == self.formats.len() {
+                    self.offset += self.filled as u64;
+                    self.filled = 0;
+                    self.row = 0;
+                }
             }
-            support::check_out_len(ctx, "od", self.out.len())?;
+            *line.get_mut(end).ok_or(Fail::Output)? = b'\n';
+            let row = line.get(start..=end).ok_or(Fail::Output)?;
+            support::check_out_len(ctx, "od", self.out.len().saturating_add(row.len() as u64))?;
+            self.out.try_append(row)?;
         }
         support::flush_chunks(ctx, &self.out, &mut self.written)
     }
 }
 
-fn address(out: &mut KChunks, mut n: u64, end: u8) -> Result<(), Fail> {
-    let mut buf = [b'0'; 23];
-    buf[22] = end;
-    let mut i = 22usize;
-    while n != 0 {
+// The largest u64 needs 22 octal digits. Keep at least seven, including zeroes.
+fn address(line: &mut [u8], mut n: u64) -> usize {
+    let mut i = 22;
+    while n != 0 || i > 15 {
         i -= 1;
-        if let Some(d) = buf.get_mut(i) { *d += (n & 7) as u8; }
+        if let Some(d) = line.get_mut(i) { *d = b'0' + (n & 7) as u8; }
         n >>= 3;
     }
-    out.try_append(buf.get(i.min(15)..).ok_or(Fail::Output)?)?;
-    Ok(())
+    i
 }
 
 fn hex(n: u8) -> u8 { if n < 10 { b'0' + n } else { b'a' + (n - 10) } }
+
 fn cell(fmt: u8, b: u8) -> [u8; 4] {
     match (fmt, b) {
         (b'x', _) => [32, 32, hex(b >> 4), hex(b & 15)],
