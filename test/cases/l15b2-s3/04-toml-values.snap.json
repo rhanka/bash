@@ -1,0 +1,60 @@
+{
+  "case": "l15b2-s3/04-toml-values",
+  "caseHash": "ae1b3b4bcb4b29af22772161884cee9b48fa3d5b269c9b61b9aa418468460ae0",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"s\":\"hi\",\"n\":1234,\"b\":true,\"f\":1.3,\"d\":{}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3],\"o\":{\"k\":\"v\"}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"s\":\"many\\nlines\"}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":31,\"b\":1000}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Invalid TOML document: invalid value\n\n1:  key=bad\n        ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Invalid TOML document: trying to redefine an already defined table or value\n\n1:  n=2\n2:  n=3\n    ^\n\n",
+      "stdout": ""
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "id": "l9c-s4/91-tree-order",
+  "title": "Child order is independent of insertion order",
+  "env": {
+    "TZ": "UTC"
+  },
+  "cwd": "/",
+  "files": {
+    "/first/Bfile": "",
+    "/first/bfile": "",
+    "/first/AB": "",
+    "/first/Ab": "",
+    "/first/aB": "",
+    "/first/ab": "",
+    "/first/a-b": "",
+    "/first/a_b": "",
+    "/first/a.b": "",
+    "/first/a0b": "",
+    "/first/_x": "",
+    "/first/x": "",
+    "/first/a-": "",
+    "/first/a": "",
+    "/first/a b": "",
+    "/first/ A": "",
+    "/first/A0": "",
+    "/first/aZ": "",
+    "/first/Ba": "",
+    "/first/bA": "",
+    "/first/1": "",
+    "/first/00": "",
+    "/first/z": "",
+    "/first/ZZ": "",
+    "/second/ZZ": "",
+    "/second/z": "",
+    "/second/00": "",
+    "/second/1": "",
+    "/second/bA": "",
+    "/second/Ba": "",
+    "/second/aZ": "",
+    "/second/A0": "",
+    "/second/ A": "",
+    "/second/a b": "",
+    "/second/a": "",
+    "/second/a-": "",
+    "/second/x": "",
+    "/second/_x": "",
+    "/second/a0b": "",
+    "/second/a.b": "",
+    "/second/a_b": "",
+    "/second/a-b": "",
+    "/second/ab": "",
+    "/second/aB": "",
+    "/second/Ab": "",
+    "/second/AB": "",
+    "/second/bfile": "",
+    "/second/Bfile": ""
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "tree first"
+    },
+    {
+      "replaceEnv": true,
+      "script": "tree second"
+    }
+  ]
+}
