@@ -54,6 +54,8 @@ fn hashsum_resumption_matches_the_fast_run() -> Res {
             return Err(format!("{script}: resumption diverges\n  slow {slow:?}\n  fast {fast:?}"));
         }
     }
+    let script = "md5sum -c /ck-bytes";
+    same(script, run(script, b"", 1)?, (0, "/a\u{fffd}.txt: OK\n", ""))?;
     let list = b"\xef\xbb\xbf0bee89b07a248e27c83fc3d5951213c1  /a.txt\n";
     same("md5sum -c - -", run("md5sum -c - -", list, 1)?, (0, "/a.txt: OK\n/a.txt: OK\n", ""))
 }

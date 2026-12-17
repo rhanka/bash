@@ -3,7 +3,7 @@
 use super::hashsum_digest::cmd_of;
 use super::hashsum_verify::Verify;
 use super::lines::{is_text, LineScan, LineStep};
-use super::{fmt_u64, Inputs};
+use super::{fmt_u64, push_cp_utf8, Inputs};
 use crate::cmd::{CmdCtx, CmdPoll, Outcome};
 use crate::fiber::Fail;
 use crate::hash::HashAlg;
@@ -13,6 +13,7 @@ pub(crate) struct Check {
     scan: LineScan,
     line: KVec<u8>,
     operand: Option<usize>,
+    stdin_text: Option<bool>,
     skip_bom: bool,
     verify: Verify,
 }
@@ -21,7 +22,7 @@ impl Check {
     pub(crate) fn new(budget: &Budget, alg: HashAlg) -> Self {
         Self {
             scan: LineScan::new(budget), line: KVec::new_in(budget),
-            operand: None, skip_bom: false, verify: Verify::new(alg),
+            operand: None, stdin_text: None, skip_bom: false, verify: Verify::new(alg),
         }
     }
 
@@ -51,14 +52,25 @@ impl Check {
                 };
                 let op = line.operand.unwrap_or_default();
                 let first = self.operand.replace(op) != Some(op);
-                self.skip_bom = first && line.text.starts_with(b"\xef\xbb\xbf");
-                // Invalid UTF-8 stdin falls back to bytes, retaining its BOM.
-                if self.skip_bom && inputs.operands().get(op).is_none_or(|p| p.as_slice() == b"-") {
-                    if let Some(stdin) = inputs.check_stdin(ctx) {
-                        self.skip_bom = is_text(stdin, &mut |u| ctx.charge_work(u))?;
+                let stdin = inputs.operands().get(op).is_none_or(|p| p.as_slice() == b"-");
+                // One invalid byte makes all of stdin Latin-1, even across repeated dashes.
+                if stdin && self.stdin_text.is_none() && !line.text.is_ascii() {
+                    if let Some(data) = inputs.check_stdin(ctx) {
+                        self.stdin_text = Some(is_text(data, &mut |u| ctx.charge_work(u))?);
                     }
                 }
-                self.line = line.text;
+                if stdin && self.stdin_text == Some(false) {
+                    for &b in line.text.iter() { push_cp_utf8(&mut self.line, u32::from(b))?; }
+                } else if !stdin && core::str::from_utf8(&line.text).is_err() {
+                    // LF cannot split a UTF-8 sequence. Repair the file line once, before matching.
+                    for part in line.text.utf8_chunks() {
+                        self.line.try_extend_from_slice(part.valid().as_bytes())?;
+                        if !part.invalid().is_empty() { push_cp_utf8(&mut self.line, 0xfffd)?; }
+                    }
+                } else {
+                    self.line = line.text;
+                }
+                self.skip_bom = first && self.line.starts_with(b"\xef\xbb\xbf");
             }
             let line = if self.skip_bom { self.line.get(3..).unwrap_or(b"") } else { &self.line };
             if let Some(poll) = self.verify.line(ctx, inputs, line, alg, out, outcome.take())? {

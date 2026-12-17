@@ -23,6 +23,8 @@ fn put(v: &Vfs, path: &[u8], data: &[u8]) -> Res {
 
 fn fixtures(v: &Vfs) -> Res {
     put(v, b"/a.txt", b"abc\n")?;
+    put(v, "/a\u{fffd}.txt".as_bytes(), b"abc\n")?;
+    put(v, b"/ck-bytes", b"0bee89b07a248e27c83fc3d5951213c1\xa0/a.txt\n0bee89b07a248e27c83fc3d5951213c1  /a\xff.txt\n")?;
     put(v, b"/b.txt", b"")?;
     put(v, b"/raw.bin", &[0, 1, 2, 3, 4])?;
     put(v, b"/d/f", b"x\n")?;

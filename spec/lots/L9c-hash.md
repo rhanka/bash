@@ -42,8 +42,10 @@ operand reads standard input.
 
 ### 4.1 Line grammar
 
-Ignore one leading U+FEFF per list file and per use of UTF-8 stdin, explicit or implicit.
-Keep the BOM on invalid UTF-8 stdin and on later lines. Split lists on LF.
+Decode file lists as UTF-8 with U+FFFD for malformed sequences before matching and lookup.
+Decode stdin as UTF-8 if valid, otherwise map **every** byte to its Latin-1 character.
+Ignore one leading U+FEFF per decoded list, including each use of stdin. Split on LF.
+These conversions leave the bytes hashed for a checked dash intact.
 Each line is matched against `^([0-9a-fA-F]+)\s+\*?(.+)$` — hex run, one **whitespace run**, one
 optional `*`, then the name. The separator uses JavaScript whitespace,
 including U+FEFF and excluding U+0085 and U+200B. A CR, U+2028 or U+2029 in the name

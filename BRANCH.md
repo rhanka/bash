@@ -32,4 +32,4 @@ Only leaf commands and their parity proof. Keep commits atomic, in English and w
 ## Plan / Todo (lot-based)
 - [x] Lots 0–4 — Probe, specify, register and test both modes. Measure the built kernel.
 - [x] R2-B1 — Handle one leading BOM per list and preserve data bytes.
-- [ ] R3-B1 — Decode malformed file lists and compare file and stdin edge cases with the oracle.
+- [x] R3-B1 — Decode malformed file lists and compare file and stdin edge cases with the oracle.
