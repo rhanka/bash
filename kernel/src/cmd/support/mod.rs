@@ -234,6 +234,8 @@ mod tests_cut;
 #[cfg(test)]
 mod tests_hashsum;
 #[cfg(test)]
+mod tests_hashsum_opts;
+#[cfg(test)]
 mod tests_slice;
 #[cfg(test)]
 mod tests_wc;
