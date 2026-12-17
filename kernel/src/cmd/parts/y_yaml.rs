@@ -122,3 +122,112 @@ impl YamlReader {
         self.phase = Phase::Gap(if flow { Gap::Comma } else { Gap::After });
     }
 }
+
+fn separated(src: &[u8], token: &[u8]) -> bool {
+    src.strip_prefix(token).is_some_and(|s| s.first().is_none_or(u8::is_ascii_whitespace))
+}
+
+const ALIGN: &[u8] = b"All mapping items must start at the same column";
+
+impl YamlReader {
+    // Consume at most one pending slot or close one frame. Revisit the same
+    // source offset on the next tick, including on a many-level dedent.
+    fn unwind(&mut self, doc: &mut Doc<'_>) -> Read<()> {
+        if self.frames.last().is_some_and(|f| f.pending) {
+            self.attach(Node::new(Value::Null), doc)
+        } else {
+            self.close(doc)
+        }
+    }
+
+    fn boundary(&mut self, eof: bool, end: bool, doc: &mut Doc<'_>) -> Read<()> {
+        if !self.frames.is_empty() { return self.unwind(doc); }
+        if self.started && !self.ended && self.root.is_none() {
+            self.attach(Node::new(Value::Null), doc)?;
+        }
+        if self.started && !eof && !end && self.stream.is_none() {
+            self.error(b"Source contains multiple documents; please use YAML.parseAllDocuments()", self.at);
+            return Ok(());
+        }
+        if let Some(id) = self.stream {
+            if !self.ended {
+                doc.meter.member(true, doc.values.array(id).len())?;
+                doc.values.try_push(id, self.root.take().unwrap_or(Value::Null))?;
+            }
+            if eof { self.root = Some(Value::Array(id)); }
+        }
+        if eof {
+            self.phase = Phase::Done;
+        } else {
+            self.anchors = Anchors::new(doc.values.budget(), self.caps);
+            self.started = true;
+            self.ended = end;
+            self.at += 3;
+            self.phase = Phase::Gap(if end { Gap::After } else { Gap::Value });
+        }
+        Ok(())
+    }
+
+    fn line(&mut self, rest: &[u8], doc: &mut Doc<'_>) -> Read<bool> {
+        let indent = self.at.saturating_sub(self.line);
+        let end = indent == 0 && separated(rest, b"...");
+        if rest.is_empty() || end || (indent == 0 && separated(rest, b"---")) {
+            self.boundary(rest.is_empty(), end, doc)?;
+            return Ok(false);
+        }
+        self.started = true;
+        let dash = separated(rest, b"-");
+        if let Some(top) = self.frames.last() {
+            if top.pending {
+                if indent > top.indent || (indent == top.indent && dash && !top.list()) {
+                    return Ok(true);
+                }
+            } else if indent > top.indent {
+                self.error(ALIGN, self.line);
+                return Ok(false);
+            } else if indent == top.indent && top.list() == dash {
+                return Ok(true);
+            }
+            self.unwind(doc)?;
+            return Ok(false);
+        }
+        if self.root.is_some() || self.ended {
+            self.error(ALIGN, self.line);
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn dash(&mut self, doc: &mut Doc<'_>) -> Read<()> {
+        if self.frames.last().is_none_or(|f| f.pending) {
+            self.open(true, false, doc)?;
+        }
+        self.frames.last_mut().ok_or(MemError::Overflow)?.pending = true;
+        self.at += 1;
+        self.phase = Phase::Gap(Gap::Value);
+        Ok(())
+    }
+
+    // Skip comments only between tokens. A plain scalar owns unseparated '#'.
+    fn skip(&mut self, input: &[u8], mut gap: Gap) -> Option<Gap> {
+        for _ in 0..BYTE_CHUNK {
+            match input.get(self.at) {
+                Some(b' ' | b'\t') => {}
+                Some(b'#') => self.comment = true,
+                Some(b'\n' | b'\r') => {
+                    self.comment = false;
+                    self.line = self.at + 1;
+                    if !self.frames.last().is_some_and(|f| f.flow) { gap = Gap::Line; }
+                }
+                Some(_) if self.comment => {}
+                _ => {
+                    self.phase = Phase::Gap(gap);
+                    return Some(gap);
+                }
+            }
+            self.at += 1;
+        }
+        self.phase = Phase::Gap(gap);
+        None
+    }
+}
