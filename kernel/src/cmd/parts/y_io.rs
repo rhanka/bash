@@ -178,23 +178,49 @@ impl Output {
 #[derive(Default)]
 pub(crate) struct JsonReader {
     pos: usize,
-    location: Option<(KBytes, u64, u64, u64)>,
+    start: usize,
+    end: usize,
+    escaped: bool,
+    quoted: bool,
+    control: Option<usize>,
+    location: Location,
+    trailing: Option<u64>,
 }
 
 impl JsonReader {
     pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
         mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>, QueryFail> {
-        let src = input.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(input);
-        if self.location.is_none() {
-            while self.pos < src.len() {
-                if should_yield() { return Ok(None); }
-                let n = BYTE_CHUNK.min(src.len() - self.pos);
-                doc.meter.charge((n * 2) as u64)?;
+        // The oracle trims the document before JSON.parse. Track both ends and
+        // unescaped controls during the existing metered scan, even across yields.
+        while self.pos < input.len() {
+            if should_yield() { return Ok(None); }
+            let stop = self.pos.saturating_add(BYTE_CHUNK).min(input.len());
+            doc.meter.charge(((stop - self.pos) * 2) as u64)?;
+            while self.pos < stop {
+                let Some(rest) = input.get(self.pos..) else { break };
+                let (cp, n) = crate::num::next_utf8_recovery(rest);
+                if !whitespace(cp) {
+                    if self.end == 0 { self.start = self.pos; }
+                    self.end = self.pos + n;
+                }
+                if self.escaped { self.escaped = false; }
+                else if cp == 34 { self.quoted = !self.quoted; }
+                else if self.quoted {
+                    self.escaped = cp == 92;
+                    if cp < 32 { self.control.get_or_insert(self.pos - self.start); }
+                }
                 self.pos += n;
             }
+        }
+        let src = input.get(self.start..self.end).unwrap_or_default();
+        if self.trailing.is_none() {
             if should_yield() { return Ok(None); }
-            let mut reader = Reader::new(input, JsonMode::Single, doc.values.budget())?;
+            let mut reader = Reader::new(src, JsonMode::Single, doc.values.budget())?;
             let detail = match reader.next(doc.values, doc.meter) {
+                Ok(Next::Item(_)) if self.control.is_some() => {
+                    self.location.advance(src, self.control.unwrap_or_default());
+                    return Err(self.location.error(doc, b"Bad control character in string literal"));
+                }
                 Ok(Next::Item(value)) => return Ok(Some(value)),
                 Ok(Next::End) => return Ok(Some(Value::Null)),
                 Err(QueryFail::Parse(detail)) => detail,
@@ -208,31 +234,51 @@ impl JsonReader {
             let Some(units) = detail.strip_prefix(trailing).and_then(crate::util::parse_u64) else {
                 return Err(QueryFail::Parse(detail));
             };
-            self.pos = 0;
-            self.location = Some((detail, units, 1, 1));
+            self.trailing = Some(units);
         }
-        // The jq diagnostic already contains the UTF-16 offset. Add yq's line and column.
-        let Some((detail, left, line, col)) = &mut self.location else { return Ok(None) };
-        while *left != 0 && self.pos < src.len() {
+        let loc = &mut self.location;
+        while loc.units < self.trailing.unwrap_or_default() && loc.at < src.len() {
             if should_yield() { return Ok(None); }
             doc.meter.charge(BYTE_CHUNK as u64)?;
-            let stop = self.pos.saturating_add(BYTE_CHUNK);
-            while self.pos < stop && *left != 0 {
-                let Some(&b) = src.get(self.pos) else { break };
-                self.pos += 1;
-                let n = match b { 0x80..=0xbf => continue, 0xf0..=0xf7 => 2, _ => 1 };
-                *left = left.saturating_sub(n);
-                if b == b'\n' { *line += 1; *col = 1; } else { *col += n; }
-            }
+            let stop = loc.at.saturating_add(BYTE_CHUNK).min(src.len());
+            while loc.at < stop && loc.units < self.trailing.unwrap_or_default() { loc.advance(src, 1); }
         }
-        Err(json::build(doc.values.budget(), |p| {
-            p.bytes(detail)?;
+        Err(loc.error(doc, b"Unexpected non-whitespace character after JSON"))
+    }
+}
+
+#[derive(Default)]
+struct Location {
+    at: usize,
+    units: u64,
+    line: u64,
+    line_start: u64,
+}
+
+impl Location {
+    fn advance(&mut self, src: &[u8], count: usize) {
+        for &b in src.get(self.at..self.at + count).unwrap_or_default() {
+            self.units += match b { 0x80..=0xbf => 0, 0xf0..=0xf7 => 2, _ => 1 };
+            if matches!(b, b'\r' | b'\n') {
+                if b != b'\n' || self.at == 0 || src.get(self.at - 1) != Some(&b'\r') { self.line += 1; }
+                self.line_start = self.units;
+            }
+            self.at += 1;
+        }
+    }
+
+    fn error(&self, doc: &Doc<'_>, message: &[u8]) -> QueryFail {
+        json::build(doc.values.budget(), |p| {
+            p.bytes(message)?;
+            if !message.ends_with(b"JSON") { p.bytes(b" in JSON")?; }
+            p.bytes(b" at position ")?;
+            p.number(self.units)?;
             p.bytes(b" (line ")?;
-            p.number(*line)?;
+            p.number(self.line + 1)?;
             p.bytes(b" column ")?;
-            p.number(*col)?;
+            p.number(self.units - self.line_start + 1)?;
             p.bytes(b")")
-        }))
+        })
     }
 }
 
@@ -425,6 +471,9 @@ mod tests {
             chk(out.chunks().flatten().eq(expected.as_bytes()), "compact JSON")?;
         }
         for (src, detail) in [(b"bad".as_slice(), "Unexpected token 'b', \"bad\" is not valid JSON"),
+            (b"\"\x01\"", "Bad control character in string literal in JSON at position 1 (line 1 column 2)"),
+            (b"[\"a\nb\"]", "Bad control character in string literal in JSON at position 3 (line 1 column 4)"),
+            (b" 1\rx ", "Unexpected non-whitespace character after JSON at position 2 (line 2 column 1)"),
             (b"NaN", "\"NaN\" is not valid JSON"),
             (b"aaaaaaaaaaaaaaaaaaaaa", "Unexpected token 'a', \"aaaaaaaaaa\"... is not valid JSON"),
             ("ééééééééééééééééééééééé".as_bytes(), "Unexpected token 'é', \"éééééééééé\"... is not valid JSON"),
