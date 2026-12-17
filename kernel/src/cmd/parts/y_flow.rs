@@ -70,7 +70,7 @@ enum Phase {
     Quote(u8),
     Colon,
     Comma,
-    Comment,
+    Error(Problem),
 }
 
 /// No borrowed input or document state survives a yield.
@@ -83,6 +83,7 @@ pub(crate) struct Flow {
     end: usize,
     units: u64,
     force_text: bool,
+    comment: bool,
     decoded: KBytes,
 }
 
@@ -91,11 +92,103 @@ impl Flow {
     pub(crate) fn new(at: usize, depth: u64, budget: &Budget) -> Self {
         Self {
             stack: KVec::new_in(budget), depth, phase: Phase::Start, at,
-            start: at, end: at, units: 0, force_text: false, decoded: KBytes::new_in(budget),
+            start: at, end: at, units: 0, force_text: false, comment: false, decoded: KBytes::new_in(budget),
         }
     }
 
     fn key(&self) -> bool {
         matches!(self.stack.last(), Some(Frame::Map(_, None)))
+    }
+}
+
+/// Lazily locate the line only on error. Y3 may use the same cursor for block errors.
+#[derive(Clone, Copy)]
+pub(crate) struct Problem {
+    message: &'static [u8],
+    at: usize,
+    scan: usize,
+    line: u64,
+    column: u64,
+    previous: usize,
+    start: usize,
+}
+
+impl Problem {
+    pub(crate) fn new(message: &'static [u8], at: usize) -> Self {
+        Self { message, at, scan: 0, line: 1, column: 1, previous: 0, start: 0 }
+    }
+
+    /// Advance one chunk. The caller adds the command prefix and final newline.
+    pub(crate) fn step(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Read<()> {
+        doc.meter.charge(1)?;
+        let stop = self.at.min(src.len());
+        let limit = stop.min(self.scan.saturating_add(BYTE_CHUNK));
+        while self.scan < limit {
+            let Some(rest) = src.get(self.scan..stop) else { break };
+            let (cp, n) = next_utf8_recovery(rest);
+            self.scan += n;
+            if cp == 10 {
+                self.line += 1;
+                self.column = 1;
+                self.previous = self.start;
+                self.start = self.scan;
+            } else {
+                self.column += 1 + u64::from(cp > 0xffff);
+            }
+        }
+        if self.scan < stop { return Ok(()); }
+
+        doc.meter.charge(3 * BYTE_CHUNK as u64)?;
+        let tail = src.get(stop..).unwrap_or_default();
+        let after = tail.iter().take(80).take_while(|&&b| b != b'\n').count();
+        let from = if self.column == 1 { self.previous } else { self.start };
+        let begin = from.max(stop.saturating_sub(80));
+        let excerpt = src.get(begin..stop + after).unwrap_or_default();
+        let indent = support::utf8::utf16_len(src.get(self.start.max(begin)..stop).unwrap_or_default());
+        let spaces = [b' '; 80];
+        let padding = spaces.get(..indent as usize).unwrap_or_default();
+        let mut a = [0; 20];
+        let mut b = [0; 20];
+        let parts = [self.message, b" at line ", support::fmt_u64(self.line, &mut a),
+            b", column ", support::fmt_u64(self.column, &mut b), b":\n\n", excerpt, b"\n", padding, b"^\n"];
+        doc.meter.string(parts.iter().map(|part| part.len() as u64).sum())?;
+        Err(json::build(doc.values.budget(), |out| {
+            for part in parts { out.bytes(part)?; }
+            Ok(())
+        }))
+    }
+}
+
+impl Flow {
+    fn error(&mut self, message: &'static [u8], at: usize) {
+        self.phase = Phase::Error(Problem::new(message, at));
+    }
+
+    fn accept(&mut self, value: Value, doc: &mut Doc<'_>) -> Read<Option<Value>> {
+        self.force_text = false;
+        self.phase = Phase::Comma;
+        match self.stack.last_mut() {
+            None => return Ok(Some(value)),
+            Some(Frame::List(id)) => {
+                doc.meter.member(true, doc.values.array(*id).len())?;
+                doc.values.try_push(*id, value)?;
+            }
+            Some(Frame::Map(id, key)) => {
+                if let Some(name) = key.take() {
+                    doc.meter.member(false, doc.values.object_len(*id))?;
+                    doc.values.try_set(*id, name, value)?;
+                } else if let Value::Text(name) = value {
+                    if doc.values.object_get(*id, name).is_some() {
+                        self.error(b"Map keys must be unique", self.start);
+                    } else {
+                        *key = Some(name);
+                        self.phase = Phase::Colon;
+                    }
+                } else {
+                    self.error(b"Expected a scalar key", self.start);
+                }
+            }
+        }
+        Ok(None)
     }
 }
