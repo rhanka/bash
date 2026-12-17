@@ -1,0 +1,20 @@
+{
+  "case": "l16a1-s1/06-size",
+  "caseHash": "d430a9114d09531f60da1534056e951e43396a7713dd6349e9c23c9362a4c005",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "zcat: f.gz: incorrect length check\n",
+      "stdout": ""
+    }
+  ]
+}

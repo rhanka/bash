@@ -1,0 +1,92 @@
+{
+  "case": "l16d-s1/01-options",
+  "caseHash": "55e11b2d6ea0780147a7dc77a3bdb17a18392508ba28397e824b49a5c321060c",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "rg - recursively search for a pattern\n\nUsage: rg [OPTIONS] PATTERN [PATH ...]\n\nDescription:\n  rg (ripgrep) recursively searches directories for a regex pattern.\n  Unlike grep, rg is recursive by default and respects .gitignore files.\n\n  EXAMPLES:\n    rg foo                    Search for 'foo' in current directory\n    rg foo src/               Search in src/ directory\n    rg -i foo                 Case-insensitive search\n    rg -w foo                 Match whole words only\n    rg -t js foo              Search only JavaScript files\n    rg -g '*.ts' foo          Search files matching glob\n    rg --hidden foo           Include hidden files\n    rg -l foo                 List files with matches only\n\nOptions:\n  -e, --regexp PATTERN    search for PATTERN (can be used multiple times)\n  -f, --file FILE         read patterns from FILE, one per line\n  -i, --ignore-case       case-insensitive search\n  -s, --case-sensitive    case-sensitive search (overrides smart-case)\n  -S, --smart-case        smart case (default: case-insensitive unless pattern has uppercase)\n  -F, --fixed-strings     treat pattern as literal string\n  -w, --word-regexp       match whole words only\n  -x, --line-regexp       match whole lines only\n  -v, --invert-match      select non-matching lines\n  -r, --replace TEXT      replace matches with TEXT\n  -c, --count             print count of matching lines per file\n      --count-matches     print count of individual matches per file\n  -l, --files-with-matches print only file names with matches\n      --files-without-match print file names without matches\n      --files             list files that would be searched\n  -o, --only-matching     print only matching parts\n  -m, --max-count NUM     stop after NUM matches per file\n  -q, --quiet             suppress output, exit 0 on match\n      --stats             print search statistics\n  -n, --line-number       print line numbers (default: on)\n  -N, --no-line-number    do not print line numbers\n  -I, --no-filename       suppress the prefixing of file names\n  -0, --null              use NUL as filename separator\n  -b, --byte-offset       show byte offset of each match\n      --column            show column number of first match\n      --vimgrep           show results in vimgrep format\n      --json              show results in JSON Lines format\n  -A NUM                  print NUM lines after each match\n  -B NUM                  print NUM lines before each match\n  -C NUM                  print NUM lines before and after each match\n      --context-separator SEP  separator for context groups (default: --)\n  -U, --multiline         match patterns across lines\n  -z, --search-zip        search in compressed files (gzip only)\n  -g, --glob GLOB         include files matching GLOB\n  -t, --type TYPE         only search files of TYPE (e.g., js, py, ts)\n  -T, --type-not TYPE     exclude files of TYPE\n  -L, --follow            follow symbolic links\n  -u, --unrestricted      reduce filtering (-u: no ignore, -uu: +hidden, -uuu: +binary)\n  -a, --text              search binary files as text\n      --hidden            search hidden files and directories\n      --no-ignore         don't respect .gitignore/.ignore files\n  -d, --max-depth NUM     maximum search depth\n      --sort TYPE         sort files (path, none)\n      --heading           show file path above matches\n      --passthru          print all lines (non-matches use - separator)\n      --include-zero      include files with 0 matches in count output\n      --type-list         list all available file types\n      --help              display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "rg: no pattern given\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "rg: unrecognized option '--bad'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "rg: invalid option -- 'e'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "rg: invalid option -- 'g'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js:1:foo food\na.js:2:FOO\na.js:4:foo\nsub/t.js:1:Foo\nsub/t.js:2:foo\nwords:1:foo\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo food\nFOO\nnil\nfoo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo food\nFOO\nfoo\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "rg: unrecognized option '--'\n",
+      "stdout": ""
+    }
+  ]
+}
