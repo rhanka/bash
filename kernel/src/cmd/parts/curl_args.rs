@@ -379,6 +379,8 @@ impl Scanner {
                     continue;
                 }
                 Step::Invalid(loc @ (_, 0)) => support::unknown_option(ctx, "curl", opts.value(loc))?,
+                Step::Invalid(loc) if opts.value(loc).starts_with(b"-") =>
+                    support::unknown_option(ctx, "curl", b"--")?,
                 Step::Invalid(loc) => support::invalid_bundle_opt(ctx, "curl", opts.value(loc))?,
             };
             if let CmdPoll::Done(code) = diagnostic { return Ok(Scan::Exit(code)); }
@@ -503,6 +505,14 @@ mod tests {
         verify(probe(&[b"-so"], &[], |_| false)?, 1, b"", b"curl: invalid option -- 'o'\n")?;
         ready(&[b"-XPOST", b"h"], |o| o.method() == b"POST")?;
         ready(&[b"-Xs", b"h"], |o| o.method() == b"s" && !o.silent)
+    }
+
+    #[test]
+    fn dash_inside_a_bundle_reports_a_double_dash() -> TRes {
+        for word in [b"-s-".as_slice(), b"-s--", b"-s--help", b"-G-XPOST"] {
+            verify(probe(&[word, b"badurlzz"], &[], |_| false)?, 1, b"", b"curl: unrecognized option '--'\n")?;
+        }
+        Ok(())
     }
 
     #[test]
