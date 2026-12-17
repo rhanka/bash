@@ -424,3 +424,94 @@ impl Scanner {
         }
     }
 }
+
+pub(crate) enum Scan {
+    Yield,
+    Ready(Value, usize),
+    Invalid(usize, &'static [u8]),
+}
+
+impl Scanner {
+    /// Reserve work before each batch of bounded transitions. Returning a
+    /// syntax position lets the document reader defer rendering until needed.
+    pub(crate) fn poll(&mut self, source: &[u8], doc: &mut Doc<'_>,
+        mut should_yield: impl FnMut() -> bool) -> Result<Scan, QueryFail> {
+        while !should_yield() {
+            doc.meter.charge(1)?;
+            for _ in 0..16 {
+                let Some(src) = source.get(self.pos..) else {
+                    return Ok(Scan::Invalid(source.len(), INVALID));
+                };
+                self.mode = self.step(src, doc)?;
+                match self.mode {
+                    Mode::Complete(v) => return Ok(Scan::Ready(v, self.pos)),
+                    Mode::Bad(reason) => return Ok(Scan::Invalid(self.pos, reason)),
+                    _ => {}
+                }
+            }
+        }
+        Ok(Scan::Yield)
+    }
+}
+
+/// Leave the first byte after the value (including whitespace or a comment)
+/// to the document reader. Use Scanner::new with the parent's depth when nested.
+pub(crate) fn value_at(source: &[u8], offset: usize, doc: &mut Doc<'_>)
+    -> Result<(Value, usize), QueryFail> {
+    let mut scanner = Scanner::new(offset, 0, doc.values.budget());
+    loop {
+        match scanner.poll(source, doc, || false)? {
+            Scan::Ready(value, end) => return Ok((value, end)),
+            Scan::Invalid(pos, reason) => return Err(error_at(source, pos, reason, doc)),
+            Scan::Yield => {}
+        }
+    }
+}
+
+/// The command supplies "yq: parse error: " and the final newline. Include
+/// the lines immediately before and after the offending line, when present.
+pub(crate) fn error_at(source: &[u8], pos: usize, reason: &[u8], doc: &mut Doc<'_>) -> QueryFail {
+    fn build(src: &[u8], pos: usize, reason: &[u8], doc: &mut Doc<'_>) -> Result<KBytes, QueryFail> {
+        doc.meter.charge(src.len() as u64)?;
+        let prefix = src.get(..pos).unwrap_or(src);
+        let mut lines = prefix.split(|&b| b == b'\n').rev();
+        let col = lines.next().unwrap_or_default();
+        let prev = lines.next();
+        let line = prefix.iter().filter(|&&b| b == b'\n').count() as u64 + 1;
+        let first = line - u64::from(prev.is_some());
+        let start = prefix.len() - col.len() - prev.map_or(0, |s| s.len() + 1);
+        let mut out = KBytes::new_in(doc.values.budget());
+        let mut put = |bytes: &[u8]| -> Result<(), QueryFail> {
+            doc.meter.charge(bytes.len() as u64)?;
+            doc.meter.string(out.len() as u64 + bytes.len() as u64)?;
+            out.try_extend_from_slice(bytes)?;
+            Ok(())
+        };
+        put(b"Invalid TOML document: ")?;
+        put(reason)?;
+        put(b"\n\n")?;
+        let excerpt = src.get(start..).unwrap_or_default().split(|&b| b == b'\n');
+        for (num, text) in (first..=line + 1).zip(excerpt) {
+            let mut buf = [0; 20];
+            let digits = support::fmt_u64(num, &mut buf);
+            put(digits)?;
+            put(b":  ")?;
+            put(text.strip_suffix(b"\r").unwrap_or(text))?;
+            put(b"\n")?;
+            if num == line {
+                let mut spaces = support::utf8::utf16_len(col) + digits.len() as u64 + 3;
+                while spaces > 0 {
+                    let n = spaces.min(64);
+                    put([b' '; 64].get(..n as usize).unwrap_or_default())?;
+                    spaces -= n;
+                }
+                put(b"^\n")?;
+            }
+        }
+        Ok(out)
+    }
+    match build(source, pos, reason, doc) {
+        Ok(text) => QueryFail::Parse(text),
+        Err(fail) => fail,
+    }
+}
