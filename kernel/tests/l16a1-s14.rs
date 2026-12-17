@@ -9,6 +9,15 @@ const CASE: &str = include_str!("../../test/cases/l16a1-s14/33-lazy.case.json");
 const SNAP: &str = include_str!("../../test/cases/l16a1-s14/33-lazy.snap.json");
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+mod common;
+
+fn test_budget(id: LimitId) -> Result<Budget, String> {
+    // Parallel matchers share the native allocator's 1 MiB bootstrap ceiling.
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| { common::start(); });
+    Budget::root(id, 2 << 20).map_err(|e| format!("{e:?}"))
+}
+
 struct Bits<'a> {
     bytes: &'a [u8],
     bit: usize,
@@ -99,7 +108,7 @@ fn recorded_greedy_and_lazy_tokens() -> TestResult {
     if packed.len() != 3 {
         return Err("expected one gzip stream per recorded level".into());
     }
-    let budget = Budget::root(LimitId::CEILING, 2 << 20).map_err(|e| format!("{e:?}"))?;
+    let budget = test_budget(LimitId::CEILING)?;
     for (level, packed) in [1, 6, 9].into_iter().zip(packed) {
         let limits = base64::Base64Limits {
             max_string_length: 128, max_output_size: 128, max_array_elements: 128,
@@ -130,7 +139,7 @@ fn recorded_greedy_and_lazy_tokens() -> TestResult {
 #[test]
 fn block_history_includes_exact_window_distance() -> TestResult {
     let window = 32_768;
-    let budget = Budget::root(LimitId::CEILING, 2 << 20).map_err(|e| format!("{e:?}"))?;
+    let budget = test_budget(LimitId::CEILING)?;
     for distance in [window, window + 1] {
         let at = 1 + distance;
         let key = [0xfe, 0xff, 0x81, 0x55];
@@ -165,7 +174,7 @@ fn block_history_includes_exact_window_distance() -> TestResult {
 #[test]
 fn charged_limits_and_cancellation() -> TestResult {
     let id = LimitId(123);
-    let budget = Budget::root(id, 2 << 20).map_err(|e| format!("{e:?}"))?;
+    let budget = test_budget(id)?;
     let mut matcher = Matcher::new(1, &budget).map_err(|e| format!("{e:?}"))?;
     let window_bytes = budget.used();
     budget.set_cap(window_bytes - 1);
