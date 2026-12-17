@@ -347,7 +347,8 @@ impl Parser {
                 continue;
             }
             if let Some((i, offset, traditional)) = self.bundle {
-                let Some(word) = args.get(i) else { return Err(Error::Invalid(i, offset)); };
+                let exhausted = self.next == args.len();
+                let Some(word) = args.get_mut(i) else { return Err(Error::Invalid(i, offset)); };
                 let Some(&key) = word.get(offset) else {
                     self.bundle = None;
                     continue;
@@ -355,10 +356,25 @@ impl Parser {
                 self.bundle = Some((i, offset + 1, traditional));
                 if key <= EXCLUDE {
                     return Err(Error::Invalid(i, offset));
+                } else if self.operands {
+                    out.name(crate::util::bytes_in(&[b'-', key], word.budget())?)?;
+                } else if key == b'-' {
+                    if !traditional {
+                        word.clear();
+                        word.try_extend_from_slice(b"--")?;
+                        return Err(Error::Unknown(i));
+                    }
+                    self.operands = true;
                 } else if takes_value(key) {
                     if !traditional && offset + 1 < word.len() {
                         self.bundle = None;
                         self.take(key, i, offset + 1);
+                    } else if traditional && exhausted && offset + 1 < word.len() {
+                        // A missing value consumes the next expanded key, e.g. tfv opens "-v".
+                        let &next = word.get(offset + 1).ok_or(Error::Missing(key))?;
+                        if next == 0 { return Err(Error::Usage("tar: invalid argument\n")); }
+                        out.value(key, crate::util::bytes_in(&[b'-', next], word.budget())?)?;
+                        self.bundle = Some((i, offset + 2, true));
                     } else {
                         self.following(key);
                     }

@@ -67,6 +67,14 @@ fn grammar_and_help_priority() -> Check {
             return Err("traditional syntax");
         }
     }
+    let short = ready("tfv")?;
+    if short.archive.as_deref() != Some(b"-v") || short.verbose
+        || ready("tfCv t")?.directory.as_deref() != Some(b"-v")
+        || !matches!(parse(&budget()?, "tfQ t", 1), Err(Error::Invalid(0, 2)))
+        || !matches!(parse(&budget()?, "-t-f t", 1), Err(Error::Unknown(0)))
+        || ready("t-f t")?.names.first().map(|s| s.as_slice()) != Some(b"-f") {
+        return Err("expanded traditional keys");
+    }
     let missing = ready("-cf t missing")?;
     if missing.names.first().map(|n| n.as_slice()) != Some(b"missing") {
         return Err("missing source must reach A18");
