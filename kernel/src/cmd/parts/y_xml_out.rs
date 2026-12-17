@@ -357,3 +357,112 @@ pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result
     while !writer.poll(doc, out, || false)? {}
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::y_format::{Csv, Scan, Scanner, Write};
+    use crate::cmd::jq_core::{Caps, JsonMode, Meter, Next, Reader, Values};
+    use crate::fiber::Fail;
+    use crate::limits::Resolved;
+    use crate::mem::LimitId;
+
+    type Test<T = ()> = core::result::Result<T, &'static str>;
+
+    fn setup(check: impl FnOnce(&mut Doc<'_>, Caps) -> Test) -> Test {
+        crate::mem::testing::reset(1 << 30);
+        let b = Budget::root(LimitId(40), 1 << 40).map_err(|_| "budget")?;
+        let limits = Resolved::of_profile(0);
+        let caps = Caps::of_limits(&limits);
+        let mut meter = Meter::new(caps, &b);
+        let Ok(Scan::Ready(options)) = Scanner::default().poll(&[], &mut meter, || false)
+            else { return Err("options") };
+        check(&mut Doc { values: &mut Values::new_in(&b), meter: &mut meter,
+            options: &options, csv: &mut Csv::new(&limits) }, caps)
+    }
+
+    fn decode(input: &[u8], doc: &mut Doc<'_>) -> Test<Value> {
+        let mut reader = Reader::new(input, JsonMode::Single, doc.values.budget()).map_err(|_| "json")?;
+        let Ok(Next::Item(root)) = reader.next(doc.values, doc.meter) else { return Err("root") };
+        Ok(root)
+    }
+
+    fn field(obj: Value, key: &[u8], values: &mut Values) -> Test<Value> {
+        let Value::Object(id) = obj else { return Err("object") };
+        let key = values.try_text(key, key.len() as u32).map_err(|_| "key")?;
+        values.object_get(id, key).ok_or("field")
+    }
+
+    fn steps(input: &[u8], key: &[u8], doc: &mut Doc<'_>) -> Test<Vec<TextId>> {
+        let Value::Array(id) = field(decode(input, doc)?, b"steps", doc.values)? else { return Err("steps") };
+        let rows = doc.values.array(id).to_vec();
+        if rows.len() != 5 { return Err("probe count"); }
+        rows.into_iter().map(|row| match field(row, key, doc.values)? {
+            Value::Text(s) => Ok(s),
+            _ => Err("step text"),
+        }).collect()
+    }
+
+    #[test]
+    fn recorded_xml_output() -> Test {
+        setup(|doc, _| {
+            let case = include_bytes!("../../../../test/cases/l15b2-s2/03-xml-out.case.json");
+            let snap = include_bytes!("../../../../test/cases/l15b2-s2/03-xml-out.snap.json");
+            let inputs = steps(case, b"stdin", doc)?;
+            let expected = steps(snap, b"stdout", doc)?;
+            let encode: Write = write;
+            for (input, output) in inputs.into_iter().zip(expected) {
+                let root = decode(&doc.values.text(input).to_vec(), doc)?;
+                let mut out = KChunks::new_in(doc.values.budget());
+                encode(root, doc, &mut out).map_err(|_| "XML writer")?;
+                if !out.chunks().flatten().eq(doc.values.text(output)) { return Err("XML bytes"); }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn limits_at_and_beyond() -> Test {
+        setup(|doc, caps| {
+            let root = decode(br#"{"r":{"a":[1]}}"#, doc)?;
+            let len = b"<r>\n  <a>1</a>\n</r>\n\n".len() as u64;
+            let exact = Caps { depth: 3, output: len, string: len, ..caps };
+            for (cap, name) in [(exact, ""), (Caps { depth: 2, ..exact }, "maxQueryDepth"),
+                (Caps { output: len - 1, ..exact }, "maxOutputSize"),
+                (Caps { string: len - 1, ..exact }, "maxStringLength"),
+                (Caps { work: 0, ..exact }, "maxWorkUnits")] {
+                *doc.meter = Meter::new(cap, doc.values.budget());
+                let mut out = KChunks::new_in(doc.values.budget());
+                match write(root, doc, &mut out) {
+                    Ok(()) if name.is_empty() && out.len() == len => {}
+                    Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name && out.len() < len => {}
+                    _ => return Err("limit"),
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn resume_attributes_and_text() -> Test {
+        setup(|doc, _| {
+            let pad = "é".repeat(BYTE_CHUNK * 4);
+            let input = [r#"{"r":{"z":[null,{}],"+@id":""#, &pad, r#"&\"","+content":"<>'"}}"#].concat();
+            let expected = ["<r id=\"", &pad, "&amp;&quot;\">\n  <z/>\n  <z></z>\n&lt;&gt;&apos;</r>\n\n"].concat();
+            let root = decode(input.as_bytes(), doc)?;
+            let mut writer = XmlWriter::new(root, doc.values.budget());
+            let mut out = KChunks::new_in(doc.values.budget());
+            for _ in 0..128 {
+                let before = out.len();
+                if !matches!(writer.poll(doc, &mut out, || true), Ok(false)) || before != out.len() {
+                    return Err("zero fuel");
+                }
+                let mut used = false;
+                let done = writer.poll(doc, &mut out, || core::mem::replace(&mut used, true)).map_err(|_| "poll")?;
+                if done && out.chunks().flatten().eq(expected.as_bytes()) { return Ok(()); }
+                if done { return Err("resumed output"); }
+            }
+            Err("no progress")
+        })
+    }
+}
