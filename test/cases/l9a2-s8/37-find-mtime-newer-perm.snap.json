@@ -1,0 +1,1031 @@
+{
+  "case": "l9a2-s8/37-find-mtime-newer-perm",
+  "caseHash": "f5f10ca13c952331ee019d4f5662452fea760e8016fc982073a5b4ddd99f1dfb",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/work/B.txt": {
+      "content": {
+        "base64": "eHl6"
+      },
+      "kind": "file",
+      "mode": 493
+    },
+    "/work/a": {
+      "content": {
+        "base64": "YQ=="
+      },
+      "kind": "file",
+      "mode": 416
+    },
+    "/work/dir": {
+      "kind": "directory",
+      "mode": 489
+    },
+    "/work/link": {
+      "kind": "symlink",
+      "target": "dir"
+    },
+    "/work/reflink": {
+      "kind": "symlink",
+      "target": "refs/tgt"
+    },
+    "/work/refs": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/work/refs/midf": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/refs/newf": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/refs/tgt": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/refs/tgt2": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/run": {
+      "content": {
+        "base64": "ZWNobyBzY3JpcHQ6IiQwIjoiJEAiOyBleGl0IDQ="
+      },
+      "kind": "file",
+      "mode": 511
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "fresh-mtime:\n.\n./.d\n./B.txt\n./a\n./dir\n./link\n./reflink\n./refs\n./run\n---\n.\n./.d\n./B.txt\n./a\n./dir\n./link\n./reflink\n./refs\n./run\n---\n---\n.\n./.d\n./B.txt\n./a\n./dir\n./link\n./reflink\n./refs\n./run\n---\n---\na\n---\na\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "find: invalid argument `x' to `-mtime'\nfind: invalid argument `1.5' to `-mtime'\nfind: invalid argument `+' to `-mtime'\nfind: missing argument to `-mtime'\nfind: invalid argument `9007199254740992' to `-mtime'\n",
+      "stdout": "mtime-errors:\nrc=1\nrc=1\nrc=1\nrc=1\nrc=1\nrc=0\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "newer:\nrefs/newf\n---\n---\n---\nrc=0\n---\nrefs/midf\n---\n---\nrefs/newf\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "newer-tree:\nrefs/midf\nrefs/newf\n---\n---\nrefs/newf\nrc=0\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "perm:\n./a\n---\n.\n./.d\n./B.txt\n./a\n./dir\n./link\n./reflink\n./refs\n./run\n---\n.\n./.d\n./B.txt\n./a\n./dir\n./link\n./reflink\n./refs\n./run\n---\n---\n.\n./.d\n./B.txt\n./refs\n---\n./link\n./reflink\n./run\n---\n./link\n./reflink\n./run\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "permzero:\nrc=0\nrc=0\na\nrc=0\nlink\n---\nrc=0\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "find: invalid argument `888' to `-perm'\nfind: invalid argument `u=rw' to `-perm'\nfind: invalid argument `07777' to `-perm'\nfind: invalid argument `010000' to `-perm'\nfind: missing argument to `-perm'\nfind: invalid argument `-' to `-perm'\nfind: invalid argument `/' to `-perm'\n",
+      "stdout": "perm-errors:\nrc=1\nrc=1\nrc=1\nrc=1\nrc=0\nrc=1\nrc=1\nrc=1\n"
+    }
+  ],
+  "trace": [
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 9
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 9
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 9
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "refs/newf",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "refs/midf",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "refs/midf",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "refs/newf",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "refs/midf",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "refs/tgt",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "refs/newf",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 5,
+        "evalTimeMs": null,
+        "nodeCount": 5,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 5,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "refs",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 5,
+        "evalTimeMs": null,
+        "nodeCount": 5,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 5,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "refs",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 5,
+        "evalTimeMs": null,
+        "nodeCount": 5,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 5,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "refs",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 9
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 9
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 4
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 3
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 9,
+        "evalTimeMs": null,
+        "nodeCount": 9,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 9,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 3
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "link",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "link",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": ".",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    }
+  ]
+}

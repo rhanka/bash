@@ -1,0 +1,60 @@
+{
+  "capture": {
+    "coverage": true,
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s8/34-find-name-path-regex",
+  "steps": [
+    {
+      "script": "ln -s dir link; printf x > '!x'; printf x > ax; printf x > bx; printf x > '1x'"
+    },
+    {
+      "script": "echo classes:; find . -maxdepth 1 -name '[!a]*'; echo ---; find . -maxdepth 1 -name '[^a]*'; echo ---; find . -maxdepth 1 -name '[a-c]x'; echo ---; find . -maxdepth 1 -name '[a!]*'; echo ---; find . -maxdepth 1 -name '[!]*'"
+    },
+    {
+      "script": "echo casefold:; find . -iname 'b.txt'; echo ---; find . -name 'b.txt'; echo ---; find . -iname '*.TXT'; echo ---; find . -name '.*'; echo ---; find . -maxdepth 1 -name '*'; echo ---; find . -name 'B*'"
+    },
+    {
+      "script": "echo paths:; find . -ipath './DIR/*'; echo ---; find . -path './DIR/*'; echo ---; find . -path 'dir/*'; echo ---; find . -path './dir/*'; echo ---; find . -path '*c.txt'; echo ---; find . -ipath '*C.TXT'"
+    },
+    {
+      "script": "echo bareroot:; find dir -path 'dir/*'; echo ---; find dir -path 'd*/*'; echo ---; find dir -path 'dir/c.txt'; echo ---; find dir -path 'dir?c.txt'; echo ---; find dir -path 'dir'; echo ---; find dir// -path 'dir/*'; echo ---; find dir// -path 'dir??c.txt'"
+    },
+    {
+      "script": "echo regex:; find . -regex 'c\\.txt'; echo ---; find . -regex '^\\./dir/'; echo ---; find . -iregex 'DIR/C'; echo ---; find . -regex 'DIR'; echo ---; find . -maxdepth 1 -regex '^\\./[a-z]$'; echo ---; find . -regex 'z$'"
+    },
+    {
+      "script": "echo regexbad:; find . -regex '['; echo rc=$?; find . -maxdepth 1 ! -regex '['; echo ---; find . -regex '(?=a)a'; echo rc=$?; find . -regex '(a)\\1' -maxdepth 1; echo ---; find . -regex '('; echo rc=$?"
+    },
+    {
+      "script": "echo globbad:; find . -name '['; echo rc=$?; find dir a -name '['; echo rc=$?; find . -path '['; echo rc=$?; find . -iname '[z-a]x'; echo rc=$?; find . -name '[]'; echo rc=$?; find . -name 'a.c['; echo rc=$?; find . -name '[a-'; echo rc=$?"
+    },
+    {
+      "script": "echo escapes:; find . -name '\\*'; echo ---; printf x > 'a*'; find . -name 'a\\*'; echo ---; find . -name 'a?*'; echo ---; find . -name 'a.c'; printf x > a.c; find . -name 'a.c'; echo ---; find . -name 'a?c'"
+    },
+    {
+      "script": "echo regexneg:; find . -maxdepth 1 ! -regex 'dir'; echo ---; find . -regex '[^a]' -maxdepth 1; echo ---; find . -regex 'b\\.txt|axy' -maxdepth 1; echo ---; find . -regex 'B\\.TXT' -iregex 'b\\.txt' -maxdepth 1"
+    },
+    {
+      "script": "echo closer:; printf x > ']'; printf x > '['; printf x > 'a]'; printf x > '!'; printf x > ']]'; find . -maxdepth 1 -name '[]]'; echo rc=$?; find . -maxdepth 1 -name '[^]]'; echo ---; find . -maxdepth 1 -iname '[]]'; echo ---; find . -path './[]]'; echo ---; find . -maxdepth 1 -name '[!]]'; echo ---; find . -maxdepth 1 -name '[]]]'; echo ---; find . -maxdepth 1 -name '[]a]'; echo ---; find . -maxdepth 1 -name '[a]]'; echo ---; find . -maxdepth 1 -name '[]-a]'; echo ---; find . -maxdepth 1 -name '[z-]'; echo ---; find . -maxdepth 1 -name '[!-a]'; echo ---; find . -maxdepth 1 -name '[]-]'; echo ---; find . -maxdepth 1 -name '[[]]'; echo ---; find . -maxdepth 1 -name '[]'; echo rc=$?; find . -maxdepth 1 -name '[a-'; echo rc=$?; find . -maxdepth 1 -name '[z-a]'; echo rc=$?; find . -maxdepth 1 -regex '[]]'; echo rc=$?"
+    }
+  ],
+  "tags": [
+    "s8",
+    "find"
+  ],
+  "title": "find name/path glob classes, casefolding, slash handling, malformed patterns and regex partial matches"
+}
