@@ -182,3 +182,125 @@ impl Projection {
         Ok(Next::Yield)
     }
 }
+
+#[derive(Clone, Copy)]
+pub enum Event<'a> { Begin, Match(Line<'a>), End(Stats), Summary(Stats), Stats(Stats) }
+
+#[derive(Default)]
+enum Phase { #[default] Start, Path, Text, Gap, Match }
+
+#[derive(Default)]
+pub struct Events {
+    phase: Phase,
+    pos: usize,
+    index: usize,
+    units: u64,
+    start: u64,
+}
+
+impl Events {
+    /// Reuse the same path, event and output until true. Emit Begin and End
+    /// for hits only, and a Summary even when all searches miss.
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, out: &mut KChunks, path: &[u8], event: Event<'_>)
+        -> Result<bool, Fail>
+    {
+        loop {
+            if ctx.should_yield() { return Ok(false); }
+            ctx.charge_work(1)?;
+            let mut sink = Sink { ctx, out };
+            match self.phase {
+                Phase::Start => {
+                    let kind: &[u8] = match event {
+                        Event::Stats(s) => { sink.stats(s, false)?; return Ok(true); }
+                        Event::Summary(s) => {
+                            sink.put(br#"{"type":"summary","data":{"elapsed_total":"#)?;
+                            sink.put(TIME)?;
+                            sink.stats(s, true)?;
+                            return Ok(true);
+                        }
+                        Event::Begin => b"begin",
+                        Event::End(_) => b"end",
+                        Event::Match(row) => {
+                            if row.spans.len() as u64 > ctx.limits().vals[I_ARRAY_ELEMENTS] {
+                                return Err(Fail::Elements);
+                            }
+                            if row.local().is_empty() { return Ok(true); }
+                            b"match"
+                        }
+                    };
+                    sink.put(br#"{"type":""#)?;
+                    sink.put(kind)?;
+                    sink.put(br#"","data":{"path":{"text":""#)?;
+                    self.phase = Phase::Path;
+                }
+                Phase::Path => {
+                    let part = window(path.get(self.pos..).ok_or(Fail::Arguments)?);
+                    sink.escape(part)?;
+                    self.pos += part.len();
+                    if self.pos < path.len() { continue; }
+                    self.pos = 0;
+                    sink.put(br#""}"#)?;
+                    match event {
+                        Event::Begin => sink.put(b"}}\n")?,
+                        Event::End(s) => {
+                            sink.put(br#","binary_offset":null"#)?;
+                            sink.stats(s, true)?;
+                        }
+                        Event::Match(_) => {
+                            sink.put(br#","lines":{"text":""#)?;
+                            self.phase = Phase::Text;
+                            continue;
+                        }
+                        _ => return Err(Fail::Arguments),
+                    }
+                    break;
+                }
+                Phase::Text => {
+                    let Event::Match(row) = event else { return Err(Fail::Arguments); };
+                    let part = window(row.text.get(self.pos..).ok_or(Fail::Arguments)?);
+                    sink.escape(part)?;
+                    self.pos += part.len();
+                    if self.pos < row.text.len() { continue; }
+                    sink.put(br#"\n"},"line_number":"#)?;
+                    sink.number(row.number)?;
+                    sink.put(br#","absolute_offset":"#)?;
+                    sink.number(row.absolute_offset)?;
+                    sink.put(br#","submatches":["#)?;
+                    self.pos = 0;
+                    self.phase = Phase::Gap;
+                }
+                Phase::Gap | Phase::Match => {
+                    let Event::Match(row) = event else { return Err(Fail::Arguments); };
+                    let Some(span) = row.local().get(self.index) else {
+                        sink.put(b"]}}\n")?;
+                        break;
+                    };
+                    let gap = matches!(self.phase, Phase::Gap);
+                    let until = if gap { span.start } else { span.end };
+                    let stop = until.checked_sub(row.base).ok_or(Fail::Arguments)?;
+                    let part = window(row.text.get(self.pos..stop).ok_or(Fail::Arguments)?);
+                    if !gap { sink.escape(part)?; }
+                    self.pos += part.len();
+                    self.units += support::utf8::utf16_len(part);
+                    if self.pos < stop { continue; }
+                    if gap {
+                        if self.index != 0 { sink.put(b",")?; }
+                        sink.put(br#"{"match":{"text":""#)?;
+                        self.start = self.units;
+                        self.phase = Phase::Match;
+                    } else {
+                        sink.put(br#""},"start":"#)?;
+                        sink.number(self.start)?;
+                        sink.put(br#","end":"#)?;
+                        sink.number(self.units)?;
+                        sink.put(b"}")?;
+                        self.index += 1;
+                        self.phase = Phase::Gap;
+                    }
+                }
+            }
+        }
+        *self = Self::default();
+        Ok(true)
+    }
+}
