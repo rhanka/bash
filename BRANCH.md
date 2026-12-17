@@ -26,5 +26,11 @@ No exception. Conductor removes the scope file before merge.
 
 ## Plan / Todo
 - [x] Confirm origin/main base and immutable cases.
-- [ ] Implement bounded decoding and error propagation.
-- [ ] Verify native, parity and unchanged shipped core.
+- [x] Implement bounded decoding and error propagation.
+- [x] Verify native, parity and unchanged shipped core.
+
+## Validation
+
+Native tests passed in both configurations (1155 and 1201, one existing ignored sweep each).
+The decoder replayed all ten fixtures. All 105 Node tests passed. Both default builds shipped
+the same 1676641-byte core, 677287 B gzip-9. The first consumer must measure linkage cost.
