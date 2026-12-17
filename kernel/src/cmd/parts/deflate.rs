@@ -290,3 +290,131 @@ impl Block {
         Ok(false)
     }
 }
+
+fn matcher_error(e: lz77::Error) -> Error {
+    match e {
+        lz77::Error::Memory(m) => Error::Memory(m),
+        _ => Field,
+    }
+}
+
+enum Stage {
+    Start,
+    Match,
+    Emit,
+    Checksum,
+    Done,
+    Failed,
+}
+
+/// Keep this state in the caller's charged frame. Only a complete member can
+/// leave the frame. Dropping an unfinished encoder releases the entire charge.
+pub struct Encoder {
+    matcher: Matcher,
+    out: Bits,
+    stage: Stage,
+    block: Option<Block>,
+    size: Option<usize>,
+    start: usize,
+    end: usize,
+    crc: u32,
+}
+
+impl Encoder {
+    pub fn new(budget: &Budget, level: u8, output_cap: u64) -> Result<Self, Error> {
+        let cap = output_cap.min(usize::MAX as u64) as usize;
+        let mut out = Bits::new(budget, cap);
+        let xfl = match level {
+            1 => 4,
+            9 => 2,
+            _ => 0,
+        };
+        out.put(0x0008_8b1f, 32)?;
+        out.put(0, 32)?;
+        out.put(0x0300 | xfl, 16)?;
+        Ok(Self {
+            matcher: Matcher::new(level, budget).map_err(matcher_error)?,
+            out,
+            stage: Stage::Start,
+            block: None,
+            size: None,
+            start: 0,
+            end: 0,
+            crc: 0,
+        })
+    }
+
+    /// False requests another poll, even when the caller has fuel left.
+    /// Account for work on failure as well as on success.
+    pub fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool, Error> {
+        let allowance = (*fuel).min(4096);
+        let mut left = allowance;
+        let result = self.advance(input, &mut left);
+        *fuel -= allowance - left;
+        if result.is_err() {
+            self.stage = Stage::Failed;
+        }
+        result
+    }
+
+    fn advance(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool, Error> {
+        if *self.size.get_or_insert(input.len()) != input.len() {
+            return Err(Field);
+        }
+        loop {
+            match self.stage {
+                Stage::Done => return Ok(true),
+                Stage::Failed => return Err(Field),
+                _ if *fuel == 0 => return Ok(false),
+                Stage::Start => {
+                    *fuel -= 1;
+                    self.end = input
+                        .len()
+                        .min(self.start.saturating_add(u16::MAX as usize));
+                    self.matcher.start_block(self.end).map_err(matcher_error)?;
+                    self.stage = Stage::Match;
+                }
+                Stage::Match => {
+                    if !self.matcher.poll(input, fuel).map_err(matcher_error)? {
+                        return Ok(false);
+                    }
+                    self.block = Some(Block::new(self.matcher.block().ok_or(Field)?.1)?);
+                    self.stage = Stage::Emit;
+                }
+                Stage::Emit => {
+                    let source = input.get(self.start..self.end).ok_or(Field)?;
+                    let last = self.end == input.len();
+                    let block = self.block.as_mut().ok_or(Field)?;
+                    if !block.poll(&mut self.out, source, last, &self.matcher, fuel)? {
+                        return Ok(false);
+                    }
+                    self.block = None;
+                    self.stage = Stage::Checksum;
+                }
+                Stage::Checksum => {
+                    let n = (self.end - self.start).min(*fuel as usize);
+                    let next = self.start + n;
+                    *fuel -= n as u64;
+                    self.crc = crc32(self.crc, input.get(self.start..next).ok_or(Field)?);
+                    self.start = next;
+                    if next == input.len() {
+                        self.out.align()?;
+                        self.out.put(self.crc, 32)?;
+                        self.out.put(next as u32, 32)?;
+                        self.stage = Stage::Done;
+                    } else if next == self.end {
+                        self.stage = Stage::Start;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn into_output(self) -> Option<KBytes> {
+        if matches!(self.stage, Stage::Done) {
+            self.out.finish().ok()
+        } else {
+            None
+        }
+    }
+}
