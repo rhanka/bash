@@ -182,15 +182,21 @@ ustar|POSIX tar archive|application/x-tar|\
 .xml|XML document|application/xml|\
 .svg|SVG image|image/svg+xml|\
 .js|JavaScript source|text/javascript|\
+.jsx|JavaScript JSX source|text/javascript|\
+.mjs|JavaScript module|text/javascript|\
+.cjs|CommonJS module|text/javascript|\
 .ts|TypeScript source|text/typescript|\
+.tsx|TypeScript JSX source|text/typescript|\
 .css|CSS stylesheet|text/css|\
 .rs|Rust source|text/x-rust|\
 .csv|CSV text|text/csv|\
 .md|Markdown document|text/markdown|\
+.markdown|Markdown document|text/markdown|\
 .json|JSON data|application/json|\
 .yaml|YAML data|text/yaml|\
 .yml|YAML data|text/yaml|\
 .sh|Bourne-Again shell script|text/x-shellscript|\
+.zsh|Zsh shell script|text/x-shellscript|\
 .bash|Bourne-Again shell script|text/x-shellscript";
 
 // Save the 16-byte header and the tar check at offset 257 from the first read.
