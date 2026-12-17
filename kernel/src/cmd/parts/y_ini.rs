@@ -96,6 +96,8 @@ struct Field {
     span: Span,
     quoted: bool,
     units: u64,
+    dotted: bool,
+    dots: u64,
 }
 
 impl Field {
@@ -104,7 +106,7 @@ impl Field {
         let quoted = bytes.len() >= 2 && matches!(bytes.first(), Some(b'"' | b'\''))
             && bytes.first() == bytes.last();
         if quoted { span.at += 1; span.end -= 1; }
-        Self { span, quoted, units: 0 }
+        Self { span, quoted, ..Self::default() }
     }
 
     // A dot ends a section component. Each completed component is interned
@@ -121,6 +123,10 @@ impl Field {
                 return Ok(Some(false));
             }
             let (ch, width) = character(tail, self.quoted, section);
+            if ch == '.' {
+                self.dotted = true;
+                if buf.last() != Some(&b'\\') { self.dots += 1; }
+            }
             self.units += ch.len_utf16() as u64;
             meter.string(self.units)?;
             buf.try_extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes())?;
@@ -139,6 +145,7 @@ impl Field {
 #[derive(Clone, Copy)]
 enum Part {
     Section,
+    Link(TextId),
     Key(bool),
     Value(TextId, bool),
 }
@@ -149,6 +156,9 @@ pub(crate) struct IniReader {
     header: Option<Row>,
     root: Option<ObjectId>,
     group: Value,
+    dotted: Option<ObjectId>,
+    paths: KVec<TextId>,
+    link: usize,
     depth: u64,
     pending: Option<Part>,
     field: Field,
@@ -159,6 +169,7 @@ impl IniReader {
     pub(crate) fn new(doc: &Doc<'_>) -> Self {
         Self {
             at: 0, row: Row::default(), header: None, root: None, group: Value::Null, depth: 1,
+            dotted: None, paths: KVec::new_in(doc.values.budget()), link: 0,
             pending: None, field: Field::default(), buf: KBytes::new_in(doc.values.budget()),
         }
     }
@@ -246,11 +257,27 @@ impl IniReader {
 
     fn finish(&mut self, part: Part, last: bool, input: &[u8], doc: &mut Doc<'_>) -> Result<()> {
         match part {
-            Part::Section => {
-                let Value::Object(group) = self.group else { return Err(MemError::Overflow.into()) };
-                self.depth += 1;
-                doc.meter.depth(self.depth)?;
+            Part::Section | Part::Link(_) => {
+                let Value::Object(mut group) = self.group else { return Err(MemError::Overflow.into()) };
                 let key = self.field.intern(&self.buf, doc)?;
+                self.depth += 1;
+                // Collect dotted sections by their full names. Attach them in first-seen
+                // order only after all direct members of each parent are in place.
+                if let Part::Link(path) = part {
+                    if last {
+                        let flat = self.dotted.ok_or(MemError::Overflow)?;
+                        let v = doc.values.object_get(flat, path).ok_or(MemError::Overflow)?;
+                        doc.values.try_set(group, key, v)?;
+                        self.pending = None;
+                        return Ok(());
+                    }
+                } else if self.field.dotted {
+                    self.depth += self.field.dots;
+                    if self.dotted.is_none() { self.dotted = Some(doc.values.try_object()?); }
+                    group = self.dotted.ok_or(MemError::Overflow)?;
+                    if doc.values.object_get(group, key).is_none() { self.paths.try_push(key)?; }
+                }
+                doc.meter.depth(self.depth)?;
                 self.group = match doc.values.object_get(group, key) {
                     Some(v @ Value::Object(_)) => v,
                     Some(v @ (Value::Bool(true) | Value::Array(_))) if last => v,
@@ -295,14 +322,24 @@ impl IniReader {
         mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>> {
         while !should_yield() {
             if let Some(part) = self.pending {
-                let section = matches!(part, Part::Section);
-                if let Some(last) = self.field.step(input, section, &mut self.buf, doc.meter)? {
+                let source = match part { Part::Link(path) => doc.values.text(path), _ => input };
+                let link = matches!(part, Part::Link(_));
+                if let Some(last) = self.field.step(source, link, &mut self.buf, doc.meter)? {
                     self.finish(part, last, input, doc)?;
                     self.buf.clear();
                 }
                 continue;
             }
             if self.at > input.len() {
+                if let Some(&path) = self.paths.get(self.link) {
+                    self.link += 1;
+                    self.group = Value::Object(self.root.ok_or(MemError::Overflow)?);
+                    self.depth = 1;
+                    self.field = Field::default();
+                    self.field.span.end = doc.values.text(path).len();
+                    self.pending = Some(Part::Link(path));
+                    continue;
+                }
                 return Ok(Some(self.root.map_or(Value::Null, Value::Object)));
             }
             doc.meter.charge(BYTE_CHUNK as u64)?;
@@ -681,7 +718,9 @@ mod tests {
     #[test]
     fn pinned_input() -> Test {
         replay(include_bytes!("../../../../test/cases/l15b3-s1/01-ini.case.json"),
-            include_bytes!("../../../../test/cases/l15b3-s1/01-ini.snap.json"), false)
+            include_bytes!("../../../../test/cases/l15b3-s1/01-ini.snap.json"), false)?;
+        replay(include_bytes!("../../../../test/cases/l15b3-s1/03-reader.case.json"),
+            include_bytes!("../../../../test/cases/l15b3-s1/03-reader.snap.json"), false)
     }
 
     #[test]
