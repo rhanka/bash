@@ -4,7 +4,6 @@ use crate::fiber::io;
 use core::mem::ManuallyDrop;
 use crate::fs::{Code, Kind, Stat};
 use crate::{limits, mem::MemError};
-use crate::util::bytes_in;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "du", kind: CommandKind::Standard, flags: &["-s", "-a", "-h", "-c", "--max-depth"], start,
@@ -16,7 +15,7 @@ const HELP: &str = "du - estimate file space usage\n\nUsage: du [OPTION]... [FIL
 const TRAVERSAL_WORK: usize = limits::I_TRAVERSAL_DEPTH + 1;
 
 struct Dir {
-    label: KBytes,
+    prefix: usize,
     children: KVec<(KBytes, Stat)>,
     pending: usize,
     built: usize,
@@ -53,38 +52,35 @@ impl Dir {
 }
 
 #[inline(never)]
-fn check(ctx: &CmdCtx<'_>, index: usize, n: u64) -> Result<(), Fail> {
+fn check(ctx: &CmdCtx<'_>, index: usize, n: u64) -> Result<(), MemError> {
     if n > ctx.limits().vals.get(index).copied().unwrap_or(0) {
-        return Err(MemError::Limit(limits::id_of_index(index)).into());
+        return Err(MemError::Limit(limits::id_of_index(index)));
     }
     Ok(())
 }
 
 impl Du {
-    // A completed subtree contributes exactly once, independently of visibility.
-    #[inline(never)]
-    fn fold(&mut self, ctx: &CmdCtx<'_>, bytes: u64, directory: bool) -> Result<(), Fail> {
-        let level = self.stack.len();
+    // A file adds to the current subtree, a completed directory to its parent.
+    fn fold(&mut self, ctx: &mut CmdCtx<'_>, size: u64, dir: bool) -> Result<(), Fail> {
         let sum = self.stack.last_mut().map_or(&mut self.total, |parent| &mut parent.sum);
-        *sum = sum.saturating_add(bytes);
-        let show = if directory {
-            level as i64 <= self.depth && (level == 0 || !self.summary)
-        } else {
-            !self.summary && (level == 0 || self.all)
-        };
-        if show { self.emit(ctx, bytes)?; }
+        *sum = sum.saturating_add(size);
+        let show = if dir { self.stack.len() as i64 <= self.depth } else { !self.summary };
+        if show && (self.stack.is_empty() || (!self.summary && (dir || self.all))) {
+            self.emit(ctx, size)?;
+        }
         Ok(())
     }
 
-    #[inline(never)]
-    fn visit(&mut self, ctx: &mut CmdCtx<'_>, kind: Kind, size: u64) -> Result<(), Fail> {
-        if kind == Kind::Dir {
-            io::charge_resolve(ctx, &self.label)?;
-            self.access = Some(VfsAccess::read_dir(ctx, &self.label, true)?);
-            Ok(())
-        } else {
-            self.fold(ctx, size, false)
-        }
+    // VfsAccess normalizes the request independently of the displayed label.
+    fn visit(&mut self, ctx: &mut CmdCtx<'_>, kind: Option<Kind>, size: u64) -> Result<(), Fail> {
+        let path = &self.label;
+        io::charge_resolve(ctx, path)?;
+        self.access = Some(match kind {
+            None => VfsAccess::stat(ctx, path, false)?,
+            Some(Kind::Dir) => VfsAccess::read_dir(ctx, path, true)?,
+            _ => return self.fold(ctx, size, false),
+        });
+        Ok(())
     }
 }
 
@@ -123,7 +119,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 }
 
 impl Du {
-    fn emit(&mut self, ctx: &CmdCtx<'_>, size: u64) -> Result<(), Fail> {
+    fn emit(&mut self, ctx: &mut CmdCtx<'_>, size: u64) -> Result<(), Fail> {
         let mut buf = [0; 20];
         let mut tail = [b'.', b'0', 0, b'\t'];
         let mut n = size;
@@ -142,7 +138,7 @@ impl Du {
         let digits = support::fmt_u64(n, &mut buf);
         let suffix: &[u8] = if tail[2] == 0 { b"\t" } else { &tail };
         let len = digits.len() + suffix.len() + self.label.len() + 1;
-        ctx.fiber.charge_work((len as u64).div_ceil(crate::fiber::BYTE_CHUNK as u64))?;
+        io::charge_path(ctx, len)?;
         support::check_out_len(ctx, "du", self.out.len().saturating_add(len as u64))?;
         for part in [digits, suffix, &self.label, b"\n"] { self.out.try_append(part)?; }
         Ok(())
@@ -167,13 +163,12 @@ impl CmdFrame for Frame {
         du.label.release();
         du.errors.release();
         du.out.release();
-        for dir in &mut du.stack { dir.label.release(); dir.children.release(); }
+        for dir in &mut du.stack { dir.children.release(); }
         du.stack.release();
     }
 }
 
 impl Du {
-    #[inline(never)]
     fn run(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         while let Some(arg) = self.args.get(self.scan) {
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
@@ -222,17 +217,17 @@ impl Du {
                 };
                 self.access = None;
                 match result {
-                    Ok(VfsReply::Info(s)) => self.visit(ctx, s.kind, s.size)?,
+                    Ok(VfsReply::Info(s)) => self.visit(ctx, Some(s.kind), s.size)?,
                     Ok(VfsReply::EntriesPlus(children)) => {
                         self.entries = self.entries.saturating_add(children.len() as u64);
                         check(ctx, limits::I_TRAVERSAL_ENTRIES, self.entries)?;
                         if !children.is_empty() {
                             check(ctx, limits::I_TRAVERSAL_DEPTH, self.stack.len() as u64 + 1)?;
                         }
-                        let b = ctx.live_budget();
+                        if self.label.as_slice() == b"." { self.label.clear(); }
                         self.stack.try_reserve(1)?;
                         self.stack.try_push(ManuallyDrop::new(Dir {
-                            label: core::mem::replace(&mut self.label, KBytes::new_in(b)),
+                            prefix: self.label.len(),
                             pending: children.len() / 2, built: 0, children, sum: 0,
                         }))?;
                     }
@@ -268,41 +263,35 @@ impl Du {
                 if !dir.children.is_empty() {
                     let (name, stat) = dir.children.swap_remove(0);
                     dir.sift(0);
-                    self.label.clear();
-                    if dir.label.as_slice() != b"." {
-                        self.label.try_extend_from_slice(&dir.label)?;
-                        self.label.try_push(b'/')?;
-                    }
+                    self.label.truncate(dir.prefix);
+                    if dir.prefix != 0 { self.label.try_push(b'/')?; }
                     self.label.try_extend_from_slice(bare(&name))?;
-                    self.visit(ctx, stat.kind, stat.size)?;
+                    self.visit(ctx, Some(stat.kind), stat.size)?;
                 } else if let Some(done) = self.stack.pop() {
                     let done = ManuallyDrop::into_inner(done);
-                    self.label = done.label;
+                    self.label.truncate(done.prefix);
+                    if done.prefix == 0 { self.label.try_push(b'.')?; }
                     self.fold(ctx, done.sum, true)?;
                 }
                 continue;
             }
             if self.next >= self.roots.max(1) { break; }
-            let path = self.args.get_mut(self.next).filter(|_| self.roots != 0);
-            self.label = match path {
-                Some(word) => core::mem::replace(word, KBytes::new_in(ctx.live_budget())),
-                None => bytes_in(b".", ctx.live_budget())?,
-            };
-            io::charge_resolve(ctx, &self.label)?;
-            self.access = Some(VfsAccess::stat(ctx, &self.label, false)?);
+            let path = self.args.get(self.next).filter(|_| self.roots != 0);
+            self.label.clear();
+            self.label.try_extend_from_slice(path.map_or(&b"."[..], |arg| arg.as_slice()))?;
+            self.visit(ctx, None, 0)?;
             self.next += 1;
         }
         if self.count {
             self.count = false;
-            self.label = bytes_in(b"total", ctx.live_budget())?;
+            self.label.clear();
+            self.label.try_extend_from_slice(b"total")?;
             self.emit(ctx, self.total)?;
         }
-        match support::flush_chunks(ctx, &self.out, &mut self.written)? {
-            CmdPoll::Done(_) if !self.errors.is_empty() => {
-                support::write_stderr_parts(ctx, &[&self.errors])?;
-                Ok(CmdPoll::Done(1))
-            }
-            p => Ok(p),
+        if !matches!(support::flush_chunks(ctx, &self.out, &mut self.written)?, CmdPoll::Done(_)) {
+            return Ok(CmdPoll::Yield);
         }
+        if !self.errors.is_empty() { support::write_stderr_parts(ctx, &[&self.errors])?; }
+        Ok(CmdPoll::Done(i32::from(!self.errors.is_empty())))
     }
 }
