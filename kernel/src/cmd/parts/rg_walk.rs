@@ -164,8 +164,9 @@ pub struct Walk {
     current: Option<Candidate>,
     ignores: KVec<Rules>,
     cwd_pending: u8,
-    cwd_count: usize,
-    cwd_prefix: Option<usize>,
+    ancestor: usize,
+    cwd_bases: KVec<usize>,
+    logical: KBytes,
     globs: Rules,
     work: Work,
     entries_left: u64,
@@ -178,7 +179,8 @@ impl Walk {
         Self {
             stage: Stage::Globs(0), pending: None, stack: KVec::new_in(b),
             files: Paths::new(b), visited: KMap::new_in(b), root: 0, prefix: 0, current: None,
-            cwd_pending: 0, cwd_count: 0, cwd_prefix: None,
+            cwd_pending: 3, ancestor: ctx.cwd().len(), cwd_bases: KVec::new_in(b),
+            logical: KBytes::new_in(b),
             ignores: KVec::new_in(b), globs: Rules::new(Source::Glob, b),
             work: Work::new(ctx.limits()),
             entries_left: ctx.limits().vals[I_TRAVERSAL_ENTRIES],
@@ -211,15 +213,6 @@ impl Walk {
         if read.len() > BLOCK { return Err(Fail::Work); }
         let display = if raw == b"." { &b""[..] } else { raw };
         self.prefix = display.len() + usize::from(!display.is_empty() && !display.ends_with(b"/"));
-        // Match cwd rules against the operand spelling before resolving links.
-        let cwd = ctx.cwd().strip_suffix(b"/").unwrap_or(ctx.cwd());
-        self.cwd_prefix = if read.as_slice() == ctx.cwd() {
-            Some(self.prefix)
-        } else if read.strip_prefix(cwd).is_some_and(|p| p.starts_with(b"/")) {
-            Some(if raw.starts_with(b"/") { cwd.len() + 1 } else { usize::from(raw.starts_with(b"./")) * 2 })
-        } else {
-            None
-        };
         // Explicit operands follow links. Only discovered links require -L.
         self.pending = Some((Request::Stat, VfsAccess::stat(ctx, &read, true)?));
         self.current = Some(Candidate {
@@ -329,23 +322,29 @@ impl Walk {
         dir.add(ctx, name, kind, opts)
     }
 
-    fn load(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+    fn load(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let (base, pending) = match self.stack.last_mut() {
             Some(dir) => {
-                if self.cwd_count != 0 && dir.path.explicit && dir.path.read.as_slice() == ctx.cwd() {
-                    return Ok(());
-                }
+                // The current directory was filtered before listing its children.
+                // Do not charge its files twice when walking back down the cwd chain.
+                if dir.rules == 0 || (self.cwd_bases.contains(&self.logical.len())
+                    && ctx.cwd().starts_with(&self.logical)) { return Ok(()); }
                 (dir.path.read.as_slice(), &mut dir.rules)
             }
             None => {
-                self.cwd_count = self.ignores.len();
-                (ctx.cwd(), &mut self.cwd_pending)
+                let cwd = ctx.cwd().get(..self.ancestor).ok_or(Fail::Work)?;
+                if self.cwd_pending == 0 {
+                    if self.ancestor <= 1 { return Ok(()); }
+                    self.ancestor = cwd.iter().rposition(|&b| b == b'/').ok_or(Fail::Work)?.max(1);
+                    self.cwd_pending = 3;
+                }
+                (cwd.get(..self.ancestor).ok_or(Fail::Work)?, &mut self.cwd_pending)
             }
         };
-        if *pending == 0 { return Ok(()); }
         let name: &[u8] = if *pending & 1 != 0 { b".gitignore" } else { b".ignore" };
         *pending &= *pending - 1;
         let path = join(base, name, ctx.live_budget())?;
+        ctx.charge_work(path.len() as u64)?;
         self.pending = Some((Request::Ignore, VfsAccess::read_all_metered(ctx, &path, self.input_left)?));
         Ok(())
     }
@@ -420,6 +419,7 @@ impl Walk {
             (Request::Ignore, Ok(VfsReply::Bytes(data))) => {
                 self.input_left = self.input_left.checked_sub(data.len()).ok_or(Fail::Input)?;
                 // Negation can undo an exclusion only within the same ignore file.
+                if self.stack.is_empty() { self.cwd_bases.try_push(self.ancestor)?; }
                 self.ignores.try_push(Rules::new(Source::Ignore, ctx.live_budget()))?;
                 self.stage = Stage::Lines(data, 0);
             }
@@ -434,19 +434,27 @@ impl Walk {
         let path = self.current.as_ref().ok_or(Fail::Work)?;
         let dir = info.filter(|s| s.kind == Kind::Dir);
         if let Some(rules) = self.ignores.get(index) {
+            // Normalize dots before matching but retain link names, unlike the read path.
+            if index == 0 && cursor.is_none() && !self.cwd_bases.is_empty() {
+                ctx.charge_work((ctx.cwd().len() + path.display.len()) as u64)?;
+                let absolute = ctx.vfs().resolve(ctx.cwd(), &path.display).map_err(|_| MemError::Ceiling)?;
+                if absolute.len() > BLOCK { return Err(Fail::Work); }
+                self.logical.clear();
+                self.logical.try_extend_from_slice(&absolute)?;
+            }
             // Explicit directory operands start a descent even if the directory
             // itself is ignored. Cwd rules still apply to the displayed files.
             if let Some(stat) = dir.filter(|_| path.explicit) { return self.enter(ctx, opts, stat); }
-            let start = if index < self.cwd_count {
-                let Some(offset) = self.cwd_prefix else {
-                    self.stage = Stage::Filter(self.cwd_count, None, info);
+            let relative = if let Some(&end) = self.cwd_bases.get(index) {
+                let base = ctx.cwd().get(..end).ok_or(Fail::Work)?;
+                let Some(tail) = self.logical.strip_prefix(base) else {
+                    self.stage = Stage::Filter(index + 1, None, info);
                     return Ok(());
                 };
-                offset
+                tail.strip_prefix(b"/").unwrap_or(tail)
             } else {
-                self.prefix
+                path.display.get(self.prefix..).ok_or(Fail::Work)?
             };
-            let relative = path.display.get(start..).ok_or(Fail::Work)?;
             let mut cursor = cursor.unwrap_or_else(|| rules.start());
             match rules.poll(ctx, &mut cursor, relative, dir.is_some(), &mut self.work)? {
                 Poll::Pending => self.stage = Stage::Filter(index, Some(cursor), info),
@@ -486,8 +494,7 @@ impl Walk {
                     if let Some(&loc) = opts.globs.get(i) {
                         self.globs.push(opts.value(loc), 0, &mut |n| ctx.charge_work(n).map_err(|_| ()))?;
                         self.stage = Stage::Globs(i + 1);
-                    } else if !opts.roots().is_empty() && !opts.flags.no_ignore {
-                        self.cwd_pending = 3;
+                    } else if !opts.flags.no_ignore {
                         self.stage = Stage::Load;
                     }
                 }
@@ -585,13 +592,18 @@ mod tests {
 
     fn probe(args: &str, overrides: &[(&str, u64)], setup: impl FnOnce(&Vfs) -> Check,
              show_read: bool) -> Check<Fiber> {
+        probe_at(b"/src", args, overrides, setup, show_read)
+    }
+
+    fn probe_at(cwd: &[u8], args: &str, overrides: &[(&str, u64)], setup: impl FnOnce(&Vfs) -> Check,
+                show_read: bool) -> Check<Fiber> {
         let ceiling = 1 << 30;
         crate::mem::testing::reset(ceiling);
         let b = Budget::root(LimitId::HEADROOM, ceiling).map_err(|_| "budget")?;
         let v = Vfs::create(1 << 20, LimitId(30)).map_err(|_| "vfs")?;
-        v.op(Op::Mkdir { path: b"/src", recursive: true, mode: None }).map_err(|_| "cwd")?;
+        v.op(Op::Mkdir { path: cwd, recursive: true, mode: None }).map_err(|_| "cwd")?;
         setup(&v)?;
-        let cfg = Config { profile: 1, overrides, grants: G_HOST_FS, cwd: Some(b"/src"), ..Config::default() };
+        let cfg = Config { profile: 1, overrides, grants: G_HOST_FS, cwd: Some(cwd), ..Config::default() };
         let sh = Shell::create(KRc::try_new_in(v, &b).map_err(|_| "root")?, &cfg, ceiling)
             .map_err(|_| "shell")?;
         let mut f = Fiber::spawn(KRc::try_new_in(sh, &b).map_err(|_| "rc")?, None,
@@ -699,6 +711,31 @@ mod tests {
             }
             if outputs.next().is_some() { return Err("missing probe"); }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn recorded_ancestor_scopes() -> Check {
+        let case = include_str!("../../../../test/cases/l16d-s3/17-ancestors.case.json");
+        let snap = include_str!("../../../../test/cases/l16d-s3/17-ancestors.snap.json");
+        let setup = |v: &Vfs| {
+            for path in ["/src/sub/deep/n", "/src/sub/deep/mask", "/src/side", "/other/sub"] {
+                v.op(Op::Mkdir { path: path.as_bytes(), recursive: true, mode: None }).map_err(|_| "dir")?;
+            }
+            for line in case.lines().filter_map(|s| s.trim().strip_prefix("\"/")) {
+                let (name, data) = line.split_once("\": \"").ok_or("file")?;
+                let data = data.trim_end_matches(',').strip_suffix('"').ok_or("content")?;
+                write(v, (String::from("/") + name).as_bytes(), data.replace("\\n", "\n").as_bytes())?;
+            }
+            Ok(())
+        };
+        let mut outputs = snap.lines().filter_map(|s| s.trim().strip_prefix("\"stdout\": \""));
+        for script in case.lines().filter_map(|s| s.trim().strip_prefix("\"script\": \"rg --files")) {
+            let args = script.strip_suffix('"').ok_or("script")?;
+            let expected = outputs.next().and_then(|s| s.strip_suffix('"')).ok_or("stdout")?;
+            finish(probe_at(b"/src/sub/deep", args, &[], setup, false)?, expected.replace("\\n", "\n").as_bytes())?;
+        }
+        if outputs.next().is_some() { return Err("missing probe"); }
         Ok(())
     }
 

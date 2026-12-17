@@ -1,0 +1,212 @@
+{
+  "case": "l16d-s3/17-ancestors",
+  "caseHash": "a03f667296912966c1110afa9d238943fef3ceceda31f16954b8aecad37dd777",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "keep.js\nkeep.log\nn/at.txt\nn/parent.txt\nn/root.txt\nn/v.ts\nnested.txt\nv.ts\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "keep.js\nkeep.log\nn/at.txt\nn/parent.txt\nn/root.txt\nn/v.ts\nnested.txt\nv.ts\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "./keep.js\n./keep.log\n./n/at.txt\n./n/parent.txt\n./n/root.txt\n./n/v.ts\n./nested.txt\n./v.ts\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "keep.js\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "../../side/keep.js\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/src/side/keep.js\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/src/sub/deep/keep.js\n/src/sub/deep/keep.log\n/src/sub/deep/n/at.txt\n/src/sub/deep/n/parent.txt\n/src/sub/deep/n/root.txt\n/src/sub/deep/n/v.ts\n/src/sub/deep/nested.txt\n/src/sub/deep/v.ts\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "n/at.txt\nn/parent.txt\nn/root.txt\nn/v.ts\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "n/nested.txt\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/other/sub/t.js\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/other/sub/t.js\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/other/sub/nested.txt\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "../deep/keep.js\n../deep/keep.log\n../deep/n/at.txt\n../deep/n/parent.txt\n../deep/n/root.txt\n../deep/n/v.ts\n../deep/nested.txt\n../deep/v.ts\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/src/side/keep.js\n/src/sub/deep/keep.js\n/src/sub/deep/keep.log\n/src/sub/deep/n/at.txt\n/src/sub/deep/n/parent.txt\n/src/sub/deep/n/root.txt\n/src/sub/deep/n/v.ts\n/src/sub/deep/nested.txt\n/src/sub/deep/v.ts\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "at.txt\ndrop.js\ndrop.log\nkeep.js\nkeep.log\nlocal.txt\nmask/x\nn/at.txt\nn/drop.js\nn/nested.txt\nn/parent.txt\nn/root.txt\nn/v.ts\nnested.txt\nparent.txt\nroot.txt\nv.ts\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "drop.js\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/other/sub/t.js\nkeep.js\nkeep.log\nn/at.txt\nn/parent.txt\nn/root.txt\nn/v.ts\nnested.txt\nv.ts\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}
