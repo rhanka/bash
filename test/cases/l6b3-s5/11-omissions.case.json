@@ -1,0 +1,1 @@
+{"id":"l6b3-s5/11-omissions","title":"11 omissions","env":{"TZ":"UTC"},"steps":[{"replaceEnv":true,"script":"command -v sqlite3 xan html-to-markdown"},{"replaceEnv":true,"script":"sqlite3 --help | head -n 3"},{"replaceEnv":true,"script":"xan --help | head -n 3"},{"replaceEnv":true,"script":"html-to-markdown --help | head -n 3"}]}

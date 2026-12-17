@@ -1,0 +1,44 @@
+{
+  "case": "l6b3-s5/11-omissions",
+  "caseHash": "9d8db2d42aa8dfc12c54012fcc1f2bfc12274f4010900590fdc61288216c44d0",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/usr/bin/sqlite3\n/usr/bin/xan\n/usr/bin/html-to-markdown\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "sqlite3 - SQLite database CLI\n\nUsage: sqlite3 [OPTIONS] DATABASE [SQL]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "xan - CSV toolkit for data manipulation\n\nUsage: xan <COMMAND> [OPTIONS] [FILE]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "html-to-markdown - convert HTML to Markdown (BashEnv extension)\n\nUsage: html-to-markdown [OPTION]... [FILE]\n"
+    }
+  ]
+}
