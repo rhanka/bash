@@ -117,4 +117,82 @@ impl Builder {
         self.merges += 1;
         self.sift(0)
     }
+
+    /// Spend one fuel unit per merge, then one for the bounded table pass.
+    /// False yields with untouched output. None indicates an invalid request
+    /// or frequency overflow and is terminal. Codes are *not* bit reversed.
+    pub fn poll(&mut self, fuel: &mut u64, lengths: &mut [u8], codes: &mut [u16]) -> Option<bool> {
+        if lengths.len() != self.size || codes.len() != self.size {
+            return None;
+        }
+        while *fuel != 0 {
+            *fuel -= 1;
+            if self.active == 1 {
+                self.assign(lengths, codes)?;
+                return Some(true);
+            }
+            self.merge()?;
+        }
+        Some(false)
+    }
+
+    fn assign(&self, lengths: &mut [u8], codes: &mut [u16]) -> Option<()> {
+        let pairs = self.children.get(..self.merges)?;
+        let mut widths = [0u8; 2 * MAX - 1];
+        let mut counts = [0u16; 16];
+        let mut excess = 0;
+        // Parents follow children in merge order. Every internal node at
+        // or below the cutoff needs one additional slot at the limit.
+        for (index, pair) in pairs.iter().enumerate().rev() {
+            let parent = *widths.get(self.size + index)?;
+            excess += usize::from(parent == self.limit);
+            let bits = (parent + 1).min(self.limit);
+            for &child in pair {
+                let id = usize::from(child);
+                *widths.get_mut(id)? = bits;
+                if id < self.size {
+                    *counts.get_mut(usize::from(bits))? += 1;
+                }
+            }
+        }
+        if excess != 0 {
+            let limit = usize::from(self.limit);
+            // Split a shorter leaf and retire a capped leaf. This preserves
+            // the number of symbols and frees exactly one limit-width slot.
+            for _ in 0..excess {
+                let at = counts.get(..limit)?.iter().rposition(|&n| n != 0)?;
+                *counts.get_mut(at)? -= 1;
+                *counts.get_mut(at + 1)? += 2;
+                let capped = counts.get_mut(limit)?;
+                *capped = capped.checked_sub(1)?;
+            }
+            // Extraction order is nondecreasing in weight. Give the least
+            // frequent leaves the longest widths in the corrected histogram.
+            let mut remaining = counts;
+            let mut bits = limit;
+            for &child in pairs.iter().flatten() {
+                if usize::from(child) < self.size {
+                    while *remaining.get(bits)? == 0 {
+                        bits = bits.checked_sub(1)?;
+                    }
+                    *remaining.get_mut(bits)? -= 1;
+                    *widths.get_mut(usize::from(child))? = bits as u8;
+                }
+            }
+        }
+        // Replace counts with the first canonical code for each width.
+        let mut first = 0;
+        for count in counts.iter_mut().skip(1) {
+            let next = (first + *count) << 1;
+            *count = first;
+            first = next;
+        }
+        lengths.copy_from_slice(widths.get(..self.size)?);
+        for (&bits, code) in lengths.iter().zip(codes) {
+            let next = counts.get_mut(usize::from(bits))?;
+            *code = *next;
+            *next += u16::from(bits != 0);
+        }
+        Some(())
+    }
 }
