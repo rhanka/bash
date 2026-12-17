@@ -1,0 +1,1 @@
+{"id":"l16a1-s7/90-tar-flags","title":"90 tar flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"tar -c -r -u -x -t -f -a -z -j -J --zstd -v -O -k -m -C -p -P -T -X --strip --exclude --wildcards --help | head -c 0"}]}

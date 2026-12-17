@@ -1,0 +1,52 @@
+{
+  "id": "l9c-s2/26-option-values",
+  "title": "UTF-16 option width and leading whitespace in separate lengths",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/s": "xy\u0000hello"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "strings -tá s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -e字 s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -t𝄞 s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -e𝄞 s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -n '\u00a02' s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -n ' \ufeff\u3000+2x' s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -n '\u00852' s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -n '\u200b2' s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings '-n\u00a02' s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -n '\u3000-1' s"
+    }
+  ]
+}
