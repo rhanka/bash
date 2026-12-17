@@ -241,6 +241,17 @@ impl CompiledRegex {
         })
     }
 
+    /// rg uses two word boundaries where grep checks the outside bytes.
+    /// Keep both assertions inside the VM so alternatives can still compete.
+    pub(crate) fn use_word_boundaries(&mut self) {
+        use parser::AssertKind::{NextNotWord, PrevNotWord, WordBound};
+        for inst in self.insts.as_mut_slice() {
+            if matches!(inst, compiler::Inst::Assert(PrevNotWord | NextNotWord)) {
+                *inst = compiler::Inst::Assert(WordBound);
+            }
+        }
+    }
+
     pub fn capture_count(&self) -> usize {
         self.groups as usize
     }

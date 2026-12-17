@@ -29,7 +29,11 @@ impl Policy {
         let next = input.get(end);
         let word = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
         let edge = |c: Option<&u8>| c.is_none() || (self.multiline && c == Some(&b'\n'));
-        (!self.whole_word || !(prev.is_some_and(word) || next.is_some_and(word)))
+        let boundary = |i: usize| {
+            i.checked_sub(1).and_then(|j| input.get(j)).is_some_and(word)
+                != input.get(i).is_some_and(word)
+        };
+        (!self.whole_word || (boundary(start) && boundary(end)))
             && (!self.whole_line || (edge(prev) && edge(next)))
     }
 }
@@ -68,12 +72,13 @@ impl Matcher {
                 line_regexp: p.whole_line, ..RegexFlags::default()
             };
             let mode = RegexMode::Extended;
-            let re = match CompiledRegex::compile(pat, mode, flags, CompileLimits::default(), b) {
+            let mut re = match CompiledRegex::compile(pat, mode, flags, CompileLimits::default(), b) {
                 Ok(re) => re,
                 Err(RegexError::Syntax(_)) => return Ok(false),
                 Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
                 Err(RegexError::CompileCap(_)) => return Err(Fail::Work),
             };
+            if p.whole_word { re.use_word_boundaries(); }
             Pattern::Regex(re)
         };
         self.patterns.try_push(pattern)?;
@@ -598,6 +603,29 @@ mod tests {
         let hits = scan(ctx, &mut greedy, &input)?;
         if hits.capture(0, 1) != Some(Span { start: 0, end: WINDOW - 1 }) { return Err(Fail::Input); }
         if &*replace(ctx, &hits, &input, b"$1")? != &*input { return Err(Fail::Output); }
+        Ok(())
+    }
+
+    #[test]
+    fn word_edges_include_punctuation_and_retry_alternatives() -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        for (pat, fixed, input, start, end) in [
+            (b".foo".as_slice(), false, b".foo xfoo".as_slice(), 5, 9),
+            (b"foo.", false, b"foo. fooa", 5, 9),
+            (b"-foo", false, b"-foo- x-foo-", 7, 11),
+            (b"-foo", true, b"-foo- x-foo-", 7, 11),
+            (b"foo|foobar", false, b"foobar", 0, 6),
+            (b"foo.?", false, b"foo.", 0, 3),
+        ] {
+            let policy = Policy { whole_word: true, fixed, ..Policy::default() };
+            let mut m = Matcher::new(policy, ctx.live_budget());
+            if !m.push(ctx, pat)? { return Err(Fail::Input); }
+            let hits = scan(ctx, &mut m, input)?;
+            if hits.len() != 1 || hits.span(0) != Some(Span { start, end }) {
+                return Err(Fail::Input);
+            }
+        }
         Ok(())
     }
 
