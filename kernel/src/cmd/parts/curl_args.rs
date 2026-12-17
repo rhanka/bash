@@ -202,7 +202,11 @@ impl Scanner {
                     _ => return Ok(Step::Invalid((i, start))),
                 };
                 // A trailing -X or -o still reaches the ordinary missing URL check (08).
-                if loc.0 >= opts.args.len() { return Ok(Step::End); }
+                if loc.0 >= opts.args.len() {
+                    self.word = opts.args.len();
+                    self.offset = 0;
+                    return Ok(Step::End);
+                }
                 match action {
                     Argument::Request => opts.request = Some(loc),
                     Argument::Output(out) => opts.output(out, cap)?,
@@ -227,5 +231,122 @@ impl Scanner {
             self.offset = end;
         }
         Ok(Step::More)
+    }
+}
+
+/// Keep the scanner and options together across yields. Only Ready permits N6 to start.
+pub enum Scan { Ready, Yield, Exit(i32) }
+
+impl Scanner {
+    fn numeric(&mut self, opts: &mut Options) {
+        let Some((loc, kind, scan)) = &mut self.number else { return };
+        let raw = opts.value(*loc);
+        for _ in 0..BYTE_CHUNK {
+            let Some(parsed) = scan.step(raw) else { continue };
+            if let Some(n) = parsed.filter(|n| n.is_finite() && *n >= 0.0) {
+                match kind {
+                    Number::Redirects => opts.max_redirects = Some(n as u32),
+                    Number::Total => opts.max_time_ms = Some((n * 1000.0) as u32),
+                    Number::Connect => opts.connect_timeout_ms = Some((n * 1000.0) as u32),
+                }
+            }
+            self.number = None;
+            break;
+        }
+    }
+
+    /// Add the default scheme only to the final operand. Leave explicit schemes
+    /// for the policy layer, including unsupported ones. A host:port needs https.
+    fn url(&mut self, opts: &mut Options, i: usize, cap: u64) -> Result<bool, Fail> {
+        let arg = opts.args.get_mut(i).ok_or(Fail::Arguments)?;
+        if !self.copying {
+            let tail = arg.get(self.offset..).ok_or(Fail::Arguments)?;
+            let chunk = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+            let n = chunk.iter().take_while(|b| b.is_ascii_alphanumeric()
+                || matches!(b, b'+' | b'-' | b'.')).count();
+            self.offset += n;
+            if n == chunk.len() && self.offset < arg.len() { return Ok(false); }
+            let scheme = self.offset > 0 && arg.first().is_some_and(u8::is_ascii_alphabetic)
+                && arg.get(self.offset..).is_some_and(|s| s.starts_with(b"://"));
+            let prefix = if scheme { &b""[..] } else { &b"https://"[..] };
+            let len = arg.len().checked_add(prefix.len()).ok_or(Fail::StringLength)?;
+            if len as u64 > cap { return Err(Fail::StringLength); }
+            if scheme {
+                core::mem::swap(&mut opts.url, arg);
+                return Ok(true);
+            }
+            opts.url.try_reserve_exact(len)?;
+            opts.url.try_extend_from_slice(prefix)?;
+            self.copying = true;
+            self.offset = 0;
+            return Ok(false);
+        }
+        let tail = arg.get(self.offset..).ok_or(Fail::Arguments)?;
+        let chunk = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+        opts.url.try_extend_from_slice(chunk)?;
+        self.offset += chunk.len();
+        Ok(self.offset == arg.len())
+    }
+
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options) -> Result<Scan, Fail> {
+        while !ctx.should_yield() {
+            ctx.charge_work(1)?;
+            if let Some(report) = &self.report {
+                let help = matches!(report, Report::Help);
+                let bytes = match report {
+                    Report::Help => HELP.as_bytes(),
+                    Report::Unknown(i) => opts.value((*i, 0)),
+                };
+                if self.offset == 0 {
+                    let prefix = b"curl: unrecognized option '";
+                    let extra = if help { 0 } else { prefix.len() + 2 };
+                    if !ctx.fiber.out_len_ok(bytes.len() as u64 + extra as u64) { return Err(Fail::Output); }
+                    if !help { ctx.stderr(prefix)?; }
+                }
+                let tail = bytes.get(self.offset..).ok_or(Fail::Arguments)?;
+                let chunk = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+                if help {
+                    let line = chunk.split_inclusive(|&b| b == b'\n').next().ok_or(Fail::Output)?;
+                    ctx.stdout(line)?;
+                    self.offset += line.len();
+                    if self.offset == bytes.len() { return Ok(Scan::Exit(0)); }
+                } else {
+                    ctx.stderr(chunk)?;
+                    self.offset += chunk.len();
+                    if self.offset == bytes.len() {
+                        ctx.stderr(b"'\n")?;
+                        return Ok(Scan::Exit(1));
+                    }
+                }
+                continue;
+            }
+            if self.number.is_some() {
+                self.numeric(opts);
+                continue;
+            }
+            let diagnostic = match self.step(opts, ctx.limits().vals[I_ARRAY_ELEMENTS])? {
+                Step::More => continue,
+                Step::End => {
+                    if let Some(i) = self.last_url.filter(|&i| !opts.value((i, 0)).is_empty()) {
+                        if self.url(opts, i, ctx.limits().vals[I_STRING_LENGTH])? {
+                            return Ok(Scan::Ready);
+                        }
+                        continue;
+                    }
+                    if !opts.diagnostics() { return Ok(Scan::Exit(2)); }
+                    support::usage_error(ctx, "curl", b"no URL specified", 2)?
+                }
+                Step::Invalid(_) if !opts.diagnostics() => return Ok(Scan::Exit(1)),
+                Step::Invalid((i, 0)) if opts.value((i, 0)).len() > BYTE_CHUNK => {
+                    self.report = Some(Report::Unknown(i));
+                    continue;
+                }
+                Step::Invalid(loc @ (_, 0)) => support::unknown_option(ctx, "curl", opts.value(loc))?,
+                Step::Invalid(loc) => support::invalid_bundle_opt(ctx, "curl", opts.value(loc))?,
+            };
+            if let CmdPoll::Done(code) = diagnostic { return Ok(Scan::Exit(code)); }
+            return Ok(Scan::Yield);
+        }
+        Ok(Scan::Yield)
     }
 }
