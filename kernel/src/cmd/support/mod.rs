@@ -11,6 +11,7 @@ pub(crate) mod fields;
 pub(crate) mod cut_ops;
 pub(crate) mod date_parse;
 pub(crate) mod fs_err;
+pub(crate) mod hashsum_line;
 mod inputs;
 pub(crate) mod lines;
 pub(crate) mod mode_fmt;
