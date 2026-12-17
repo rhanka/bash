@@ -221,6 +221,29 @@ FWS|Adobe Flash|application/x-shockwave-flash|\
 ^m|Matroska data|video/matroska|\
 ^d|DCM data|application/dicom|\
 ^t|MPEG transport stream|video/mp2t|\
+?qt|ISO Media, Apple QuickTime movie|video/quicktime|\
+?av|AVIF image|image/avif|\
+?ic|HEIC image|image/heic|\
+?vc|HEIC image|image/heic-sequence|\
+?mi|HEIC image|image/heif|\
+?ms|HEIC image|image/heif-sequence|\
+?cr|X CANON CR3 image data|image/x-canon-cr3|\
+?M4|MPEG-4 audio|audio/x-m4a|\
+?MV|MPEG-4 video|video/x-m4v|\
+?mp|MP4 audio|audio/mp4|\
+?mv|MP4 video|video/mp4|\
+?3g|3GPP multimedia|video/3gpp|\
+?32|3GPP2 multimedia|video/3gpp2|\
+?is|ISO Media, MPEG-4|video/mp4|\
+?j2|JP2 image data|image/jp2|\
+?jx|JPX image data|image/jpx|\
+?jm|JPM image data|image/jpm|\
+?mj|MJ2 image data|image/mj2|\
+?c2|X CANON CR2 image data|image/x-canon-cr2|\
+?ti|TIFF image data|image/tiff|\
+?m1|MPEG video|video/MP1S|\
+?m2|MPEG video|video/MP2P|\
+?mg|MPEG video|video/mpeg|\
 A|AAC audio|audio/aac|\
 @AVI|RIFF (little-endian) data, AVI|video/vnd.avi|\
 @WAVE|RIFF (little-endian) data, WAVE audio|audio/wav|\
@@ -364,6 +387,53 @@ impl Scan {
     }
 }
 
+// Select the matching ? row for containers that share a signature.
+fn container(scan: &Scan) -> Option<&'static [u8; 2]> {
+    let d = &scan.head;
+    let atom = d.get(4..8)?;
+    if atom == b"ftyp" && d[8] & 0x60 != 0 {
+        return Some(match d.get(8..12)? {
+            b"avif" | b"avis" => b"av",
+            b"heic" | b"heix" => b"ic",
+            b"hevc" | b"hevx" => b"vc",
+            b"mif1" => b"mi", b"msf1" => b"ms",
+            b"crx " | b"crx\0" => b"cr",
+            b"qt  " | b"qt \0" => b"qt",
+            b"M4A " | b"M4A\0" => b"M4",
+            b"M4V " | b"M4V\0" | b"M4VH" | b"M4VP" => b"MV",
+            [b'F', b'4', b'A' | b'B', 0 | 32] | [b'M', b'4', b'B', 0 | 32] => b"mp",
+            [b'F', b'4', b'V' | b'P', 0 | 32] | [b'M', b'4', b'P', 0 | 32] => b"mv",
+            [b'3', b'g', b'2', _] => b"32",
+            [b'3', b'g', ..] => b"3g",
+            _ => b"is",
+        });
+    }
+    if matches!(atom, b"moov" | b"mdat" | b"free" | b"wide") { return Some(b"qt"); }
+    if d.starts_with(b"\0\0\0\x0cjP  \r\n\x87\n") {
+        return match d.get(20..24)? {
+            b"jp2 " => Some(b"j2"), b"jpx " => Some(b"jx"),
+            b"jpm " => Some(b"jm"), b"mjp2" => Some(b"mj"), _ => None,
+        };
+    }
+    if !scan.bom && !scan.tar && d.starts_with(b"\0\0\x01") {
+        return match d[3] {
+            0xba if d[4] & 0xf1 == 0x21 => Some(b"m1"),
+            0xba if d[4] & 0xc4 == 0x44 => Some(b"m2"),
+            0xba | 0xb3 => Some(b"mg"), _ => None,
+        };
+    }
+    // Classic TIFF needs two bytes at the first directory offset, unless
+    // the camera signature precedes that directory.
+    let offset = match d.get(..4)? {
+        b"II+\0" | b"MM\0+" => return Some(b"ti"),
+        b"II*\0" => u32::from_le_bytes(atom.try_into().ok()?),
+        b"MM\0*" => u32::from_be_bytes(atom.try_into().ok()?),
+        _ => return None,
+    } as usize;
+    if offset >= 8 && d.get(8..10) == Some(b"CR") { return Some(b"c2"); }
+    (offset != 2 && offset.saturating_add(2) <= scan.header_len).then_some(b"ti")
+}
+
 #[inline(never)]
 fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool)> {
     // The oracle compares fixed keys against a zero-padded header.
@@ -379,6 +449,7 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
         },
         _ => 0,
     };
+    let subtype = container(scan);
     let png = data.starts_with(b"\x89PNG\r\n\x1a\n") && data[8] < 128;
     let fat = data.starts_with(b"\xca\xfe\xba\xbe");
     let mut fields = TYPES.split(|&b| b == b'|');
@@ -405,8 +476,10 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
             b'M' if key == b"MPCK" => data.starts_with(key) || data.starts_with(b"MP+"),
             b'F' if key == b"FWS" => data.starts_with(key) || data.starts_with(b"CWS"),
             0x30 => data.starts_with(key) && (scan.header_len < 55 || data.get(16..24) != Some(&[0; 8])),
+            b'?' => subtype.is_some_and(|id| id == rest),
             b'@' => data.starts_with(b"RIFF") && data.get(8..)?.starts_with(rest),
             b'u' => scan.tar && !data.starts_with(b"<?xml "),
+            0xff if key == b"\xff\x0a" => data.starts_with(key) || data.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n"),
             0xfd => data.starts_with(key) && data[5] == 0,
             0x89 => png && (data.get(8..16) == Some(b"\0\0\0\rIHDR")
                 || matches!(data.get(12..16), Some(b"IDAT" | b"CgBI"))),
