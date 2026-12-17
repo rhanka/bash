@@ -25,11 +25,12 @@ struct Row {
     quote: Option<u8>,
     escaped: bool,
     comment: bool,
+    closed: bool,
 }
 
 impl Row {
     // Retain only significant bounds, even across long runs of spaces.
-    fn scan(&mut self, at: usize, b: u8) {
+    fn scan(&mut self, at: usize, b: u8, header: bool) {
         if self.comment { return; }
         let key = self.value.is_none();
         let field = self.value.as_mut().unwrap_or(&mut self.key);
@@ -45,7 +46,7 @@ impl Row {
         } else if matches!(b, b';' | b'#') {
             self.comment = true;
             return;
-        } else if b == b'=' && key {
+        } else if b == b'=' && key && !header {
             self.value = Some(Span::default());
             return;
         } else if b.is_ascii_whitespace() {
@@ -145,6 +146,7 @@ enum Part {
 pub(crate) struct IniReader {
     at: usize,
     row: Row,
+    header: Option<Row>,
     root: Option<ObjectId>,
     group: Option<ObjectId>,
     depth: u64,
@@ -156,23 +158,36 @@ pub(crate) struct IniReader {
 impl IniReader {
     pub(crate) fn new(doc: &Doc<'_>) -> Self {
         Self {
-            at: 0, row: Row::default(), root: None, group: None, depth: 1,
+            at: 0, row: Row::default(), header: None, root: None, group: None, depth: 1,
             pending: None, field: Field::default(), buf: KBytes::new_in(doc.values.budget()),
         }
+    }
+
+    // Keep the ordinary key as a fallback until the first ']' ends the row.
+    fn scan(&mut self, at: usize, b: u8) {
+        if let Some(header) = &mut self.header {
+            if header.closed {
+                if !b.is_ascii_whitespace() { self.header = None; }
+            } else if b == b']' { header.closed = true; }
+            else { header.scan(at, b, true); }
+        } else if b == b'[' && self.row.key.end == 0 && !self.row.comment && self.row.value.is_none() {
+            self.header = Some(Row::default());
+        }
+        self.row.scan(at, b, false);
     }
 
     fn begin(&mut self, input: &[u8], doc: &mut Doc<'_>) -> Result<()> {
         let mut key = self.row.key;
         let bytes = key.bytes(input);
-        if bytes.is_empty() { self.row = Row::default(); return Ok(()); }
+        if bytes.is_empty() && !self.row.comment && self.row.value.is_none() { return Ok(()); }
         if self.root.is_none() {
             doc.meter.depth(1)?;
             self.root = Some(doc.values.try_object()?);
             self.group = self.root;
         }
-        self.pending = Some(if self.row.value.is_none() && bytes.starts_with(b"[") && bytes.ends_with(b"]") {
-            key.at += 1;
-            key.end -= 1;
+        if bytes.is_empty() { self.row = Row::default(); return Ok(()); }
+        self.pending = Some(if let Some(header) = self.header.take().filter(|h| h.closed) {
+            key = header.key;
             self.group = self.root;
             self.depth = 1;
             Part::Section
@@ -187,13 +202,18 @@ impl IniReader {
 
     fn assign(&self, doc: &mut Doc<'_>, key: TextId, array: bool, value: Value) -> Result<()> {
         let group = self.group.ok_or(MemError::Overflow)?;
-        if array {
+        let prior = doc.values.object_get(group, key);
+        if array || matches!(prior, Some(Value::Array(_))) {
             doc.meter.depth(self.depth + 1)?;
-            let id = match doc.values.object_get(group, key) {
+            let id = match prior {
                 Some(Value::Array(id)) => id,
                 _ => {
                     doc.meter.member(false, doc.values.object_len(group))?;
                     let id = doc.values.try_array()?;
+                    if let Some(old) = prior {
+                        doc.meter.member(true, 0)?;
+                        doc.values.try_push(id, old)?;
+                    }
                     doc.values.try_set(group, key, Value::Array(id))?;
                     id
                 }
@@ -276,7 +296,7 @@ impl IniReader {
                         self.begin(input, doc)?;
                         break;
                     }
-                    Some(&b) => self.row.scan(at, b),
+                    Some(&b) => self.scan(at, b),
                 }
             }
         }
@@ -685,6 +705,8 @@ mod tests {
             (src.as_slice(), false, "maxQueryDepth", 4),
             (src, false, "maxQueryElements", 5),
             (src, false, "maxArrayElements", 2),
+            (b"k=v\nk[]=a", false, "maxArrayElements", 2),
+            (b"k[]=v\nk=a", false, "maxArrayElements", 2),
             (br#"k="\ud83d\ude00""#, false, "maxStringLength", 2),
             (br#"{"x":";"}"#, true, "maxOutputSize", 6),
             (br#"{"a":{"b":{"c":true}}}"#, true, "maxQueryDepth", 3),
