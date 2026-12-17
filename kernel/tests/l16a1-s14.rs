@@ -179,6 +179,41 @@ fn block_history_respects_encoder_distance_limit() -> TestResult {
     Ok(())
 }
 
+fn check_tail(level: u8, input: &[u8], tail: &[Token]) -> TestResult {
+    let budget = test_budget(LimitId::CEILING)?;
+    let mut matcher = Matcher::new(level, &budget).map_err(|e| format!("{e:?}"))?;
+    run_block(&mut matcher, input, input.len(), 1)?;
+    let (tokens, _) = matcher.block().ok_or("missing tokens")?;
+    if !tokens.ends_with(tail) {
+        return Err(format!("unexpected token suffix at level {level}, input length {}", input.len()).into());
+    }
+    Ok(())
+}
+
+#[test]
+fn lazy_lookahead_stops_at_the_level_cutoff() -> TestResult {
+    use Token::{Literal, Match};
+    for (level, cutoff) in [(4, 4), (5, 16), (6, 16), (7, 32), (8, 128), (9, 258)] {
+        for size in [cutoff - 1, cutoff] {
+            let pattern: Vec<u8> = (0..(size + 8).min(258)).map(|i| 65 + (i % 180) as u8).collect();
+            let input = [b"_Q".as_slice(), &pattern[..size - 1], b"#%", &pattern, b"&Q", &pattern, b"!"].concat();
+            let len = pattern.len() as u16;
+            let distance = len + 2;
+            // At level 6 the cutoff keeps Q and the next 15 bytes together.
+            let tail = if size < cutoff {
+                [Literal(b'Q'), Match { length: len, distance }, Literal(b'!')]
+            } else {
+                let length = size as u16;
+                let first = Match { length, distance: length + len + 3 };
+                let last = if length == 258 { Literal(pattern[257]) } else { Match { length: 9, distance } };
+                [first, last, Literal(b'!')]
+            };
+            check_tail(level, &input, &tail)?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn position_zero_is_the_empty_chain_marker() -> TestResult {
     let budget = test_budget(LimitId::CEILING)?;

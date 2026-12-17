@@ -109,18 +109,19 @@ struct Policy {
     probes: u16,
     nice: u16,
     fast_insert: u16,
+    max_lazy: u16,
 }
 
 const LEVELS: [Policy; 9] = [
-    Policy { probes: 4, nice: 8, fast_insert: 4 },
-    Policy { probes: 8, nice: 16, fast_insert: 5 },
-    Policy { probes: 32, nice: 32, fast_insert: 6 },
-    Policy { probes: 16, nice: 16, fast_insert: 0 },
-    Policy { probes: 32, nice: 32, fast_insert: 0 },
-    Policy { probes: 128, nice: 128, fast_insert: 0 },
-    Policy { probes: 256, nice: 128, fast_insert: 0 },
-    Policy { probes: 1024, nice: MAX_MATCH, fast_insert: 0 },
-    Policy { probes: 4096, nice: MAX_MATCH, fast_insert: 0 },
+    Policy { probes: 4, nice: 8, fast_insert: 4, max_lazy: 0 },
+    Policy { probes: 8, nice: 16, fast_insert: 5, max_lazy: 0 },
+    Policy { probes: 32, nice: 32, fast_insert: 6, max_lazy: 0 },
+    Policy { probes: 16, nice: 16, fast_insert: 0, max_lazy: 4 },
+    Policy { probes: 32, nice: 32, fast_insert: 0, max_lazy: 16 },
+    Policy { probes: 128, nice: 128, fast_insert: 0, max_lazy: 16 },
+    Policy { probes: 256, nice: 128, fast_insert: 0, max_lazy: 32 },
+    Policy { probes: 1024, nice: MAX_MATCH, fast_insert: 0, max_lazy: 128 },
+    Policy { probes: 4096, nice: MAX_MATCH, fast_insert: 0, max_lazy: MAX_MATCH },
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -278,7 +279,7 @@ impl Matcher {
             return self.emit_literal(input, at);
         }
         let next_limit = (self.end - self.cursor).min(usize::from(MAX_MATCH));
-        if self.policy.fast_insert == 0 && usize::from(best.length) < next_limit {
+        if best.length < self.policy.max_lazy && usize::from(best.length) < next_limit {
             self.pending = Some(best);
             return Ok(());
         }
