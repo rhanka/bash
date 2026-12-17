@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { latin1FromBytes, unsafeBytesFromLatin1 } from "../core/bytes.js";
 import { ResponseTooLargeError } from "../core/net-errors.js";
 
 function failure(code = "network", message = "fetch failed") {
@@ -18,7 +19,7 @@ function fields(host, method, headers, length) {
   const list = ["Host", host, "Connection", "close"];
   for (const { name, value } of headers) {
     if (/^(host|connection|content-length|transfer-encoding|upgrade|expect|trailer|proxy-connection)$/i.test(name)) continue;
-    list.push(name, typeof value === "string" ? value : Buffer.from(value).toString("latin1"));
+    list.push(name, typeof value === "string" ? value : latin1FromBytes(value));
   }
   if (length || /^(POST|PUT|PATCH)$/.test(method)) list.push("Content-Length", String(length));
   return list;
@@ -28,7 +29,7 @@ function response(res, url, body) {
   const headers = [];
   const pairs = res.rawHeaders;
   for (let i = 0; i < pairs.length; i += 2) {
-    headers.push({ name: pairs[i].toLowerCase(), value: Buffer.from(pairs[i + 1], "latin1") });
+    headers.push({ name: pairs[i].toLowerCase(), value: unsafeBytesFromLatin1(pairs[i + 1]) });
   }
   return { status: res.statusCode, statusText: res.statusMessage, url, headers, body };
 }
@@ -57,7 +58,7 @@ export async function exchange(target, request, signal, cap = 10 * 1024 * 1024) 
     let req, done = false;
     const timer = setTimeout(() => finish(timeout()), deadline - performance.now());
     const abort = () => finish(cancelled(signal));
-    const fail = () => finish(failure());
+    const fail = () => { if (!done) finish(failure()); };
     function finish(error, result) {
       if (done) return;
       done = true;
@@ -108,11 +109,13 @@ export async function exchange(target, request, signal, cap = 10 * 1024 * 1024) 
     try {
       // Numeric hostname bypasses DNS. An isolated agent cannot reuse a
       // socket from another decision. Never use an IP literal as TLS SNI.
+      const outgoing = fields(url.host, method, headers, body?.length ?? 0);
+      if (performance.now() >= deadline) return finish(timeout());
       req = client.request({
         hostname: address, family, agent: false, port: url.port || (tls ? 443 : 80),
         servername: isIP(url.hostname) || url.hostname.startsWith("[") ? "" : url.hostname,
         rejectUnauthorized: true, method, path: url.pathname + url.search,
-        headers: fields(url.host, method, headers, body?.length ?? 0),
+        headers: outgoing,
       }, receive);
       req.on("error", fail);
       req.on("close", fail);

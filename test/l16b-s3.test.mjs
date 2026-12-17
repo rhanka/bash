@@ -37,7 +37,7 @@ function sockets(t, reply) {
 }
 
 const empty = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
-const field = (name, value) => ({ name, value: Buffer.from(value, "latin1") });
+const field = (name, value) => ({ name, value: Uint8Array.from(Buffer.from(value, "latin1")) });
 
 test("pin the checked DNS answer while retaining the HTTPS origin and port", async t => {
   const calls = sockets(t, empty);
@@ -93,6 +93,7 @@ test("redirect is returned once with duplicate fields in wire order and binary b
   const reply = await exchange(target, { url, followRedirects: true }, undefined, 2);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].transport, http);
+  for (const { value } of reply.headers) assert.equal(value.buffer.byteLength, value.length);
   assert.deepEqual(reply, {
     status: 302, statusText: "Try Here", url, body: Uint8Array.of(0, 255),
     headers: [

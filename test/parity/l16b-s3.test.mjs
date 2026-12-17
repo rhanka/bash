@@ -78,7 +78,7 @@ for (const entry of cases) test(entry.id + " (transport)", async t => {
     assert.equal(stderr, "");
     let text = Buffer.from(body).toString();
     if (script.includes(" -i ")) {
-      const lines = headers.map(h => h.name + ": " + h.value.toString("latin1")).sort();
+      const lines = headers.map(h => h.name + ": " + Buffer.from(h.value).toString("latin1")).sort();
       text = ["HTTP/1.1 " + status + " " + statusText, ...lines, "", text].join("\r\n");
     }
     if (script.includes(" -w ")) text += "(" + status + ")";
