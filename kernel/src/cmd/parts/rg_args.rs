@@ -301,6 +301,8 @@ impl Number {
 
 #[derive(Default)]
 pub struct Scanner {
+    preview: usize,
+    type_list: bool,
     word: usize,
     offset: usize,
     unrestricted: u8,
@@ -343,6 +345,14 @@ impl Scanner {
 
 impl Scanner {
     fn step(&mut self, opts: &mut Options, cap: u64) -> Result<Step, Fail> {
+        // Exact listing words override even earlier errors and would-be option values.
+        if let Some(arg) = opts.args.get(self.preview) {
+            self.preview += 1;
+            if arg.as_slice() == b"--help" { return Ok(Step::List(HELP)); }
+            self.type_list |= arg.as_slice() == b"--type-list";
+            return Ok(Step::More);
+        }
+        if self.type_list { return Ok(Step::List(TYPE_LIST)); }
         if let Some(number) = &mut self.number {
             if number.step(opts) { self.number = None; }
             return Ok(Step::More);
@@ -370,8 +380,6 @@ impl Scanner {
         let opt = arg.get(offset..end).ok_or(Fail::Arguments)?;
         let f = &mut opts.flags;
         match opt {
-            b"--help" => return Ok(Step::List(HELP)),
-            b"--type-list" => return Ok(Step::List(TYPE_LIST)),
             b"i" | b"--ignore-case" => f.case = Case::Ignore,
             b"s" | b"--case-sensitive" => f.case = Case::Sensitive,
             b"S" | b"--smart-case" => f.case = Case::Smart,
@@ -645,9 +653,16 @@ mod tests {
         ] {
             verify(probe(args, None, &[])?, code, b"", err.as_bytes())?;
         }
-        for (arg, text) in [("--help", HELP), ("--type-list", TYPE_LIST)] {
-            verify(probe(&[arg], None, &[])?, 0, text.as_bytes(), b"")?;
+        for (args, text) in [
+            (&["--help"][..], HELP), (&["--type-list"][..], TYPE_LIST),
+            (&["--bad", "--help"][..], HELP), (&["--", "--help"][..], HELP),
+            (&["-e", "--help"][..], HELP), (&["-d", "x", "--type-list"][..], TYPE_LIST),
+            (&["--type-list", "--help"][..], HELP), (&["--help", "--type-list"][..], HELP),
+            (&["--sort", "--type-list"][..], TYPE_LIST),
+        ] {
+            verify(probe(args, None, &[])?, 0, text.as_bytes(), b"")?;
         }
+        parse(&["-e--help", "--regexp=--help", "-e--type-list"])?;
         Ok(())
     }
 
@@ -804,7 +819,9 @@ mod tests {
         let mut opts = options(&b, &["-efoo"])?;
         let held = 4096 - b.used();
         b.charge(held).map_err(|_| "charge")?;
-        let result = Scanner::default().step(&mut opts, 1);
+        let mut scanner = Scanner::default();
+        scanner.step(&mut opts, 1).map_err(|_| "listing pass")?;
+        let result = scanner.step(&mut opts, 1);
         b.release(held);
         drop(opts);
         if !matches!(result, Err(Fail::Mem(_))) || b.used() != 0 {
