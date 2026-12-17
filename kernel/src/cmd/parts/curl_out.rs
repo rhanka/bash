@@ -24,6 +24,7 @@ struct Head {
     // Start, name end and line end. Entry zero is the status line.
     lines: KVec<(usize, usize, usize)>,
     url: KBytes,
+    diagnostic: KBytes,
     status: u16,
     exit: i32,
 }
@@ -45,15 +46,10 @@ impl Head {
         let b = ctx.live_budget().clone();
         let mut h = Self {
             bytes: KBytes::new_in(&b), lines: KVec::new_in(&b), url: KBytes::new_in(&b),
-            status: 0, exit: 0,
+            diagnostic: KBytes::new_in(&b), status: 0, exit: 0,
         };
         let mut digits = [0; 20];
         let detail = match reply {
-            Reply::Http { status, .. } if opts.fail && status >= 400 => {
-                h.exit = 22;
-                h.status = status;
-                b"The requested URL returned error: ".as_slice()
-            }
             Reply::Failed(code, detail) => {
                 h.exit = match code {
                     "access-denied" => 7,
@@ -68,7 +64,8 @@ impl Head {
                 h.status = status;
                 account(ctx, &mut left, url.len())?;
                 h.url = bytes_in(url.as_bytes(), &b)?;
-                if !opts.head && !opts.include && !opts.verbose && opts.outputs.is_empty() {
+                if !opts.head && !opts.include && !opts.verbose && opts.outputs.is_empty()
+                    && !(opts.fail && status >= 400) {
                     return Ok(h);
                 }
                 account(ctx, &mut left, text.len())?;
@@ -93,18 +90,20 @@ impl Head {
                     }
                     h.lines.try_push((start, end, h.bytes.len()))?;
                 }
-                return Ok(h);
+                if !opts.fail || status < 400 { return Ok(h); }
+                h.exit = 22;
+                b"The requested URL returned error: ".as_slice()
             }
         };
         if opts.diagnostics() {
             account(ctx, &mut left, detail.len())?;
             for part in [b"curl: (".as_slice(), fmt_u64(h.exit as u64, &mut digits), b") ", detail] {
-                h.bytes.try_extend_from_slice(part)?;
+                h.diagnostic.try_extend_from_slice(part)?;
             }
             if h.exit == 22 {
-                h.bytes.try_extend_from_slice(fmt_u64(h.status.into(), &mut digits))?;
+                h.diagnostic.try_extend_from_slice(fmt_u64(h.status.into(), &mut digits))?;
             }
-            h.bytes.try_push(b'\n')?;
+            h.diagnostic.try_push(b'\n')?;
         }
         Ok(h)
     }
@@ -141,9 +140,8 @@ fn chunk(data: &[u8], offset: usize) -> Result<&[u8], Fail> {
 impl Finish {
     pub fn new(ctx: &mut CmdCtx<'_>, opts: Options, reply: Reply<'_>, body: KChunks) -> Result<Self, Fail> {
         let head = Head::capture(ctx, &opts, reply)?;
-        let stage = if head.exit == 0 { Stage::Select } else { Stage::Error };
         Ok(Self {
-            opts, head, body, stage, dump: None, file: None, remote: None, format: None,
+            opts, head, body, stage: Stage::Select, dump: None, file: None, remote: None, format: None,
             write: None, flush: false, append: false, total: 0, line: 0, pos: 0, sorted: 2, offset: 0,
         })
     }
@@ -189,7 +187,7 @@ impl Finish {
         let lines = &mut self.head.lines;
         if self.sorted >= lines.len() ||
             !(self.opts.include || self.opts.head || self.dump.is_some() || self.opts.verbose) {
-            self.advance(Stage::Verbose);
+            self.advance(Stage::Dump);
             return Ok(());
         }
         if self.line == 0 { self.line = self.sorted; }
@@ -264,7 +262,9 @@ impl Finish {
             ctx.fiber.burn_ticks(units);
             let op = VfsAccess::write_all(ctx, path, b"", self.append, true, Some(0o644), None)?;
             if !self.append {
-                self.total = if self.stage == Stage::Dump { self.head.bytes.len() as u64 + 2 }
+                self.total = if self.stage == Stage::Dump {
+                    if self.head.lines.is_empty() { 0 } else { self.head.bytes.len() as u64 + 2 }
+                }
                     else if self.opts.head { 0 } else { self.body.len() };
             }
             self.write = Some(op);
@@ -275,8 +275,9 @@ impl Finish {
     fn output(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let verbose = self.stage == Stage::Verbose;
         let next = match self.stage {
-            Stage::Verbose => Stage::Dump,
-            Stage::Dump => Stage::Include,
+            Stage::Dump if self.head.exit != 0 => Stage::Error,
+            Stage::Dump => Stage::Verbose,
+            Stage::Verbose => Stage::Include,
             Stage::Include => Stage::Body,
             _ => Stage::Format,
         };
@@ -296,7 +297,7 @@ impl Finish {
             } else {
                 let line = if let Some(&(a, _, end)) = self.head.lines.get(self.line) {
                     self.head.bytes.get(a..end).ok_or(Fail::Work)?
-                } else { b"\r\n".as_slice() };
+                } else if self.head.lines.is_empty() { b"".as_slice() } else { b"\r\n".as_slice() };
                 if verbose && self.pos == 0 { ctx.stderr(b"< ")?; }
                 let part = chunk(line, self.pos)?;
                 self.pos += part.len();
@@ -349,10 +350,10 @@ impl Finish {
                 Stage::Name => self.name()?,
                 Stage::Sort => self.order()?,
                 Stage::Error => {
-                    let part = chunk(&self.head.bytes, self.pos)?;
+                    let part = chunk(&self.head.diagnostic, self.pos)?;
                     ctx.stderr(part)?;
                     self.pos += part.len();
-                    if self.pos == self.head.bytes.len() { return Ok(CmdPoll::Done(self.head.exit)); }
+                    if self.pos == self.head.diagnostic.len() { return Ok(CmdPoll::Done(self.head.exit)); }
                 }
                 Stage::Verbose | Stage::Dump | Stage::Include | Stage::Body => self.output(ctx)?,
                 Stage::Format => self.write_out(ctx)?,
@@ -385,6 +386,8 @@ mod tests {
     const OK: &str = "http://127.0.0.1:47301/v1/ok";
     const ERROR: &str = "http://127.0.0.1:47301/v1/error";
     const HEADER: &[u8] = b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 3\r\ncontent-type: text/plain\r\n\r\n";
+
+    const NOT_FOUND: &[u8] = b"HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 7\r\ncontent-type: text/plain\r\n\r\n";
 
     struct Headers(bool);
     impl<'a> BatchList<'a, (&'a str, &'a [u8])> for Headers {
@@ -473,11 +476,10 @@ mod tests {
     #[test]
     fn output_12() -> TRes {
         let missing = b"absent\n";
-        let head = b"HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 7\r\ncontent-type: text/plain\r\n\r\n";
         check(probe(&["-o", "result", OK], b"ok\n", &[])?, 0, b"", b"", &[(b"/home/user/result", b"ok\n")])?;
         check(probe(&["-O", OK], b"ok\n", &[])?, 0, b"", b"", &[(b"/home/user/ok", b"ok\n")])?;
         check(probe(&["-D", "headers", "-o", "body", ERROR], missing, &[])?, 0, b"", b"",
-            &[(b"/home/user/headers", head), (b"/home/user/body", missing)])?;
+            &[(b"/home/user/headers", NOT_FOUND), (b"/home/user/body", missing)])?;
         check(probe(&["-sS", "-f", ERROR], missing, &[])?, 22, b"",
             b"curl: (22) The requested URL returned error: 404\n", &[])?;
         let fmt = "%{url_effective} %{http_code} %{size_download}";
@@ -489,6 +491,28 @@ mod tests {
         let url = "http://127.0.0.1:47301/v1/closed";
         check(probe(&[url], b"", &[])?, 1, b"", b"curl: (1) fetch failed\n", &[])?;
         check(probe(&["-s", url], b"discard", &[])?, 1, b"", b"", &[])
+    }
+
+    #[test]
+    fn dump_before_http_failure() -> TRes {
+        let args = ["-f", "-D", "h", "-o", "b", "-w", "no", ERROR];
+        let f = probe(&args, b"absent\n", &[])?;
+        let v = f.shell.root.clone();
+        check(f, 22, b"", b"curl: (22) The requested URL returned error: 404\n", &[(b"/home/user/h", NOT_FOUND)])?;
+        chk(matches!(v.op(Op::Exists(b"/home/user/b")), Ok(Ok_::Flag(false))), "unexpected body")?;
+        check(probe(&["-sfvi", "-D", "-", ERROR], b"discard", &[])?, 22, NOT_FOUND, b"", &[])
+    }
+
+    #[test]
+    fn empty_dump_on_fetch_failure() -> TRes {
+        let url = "http://127.0.0.1:47301/v1/closed";
+        let args = ["-sSv", "-D", "h", "-o", "b", "-w", "no", url];
+        let f = probe(&args, b"discard", &[])?;
+        for path in [b"/home/user/h", b"/home/user/b"] {
+            crate::cmd::diff::input::tests::wf(&f.shell.root, path, b"prior").map_err(|_| "seed")?;
+        }
+        check(f, 1, b"", b"curl: (1) fetch failed\n", &[(b"/home/user/h", b""), (b"/home/user/b", b"prior")])?;
+        check(probe(&["-s", "-D", "new/h", url], b"", &[])?, 1, b"", b"", &[(b"/home/user/new/h", b"")])
     }
 
     #[test]
