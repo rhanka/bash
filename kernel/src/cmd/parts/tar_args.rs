@@ -148,9 +148,15 @@ impl Options {
         match key {
             b'f' => self.archive = Some(word),
             b'C' => self.directory = Some(word),
-            b'T' => self.files_from.try_push(word)?,
-            b'X' => self.exclude_from.try_push(word)?,
-            EXCLUDE => self.excludes.try_push(word)?,
+            b'T' | b'X' => {
+                let list = if key == b'T' { &mut self.files_from } else { &mut self.exclude_from };
+                list.clear();
+                if !word.is_empty() { list.try_push(word)?; }
+            }
+            EXCLUDE => {
+                if self.excludes.len() as u64 >= self.max_entries { return Err(Error::Entries); }
+                self.excludes.try_push(word)?;
+            }
             _ => return self.name(word),
         }
         Ok(())
@@ -368,12 +374,14 @@ impl Parser {
                 if out.conflicting_codecs {
                     return Err(Error::Usage("tar: You may not specify more than one compression option\n"));
                 }
-                if out.files_from.is_empty() { out.check_sources()?; }
+                if out.files_from.is_empty() && out.exclude_from.is_empty() { out.check_sources()?; }
                 return Ok(Parsed::Ready);
             };
             self.next += 1;
-            if self.operands || word.as_slice() == b"-" {
+            if self.operands {
                 self.take(0, i, 0);
+            } else if word.as_slice() == b"-" {
+                return Err(Error::Invalid(i, 1));
             } else if word.as_slice() == b"--" {
                 self.operands = true;
             } else if let Some(rest) = word.strip_prefix(b"--") {
@@ -384,6 +392,8 @@ impl Parser {
                 if takes_value(key) {
                     if let Some(n) = split {
                         self.take(key, i, n + 3);
+                    } else if key == EXCLUDE && self.next == args.len() {
+                        return Err(Error::Usage("tar: option '--exclude' requires an argument\n"));
                     } else {
                         self.following(key);
                     }
@@ -404,30 +414,30 @@ impl Parser {
     }
 }
 
-/// One -T or -X file supplied by the caller, in command-line order.
+/// Load the final -T file, then the final -X file, before checking sources.
 /// A parked list keeps only the current line and the next input offset.
 pub struct List {
     exclude: bool,
     offset: u64,
+    end: usize,
     line: KBytes,
 }
 
 impl List {
     pub fn new(b: &Budget, exclude: bool) -> Self {
-        Self { exclude, offset: 0, line: KBytes::new_in(b) }
+        Self { exclude, offset: 0, end: 0, line: KBytes::new_in(b) }
     }
 
     fn finish_line(&mut self, out: &mut Options) -> Result<(), Error> {
-        if self.line.last() == Some(&b'\r') { self.line.pop(); }
-        if self.line.is_empty() { return Ok(()); }
+        self.line.truncate(self.end);
+        self.end = 0;
+        if self.line.is_empty() || self.line.first() == Some(&b'#') {
+            self.line.clear();
+            return Ok(());
+        }
         let empty = KBytes::new_in(self.line.budget());
         let word = core::mem::replace(&mut self.line, empty);
-        if self.exclude {
-            out.excludes.try_push(word)?;
-            Ok(())
-        } else {
-            out.name(word)
-        }
+        out.value(if self.exclude { EXCLUDE } else { 0 }, word)
     }
 
     pub fn poll(&mut self, input: &crate::mem::KChunks, out: &mut Options, fuel: &mut u64)
@@ -445,7 +455,13 @@ impl List {
                 match byte {
                     b'\n' => self.finish_line(out)?,
                     0 => return Err(Error::Usage("tar: invalid name in list\n")),
-                    _ => self.line.try_push(byte)?,
+                    _ if byte.is_ascii_whitespace() || byte == 11 => {
+                        if !self.line.is_empty() { self.line.try_push(byte)?; }
+                    }
+                    _ => {
+                        self.line.try_push(byte)?;
+                        self.end = self.line.len();
+                    }
                 }
                 self.offset += 1;
             }

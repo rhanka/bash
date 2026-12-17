@@ -271,3 +271,22 @@ fn component_filters() -> Check {
     }
     Ok(())
 }
+
+#[test]
+fn list_arguments_and_limits() -> Check {
+    let b = budget()?;
+    let mut opts = parse(&b, "-t -T a -X b -Tc --exclude-from=d", 2)
+        .map_err(|_| "parse lists")?.ok_or("help")?;
+    if opts.files_from.len() != 1 || opts.exclude_from.len() != 1
+        || opts.files_from.first().map(|s| s.as_slice()) != Some(b"c")
+        || opts.exclude_from.first().map(|s| s.as_slice()) != Some(b"d") { return Err("last list"); }
+    load(&mut opts, b" x \t\r\n #ignored\n  d/a \n", false).map_err(|_| "names")?;
+    load(&mut opts, b" a \n y\n", true).map_err(|_| "excludes")?;
+    if listing(&opts, &["x", "d/a", "dog"])? != "x\n"
+        || !matches!(load(&mut opts, b"z", true), Err(Error::Entries))
+        || !ready("-t -T a --files-from=")?.files_from.is_empty()
+        || !matches!(parse(&b, "-t -", 1), Err(Error::Invalid(1, 1)))
+        || !matches!(parse(&b, "-t --exclude", 1), Err(Error::Usage(
+            "tar: option '--exclude' requires an argument\n"))) { return Err("list semantics"); }
+    Ok(())
+}
