@@ -520,4 +520,48 @@ mod tests {
             (br"nil\nfoo", b"U"), (b"^", b""), (b"foo", b"eo"),
         ])
     }
+
+    #[test]
+    fn exact_caps_and_one_over() -> Result<(), Fail> {
+        let mut f = spawn(&[("maxArrayElements", 2), ("maxOutputSize", 4)])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut m = compile(ctx, &[b"a", b"b"])?;
+        if !matches!(m.push(ctx, b"c"), Err(Fail::Elements)) { return Err(Fail::Input); }
+        let hits = scan(ctx, &mut m, b"ab")?;
+        if hits.len() != 2 || !matches!(scan(ctx, &mut m, b"aba"), Err(Fail::Elements)) {
+            return Err(Fail::Input);
+        }
+        if &*replace(ctx, &hits, b"ab", b"$0$0")? != b"aabb" { return Err(Fail::Input); }
+        let trailing = scan(ctx, &mut m, b"ab!")?;
+        if !matches!(replace(ctx, &trailing, b"ab!", b"$0$0"),
+            Err(Fail::CmdLimit { limit: "maxOutputSize", .. })) { return Err(Fail::Input); }
+        let b = ctx.live_budget().child(LimitId(50), 0)?;
+        let mut empty = Matches::new(&b);
+        if !matches!(empty.poll(ctx, &mut m, b"a"),
+            Err(Fail::Mem(crate::mem::MemError::Limit(LimitId(50))))) {
+            return Err(Fail::Input);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fuel_and_cancellation() -> Result<(), Fail> {
+        let mut f = spawn(&[("maxWorkUnits", 1)])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut m = compile(ctx, &[b"a"])?;
+        if !matches!(scan(ctx, &mut m, b"a"), Err(Fail::Work)) { return Err(Fail::Input); }
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let b = ctx.live_budget().clone();
+        let mut input = KBytes::new_in(&b);
+        input.try_resize(WINDOW + 100, b'a')?;
+        let mut m = compile(ctx, &[b"z.*"])?;
+        let before = b.used();
+        let mut pending = Matches::new(&b);
+        if pending.poll(ctx, &mut m, &input)? { return Err(Fail::Input); }
+        drop(pending);
+        if b.used() != before || scan(ctx, &mut m, &input)?.len() != 0 { return Err(Fail::Input); }
+        if f.cancel(crate::fiber::CancelReason::Aborted).exit != 124 { return Err(Fail::Input); }
+        Ok(())
+    }
 }
