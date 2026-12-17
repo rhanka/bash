@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/37-images",
+  "caseHash": "9c38070e43f55f48358ccbf74c73329a31ced4e89e1d62002a43ee62bb34c3f1",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bpg: BPG image data\ncr2: X CANON CR2 image data\ncur: X ICON image data\ndicom: DCM data\neps: EPS data\nepsb: EPS data\nflif: FLIF image data\nicns: Mac OS X icon\nico: MS Windows icon resource\nindd: Adobe InDesign\njls: JLS image data\njp2: JP2 image data\njp2raw: J2C image data\njpg_3: JPEG image data\njpm: JPM image data\njpx: JPX image data\njxlbox: JPEG XL image\njxr: VND.MS PHOTO image data\nmj: MJ2 image data\nps: PostScript\npsd: Adobe Photoshop Document\nraf: X FUJIFILM RAF image data\ntif: TIFF image data\ntifb: TIFF image data\ntiff64: TIFF image data\ntiffShort: ASCII text\nxcf: X XCF image data\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bpg: image/bpg\ncr2: image/x-canon-cr2\ncur: image/x-icon\ndicom: application/dicom\neps: application/eps\nepsb: application/eps\nflif: image/flif\nicns: image/icns\nico: image/x-icon\nindd: application/x-indesign\njls: image/jls\njp2: image/jp2\njp2raw: image/j2c\njpg_3: image/jpeg\njpm: image/jpm\njpx: image/jpx\njxlbox: image/jxl\njxr: image/vnd.ms-photo\nmj: image/mj2\nps: application/postscript\npsd: image/vnd.adobe.photoshop\nraf: image/x-fujifilm-raf\ntif: image/tiff\ntifb: image/tiff\ntiff64: image/tiff\ntiffShort: text/plain\nxcf: image/x-xcf\n"
+    }
+  ]
+}

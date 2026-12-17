@@ -1,0 +1,1 @@
+{"id":"l16a1-s17/36-parents","title":"36 parents","env":{"TZ":"UTC"},"files":{"/d/f":"safe"},"steps":[{"replaceEnv":true,"script":"tar -cf t d; mkdir o; tar -xf t -C o; cat o/d/f; rm t"}]}

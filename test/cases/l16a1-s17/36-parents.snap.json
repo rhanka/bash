@@ -1,0 +1,36 @@
+{
+  "case": "l16a1-s17/36-parents",
+  "caseHash": "f61bec777835c2963f0fff35feaae22be692d56c71bf01e4696353ee8e0fe140",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/o": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/o/d": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/o/d/f": {
+      "content": {
+        "base64": "c2FmZQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "safe"
+    }
+  ]
+}

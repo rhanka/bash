@@ -1,0 +1,77 @@
+{
+  "case": "l9c-s5/32-links",
+  "caseHash": "5e9e8c8eed4f32d2a5f9063d64387785e94fc8af534eaf9d9261979c4d17f3b9",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/p/d/broken": {
+      "kind": "symlink",
+      "target": "nope"
+    },
+    "/p/d/loop": {
+      "kind": "symlink",
+      "target": "loop"
+    },
+    "/p/dang": {
+      "kind": "symlink",
+      "target": "miss"
+    },
+    "/p/dir": {
+      "kind": "symlink",
+      "target": "d"
+    },
+    "/p/file": {
+      "kind": "symlink",
+      "target": "d/a"
+    },
+    "/p/self": {
+      "kind": "symlink",
+      "target": "self"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "du: cannot access 'dang': No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "du: cannot access 'dang': No such file or directory\n",
+      "stdout": "1\ttotal\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "du: cannot access 'self': No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "du: cannot access 'dang': No such file or directory\ndu: cannot access './self': No such file or directory\n",
+      "stdout": "1\tdir\n3\tfile\n5\td/a\n9\ttotal\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "5\td/a\n4\td/broken\n4\td/loop\n13\td\n"
+    }
+  ]
+}
