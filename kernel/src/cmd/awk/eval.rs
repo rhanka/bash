@@ -216,6 +216,7 @@ enum Task {
     IncField(bool, bool), IncArr(u32, bool, bool),
     Call(u32, u32, u16),
     GetlineSrc(u32),
+    GetlineResume(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -323,6 +324,12 @@ pub(crate) struct State {
     pub(crate) gl_norm: KBytes,
     pub(crate) open_failed: bool,
     pub(crate) rem_input: u64,
+    pub(crate) pend_open: bool,
+    eval_suspended: bool,
+    cov_skip_stmt: bool,
+    pump_child: Option<Sig>,
+    pend_print: Option<(u32, u16, u32, bool, u16)>,
+    pend_print_vals: KVec<Val>,
 }
 
 fn cached_regex<'a>(
@@ -430,6 +437,8 @@ impl State {
             wq: KVec::new_in(budget), wbuf: KBytes::new_in(budget),
             main_src: KChunks::new_in(budget), main_pos: 0, main_on: false, gl_raw: KBytes::new_in(budget),
             cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), open_failed: false, rem_input: u64::MAX,
+            pend_open: false, eval_suspended: false, cov_skip_stmt: false, pump_child: None,
+            pend_print: None, pend_print_vals: KVec::new_in(budget),
         }
     }
     pub(crate) fn release(&mut self) {
@@ -443,6 +452,8 @@ impl State {
         self.vals.clear(); self.vals.shrink_to_fit(); self.tasks.clear(); self.tasks.shrink_to_fit();
         self.ctrl.clear(); self.ctrl.shrink_to_fit(); self.mid_record = false;
         self.print_vals.clear(); self.print_vals.shrink_to_fit();
+        self.pend_print_vals.clear(); self.pend_print_vals.shrink_to_fit();
+        self.pend_open = false; self.eval_suspended = false; self.pump_child = None; self.pend_print = None;
         while let Some(mut s) = self.str_pool.pop() { rel_bytes(&mut s); core::mem::forget(s); }
         self.str_pool.shrink_to_fit();
         self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit();
@@ -488,6 +499,8 @@ impl State {
         self.targets.clear(); self.wq.clear(); self.wbuf.clear();
         self.main_src.clear(); self.main_pos = 0; self.main_on = false; self.gl_raw.clear();
         self.clear_cursors(); self.gl_norm.clear(); self.open_failed = false; self.rem_input = limits.max_input;
+        self.pend_open = false; self.eval_suspended = false; self.cov_skip_stmt = false; self.pump_child = None;
+        self.pend_print = None; self.pend_print_vals.clear();
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
         let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
         for i in 0..prog.var_count as usize {
@@ -795,6 +808,18 @@ impl State {
         key.try_extend_from_slice(norm).map_err(Fail::Mem)?;
         self.cursors.try_push(Cursor { norm: key, chunks, pos: 0 }).map_err(Fail::Mem)
     }
+    /// Drops a suspended file-open evaluation without resuming it (the statement replays).
+    fn abandon_suspended(&mut self) {
+        self.eval_suspended = false;
+        self.pend_print = None;
+        let vals = core::mem::replace(&mut self.vals, KVec::new_in(&self.budget));
+        for &v in vals.as_slice() { self.drop_val(v); }
+        drop(vals);
+        drop(core::mem::replace(&mut self.tasks, KVec::new_in(&self.budget)));
+        let saved = core::mem::replace(&mut self.pend_print_vals, KVec::new_in(&self.budget));
+        for &v in saved.as_slice() { self.drop_val(v); }
+        drop(saved);
+    }
     fn cursor_next(&mut self, ix: usize, runner: &mut dyn Runner) -> Res<bool> {
         let c = &mut self.cursors[ix];
         next_line(&c.chunks, &mut c.pos, &mut self.gl_raw, runner)
@@ -911,6 +936,11 @@ impl<'a> Ctx<'a> {
             Err(_) => Ok(()),
         }
     }
+    /// Statement hit that tolerates one re-dispatch after a file-open suspend.
+    fn hit_stmt(&mut self, idx: u8) -> ERes<()> {
+        if self.st.cov_skip_stmt { self.st.cov_skip_stmt = false; return Ok(()); }
+        self.hit(idx)
+    }
     fn mem<T>(&mut self, r: Result<T, MemError>) -> ERes<T> { r.map_err(|e| self.set_fail(Fail::Mem(e))) }
     fn res<T>(&mut self, r: Res<T>) -> ERes<T> { r.map_err(|f| self.set_fail(f)) }
     fn pop_v(&mut self, vals: &mut KVec<Val>) -> ERes<Val> {
@@ -959,12 +989,29 @@ impl<'a> Ctx<'a> {
         if self.st.exiting || self.st.next_rec || self.st.next_file || self.st.pend_depth > 0 { self.st.print_pend += 1; }
         let redirect = target != u32::MAX;
         let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
-        evaluated.clear();
+        let mut arg0 = 0usize;
+        if let Some((ps, pc, tg, ap, j)) = self.st.pend_print {
+            if ps == pstart && pc == pcount && tg == target && ap == append {
+                drop(evaluated);
+                evaluated = core::mem::replace(&mut self.st.pend_print_vals, KVec::new_in(self.budget));
+                arg0 = j as usize;
+            } else {
+                self.st.abandon_suspended();
+            }
+            self.st.pend_print = None;
+        }
+        if arg0 == 0 { evaluated.clear(); }
         let mut path: Option<KBytes> = None;
         let mut data = KBytes::new_in(self.budget);
         let r = (|| -> ERes<()> {
-            for j in 0..pcount as usize {
-                let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
+            for j in arg0..pcount as usize {
+                let v = match eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j]) {
+                    Ok(v) => v,
+                    Err(()) => {
+                        if self.st.pend_open { self.st.pend_print = Some((pstart, pcount, target, append, j as u16)); }
+                        return Err(());
+                    }
+                };
                 if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
                 let r = self.st.pin_one(v); let v = self.res(r)?;
                 let r = evaluated.try_push(v); self.mem(r)?;
@@ -1008,6 +1055,12 @@ impl<'a> Ctx<'a> {
             }
             Ok(())
         })();
+        if self.st.pend_open && self.st.pend_print.is_some() {
+            // Suspended mid-arguments: park the evaluated prefix for the resume.
+            drop(core::mem::replace(&mut self.st.pend_print_vals, evaluated));
+            return r;
+        }
+        if self.st.pend_open { self.st.abandon_suspended(); }
         for &v in evaluated.iter() { self.st.drop_val(v); }
         evaluated.clear();
         // The displaced buffer is dropped, not forgotten: a print inside a call argument
@@ -1228,19 +1281,19 @@ impl<'a> Ctx<'a> {
         self.work_u(1)?;
         Ok(match self.prog.stmts[idx as usize] {
             Stmt::Nop => Some(Sig::None),
-            Stmt::Expr(eid) => { self.hit(Cov::ExprStmt as u8)?; let v = eval_expr(self, eid)?; self.st.drop_val(v); Some(Sig::None) }
-            Stmt::Print(ps, pc, tg, ap) => { self.hit(Cov::Print as u8)?; self.run_out(false, ps, pc, tg, ap)?; Some(Sig::None) }
-            Stmt::Printf(ps, pc, tg, ap) => { self.hit(Cov::Prtf as u8)?; self.run_out(true, ps, pc, tg, ap)?; Some(Sig::None) }
-            Stmt::Block(bs, bc) => { self.hit(Cov::Block as u8)?; self.push_ctrl(Ctrl::Slice { start: bs, idx: 0, count: bc })?; None }
+            Stmt::Expr(eid) => { self.hit_stmt(Cov::ExprStmt as u8)?; let v = eval_expr(self, eid)?; self.st.drop_val(v); Some(Sig::None) }
+            Stmt::Print(ps, pc, tg, ap) => { self.hit_stmt(Cov::Print as u8)?; self.run_out(false, ps, pc, tg, ap)?; Some(Sig::None) }
+            Stmt::Printf(ps, pc, tg, ap) => { self.hit_stmt(Cov::Prtf as u8)?; self.run_out(true, ps, pc, tg, ap)?; Some(Sig::None) }
+            Stmt::Block(bs, bc) => { self.hit_stmt(Cov::Block as u8)?; self.push_ctrl(Ctrl::Slice { start: bs, idx: 0, count: bc })?; None }
             Stmt::If(c, t, e) => {
-                self.hit(Cov::If as u8)?;
+                self.hit_stmt(Cov::If as u8)?;
                 let sel = if self.eval_cond(c)? { t } else { e };
                 if sel == u32::MAX { Some(Sig::None) } else { self.push_ctrl(Ctrl::Slice { start: sel, idx: 0, count: 1 })?; None }
             }
-            Stmt::While(c, b) => { self.hit(Cov::While as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0, await_body: false, iters: 0 })?; None }
-            Stmt::DoWhile(b, c) => { self.hit(Cov::DoWhile as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0x81, await_body: false, iters: 0 })?; None }
+            Stmt::While(c, b) => { self.hit_stmt(Cov::While as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0, await_body: false, iters: 0 })?; None }
+            Stmt::DoWhile(b, c) => { self.hit_stmt(Cov::DoWhile as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0x81, await_body: false, iters: 0 })?; None }
             Stmt::For(fidx, b) => {
-                self.hit(Cov::For as u8)?;
+                self.hit_stmt(Cov::For as u8)?;
                 let pa = self.prog.print_args.as_slice();
                 let (init, cond, step) = (pa[fidx as usize], pa[fidx as usize + 1], pa[fidx as usize + 2]);
                 if init != u32::MAX { let v = eval_expr(self, init)?; self.st.drop_val(v); }
@@ -1248,14 +1301,14 @@ impl<'a> Ctx<'a> {
                 None
             }
             Stmt::ForIn(var, arr, b) => {
-                self.hit(Cov::ForIn as u8)?;
+                self.hit_stmt(Cov::ForIn as u8)?;
                 self.st.tmp_spans.clear(); self.snap_scan = 0;
                 let start = self.st.for_in_keys.len() as u32;
                 self.push_ctrl(Ctrl::ForIn { var, arr: self.st.aid(arr), body: b, start, len: 0, pos: 0, phase: 0 })?;
                 None
             }
             Stmt::Delete(vid, idx_e) => {
-                self.hit(Cov::Del as u8)?;
+                self.hit_stmt(Cov::Del as u8)?;
                 let single = idx_e != u32::MAX;
                 if single {
                     let v = eval_expr(self, idx_e)?;
@@ -1271,7 +1324,7 @@ impl<'a> Ctx<'a> {
                 None
             }
             Stmt::Signal(sig, e) => {
-                self.hit(Cov::Break as u8 + sig as u8)?;
+                self.hit_stmt(Cov::Break as u8 + sig as u8)?;
                 if matches!(sig, SigKind::Return) {
                     let v = if e != u32::MAX { eval_expr(self, e)? } else { Val::Uninit };
                     self.st.set_ret(v);
@@ -1339,16 +1392,30 @@ impl<'a> Ctx<'a> {
         }
     }
     fn pump_inner(&mut self) -> ERes<RunOut> {
-        let mut child: Option<Sig> = None;
+        let mut child: Option<Sig> = self.st.pump_child.take();
         loop {
             let Some(frame) = self.st.ctrl.last().copied() else { return Ok(RunOut::Done) };
             if child.is_none() && self.runner.poll_yield() { return Ok(RunOut::Yield); }
-            let done = match frame {
-                Ctrl::Slice { .. } => self.step_slice(frame, child)?,
-                Ctrl::Rules { .. } => self.step_rules(frame, child)?,
-                Ctrl::Loop { .. } => self.step_loop(frame, child)?,
-                Ctrl::ForIn { .. } => self.step_for_in(frame, child)?,
-                Ctrl::Delete { .. } => self.step_delete(frame)?,
+            let res = match frame {
+                Ctrl::Slice { .. } => self.step_slice(frame, child),
+                Ctrl::Rules { .. } => self.step_rules(frame, child),
+                Ctrl::Loop { .. } => self.step_loop(frame, child),
+                Ctrl::ForIn { .. } => self.step_for_in(frame, child),
+                Ctrl::Delete { .. } => self.step_delete(frame),
+            };
+            let done = match res {
+                Ok(d) => d,
+                Err(()) => {
+                    if self.st.pend_open {
+                        // File-open suspend: keep the control stack and the child signal
+                        // for the resume; a statement hit is skipped only when the
+                        // suspended statement itself is re-dispatched (Slice on top).
+                        self.st.pump_child = child;
+                        if !matches!(self.st.ctrl.last(), Some(Ctrl::Slice { .. })) { self.st.cov_skip_stmt = false; }
+                        return Ok(RunOut::Yield);
+                    }
+                    return Err(());
+                }
             };
             child = match done {
                 Some(sig) => { self.st.ctrl.pop(); Some(sig) }
@@ -1532,10 +1599,23 @@ fn eval_binary(st: &mut Ctx<'_>, op: BinOp, lhs: Val, rhs: Val) -> ERes<Val> {
 #[inline(never)]
 fn eval_expr(st: &mut Ctx<'_>, root: u32) -> ERes<Val> {
     let budget = st.budget;
+    let resume = st.st.eval_suspended;
     let mut vals = core::mem::replace(&mut st.st.vals, KVec::new_in(budget));
     let mut tasks = core::mem::replace(&mut st.st.tasks, KVec::new_in(budget));
-    vals.clear(); tasks.clear();
-    let r = eval_loop(st, &mut vals, &mut tasks, root);
+    if resume {
+        st.st.eval_suspended = false;
+    } else {
+        vals.clear(); tasks.clear();
+        st.push_t(&mut tasks, Task::Eval(root))?;
+    }
+    let r = eval_loop_cont(st, &mut vals, &mut tasks);
+    if st.st.pend_open {
+        // Suspended for a file open: park the stacks in State for the resume.
+        st.st.eval_suspended = true;
+        drop(core::mem::replace(&mut st.st.vals, vals));
+        drop(core::mem::replace(&mut st.st.tasks, tasks));
+        return r;
+    }
     for &v in vals.iter() { st.st.drop_val(v); }
     vals.clear(); tasks.clear();
     // Same rule as `run_out`: the displaced buffers are dropped, because a user call reached
@@ -1648,7 +1728,7 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
 
 /// Serves one file `getline` for the normalized path in `gl_norm`: a cached cursor first,
 /// then the failed-open marker, then a first open charged to the shared input budget.
-fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, dest: u32) -> ERes<f64> {
+fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, dest: u32) -> ERes<f64> {
     if let Some(ix) = st.st.cursor_ix(st.st.gl_norm.as_slice()) {
         let r = st.st.cursor_next(ix, &mut *st.runner);
         if !st.res(r)? { return Ok(0.0); }
@@ -1658,6 +1738,14 @@ fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, dest: u32) -> ERes<f64> 
     if st.st.open_failed { st.st.open_failed = false; return Ok(-1.0); }
     if st.st.cursors.len() as u64 >= st.st.limits.max_fd {
         return Err(st.set_fail(super::cmd_limit(st.budget, b"file cursor", st.st.limits.max_fd, "maxFileDescriptors")));
+    }
+    if st.st.depth == 0 {
+        // First open at top level: park the evaluator stacks and let the frame poll
+        // the metered read; `Fail::GlobHost` is the internal suspend sentinel here.
+        st.push_t(tasks, Task::GetlineResume(dest))?;
+        st.st.pend_open = true;
+        st.st.cov_skip_stmt = true;
+        return Err(st.set_fail(Fail::GlobHost));
     }
     let (max, cap) = (st.st.rem_input, st.st.limits.max_input);
     let r = st.runner.read_file_sync(st.st.gl_norm.as_slice(), max, cap);
@@ -1743,9 +1831,8 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
 }
 
 #[inline(never)]
-fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, root: u32) -> ERes<Val> {
+fn eval_loop_cont(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>) -> ERes<Val> {
     let mut ticks = 0u64;
-    st.push_t(tasks, Task::Eval(root))?;
     while let Some(task) = tasks.pop() {
         ticks += 1;
         if ticks == 64 { st.work_u(64)?; ticks = 0; }
@@ -1781,7 +1868,11 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, roo
                 let r = st.runner.norm(p.as_slice(), &mut st.st.gl_norm);
                 st.res(r)?;
                 st.st.open_failed = false;
-                let rc = proceed_file(st, vals, dest)?;
+                let rc = proceed_file(st, vals, tasks, dest)?;
+                st.push_v(vals, Val::Num(rc))?;
+            }
+            Task::GetlineResume(dest) => {
+                let rc = proceed_file(st, vals, tasks, dest)?;
                 st.push_v(vals, Val::Num(rc))?;
             }
             _ => eval_task_slow(st, vals, task)?,
