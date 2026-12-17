@@ -1,0 +1,17 @@
+{
+  "id": "l9c-s1/25-type-arguments",
+  "title": "Missing, empty and unsupported od type arguments",
+  "env": { "TZ": "UTC" },
+  "steps": [
+    { "replaceEnv": true, "script": "od -c -t", "stdin": "hi" },
+    { "replaceEnv": true, "script": "od -t x1 -t", "stdin": "hi" },
+    { "replaceEnv": true, "script": "od -t c -t", "stdin": "hi" },
+    { "replaceEnv": true, "script": "printf hi | od -c -t" },
+    { "replaceEnv": true, "script": "od -t", "stdin": "hi" },
+    { "replaceEnv": true, "script": "od -c -t -t", "stdin": "hi" },
+    { "replaceEnv": true, "script": "od -c -t a", "stdin": "hi" },
+    { "replaceEnv": true, "script": "od -t x2 -A n -t x1", "stdin": "hi" },
+    { "replaceEnv": true, "script": "od -c -t o2", "stdin": "hi" },
+    { "replaceEnv": true, "script": "od -c -t ''", "stdin": "hi" }
+  ]
+}
