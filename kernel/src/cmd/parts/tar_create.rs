@@ -259,6 +259,8 @@ pub(crate) struct Create {
     select: Option<Selection>,
     access: Option<(Request, VfsAccess)>,
     remaining: u64,
+    diagnostics: KBytes,
+    sent: usize,
     done: bool,
 }
 
@@ -269,7 +271,8 @@ impl Create {
             lists: Some(Lists::default()), archive: Archive::new(ctx)?,
             stack: KVec::new_in(b), root: 0, visited: 0,
             name: KBytes::new_in(b), path: KBytes::new_in(b),
-            select: None, access: None, remaining: 0, done: false,
+            select: None, access: None, remaining: 0,
+            diagnostics: KBytes::new_in(b), sent: 0, done: false,
         })
     }
 
@@ -322,7 +325,7 @@ impl Create {
             ctx.charge_work(depth)?;
             ctx.fiber.burn_ticks(depth);
             if self.stack.iter().any(|p| p.id == (st.dev, st.ino)) {
-                return Err(Code::LinkLoop.into());
+                return self.skip(ctx, Code::LinkLoop);
             }
             if self.name.len() == NAME_MAX { return Err(Code::TooLarge.into()); }
             if !trailing { self.name.try_push(b'/')?; }
@@ -369,6 +372,24 @@ impl Create {
 }
 
 impl Create {
+    // The oracle prints verbose names before reporting failed sources in walk order.
+    fn skip(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Error> {
+        self.archive.entries += 1;
+        let message: &[u8] = match code {
+            Code::NoSpace => return Err(code.into()),
+            Code::NotFound | Code::NotDirectory => b"ENOENT: no such file or directory, stat",
+            Code::LinkLoop => b"ELOOP: too many levels of symbolic links, open",
+            _ => code.name().as_bytes(),
+        };
+        for part in [b"tar: ".as_slice(), &self.name, b": ", message, b" '", &self.path, b"'\n"] {
+            if !ctx.fiber.out_len_ok(self.diagnostics.len() as u64 + part.len() as u64) {
+                return Err(Fail::Output.into());
+            }
+            self.diagnostics.try_extend_from_slice(part)?;
+        }
+        Ok(())
+    }
+
     fn drive(
         &mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options, mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Error> {
@@ -394,6 +415,10 @@ impl Create {
                     VfsPoll::Pending(p) => {
                         self.access = Some((request, access));
                         return Ok(Some(p));
+                    }
+                    VfsPoll::Ready(Err(code)) if matches!(request, Request::Stat) => {
+                        self.skip(ctx, code)?;
+                        continue;
                     }
                     VfsPoll::Ready(reply) => reply?,
                 };
@@ -430,11 +455,18 @@ impl Create {
                 self.advance(ctx, opts)?;
             }
         }
-        Ok(None)
+        while self.sent < self.diagnostics.len() {
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            let end = self.diagnostics.len().min(self.sent.saturating_add(BYTE_CHUNK));
+            let chunk = self.diagnostics.get(self.sent..end).ok_or(Code::Io)?;
+            crate::cmd::support::write_stderr_parts(ctx, &[chunk])?;
+            self.sent = end;
+        }
+        Ok((self.sent != 0).then_some(CmdPoll::Done(2)))
     }
 
-    /// Forward Yield and Host to the VM. Done(2) terminates the command.
-    /// Only None permits the caller to take the completed archive.
+    /// Forward pending polls. On None (success) or Done(2) call finish and
+    /// publish any completed archive before returning the command status.
     pub(crate) fn poll(
         &mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options, outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
@@ -443,10 +475,6 @@ impl Create {
             Ok(p) => return Ok(p),
             Err(Error::Limit(e)) => return Err(e),
             Err(Error::Usage(s)) => write_stderr_parts(ctx, &[s.as_bytes()])?,
-            Err(Error::Source(Code::NotFound)) if !self.name.is_empty() && !self.path.is_empty() => {
-                write_stderr_parts(ctx, &[b"tar: ", &self.name,
-                    b": ENOENT: no such file or directory, stat '", &self.path, b"'\n"])?;
-            }
             Err(Error::Source(code)) => {
                 write_stderr_parts(ctx, &[b"tar: ", code.name().as_bytes(), b"\n"])?;
             }
@@ -455,7 +483,8 @@ impl Create {
     }
 
     pub(crate) fn finish(self) -> Option<KBytes> {
-        self.done.then_some(self.archive.bytes)
+        let publish = self.sent == 0 || self.archive.bytes.len() > END.len();
+        (self.done && self.sent == self.diagnostics.len() && publish).then_some(self.archive.bytes)
     }
 }
 
@@ -474,9 +503,13 @@ mod tests {
     impl CmdFrame for Frame {
         fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
             let create = self.1.as_mut().ok_or(Fail::Output)?;
-            if let Some(p) = create.poll(ctx, &mut self.0, o)? { return Ok(p); }
-            ctx.stdout(&self.1.take().and_then(Create::finish).ok_or(Fail::Output)?)?;
-            Ok(CmdPoll::Done(0))
+            let exit = match create.poll(ctx, &mut self.0, o)? {
+                Some(CmdPoll::Done(code)) => code,
+                Some(p) => return Ok(p),
+                None => 0,
+            };
+            if let Some(bytes) = self.1.take().and_then(Create::finish) { ctx.stdout(&bytes)?; }
+            Ok(CmdPoll::Done(exit))
         }
     }
 
@@ -502,9 +535,7 @@ mod tests {
         let job = frame(f, args)?;
         let (code, status, _, _) = run_frame(f, job, 1)?;
         chk(code == exit && status == Status::Completed, "command status")?;
-        let data = output(f, false);
-        if exit != 0 { chk(data.is_empty(), "partial publication")?; }
-        Ok(data)
+        Ok(output(f, false))
     }
 
     fn inspect(f: &Fiber, mut bytes: &[u8], names: &[u8], payload: &[u8]) -> TRes {
@@ -591,9 +622,29 @@ mod tests {
     }
 
     #[test]
+    fn missing_operands_and_broken_children_preserve_valid_records() -> TRes {
+        let mut f = fiber_with(0, &[(COUNT, 4)], |v| {
+            wf(v, b"/d/a", b"A")?;
+            v.op(Op::Symlink { source: b"nowhere", target: b"/d/broken" })?;
+            wf(v, b"/d/z", b"Z")?;
+            wf(v, b"/x", b"X")
+        })?;
+        let data = run(&mut f, &["-cvf", "t", "d", "missing", "x"], 2)?;
+        inspect(&f, &data, b"d/\nd/a\nd/z\nx\n", b"AZX")?;
+        chk(output(&mut f, true) == b"d/\nd/a\nd/z\nx\n\
+            tar: d/broken: ENOENT: no such file or directory, stat '/d/broken'\n\
+            tar: missing: ENOENT: no such file or directory, stat '/missing'\n", "error order")?;
+        let mut f = fiber_with(0, &[], source)?;
+        chk(run(&mut f, &["-cf", "t", "--exclude=d", "d"], 0)? == END, "all excluded")?;
+        let mut f = fiber_with(0, &[], source)?;
+        chk(run(&mut f, &["-cf", "t", "--exclude=d", "d", "missing"], 2)?.is_empty(),
+            "no valid entries")
+    }
+
+    #[test]
     fn missing_empty_and_rejected_sources() -> TRes {
         let mut f = fiber_with(0, &[], source)?;
-        run(&mut f, &["-cf", "t", "missing"], 2)?;
+        chk(run(&mut f, &["-cf", "t", "missing"], 2)?.is_empty(), "missing archive")?;
         chk(output(&mut f, true) == b"tar: missing: ENOENT: no such file or directory, stat '/missing'\n",
             "missing source diagnostic")?;
         let mut f = fiber_with(0, &[], |v| {
@@ -601,15 +652,16 @@ mod tests {
             v.op(Op::Symlink { source: b".", target: b"/d/loop" })?;
             Ok(())
         })?;
-        run(&mut f, &["-cPf", "t", "d"], 2)?;
+        let data = run(&mut f, &["-cPf", "t", "d"], 2)?;
+        inspect(&f, &data, b"d/\nd/f\n", b"safe")?;
         let mut f = fiber_with(0, &[], |v| {
             wf(v, b"/dev/target", b"data")?;
             v.op(Op::Symlink { source: b"/dev/target", target: b"/alias" })?;
             Ok(())
         })?;
-        run(&mut f, &["-cf", "t", "alias"], 2)?;
+        chk(run(&mut f, &["-cf", "t", "alias"], 2)?.is_empty(), "device link")?;
         let mut f = fiber_with(0, &[], |v| wf(v, b"/empty", b"\n"))?;
-        run(&mut f, &["-cf", "t", "-T", "empty"], 2)?;
+        chk(run(&mut f, &["-cf", "t", "-T", "empty"], 2)?.is_empty(), "empty list archive")?;
         chk(output(&mut f, true) == tar_args::EMPTY.as_bytes(), "empty list")
     }
 
