@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { Bash, T, bash, countKernelCalls, INTERNAL, internal } from "./kt.mjs";
 import { assertUnderTime } from "./timing.mjs";
+import { standardNames } from "./registry/index.mjs";
 
 const EXIT_ABORTED = "bash: execution aborted\n";
 
@@ -231,7 +232,7 @@ test("runtime options (EVOL D13, V5)", async () => {
   }
   assert.deepEqual(getPythonCommandNames(), ["python3", "python"]);
   assert.deepEqual(getJavaScriptCommandNames(), ["js-exec", "node"]);
-  assert.deepEqual(getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "find", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
+  assert.deepEqual(getCommandNames(), standardNames);
   assert.deepEqual(getNetworkCommandNames(), ["curl"]);
   const pkg = await import("@sentropic/bash");
   assert.deepEqual(Object.keys(pkg).filter((k) => /DefenseInDepth|SecurityViolation/.test(k)), []);
