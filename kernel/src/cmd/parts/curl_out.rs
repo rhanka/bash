@@ -125,6 +125,7 @@ pub struct Finish {
     write: Option<VfsAccess>,
     flush: bool,
     append: bool,
+    total: u64,
     // Line and byte cursors reset between header destinations.
     line: usize,
     pos: usize,
@@ -143,7 +144,7 @@ impl Finish {
         let stage = if head.exit == 0 { Stage::Select } else { Stage::Error };
         Ok(Self {
             opts, head, body, stage, dump: None, file: None, remote: None, format: None,
-            write: None, flush: false, append: false, line: 0, pos: 0, sorted: 2, offset: 0,
+            write: None, flush: false, append: false, total: 0, line: 0, pos: 0, sorted: 2, offset: 0,
         })
     }
 
@@ -252,11 +253,23 @@ impl Finish {
             self.file.map(|v| self.opts.value(v))
         };
         if let Some(path) = path.filter(|&p| p != b"-") {
-            ctx.charge_work(1 + path.len() as u64 / BYTE_CHUNK as u64)?;
-            let op = VfsAccess::write_all(ctx, path, b"", self.append, false, Some(0o644), None)?;
-            if ctx.vfs().resolve_host_mount(&op.a).is_some_and(|(_, p)|
-                p.len() >= crate::cmd::VFS_CHUNK - crate::cmd::HOST_REQ_FIXED) {
+            let cwd = if path.starts_with(b"/") { 0 } else { ctx.cwd().len().saturating_add(1) };
+            let len = cwd.saturating_add(path.len());
+            if len > crate::cmd::VFS_CHUNK - crate::cmd::HOST_REQ_FIXED - BYTE_CHUNK {
                 return Err(Fail::StringLength);
+            }
+            let units = 1 + len as u64 / BYTE_CHUNK as u64;
+            ctx.charge_work(units)?;
+            ctx.fiber.burn_ticks(units);
+            let op = VfsAccess::write_all(ctx, path, b"", self.append, false, Some(0o644), None)?;
+            if !self.append {
+                let header = self.head.bytes.len() as u64 + 2;
+                let body = if self.opts.head { 0 } else { self.body.len() };
+                self.total = match self.stage {
+                    Stage::Dump => header,
+                    Stage::Include => header.saturating_add(body),
+                    _ => body,
+                };
             }
             self.write = Some(op);
         }
@@ -320,14 +333,19 @@ impl CmdFrame for Finish {
             // Consume a borrowed reply before any yield, even with exhausted fuel.
             if self.flush {
                 let op = self.write.as_mut().ok_or(Fail::Work)?;
-                match op.poll(ctx, outcome.take())? {
+                // Preflight the complete file before truncating it. A host suspension
+                // must never leave this fiber's reservation on the shared volume.
+                ctx.vfs().reserve_write(self.total);
+                let result = op.poll(ctx, outcome.take());
+                ctx.vfs().reserve_write(u64::MAX);
+                match result? {
                     VfsPoll::Pending(poll) => return Ok(poll),
                     VfsPoll::Ready(Err(Code::NoSpace)) => return Err(fs_err::fail_of(Code::NoSpace)),
                     VfsPoll::Ready(Err(code)) => {
                         if self.opts.diagnostics() { fs_err::diag(ctx, "curl", "write", &op.a, code)?; }
                         return Ok(CmdPoll::Done(1));
                     }
-                    VfsPoll::Ready(Ok(_)) => { self.write = None; self.flush = false; }
+                    VfsPoll::Ready(Ok(_)) => { self.write = None; self.flush = false; self.total = u64::MAX; }
                 }
             }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
@@ -556,5 +574,19 @@ mod tests {
         }
         let args = ["-s", "-o", "missing/f", "-w", "success", OK];
         check(probe(&args, b"x", &[])?, 1, b"", b"", &[])
+    }
+
+    #[test]
+    fn quota_refuses_the_whole_replacement_before_truncation() -> TRes {
+        let data = [7; 70_000];
+        let mut f = probe(&["-i", "-o", "f", OK], &data, &[])?;
+        let v = f.shell.root.clone();
+        let path = b"/home/user/f";
+        crate::cmd::diff::input::tests::wf(&v, path, b"prior").map_err(|_| "seed")?;
+        v.set_content_cap((data.len() + HEADER.len() - 1) as u64);
+        let Step::Done(r) = f.run(10000) else { return Err("quota stalled".into()) };
+        chk(r.exit == 126, "VFS limit")?;
+        let read = v.op(Op::ReadFile { path, offset: 0, len: 100000 });
+        chk(matches!(read, Ok(Ok_::Data(b)) if b.as_slice() == b"prior"), "truncated on limit")
     }
 }
