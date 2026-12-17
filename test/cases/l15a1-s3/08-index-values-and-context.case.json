@@ -1,0 +1,79 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s3/08-index-values-and-context",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[\"1\"]'",
+      "stdin": "{\"1\":\"x\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[-0.6]'",
+      "stdin": "[0,1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[.i]'",
+      "stdin": "{\"a\":[10,20,30],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[0,1]'",
+      "stdin": "[7,8,9]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[true]'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[\"x\"]'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[-4]'",
+      "stdin": "[7,8,9]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-.[0])'",
+      "stdin": "[9,8]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-.a[0])'",
+      "stdin": "{\"a\":[5,6]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-.a[-1])'",
+      "stdin": "{\"a\":[5,6]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-.a[0:1])'",
+      "stdin": "{\"a\":[5,6]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-.a[0].b)'",
+      "stdin": "{\"a\":[{\"b\":7}]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-.a[0:1][0])'",
+      "stdin": "{\"a\":[5,6]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(-.[1:])'",
+      "stdin": "[9,8]"
+    }
+  ],
+  "title": "Index evaluation: dynamic context, truncation, generators, negative and out-of-range reads, and index frames that own their pending sign"
+}

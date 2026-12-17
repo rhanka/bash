@@ -1,0 +1,28 @@
+{
+  "case": "l15a1-s5/19c-equality-budget",
+  "caseHash": "1b82ca9cec85b5699b3336a363c2d685ae0e343b213c343c2d0bccbc4c43242a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[]\n"
+    }
+  ]
+}

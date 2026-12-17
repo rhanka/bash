@@ -1,0 +1,69 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/16a-equality",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. == {\"a\":1,\"b\":2}'",
+      "stdin": "{\"b\":2,\"a\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. == {\"a\":1,\"b\":2}'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. == 1'",
+      "stdin": "1.0"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. != 1'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. != 2'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. == [1,\"a\",null]'",
+      "stdin": "[1,\"a\",null]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. == [1]'",
+      "stdin": "[1,true]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1e400 == null'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1e+ == null'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. == true'",
+      "stdin": "true"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a == .b'",
+      "stdin": "{\"a\":0,\"b\":-0}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. == \"a\"'",
+      "stdin": "\"a\""
+    }
+  ],
+  "title": "Compact equality: property order, numbers and nonfinite spelling"
+}

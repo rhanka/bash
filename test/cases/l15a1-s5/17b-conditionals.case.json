@@ -1,0 +1,59 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/17b-conditionals",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then \"y\" else \"n\" end'",
+      "stdin": "0"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then \"y\" else \"n\" end'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then \"y\" end'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . == 1 then \"a\" elif . == 2 then \"b\" else \"c\" end'",
+      "stdin": "2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . == 1 then \"a\" elif . == 2 then \"b\" end'",
+      "stdin": "3"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if (true,false) then 1 else 2 end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then . else . + 1 end'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[if . > 1 then \"big\" else \"small\" end]'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 elif . then 2 else 3 end'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a | if . then \"t\" else \"f\" end'",
+      "stdin": "{\"a\":null}"
+    }
+  ],
+  "title": "if, elif and the omitted else: branch input and multiple conditions"
+}

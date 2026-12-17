@@ -1,0 +1,29 @@
+{
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 4
+    }
+  },
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/19c-equality-budget",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[\"aaaaaaaaaaaa\"] - [\"aaaaaaaaaaaa\"]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[] - []'",
+      "stdin": "null"
+    }
+  ],
+  "tags": [
+    "s5",
+    "jq",
+    "limits"
+  ],
+  "title": "Structural equality is charged as work, not against the output budget"
+}
