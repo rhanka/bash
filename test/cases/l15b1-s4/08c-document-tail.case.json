@@ -69,6 +69,11 @@
       "replaceEnv": true,
       "script": "yq -p json -o yaml -j '.[]'",
       "stdin": "[\"\\ufeff\",\"hi\",\"\\ufeff\",{\"k\":\"\\ufeff\"},[\"\\ufeff\"],\"\\ufeff\\n\",\"foo\\ufeff\",\"x\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\\nend\\ufeff\\n\""
     }
   ]
 }

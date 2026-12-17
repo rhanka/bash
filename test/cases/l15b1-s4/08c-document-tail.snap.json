@@ -1,6 +1,6 @@
 {
   "case": "l15b1-s4/08c-document-tail",
-  "caseHash": "e915ce22435a9df9779f08ad73cc4bf2bbb2ed9f9652bf3851b99e9371b62e51",
+  "caseHash": "84763bbcada6c3f2654bfd01dfdb9effb57840e03c59a4b4f6bd5ffc456f4b36",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -111,6 +111,14 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "hik:-|foox"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ">\na a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\na a a a a a a a b\n\nend\n"
     }
   ]
 }

@@ -53,6 +53,11 @@ struct Scan {
     content_end: usize,
     trim_end: usize,
     separator: bool,
+    multiline: bool,
+    columns: usize,
+    widest: usize,
+    word: usize,
+    longest: usize,
     line_start: usize,
     keep: bool,
     extra: usize,
@@ -103,8 +108,24 @@ impl Scan {
                 _ => 0,
             };
             self.numeric.take(b);
+            // Count UTF-16 columns between possible block folds.
+            if b != b'\n' && (b.is_ascii() || b >= 0xc0) {
+                let units = 1 + usize::from(b >= 0xf0);
+                self.columns += units;
+                self.widest = self.widest.max(self.columns);
+                if b == b' ' && i > self.line_start && bytes.get(i - 1) != Some(&b' ')
+                    && !matches!(bytes.get(i + 1), None | Some(b' ' | b'\n')) {
+                    self.word = 0;
+                } else {
+                    self.word += units;
+                    self.longest = self.longest.max(self.word);
+                }
+            }
             match b {
                 b'\n' => {
+                    self.columns = 0;
+                    self.word = 0;
+                    self.multiline |= i + 1 != bytes.len();
                     self.keep = self.content_end <= self.line_start;
                     self.line_start = i + 1;
                 }
@@ -167,7 +188,14 @@ impl Payload {
         meter: &mut Meter, out: &mut KChunks) -> Result<Self, QueryFail>
     {
         let body = bytes.strip_suffix(b"\n");
-        put(out, meter, b"|")?;
+        // Decide the header before trimming. One column of overflow changes
+        // the indicator without introducing a line break.
+        let width = LINE - pad.min(PREFIX);
+        let indented = matches!(scan.first_content, Some(b' ' | b'\t'));
+        let header_only = body.is_some() && !scan.multiline && (indented || scan.widest == width + 1);
+        let folded = scan.line_start != 0 && scan.widest > width && (header_only || (!indented && scan.longest <= width));
+        let used = (folded && !header_only).then_some(pad.min(PREFIX));
+        put(out, meter, if folded { b">" } else { b"|" })?;
         if scan.first_content == Some(b' ') && scan.content_end != 0 {
             put(out, meter, if pad == 0 { b"1" } else { b"2" })?;
         }
@@ -177,7 +205,7 @@ impl Payload {
         // appending its record separator. Never stage these bytes against the cap.
         let end = if last { scan.trim_end } else { body.unwrap_or(bytes).len() };
         if !last || end != 0 { put(out, meter, b"\n")?; }
-        Ok(Self { id, at: 0, pad, end, style: Style::Literal, fold: false, low: None, used: None })
+        Ok(Self { id, at: 0, pad, end, style: Style::Literal, fold: false, low: None, used })
     }
 
     fn step(&mut self, values: &Values, pad: &mut usize, out: &mut KChunks, meter: &mut Meter)
@@ -229,6 +257,14 @@ impl Payload {
             let buf;
             let double = matches!(self.style, Style::Quoted);
             let escape: &[u8] = match b {
+                10 if matches!(self.style, Style::Literal) => {
+                    put(out, meter, bytes.get(start..i).unwrap_or_default())?;
+                    let extra = i != 0 && prev != Some(&10) && next.is_some();
+                    put(out, meter, if extra { b"\n\n" } else { b"\n" })?;
+                    self.used = Some(self.pad.min(PREFIX));
+                    if next.is_some_and(|&c| c != 10) { *pad = self.pad; }
+                    return Ok(());
+                }
                 _ if !double => b"",
                 0 => b"\\0",
                 7 => b"\\a",
@@ -673,6 +709,15 @@ mod tests {
         check([r#"{""#, &"k".repeat(65), r#"":""#, &tail, r#""}"#].concat().as_bytes(),
             [&"k".repeat(65), ":\n"].concat().as_bytes())?;
         check([r#"["x\n"#, &tail, r#"\n"]"#].concat().as_bytes(), b"- |\n  x\n")
+    }
+
+    #[test]
+    fn single_line_block_width_before_trimming() -> Test {
+        for (n, expected) in [(80, "|\n"), (81, ">\n"), (82, "|\n")] {
+            let src = ["\"", &"\u{feff}".repeat(n), "\\n\""].concat();
+            check(src.as_bytes(), expected.as_bytes())?;
+        }
+        Ok(())
     }
 
     fn check(src: &[u8], expected: &[u8]) -> Test {
