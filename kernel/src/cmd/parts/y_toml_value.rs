@@ -174,7 +174,7 @@ impl Quoted {
             return Some(Char(c, 2));
         }
         if (b < 32 && b != b'\t') || b == 127 { return None; }
-        let n = support::utf8::next_char_len(src);
+        let n = support::utf8::next_char_len(src.get(..4).unwrap_or(src));
         let ch = core::str::from_utf8(src.get(..n)?).ok()?.chars().next()?;
         Some(Char(ch, n))
     }
@@ -186,4 +186,120 @@ fn append(buf: &mut KBytes, units: &mut u32, ch: char, meter: &Meter) -> Result<
     support::push_cp_utf8(buf, u32::from(ch))?;
     *units = next;
     Ok(())
+}
+
+pub(crate) const REDEFINED: &[u8] = b"trying to redefine an already defined table or value";
+const INVALID: &[u8] = b"invalid value";
+
+#[derive(Clone, Copy)]
+enum Frame {
+    Array(ArrayId),
+    Table { root: ObjectId, parent: ObjectId, key: Option<TextId>, level: u64 },
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Start,
+    Key(bool), // Can close an empty table here.
+    Equals(TextId),
+    Bare,
+    String(Quoted, bool),
+    Numeric,
+    After,
+    Complete(Value),
+    Bad(&'static [u8]),
+}
+
+/// Keep the cursor and arena IDs across polls. The caller supplies the same
+/// source and Doc each time and can cancel by discarding the invocation.
+pub(crate) struct Scanner {
+    pos: usize,
+    start: usize,
+    depth: u64,
+    stack: KVec<Frame>,
+    implicit: KMap<ObjectId, bool>,
+    mode: Mode,
+    comment: bool,
+    buf: KBytes,
+    units: u32,
+    number: Number,
+}
+
+impl Scanner {
+    pub(crate) fn new(offset: usize, depth: u64, budget: &Budget) -> Self {
+        Self {
+            pos: offset, start: offset, depth, stack: KVec::new_in(budget),
+            implicit: KMap::new_in(budget), mode: Mode::Start, comment: false,
+            buf: KBytes::new_in(budget), units: 0, number: Number::default(),
+        }
+    }
+
+    fn top(&self) -> Option<Frame> {
+        self.stack.as_slice().last().copied()
+    }
+
+    fn finish(&mut self, value: Value, doc: &mut Doc<'_>) -> Result<Mode, QueryFail> {
+        match self.stack.as_mut_slice().last_mut() {
+            None => return Ok(Mode::Complete(value)),
+            Some(Frame::Array(id)) => {
+                doc.meter.member(true, doc.values.array(*id).len())?;
+                doc.values.try_push(*id, value)?;
+            }
+            Some(Frame::Table { root, parent, key, level }) => {
+                let Some(k) = key.take() else { return Ok(Mode::Bad(INVALID)) };
+                doc.meter.member(false, doc.values.object_len(*parent))?;
+                doc.values.try_set(*parent, k, value)?;
+                *parent = *root;
+                self.depth = *level;
+            }
+        }
+        Ok(Mode::After)
+    }
+
+    fn close(&mut self, doc: &mut Doc<'_>) -> Result<Mode, QueryFail> {
+        let value = match self.stack.pop() {
+            Some(Frame::Array(id)) => Value::Array(id),
+            Some(Frame::Table { root, .. }) => Value::Object(root),
+            None => return Ok(Mode::Bad(INVALID)),
+        };
+        self.depth = self.depth.saturating_sub(1);
+        self.pos += 1;
+        self.finish(value, doc)
+    }
+
+    fn bind(&mut self, id: TextId, sep: u8, doc: &mut Doc<'_>) -> Result<Mode, QueryFail> {
+        let Some(Frame::Table { parent, key, .. }) = self.stack.as_mut_slice().last_mut()
+            else { return Ok(Mode::Bad(INVALID)) };
+        doc.meter.charge(1)?;
+        let prev = doc.values.object_get(*parent, id);
+        match sep {
+            b'=' if prev.is_none() => {
+                *key = Some(id);
+                self.pos += 1;
+                return Ok(Mode::Start);
+            }
+            b'.' => {
+                self.depth += 1;
+                doc.meter.depth(self.depth)?;
+                let child = match prev {
+                    None => {
+                        doc.meter.member(false, doc.values.object_len(*parent))?;
+                        let child = doc.values.try_object()?;
+                        self.implicit.try_insert(child, true)?;
+                        doc.values.try_set(*parent, id, Value::Object(child))?;
+                        child
+                    }
+                    Some(Value::Object(child)) if self.implicit.get(&child).is_some() => child,
+                    _ => { self.pos = self.start; return Ok(Mode::Bad(REDEFINED)); }
+                };
+                *parent = child;
+                self.pos += 1;
+                return Ok(Mode::Key(false));
+            }
+            b'=' => {}
+            _ => return Ok(Mode::Bad(INVALID)),
+        }
+        self.pos = self.start;
+        Ok(Mode::Bad(REDEFINED))
+    }
 }
