@@ -135,6 +135,11 @@ impl Matches {
         self.hits.get(i).map(|hit| hit.span)
     }
 
+    fn named(&self, matcher: &Matcher, i: usize, name: &[u8]) -> Option<Span> {
+        let Pattern::Regex(re, base) = matcher.patterns.get(self.pattern(i)?)? else { return None; };
+        self.capture(i, *base + re.group_index(name)?)
+    }
+
     pub fn capture(&self, i: usize, group: usize) -> Option<Span> {
         let hit = self.hits.get(i)?;
         if group == 0 { return Some(hit.span); }
@@ -280,6 +285,7 @@ pub struct Replacement {
     template: Option<usize>,
     pending: Option<Span>,
     reference: Option<Reference>,
+    no_more_angles: bool,
     offset: Option<usize>,
     counted: usize,
     utf16: u64,
@@ -289,10 +295,12 @@ pub struct Replacement {
 enum Reference {
     Number(usize),
     Name,
+    Angle(usize),
 }
 
 impl Replacement {
-    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, hits: &Matches, input: &[u8],
+    /// Pass the matcher that produced these hits for named capture lookup.
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, matcher: &Matcher, hits: &Matches, input: &[u8],
                 template: &[u8], out: &mut KBytes) -> Result<bool, Fail> {
         while !self.done {
             ctx.charge_work(1)?;
@@ -322,6 +330,7 @@ impl Replacement {
                             Reference::Number(g) if ch.is_ascii_digit() => {
                                 *g = g.saturating_mul(10).saturating_add(usize::from(ch - b'0'));
                             }
+                            Reference::Angle(_) if ch != b'>' => {}
                             Reference::Name if ch.is_ascii_alphanumeric() || ch == b'_' => {}
                             _ => break,
                         }
@@ -330,6 +339,18 @@ impl Replacement {
                     self.template = Some(at + n);
                     if n == BYTE_CHUNK {
                         self.reference = Some(token);
+                    } else if let Reference::Angle(start) = token {
+                        let end = at + n;
+                        if rest.get(n) == Some(&b'>') {
+                            let name = template.get(start..end).ok_or(Fail::Input)?;
+                            self.pending = hits.named(matcher, self.index, name);
+                            self.template = Some(end + 1);
+                        } else {
+                            // No closing '>' remains. Replay nested dollars without rescanning the suffix.
+                            self.no_more_angles = true;
+                            append(ctx, out, b"$<")?;
+                            self.template = Some(start);
+                        }
                     } else if let Reference::Number(group) = token {
                         if group == hits.groups + 1 {
                             self.offset = hits.span(self.index).map(|s| s.start);
@@ -345,6 +366,10 @@ impl Replacement {
                 } else if rest.first() == Some(&b'$') {
                     self.template = Some(at + 1);
                     match rest.get(1) {
+                        Some(b'<') if !self.no_more_angles && rest.get(2) != Some(&b'>') => {
+                            self.reference = Some(Reference::Angle(at + 2));
+                            self.template = Some(at + 2);
+                        }
                         Some(b'&') => {
                             self.pending = hits.span(self.index);
                             self.template = Some(at + 2);
@@ -361,6 +386,7 @@ impl Replacement {
             } else if let Some(span) = hits.span(self.index) {
                 self.pending = Some(Span { start: self.pos, end: span.start });
                 self.pos = span.end;
+                self.no_more_angles = false;
                 self.template = Some(0);
             } else if self.pos < input.len() {
                 self.pending = Some(Span { start: self.pos, end: input.len() });
@@ -410,13 +436,13 @@ mod tests {
         Err(Fail::Work)
     }
 
-    fn replace(ctx: &mut CmdCtx<'_>, hits: &Matches, input: &[u8], template: &[u8])
+    fn replace(ctx: &mut CmdCtx<'_>, matcher: &Matcher, hits: &Matches, input: &[u8], template: &[u8])
         -> Result<KBytes, Fail>
     {
         let mut state = Replacement::default();
         let mut out = KBytes::new_in(ctx.live_budget());
         for _ in 0..10000 {
-            if state.poll(ctx, hits, input, template, &mut out)? { return Ok(out); }
+            if state.poll(ctx, matcher, hits, input, template, &mut out)? { return Ok(out); }
         }
         Err(Fail::Work)
     }
@@ -439,7 +465,7 @@ mod tests {
         if hits.len() != 2 || hits.pattern(0) != Some(1) || hits.pattern(1) != Some(0)
             || hits.capture(0, 1) != Some(Span { start: 1, end: 3 })
             || hits.capture(1, 1).is_some() || hits.span(2).is_some() { return Err(Fail::Input); }
-        let out = replace(ctx, &hits, input, b"<$0:$1>")?;
+        let out = replace(ctx, &m, &hits, input, b"<$0:$1>")?;
         if &*out != b"<FOO:OO>d <end:>" { return Err(Fail::Input); }
         let mut reverse = compile(ctx, &[b"food", b"foo"])?;
         if scan(ctx, &mut reverse, input)?.span(0) != Some(Span { start: 0, end: 4 }) {
@@ -458,7 +484,7 @@ mod tests {
         let mut t = bytes_in(b"$", ctx.live_budget())?;
         t.try_resize(BYTE_CHUNK + 20, b'0')?;
         t.try_extend_from_slice(b"1|$123456789012345678901|$$|$$1|$$$1|$x|a$b|$&")?;
-        let out = replace(ctx, &hits, input, &t)?;
+        let out = replace(ctx, &m, &hits, input, &t)?;
         if &*out != b"oo||$$|$oo|$$oo||a|foo oo||$$|$oo|$$oo||a|food" {
             return Err(Fail::Output);
         }
@@ -472,13 +498,13 @@ mod tests {
         let mut m = compile(ctx, &[b"f(o+)"])?;
         let input = "é🤝foo".as_bytes();
         let h = scan(ctx, &mut m, input)?;
-        if &*replace(ctx, &h, input, b"<$2>")? != "é🤝<3>".as_bytes() {
+        if &*replace(ctx, &m, &h, input, b"<$2>")? != "é🤝<3>".as_bytes() {
             return Err(Fail::Output);
         }
         let mut m = compile(ctx, &[b"end", b"f(o+)", b"food"])?;
         let input = b"FOOd end";
         let h = scan(ctx, &mut m, input)?;
-        if &*replace(ctx, &h, input, b"<$0:$1:$2:$3>")? != b"<FOO:OO:0:FOOd end>d <end::5:FOOd end>" {
+        if &*replace(ctx, &m, &h, input, b"<$0:$1:$2:$3>")? != b"<FOO:OO:0:FOOd end>d <end::5:FOOd end>" {
             return Err(Fail::Output);
         }
         Ok(())
@@ -492,7 +518,7 @@ mod tests {
         let mut m = compile(ctx, &[b"()"])?;
         let hits = scan(ctx, &mut m, input)?;
         if hits.len() != 5 || hits.span(2) != Some(Span { start: 3, end: 3 })
-            || &*replace(ctx, &hits, input, b"|")? != b"|x|\xc3\xa9|\xff|\0|" {
+            || &*replace(ctx, &m, &hits, input, b"|")? != b"|x|\xc3\xa9|\xff|\0|" {
             return Err(Fail::Input);
         }
         if scan(ctx, &mut m, b"")?.len() != 1 { return Err(Fail::Input); }
@@ -541,7 +567,7 @@ mod tests {
                     }
                 } else {
                     if flags.contains(&b'r') {
-                        out.try_extend_from_slice(&replace(ctx, &hits, line, tpl)?)?;
+                        out.try_extend_from_slice(&replace(ctx, &m, &hits, line, tpl)?)?;
                     } else {
                         out.try_extend_from_slice(line)?;
                     }
@@ -630,6 +656,31 @@ mod tests {
     }
 
     #[test]
+    fn oracle_15_names() -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut m = compile(ctx, &[b"(z)", b"(?<x>a+)"])?;
+        let hits = scan(ctx, &mut m, b"z aa")?;
+        if &*replace(ctx, &m, &hits, b"z aa", b"<$<x>>")? != b"<> <aa>" {
+            return Err(Fail::Output);
+        }
+        let case = include_str!("../../../../test/cases/l16d-s2/15-names.case.json");
+        let snap = include_str!("../../../../test/cases/l16d-s2/15-names.snap.json");
+        let mut rows = snap.split("\"exitCode\": ").skip(1);
+        // Each case uses rg -r 'template' 'pattern' file, including long names.
+        for step in case.split("\"script\":\"rg -r '").skip(1) {
+            let (tpl, rest) = step.split_once("' '").ok_or(Fail::Input)?;
+            let (pat, rest) = rest.split_once("' ").ok_or(Fail::Input)?;
+            let (file, _) = rest.split_once('"').ok_or(Fail::Input)?;
+            let (_, src) = case.split_once(file).ok_or(Fail::Input)?;
+            let input = field(src, "\":\"")?.replace("\\n", "\n");
+            probe(ctx, input.as_bytes(), pat.as_bytes(), b"r", tpl.as_bytes(), rows.next().ok_or(Fail::Input)?)?;
+        }
+        if rows.next().is_some() { return Err(Fail::Input); }
+        Ok(())
+    }
+
+    #[test]
     fn exact_caps_and_one_over() -> Result<(), Fail> {
         let mut f = spawn(&[("maxArrayElements", 2), ("maxOutputSize", 4)])?;
         let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
@@ -639,9 +690,9 @@ mod tests {
         if hits.len() != 2 || !matches!(scan(ctx, &mut m, b"aba"), Err(Fail::Elements)) {
             return Err(Fail::Input);
         }
-        if &*replace(ctx, &hits, b"ab", b"$0$0")? != b"aabb" { return Err(Fail::Input); }
+        if &*replace(ctx, &m, &hits, b"ab", b"$0$0")? != b"aabb" { return Err(Fail::Input); }
         let trailing = scan(ctx, &mut m, b"ab!")?;
-        if !matches!(replace(ctx, &trailing, b"ab!", b"$0$0"),
+        if !matches!(replace(ctx, &m, &trailing, b"ab!", b"$0$0"),
             Err(Fail::CmdLimit { limit: "maxOutputSize", .. })) { return Err(Fail::Input); }
         let b = ctx.live_budget().child(LimitId(50), 0)?;
         let mut empty = Matches::new(&b);
@@ -732,7 +783,7 @@ mod tests {
         let mut greedy = compile(ctx, &[b"(z+)"])?;
         let hits = scan(ctx, &mut greedy, &input)?;
         if hits.capture(0, 1) != Some(Span { start: 0, end: WINDOW - 1 }) { return Err(Fail::Input); }
-        if &*replace(ctx, &hits, &input, b"$1")? != &*input { return Err(Fail::Output); }
+        if &*replace(ctx, &greedy, &hits, &input, b"$1")? != &*input { return Err(Fail::Output); }
         Ok(())
     }
 
@@ -741,6 +792,10 @@ mod tests {
         let mut f = spawn(&[])?;
         let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
         let mut m = Matcher::new(Policy::default(), ctx.live_budget());
+        // Compile caps remain typed limits. R5 owns their command diagnostics.
+        if !m.push(ctx, b"a{1000}")? || !matches!(m.push(ctx, b"a{1008}"), Err(Fail::Work)) {
+            return Err(Fail::Input);
+        }
         for pat in [b"a*??".as_slice(), b"a{2}{3}", br"(a)\1", b"a{2,1}"] {
             if m.push(ctx, pat)? { return Err(Fail::Input); }
         }
