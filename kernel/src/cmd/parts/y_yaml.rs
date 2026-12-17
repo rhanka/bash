@@ -150,7 +150,7 @@ impl YamlReader {
             return Ok(());
         }
         if let Some(id) = self.stream {
-            if !self.ended {
+            if !self.ended && (self.started || eof) {
                 doc.meter.member(true, doc.values.array(id).len())?;
                 doc.values.try_push(id, self.root.take().unwrap_or(Value::Null))?;
             }
@@ -432,5 +432,95 @@ impl YamlReader {
             _ => self.phase = Phase::Token(Flow::new(self.at, self.depth(), doc.values.budget()), input.len()),
         }
         Ok(())
+    }
+}
+
+impl YamlReader {
+    fn header(&mut self, input: &[u8], end: usize, doc: &mut Doc<'_>) -> Read<()> {
+        for _ in 0..BYTE_CHUNK {
+            match input.get(self.at) {
+                Some(b' ' | b'\t') => {}
+                Some(b'#') => self.comment = true,
+                None | Some(b'\r' | b'\n') => {
+                    if input.get(self.at) == Some(&b'\r') { self.at += 1; }
+                    if input.get(self.at) == Some(&b'\n') { self.at += 1; }
+                    self.comment = false;
+                    let parent = self.frames.last().map_or(0, |f| f.indent);
+                    let token = input.get(self.start..end).ok_or(MemError::Overflow)?;
+                    if let Some(block) = Block::new(token, parent, self.at, doc.values.budget(), doc.meter)? {
+                        self.phase = Phase::Block(block);
+                    } else {
+                        self.error(b"Invalid block scalar header", self.start);
+                    }
+                    break;
+                }
+                Some(_) if self.comment => {}
+                _ => {
+                    self.error(b"Unexpected token in block scalar header", self.at);
+                    break;
+                }
+            }
+            self.at += 1;
+        }
+        Ok(())
+    }
+
+    /// Poll against the same input and invocation arena. One fuel tick admits
+    /// one cursor step, even when the delegate checks fuel before starting.
+    pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
+        mut should_yield: impl FnMut() -> bool) -> Read<Option<Value>> {
+        for _ in 0..BYTE_CHUNK {
+            if should_yield() { break; }
+            doc.meter.charge(1)?;
+            let mut spent = false;
+            let tick = || core::mem::replace(&mut spent, true);
+            match &mut self.phase {
+                Phase::Probe => self.probe(input, doc)?,
+                Phase::Gap(gap) => { let gap = *gap; self.gap(input, gap, doc)?; }
+                Phase::Name(alias, units) => {
+                    let (alias, units) = (*alias, *units);
+                    self.name(input, alias, units, doc)?;
+                }
+                Phase::Alias(alias) => {
+                    if let Some(node) = alias.poll(doc.values, doc.meter, tick)? {
+                        self.attach(node, doc)?;
+                        self.after();
+                    }
+                }
+                Phase::Header(end) => { let end = *end; self.header(input, end, doc)?; }
+                Phase::Block(block) => {
+                    if let Some((at, bytes, units)) = block.poll(input, doc.meter, tick)? {
+                        doc.meter.charge(bytes.len() as u64 * 2)?;
+                        let id = doc.values.try_text(bytes, units)?;
+                        self.attach(Node::new(Value::Text(id)), doc)?;
+                        self.line = at;
+                        self.at = at;
+                        self.phase = Phase::Gap(Gap::Line);
+                    }
+                }
+                Phase::Delimit => self.delimit(input, doc),
+                Phase::Token(token, end) => {
+                    let src = input.get(..*end).ok_or(MemError::Overflow)?;
+                    if let Some((value, at)) = token.poll(src, doc, tick)? {
+                        self.at = at;
+                        self.phase = Phase::Parsed(value);
+                    }
+                }
+                Phase::Parsed(value) => { let value = *value; self.parsed(value, input, doc)?; }
+                Phase::Error(problem) => problem.step(input, doc)?,
+                Phase::Done => return Ok(Some(self.root.unwrap_or(Value::Null))),
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Y1 synchronous entry. Command frames pass their resolved caps to YamlReader
+/// for the cycle diagnostic. Meter enforces the invocation limits in both paths.
+pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Read<Value> {
+    let caps = Caps::of_limits(&crate::limits::Resolved::of_profile(0));
+    let mut reader = YamlReader::new(doc, caps);
+    loop {
+        if let Some(root) = reader.poll(input, doc, || false)? { return Ok(root); }
     }
 }
