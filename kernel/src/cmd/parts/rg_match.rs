@@ -22,6 +22,18 @@ pub struct Policy {
     pub ignore_case: Option<bool>,
 }
 
+impl Policy {
+    // Mirror L8a assertions without splitting a fixed -U needle at LF.
+    fn accepts(self, input: &[u8], start: usize, end: usize) -> bool {
+        let prev = start.checked_sub(1).and_then(|i| input.get(i));
+        let next = input.get(end);
+        let word = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
+        let edge = |c: Option<&u8>| c.is_none() || (self.multiline && c == Some(&b'\n'));
+        (!self.whole_word || !(prev.is_some_and(word) || next.is_some_and(word)))
+            && (!self.whole_line || (edge(prev) && edge(next)))
+    }
+}
+
 enum Pattern {
     Literal(KBytes, bool),
     Regex { re: CompiledRegex, width: usize, separators: u32, line_local: bool },
@@ -49,14 +61,14 @@ impl Matcher {
         let fold = p.ignore_case.unwrap_or_else(|| !pat.iter().any(u8::is_ascii_uppercase));
         let plain = p.fixed || !pat.iter().any(|ch| br"\.^$*+?()[]{}|".contains(ch));
         let b = ctx.live_budget();
-        let pattern = if plain && !p.whole_word && !p.whole_line {
+        let pattern = if plain {
             Pattern::Literal(bytes_in(pat, b)?, fold)
         } else {
             let flags = RegexFlags {
                 ignore_case: fold, multiline: p.multiline, whole_word: p.whole_word,
                 line_regexp: p.whole_line, ..RegexFlags::default()
             };
-            let mode = if p.fixed { RegexMode::Fixed } else { RegexMode::Extended };
+            let mode = RegexMode::Extended;
             let re = match CompiledRegex::compile(pat, mode, flags, CompileLimits::default(), b) {
                 Ok(re) => re,
                 Err(RegexError::Syntax(_)) => return Ok(false),
@@ -64,7 +76,7 @@ impl Matcher {
                 Err(RegexError::CompileCap(_)) => return Err(Fail::Work),
             };
             // Without repetitions each source byte consumes at most one scalar.
-            let width = if !p.fixed && pat.iter().any(|c| b"*+{".contains(c)) {
+            let width = if pat.iter().any(|c| b"*+{".contains(c)) {
                 usize::MAX
             } else {
                 pat.len() * 4
@@ -163,11 +175,11 @@ impl Matches {
 
     // Skip a candidate only at scalar boundaries. Compare folded scalars using
     // L8a since matching case variants need not have the same encoded length.
-    fn literal(&mut self, ctx: &mut CmdCtx<'_>, input: &[u8], pat: &[u8], fold: bool)
+    fn literal(&mut self, ctx: &mut CmdCtx<'_>, input: &[u8], pat: &[u8], fold: bool, policy: Policy)
         -> Result<Option<Span>, Fail>
     {
         let stop = self.best.as_ref().map_or(input.len() + 1, |h| h.span.start);
-        if !fold && pat.is_ascii() && !pat.is_empty() {
+        if !fold && !policy.whole_line && !policy.whole_word && pat.is_ascii() && !pat.is_empty() {
             let count = (WINDOW / pat.len()).min(stop.saturating_sub(self.cursor));
             let end = input.len().min(self.cursor + count + pat.len() - 1);
             charge(ctx, count * pat.len())?;
@@ -194,11 +206,12 @@ impl Matches {
                 end += n;
             }
             self.compared = (0, 0);
-            if p == pat.len() {
+            if p == pat.len() && policy.accepts(input, self.cursor, end) {
                 charge(ctx, WINDOW - left)?;
                 return Ok(Some(Span { start: self.cursor, end }));
             }
             if self.cursor >= input.len() { self.cursor = stop; break; }
+            if pat.is_empty() { left = left.saturating_sub(4); }
             self.cursor += decode_scalar(input, self.cursor).1;
         }
         charge(ctx, WINDOW - left)?;
@@ -278,7 +291,7 @@ impl Matches {
             };
             let stop = self.best.as_ref().map_or(input.len() + 1, |h| h.span.start);
             let hit = match pattern {
-                Pattern::Literal(pat, fold) => self.literal(ctx, input, pat, *fold)?
+                Pattern::Literal(pat, fold) => self.literal(ctx, input, pat, *fold, matcher.policy)?
                     .map(|span| Hit { span, pattern: self.pattern, groups: None }),
                 Pattern::Regex { re, width, separators, line_local } => {
                     self.regex(ctx, input, re, *width, *separators, *line_local)?.map(|caps| Hit {
@@ -605,6 +618,31 @@ mod tests {
         let hits = scan(ctx, &mut greedy, &input)?;
         if hits.capture(0, 1) != Some(Span { start: 0, end: WINDOW - 1 }) { return Err(Fail::Input); }
         if &*replace(ctx, &hits, &input, b"$1")? != &*input { return Err(Fail::Output); }
+        Ok(())
+    }
+
+    #[test]
+    fn literal_boundaries_across_lf_and_scalars() -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let flags = Policy { whole_word: true, ..Policy::default() };
+        let mut word = Matcher::new(flags, ctx.live_budget());
+        if !word.push(ctx, b"foo")? { return Err(Fail::Input); }
+        let hits = scan(ctx, &mut word, b"food xfoo foo_ foo")?;
+        if hits.len() != 1 || hits.span(0) != Some(Span { start: 15, end: 18 }) {
+            return Err(Fail::Input);
+        }
+        let flags = Policy { fixed: true, multiline: true, whole_line: true, ..Policy::default() };
+        let mut fixed = Matcher::new(flags, ctx.live_budget());
+        if !fixed.push(ctx, b".\nk")? { return Err(Fail::Input); }
+        let hits = scan(ctx, &mut fixed, "x\n.\nK\n.\n".as_bytes())?;
+        if hits.len() != 1 || hits.span(0) != Some(Span { start: 2, end: 7 }) {
+            return Err(Fail::Input);
+        }
+        let mut exact = Matcher::new(Policy { fixed: true, ..Policy::default() }, ctx.live_budget());
+        if !exact.push(ctx, b".X")? || scan(ctx, &mut exact, b".x.X")?.len() != 1 {
+            return Err(Fail::Input);
+        }
         Ok(())
     }
 }
