@@ -671,4 +671,118 @@ mod tests {
         let err = String::from("rg: unrecognized option '") + &bad + "'\n";
         verify(probe(&[&bad], None, &[])?, 1, b"", err.as_bytes())
     }
+
+    fn parse(args: &[&str]) -> Result<Options, &'static str> {
+        let b = Budget::root(LimitId(44), 1 << 20).map_err(|_| "budget")?;
+        let mut opts = options(&b, args)?;
+        let mut scanner = Scanner::default();
+        for _ in 0..1000 {
+            match scanner.step(&mut opts, 100).map_err(|_| "scan limit")? {
+                Step::More => continue,
+                Step::Ready => return Ok(opts),
+                _ => return Err("unexpected terminal option"),
+            }
+        }
+        Err("scan stalled")
+    }
+
+    #[test]
+    fn ordered_requests_and_roots() -> Check {
+        let opts = parse(&["-m", "x", "foo"])?;
+        if opts.flags.max_count.is_some() || opts.flags.case != Case::Smart || !opts.roots().is_empty()
+            || !matches!(&*opts.patterns, [Pattern::Text(p)] if opts.value(*p) == b"foo") {
+            return Err("implicit pattern");
+        }
+        for args in [
+            &["-e", "foo", "-e", "nil", "a.js"][..],
+            &["a.js", "--regexp", "foo", "-enil"][..],
+        ] {
+            let opts = parse(args)?;
+            if !matches!(&*opts.patterns, [Pattern::Text(a), Pattern::Text(b)]
+                if opts.value(*a) == b"foo" && opts.value(*b) == b"nil")
+                || !matches!(opts.roots(), [a] if opts.value(*a) == b"a.js") {
+                return Err("repeated -e");
+            }
+        }
+        let opts = parse(&["-f", "words", "a.js"])?;
+        if !matches!(&*opts.patterns, [Pattern::File(p)] if opts.value(*p) == b"words")
+            || !matches!(opts.roots(), [a] if opts.value(*a) == b"a.js") {
+            return Err("file request");
+        }
+        let opts = parse(&["-efoo", "--file", "words", "-e", "nil", "sub", "-"])?;
+        if !matches!(&*opts.patterns, [Pattern::Text(_), Pattern::File(_), Pattern::Text(_)])
+            || !matches!(opts.roots(), [a,b] if opts.value(*a) == b"sub" && opts.value(*b) == b"-") {
+            return Err("request order");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn file_types_and_ordered_globs() -> Check {
+        let unknown = parse(&["-t", "unknown", "foo"])?;
+        let js = parse(&["--files", "-t", "js"])?;
+        if unknown.types.accepts(b"a.js") || !js.patterns.is_empty() || !js.flags.files
+            || !js.types.accepts(b"a.js") || !js.types.accepts(b"t.js") || js.types.accepts(b"z.ts") {
+            return Err("positive type");
+        }
+        let ts = parse(&["--files", "-T", "js", "-g", "*.ts"])?;
+        let neg = parse(&["--files", "-g", "!*.js"])?;
+        if ts.types.accepts(b"a.js") || !ts.types.accepts(b"z.ts")
+            || !matches!(&*ts.globs, [g] if ts.value(*g) == b"*.ts")
+            || !matches!(&*neg.globs, [g] if neg.value(*g) == b"!*.js") {
+            return Err("exclusion or glob");
+        }
+        let opts = parse(&["--files", "-tdocker", "-tmake", "-tcpp", "-Tc", "-g*", "-g!sub/*", "sub"])?;
+        if ![b"Dockerfile".as_slice(), b"Dockerfile.dev", b"GNUmakefile", b"x.cc"]
+            .iter().all(|n| opts.types.accepts(n)) || opts.types.accepts(b"x.h")
+            || !matches!(&*opts.globs, [a,b] if opts.value(*a) == b"*" && opts.value(*b) == b"!sub/*")
+            || !matches!(opts.roots(), [a] if opts.value(*a) == b"sub") {
+            return Err("mixed filters");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bundles_counts_and_controls() -> Check {
+        let n = String::from(" +") + &"0".repeat(5000) + "17";
+        let opts = parse(&["-isSFwxvcloqnNI0bUzLuuu", "-m", &n, "-d3", "-C2", "-A1", "-B4",
+            "--column", "--vimgrep", "--json", "--stats", "--heading", "--include-zero",
+            "--passthru", "--count-matches", "--files-without-match", "--sort", "path",
+            "--context-separator", "SEP", "-r", "$0", "foo"])?;
+        let f = &opts.flags;
+        if !(f.case == Case::Smart && f.fixed && f.word && f.line && f.invert && f.count
+            && f.files_with_matches && f.only_matching && f.quiet && f.line_number == Some(false)
+            && f.no_filename && f.null && f.byte_offset && f.multiline && f.zip && f.follow
+            && f.no_ignore && f.hidden && f.text && f.max_count == Some(17) && f.max_depth == Some(3)
+            && f.before == 4 && f.after == 1 && f.column && f.vimgrep && f.json && f.stats
+            && f.heading && f.include_zero && f.passthru && f.count_matches && f.files_without_match
+            && f.sort.is_some_and(|p| opts.value(p) == b"path") && opts.separator() == b"SEP"
+            && f.replace.is_some_and(|p| opts.value(p) == b"$0")) {
+            return Err("bundles or controls");
+        }
+        let a = parse(&["--ignore-case", "-u", "-C", "3", "FOO"])?;
+        let b = parse(&["--case-sensitive", "-uu", "-m1", "foo"])?;
+        if a.flags.case != Case::Ignore || !a.flags.no_ignore || a.flags.hidden || a.flags.text
+            || a.flags.before != 3 || a.flags.after != 3 || a.separator() != b"--"
+            || b.flags.case != Case::Sensitive || !b.flags.hidden || b.flags.text
+            || b.flags.max_count != Some(1) {
+            return Err("case, context or unrestricted");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn allocation_limit_is_typed_and_released() -> Check {
+        let b = Budget::root(LimitId(44), 4096).map_err(|_| "budget")?;
+        let mut opts = options(&b, &["-efoo"])?;
+        let held = 4096 - b.used();
+        b.charge(held).map_err(|_| "charge")?;
+        let result = Scanner::default().step(&mut opts, 1);
+        b.release(held);
+        drop(opts);
+        if !matches!(result, Err(Fail::Mem(_))) || b.used() != 0 {
+            return Err("allocation failure or release");
+        }
+        Ok(())
+    }
 }
