@@ -3,7 +3,7 @@ use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, F
     KBox, KBytes, KChunks, KVec, MemError, Outcome};
 use super::{VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{io, BYTE_CHUNK};
-use crate::fs::Code;
+use crate::fs::{Code, Kind};
 use crate::{inflate, limits};
 
 pub const SPEC: &[CommandSpec] = &[
@@ -29,7 +29,16 @@ enum Codec { Encode(deflate::Encoder), Decode(inflate::Decoder) }
 
 enum Phase { Parse, Next, Read, Prepare, Collect, Code, Send, Commit, File(Code), Error(&'static [u8]) }
 
+struct Directory {
+    prefix: usize,
+    children: KVec<(KBytes, Kind)>,
+    next: usize,
+}
+
 struct Gzip {
+    stack: KVec<Directory>,
+    visits: u64,
+    work: u64,
     next: usize,
     status: i32,
     path: KBytes,
@@ -55,6 +64,7 @@ struct Gzip {
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<CmdPoll, Fail> {
     let b = ctx.live_budget();
     finish_frame(ctx, Gzip {
+        stack: KVec::new_in(b), visits: 0, work: 0,
         input_left: ctx.limits().vals[limits::I_INPUT_BYTES],
         plain_left: ctx.limits().vals[PLAIN], packed_left: ctx.limits().vals[PACKED],
         entries: ctx.limits().vals[COUNT],
@@ -165,7 +175,54 @@ impl Gzip {
 }
 
 impl Gzip {
+    fn enter(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        if self.stack.len() as u64 >= ctx.limits().vals[limits::I_TRAVERSAL_DEPTH] {
+            return Err(limit(limits::I_TRAVERSAL_DEPTH));
+        }
+        io::charge_resolve(ctx, &self.path)?;
+        self.pending = Some(VfsAccess::read_dir(ctx, &self.path, false)?);
+        self.phase = Phase::Read;
+        Ok(())
+    }
+
+    fn child(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let dir = self.stack.last_mut().ok_or(Fail::Input)?;
+        self.path.truncate(dir.prefix);
+        let Some((name, kind)) = dir.children.get(dir.next) else {
+            self.stack.pop();
+            return Ok(());
+        };
+        dir.next += 1;
+        self.work = self.work.saturating_add(1 + name.len() as u64);
+        let work = limits::I_TRAVERSAL_DEPTH + 1;
+        if self.work > ctx.limits().vals[work] { return Err(limit(work)); }
+        io::charge_path(ctx, name.len())?;
+        let name = name.as_slice();
+        if *kind == Kind::Symlink || matches!(name, b"" | b"." | b"..")
+            || name.contains(&0) || name.contains(&b'/') { return Ok(()); }
+        // A recursive decode visits only compressed files, even when -f is set.
+        if *kind == Kind::File && self.opts.decompress && !name.ends_with(self.opts.suffix(&self.args)) {
+            return Ok(());
+        }
+        if !self.path.ends_with(b"/") { self.path.try_push(b'/')?; }
+        self.path.try_extend_from_slice(name)?;
+        if *kind == Kind::Dir { return self.enter(ctx); }
+        io::charge_resolve(ctx, &self.path)?;
+        self.read(ctx)
+    }
+
+    fn read(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let cap = self.bound(ctx, true);
+        self.pending = Some(VfsAccess::read_all_metered(ctx, &self.path, cap)?);
+        self.phase = Phase::Read;
+        Ok(())
+    }
+
     fn next(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
+        if !self.stack.is_empty() {
+            self.child(ctx)?;
+            return Ok(true);
+        }
         self.path.clear();
         if let Some(arg) = self.opts.operands.get(self.next).and_then(|&i| self.args.get(i)) {
             io::charge_resolve(ctx, arg)?;
@@ -182,9 +239,8 @@ impl Gzip {
         } else if self.path.is_empty() || self.path.contains(&0) {
             Phase::File(Code::NotFound)
         } else {
-            let cap = self.bound(ctx, true);
-            self.pending = Some(VfsAccess::read_all_metered(ctx, &self.path, cap)?);
-            Phase::Read
+            self.read(ctx)?;
+            return Ok(true);
         };
         Ok(true)
     }
@@ -212,19 +268,34 @@ impl CmdFrame for Gzip {
                 }
                 Phase::Read => {
                     let access = self.pending.as_mut().ok_or(Fail::Input)?;
-                    self.phase = match access.poll(ctx, outcome.take())? {
+                    let reply = match access.poll(ctx, outcome.take())? {
                         VfsPoll::Pending(p) => return Ok(p),
-                        VfsPoll::Ready(Ok(VfsReply::Bytes(data))) => {
+                        VfsPoll::Ready(r) => r,
+                    };
+                    self.pending = None;
+                    self.phase = match reply {
+                        Ok(VfsReply::Entries(children)) => {
+                            self.visits = self.visits.saturating_add(children.len() as u64);
+                            if self.visits > ctx.limits().vals[limits::I_TRAVERSAL_ENTRIES] {
+                                return Err(limit(limits::I_TRAVERSAL_ENTRIES));
+                            }
+                            self.stack.try_push(Directory { prefix: self.path.len(), children, next: 0 })?;
+                            Phase::Next
+                        }
+                        Err(Code::IsDirectory) if self.opts.recursive && self.stack.is_empty() => {
+                            self.enter(ctx)?;
+                            continue;
+                        }
+                        Ok(VfsReply::Bytes(data)) => {
                             self.chunks = data;
                             Phase::Prepare
                         }
-                        VfsPoll::Ready(Err(Code::TooLarge)) => return Err(limit(self.cap)),
-                        VfsPoll::Ready(Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
-                        VfsPoll::Ready(Err(Code::IsDirectory)) => Phase::Error(b"is a directory -- ignored"),
-                        VfsPoll::Ready(Err(e)) => Phase::File(e),
+                        Err(Code::TooLarge) => return Err(limit(self.cap)),
+                        Err(Code::NoSpace) => return Err(MemError::Ceiling.into()),
+                        Err(Code::IsDirectory) => Phase::Error(b"is a directory -- ignored"),
+                        Err(e) => Phase::File(e),
                         _ => Phase::File(Code::Io),
                     };
-                    self.pending = None;
                 }
                 Phase::Prepare => match self.file.prepare(ctx, &self.opts, &self.args, &self.path)? {
                     Some(CmdPoll::Done(s)) => self.finish(s, ctx),
