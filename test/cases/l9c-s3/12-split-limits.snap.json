@@ -1,0 +1,31 @@
+{
+  "case": "l9c-s3/12-split-limits",
+  "caseHash": "0658c5f8720bc7d9ed005238679de9167a69c3a63031ee5127d5c9c68f866746",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 126,
+      "stderr": "bash: split: aggregate input size limit exceeded (12 bytes)\n",
+      "stdout": ""
+    }
+  ]
+}
