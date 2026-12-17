@@ -395,3 +395,6 @@ impl Decoder {
         matches!(self.phase, Phase::Done).then_some(self.out)
     }
 }
+
+#[cfg(test)]
+mod tests;
