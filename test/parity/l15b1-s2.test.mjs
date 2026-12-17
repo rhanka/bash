@@ -15,7 +15,7 @@ const registered = existsSync(path("../../kernel/src/cmd/yq.rs"));
 test("Y2 covers the scalar and flow groups", () => {
   assert.deepEqual(invalid, []);
   assert.deepEqual(cases.map(({ name, obj }) => [name, obj.steps.length]),
-    [["03-scalars", 6], ["04-flow", 5]]);
+    [["03-scalars", 6], ["04-flow", 5], ["review-keys", 8]]);
 });
 
 for (const entry of cases) {

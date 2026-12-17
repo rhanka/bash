@@ -3,7 +3,7 @@ use super::y_format::Doc;
 use crate::cmd::jq_core::{json, ArrayId, ObjectId, QueryFail, TextId, Value};
 use crate::cmd::support;
 use crate::fiber::BYTE_CHUNK;
-use crate::mem::{Budget, KBytes, KVec, MemError};
+use crate::mem::{Budget, KBytes, KMap, KVec, MemError};
 use crate::num::{next_utf8_recovery, parse_f64_strict, PrintfFloatScan};
 
 type Read<T> = Result<T, QueryFail>;
@@ -24,10 +24,30 @@ fn implicit(raw: &[u8]) -> Option<Value> {
 }
 
 fn text(bytes: &[u8], units: u64, doc: &mut Doc<'_>) -> Read<Value> {
+    intern(bytes, units, doc).map(Value::Text)
+}
+
+fn intern(bytes: &[u8], units: u64, doc: &mut Doc<'_>) -> Read<TextId> {
     doc.meter.string(units)?;
     doc.meter.charge(bytes.len() as u64 * 2)?;
     let len = u32::try_from(units).map_err(|_| MemError::Overflow)?;
-    Ok(Value::Text(doc.values.try_text(bytes, len)?))
+    Ok(doc.values.try_text(bytes, len)?)
+}
+
+fn key_name(value: Value, doc: &mut Doc<'_>) -> Read<TextId> {
+    let number;
+    let bytes: &[u8] = match value {
+        Value::Text(id) => return Ok(id),
+        Value::Null => b"",
+        Value::Bool(true) => b"true",
+        Value::Bool(false) => b"false",
+        Value::Num(n) => {
+            number = crate::num::f64_to_js_text(n, doc.values.budget())?;
+            number.as_str().as_bytes()
+        }
+        _ => return Err(MemError::Overflow.into()),
+    };
+    intern(bytes, bytes.len() as u64, doc)
 }
 
 fn hex(src: &[u8], n: usize) -> Option<u32> {
@@ -112,6 +132,9 @@ impl Numeric {
 /// No borrowed input or document state survives a yield.
 pub(crate) struct Flow {
     stack: KVec<Frame>,
+    // Only resolved non-text keys need extra state. The bit records a
+    // distinct text key with the same JSON name, in either insertion order.
+    typed: KMap<(ObjectId, TextId), bool>,
     depth: u64,
     phase: Phase,
     at: usize,
@@ -131,7 +154,7 @@ impl Flow {
         Self {
             stack: KVec::new_in(budget), depth, phase: Phase::Start, at,
             start: at, end: at, units: 0, force_text: false, comment: false, decoded: KBytes::new_in(budget),
-            number: Numeric::default(), invalid: None,
+            number: Numeric::default(), invalid: None, typed: KMap::new_in(budget),
         }
     }
 
@@ -214,17 +237,28 @@ impl Flow {
             }
             Some(Frame::Map(id, key)) => {
                 if let Some(name) = key.take() {
-                    doc.meter.member(false, doc.values.object_len(*id))?;
                     doc.values.try_set(*id, name, value)?;
-                } else if let Value::Text(name) = value {
-                    if doc.values.object_get(*id, name).is_some() {
+                } else {
+                    let name = key_name(value, doc)?;
+                    let pair = (*id, name);
+                    let present = doc.values.object_get(*id, name).is_some();
+                    let duplicate = match (self.typed.get_mut(&pair), value) {
+                        (Some(seen), Value::Text(_)) => core::mem::replace(seen, true),
+                        (None, Value::Text(_)) => present,
+                        (Some(_), Value::Num(n)) => !n.is_nan(),
+                        (Some(_), _) => true,
+                        (None, _) => false,
+                    };
+                    if duplicate {
                         self.error(b"Map keys must be unique", self.start);
                     } else {
+                        doc.meter.member(false, doc.values.object_len(*id))?;
+                        if !matches!(value, Value::Text(_)) && !self.typed.contains_key(&pair) {
+                            self.typed.try_insert(pair, present)?;
+                        }
                         *key = Some(name);
                         self.phase = Phase::Colon;
                     }
-                } else {
-                    self.error(b"Expected a scalar key", self.start);
                 }
             }
         }
@@ -277,7 +311,7 @@ impl Flow {
             self.decoded.clear();
             return Ok(None);
         }
-        let implicit = if self.force_text || self.key() {
+        let implicit = if self.force_text {
             None
         } else if raw.len() > BYTE_CHUNK && matches!(raw.first(), Some(b'0'..=b'9' | b'.' | b'-' | b'+')) {
             self.number = Numeric::default();
@@ -584,6 +618,12 @@ mod tests {
     fn recorded_flow() -> Test {
         replay(include_bytes!("../../../../test/cases/l15b1-s2/04-flow.case.json"),
             include_bytes!("../../../../test/cases/l15b1-s2/04-flow.snap.json"))
+    }
+
+    #[test]
+    fn recorded_review_keys() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s2/review-keys.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s2/review-keys.snap.json"))
     }
 
     #[test]
