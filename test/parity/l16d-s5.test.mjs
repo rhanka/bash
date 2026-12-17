@@ -10,7 +10,9 @@ const casesDir = path("../cases/l16d-s5");
 test("rg registration includes source acquisition, binary input, multiline statistics and filename modes", () => {
   const { cases, invalid } = loadCases(casesDir);
   assert.deepEqual(invalid, []);
-  assert.deepEqual(cases.map(c => c.name), ["09-roots", "10-zip", "18-binary", "19-multiline", "20-filenames"]);
+  assert.deepEqual(cases.map(c => c.name), [
+    "09-roots", "10-zip", "18-binary", "19-multiline", "20-filenames", "21-continuations",
+  ]);
 });
 
 defineParityTests({

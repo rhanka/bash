@@ -66,7 +66,6 @@ struct Search {
     pending: Option<Span>,
     staged: u64,
     selected: Option<u64>,
-    gap: Option<usize>,
     count: u64,
     occurrences: u64,
     input: KBytes,
@@ -89,7 +88,7 @@ fn start_rg(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         whole: KVec::new_in(b), spans: KVec::new_in(b), first: 0, row_len: 0, continued: false,
         replace: Replacement::default(), rendered: KBytes::new_in(b),
         pieces: KVec::new_in(b), token: 0, pending: None, staged: 0,
-        hits: Matches::new(b), selected: None, gap: None, count: 0, occurrences: 0,
+        hits: Matches::new(b), selected: None, count: 0, occurrences: 0,
         walk: Walk::new(ctx), path: KBytes::new_in(b), input: KBytes::new_in(b),
         lines: Lines::default(), out: KChunks::new_in(b), written: 0, hit: false,
     };
@@ -183,8 +182,11 @@ impl CmdFrame for Search {
                                 f.before = 0;
                                 f.after = 0;
                             }
+                            f.column |= f.vimgrep;
+                            f.vimgrep = false;
+                            if f.column { f.line_number = Some(true); }
                             if f.only_matching {
-                                f.line_number.get_or_insert(f.column || f.vimgrep);
+                                f.line_number.get_or_insert(false);
                                 // -c and -v select rows even with -o.
                                 f.only_matching = !f.count && !f.invert;
                             }
@@ -430,7 +432,7 @@ impl CmdFrame for Search {
                         self.first += 1;
                         continue;
                     }
-                    let previous = self.selected.take();
+                    self.selected = None;
                     self.rendered.clear();
                     self.stage = if f.json { Stage::Project } else { Stage::Show };
                     if (self.continued || !self.spans.is_empty()) != f.invert
@@ -444,23 +446,13 @@ impl CmdFrame for Search {
                             }
                             continue;
                         }
-                        // Without context, multiline groups still have separators.
-                        // With context the line sink already joins adjacent windows.
-                        if f.multiline && !f.invert && previous.is_none() && self.count > 1
-                            && f.before == 0 && f.after == 0 && !f.quiet && !f.count
-                            && !f.count_matches && !f.files_with_matches && !f.files_without_match {
-                            self.gap = Some(0);
-                        }
-                        if f.only_matching && f.multiline {
-                            if let Some(last) = self.spans.last() {
-                                self.end = self.end.max(self.base + last.end);
-                            }
-                        }
                         if f.replace.is_some() && !f.invert && !f.quiet && !f.count && !f.count_matches {
                             self.replace = Replacement::default();
                             if f.only_matching && !f.passthru {
                                 self.staged = self.out.len();
                                 self.stage = Stage::Parts;
+                            } else if self.continued {
+                                continue;
                             } else if f.multiline {
                                 self.hits = Matches::new(ctx.live_budget());
                                 self.stage = Stage::Rematch;
@@ -503,25 +495,13 @@ impl CmdFrame for Search {
                     self.stage = Stage::Project;
                 }
                 Stage::Show => {
-                    if let Some(pos) = self.gap {
-                        let rest = self.opts.separator().get(pos..).ok_or(Fail::Arguments)?;
-                        let n = rest.len().min(BYTE_CHUNK);
-                        support::check_out_len(ctx, "rg", self.out.len() + rest.len() as u64 + 1)?;
-                        self.out.try_append(rest.get(..n).ok_or(Fail::Arguments)?)?;
-                        if n < rest.len() {
-                            self.gap = Some(pos + n);
-                            continue;
-                        }
-                        self.out.try_append(b"\n")?;
-                        self.gap = None;
-                    }
                     let file = File { opts: &self.opts, path: &self.path, input: &self.input,
                         names: self.many, numbers: self.many || self.stdin };
                     let line = Line { number: self.number, base: self.base,
                         text: self.input.get(self.base..self.end).ok_or(Fail::Input)?,
                         hit: self.selected, spans: &self.spans,
                         rendered: if !self.pieces.is_empty() { &self.pieces }
-                            else if self.opts.flags.replace.is_some() && !self.opts.flags.invert {
+                            else if self.opts.flags.replace.is_some() && !self.opts.flags.invert && !self.continued {
                                 core::slice::from_ref(&self.rendered)
                             } else { &[] } };
                     match self.lines.poll_line(ctx, &mut self.out, &file, &line)? {
