@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/33-cafebabe",
+  "caseHash": "5133c59456b41119648c47306857b8127ae45c164044347754246eff87562d71",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "class.html: Java class file\nfat64: UTF-8 Unicode text\nfirst: Java class file\nhighByte: Java class file\nlast: Mach-O binary\nmaximum: Java class file\nminorHigh: Java class file\nminorLow: UTF-8 Unicode text\none: Mach-O binary\npartial: UTF-8 Unicode text\nswapped: UTF-8 Unicode text\nzero: UTF-8 Unicode text\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "class.html: application/java-vm\nfat64: text/plain; charset=utf-8\nfirst: application/java-vm\nhighByte: application/java-vm\nlast: application/x-mach-binary\nmaximum: application/java-vm\nminorHigh: application/java-vm\nminorLow: text/plain; charset=utf-8\none: application/x-mach-binary\npartial: text/plain; charset=utf-8\nswapped: text/plain; charset=utf-8\nzero: text/plain; charset=utf-8\n"
+    }
+  ]
+}

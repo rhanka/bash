@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/27-audio",
+  "caseHash": "63732a33edd89217a0eb44d897f31d24170eb6a4a941ca0f46a49be4b7a299eb",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ffe0: UTF-8 Unicode text\nffe1: UTF-8 Unicode text\nffe2: Audio file with ID3\nffe3: Audio file with ID3\nffe4: MPEG audio\nffe5: MPEG audio\nffe6: MPEG audio\nffe7: MPEG audio\nffe8: UTF-8 Unicode text\nffe9: UTF-8 Unicode text\nffea: Audio file with ID3\nffeb: Audio file with ID3\nffec: MPEG audio\nffed: MPEG audio\nffee: MPEG audio\nffef: MPEG audio\nfff0: AAC audio\nfff1: AAC audio\nfff2: Audio file with ID3\nfff3: Audio file with ID3\nfff4: MPEG audio\nfff5: MPEG audio\nfff6: MPEG audio\nfff7: MPEG audio\nfff8: AAC audio\nfff9: AAC audio\nfffa: Audio file with ID3\nfffb: Audio file with ID3\nfffc: MPEG audio\nfffd: MPEG audio\nfffe.html: MPEG audio\nffff: MPEG audio\nlone: UTF-8 Unicode text\nmask: Audio file with ID3\nnine: ASCII text\nnonzero: Audio file with ID3\npadded: ASCII text\nshort: ASCII text\nzero: ASCII text\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ffe0: text/plain; charset=utf-8\nffe1: text/plain; charset=utf-8\nffe2: audio/mpeg\nffe3: audio/mpeg\nffe4: audio/mpeg\nffe5: audio/mpeg\nffe6: audio/mpeg\nffe7: audio/mpeg\nffe8: text/plain; charset=utf-8\nffe9: text/plain; charset=utf-8\nffea: audio/mpeg\nffeb: audio/mpeg\nffec: audio/mpeg\nffed: audio/mpeg\nffee: audio/mpeg\nffef: audio/mpeg\nfff0: audio/aac\nfff1: audio/aac\nfff2: audio/mpeg\nfff3: audio/mpeg\nfff4: audio/mpeg\nfff5: audio/mpeg\nfff6: audio/mpeg\nfff7: audio/mpeg\nfff8: audio/aac\nfff9: audio/aac\nfffa: audio/mpeg\nfffb: audio/mpeg\nfffc: audio/mpeg\nfffd: audio/mpeg\nfffe.html: audio/mpeg\nffff: audio/mpeg\nlone: text/plain; charset=utf-8\nmask: audio/mpeg\nnine: text/plain\nnonzero: audio/mpeg\npadded: text/plain\nshort: text/plain\nzero: text/plain\n"
+    }
+  ]
+}
