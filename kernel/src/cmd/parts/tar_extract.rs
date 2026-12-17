@@ -52,6 +52,7 @@ impl Extract {
             let Some(target) = Target::new(ctx, root, &h.name, strip, h.kind, opts.keep)? else {
                 return Ok(true);
             };
+            if opts.stdout && h.kind == b'5' { return Ok(true); }
             let log = if opts.verbose { target.relative().len() as u64 + 1 } else { 0 };
             let body = if opts.stdout { h.size } else { 0 };
             if !ctx.fiber.out_len_ok(body.saturating_add(log)) {
@@ -61,7 +62,7 @@ impl Extract {
         }
 
         let target = self.target.as_mut().ok_or(Code::Invalid)?;
-        let report = if opts.stdout {
+        let suffix: &[u8] = if opts.stdout {
             while self.written < data.len() {
                 if ctx.should_yield() { return Ok(false); }
                 ctx.charge_work(1).map_err(Error::Limit)?;
@@ -69,7 +70,7 @@ impl Extract {
                 ctx.stdout(data.get(self.written..end).ok_or(Code::Invalid)?).map_err(Error::Limit)?;
                 self.written = end;
             }
-            true
+            b"\n"
         } else {
             let mode = opts.preserve.then_some(h.mode);
             let time = if opts.touch {
@@ -80,12 +81,12 @@ impl Extract {
             };
             match target.poll(ctx, data, mode, time)? {
                 Progress::Yield => return Ok(false),
-                Progress::Kept => false,
-                Progress::Written => true,
+                Progress::Kept => b": not overwritten, file exists\n",
+                Progress::Written => b"\n",
             }
         };
-        if report && opts.verbose {
-            write_stderr_parts(ctx, &[target.relative(), b"\n"]).map_err(Error::Limit)?;
+        if opts.verbose {
+            write_stderr_parts(ctx, &[target.relative(), suffix]).map_err(Error::Limit)?;
         }
         self.target = None;
         self.written = 0;
@@ -216,6 +217,7 @@ mod tests {
         let rows = [("d/a", b"A".as_slice())];
         let job = frame(&f, "-xkf t", &rows)?;
         chk(run_frame(&mut f, job, 1)?.0 == 0, "keep")?;
+        chk(output(&mut f, true).is_empty(), "quiet keep")?;
         file(&f.shell.root, b"/d/a", b"changed\n")?;
         let mut next = Fiber::spawn(f.shell.clone(), None, &Opts { script: b"exit $?", ..Opts::default() })
             .map_err(|_| "second extraction")?;
@@ -223,6 +225,40 @@ mod tests {
         chk(run_frame(&mut next, job, 1)?.0 == 0, "stdout")?;
         chk(output(&mut next, false) == b"A" && output(&mut next, true) == b"d/a\n", "channels")?;
         file(&next.shell.root, b"/d/a", b"changed\n")
+    }
+
+    #[test]
+    fn verbose_keep_uses_relative_destination() -> TRes {
+        for (flags, path, log) in [
+            ("-xkvf t", "/d/a", "d/a: not overwritten, file exists\n"),
+            ("-xkvf t -C out --strip=1", "/out/a", "a: not overwritten, file exists\n"),
+        ] {
+            for over in [false, true] {
+                let cap = log.len() as u64 - u64::from(over);
+                let mut f = fiber_with(0, &[("maxOutputSize", cap)], |v| wf(v, path.as_bytes(), b"new"))?;
+                let job = frame(&f, flags, &[("d/a", b"old")])?;
+                let (exit, _, limit, _) = run_frame(&mut f, job, 1)?;
+                let stderr = output(&mut f, true);
+                if over {
+                    chk(exit == 126 && limit.as_deref() == Some("maxOutputSize"), "keep limit")?;
+                    chk(!stderr.starts_with(b"d/a") && !stderr.starts_with(b"a"), "partial keep log")?;
+                } else {
+                    chk(exit == 0 && stderr == log.as_bytes(), flags)?;
+                }
+                chk(output(&mut f, false).is_empty(), "keep stdout")?;
+                file(&f.shell.root, path.as_bytes(), b"new")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verbose_stdout_skips_directories_but_logs_empty_files() -> TRes {
+        let mut f = fiber_with(0, &[("maxOutputSize", 2)], |_| Ok(()))?;
+        let job = frame(&f, "-xOvf t", &[("a", b""), ("d/", b"")])?;
+        chk(run_frame(&mut f, job, 1)?.0 == 0, "directory needs no output budget")?;
+        chk(output(&mut f, false).is_empty(), "empty stdout")?;
+        chk(output(&mut f, true) == b"a\n", "only the empty file")
     }
 
     static LARGE: [u8; 8193] = [0xff; 8193];
