@@ -2358,3 +2358,78 @@ impl Fiber {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod fetch_tests {
+    use super::*;
+    use crate::fs::Vfs;
+    use crate::shell::{Config, G_NETWORK};
+
+    fn setup(grants: u8) -> MemResult<Fiber> {
+        let ceiling = 1 << 30;
+        crate::mem::testing::reset(ceiling);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX)?;
+        let root = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30))?, &meta).map_err(|(_, e)| e)?;
+        let cfg = Config { grants, overrides: &[("maxStringLength", 32)], ..Config::default() };
+        let sh = Shell::create(root, &cfg, ceiling).map_err(|_| MemError::Overflow)?;
+        let shell = KRc::try_new_in(sh, &meta).map_err(|(_, e)| e)?;
+        Fiber::spawn(shell, None, &Opts::default())
+    }
+
+    fn start(f: &mut Fiber, data: &[u8], value: &[u8]) -> MemResult<Step> {
+        let b = f.live_budget();
+        let mut body = KChunks::new_in(b);
+        body.try_append(data)?;
+        let mut r = FetchRequest::new(str_in("POST", b)?, str_in("http://x/", b)?, body);
+        r.header(str_in("x", b)?, bytes_in(value, b)?)?;
+        r.header(str_in("x", b)?, bytes_in(b"second", b)?)?;
+        r.max_response_bytes = 2;
+        r.follow_redirects = false;
+        r.max_redirects = Some(3);
+        r.timeout_ms = 42;
+        let req = r.into_host(b)?;
+        Ok(f.host(Pending::Kernel, req))
+    }
+
+    #[test]
+    fn fetch_requires_network_and_bounds_metadata_before_suspending() -> Result<(), &'static str> {
+        for (grant, len, allowed) in [(0, 32, false), (G_NETWORK, 33, false), (G_NETWORK, 32, true)] {
+            let mut f = setup(grant).map_err(|_| "spawn")?;
+            match start(&mut f, b"hello", &vec![0xff; len]).map_err(|_| "start")? {
+                Step::Done(r) if !allowed && r.exit == 126 && f.fetch.is_none() => {}
+                Step::Host { req: HostReq::FetchCall(r), .. } if allowed &&
+                    r.method.as_str() == "POST" && r.url.as_str() == "http://x/" &&
+                    r.input_len == 5 && r.upload.is_empty() && !r.follow_redirects &&
+                    r.max_redirects == Some(3) && r.timeout_ms == 42 && r.max_response_bytes == 2 &&
+                    r.headers.first().is_some_and(|(_, v)| v.as_slice() == [0xff; 32]) &&
+                    r.headers.last().is_some_and(|(_, v)| v.as_slice() == b"second") => {}
+                _ => return Err("unexpected fetch admission or wire fields"),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fetch_isolates_upload_and_discards_cancelled_bytes() -> Result<(), &'static str> {
+        let mut f = setup(G_NETWORK).map_err(|_| "spawn")?;
+        f.write_stdin(b"stdin", true).map_err(|_| "stdin")?;
+        let Step::Host { epoch, .. } = start(&mut f, b"\0\xffb", b"").map_err(|_| "start")?
+            else { return Err("no suspension") };
+        if !matches!(f.read_call_input(epoch + 1, 0, 3), Err(CallError::StaleEpoch))
+            || !matches!(f.resume(epoch + 1, Outcome::Denied), Err(CallError::StaleEpoch))
+            || f.read_call_input(epoch, 1, 3) != Ok(&b""[..])
+            || f.read_call_input(epoch, 0, 2) != Ok(&b"\0\xff"[..])
+            || f.read_call_input(epoch, 0, 2) != Ok(&b"b"[..])
+            || f.read_call_input(epoch, 0, 2) != Ok(&b""[..])
+            || first_chunk(&f.stdin, 10) != b"stdin" {
+            return Err("wrong upload source or cursor");
+        }
+        if f.push_call_data(epoch, Chan::Stdout, b"x") != Err(CallError::Denied)
+            || f.push_call_data(epoch, Chan::Body, b"ok").is_err()
+            || f.cancel(CancelReason::Aborted).exit != 124 || f.fetch.is_some() || !f.body.is_empty()
+            || !matches!(f.resume(epoch, Outcome::Denied), Err(CallError::BadState)) {
+            return Err("cancel retained fetch state");
+        }
+        Ok(())
+    }
+}
