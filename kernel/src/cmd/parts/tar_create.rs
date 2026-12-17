@@ -655,4 +655,25 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn long_name_consumes_an_extension_record() -> TRes {
+        let name = "a".repeat(101);
+        let path = [b"/".as_slice(), name.as_bytes()].concat();
+        for count in [1, 2] {
+            let mut f = fiber_with(0, &[(COUNT, count), (SIZE, 3072)], |v| wf(v, &path, b"x"))?;
+            let job = frame(&mut f, &["-cf", "t", &name])?;
+            let (exit, _, limit, _) = run_frame(&mut f, job, 1)?;
+            if count == 1 {
+                chk(exit == 126 && limit.as_deref() == Some(COUNT), "PAX count")?;
+                continue;
+            }
+            let data = output(&mut f, false);
+            chk(exit == 0 && data.len() == 3072 && data.get(156) == Some(&b'x')
+                && data.get(512..521) == Some(b"111 path=")
+                && data.get(521..622) == Some(name.as_bytes())
+                && data.get(1536) == Some(&b'x'), "PAX layout")?;
+        }
+        Ok(())
+    }
 }
