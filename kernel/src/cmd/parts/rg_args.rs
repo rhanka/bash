@@ -248,3 +248,95 @@ impl Options {
         self.flags.separator.map_or(b"--", |loc| self.value(loc))
     }
 }
+
+/// Numeric options use the common decimal parser. Skip arbitrarily long whitespace and
+/// zero prefixes in chunks, since only the first 20 significant digits can affect saturation.
+struct Number {
+    key: u8,
+    loc: Value,
+    started: bool,
+    zero: bool,
+}
+
+impl Number {
+    fn step(&mut self, opts: &mut Options) -> bool {
+        let tail = opts.value(self.loc);
+        let chunk = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+        for &byte in chunk {
+            if !self.started && (byte.is_ascii_whitespace() || byte == 11) {
+                self.loc.1 += 1;
+                continue;
+            }
+            if !self.started && byte == b'+' {
+                self.started = true;
+                self.loc.1 += 1;
+                continue;
+            }
+            if byte != b'0' { break; }
+            self.started = true;
+            self.zero = true;
+            self.loc.1 += 1;
+        }
+        let rest = opts.value(self.loc);
+        if tail.len() > chunk.len() && tail.len() - rest.len() == chunk.len() {
+            return false;
+        }
+        let n = if rest.first().is_some_and(u8::is_ascii_digit) {
+            support::parse_js_int(rest.get(..20).unwrap_or(rest)).map(|n| n as u64)
+        } else {
+            self.zero.then_some(0)
+        };
+        let f = &mut opts.flags;
+        match self.key {
+            b'm' => f.max_count = n,
+            b'd' => f.max_depth = n,
+            key => {
+                if key != b'A' { f.before = n.unwrap_or(0); }
+                if key != b'B' { f.after = n.unwrap_or(0); }
+            }
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+pub struct Scanner {
+    word: usize,
+    offset: usize,
+    unrestricted: u8,
+    number: Option<Number>,
+}
+
+enum Step {
+    More,
+    Ready,
+    List(&'static str),
+    Missing,
+    Invalid(Value),
+}
+
+// Internal keys for the two value options without a short spelling.
+const SEPARATOR: u8 = 0;
+const SORT: u8 = 1;
+
+impl Scanner {
+    fn argument(&mut self, opts: &mut Options, key: u8, loc: Value, cap: u64) -> Result<(), Fail> {
+        let f = &mut opts.flags;
+        match key {
+            b'e' | b'f' => {
+                if opts.patterns.len() as u64 >= cap { return Err(Fail::Elements); }
+                opts.patterns.try_push(if key == b'e' { Pattern::Text(loc) } else { Pattern::File(loc) })?;
+            }
+            b'r' => f.replace = Some(loc),
+            b'g' => {
+                if opts.globs.len() as u64 >= cap { return Err(Fail::Elements); }
+                opts.globs.try_push(loc)?;
+            }
+            b't' | b'T' => opts.types.add(support::slice_loc(&opts.args, Some(loc)), key == b'T'),
+            SEPARATOR => f.separator = Some(loc),
+            SORT => f.sort = Some(loc),
+            _ => self.number = Some(Number { key, loc, started: false, zero: false }),
+        }
+        Ok(())
+    }
+}
