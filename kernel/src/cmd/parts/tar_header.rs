@@ -12,6 +12,7 @@ pub enum Error {
     EntryLimit,
     NameLimit,
     RecordLimit,
+    NeedsPax,
     ArchiveLimit,
     Memory(MemError),
 }
@@ -140,10 +141,10 @@ fn write_block(h: &Header, prefix: &[u8], name: &[u8], link: &[u8]) -> Result<[u
 
 /// Emit a standalone ustar header. Never silently truncate names.
 pub fn emit(h: &Header) -> Result<[u8; BLOCK], Error> {
-    let (prefix, name) = split(&h.name).ok_or(Invalid)?;
-    if name.is_empty() || h.link.len() > 100 || h.name.contains(&0) || h.link.contains(&0) {
-        return Err(Invalid);
-    }
+    check_name(&h.name)?;
+    if !h.link.is_empty() { check_name(&h.link)?; }
+    let (prefix, name) = split(&h.name).ok_or(NeedsPax)?;
+    if h.link.len() > 100 { return Err(NeedsPax); }
     write_block(h, prefix, name, &h.link)
 }
 
@@ -230,4 +231,57 @@ impl Extensions {
         if let Some(time) = self.mtime.take().or(self.global_mtime) { header.mtime = time; }
         Ok(())
     }
+}
+
+// A PAX length includes the digits of the length itself. Both key and
+// value are bounded, so at most one extra digit can be needed.
+fn record_len(key: &[u8], value: &[u8]) -> usize {
+    let base = key.len() + value.len() + 3;
+    let digits = |n: usize| crate::cmd::support::fmt_u64(n as u64, &mut [0; 20]).len();
+    base + digits(base + digits(base))
+}
+
+/// After NeedsPax, emit the extension, its padding and the member header.
+/// Work is bounded by two NAME_MAX fields. The caller checks the real
+/// member's size separately and accounts for both entries.
+pub fn emit_extended(h: &Header, entry_cap: u64, remaining: u64) -> Result<KBytes, Error> {
+    check_name(&h.name)?;
+    if !h.link.is_empty() { check_name(&h.link)?; }
+    let name_parts = split(&h.name);
+    let long_link = h.link.len() > 100;
+    let fields = [
+        (b"path".as_slice(), h.name.as_slice(), name_parts.is_none()),
+        (b"linkpath".as_slice(), h.link.as_slice(), long_link),
+    ];
+    let mut size = 0;
+    for (key, value, needed) in fields {
+        if needed { size += record_len(key, value) as u64; }
+    }
+    if size == 0 { return Err(Invalid); }
+    let end = next_offset(BLOCK, size, entry_cap, remaining)?;
+    let total = end.checked_add(BLOCK).ok_or(ArchiveLimit)?;
+    if total as u64 > remaining { return Err(ArchiveLimit); }
+    let budget = h.name.budget();
+    let ext = Header {
+        kind: b'x', mode: 0o644, size, mtime: h.mtime,
+        name: KBytes::new_in(budget), link: KBytes::new_in(budget),
+    };
+    let (prefix, name) = name_parts.unwrap_or((b"", b"PaxFile"));
+    let link = if long_link { &[][..] } else { h.link.as_slice() };
+    let member = write_block(h, prefix, name, link)?;
+    let mut out = KBytes::with_capacity_in(total, budget)?;
+    out.try_extend_from_slice(&write_block(&ext, b"", b"PaxHeader", b"")?)?;
+    for (key, value, needed) in fields {
+        if !needed { continue; }
+        let len = record_len(key, value) as u64;
+        out.try_extend_from_slice(crate::cmd::support::fmt_u64(len, &mut [0; 20]))?;
+        out.try_push(b' ')?;
+        out.try_extend_from_slice(key)?;
+        out.try_push(b'=')?;
+        out.try_extend_from_slice(value)?;
+        out.try_push(b'\n')?;
+    }
+    out.try_resize(end, 0)?;
+    out.try_extend_from_slice(&member)?;
+    Ok(out)
 }
