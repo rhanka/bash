@@ -230,3 +230,79 @@ impl Scanner {
         None
     }
 }
+
+impl Scanner {
+    /// Pass argv without the command name, and || ctx.should_yield() from the frame.
+    pub(crate) fn poll<'a>(&mut self, args: &'a [KBytes], meter: &mut Meter,
+        mut should_yield: impl FnMut() -> bool) -> Result<Scan<'a>, QueryFail> {
+        // Help wins even over a preceding malformed option (90-yq-flags).
+        while self.help_at < args.len() {
+            if should_yield() { return Ok(Scan::Yield); }
+            meter.charge(1)?;
+            let end = self.help_at.saturating_add(32).min(args.len());
+            if support::wants_help(args.get(self.help_at..end).unwrap_or_default()) {
+                return Ok(Scan::Help);
+            }
+            self.help_at = end;
+        }
+        while self.digits.is_some() || self.arg < args.len() {
+            if should_yield() { return Ok(Scan::Yield); }
+            meter.charge(1)?;
+            if let Some((loc, pos)) = self.digits {
+                if let Some(error) = self.indent_step(args, loc, pos) { return Ok(error); }
+                continue;
+            }
+            let index = self.arg;
+            let Some(word) = args.get(index).map(KBytes::as_slice) else { break };
+            self.arg += 1;
+            if self.positional || word == b"-" || !word.starts_with(b"-") {
+                if self.filter.is_none() {
+                    self.filter = Some((index, 0));
+                } else if self.file.is_none() {
+                    self.file = Some((index, 0));
+                }
+            } else if word == b"--" {
+                self.positional = true;
+            } else if word.starts_with(b"--") {
+                if self.switch(word) { continue; }
+                // Bound the search by the longest key, including the two dashes.
+                let eq = word.iter().take(b"--xml-attribute-prefix=".len()).position(|&b| b == b'=');
+                let key = eq.and_then(|n| word.get(..n)).unwrap_or(word);
+                let loc = self.value_loc(index, eq.map(|n| n + 1));
+                if let Some(error) = self.value(word, key, loc, args) { return Ok(error); }
+            } else if let Some(error) = self.bundle(index, word, args) {
+                return Ok(error);
+            }
+        }
+        Ok(self.finish(args))
+    }
+
+    fn value_loc(&mut self, index: usize, attached: Option<usize>) -> Loc {
+        if let Some(offset) = attached { return (index, offset); }
+        let loc = (self.arg, 0);
+        self.arg = self.arg.saturating_add(1);
+        loc
+    }
+
+    fn bundle<'a>(&mut self, index: usize, word: &'a [u8], args: &'a [KBytes]) -> Option<Scan<'a>> {
+        let start = self.short.max(1);
+        self.short = 0;
+        let end = start.saturating_add(BYTE_CHUNK).min(word.len());
+        for i in start..end {
+            let key = word.get(i..i + 1)?;
+            if self.switch(key) { continue; }
+            if matches!(key, b"p" | b"o" | b"I") {
+                let loc = self.value_loc(index, (i + 1 < word.len()).then_some(i + 1));
+                return self.value(word, key, loc, args);
+            }
+            let rest = word.get(i..i.saturating_add(4).min(word.len()))?;
+            let opt = rest.get(..support::utf8::next_char_len(rest))?;
+            return Some(Scan::Error(1, [b"yq: invalid option -- '", opt, b"'\n"]));
+        }
+        if end < word.len() {
+            self.arg = index;
+            self.short = end;
+        }
+        None
+    }
+}
