@@ -200,3 +200,99 @@ impl Alphabet {
         Ok((usize::from(length), usize::from(distance)))
     }
 }
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Header,
+    Fields(u8),
+    Extra(usize, u8),
+    String(u8),
+    Block,
+    Stored(usize),
+    Codes,
+    Trailer,
+    Done,
+    Failed(Error),
+}
+
+/// Decoder for a complete gzip byte slice. Each poll can suspend between bounded steps.
+pub struct Decoder {
+    phase: Phase,
+    bits: Bits,
+    alphabet: Alphabet,
+    final_block: bool,
+    crc: u32,
+    start: usize,
+    cap: u64,
+    out: KBytes,
+}
+
+impl Decoder {
+    /// The caller caps compressed input. The output cap applies across all members.
+    pub fn new(budget: &Budget, output_cap: u64) -> Self {
+        Self {
+            phase: Phase::Header,
+            bits: Bits::default(),
+            alphabet: Alphabet { literals: Tree::empty(), distances: Tree::empty() },
+            final_block: false,
+            crc: 0,
+            start: 0,
+            cap: output_cap,
+            out: KBytes::new_in(budget),
+        }
+    }
+
+    fn header(&mut self, input: &[u8]) -> Result<Phase, Error> {
+        let tail = input.get(self.bits.pos..).ok_or(Error::Truncated)?;
+        if !tail.starts_with(&[0x1f, 0x8b]) { return Err(Error::Format); }
+        let bytes = self.bits.bytes(input, 10)?;
+        let flags = bytes[3];
+        if bytes[2] != 8 || flags & 0xe0 != 0 { return Err(Error::Header); }
+        self.crc = crc32(0, bytes);
+        self.start = self.out.len();
+        Ok(Phase::Fields(flags))
+    }
+
+    fn fields(&mut self, input: &[u8], flags: u8) -> Result<Phase, Error> {
+        if flags & 4 != 0 {
+            let pair = self.bits.bytes(input, 2)?;
+            self.crc = crc32(self.crc, pair);
+            let size = u16::from_le_bytes([pair[0], pair[1]]);
+            return Ok(Phase::Extra(usize::from(size), flags & !4));
+        }
+        if flags & 8 != 0 { return Ok(Phase::String(flags & !8)); }
+        if flags & 16 != 0 { return Ok(Phase::String(flags & !16)); }
+        if flags & 2 != 0 && self.bits.take(input, 16)? != self.crc as u16 {
+            return Err(Error::Header);
+        }
+        self.crc = 0;
+        Ok(Phase::Block)
+    }
+
+    fn field_bytes(&mut self, input: &[u8], left: usize, flags: u8) -> Result<Phase, Error> {
+        let n = left.min(256);
+        self.crc = crc32(self.crc, self.bits.bytes(input, n)?);
+        if left == n { Ok(Phase::Fields(flags)) } else { Ok(Phase::Extra(left - n, flags)) }
+    }
+
+    fn field_string(&mut self, input: &[u8], flags: u8) -> Result<Phase, Error> {
+        let tail = input.get(self.bits.pos..).ok_or(Error::Truncated)?;
+        if tail.is_empty() { return Err(Error::Truncated); }
+        let end = tail.iter().take(256).position(|&b| b == 0);
+        let n = end.map_or(tail.len().min(256), |i| i + 1);
+        self.crc = crc32(self.crc, self.bits.bytes(input, n)?);
+        if end.is_some() { Ok(Phase::Fields(flags)) } else { Ok(Phase::String(flags)) }
+    }
+
+    fn trailer(&mut self, input: &[u8]) -> Result<Phase, Error> {
+        self.bits.align();
+        if self.bits.word(input)? != self.crc { return Err(Error::Checksum); }
+        if self.bits.word(input)? != (self.out.len() - self.start) as u32 {
+            return Err(Error::Size);
+        }
+        match input.get(self.bits.pos) {
+            None | Some(0) => Ok(Phase::Done),
+            Some(_) => Ok(Phase::Header),
+        }
+    }
+}
