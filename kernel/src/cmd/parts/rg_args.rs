@@ -226,13 +226,8 @@ impl Options {
     pub fn new(args: KVec<KBytes>) -> Self {
         let b = args.budget();
         Self {
-            flags: Flags::default(),
-            patterns: KVec::new_in(b),
-            globs: KVec::new_in(b),
-            types: Types::default(),
-            operands: KVec::new_in(b),
-            first_root: 0,
-            args,
+            flags: Flags::default(), types: Types::default(), first_root: 0,
+            patterns: KVec::new_in(b), globs: KVec::new_in(b), operands: KVec::new_in(b), args,
         }
     }
 
@@ -305,6 +300,7 @@ pub struct Scanner {
     preview: usize,
     type_list: bool,
     word: usize,
+    consumed: usize,
     offset: usize,
     unrestricted: u8,
     number: Option<Number>,
@@ -344,9 +340,7 @@ impl Scanner {
         }
         Ok(())
     }
-}
 
-impl Scanner {
     fn step(&mut self, opts: &mut Options, cap: u64) -> Result<Step, Fail> {
         // Exact listing words override even earlier errors and would-be option values.
         if let Some(arg) = opts.args.get(self.preview) {
@@ -381,9 +375,9 @@ impl Scanner {
             return Ok(Step::More);
         }
 
-        let long = arg.starts_with(b"--");
+        let (long, len) = (arg.starts_with(b"--"), arg.len());
         let offset = if long { 0 } else { self.offset.max(1) };
-        let end = if long { arg.len() } else { offset + 1 };
+        let end = if long { len } else { offset + 1 };
         let opt = arg.get(offset..end).ok_or(Fail::Arguments)?;
         let f = &mut opts.flags;
         match opt {
@@ -439,15 +433,17 @@ impl Scanner {
                     b"t" | b"--type" => b't',
                     b"T" | b"--type-not" => b'T',
                     b"d" | b"--max-depth" => b'd',
-                    [k @ (b'A' | b'B' | b'C')] => *k,
+                    [k @ (b'A' | b'B' | b'C')] if offset == 1 => *k,
                     b"--context-separator" => SEPARATOR,
                     b"--sort" => SORT,
                     _ => return Ok(Step::Invalid((i, offset))),
                 };
-                let loc = if end < arg.len() {
+                // Inside a bundle, value flags consume later words and scanning continues.
+                let next = i + 1 + self.consumed;
+                let loc = if offset <= 1 && end < len {
                     (i, end + usize::from(long))
-                } else if i + 1 < opts.args.len() {
-                    (i + 1, 0)
+                } else if next < opts.args.len() {
+                    (next, 0)
                 } else {
                     return Ok(Step::Invalid((i, offset)));
                 };
@@ -455,13 +451,17 @@ impl Scanner {
                     return Ok(Step::Invalid((i, offset)));
                 }
                 self.argument(opts, key, loc, cap)?;
-                self.word = loc.0 + 1;
-                self.offset = 0;
-                return Ok(Step::More);
+                if offset <= 1 {
+                    self.word = loc.0 + 1;
+                    self.offset = 0;
+                    return Ok(Step::More);
+                }
+                self.consumed += 1;
             }
         }
-        if end == arg.len() {
-            self.word += 1;
+        if end == len {
+            self.word += 1 + self.consumed;
+            self.consumed = 0;
             self.offset = 0;
         } else {
             self.offset = end;
@@ -628,8 +628,7 @@ mod tests {
             &Opts { script: b"exit $?", ..Opts::default() }).map_err(|_| "spawn")?;
         let frame = Probe {
             opts: options(f.live_budget(), args)?,
-            scanner: Scanner::default(),
-            lines: PatternScan::default(),
+            scanner: Scanner::default(), lines: PatternScan::default(),
             data: data.map(|s| bytes_in(s, f.live_budget())).transpose().map_err(|_| "data")?,
         };
         f.active = Some(dyn_frame(KBox::try_new_in(frame, f.live_budget()).map_err(|_| "box")?));
@@ -665,6 +664,8 @@ mod tests {
             (&["--sort="][..], 1, "rg: unrecognized option '--sort='\n"),
             (&["--sort=bad"][..], 1, "rg: unrecognized option '--sort=bad'\n"),
             (&["--bad"][..], 1, "rg: unrecognized option '--bad'\n"),
+            (&["-id2", "1"][..], 1, "rg: invalid option -- '2'\n"),
+            (&["-id2", "--files"][..], 1, "rg: invalid --max-depth value: --files\n"),
             (&["-e"][..], 1, "rg: invalid option -- 'e'\n"),
             (&["-g"][..], 1, "rg: invalid option -- 'g'\n"),
             (&["--", "-foo", "a.js"][..], 1, "rg: unrecognized option '--'\n"),
@@ -756,6 +757,7 @@ mod tests {
         for args in [
             &["-e", "foo", "-e", "nil", "a.js"][..],
             &["a.js", "--regexp", "foo", "-enil"][..],
+            &["-iee", "foo", "nil", "a.js"][..],
         ] {
             let opts = parse(args)?;
             if !matches!(&*opts.patterns, [Pattern::Text(a), Pattern::Text(b)]
@@ -811,7 +813,7 @@ mod tests {
             verify(probe(&["-d1", "-d", value, "--files"], None, &[])?, 1, b"", err.as_bytes())?;
             verify(probe(&[&attached], None, &[])?, 1, b"", err.as_bytes())?;
         }
-        for (arg, key) in [("-A2x", "A"), ("-B+2", "B"), ("-C2.5", "C"), ("-B 2", "B")] {
+        for (arg, key) in [("-A2x", "A"), ("-B+2", "B"), ("-C2.5", "C"), ("-B 2", "B"), ("-iA2", "A")] {
             let err = String::from("rg: invalid option -- '") + key + "'\n";
             verify(probe(&[arg, "foo"], None, &[])?, 1, b"", err.as_bytes())?;
         }
@@ -859,8 +861,7 @@ mod tests {
         let mut opts = options(&b, &["-efoo"])?;
         let held = 4096 - b.used();
         b.charge(held).map_err(|_| "charge")?;
-        let mut scanner = Scanner::default();
-        scanner.step(&mut opts, 1).map_err(|_| "listing pass")?;
+        let mut scanner = Scanner { preview: 1, ..Scanner::default() };
         let result = scanner.step(&mut opts, 1);
         b.release(held);
         drop(opts);
