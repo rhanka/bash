@@ -100,3 +100,62 @@ impl Archive {
         Ok(())
     }
 }
+
+impl From<tar_args::Error> for Error {
+    fn from(e: tar_args::Error) -> Self {
+        match e {
+            tar_args::Error::Memory(m) => m.into(),
+            tar_args::Error::Entries => index(COUNT).map_or_else(|e| e, limit),
+            tar_args::Error::Usage(message) => Self::Usage(message),
+            _ => Code::Invalid.into(),
+        }
+    }
+}
+
+/// Also usable before listing/extracting. List paths refer to the original cwd.
+#[derive(Default)]
+pub(crate) struct Lists {
+    exclude: bool,
+    access: Option<VfsAccess>,
+    parsing: Option<(List, KChunks)>,
+    used: u64,
+}
+
+impl Lists {
+    pub(crate) fn poll(
+        &mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options, mut outcome: Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Error> {
+        loop {
+            if outcome.is_none() && ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            if let Some((list, data)) = &mut self.parsing {
+                if !list.poll(data, opts, &mut 1)? { continue; }
+                self.parsing = None;
+            } else if let Some(read) = &mut self.access {
+                let reply = match read.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(p) => return Ok(Some(p)),
+                    VfsPoll::Ready(Err(Code::TooLarge)) => return Err(limit(I_INPUT_BYTES)),
+                    VfsPoll::Ready(r) => r?,
+                };
+                let VfsReply::Bytes(data) = reply else { return Err(Code::Io.into()); };
+                self.used += data.len();
+                self.access = None;
+                self.parsing = Some((List::new(ctx.live_budget(), self.exclude), data));
+                continue;
+            } else {
+                let files = if self.exclude { &opts.exclude_from } else { &opts.files_from };
+                if let Some(path) = files.last() {
+                    if path.len() > NAME_MAX || path.contains(&0) { return Err(Code::Invalid.into()); }
+                    let cap = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.used);
+                    self.access = Some(VfsAccess::read_all_metered(ctx, path, cap)?);
+                    continue;
+                }
+            }
+            if self.exclude {
+                opts.check_sources()?;
+                return Ok(None);
+            }
+            self.exclude = true;
+        }
+    }
+}
