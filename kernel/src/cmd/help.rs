@@ -138,3 +138,132 @@ fn diagnostic(word: &[u8]) -> [&[u8]; 7] {
     [b"bash: help: no help topics match `", word, b"'.  Try `help help' or `man -k ",
      word, b"' or `info ", word, b"'.\n"]
 }
+
+use core::mem::ManuallyDrop;
+use super::{finish_frame, CmdFrame, Outcome};
+
+pub(crate) static BUILTIN: CommandSpec = CommandSpec {
+    name: "help", kind: CommandKind::Standard, flags: &[], start: builtin,
+};
+
+fn builtin(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    finish_frame(ctx, ManuallyDrop::new(Help {
+        args, out: KChunks::new_in(ctx.live_budget()), short: false, options: true,
+        scanned: 0, operands: 0, at: 0, offset: 0, pattern: [0; 24], used: 0,
+        missed: 0, err_len: 0, written: 0, err_at: 0, part: 0,
+    }))
+}
+
+struct Help {
+    args: KVec<KBytes>, out: KChunks, short: bool, options: bool,
+    scanned: usize, operands: usize, at: usize, offset: usize, pattern: [u8; 24], used: usize,
+    missed: usize, err_len: u64, written: u64, err_at: usize, part: usize,
+}
+
+impl CmdFrame for ManuallyDrop<Help> {
+    fn release(&mut self) { self.args.release(); self.out.release(); }
+
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let result = self.run(ctx);
+        if !matches!(result, Ok(CmdPoll::Yield)) { self.release(); }
+        result
+    }
+}
+
+impl Help {
+    fn run(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        // Options can follow operands. Keep the operands in their original order.
+        while let Some(arg) = self.args.get(self.scanned) {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            if self.options && arg.len() > 1 && arg.first() == Some(&b'-') {
+                if arg.as_slice() == b"--" {
+                    self.options = false;
+                } else {
+                    self.short = true;
+                    let start = self.offset.max(1);
+                    let end = arg.len().min(start + BYTE_CHUNK);
+                    if let Some(flags) = arg.get(start..end) {
+                        if let Some(pos) = flags.iter().position(|&c| c != b's') {
+                            let tail = arg.get(start + pos..).unwrap_or_default();
+                            let head = tail.get(..4).unwrap_or(tail);
+                            let ch = head.get(..support::utf8::next_char_len(head)).unwrap_or_default();
+                            support::write_stderr_parts(ctx, &[b"bash: help: -", ch, b": invalid option\n"])?;
+                            return Ok(CmdPoll::Done(2));
+                        }
+                    }
+                    if end < arg.len() { self.offset = end; continue; }
+                    self.offset = 0;
+                }
+            } else {
+                self.keep(self.operands, self.scanned);
+                self.operands += 1;
+            }
+            self.scanned += 1;
+        }
+        if self.operands == 0 && self.out.is_empty() {
+            overview(&mut self.out)?;
+            self.check(ctx)?;
+            ctx.charge_work(self.out.len().div_ceil(BYTE_CHUNK as u64))?;
+        }
+        while self.at < self.operands {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            let Some(word) = self.args.get(self.at) else { break };
+            // Collapse adjacent stars. With the longest topic only nine bytes,
+            // a pattern wider than this fixed buffer cannot match any topic.
+            let end = word.len().min(self.offset + BYTE_CHUNK);
+            for &b in word.get(self.offset..end).unwrap_or_default() {
+                if b == b'*' && self.pattern.get(..self.used).and_then(|p| p.last()) == Some(&b'*') { continue; }
+                let slot = self.pattern.get_mut(self.used);
+                self.used += 1;
+                let Some(slot) = slot else { break };
+                *slot = b;
+            }
+            if end < word.len() && self.used <= self.pattern.len() { self.offset = end; continue; }
+            let before = self.out.len();
+            let found = match self.pattern.get(..self.used) {
+                Some(pat) => select(ctx, pat, self.short, &mut self.out)?,
+                None => false,
+            };
+            let mut bytes = self.out.len() - before;
+            if !found {
+                bytes = diagnostic(word).iter().map(|s| s.len() as u64).sum();
+                self.err_len = self.err_len.checked_add(bytes).ok_or(Fail::Output)?;
+                self.keep(self.missed, self.at);
+                self.missed += 1;
+            }
+            ctx.charge_work(bytes.div_ceil(BYTE_CHUNK as u64))?;
+            self.offset = 0;
+            self.used = 0;
+            self.at += 1;
+            self.check(ctx)?;
+        }
+        if let CmdPoll::Yield = support::flush_chunks(ctx, &self.out, &mut self.written)? {
+            return Ok(CmdPoll::Yield);
+        }
+        while self.err_at < self.missed {
+            let Some(word) = self.args.get(self.err_at) else { break };
+            while let Some(&part) = diagnostic(word).get(self.part) {
+                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                let end = part.len().min(self.offset + BYTE_CHUNK);
+                if let Some(chunk) = part.get(self.offset..end) { ctx.stderr(chunk)?; }
+                if end < part.len() { self.offset = end; continue; }
+                self.offset = 0;
+                self.part += 1;
+            }
+            self.part = 0;
+            self.err_at += 1;
+        }
+        Ok(CmdPoll::Done(i32::from(self.missed != 0)))
+    }
+
+    fn check(&self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        if !ctx.fiber.out_len_ok(self.out.len().saturating_add(self.err_len)) { return Err(Fail::Output); }
+        Ok(())
+    }
+
+    fn keep(&mut self, dst: usize, src: usize) {
+        if let Some([first, .., last]) = self.args.get_mut(dst..=src) { core::mem::swap(first, last); }
+    }
+}
