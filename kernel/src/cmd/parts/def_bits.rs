@@ -112,3 +112,92 @@ pub fn length(len: u16) -> Option<Code> {
 pub fn distance(dist: u16) -> Option<Code> {
     (1..=32768).contains(&dist).then(|| grouped(dist - 1, 0, 1))
 }
+
+/// Canonical code and width for fixed block costing and emission (§3.2.6).
+pub fn fixed_code(symbol: u16) -> Option<(u16, u8)> {
+    match symbol {
+        0..=143 => Some((48 + symbol, 8)),
+        144..=255 => Some((256 + symbol, 9)),
+        256..=279 => Some((symbol - 256, 7)),
+        280..=285 => Some((symbol - 88, 8)),
+        _ => None,
+    }
+}
+
+impl Bits {
+    pub fn fixed_start(&mut self, last: bool) -> Result<(), Error> {
+        self.put(2 | u32::from(last), 3)
+    }
+
+    /// Emit a literal or end-of-block (256). Do not align between fixed blocks.
+    pub fn fixed_symbol(&mut self, symbol: u16) -> Result<(), Error> {
+        let (code, width) = fixed_code(symbol).ok_or(Error::Field)?;
+        self.put_code(code, width)
+    }
+
+    /// One supplied match. The matcher is responsible for available history.
+    pub fn fixed_match(&mut self, len: u16, dist: u16) -> Result<(), Error> {
+        let l = length(len).ok_or(Error::Field)?;
+        let d = distance(dist).ok_or(Error::Field)?;
+        let (code, width) = fixed_code(l.symbol).ok_or(Error::Field)?;
+        let total = self.used + width + l.width + 5 + d.width;
+        self.reserve(usize::from(total.div_ceil(8)))?;
+        self.put_code(code, width)?;
+        self.put(u32::from(l.extra), l.width)?;
+        self.put_code(d.symbol, 5)?;
+        self.put(u32::from(d.extra), d.width)
+    }
+}
+
+/// Stored block sequence (§3.2.4). Resume against the same input and writer.
+pub struct Stored {
+    pos: usize,
+    end: usize,
+    last: bool,
+    done: bool,
+}
+
+impl Stored {
+    pub fn new(last: bool) -> Self {
+        Self {
+            pos: 0,
+            end: 0,
+            last,
+            done: false,
+        }
+    }
+
+    /// Charge a unit per header and payload byte. Return control after at
+    /// most one header and 4096 bytes, even when the caller has more fuel.
+    pub fn poll(&mut self, out: &mut Bits, input: &[u8], fuel: &mut u64) -> Result<bool, Error> {
+        if self.done || *fuel == 0 {
+            return Ok(self.done);
+        }
+        if self.pos == self.end {
+            let rest = input.get(self.pos..).ok_or(Error::Field)?;
+            let len = rest.len().min(u16::MAX as usize);
+            let last = self.last && len == rest.len();
+            *fuel -= 1;
+            let header = usize::from((out.used + 3).div_ceil(8)) + 4;
+            if header + len > out.cap - out.bytes.len() {
+                return Err(Error::Limit);
+            }
+            out.reserve(header)?;
+            out.put(u32::from(last), 3)?;
+            out.align()?;
+            let n = len as u16;
+            out.put(u32::from(n) | (u32::from(!n) << 16), 32)?;
+            self.end += len;
+        }
+        let count = (self.end - self.pos).min((*fuel).min(4096) as usize);
+        let next = self.pos + count;
+        let bytes = input.get(self.pos..next).ok_or(Error::Field)?;
+        *fuel -= count as u64;
+        out.bytes
+            .try_extend_from_slice(bytes)
+            .map_err(Error::Memory)?;
+        self.pos = next;
+        self.done = self.pos == input.len();
+        Ok(self.done)
+    }
+}
