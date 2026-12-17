@@ -1,0 +1,39 @@
+{
+  "id": "l9c-hash/04-data-errors",
+  "title": "an unreadable operand goes to standard output in place",
+  "files": {
+    "/a.txt": "abc\n",
+    "/b.txt": "",
+    "/d/f": "x\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum /missing",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum /a.txt /missing /b.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum /missing /missing",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum /d",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum \"\"",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum nofile.txt",
+      "stdin": ""
+    },
+    {
+      "script": "sha256sum /missing /a.txt",
+      "stdin": ""
+    }
+  ]
+}

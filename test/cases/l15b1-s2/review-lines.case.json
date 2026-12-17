@@ -1,0 +1,69 @@
+{
+  "id": "l15b1-s2/review-lines",
+  "title": "review lines",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a\nb]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "'a\nb'"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "\"a\nb\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "'a\n\nb'"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "\"a\\\nb\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "\"a\\nb\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[\"a\\\r\n  b\", \"a\\\n   \n  b\", \"a   \\\n   b\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a  \r\n\t b, 'a  \n  \n  b', \"a\n\n\nb\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[1\n , true\n ,a\n  b #comment\n , c  \n \n d ]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{x: hello\n  world, y: '  hello   \r\n   world  '}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "\"a\\u0020  \n b\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[' \n  a\n   ', \"a\\\n  \", 1\n  2, 'x\t y']"
+    }
+  ]
+}

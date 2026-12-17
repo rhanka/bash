@@ -1,0 +1,60 @@
+{
+  "case": "l15b1-s2/03-scalars",
+  "caseHash": "53f2461865c91fdc8619ade18b956323e3ca4e086e9e132800cb3704422b517d",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":true,\"b\":\"off\",\"c\":null,\"d\":null,\"e\":12,\"f\":\"2024-01-02\",\"g\":255,\"h\":1000}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"yes\",\"no\",\"ON\",1.2,\"true\",\"a\\nb\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":1,\"b\":[2,3]}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"x\":\"light\",\"y\":\"foo#ok\"}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\"bar\"\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    }
+  ]
+}
