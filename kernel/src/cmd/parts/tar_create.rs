@@ -259,6 +259,7 @@ pub(crate) struct Create {
     select: Option<Selection>,
     access: Option<(Request, VfsAccess)>,
     remaining: u64,
+    checkpoint: (usize, u64),
     diagnostics: KBytes,
     sent: usize,
     done: bool,
@@ -271,7 +272,7 @@ impl Create {
             lists: Some(Lists::default()), archive: Archive::new(ctx)?,
             stack: KVec::new_in(b), root: 0, visited: 0,
             name: KBytes::new_in(b), path: KBytes::new_in(b),
-            select: None, access: None, remaining: 0,
+            select: None, access: None, remaining: 0, checkpoint: (0, 0),
             diagnostics: KBytes::new_in(b), sent: 0, done: false,
         })
     }
@@ -301,6 +302,7 @@ impl Create {
     }
 
     fn start(&mut self, ctx: &CmdCtx<'_>, opts: &Options) -> Result<(), Error> {
+        self.checkpoint = (self.archive.bytes.len(), self.archive.entries);
         self.archive.claim()?;
         let base = opts.directory.as_deref().unwrap_or_default();
         if ctx.cwd().len().saturating_add(base.len()) > NAME_MAX || base.contains(&0) {
@@ -353,7 +355,6 @@ impl Create {
         self.archive.begin(&h)?;
         // Verbose names and child prefixes always add a slash to the source word.
         if trailing { h.name.try_push(b'/')?; }
-        if verbose { crate::cmd::support::write_stderr_parts(ctx, &[&h.name, b"\n"])?; }
         if dir {
             let children = match Children::open(ctx, &self.path, st.dev)? {
                 Some(local) => local,
@@ -362,8 +363,12 @@ impl Create {
                     Children::Mounted { entries: KVec::new_in(ctx.live_budget()), next: 0 }
                 }
             };
+            if verbose && self.access.is_none() {
+                crate::cmd::support::write_stderr_parts(ctx, &[&h.name, b"\n"])?;
+            }
             self.stack.try_push(Directory { name: h.name, id: (st.dev, st.ino), children })?;
         } else {
+            self.name = h.name;
             self.remaining = h.size;
             self.access = Some((Request::Data, VfsAccess::read_chunk(ctx, &self.path, h.size, BYTE_CHUNK as u32)?));
         }
@@ -374,7 +379,9 @@ impl Create {
 impl Create {
     // The oracle prints verbose names before reporting failed sources in walk order.
     fn skip(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Error> {
-        self.archive.entries += 1;
+        // A failed read can follow a PAX record, a header and several data chunks.
+        self.archive.bytes.truncate(self.checkpoint.0);
+        self.archive.entries = self.checkpoint.1;
         let message: &[u8] = match code {
             Code::NoSpace => return Err(code.into()),
             Code::NotFound | Code::NotDirectory => b"ENOENT: no such file or directory, stat",
@@ -416,11 +423,15 @@ impl Create {
                         self.access = Some((request, access));
                         return Ok(Some(p));
                     }
-                    VfsPoll::Ready(Err(code)) if matches!(request, Request::Stat) => {
+                    VfsPoll::Ready(Err(code)) => {
+                        if matches!(request, Request::Entries) {
+                            self.name = self.stack.pop().ok_or(Code::Io)?.name;
+                            self.name.pop();
+                        }
                         self.skip(ctx, code)?;
                         continue;
                     }
-                    VfsPoll::Ready(reply) => reply?,
+                    VfsPoll::Ready(Ok(reply)) => reply,
                 };
                 match (request, reply) {
                     (Request::Stat, VfsReply::Info(st)) => self.header(ctx, st, opts.verbose)?,
@@ -432,14 +443,23 @@ impl Create {
                         ctx.charge_work(n)?;
                         ctx.fiber.burn_ticks(n);
                         let top = self.stack.last_mut().ok_or(Code::Io)?;
+                        if opts.verbose {
+                            crate::cmd::support::write_stderr_parts(ctx, &[&top.name, b"\n"])?;
+                        }
                         top.children = Children::Mounted { entries, next: 0 };
                     }
                     (Request::Data, VfsReply::Chunk(data, eof)) => {
                         self.remaining = self.remaining.checked_sub(data.len() as u64).ok_or(Code::Io)?;
                         self.archive.bytes.try_extend_from_slice(&data)?;
                         if eof {
-                            if self.remaining != 0 { return Err(Code::Io.into()); }
+                            if self.remaining != 0 {
+                                self.skip(ctx, Code::Io)?;
+                                continue;
+                            }
                             self.archive.pad()?;
+                            if opts.verbose {
+                                crate::cmd::support::write_stderr_parts(ctx, &[&self.name, b"\n"])?;
+                            }
                         } else {
                             self.access = Some((Request::Data, access));
                         }
@@ -663,6 +683,29 @@ mod tests {
         let mut f = fiber_with(0, &[], |v| wf(v, b"/empty", b"\n"))?;
         chk(run(&mut f, &["-cf", "t", "-T", "empty"], 2)?.is_empty(), "empty list archive")?;
         chk(output(&mut f, true) == tar_args::EMPTY.as_bytes(), "empty list")
+    }
+
+    #[test]
+    fn short_read_discards_only_the_unfinished_record() -> TRes {
+        struct Shrink(Frame);
+        impl CmdFrame for Shrink {
+            fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                if self.0.1.as_ref().is_some_and(|c| c.name.as_slice() == b"d/a" && c.remaining == 1) {
+                    wf(ctx.vfs(), b"/d/a", b"").map_err(|_| Fail::Output)?;
+                }
+                self.0.resume(ctx, o)
+            }
+        }
+        let mut f = fiber_with(0, &[(COUNT, 2)], |v| {
+            wf(v, b"/d/a", &[b'A'; BYTE_CHUNK + 1])?;
+            source(v)
+        })?;
+        let job = frame(&mut f, &["-cvf", "t", "d"])?;
+        let (exit, status, _, _) = run_frame(&mut f, Shrink(job), 1)?;
+        chk(exit == 2 && status == Status::Completed, "short read status")?;
+        let data = output(&mut f, false);
+        inspect(&f, &data, b"d/\nd/f\n", b"safe")?;
+        chk(output(&mut f, true).starts_with(b"d/\nd/f\ntar: d/a: "), "verbose read error")
     }
 
     #[test]
