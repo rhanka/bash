@@ -224,4 +224,98 @@ mod tests {
         chk(output(&mut next, false) == b"A" && output(&mut next, true) == b"d/a\n", "channels")?;
         file(&next.shell.root, b"/d/a", b"changed\n")
     }
+
+    static LARGE: [u8; 8193] = [0xff; 8193];
+
+    #[test]
+    fn duplicate_binary_stdout_at_one_fuel() -> TRes {
+        let mut f = fiber_with(0, &[("maxArchiveEntries", 4)], |_| Ok(()))?;
+        let job = frame(&f, "-xOvf t --strip=1", &[
+            ("d/", b""), ("d/f", &LARGE), ("d/f", b"\0\xfe"), ("d/empty", b""),
+        ])?;
+        let (exit, _, _, yields) = run_frame(&mut f, job, 1)?;
+        chk(exit == 0 && yields >= 2, "resumed bytes")?;
+        let mut expected = LARGE.to_vec();
+        expected.extend_from_slice(b"\0\xfe");
+        chk(output(&mut f, false) == expected, "duplicate records")?;
+        chk(output(&mut f, true) == b"f\nf\nempty\n", "one log per record")?;
+        chk(matches!(f.shell.root.op(Op::Lstat(b"/f")), Err(Code::NotFound)), "stdout wrote file")
+    }
+
+    #[test]
+    fn exact_and_over_archive_caps() -> TRes {
+        use crate::fiber::Status;
+        for (name, exact, first) in [
+            ("maxArchiveCompressedBytes", 12, false),
+            ("maxArchiveEntryBytes", 3, false),
+            ("maxArchiveBytes", 5, true),
+            ("maxArchiveEntries", 2, true),
+            ("maxOutputSize", 9, true),
+        ] {
+            for over in [false, true] {
+                let mut f = fiber_with(0, &[(name, exact - u64::from(over))], |_| Ok(()))?;
+                let mut job = frame(&f, "-xOvf t", &[("a", b"ABC"), ("b", b"DE")])?;
+                job.compressed = 12;
+                let (exit, status, id, _) = run_frame(&mut f, job, 1)?;
+                let stdout = output(&mut f, false);
+                let stderr = output(&mut f, true);
+                if over {
+                    chk(exit == 126 && status == Status::LimitExceeded && id.as_deref() == Some(name), name)?;
+                    let prefix = if first { b"ABC".as_slice() } else { b"" };
+                    chk(stdout == prefix, "partial member")?;
+                    chk(!stderr.starts_with(b"b\n") && !stderr.starts_with(b"a\nb\n"), "partial log")?;
+                } else {
+                    chk(exit == 0 && stdout == b"ABCDE" && stderr == b"a\nb\n", name)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_for_files_and_directories() -> TRes {
+        for preserve in [false, true] {
+            for touch in [false, true] {
+                let mut f = fiber_with(0, &[], setup)?;
+                let mut job = frame(&f, "-xf t -C out", &[("d/", b""), ("d/f", &LARGE), ("e", b"")])?;
+                job.opts.preserve = preserve;
+                job.opts.touch = touch;
+                let (exit, _, _, yields) = run_frame(&mut f, job, 1)?;
+                chk(exit == 0 && yields >= 2, "file resumption")?;
+                for (path, default) in [(b"/out/d".as_slice(), 0o755), (b"/out/d/f", 0o644), (b"/out/e", 0o644)] {
+                    let mode = if preserve { 0o751 } else { default };
+                    let time = if touch { 0 } else { 946684800000 };
+                    chk(matches!(f.shell.root.op(Op::Lstat(path)), Ok(Ok_::Info(s))
+                        if (s.mode, s.mtime_ms) == (mode, time)), "mode and timestamp")?;
+                }
+                file(&f.shell.root, b"/out/d/f", &LARGE)?;
+                file(&f.shell.root, b"/out/e", b"")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_entries_before_side_effects() -> TRes {
+        for flags in ["-xPvf t", "-xOPvf t"] {
+            for bad in 0..6 {
+                let mut f = fiber_with(0, &[], |v| wf(v, b"/f", b"old"))?;
+                let mut job = frame(&f, flags, &[("f", b"new")])?;
+                let (h, _) = job.members.first_mut().ok_or("missing header")?;
+                match bad {
+                    0 => h.size = 2,
+                    1 => h.size = 4,
+                    2 => h.kind = b'5',
+                    3 => h.kind = b'2',
+                    4 => h.kind = b'3',
+                    _ if !job.opts.stdout => h.mtime = u64::MAX,
+                    _ => h.kind = b'1',
+                }
+                chk(run_frame(&mut f, job, 1)?.0 == 2, "malformed member")?;
+                chk(output(&mut f, false).is_empty() && output(&mut f, true).is_empty(), "output")?;
+                file(&f.shell.root, b"/f", b"old")?;
+            }
+        }
+        Ok(())
+    }
 }
