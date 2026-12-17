@@ -90,6 +90,11 @@ fn check(ctx: &CmdCtx<'_>, index: usize, value: u64) -> Result<(), MemError> {
     Ok(())
 }
 
+fn ascend(path: &mut KBytes) {
+    let len = path.iter().rposition(|&c| c == b'/').unwrap_or(0).max(1);
+    path.truncate(len);
+}
+
 impl Tree {
     // Use one index for all levels. A zero-length name ends a directory
     // on the pending stack, so the next item determines the connector.
@@ -137,8 +142,7 @@ impl Tree {
                 return Ok(());
             }
             self.prefix.truncate(self.prefix.len().saturating_sub(4));
-            let len = path.iter().rposition(|&c| c == b'/').unwrap_or(0).max(1);
-            path.truncate(len);
+            ascend(path);
             return Ok(());
         }
         let last = self.stack.last().is_some_and(|e| e.0.is_empty());
@@ -175,6 +179,7 @@ struct Tree {
     work_index: usize,
     args: KVec<KBytes>,
     roots: usize,
+    child_offset: usize,
     next: usize,
     flag: usize,
     literal: bool,
@@ -201,7 +206,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         },
         stack: KVec::new_in(b), prefix: KBytes::new_in(b), walking: false, link: false, seen: 0, work: 0,
         work_index: limits::index_of("maxTraversalWork").ok_or(MemError::Ceiling)?,
-        args, roots: 0, next: 0, flag: 1, literal: false,
+        args, roots: 0, child_offset: 0, next: 0, flag: 1, literal: false,
         all: false, dirs_only: false, full: false, levels: usize::MAX,
         pending: None, dirs: 0, files: 0, status: 0,
         out: KChunks::new_in(b), written: 0, flushing: false,
@@ -317,6 +322,7 @@ impl Tree {
                             self.files += 1;
                         } else if self.levels > 0 {
                             // Reuse the normalized operand of the completed stat.
+                            self.child_offset = access.a.len() + usize::from(access.a.len() > 1);
                             access.req = super::Req::ReadDir(false);
                             continue;
                         }
@@ -335,12 +341,22 @@ impl Tree {
                     }
                     Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
                     other => {
-                        let code = match other {
-                            Err(Code::LinkLoop) => Code::NotFound,
-                            _ => other.err().unwrap_or(Code::Io),
+                        let code = match other.err().unwrap_or(Code::Io) {
+                            Code::LinkLoop => Code::NotFound,
+                            code => code,
                         };
-                        support::write_stderr_parts(ctx, &[b"tree: ", root, b": ", support::fs_err::reason(code).as_bytes(), b"\n"])?;
+                        let nested = !self.stack.is_empty();
+                        let suffix = if nested { access.a.get(self.child_offset..).unwrap_or(b"") } else { b"" };
+                        let slash = if nested && !root.ends_with(b"/") { b"/".as_slice() } else { b"" };
+                        support::write_stderr_parts(ctx, &[b"tree: ", root, slash, suffix, b": ",
+                            support::fs_err::reason(code).as_bytes(), b"\n"])?;
                         self.status = 1;
+                        if nested {
+                            // No child frame was pushed. Resume at the next sibling.
+                            ascend(&mut access.a);
+                            self.walking = true;
+                            continue;
+                        }
                     }
                 }
                 self.pending = None;

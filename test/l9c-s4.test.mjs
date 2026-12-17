@@ -114,3 +114,19 @@ test("tree fails with a typed limit on a mounted listing allocation error", asyn
   assert.deepEqual([r.exitCode, r.stdout], [126, ""]);
   assert.match(r.stderr, /memory/i);
 });
+
+test("tree keeps typed paths and resumes siblings after mounted read errors", async () => {
+  const ram = new InMemoryFs({ "/p/a/b/f": "", "/p/a/z": "", "/q/f": "", "/ok": "" });
+  const fs = {
+    stat: ram.stat.bind(ram),
+    lstat: ram.lstat.bind(ram),
+    async readdirWithFileTypes(path) {
+      if (path === "/p/a/b" || path === "/q") throw new Error("EACCES: listing denied");
+      return ram.readdirWithFileTypes(path);
+    },
+  };
+  const r = await new Bash({ fs, cwd: "/" }).exec("tree ./p/ ./q ok");
+  assert.equal(r.exitCode, 1);
+  assert.equal(r.stderr, "tree: ./p/a/b: Permission denied\ntree: ./q: Permission denied\n");
+  assert.equal(r.stdout, "./p/\n`-- a\n    |-- b\n    `-- z\n./q\nok\n\n2 directories, 2 files\n");
+});
