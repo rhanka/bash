@@ -173,6 +173,9 @@ impl Stored {
         if self.done || *fuel == 0 {
             return Ok(self.done);
         }
+        if input.len() < self.end {
+            return Err(Error::Field);
+        }
         if self.pos == self.end {
             let rest = input.get(self.pos..).ok_or(Error::Field)?;
             let len = rest.len().min(u16::MAX as usize);
@@ -192,6 +195,8 @@ impl Stored {
         let count = (self.end - self.pos).min((*fuel).min(4096) as usize);
         let next = self.pos + count;
         let bytes = input.get(self.pos..next).ok_or(Error::Field)?;
+        // Recheck the destination on resume before appending raw bytes.
+        out.reserve(count)?;
         *fuel -= count as u64;
         out.bytes
             .try_extend_from_slice(bytes)

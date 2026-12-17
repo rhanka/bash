@@ -147,3 +147,95 @@ fn limits_include_pending_bits_and_preserve_the_stream() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn stored_split_and_resume_one_unit_at_a_time() -> Result<(), Error> {
+    let mut input = [0xa5; 65536];
+    *input.last_mut().ok_or(Error::Field)? = 0x80;
+    let budget = budget(65546)?;
+    let mut out = Bits::new(&budget, 65546);
+    let mut cursor = Stored::new(true);
+    if cursor.poll(&mut out, &input, &mut 0)? || budget.used() != 0 {
+        return Err(Error::Field);
+    }
+    for unit in 1..=65538 {
+        let mut fuel = 1;
+        if cursor.poll(&mut out, &input, &mut fuel)? != (unit == 65538) || fuel != 0 {
+            return Err(Error::Field);
+        }
+    }
+    let mut fuel = 1;
+    if !cursor.poll(&mut out, &input, &mut fuel)? || fuel != 1 {
+        return Err(Error::Field);
+    }
+    let bytes = out.finish()?;
+    if bytes.get(..5) != Some(&[0, 255, 255, 0, 0])
+        || bytes.get(5..65540) != input.get(..65535)
+        || bytes.get(65540..) != Some(&[1, 1, 0, 254, 255, 128])
+    {
+        return Err(Error::Field);
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_block_limit_cancellation_and_empty_input() -> Result<(), Error> {
+    let budget = budget(65540)?;
+    let input = [0; 65535];
+    let mut out = Bits::new(&budget, 65539);
+    if Stored::new(true).poll(&mut out, &input, &mut 1) != Err(Error::Limit) || budget.used() != 0 {
+        return Err(Error::Field);
+    }
+    let mut out = Bits::new(&budget, 65540);
+    let mut fuel = u64::MAX;
+    if Stored::new(true).poll(&mut out, &input, &mut fuel)? || u64::MAX - fuel != 4097 {
+        return Err(Error::Field);
+    }
+    drop(out);
+    if budget.used() != 0 {
+        return Err(Error::Field);
+    }
+    let mut out = Bits::new(&budget, 7);
+    if !Stored::new(false).poll(&mut out, &[], &mut 1)? {
+        return Err(Error::Field);
+    }
+    out.fixed_start(true)?;
+    out.fixed_symbol(256)?;
+    if *out.finish()? != [0, 0, 0, 255, 255, 3, 0] {
+        return Err(Error::Field);
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_header_spanning_two_bytes_after_fixed_block() -> Result<(), Error> {
+    let mut out = Bits::new(&budget(13)?, 13);
+    out.fixed_start(false)?;
+    for _ in 0..5 {
+        out.fixed_symbol(255)?;
+    }
+    out.fixed_symbol(256)?;
+    if out.offset() != 7
+        || !Stored::new(true).poll(&mut out, b"x", &mut 2)?
+        || *out.finish()? != [250, 255, 255, 255, 255, 255, 128, 0, 1, 0, 254, 255, 120]
+    {
+        return Err(Error::Field);
+    }
+    Ok(())
+}
+
+#[test]
+fn resumed_copy_cannot_exceed_the_destination_cap() -> Result<(), Error> {
+    let budget = budget(32)?;
+    let mut out = Bits::new(&budget, 6);
+    let mut cursor = Stored::new(true);
+    if cursor.poll(&mut out, b"x", &mut 1)?
+        || cursor.poll(&mut out, b"", &mut 1) != Err(Error::Field)
+        || cursor.poll(&mut Bits::new(&budget, 0), b"x", &mut 1) != Err(Error::Limit)
+        || !cursor.poll(&mut out, b"x", &mut 1)?
+        || *out.finish()? != [1, 1, 0, 254, 255, 120]
+    {
+        return Err(Error::Field);
+    }
+    Ok(())
+}
