@@ -341,3 +341,105 @@ pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value, QueryFail> 
         if let Some(value) = reader.poll(input, doc, || false)? { return Ok(value); }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::jq_core::{Caps, JsonMode, Next, Reader, Style, Writer};
+    use crate::cmd::parts::y_format::{Csv, Format, Scan, Scanner};
+    use crate::fiber::Fail;
+    use crate::limits::Resolved;
+    use crate::mem::{KChunks, LimitId};
+    use crate::util::bytes_in;
+
+    type Test<T = ()> = Result<T, &'static str>;
+
+    fn budget() -> Test<Budget> {
+        crate::mem::testing::reset(1 << 30);
+        Budget::root(LimitId(40), 1 << 40).map_err(|_| "root budget")
+    }
+
+    fn meter(b: &Budget) -> Meter {
+        Meter::new(Caps::of_limits(&Resolved::of_profile(0)), b)
+    }
+
+    fn field(values: &mut Values, obj: Value, key: &[u8]) -> Test<Value> {
+        let Value::Object(id) = obj else { return Err("expected object") };
+        let key = values.try_text(key, key.len() as u32).map_err(|_| "key")?;
+        values.object_get(id, key).ok_or("missing field")
+    }
+
+    fn text<'a>(values: &'a mut Values, obj: Value, key: &[u8]) -> Test<&'a [u8]> {
+        let Value::Text(id) = field(values, obj, key)? else { return Err("expected text") };
+        Ok(values.text(id))
+    }
+
+    fn steps(src: &[u8], values: &mut Values, meter: &mut Meter) -> Test<Vec<Value>> {
+        let mut reader = Reader::new(src, JsonMode::Single, values.budget()).map_err(|_| "reader")?;
+        let Ok(Next::Item(root)) = reader.next(values, meter) else { return Err("fixture") };
+        let Value::Array(id) = field(values, root, b"steps")? else { return Err("steps") };
+        Ok(values.array(id).to_vec())
+    }
+
+    fn render(root: Value, doc: &mut Doc<'_>) -> Test<Vec<u8>> {
+        let style = Style { compact: doc.options.flags.compact, ..Style::default() };
+        let mut writer = Writer::new(style, doc.values.budget());
+        let mut out = KChunks::new_in(doc.values.budget());
+        loop {
+            match writer.poll(root, doc.values, doc.meter, &mut out) {
+                Ok(Next::Item(())) => continue,
+                Ok(Next::End) => return Ok(out.chunks().flatten().copied().collect()),
+                Err(_) => return Err("render"),
+            }
+        }
+    }
+
+    fn replay(case: &[u8], snap: &[u8]) -> Test {
+        let b = budget()?;
+        let mut fixtures = Values::new_in(&b);
+        let inputs = steps(case, &mut fixtures, &mut meter(&b))?;
+        let outputs = steps(snap, &mut fixtures, &mut meter(&b))?;
+        if inputs.len() != outputs.len() { return Err("step count"); }
+        for (step, expected) in inputs.into_iter().zip(outputs) {
+            let script = text(&mut fixtures, step, b"script")?;
+            let mut args = Vec::new();
+            for word in script.split(|&c| c == b' ').skip(1) {
+                // The only quoted argument in these fixtures is --csv-delimiter='|'.
+                let bytes: Vec<_> = word.iter().copied().filter(|&c| c != b'\'').collect();
+                args.push(bytes_in(&bytes, &b).map_err(|_| "argument")?);
+            }
+            let mut m = meter(&b);
+            let (status, stdout, stderr) = match Scanner::default().poll(&args, &mut m, || false) {
+                Ok(Scan::Ready(o)) if o.input == Format::Csv && o.output == Format::Json => {
+                    let mut values = Values::new_in(&b);
+                    let mut csv = Csv::new(&Resolved::of_profile(0));
+                    let mut doc = Doc { options: &o, values: &mut values, meter: &mut m, csv: &mut csv };
+                    let input = text(&mut fixtures, step, b"stdin")?;
+                    let read: crate::cmd::parts::y_format::Read = read;
+                    let root = read(input, &mut doc).map_err(|_| "CSV input")?;
+                    (0, render(root, &mut doc)?, Vec::new())
+                }
+                Ok(Scan::Error(code, parts)) => (code, Vec::new(), parts.concat()),
+                _ => return Err("options"),
+            };
+            if field(&mut fixtures, expected, b"exitCode")? != Value::Num(f64::from(status))
+                || text(&mut fixtures, expected, b"stdout")? != stdout
+                || text(&mut fixtures, expected, b"stderr")? != stderr {
+                return Err("recorded CSV result");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_csv() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b3-s2/03-csv.case.json"),
+            include_bytes!("../../../../test/cases/l15b3-s2/03-csv.snap.json"))
+    }
+
+    #[test]
+    fn pinned_options() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b3-s2/04-options.case.json"),
+            include_bytes!("../../../../test/cases/l15b3-s2/04-options.snap.json"))
+    }
+}
