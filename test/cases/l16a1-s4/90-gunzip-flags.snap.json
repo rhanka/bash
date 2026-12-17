@@ -1,0 +1,44 @@
+{
+  "case": "l16a1-s4/90-gunzip-flags",
+  "caseHash": "32fed9970e35e64f470c73c2733815ff1939501149fba9996f4c4aced9d5cd30",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:gunzip:-c",
+    "cmd:flag:gunzip:-f",
+    "cmd:flag:gunzip:-k",
+    "cmd:flag:gunzip:-q",
+    "cmd:flag:gunzip:-v",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:head:-c"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

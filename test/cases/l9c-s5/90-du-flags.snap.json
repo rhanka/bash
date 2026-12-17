@@ -1,0 +1,38 @@
+{
+  "case": "l9c-s5/90-du-flags",
+  "caseHash": "9e5a865f6da70b3ae30e258f6d6e1ab4624705c4e2c0ff7ab7c5d193aa389ca2",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:du:-s",
+    "cmd:flag:du:-a",
+    "cmd:flag:du:-h",
+    "cmd:flag:du:-c",
+    "cmd:flag:du:--max-depth",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:head:-c"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

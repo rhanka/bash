@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s4/91-tree-order",
+  "caseHash": "fe31b59f100e46b031e417bd7d614075399a65100e4136e0c5d12613ec0c6620",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "first\n|--  A\n|-- _x\n|-- 00\n|-- 1\n|-- a\n|-- a b\n|-- a_b\n|-- a-\n|-- a-b\n|-- a.b\n|-- A0\n|-- a0b\n|-- ab\n|-- aB\n|-- Ab\n|-- AB\n|-- aZ\n|-- bA\n|-- Ba\n|-- bfile\n|-- Bfile\n|-- x\n|-- z\n`-- ZZ\n\n0 directories, 24 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "second\n|--  A\n|-- _x\n|-- 00\n|-- 1\n|-- a\n|-- a b\n|-- a_b\n|-- a-\n|-- a-b\n|-- a.b\n|-- A0\n|-- a0b\n|-- ab\n|-- aB\n|-- Ab\n|-- AB\n|-- aZ\n|-- bA\n|-- Ba\n|-- bfile\n|-- Bfile\n|-- x\n|-- z\n`-- ZZ\n\n0 directories, 24 files\n"
+    }
+  ]
+}
