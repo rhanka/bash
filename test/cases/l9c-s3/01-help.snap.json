@@ -1,0 +1,52 @@
+{
+  "case": "l9c-s3/01-help",
+  "caseHash": "e8a2579ff5917d16c16957677b70c51bcac969b6cf10e21ff2b110fff2a2210b",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "split - split a file into pieces\n\nUsage: split [OPTION]... [FILE [PREFIX]]\n\nDescription:\n  Output pieces of FILE to PREFIXaa, PREFIXab, ...; default size is 1000 lines, and default PREFIX is 'x'.\n\nOptions:\n  -l N         Put N lines per output file\n  -b SIZE      Put SIZE bytes per output file (K, M, G suffixes)\n  -n CHUNKS    Split into CHUNKS equal-sized files\n  -d           Use numeric suffixes (00, 01, ...) instead of alphabetic\n  -a LENGTH    Use suffixes of length LENGTH (default: 2)\n  --additional-suffix=SUFFIX  Append SUFFIX to file names\n\nExamples:\n  split -l 100 file.txt        # Split into 100-line chunks\n  split -b 1M file.bin         # Split into 1MB chunks\n  split -n 5 file.txt          # Split into 5 equal parts\n  split -d file.txt part_      # part_00, part_01, ...\n  split -a 3 -d file.txt x     # x000, x001, ...\n"
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid option -- 'h'\n",
+      "stdout": ""
+    }
+  ]
+}

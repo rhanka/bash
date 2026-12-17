@@ -1,0 +1,44 @@
+{
+  "id": "l9c-s1/06-od-formats-multi",
+  "title": "several formats print one line each per block, in order",
+  "tags": [
+    "l9c-s1",
+    "od"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "Hello\nWorld\n",
+    "/home/user/bin.dat": {
+      "base64": "AAECCQoNICFBXH5/gP8="
+    },
+    "/home/user/all.dat": {
+      "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+    },
+    "/home/user/rep.dat": {
+      "base64": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBCg=="
+    },
+    "/home/user/e.txt": "",
+    "/home/user/long.txt": "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\n",
+    "/home/user/d/k.txt": "k\n"
+  },
+  "steps": [
+    {
+      "script": "od -t x1 -t c a.txt"
+    },
+    {
+      "script": "od -c -t x1 a.txt"
+    },
+    {
+      "script": "od -t x1 -t x1 a.txt"
+    },
+    {
+      "script": "od -c -c a.txt"
+    },
+    {
+      "script": "od -t o1 -t x1 a.txt"
+    },
+    {
+      "script": "od -t z9 a.txt"
+    }
+  ]
+}

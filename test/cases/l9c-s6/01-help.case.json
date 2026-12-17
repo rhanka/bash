@@ -1,0 +1,27 @@
+{
+  "id": "l9c-s6/01-help",
+  "title": "file help text, rejections and the no-operand usage line",
+  "tags": [
+    "l9c-s6",
+    "file",
+    "help"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\nworld\n"
+  },
+  "steps": [
+    {
+      "script": "file --help"
+    },
+    {
+      "script": "file -h a.txt"
+    },
+    {
+      "script": "file --version a.txt"
+    },
+    {
+      "script": "file"
+    }
+  ]
+}

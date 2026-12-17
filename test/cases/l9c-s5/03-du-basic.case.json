@@ -1,0 +1,36 @@
+{
+  "id": "l9c-s5/03-du-basic",
+  "title": "directory totals post-order, file and empty operands, dot and empty operand",
+  "tags": [
+    "l9c-s5",
+    "du"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "123456",
+    "/home/user/e.txt": "",
+    "/home/user/d/f.txt": "123",
+    "/home/user/d/sub/g.txt": "1234",
+    "/home/user/d/sub/deep/h.txt": "12345"
+  },
+  "steps": [
+    {
+      "script": "du"
+    },
+    {
+      "script": "du d"
+    },
+    {
+      "script": "du a.txt"
+    },
+    {
+      "script": "du e.txt"
+    },
+    {
+      "script": "du ."
+    },
+    {
+      "script": "du ''"
+    }
+  ]
+}

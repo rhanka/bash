@@ -1,0 +1,111 @@
+{
+  "id": "l9c-s6/05-file-magic-b",
+  "title": "image and binary signatures: JPEG, PNG, GIF, BMP, wasm, Mach-O, Java, tar, compressors, PE",
+  "tags": [
+    "l9c-s6",
+    "file"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/jpg2.dat": {
+      "base64": "/9g="
+    },
+    "/home/user/jpeg.dat": {
+      "base64": "/9j/4AAQ"
+    },
+    "/home/user/png.dat": {
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAA="
+    },
+    "/home/user/png16.dat": {
+      "base64": "iVBORw0KGgoAAAAAAAAAAA=="
+    },
+    "/home/user/gif.dat": {
+      "base64": "R0lGODlhLi4uLi4uLi4="
+    },
+    "/home/user/bmp.dat": "BM",
+    "/home/user/wasm.dat": {
+      "base64": "AGFzbQEAAAA="
+    },
+    "/home/user/macho.dat": {
+      "base64": "/u36zwAAAAA="
+    },
+    "/home/user/machoc.dat": {
+      "base64": "z/rt/gAAAAA="
+    },
+    "/home/user/class.dat": {
+      "base64": "yv66vgAAADQ="
+    },
+    "/home/user/tar.dat": {
+      "base64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB1c3Rhcg=="
+    },
+    "/home/user/bzip.dat": "BZh91.........",
+    "/home/user/xz.dat": {
+      "base64": "/Td6WFoAAAE="
+    },
+    "/home/user/rar.dat": {
+      "base64": "UmFyIRoHAAE="
+    },
+    "/home/user/z7.dat": {
+      "base64": "N3q8ryccAAQ="
+    },
+    "/home/user/exe.dat": {
+      "base64": "TVouLi4uLi4uLi4u"
+    },
+    "/home/user/jxl.dat": {
+      "base64": "/woAAA=="
+    }
+  },
+  "steps": [
+    {
+      "script": "file jpg2.dat"
+    },
+    {
+      "script": "file jpeg.dat"
+    },
+    {
+      "script": "file png.dat"
+    },
+    {
+      "script": "file png16.dat"
+    },
+    {
+      "script": "file gif.dat"
+    },
+    {
+      "script": "file bmp.dat"
+    },
+    {
+      "script": "file wasm.dat"
+    },
+    {
+      "script": "file macho.dat"
+    },
+    {
+      "script": "file machoc.dat"
+    },
+    {
+      "script": "file class.dat"
+    },
+    {
+      "script": "file tar.dat"
+    },
+    {
+      "script": "file bzip.dat"
+    },
+    {
+      "script": "file xz.dat"
+    },
+    {
+      "script": "file rar.dat"
+    },
+    {
+      "script": "file z7.dat"
+    },
+    {
+      "script": "file exe.dat"
+    },
+    {
+      "script": "file jxl.dat"
+    }
+  ]
+}

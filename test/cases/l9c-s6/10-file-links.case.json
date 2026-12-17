@@ -1,0 +1,32 @@
+{
+  "id": "l9c-s6/10-file-links",
+  "title": "symlinks by default, targets with -L",
+  "tags": [
+    "l9c-s6",
+    "file"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\nworld\n"
+  },
+  "steps": [
+    {
+      "script": "ln -s a.txt tlink; file tlink"
+    },
+    {
+      "script": "file -L tlink"
+    },
+    {
+      "script": "file -i tlink"
+    },
+    {
+      "script": "file -L -i tlink"
+    },
+    {
+      "script": "ln -s missing dang; file dang"
+    },
+    {
+      "script": "file -L dang"
+    }
+  ]
+}

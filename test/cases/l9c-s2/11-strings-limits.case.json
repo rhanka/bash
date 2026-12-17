@@ -1,0 +1,24 @@
+{
+  "id": "l9c-s2/11-strings-limits",
+  "title": "aggregate input limit (sandbox row S-L9c-2)",
+  "tags": [
+    "l9c-s2",
+    "strings",
+    "limits",
+    "sandbox"
+  ],
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxInputBytes": 12
+    }
+  },
+  "files": {
+    "/home/user/big13.txt": "abcdefghijklm"
+  },
+  "steps": [
+    {
+      "script": "strings big13.txt"
+    }
+  ]
+}

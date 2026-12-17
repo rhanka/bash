@@ -1,0 +1,30 @@
+{
+  "id": "l9c-s5/04-du-operands",
+  "title": "missing operands diagnose and the rest still run",
+  "tags": [
+    "l9c-s5",
+    "du"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "123456",
+    "/home/user/e.txt": "",
+    "/home/user/d/f.txt": "123",
+    "/home/user/d/sub/g.txt": "1234",
+    "/home/user/d/sub/deep/h.txt": "12345"
+  },
+  "steps": [
+    {
+      "script": "du missing"
+    },
+    {
+      "script": "du d missing a.txt"
+    },
+    {
+      "script": "du -"
+    },
+    {
+      "script": "mkdir -p emptyd; du emptyd"
+    }
+  ]
+}

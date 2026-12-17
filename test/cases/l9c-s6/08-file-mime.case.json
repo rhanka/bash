@@ -1,0 +1,111 @@
+{
+  "id": "l9c-s6/08-file-mime",
+  "title": "MIME strings for text, magic, script and special kinds",
+  "tags": [
+    "l9c-s6",
+    "file"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\nworld\n",
+    "/home/user/e.txt": "",
+    "/home/user/d/k.txt": "k\n",
+    "/home/user/utf8bytes.dat": {
+      "base64": "aMOpbGxvIHfDtnJsZAo="
+    },
+    "/home/user/elf64.dat": {
+      "base64": "f0VMRgIBAQAAAAAAAAAAAAIAPgABAAAA"
+    },
+    "/home/user/gzip.dat": {
+      "base64": "H4sIAAAAAAAAAw=="
+    },
+    "/home/user/png.dat": {
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAA="
+    },
+    "/home/user/jpeg.dat": {
+      "base64": "/9j/4AAQ"
+    },
+    "/home/user/wasm.dat": {
+      "base64": "AGFzbQEAAAA="
+    },
+    "/home/user/tar.dat": {
+      "base64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB1c3Rhcg=="
+    },
+    "/home/user/mp3f1.dat": {
+      "base64": "//EAAA=="
+    },
+    "/home/user/mp3fe.dat": {
+      "base64": "//4="
+    },
+    "/home/user/riffavi.dat": {
+      "base64": "UklGRgAAAABBVkkg"
+    },
+    "/home/user/sh.sh": "#!/bin/sh\necho hi\n",
+    "/home/user/py3": "#!/usr/bin/python3\nprint(1)\n",
+    "/home/user/node": "#!/usr/bin/env node\nconsole.log(1)\n",
+    "/home/user/unknowns": "#!/opt/thing/run\necho hi\n",
+    "/home/user/html.dat": "<!DOCTYPE html>\n<html>\n"
+  },
+  "steps": [
+    {
+      "script": "file -i a.txt"
+    },
+    {
+      "script": "file -i utf8bytes.dat"
+    },
+    {
+      "script": "file -i e.txt"
+    },
+    {
+      "script": "file -i d"
+    },
+    {
+      "script": "file -i elf64.dat"
+    },
+    {
+      "script": "file -i gzip.dat"
+    },
+    {
+      "script": "file -i png.dat"
+    },
+    {
+      "script": "file -i jpeg.dat"
+    },
+    {
+      "script": "file -i wasm.dat"
+    },
+    {
+      "script": "file -i tar.dat"
+    },
+    {
+      "script": "file -i mp3f1.dat"
+    },
+    {
+      "script": "file -i mp3fe.dat"
+    },
+    {
+      "script": "file -i riffavi.dat"
+    },
+    {
+      "script": "file -i sh.sh"
+    },
+    {
+      "script": "file -i py3"
+    },
+    {
+      "script": "file -i node"
+    },
+    {
+      "script": "file -i unknowns"
+    },
+    {
+      "script": "file -i html.dat"
+    },
+    {
+      "script": "file --mime-type a.txt"
+    },
+    {
+      "script": "file -i missing"
+    }
+  ]
+}

@@ -1,0 +1,109 @@
+{
+  "case": "l9c-s3/11-split-pipeline",
+  "caseHash": "80a3b93338b265a7dd928406c03564823e7c23922ffdcc6b7ffc964bef16b048",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/home/user/ppaa": {
+      "content": {
+        "base64": "bDEKbDIK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/ppab": {
+      "content": {
+        "base64": "bDMKbDQK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/ppac": {
+      "content": {
+        "base64": "bDUK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/pqaa": {
+      "content": {
+        "base64": "AAECAw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/pqab": {
+      "content": {
+        "base64": "BAUGBw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/pqac": {
+      "content": {
+        "base64": "CAkKCw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/pqad": {
+      "content": {
+        "base64": "DA0ODw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/pqae": {
+      "content": {
+        "base64": "EBESEw=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "6\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": " 20 total\n"
+    }
+  ]
+}
