@@ -322,3 +322,120 @@ pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result
     while !writer.poll(doc, out, || false)? {}
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::y_format::{Csv, Format, Scanner, Scan as Args, Write};
+    use crate::cmd::jq_core::{Caps, JsonMode, Next, Reader, Style as JsonStyle, Writer};
+    use crate::fiber::Fail;
+    use crate::limits::Resolved;
+    use crate::mem::{Budget, LimitId};
+    use crate::util::bytes_in;
+
+    type Test<T = ()> = Result<T, &'static str>;
+
+    fn budget() -> Test<Budget> {
+        crate::mem::testing::reset(1 << 30);
+        Budget::root(LimitId(40), 1 << 40).map_err(|_| "budget")
+    }
+
+    fn read(src: &[u8], values: &mut Values, meter: &mut Meter) -> Test<Value> {
+        let mut reader = Reader::new(src, JsonMode::Single, values.budget()).map_err(|_| "reader")?;
+        let Ok(Next::Item(value)) = reader.next(values, meter) else { return Err("input") };
+        Ok(value)
+    }
+
+    fn field(root: Value, name: &[u8], values: &mut Values) -> Test<Value> {
+        let Value::Object(id) = root else { return Err("object") };
+        let key = values.try_text(name, name.len() as u32).map_err(|_| "field")?;
+        values.object_get(id, key).ok_or("missing field")
+    }
+
+    fn text(root: Value, name: &[u8], values: &mut Values) -> Test<Vec<u8>> {
+        let Value::Text(id) = field(root, name, values)? else { return Err("text") };
+        Ok(values.text(id).to_vec())
+    }
+
+    fn steps(src: &[u8], values: &mut Values, meter: &mut Meter) -> Test<Vec<Value>> {
+        let root = read(src, values, meter)?;
+        let Value::Array(id) = field(root, b"steps", values)? else { return Err("steps") };
+        Ok(values.array(id).to_vec())
+    }
+
+    fn single_ticks(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Test {
+        let mut writer = YamlWriter::new(root, doc);
+        for _ in 0..10000 {
+            let mut spent = false;
+            match writer.poll(doc, out, || core::mem::replace(&mut spent, true)) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(_) => return Err("writer failed"),
+            }
+        }
+        Err("stalled")
+    }
+
+    // Y3 supplies the YAML reader at integration. Bind each recorded YAML
+    // input here to its decoded value and run the actual scanner and writers.
+    fn replay(case: &[u8], snap: &[u8]) -> Test {
+        let budget = budget()?;
+        let limits = Resolved::of_profile(0);
+        let mut meter = Meter::new(Caps::of_limits(&limits), &budget);
+        let mut values = Values::new_in(&budget);
+        let mut csv = Csv::new(&limits);
+        let inputs = steps(case, &mut values, &mut meter)?;
+        let expected = steps(snap, &mut values, &mut meter)?;
+        if inputs.len() != 6 || expected.len() != 6 { return Err("step count"); }
+        for (step, snap) in inputs.into_iter().zip(expected) {
+            let script = text(step, b"script", &mut values)?;
+            let args = script.split(|&b| b == b' ').skip(1)
+                .map(|w| bytes_in(w, &budget).map_err(|_| "argument")).collect::<Test<Vec<_>>>()?;
+            let Ok(Args::Ready(options)) = Scanner::default().poll(&args, &mut meter, || false)
+                else { return Err("options") };
+            let stdin = text(step, b"stdin", &mut values)?;
+            let json: &[u8] = match stdin.as_slice() {
+                _ if options.input == Format::Json => &stdin,
+                b"x: {a: [1, 2]}" => br#"{"x":{"a":[1,2]}}"#,
+                b"x: [a,b]" => br#"{"x":["a","b"]}"#,
+                b"'true'" => br#""true""#,
+                b"[a, b]" => br#"["a","b"]"#,
+                b"a: [1, 2]" => br#"{"a":[1,2]}"#,
+                b"a: b" => br#"{"a":"b"}"#,
+                _ => return Err("unexpected YAML fixture"),
+            };
+            let root = read(json, &mut values, &mut meter)?;
+            let mut out = KChunks::new_in(&budget);
+            let mut doc = Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv };
+            if options.output == Format::Json {
+                let mut writer = Writer::new(JsonStyle::default(), &budget);
+                if !matches!(writer.poll(root, doc.values, doc.meter, &mut out), Ok(Next::End)) {
+                    return Err("JSON result");
+                }
+            } else if options.flags.join {
+                let Value::Array(id) = root else { return Err("joined stream") };
+                for item in doc.values.array(id).to_vec() { single_ticks(item, &mut doc, &mut out)?; }
+            } else {
+                single_ticks(root, &mut doc, &mut out)?;
+            }
+            if out.chunks().flatten().copied().ne(text(snap, b"stdout", &mut values)?)
+                || !text(snap, b"stderr", &mut values)?.is_empty()
+                || field(snap, b"exitCode", &mut values)? != Value::Num(0.0) {
+                return Err("recorded result");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn emit_07() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s4/07-emit.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s4/07-emit.snap.json"))
+    }
+
+    #[test]
+    fn styles_08() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s4/08-styles.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s4/08-styles.snap.json"))
+    }
+}
