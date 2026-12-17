@@ -584,4 +584,31 @@ mod tests {
         if run(&quoted, true, &[])?.len() != 9015 { return Err("long field length"); }
         Ok(())
     }
+
+    #[test]
+    fn cancellation_drops_partial_field_and_document() -> Test {
+        let b = budget()?;
+        let before = b.used();
+        {
+            let Ok(Scan::Ready(options)) = Scanner::default().poll(&[], &mut meter(&b), || false)
+                else { return Err("defaults") };
+            let mut csv = Csv::new(&Resolved::of_profile(0));
+            let mut values = Values::new_in(&b);
+            let mut m = meter(&b);
+            let mut doc = Doc { options: &options, values: &mut values, meter: &mut m, csv: &mut csv };
+            let input = [b"a,b\n1,\"".as_slice(), &vec![b'x'; 4096]].concat();
+            let mut reader = CsvReader::new(&doc);
+            for _ in 0..100 {
+                let mut spent = false;
+                let result = reader.poll(&input, &mut doc, || core::mem::replace(&mut spent, true));
+                if !matches!(result, Ok(None)) { return Err("expected suspension"); }
+                if reader.field.len() >= BYTE_CHUNK { break; }
+            }
+            if reader.field.len() != 2 * BYTE_CHUNK - 1 {
+                return Err("quoted field did not suspend");
+            }
+        }
+        if b.used() != before { return Err("cancelled reader retained memory"); }
+        Ok(())
+    }
 }
