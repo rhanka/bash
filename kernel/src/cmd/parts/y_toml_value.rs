@@ -85,15 +85,16 @@ fn literal(src: &[u8]) -> Option<(Value, usize)> {
     boundary(src.get(n)).then_some((value, n))
 }
 
-fn local_date(src: &[u8]) -> bool {
-    let Some(day) = src.get(..10) else { return false };
-    day.get(4) == Some(&b'-') && day.get(7) == Some(&b'-') && boundary(src.get(10))
-        && support::date_parse::parse_date_ms(day, 0).is_some_and(|ms| {
-            // The date command permits day rollover. A TOML local date must exist.
-            let d = crate::format::civil_from_timestamp(ms / 1000, 0).day;
-            day.get(8..) == Some(&[b'0' + d / 10, b'0' + d % 10])
-        })
+// The same two fields occur in clock times and UTC offsets.
+fn hour_minute(src: &[u8], offset: bool) -> Option<usize> {
+    let colon = src.get(2) == Some(&b':');
+    if !offset && !colon { return None; }
+    let end = if colon { 5 } else { 4 };
+    (crate::util::parse_u64(src.get(..2)?)? < 24
+        && crate::util::parse_u64(src.get(end - 2..end)?)? < 60).then_some(end)
 }
+
+const INVALID_DATE: &[u8] = b"invalid date";
 
 #[derive(Clone, Copy)]
 struct Quoted {
@@ -210,6 +211,8 @@ enum Mode {
     Bare,
     String(Quoted, bool),
     Numeric,
+    CompactOffset(usize),
+    Fraction(bool), // Only a date-time can carry a UTC offset.
     After,
     Complete(Value),
     Bad(&'static [u8]),
@@ -310,6 +313,61 @@ impl Scanner {
 }
 
 impl Scanner {
+    fn date_end(&mut self, src: &[u8], zone: bool, doc: &mut Doc<'_>) -> Result<Mode, QueryFail> {
+        if zone {
+            match src {
+                [b'Z' | b'z', ..] => self.pos += 1,
+                [b'+' | b'-', rest @ ..] => {
+                    let Some(n) = hour_minute(rest, true) else {
+                        self.pos = self.start;
+                        return Ok(Mode::Bad(INVALID_DATE));
+                    };
+                    self.pos += n + 1;
+                    if n == 4 { return Ok(Mode::CompactOffset(0)); }
+                }
+                _ => {}
+            }
+        }
+        doc.meter.depth(self.depth.checked_add(1).ok_or(MemError::Overflow)?)?;
+        self.finish(Value::Object(doc.values.try_object()?), doc)
+    }
+
+    fn date(&mut self, mut src: &[u8], dated: bool, doc: &mut Doc<'_>) -> Result<Mode, QueryFail> {
+        let mut n = 0;
+        if dated {
+            let Some((day, rest)) = src.split_at_checked(10) else { return Ok(Mode::Bad(INVALID_DATE)) };
+            if support::date_parse::parse_date_ms(day, 0).is_none() { return Ok(Mode::Bad(INVALID_DATE)); }
+            src = match rest {
+                [b'T' | b't', tail @ ..] => tail,
+                [b' ', tail @ ..] if tail.first().is_some_and(u8::is_ascii_digit) => tail,
+                _ => {
+                    self.pos += 10;
+                    return self.date_end(rest, false, doc);
+                }
+            };
+            if src.get(2) != Some(&b':') {
+                return Ok(Mode::Bad(b"invalid date-time: time part is malformed"));
+            }
+            n = 11;
+        }
+        let Some(mut end) = hour_minute(src, false) else { return Ok(Mode::Bad(INVALID_DATE)) };
+        if src.get(end) == Some(&b':') {
+            if src.get(6..8).and_then(crate::util::parse_u64).is_none_or(|s| s >= 60) {
+                return Ok(Mode::Bad(INVALID_DATE));
+            }
+            end = 8;
+        }
+        if src.get(end) == Some(&b'.') {
+            if end != 8 || !src.get(9).is_some_and(u8::is_ascii_digit) {
+                return Ok(Mode::Bad(INVALID_DATE));
+            }
+            self.pos += n + 9;
+            return Ok(Mode::Fraction(dated));
+        }
+        self.pos += n + end;
+        self.date_end(src.get(end..).unwrap_or_default(), dated, doc)
+    }
+
     fn begin(&mut self, src: &[u8], key: bool, doc: &mut Doc<'_>) -> Result<Mode, QueryFail> {
         // Conflicts point at the first component of the repeated key.
         if !matches!(self.mode, Mode::Key(false)) { self.start = self.pos; }
@@ -336,11 +394,10 @@ impl Scanner {
                     Ok(Mode::Key(true))
                 }
             }
-            _ if local_date(src) => {
-                doc.meter.depth(self.depth.checked_add(1).ok_or(MemError::Overflow)?)?;
-                self.pos += 10;
-                self.finish(Value::Object(doc.values.try_object()?), doc)
-            }
+            Some(b'0'..=b'9') if src.get(2) == Some(&b':') => self.date(src, false, doc),
+            Some(b'0'..=b'9') if src.get(4) == Some(&b'-') && src.get(7) == Some(&b'-')
+                && src.get(..4).and_then(crate::util::parse_u64).is_some()
+                => self.date(src, true, doc),
             _ => {
                 if let Some((value, n)) = literal(src) {
                     self.pos += n;
@@ -365,6 +422,17 @@ impl Scanner {
         use Mode::*;
         let b = src.first().copied();
         match self.mode {
+            // A colonless offset is accepted only at the trimmed end of the document.
+            CompactOffset(n) => match src.get(n) {
+                None => return self.date_end(src, false, doc),
+                Some(c) if c.is_ascii_whitespace() => return Ok(CompactOffset(n + 1)),
+                _ => { self.pos = self.start; return Ok(Bad(INVALID_DATE)); }
+            },
+            Fraction(dated) => {
+                if !b.is_some_and(|c| c.is_ascii_digit()) { return self.date_end(src, dated, doc); }
+                self.pos += 1;
+                return Ok(self.mode);
+            }
             Numeric => {
                 if boundary(src.first()) {
                     match self.number.step(self.buf.as_slice()) {
@@ -688,11 +756,33 @@ mod tests {
     }
 
     #[test]
+    fn dates_and_times() -> Test {
+        run(|doc| {
+            let src = b"[1,  -1,-2,2023-02-29,2024-02-30,2024-04-31,2024-06-31,03:04,03:04:05,03:04:05.123,\
+                2024-01-02T03:04:05Z,2024-01-02t03:04:05z,2024-01-02T03:04,2024-01-02T03:04:05,\
+                2024-01-02 03:04:05,2024-01-02T03:04:05.123456789+07:30,2024-01-02T03:04-04:30] # end";
+            let (v, end) = value_at(src, 0, doc).map_err(|_| "date forms")?;
+            if src.get(end..) != Some(b" # end") || json(v, doc)? !=
+                b"[1,-1,-2,{},{},{},{},{},{},{},{},{},{},{},{},{},{}]\n" { return Err("date consumption"); }
+            invalid(doc, b"[2024-01-02T03:04-0430]", 1, b"invalid date")?;
+            if !matches!(value_at(b"2024-01-02T03:04-0430 \n", 0, doc), Ok((Value::Object(_), 21))) {
+                return Err("compact offset");
+            }
+            for bad in [b"2024-13-01".as_slice(), b"2024-01-32", b"2024-00-01", b"2024-01-00",
+                b"24:00", b"23:60", b"23:59:60", b"03:04.5", b"03:04:05.", b"2024-01-02 24:00",
+                b"2024-01-02T03:04:05+24:00", b"2024-01-02T03:04:05.1-00:60"] {
+                invalid(doc, bad, 0, b"invalid date")?;
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn malformed_inputs() -> Test {
         run(|doc| {
             for src in [b"".as_slice(), b"[,", b"[1,,2]", b"{a=1,a=2}", b"{a=1,a.b=2}",
                 b"{a={},a.b=0}", b"{a=2,,}", b"{a.}", b"{a=\n1}", b"{a.\nb=1}", b"0_2", b"01", b"-0x2", b"0o8", b"0b_1",
-                b"2023-02-29", b"0x", b"1__2", b"1_", b"1._0", b"1e_5", b"+.5", b"3.", b"4e+", b"falsey",
+                b"2023-02-32", b"0x", b"1__2", b"1_", b"1._0", b"1e_5", b"+.5", b"3.", b"4e+", b"falsey",
                 b"'abc", b"'\0'", b"'\xff'", b"\"\\q\"", b"\"\\uD800\"", b"\"\\U00110000\""] {
                 if !matches!(value_at(src, 0, doc), Err(QueryFail::Parse(_))) {
                     return Err("invalid token accepted");
@@ -710,7 +800,8 @@ mod tests {
     fn pause_resume_and_cancel() -> Test {
         run(|doc| {
             let src = b"[# a long comment crossing the poll boundary\n\
-                \"abcdefghijklmnopqrstuvwxyz\",1.00000000000000000000000]";
+                \"abcdefghijklmnopqrstuvwxyz\",1.00000000000000000000000,\
+                2024-01-02 03:04:05.123456789012345678901234567890-01:00]";
             let mut scan = Scanner::new(0, 0, doc.values.budget());
             if !matches!(scan.poll(src, doc, || true), Ok(Scan::Yield)) || scan.pos != 0 {
                 return Err("no fuel");
@@ -727,7 +818,7 @@ mod tests {
                 match scan.poll(src, doc, || core::mem::replace(&mut spent, true)) {
                     Ok(Scan::Yield) => {}
                     Ok(Scan::Ready(v, end)) if end == src.len() && tick > 2
-                        && json(v, doc)? == b"[\"abcdefghijklmnopqrstuvwxyz\",1]\n" => return Ok(()),
+                        && json(v, doc)? == b"[\"abcdefghijklmnopqrstuvwxyz\",1,{}]\n" => return Ok(()),
                     _ => return Err("resume"),
                 }
             }
