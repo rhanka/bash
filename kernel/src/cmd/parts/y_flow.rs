@@ -502,4 +502,77 @@ mod tests {
         replay(include_bytes!("../../../../test/cases/l15b1-s2/04-flow.case.json"),
             include_bytes!("../../../../test/cases/l15b1-s2/04-flow.snap.json"))
     }
+
+    #[test]
+    fn delimiters_tags_and_cursor() -> Test {
+        with_doc(|doc| {
+            let src = br#"prefix {url: https://a:b, # ignore ]
+  k: [!!str 012, 'it''s', "\x41\u03bb\U0001f600", "\uD83D\uDE00", a#b,],} tail"#;
+            let (v, next) = one(src, 7, 2, doc).map_err(|_| "nested map")?;
+            let want = r#"{"url":"https://a:b","k":["012","it's","Aλ😀","😀","a#b"]}"#;
+            if render(v, doc)? != [want.as_bytes(), b"\n"].concat() || src.get(next..) != Some(b" tail") {
+                return Err("quoted scalars or stop position");
+            }
+            let (v, _) = one(b"[{}, [], !other one, null, FALSE, true, 0o17, -2.5e+1]", 0, 0, doc)
+                .map_err(|_| "types")?;
+            if render(v, doc)? != b"[{},[],\"one\",null,false,true,15,-25]\n" { return Err("resolution"); }
+            let (v, _) = one(b"\"\\0\\n\xff\"", 0, 0, doc).map_err(|_| "binary")?;
+            if render(v, doc)? != "\"\\u0000\\nÿ\"\n".as_bytes() { return Err("recovery"); }
+            for bad in [b"{z: 1, 'z': 2}".as_slice(), b"{x: [1,", b"{x: 2", b"[}", b"'a", br#""\u1""#] {
+                if !matches!(one(bad, 0, 0, doc), Err(QueryFail::Parse(_))) { return Err("invalid YAML"); }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn exact_caps_and_one_over() -> Test {
+        use crate::fiber::Fail;
+        with_doc(|doc| {
+            let base = Caps::of_limits(&Resolved::of_profile(0));
+            for (caps, at, over, name) in [
+                (Caps { depth: 3, ..base }, b"[{}]".as_slice(), b"[[{}]]".as_slice(), "maxQueryDepth"),
+                (Caps { elements: 2, ..base }, b"{k: [0]}", b"{k: [0,1]}", "maxQueryElements"),
+                (Caps { array: 2, ..base }, b"[0,1]", b"[0,1,2]", "maxArrayElements"),
+                (Caps { string: 2, ..base }, br#""\U0001F600""#, br#""a\U0001F600""#, "maxStringLength"),
+                (Caps { string: 3, ..base }, b"abc  # x", b"abcd", "maxStringLength"),
+                (Caps { work: 2, ..base }, b"[]", b"[0]", "maxWorkUnits"),
+            ] {
+                *doc.meter = Meter::new(caps, doc.values.budget());
+                one(at, 0, 1, doc).map_err(|_| "rejected exact cap")?;
+                *doc.meter = Meter::new(caps, doc.values.budget());
+                let result = one(over, 0, 1, doc);
+                if !matches!(result, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name) {
+                    return Err(name);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn cancellation_and_deep_input() -> Test {
+        with_doc(|doc| {
+            let mut src = vec![b'['; 600];
+            src.extend(vec![b']'; 600]);
+            let mut flow = Flow::new(0, 0, doc.values.budget());
+            if !matches!(flow.poll(&src, doc, || true), Ok(None)) || flow.at != 0 { return Err("zero fuel"); }
+            let mut ticks = 12;
+            let paused = flow.poll(&src, doc, || { ticks -= 1; ticks == 0 });
+            if !matches!(paused, Ok(None)) || flow.stack.len() != 11 { return Err("pause"); }
+            drop(flow);
+            let (_, end) = one(&src, 0, 0, doc).map_err(|_| "deep flow")?;
+            if end != src.len() { return Err("closing brackets"); }
+            let mut long = vec![b'#'];
+            long.extend(vec![b'z'; BYTE_CHUNK * 8]);
+            let mut input = [b"[ ".as_slice(), &long, b"\n'"].concat();
+            input.extend(vec![b'a'; BYTE_CHUNK * 4]);
+            input.extend_from_slice(b"']");
+            let (Value::Array(id), end) = one(&input, 0, 0, doc).map_err(|_| "long scalar")?
+                else { return Err("array") };
+            if !matches!(doc.values.array(id), [Value::Text(id)] if doc.values.units(*id) == BYTE_CHUNK * 4)
+                || end != input.len() { return Err("resumption"); }
+            Ok(())
+        })
+    }
 }
