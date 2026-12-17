@@ -4,7 +4,7 @@
 use super::json::build;
 use super::query::{Node, Op, Program, NONE};
 use super::render::{Style, Writer};
-use super::value::{scalar, ArrayId, ObjectId, TextId, Value, Values};
+use super::value::{scalar, text_cmp, ArrayId, ObjectId, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
@@ -674,7 +674,40 @@ impl Eval {
             Op::Mul => self.mul(values, left, right, meter),
             Op::Div => self.div(values, left, right, meter),
             Op::Rem => self.rem(values, left, right, meter),
+            // Equality is the compact JSON equality of §5.4, which the metered comparison already is.
+            Op::Eq => Ok(Value::Bool(self.equal(values, left, right, meter)?)),
+            Op::Ne => Ok(Value::Bool(!self.equal(values, left, right, meter)?)),
+            op => Ok(Value::Bool(self.ordinal(values, left, right, op, meter)?)),
         }
+    }
+
+    /// One ordered comparison of §5.4: numbers compare as binary64 and texts by UTF-16 unit, while every
+    /// other pair acts as equal, so `<` and `>` are false there and `<=` and `>=` true.
+    fn ordinal(
+        &mut self,
+        values: &Values,
+        left: Value,
+        right: Value,
+        op: Op,
+        meter: &mut Meter,
+    ) -> Result<bool, QueryFail> {
+        let order = match (comparable(left), comparable(right)) {
+            (Value::Num(a), Value::Num(b)) => a.partial_cmp(&b),
+            (Value::Text(a), Value::Text(b)) => {
+                let (x, y) = (values.text(a), values.text(b));
+                meter.charge(x.len() as u64 + y.len() as u64)?;
+                Some(text_cmp(x, y))
+            }
+            _ => None,
+        };
+        let Some(order) = order else { return Ok(matches!(op, Op::Le | Op::Ge)) };
+        Ok(match op {
+            Op::Lt => order.is_lt(),
+            Op::Le => order.is_le(),
+            Op::Gt => order.is_gt(),
+            Op::Ge => order.is_ge(),
+            _ => false,
+        })
     }
 
     /// `+`: null is the identity, numbers add, texts and arrays concatenate, objects merge one level.

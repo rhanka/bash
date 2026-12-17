@@ -32,7 +32,8 @@ pub(crate) enum Node {
     Binary { op: Op, left: u32, right: u32 },
 }
 
-/// The binary operators of the ladder (§5.3): `+` and `-` bind looser than `*`, `/` and `%`.
+/// The binary operators of the ladder (§5.3): one comparison binds looser than `+` and `-`, which bind
+/// looser than `*`, `/` and `%`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
     Add,
@@ -40,14 +41,28 @@ pub(crate) enum Op {
     Mul,
     Div,
     Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
 }
 
 impl Op {
+    /// Whether this is one of the six comparisons, which the grammar allows once per level (§5.3).
+    fn comparison(self) -> bool {
+        matches!(self, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge)
+    }
+
     /// The binding power of the operator, tighter as the number grows (§5.3).
     fn bp(self) -> u8 {
+        if self.comparison() {
+            return 4;
+        }
         match self {
             Op::Add | Op::Sub => 5,
-            Op::Mul | Op::Div | Op::Rem => 6,
+            _ => 6,
         }
     }
 }
@@ -94,6 +109,13 @@ enum Tok {
     Star,
     Slash,
     Percent,
+    /// One of the six comparisons of the single comparison level (§5.3).
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
     Op,
     /// The frame an interpolation opens; never a token of the source.
     Interp,
@@ -101,10 +123,10 @@ enum Tok {
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 22] = [
+        const NAMES: [&[u8]; 28] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
-            b"STAR", b"SLASH", b"PERCENT", b"OP", b"INTERP",
+            b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"OP", b"INTERP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -262,7 +284,24 @@ impl<'a> Lexer<'a> {
             b'*' => Tok::Star,
             b'/' => Tok::Slash,
             b'%' => Tok::Percent,
-            _ if b"=<>!&".contains(&b) => Tok::Op,
+            // The six comparisons spell one or two bytes, and so do the leftovers of later slices.
+            b'=' | b'!' | b'<' | b'>' => {
+                let pair = self.peek_at(1) == Some(b'=');
+                if pair {
+                    self.step();
+                }
+                match (b, pair) {
+                    (b'=', true) => Tok::Eq,
+                    (b'!', true) => Tok::Ne,
+                    (b'<', true) => Tok::Le,
+                    (b'>', true) => Tok::Ge,
+                    (b'<', false) => Tok::Lt,
+                    (b'>', false) => Tok::Gt,
+                    // A lone `=` is an update and a lone `!` an operator of a later slice (§5.7).
+                    _ => Tok::Op,
+                }
+            }
+            b'&' => Tok::Op,
             _ => return None,
         };
         self.step();
@@ -587,8 +626,19 @@ impl<'a> Parser<'a> {
             Tok::Star => Some(Op::Mul),
             Tok::Slash => Some(Op::Div),
             Tok::Percent => Some(Op::Rem),
+            Tok::Eq => Some(Op::Eq),
+            Tok::Ne => Some(Op::Ne),
+            Tok::Lt => Some(Op::Lt),
+            Tok::Le => Some(Op::Le),
+            Tok::Gt => Some(Op::Gt),
+            Tok::Ge => Some(Op::Ge),
             _ => None,
         }
+    }
+
+    /// Whether the level being parsed already holds a comparison, which the grammar allows once (§5.3).
+    fn compared(&self) -> bool {
+        self.ops.as_slice().get(self.floor..).is_some_and(|ops| ops.iter().any(|p| p.op.comparison()))
     }
 
     /// `Unexpected token KIND at position P`.
@@ -933,8 +983,8 @@ impl<'a> Parser<'a> {
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }
-                // S5b owns the comparisons, the boolean policy and the conditionals: parse the right
-                // term so the diagnostic points where the reference points, then refuse the operator.
+                // A lone `=` or `!` is an update or an invalid operator of a later slice (§5.7): read
+                // what follows so the diagnostic points where the reference points, then refuse it.
                 Tok::Op => {
                     self.advance(values, meter)?;
                     if !self.cur.kind.starts_term() {
@@ -946,13 +996,19 @@ impl<'a> Parser<'a> {
                 // one, and `-` here subtracts where a term slot would negate.
                 // A key is a bare name or one group: an operator or a pipe after it closes no entry (§5.4).
                 Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Pipe | Tok::Op
+                | Tok::Eq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
                     if self.key_state() =>
                 {
                     let bare = self.top().is_some_and(|f| f.base != NONE);
                     return Err(if bare { self.expected(token, values) } else { self.expected_colon(token, values) });
                 }
-                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent => {
+                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Eq | Tok::Ne | Tok::Lt
+                | Tok::Le | Tok::Gt | Tok::Ge => {
                     let Some(op) = Self::op_of(token.kind) else { return Err(self.error(token, values)) };
+                    // One comparison per level: the reference reports the second one (§5.3, case 16b).
+                    if op.comparison() && self.compared() {
+                        return Err(self.error(token, values));
+                    }
                     let left = self.reduce(op.bp(), cur)?;
                     self.ops.try_push(Pending { op, left })?;
                     cur = NONE;

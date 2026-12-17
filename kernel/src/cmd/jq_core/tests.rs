@@ -588,6 +588,8 @@ fn recorded_query_cases_replay() -> T {
         "15a-plus-and-minus",
         "15b-multiply-divide-merge",
         "15c-string-split-and-mixed",
+        "16a-equality",
+        "16b-ordering",
         "19a-interpolation-diagnostics",
         "19c-equality-budget",
         "19d-equality-rules",
@@ -636,6 +638,23 @@ fn replay_query(dir: &str, case: &str) -> T {
     Ok(())
 }
 
+#[test]
+fn query_comparisons() -> T {
+    ok(query_of(b"1", b". == 1") == Ok(b"true\n".to_vec()), "numbers compare by value")?;
+    ok(query_of(b"{\"b\":2,\"a\":1}", br#". == {"a":1,"b":2}"#) == Ok(b"false\n".to_vec()), "property order is part of the value")?;
+    ok(query_of(b"1", b"1e400 == null") == Ok(b"true\n".to_vec()), "a nonfinite number reads as null")?;
+    ok(query_of(b"1", b"1 != 1.0") == Ok(b"false\n".to_vec()), "1 and 1.0 are equal")?;
+    ok(query_of(b"\"a\"", b". < \"b\"") == Ok(b"true\n".to_vec()), "texts order by UTF-16 unit")?;
+    let pair = br#"{"a":[1],"b":{"x":1}}"#;
+    ok(query_of(pair, b".a <= .b") == Ok(b"true\n".to_vec()), "mixed types act as equal")?;
+    ok(query_of(pair, b".a > .b") == Ok(b"false\n".to_vec()), "mixed types are not greater")?;
+    ok(query_of(b"1", b"1<2<3") == Err(b"Unexpected token LT at position 3".to_vec()), "one comparison per level")?;
+    ok(query_of(b"1", b"1 == 2 == 3") == Err(b"Unexpected token EQ at position 7".to_vec()), "the second comparison")?;
+    ok(query_of(b"1", b"1 < 2 == true") == Err(b"Unexpected token EQ at position 6".to_vec()), "a mixed chain")?;
+    ok(query_of(b"[1,2]", b".[] < .[]") == Ok(b"false\ntrue\nfalse\nfalse\n".to_vec()), "pairs are left-major")?;
+    ok(query_of(b"1", b"1 < 2 | . == true") == Ok(b"true\n".to_vec()), "a comparison leaves through the pipe")?;
+    Ok(())
+}
 
 /// The diagnostic text of one query over `src`, or the bytes it printed.
 fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
