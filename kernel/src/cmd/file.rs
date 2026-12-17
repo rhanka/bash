@@ -104,7 +104,23 @@ impl Frame {
                     self.remaining = self.remaining.saturating_sub(data.len());
                     if data.is_empty() {
                         if self.mime { b"inode/x-empty" } else { b"empty" }
-                    } else if self.mime { b"text/plain" } else { b"ASCII text" }
+                    } else {
+                        let mut prefix = [0; 512];
+                        let n = data.read_at(0, &mut prefix);
+                        ctx.charge_work((n as u64).div_ceil(BYTE_CHUNK as u64))?;
+                        let head = prefix.get(..n).unwrap_or_default();
+                        if let Some(kind) = identify(head, path, self.mime) {
+                            kind
+                        } else {
+                            let unicode = !head.is_ascii();
+                            if self.mime {
+                                if unicode { b"text/plain; charset=utf-8" } else { b"text/plain" }
+                            } else {
+                                self.out.try_append(if unicode { b"UTF-8 Unicode text" } else { b"ASCII text" })?;
+                                if head.windows(2).any(|w| w == b"\r\n") { b", with CRLF line terminators" } else { b"" }
+                            }
+                        }
+                    }
                 }
                 Err(Code::TooLarge) => return Err(support::limit(ctx, "file", "aggregate input size",
                     ctx.limits().vals[I_INPUT_BYTES], true, "maxInputBytes")),
@@ -131,4 +147,87 @@ impl Frame {
             poll => Ok(poll),
         }
     }
+}
+
+// Triples in priority order. A single byte string avoids pointers and lengths
+// for each field. @ marks RIFF subtypes, # interpreters and . filename suffixes.
+const TYPES: &[u8] = b"\
+BM|PC bitmap|image/bmp|\
+BZh|bzip2 compressed data|application/x-bzip2|\
+\x7fELF|ELF executable|application/x-elf|\
+GIF8|GIF image data|image/gif|\
+\x1f\x8b\x08|gzip compressed data|application/gzip|\
+\xff\xd8\xff|JPEG image data|image/jpeg|\
+%PDF|PDF document|application/pdf|\
+\x89PNG\r\n\x1a\n|PNG image data|image/png|\
+\0asm|WebAssembly (wasm) binary module|application/wasm|\
+PK\x03\x04|Zip archive data|application/zip|\
+PK\x05\x06|Zip archive data|application/zip|\
+MZ|PE32 executable|application/x-msdownload|\
+7z\xbc\xaf\x27\x1c|7-zip archive data|application/x-7z-compressed|\
+\xff\xf1|AAC audio|audio/aac|\
+@AVI |RIFF (little-endian) data, AVI|video/vnd.avi|\
+@WAVE|RIFF (little-endian) data, WAVE audio|audio/wav|\
+@WEBP|WebP image data|image/webp|\
+ID3|Audio file with ID3|audio/mpeg|\
+\xff\xfb|Audio file with ID3|audio/mpeg|\
+\xff\x0a|JPEG XL image|image/jxl|\
+\xfe\xed\xfa\xcf|Mach-O binary|application/x-mach-binary|\
+MThd|MIDI audio|audio/midi|\
+%!PS|PostScript|application/postscript|\
+Rar!\x1a\x07|RAR archive data|application/x-rar-compressed|\
+SQLite format 3\0|SQLite 3.x database|application/x-sqlite3|\
+ustar|POSIX tar archive|application/x-tar|\
+\xfd7zXZ\0|XZ compressed data|application/x-xz|\
+#bash|Bourne-Again shell script, ASCII text executable|text/x-shellscript|\
+#sh|POSIX shell script, ASCII text executable|text/x-shellscript|\
+#node|JavaScript script, ASCII text executable|text/javascript|\
+#!|script, ASCII text executable|text/plain|\
+<html|HTML document|text/html|\
+<!DOCTYPE html|HTML document|text/html|\
+<?xml|XML document|application/xml|\
+.html|HTML document|text/html|\
+.htm|HTML document|text/html|\
+.xml|XML document|application/xml|\
+.svg|SVG image|image/svg+xml|\
+.js|JavaScript source|text/javascript|\
+.ts|TypeScript source|text/typescript|\
+.css|CSS stylesheet|text/css|\
+.rs|Rust source|text/x-rust|\
+.csv|CSV text|text/csv|\
+.md|Markdown document|text/markdown|\
+.json|JSON data|application/json|\
+.yaml|YAML data|text/yaml|\
+.yml|YAML data|text/yaml|\
+.sh|Bourne-Again shell script|text/x-shellscript|\
+.bash|Bourne-Again shell script|text/x-shellscript";
+
+fn interpreter(line: &[u8]) -> &[u8] {
+    let mut words = line.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
+    for word in &mut words {
+        let name = super::cmd_basename::compute_basename(word, b"");
+        if name != b"env" { return name; }
+    }
+    b""
+}
+
+#[inline(never)]
+fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<&'static [u8]> {
+    let shell = data.strip_prefix(b"#!").map(interpreter);
+    let mut fields = TYPES.split(|&b| b == b'|');
+    while let Some(key) = fields.next() {
+        let description = fields.next()?;
+        let media = fields.next()?;
+        let found = match key {
+            [b'.', ..] => path.ends_with(key),
+            [b'@', kind @ ..] => data.starts_with(b"RIFF") && data.get(8..12) == Some(kind),
+            b"ustar" => data.get(257..262) == Some(key),
+            [0x89, ..] => data.starts_with(key) && data.get(12..16) == Some(b"IHDR"),
+            b"#!" => shell.is_some(),
+            [b'#', name @ ..] => shell == Some(name),
+            _ => data.starts_with(key),
+        };
+        if found { return Some(if mime { media } else { description }); }
+    }
+    None
 }
