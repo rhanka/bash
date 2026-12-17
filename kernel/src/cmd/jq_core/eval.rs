@@ -1307,6 +1307,30 @@ impl Eval {
                         return Err(self.unknown(name, values));
                     }
                 }
+                // One branch per condition result, and a group without `else` answers the input for a
+                // falsey condition, so `if empty …` answers nothing at all (§5.4).
+                Node::If { cond, then, alt } => {
+                    if phase == 0 {
+                        self.spawn(cond, input)?;
+                        continue;
+                    }
+                    if phase == 2 {
+                        self.absorb()?;
+                        self.phase(1);
+                    }
+                    let at = self.current.i;
+                    let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
+                    self.current.i = at.saturating_add(1);
+                    let branch = if truthy(value) { then } else { alt };
+                    if branch == NONE {
+                        self.acc(input)?;
+                        continue;
+                    }
+                    self.cut(1);
+                    self.spawn(branch, input)?;
+                }
+                // A section the parser folded into an `if`; the root never names one (§5.4).
+                Node::Branch { .. } => self.phase(DONE),
                 Node::Iterate { base } => {
                     if phase == 0 {
                         self.spawn(base, input)?;

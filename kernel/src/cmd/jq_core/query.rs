@@ -32,6 +32,10 @@ pub(crate) enum Node {
     Binary { op: Op, left: u32, right: u32 },
     /// The call of `name` on the `len` filters from `first` of `Program::args` (§5.5).
     Call { name: TextId, first: u32, len: u32 },
+    /// One branch per condition result; `NONE` as `alt` answers the input itself (§5.4).
+    If { cond: u32, then: u32, alt: u32 },
+    /// One `then` or `elif` section while its `if` is still open; the parser folds the chain (§5.4).
+    Branch { cond: u32, then: u32, prior: u32 },
 }
 
 /// The binary operators of the ladder (§5.3): `//` binds loosest, then `or`, then `and`, then one
@@ -131,17 +135,24 @@ enum Tok {
     And,
     Or,
     Not,
+    /// The conditional keywords, which open and close the one group of §5.4.
+    If,
+    Then,
+    Elif,
+    Else,
+    End,
     /// The frame an interpolation opens; never a token of the source.
     Interp,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 32] = [
+        const NAMES: [&[u8]; 37] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
-            b"AND", b"OR", b"NOT", b"INTERP",
+            b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
+            b"INTERP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -160,6 +171,7 @@ impl Tok {
         match self {
             Tok::Open | Tok::Interp => b")",
             Tok::Brace => b"}",
+            Tok::If => b"end",
             _ => b"]",
         }
     }
@@ -171,6 +183,11 @@ fn keyword(name: &[u8]) -> Tok {
         b"and" => Tok::And,
         b"or" => Tok::Or,
         b"not" => Tok::Not,
+        b"if" => Tok::If,
+        b"then" => Tok::Then,
+        b"elif" => Tok::Elif,
+        b"else" => Tok::Else,
+        b"end" => Tok::End,
         _ => Tok::Ident,
     }
 }
@@ -508,6 +525,8 @@ struct Frame {
     colon: bool,
     signs: u32,
     floor: u32,
+    /// The section of an `if` group being parsed: 0 its condition, 1 its `then`, 2 its `else`.
+    phase: u8,
 }
 
 /// The parser state: one token of lookahead, the arena, the frame stack, the pending operators of the
@@ -593,6 +612,51 @@ impl<'a> Parser<'a> {
             frame.start = start;
             frame.colon = true;
         }
+    }
+
+    /// The innermost group when it is an `if`, whose keywords close one section at a time (§5.4).
+    fn if_top(&self) -> Option<Frame> {
+        self.top().filter(|f| f.open == Tok::If)
+    }
+
+    /// The value one `if` section produced: its level folds its operators, then its comma and pipe
+    /// chains, and a keyword that arrives before any value refuses the section (§5.4).
+    fn section(
+        &mut self,
+        ready: bool,
+        pipe: u32,
+        left: u32,
+        cur: u32,
+        token: Token,
+        values: &Values,
+    ) -> Result<u32, QueryFail> {
+        if !ready {
+            return Err(self.error(token, values));
+        }
+        let folded = self.reduce(0, cur)?;
+        self.fold(pipe, left, folded)
+    }
+
+    /// Fills in the `then` of the branch the open `if` frame is collecting (§5.4).
+    fn patch(&mut self, done: u32) {
+        let Some(frame) = self.top() else { return };
+        let Some(node) = self.nodes.as_mut_slice().get_mut(frame.base as usize) else { return };
+        if let Node::Branch { then, .. } = node {
+            *then = done;
+        }
+    }
+
+    /// The nested `if` nodes of one group: the newest section is the innermost alternative, and a
+    /// group without an `else` keeps `NONE` so a falsey condition answers the input itself (§5.4).
+    fn conditionals(&mut self, mut at: u32, mut alt: u32) -> Result<u32, QueryFail> {
+        while at != NONE {
+            let Some(Node::Branch { cond, then, prior }) = self.nodes.as_slice().get(at as usize).copied() else {
+                break;
+            };
+            alt = self.node(Node::If { cond, then, alt })?;
+            at = prior;
+        }
+        Ok(alt)
     }
 
     /// Opens a group: the signs the interrupted level read wait in the frame until it closes, and its
@@ -718,7 +782,7 @@ impl<'a> Parser<'a> {
     /// One group frame: the level it interrupts is saved to be restored on close (§5.3).
     fn frame(open: Tok, base: u32, start: u32, level: (u32, u32, u32)) -> Frame {
         let (left, pipe, acc) = level;
-        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0 }
+        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0, phase: 0 }
     }
 
     /// Whether the innermost frame is an object entry that still wants its key (§5.4).
@@ -950,6 +1014,13 @@ impl<'a> Parser<'a> {
                     Tok::Ident => cur = self.name_term(token, values)?,
                     // `not` is the one nullary keyword call of the library (§5.5).
                     Tok::Not => cur = self.node(Node::Call { name: token.text, first: NONE, len: 0 })?,
+                    // `if` opens the group its four keywords close (§5.4).
+                    Tok::If => {
+                        self.push(Self::frame(Tok::If, NONE, NONE, (left, pipe, acc)), meter)?;
+                        (left, pipe, acc) = (NONE, NONE, NONE);
+                        self.advance(values, meter)?;
+                        continue;
+                    }
                     Tok::Open => {
                         self.push(Self::frame(Tok::Open, NONE, NONE, (left, pipe, acc)), meter)?;
                         (left, pipe, acc) = (NONE, NONE, NONE);
@@ -1030,6 +1101,54 @@ impl<'a> Parser<'a> {
                 Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
                     let (frame, done) = self.pop(values, cur)?;
                     cur = self.fold(pipe, left, done)?;
+                    (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+                    self.advance(values, meter)?;
+                }
+                // `then` closes the condition of the open `if` and opens its first branch (§5.4).
+                Tok::Then if self.if_top().is_some_and(|f| f.phase == 0) => {
+                    let cond = self.section(ready, pipe, left, cur, token, values)?;
+                    let prior = self.if_top().map_or(NONE, |f| f.base);
+                    let branch = self.node(Node::Branch { cond, then: NONE, prior })?;
+                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                        (slot.base, slot.phase) = (branch, 1);
+                    }
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
+                // `elif` closes the branch it interrupts and reads one more condition (§5.4).
+                Tok::Elif if self.if_top().is_some_and(|f| f.phase == 1) => {
+                    let then = self.section(ready, pipe, left, cur, token, values)?;
+                    self.patch(then);
+                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                        slot.phase = 0;
+                    }
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
+                // `else` closes the branch it interrupts and keeps its own for `end` (§5.4).
+                Tok::Else if self.if_top().is_some_and(|f| f.phase == 1) => {
+                    let then = self.section(ready, pipe, left, cur, token, values)?;
+                    self.patch(then);
+                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                        slot.phase = 2;
+                    }
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
+                // `end` folds the sections the group collected into one nested `if` (§5.4).
+                Tok::End if self.if_top().is_some_and(|f| f.phase >= 1) => {
+                    let done = self.section(ready, pipe, left, cur, token, values)?;
+                    let Some(frame) = self.if_top() else { return Err(self.error(token, values)) };
+                    let alt = if frame.phase == 2 {
+                        done
+                    } else {
+                        self.patch(done);
+                        NONE
+                    };
+                    self.frames.pop();
+                    self.floor = frame.floor as usize;
+                    self.signs = frame.signs;
+                    cur = self.conditionals(frame.base, alt)?;
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }
