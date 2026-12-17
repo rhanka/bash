@@ -1,3 +1,4 @@
+mod common;
 use sentropic_bash_kernel::{base64, inflate, mem};
 #[path = "../src/cmd/parts/def_bits.rs"]
 mod def_bits;
@@ -14,6 +15,11 @@ use mem::{Budget, KBytes, LimitId};
 type Check = Result<(), &'static str>;
 
 fn budget() -> Result<Budget, &'static str> {
+    // Concurrent matchers would share the native 1 MiB bootstrap ceiling.
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        common::start();
+    });
     Budget::root(LimitId(3), 2 << 20).map_err(|_| "budget")
 }
 
@@ -105,4 +111,77 @@ fn fast_best_and_six() -> Check {
         [1, 9, 6],
         false,
     )
+}
+
+#[test]
+fn fixed_stored_and_cross_block_history() -> Check {
+    let b = budget()?;
+    let binary: Vec<u8> = (0..=255).collect();
+    for (input, marker) in [
+        (&b""[..], 3),
+        (b"\0\xffabcabcabcabc", 3),
+        (binary.as_slice(), 1),
+    ] {
+        let gzip = encode(&b, 6, input, 512, 1).map_err(|_| "short block")?;
+        if gzip.get(10).map(|byte| byte & 7) != Some(marker) {
+            return Err("wrong BFINAL or BTYPE");
+        }
+        round_trip(&b, gzip.as_slice(), input)?;
+    }
+    let mut mixed = vec![0; 65_535];
+    mixed.extend_from_slice(&binary);
+    let first = encode(&b, 9, &mixed, 1024, 1).map_err(|_| "dynamic then stored")?;
+    if first.get(10).map(|byte| byte & 7) != Some(4) {
+        return Err("expected a non-final dynamic block");
+    }
+    round_trip(&b, first.as_slice(), &mixed)?;
+    // The second block begins mid-byte and can refer to the first window.
+    let repeated = binary.repeat(270);
+    let a = encode(&b, 6, &repeated, 1024, 7).map_err(|_| "cross-block match")?;
+    let z = encode(&b, 6, &repeated, 1024, u64::MAX).map_err(|_| "large fuel")?;
+    if a.as_slice() != z.as_slice() {
+        return Err("fuel changed the wire bytes");
+    }
+    round_trip(&b, a.as_slice(), &repeated)
+}
+
+#[test]
+fn cancellation_and_terminal_errors_release_charges() -> Check {
+    let b = budget()?;
+    if !matches!(Encoder::new(&b, 0, 100), Err(Error::Field))
+        || !matches!(Encoder::new(&b, 1, 9), Err(Error::Limit))
+    {
+        return Err("bad level or undersized header");
+    }
+    let mut partial = Encoder::new(&b, 1, 512).map_err(|_| "start")?;
+    let initial = b.used();
+    if partial.poll(b"abc", &mut 0) != Ok(false) || b.used() != initial {
+        return Err("zero fuel advanced");
+    }
+    if partial.poll(b"abc", &mut 10) != Ok(false)
+        || partial.into_output().is_some()
+        || b.used() != 0
+    {
+        return Err("cancellation leaked bytes or budget");
+    }
+    let mut failed = Encoder::new(&b, 6, 19).map_err(|_| "empty header")?;
+    let mut fuel = 512;
+    if failed.poll(b"", &mut fuel) != Err(Error::Limit)
+        || fuel == 512
+        || failed.poll(b"", &mut fuel).is_ok()
+        || failed.into_output().is_some()
+    {
+        return Err("partial trailer escaped");
+    }
+    b.set_cap(initial - 1);
+    if !matches!(
+        Encoder::new(&b, 1, 512),
+        Err(Error::Memory(mem::MemError::Limit(LimitId(3))))
+    ) || b.used() != 0
+    {
+        return Err("memory cap or cleanup");
+    }
+    b.set_cap(initial);
+    drop(Encoder::new(&b, 1, 512).map_err(|_| "exact allocation cap")?);
+    Ok(())
 }
