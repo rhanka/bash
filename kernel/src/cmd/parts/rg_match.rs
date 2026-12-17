@@ -281,3 +281,72 @@ impl Matches {
         Ok(true)
     }
 }
+
+/// Replace on the original bytes. The input cursor does not follow the
+/// empty-match search advance, so no intervening scalar is discarded.
+#[derive(Default)]
+pub struct Replacement {
+    index: usize,
+    pos: usize,
+    template: Option<usize>,
+    pending: Option<Span>,
+    done: bool,
+}
+
+impl Replacement {
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, hits: &Matches, input: &[u8],
+                template: &[u8], out: &mut KBytes) -> Result<bool, Fail> {
+        while !self.done {
+            ctx.charge_work(1)?;
+            if let Some(span) = &mut self.pending {
+                let end = span.end.min(span.start.saturating_add(BYTE_CHUNK));
+                let bytes = input.get(span.start..end).ok_or(Fail::Input)?;
+                append(ctx, out, bytes)?;
+                if end == span.end { self.pending = None; } else { span.start = end; }
+            } else if let Some(at) = self.template {
+                let rest = template.get(at..).ok_or(Fail::Input)?;
+                if rest.is_empty() {
+                    self.template = None;
+                    self.index += 1;
+                } else if rest.first() == Some(&b'$') {
+                    let mut digits = 0;
+                    let mut group = 0;
+                    for &ch in rest.iter().skip(1).take(3) {
+                        if !ch.is_ascii_digit() { break; }
+                        digits += 1;
+                        group = group * 10 + usize::from(ch - b'0');
+                    }
+                    if digits == 0 {
+                        append(ctx, out, b"$")?;
+                        digits = usize::from(rest.get(1) == Some(&b'$'));
+                    } else {
+                        self.pending = hits.capture(self.index, group);
+                    }
+                    self.template = Some(at + digits + 1);
+                } else {
+                    let n = rest.iter().take(BYTE_CHUNK).take_while(|&&c| c != b'$').count();
+                    append(ctx, out, rest.get(..n).ok_or(Fail::Input)?)?;
+                    self.template = Some(at + n);
+                }
+            } else if let Some(span) = hits.span(self.index) {
+                self.pending = Some(Span { start: self.pos, end: span.start });
+                self.pos = span.end;
+                self.template = Some(0);
+            } else if self.pos < input.len() {
+                self.pending = Some(Span { start: self.pos, end: input.len() });
+                self.pos = input.len();
+            } else {
+                self.done = true;
+            }
+            if !self.done && ctx.should_yield() { return Ok(false); }
+        }
+        Ok(true)
+    }
+}
+
+fn append(ctx: &CmdCtx<'_>, out: &mut KBytes, bytes: &[u8]) -> Result<(), Fail> {
+    let len = out.len().checked_add(bytes.len()).ok_or(Fail::Output)?;
+    support::check_out_len(ctx, "rg", len as u64)?;
+    out.try_extend_from_slice(bytes)?;
+    Ok(())
+}
