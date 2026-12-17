@@ -1,0 +1,44 @@
+{
+  "case": "l15b2-s1/02-attributes",
+  "caseHash": "92c43db8ea3a45f0b6ffbde67e0bf58dea11b2ce29e6968a98df242dd962f01c",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\n  \"r\": {\n    \"text\": \"hi\",\n    \"@n\": \"42\"\n  }\n}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"r\":{\"+@a\":\"a&amp;b\"}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"r\":\"&unknown;\"}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"r\":\"001\"}\n"
+    }
+  ]
+}

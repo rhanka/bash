@@ -1,0 +1,35 @@
+{
+  "case": "l9c-s3/15-suffix",
+  "caseHash": "ed0dc5ad9ff49ebcd464fb99f1ee290d57653f909e7231128f59660bc63260e4",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "split: output file suffixes exhausted at 26 files\nls: y*: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "split: output file suffixes exhausted at 10 files\nls: z*: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "cat: taa: No such file or directory\n",
+      "stdout": ""
+    }
+  ]
+}
