@@ -92,3 +92,136 @@ impl Extract {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::tar_args::{Parsed, Parser};
+    use super::super::tar_header::{emit, parse};
+    use crate::cmd::diff::input::tests::{chk, fiber_with, run_frame, wf, TRes};
+    use crate::cmd::{CmdFrame, CmdPoll};
+    use crate::fiber::{Fiber, Opts, Outcome};
+    use crate::fs::{Kind, Ok_, Op, Vfs};
+    use crate::mem::KBytes;
+    use crate::util::bytes_in;
+
+    struct Frame {
+        opts: Options,
+        members: Vec<(Header, &'static [u8])>,
+        compressed: u64,
+        extract: Option<Extract>,
+        index: usize,
+    }
+
+    impl Frame {
+        fn poll(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Error> {
+            if self.extract.is_none() {
+                self.extract = Some(Extract::new(ctx, self.compressed)?);
+            }
+            let x = self.extract.as_mut().ok_or(Code::Invalid)?;
+            while let Some((h, data)) = self.members.get(self.index) {
+                if !x.poll(ctx, &self.opts, h, data)? { return Ok(CmdPoll::Yield); }
+                self.index += 1;
+            }
+            Ok(CmdPoll::Done(0))
+        }
+    }
+
+    impl CmdFrame for Frame {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            match self.poll(ctx) {
+                Ok(p) => Ok(p),
+                Err(Error::Refused(_)) => Ok(CmdPoll::Done(2)),
+                Err(Error::Limit(e)) => Err(e),
+            }
+        }
+    }
+
+    fn frame(f: &Fiber, flags: &str, rows: &[(&str, &'static [u8])]) -> Result<Frame, String> {
+        let b = f.live_budget();
+        let mut opts = Options::new(b, 100);
+        let mut args = flags.split_whitespace().map(|s| bytes_in(s.as_bytes(), b))
+            .collect::<Result<Vec<_>, _>>().map_err(|_| "arguments")?;
+        chk(matches!(Parser::default().poll(&mut args, &mut opts, &mut 1024), Ok(Parsed::Ready)), flags)?;
+        let mut members = Vec::new();
+        for &(name, data) in rows {
+            let h = Header {
+                name: bytes_in(name.as_bytes(), b).map_err(|_| "name")?,
+                kind: if name.ends_with('/') { b'5' } else { b'0' },
+                mode: 0o4751, mtime: 946684800, size: data.len() as u64, link: KBytes::new_in(b),
+            };
+            let block = emit(&h).map_err(|_| "emit")?;
+            let checked = parse(&block, b).map_err(|_| "parse")?.ok_or("empty block")?;
+            members.push((checked, data));
+        }
+        Ok(Frame { opts, members, compressed: 0, extract: None, index: 0 })
+    }
+
+    fn output(f: &mut Fiber, err: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        f.drain_output(err, usize::MAX, |part| bytes.extend_from_slice(part));
+        bytes
+    }
+
+    fn file(v: &Vfs, path: &[u8], expected: &[u8]) -> TRes {
+        let result = v.op(Op::ReadFile { path, offset: 0, len: u32::MAX });
+        chk(matches!(result, Ok(Ok_::Data(data)) if data.as_slice() == expected), "content")
+    }
+
+    fn setup(v: &Vfs) -> Result<(), Code> {
+        v.op(Op::Mkdir { path: b"/out", recursive: false, mode: None })?;
+        Ok(())
+    }
+
+    #[test]
+    fn case_24_strip_and_26_source_link_content() -> TRes {
+        for links in [false, true] {
+            let mut f = fiber_with(0, &[], |v| {
+                setup(v)?;
+                wf(v, b"/d/a", b"A")?;
+                if links { v.op(Op::Symlink { source: b"a", target: b"/d/link" })?; }
+                Ok(())
+            })?;
+            let mut rows = vec![("d/", b"".as_slice()), ("d/a", b"A"), ("d/b.txt", b"beta")];
+            // A18 follows source links. Extraction receives a regular file header.
+            if links { rows.push(("d/link", b"A")); }
+            rows.extend([("d/n/", b"".as_slice()), ("d/n/i", b"I")]);
+            let flags = if links { "-xf t -C out" } else { "-xvf t -C out --strip=1" };
+            let job = frame(&f, flags, &rows)?;
+            let (exit, ..) = run_frame(&mut f, job, 1)?;
+            chk(exit == 0 && output(&mut f, false).is_empty(), "extract")?;
+            let log = if links { b"".as_slice() } else { b"a\nb.txt\nn\nn/i\n" };
+            chk(output(&mut f, true) == log, "verbose paths")?;
+            let v = &f.shell.root;
+            for (name, data) in rows {
+                let mut path = b"/out/".to_vec();
+                let rel = if links { name } else { name.strip_prefix("d/").ok_or("prefix")? };
+                path.extend_from_slice(rel.trim_end_matches('/').as_bytes());
+                let dir = name.ends_with('/');
+                let want = if dir { (Kind::Dir, 0o755) } else { (Kind::File, 0o644) };
+                chk(matches!(v.op(Op::Lstat(&path)), Ok(Ok_::Info(s)) if (s.kind, s.mode) == want), name)?;
+                if !dir { file(v, &path, data)?; }
+            }
+            if links {
+                chk(matches!(v.op(Op::ReadLink(b"/d/link")), Ok(Ok_::Path(p)) if p.as_slice() == b"a"),
+                    "source link")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn case_25_keep_then_verbose_stdout() -> TRes {
+        let mut f = fiber_with(0, &[], |v| wf(v, b"/d/a", b"changed\n"))?;
+        let rows = [("d/a", b"A".as_slice())];
+        let job = frame(&f, "-xkf t", &rows)?;
+        chk(run_frame(&mut f, job, 1)?.0 == 0, "keep")?;
+        file(&f.shell.root, b"/d/a", b"changed\n")?;
+        let mut next = Fiber::spawn(f.shell.clone(), None, &Opts { script: b"exit $?", ..Opts::default() })
+            .map_err(|_| "second extraction")?;
+        let job = frame(&next, "-xOvf t d/a", &rows)?;
+        chk(run_frame(&mut next, job, 1)?.0 == 0, "stdout")?;
+        chk(output(&mut next, false) == b"A" && output(&mut next, true) == b"d/a\n", "channels")?;
+        file(&next.shell.root, b"/d/a", b"changed\n")
+    }
+}
