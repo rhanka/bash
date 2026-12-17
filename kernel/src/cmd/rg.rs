@@ -215,6 +215,7 @@ impl CmdFrame for Search {
                                 continue;
                             }
                             f.no_filename = true;
+                            f.null = false;
                             f.text = true;
                             f.stats = false;
                             f.json = false;
@@ -323,7 +324,7 @@ impl CmdFrame for Search {
                     }
                     self.totals.bytes_searched += self.units;
                     // Quiet text search still accounts for all input after the first hit.
-                    if self.binary || (f.multiline && f.quiet && !f.json && self.totals.files_matched != 0) {
+                    if self.binary || (f.quiet && !f.json && self.totals.files_matched != 0) {
                         self.stage = Stage::Walk;
                     } else if f.multiline {
                         self.base = 0;
@@ -519,10 +520,15 @@ impl CmdFrame for Search {
                 Stage::Finish => {
                     let f = &self.opts.flags;
                     let matched = self.count > 0;
-                    let spans = f.count_matches || f.only_matching || (f.multiline && !f.count);
+                    let spans = f.count_matches || if f.count { f.only_matching } else { f.multiline };
+                    // Ordinary -o displays occurrences but reports selected rows.
+                    // Count modes and passthru keep their full totals under -m.
+                    let mut matches = if spans && !f.invert { self.occurrences } else { self.count };
+                    if !f.multiline && !f.count && !f.count_matches && !f.passthru {
+                        if let Some(max) = f.max_count.filter(|&m| m > 0) { matches = matches.min(max); }
+                    }
                     let stats = Stats { searches: 1, files_matched: u64::from(matched),
-                        bytes_searched: self.units,
-                        matches: if spans && !f.invert { self.occurrences } else { self.count } };
+                        bytes_searched: self.units, matches };
                     if f.json && !f.files {
                         // Only the counters use limited whole-file spans. JSON match
                         // events search each row independently in a matching file.
