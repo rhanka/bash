@@ -44,12 +44,17 @@ across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getlin
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**: confirm `feat/l14a-s7` from `feat/l14a-s6` (PR #200),
       scope boundaries, base core gzip 678,773 B (`dist/js/kernel/kernel.core.wasm`), R4 3,593.
-- [ ] **Lot 1 — Oracle cases**: record `53b`, `55-63`, `69b`, `71` by running the adapter;
-      `test/parity/l14a-s7.test.mjs` modelled on `l14a-s6`.
-- [ ] **Lot 2 — Parser**: `getline` keyword and forms (bare/var/field, `< expr` source), array
-      destination rejection, `getline` coverage kind.
-- [ ] **Lot 3 — Cursors and budgets**: main cursor in `State`, per-path file cursor cache,
+- [x] **Lot 1 — Oracle cases**: record `53b`, `55-63`, `69b`, `71` by running the adapter;
+      `test/parity/l14a-s7.test.mjs` modelled on `l14a-s6`. Strict cases pass; `63`/`63b`
+      excluded as S-L14a-1/3/4 with direct pins.
+- [x] **Lot 2 — Parser**: `getline` keyword and forms (bare/var, `< expr` source), array
+      destination rejection, `getline` coverage kind. Oracle pins: `$field` after `getline`
+      is a concatenation operand, not a destination (case 58).
+- [x] **Lot 3 — Cursors and budgets**: main cursor in `State`, per-path file cursor cache,
       `maxInputBytes` debit for explicit reads, `maxFileDescriptors` cursor cap, suspend/resume
       of a first file open through the frame with writes drained first.
-- [ ] **Lot 4 — Final validation**: `node tools/build.mjs`, kernel tests with and without
+- [x] **Lot 4 — Final validation**: `node tools/build.mjs`, kernel tests with and without
       `test-commands`, parity and direct suites, size report, `tmp/lane.bundle`, `tmp/REPORT.md`.
+      Core gzip 682,416 B (+3,643 B over the merged S6 tip; stop line +1,450 B exceeded and
+      reported), R4 delta 0, R10 269 against a base of 267 (ceiling 266 already exceeded by
+      the base) — see `tmp/REPORT.md`.
