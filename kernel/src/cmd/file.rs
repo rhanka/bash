@@ -163,12 +163,12 @@ GIF|GIF image data|image/gif|\
 PK|Zip archive data|application/zip|\
 MZ|PE32 executable|application/x-msdownload|\
 7z\xbc\xaf\x27\x1c|7-zip archive data|application/x-7z-compressed|\
-\xff\xf1|AAC audio|audio/aac|\
+AAC|AAC audio|audio/aac|\
 @AVI|RIFF (little-endian) data, AVI|video/vnd.avi|\
 @WAVE|RIFF (little-endian) data, WAVE audio|audio/wav|\
 @WEBP|WebP image data|image/webp|\
 ID3|Audio file with ID3|audio/mpeg|\
-\xff\xfb|Audio file with ID3|audio/mpeg|\
+MPEG|MPEG audio|audio/mpeg|\
 \xff\x0a|JPEG XL image|image/jxl|\
 \xfe|Mach-O binary|application/x-mach-binary|\
 MThd|MIDI audio|audio/midi|\
@@ -212,6 +212,11 @@ fn interpreter(line: &[u8]) -> &[u8] {
 #[inline(never)]
 fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<&'static [u8]> {
     let shell = data.strip_prefix(b"#!").map(interpreter);
+    // MPEG layer bits distinguish layer III from I/II. AAC also requires bit 4.
+    let layer = match data {
+        [0xff, byte @ 0xe0..=0xff, ..] => byte & 6,
+        _ => 0,
+    };
     let mut fields = TYPES.split(|&b| b == b'|');
     while let Some(key) = fields.next() {
         let description = fields.next()?;
@@ -224,6 +229,10 @@ fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<&'static [u8]> {
             [0x89, ..] => data.starts_with(key) && matches!(data.get(12..16), Some(b"IHDR" | b"IDAT")),
             [0xfe] => matches!(data, [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..] | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..]),
             b"PK" => matches!(data, [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..]),
+            b"AAC" => matches!(data, [0xff, 0xf0 | 0xf1 | 0xf8 | 0xf9, ..]),
+            b"MPEG" => layer >= 4,
+            b"ID3" => layer == 2 || (data.starts_with(key) && matches!(data.get(6..10),
+                Some([a, b, c, d]) if a | b | c | (d & 0x7f) != 0)),
             b"#!" => shell.is_some(),
             [b'#', name @ ..] => shell == Some(name),
             _ => data.starts_with(key),
