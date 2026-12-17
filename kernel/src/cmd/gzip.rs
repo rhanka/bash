@@ -19,6 +19,12 @@ pub const SPEC: &[CommandSpec] = &[
     },
 ];
 
+// The four consecutive archive limits follow maxHeredocSize.
+const PLAIN: usize = limits::I_STRING_LENGTH + 2;
+const PACKED: usize = PLAIN + 1;
+const ENTRY: usize = PLAIN + 2;
+const COUNT: usize = PLAIN + 3;
+
 enum Codec { Encode(deflate::Encoder), Decode(inflate::Decoder) }
 
 enum Phase { Parse, Next, Read, Prepare, Collect, Code, Send, Commit, File(Code), Error(&'static [u8]) }
@@ -40,11 +46,18 @@ struct Gzip {
     written: usize,
     report: Report,
     cap: usize,
+    input_left: u64,
+    plain_left: u64,
+    packed_left: u64,
+    entries: u64,
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<CmdPoll, Fail> {
     let b = ctx.live_budget();
     finish_frame(ctx, Gzip {
+        input_left: ctx.limits().vals[limits::I_INPUT_BYTES],
+        plain_left: ctx.limits().vals[PLAIN], packed_left: ctx.limits().vals[PACKED],
+        entries: ctx.limits().vals[COUNT],
         next: 0, status: 0, path: KBytes::new_in(b), pending: None,
         file: FileOutput::new(b), listed: false,
         args, opts: Options::new(dialect, b), phase: Phase::Parse,
@@ -54,7 +67,11 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<C
 }
 
 fn limit(i: usize) -> Fail {
-    MemError::Limit(limits::id_of_index(i)).into()
+    match i {
+        limits::I_OUTPUT_SIZE => Fail::Output,
+        limits::I_INPUT_BYTES => Fail::Input,
+        _ => MemError::Limit(limits::id_of_index(i)).into(),
+    }
 }
 
 fn encode_error(e: deflate::Error, cap: usize) -> Fail {
@@ -66,8 +83,37 @@ fn encode_error(e: deflate::Error, cap: usize) -> Fail {
 }
 
 impl Gzip {
+    fn bound(&mut self, ctx: &CmdCtx<'_>, input: bool) -> u64 {
+        let entry = ctx.limits().vals[ENTRY];
+        let (mut max, mut index) = if input == self.opts.decompress {
+            (self.packed_left, PACKED)
+        } else if entry < self.plain_left {
+            (entry, ENTRY)
+        } else {
+            (self.plain_left, PLAIN)
+        };
+        if input {
+            if self.input_left < max { (max, index) = (self.input_left, limits::I_INPUT_BYTES); }
+        } else if self.opts.to_stdout(self.path.as_slice() == b"-") {
+            // Include bytes already emitted on either channel by this fibre.
+            if !ctx.fiber.out_len_ok(max) {
+                let mut lo = 0;
+                while max - lo > 1 {
+                    let mid = lo + (max - lo) / 2;
+                    if ctx.fiber.out_len_ok(mid) { lo = mid; } else { max = mid; }
+                }
+                (max, index) = (lo, limits::I_OUTPUT_SIZE);
+            }
+        } else if self.opts.writes_data() && ctx.limits().vals[limits::I_FS_BYTES] < max {
+            (max, index) = (ctx.limits().vals[limits::I_FS_BYTES], limits::I_FS_BYTES);
+        }
+        self.cap = index;
+        max
+    }
+
     #[inline(never)]
-    fn begin(&mut self, ctx: &CmdCtx<'_>, max: u64) -> Result<(), Fail> {
+    fn begin(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let max = self.bound(ctx, false);
         let b = ctx.live_budget();
         let codec = if self.opts.decompress {
             Codec::Decode(inflate::Decoder::new(b, max))
@@ -108,6 +154,8 @@ impl Gzip {
                 Codec::Encode(e) => e.into_output(),
                 Codec::Decode(d) => d.into_output(),
             }.ok_or(Fail::Output)?;
+            let left = if self.opts.decompress { &mut self.plain_left } else { &mut self.packed_left };
+            *left = left.saturating_sub(self.output.len() as u64);
             self.phase = if self.opts.writes_data() && !self.opts.to_stdout(self.path.as_slice() == b"-") {
                 Phase::Commit
             } else { Phase::Send };
@@ -134,7 +182,7 @@ impl Gzip {
         } else if self.path.is_empty() || self.path.contains(&0) {
             Phase::File(Code::NotFound)
         } else {
-            let cap = ctx.limits().vals[limits::I_INPUT_BYTES];
+            let cap = self.bound(ctx, true);
             self.pending = Some(VfsAccess::read_all_metered(ctx, &self.path, cap)?);
             Phase::Read
         };
@@ -170,7 +218,7 @@ impl CmdFrame for Gzip {
                             self.chunks = data;
                             Phase::Prepare
                         }
-                        VfsPoll::Ready(Err(Code::TooLarge)) => return Err(Fail::Input),
+                        VfsPoll::Ready(Err(Code::TooLarge)) => return Err(limit(self.cap)),
                         VfsPoll::Ready(Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
                         VfsPoll::Ready(Err(Code::IsDirectory)) => Phase::Error(b"is a directory -- ignored"),
                         VfsPoll::Ready(Err(e)) => Phase::File(e),
@@ -181,7 +229,15 @@ impl CmdFrame for Gzip {
                 Phase::Prepare => match self.file.prepare(ctx, &self.opts, &self.args, &self.path)? {
                     Some(CmdPoll::Done(s)) => self.finish(s, ctx),
                     Some(p) => return Ok(p),
-                    None => self.phase = Phase::Collect,
+                    None => {
+                        self.entries = self.entries.checked_sub(1).ok_or_else(|| limit(COUNT))?;
+                        let n = self.chunks.len();
+                        if n > self.bound(ctx, true) { return Err(limit(self.cap)); }
+                        self.input_left -= n;
+                        if self.opts.decompress { self.packed_left -= n; } else { self.plain_left -= n; }
+                        self.input.try_reserve_exact(n as usize)?;
+                        self.phase = Phase::Collect;
+                    }
                 },
                 Phase::Commit => match self.file.commit(ctx, &self.opts, &self.path, &self.output, outcome.take())? {
                     CmdPoll::Done(s) => self.finish(s, ctx),
@@ -222,7 +278,7 @@ impl CmdFrame for Gzip {
                     });
                     r?;
                 }
-                Phase::Collect => self.begin(ctx, ctx.limits().vals[limits::I_OUTPUT_SIZE])?,
+                Phase::Collect => self.begin(ctx)?,
                 Phase::Code => self.code(ctx)?,
                 Phase::Send => {
                     let rest = self.output.get(self.written..).ok_or(Fail::Output)?;
