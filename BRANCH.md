@@ -61,18 +61,23 @@ delete after formatted print. Estimated 850 lines; stop line 0.75 KiB gzip core.
   S9 owns `test/cases/l9a2-s9/**` and `test/parity/l9a2-s9.test.mjs`.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
+- [x] **Lot 0 — Baseline & constraints**
   - [x] Clone `tmp/lane-clone`, disk symlinks, branch scope declared.
-  - [ ] Measure base core gzip (677,203 B) and R4 count (3,593).
-- [ ] **Lot 1 — Oracle cases 40–43**
-  - [ ] Write `test/cases/l9a2-s9/*.case.json`; record by running the oracle adapter.
-  - [ ] Add `test/parity/l9a2-s9.test.mjs` modelled on `l9a2-s8.test.mjs`.
-- [ ] **Lot 2 — Kernel format and delete**
-  - [ ] `-delete`: forced post-order, VFS removal, node-style diagnostics.
-  - [ ] `-printf`: decoded format store, field rendering, padding, caps.
-  - [ ] Register new `cmd:flag:find:*` ids; update l2 counts/tail from registry.
-- [ ] **Lot 3 — Final validation**
-  - [ ] `cargo test -p sentropic-bash-kernel --lib` (with/without `--features test-commands`).
-  - [ ] `node --test` on `test/parity/l9a2*.test.mjs`, `l1b-exec`, `l2`, `l2-limits`,
-    `size-gate`, `l5-security` (base size comparison may fail; report it).
-  - [ ] Last state builds (`node tools/build.mjs`) and passes the tests above.
+  - [x] Measure base core gzip (677,048 B on the rebuilt base, R4 3,593 panic sites).
+- [x] **Lot 1 — Oracle cases 40–43**
+  - [x] Write `test/cases/l9a2-s9/*.case.json`; record by running the oracle adapter.
+  - [x] Add `test/parity/l9a2-s9.test.mjs` modelled on `l9a2-s8.test.mjs`.
+- [x] **Lot 2 — Kernel format and delete**
+  - [x] `-delete`: forced post-order, VFS removal, node-style diagnostics.
+  - [x] `-printf`: decoded format store, field rendering, padding, caps.
+  - [x] Register new `cmd:flag:find:*` ids; update l2 counts/tail from registry.
+- [x] **Lot 3 — Final validation**
+  - [x] `cargo test -p sentropic-bash-kernel --lib`: 1,139 passed, 0 failed, 1 ignored.
+  - [x] `node --test` on `test/parity/l9a2*.test.mjs` (103 passed, 3 skipped),
+    `l1b-exec`, `l2`, `l2-limits`, `size-gate`, `l5-security` (102 passed, 0 failed).
+  - [x] Last state builds (`node tools/build.mjs`) and passes the tests above.
+- [ ] **Open — size stop line** The core gzip grows 677,048 -> 681,381 B (+4,333 B,
+  +4.23 KiB) against a 0.75 KiB S9 stop line. The slice needs an owner-approved
+  `core` raise of at least 4,333 B before the size gate can pass; `size-budget.json`
+  is untouched (forbidden path). R1 46/49, R3 44/61, R4 3,593/3,599, R5 0/6,
+  R6 21/21, R10 266/266 on the named core, so no rule ceiling is breached.
