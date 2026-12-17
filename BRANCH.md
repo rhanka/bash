@@ -32,7 +32,12 @@ Honor stripping, keep, verbose output, permissions and timestamp options.
 - No scope exceptions.
 
 ## Plan / Todo (lot-based)
-- [ ] Baseline core size and rules, import pairs 24–26 unchanged.
-- [ ] Implement resumable extraction and native member tests.
-- [ ] Verify release tests in both configurations, parity fixtures and paired build.
-- [ ] Deliver the verified bundle for integration and scope file removal.
+- [x] Baseline core size and rules, import pairs 24–26 unchanged.
+- [x] Implement resumable extraction and native member tests.
+- [x] Verify release tests in both configurations, parity fixtures and paired build.
+- [x] Deliver the verified bundle for integration and scope file removal.
+
+## PR 267 review follow-up
+- Match verbose stderr for kept members, including stripped paths.
+- Suppress directory names on stdout extraction while retaining empty file names.
+- Exercise both changes with native frames and recheck the release and size gates.
