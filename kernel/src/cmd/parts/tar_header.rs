@@ -10,6 +10,8 @@ pub const END: [u8; 2 * BLOCK] = [0; 2 * BLOCK];
 pub enum Error {
     Invalid,
     EntryLimit,
+    NameLimit,
+    RecordLimit,
     ArchiveLimit,
     Memory(MemError),
 }
@@ -143,4 +145,89 @@ pub fn emit(h: &Header) -> Result<[u8; BLOCK], Error> {
         return Err(Invalid);
     }
     write_block(h, prefix, name, &h.link)
+}
+
+// Bound a single poll, including unknown keys. The cursor enforces the
+// archive's cumulative limits separately for every extension member.
+pub const NAME_MAX: usize = 4096;
+const RECORD_MAX: usize = NAME_MAX + 64;
+
+fn check_name(name: &[u8]) -> Result<(), Error> {
+    if name.len() > NAME_MAX { return Err(NameLimit); }
+    if name.is_empty() || name.contains(&0) { return Err(Invalid); }
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct Extensions {
+    pos: usize,
+    name: Option<KBytes>,
+    link: Option<KBytes>,
+    size: Option<u64>,
+    mtime: Option<u64>,
+    global_mtime: Option<u64>,
+}
+
+fn decimal(bytes: &[u8]) -> Result<u64, Error> {
+    crate::util::parse_u64(bytes).ok_or(Invalid)
+}
+
+impl Extensions {
+    /// Feed the same unpadded extension payload until true. A poll handles
+    /// at most one record. Errors are terminal. Drop the state to cancel.
+    pub fn poll(&mut self, kind: u8, data: &[u8], budget: &Budget, fuel: &mut u64) -> Result<bool, Error> {
+        if *fuel == 0 { return Ok(false); }
+        *fuel -= 1;
+        if matches!(kind, b'L' | b'K') {
+            if data.len() > NAME_MAX + 1 { return Err(NameLimit); }
+            let name = field(data)?;
+            check_name(name)?;
+            let slot = if kind == b'L' { &mut self.name } else { &mut self.link };
+            *slot = Some(bytes_in(name, budget)?);
+            return Ok(true);
+        }
+        if !matches!(kind, b'x' | b'g') { return Err(Invalid); }
+        let rest = data.get(self.pos..).ok_or(Invalid)?;
+        let space = rest.iter().take(21).position(|&b| b == b' ').ok_or(Invalid)?;
+        let len = decimal(&rest[..space])?;
+        if len > RECORD_MAX as u64 { return Err(RecordLimit); }
+        let record = rest.get(space + 1..len as usize).and_then(|s| s.strip_suffix(b"\n")).ok_or(Invalid)?;
+        let eq = record.iter().position(|&b| b == b'=').ok_or(Invalid)?;
+        let key = &record[..eq];
+        if key.is_empty() || key.iter().any(|&b| b <= b' ') { return Err(Invalid); }
+        let value = &record[eq + 1..];
+        match key {
+            b"path" | b"linkpath" | b"size" if kind == b'g' => return Err(Invalid),
+            b"path" | b"linkpath" => {
+                check_name(value)?;
+                let slot = if key == b"path" { &mut self.name } else { &mut self.link };
+                *slot = Some(bytes_in(value, budget)?);
+            }
+            b"size" => self.size = Some(decimal(value)?),
+            b"mtime" if value.is_empty() && kind == b'g' => self.global_mtime = None,
+            b"mtime" => {
+                let mut parts = value.splitn(2, |&b| b == b'.');
+                let time = decimal(parts.next().ok_or(Invalid)?)?;
+                if let Some(frac) = parts.next() {
+                    if frac.is_empty() || !frac.iter().all(u8::is_ascii_digit) { return Err(Invalid); }
+                }
+                if kind == b'g' { self.global_mtime = Some(time); } else { self.mtime = Some(time); }
+            }
+            _ => {}
+        }
+        self.pos += len as usize;
+        if self.pos != data.len() { return Ok(false); }
+        self.pos = 0;
+        Ok(true)
+    }
+
+    /// Only apply to a real member, before checking its size and target.
+    pub fn apply(&mut self, header: &mut Header) -> Result<(), Error> {
+        if self.pos != 0 { return Err(Invalid); }
+        if let Some(name) = self.name.take() { header.name = name; }
+        if let Some(link) = self.link.take() { header.link = link; }
+        if let Some(size) = self.size.take() { header.size = size; }
+        if let Some(time) = self.mtime.take().or(self.global_mtime) { header.mtime = time; }
+        Ok(())
+    }
 }
