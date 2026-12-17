@@ -58,6 +58,7 @@ impl Request {
         let (name, value): (&[u8], _) = match action {
             Action::UserAgent(_) => (b"User-Agent", raw),
             Action::Referer(_) => (b"Referer", raw),
+            Action::Cookie(_) => (b"Cookie", raw),
             Action::Header(_) => {
                 let Some(i) = raw.iter().position(|&c| c == b':') else { return Ok(()) };
                 let (key, val) = raw.split_at_checked(i).ok_or(Fail::Arguments)?;
@@ -110,7 +111,7 @@ fn encode(raw: &[u8], buf: &mut [u8]) -> Result<usize, Fail> {
 }
 
 #[derive(Clone, Copy)]
-enum Mode { Copy, Strip, Encode, Cookie, Form }
+enum Mode { Copy, Strip, Encode, Form }
 
 struct Transfer {
     loc: Value,
@@ -228,10 +229,10 @@ impl Body {
 
     fn start(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, action: Action) -> Result<(), Fail> {
         let loc = match action {
-            Action::Header(v) | Action::User(v) | Action::UserAgent(v) | Action::Referer(v) =>
+            Action::Header(v) | Action::User(v) | Action::UserAgent(v) | Action::Referer(v) | Action::Cookie(v) =>
                 return self.request.metadata(ctx, action, opts.value(v)),
             Action::Data(v) | Action::Raw(v) | Action::Binary(v) | Action::UrlEncode(v)
-            | Action::Upload(v) | Action::Form(v) | Action::Cookie(v) => v,
+            | Action::Upload(v) | Action::Form(v) => v,
         };
         let raw = opts.value(loc);
         let field = matches!(action, Action::Data(_) | Action::Binary(_) | Action::Raw(_) | Action::UrlEncode(_));
@@ -247,11 +248,6 @@ impl Body {
         let mut value = raw;
         let mut file = false;
         let mode = match action {
-            Action::Cookie(_) => {
-                self.request.header(ctx, b"Cookie", KBytes::new_in(ctx.live_budget()))?;
-                file = raw.starts_with(b"@");
-                Mode::Cookie
-            }
             Action::Upload(_) => {
                 file = true;
                 Mode::Copy
@@ -315,19 +311,6 @@ impl Transfer {
         let done = self.offset == len;
         let mut scratch = [0; 3 * BYTE_CHUNK];
         match self.mode {
-            Mode::Cookie => {
-                let (_, out) = req.headers.last_mut().ok_or(Fail::Arguments)?;
-                let cap = ctx.limits().vals[I_STRING_LENGTH];
-                for &c in part {
-                    if c == b'\r' { continue; }
-                    if c == b'\n' {
-                        if !out.is_empty() && !out.ends_with(b"; ") { append(out, b"; ", cap)?; }
-                    } else {
-                        append(out, &[c], cap)?;
-                    }
-                }
-                if done && out.ends_with(b"; ") { out.truncate(out.len().saturating_sub(2)); }
-            }
             Mode::Encode => {
                 let n = encode(part, &mut scratch)?;
                 req.emit(ctx, self.query, scratch.get(..n).ok_or(Fail::Work)?)?;
@@ -618,9 +601,15 @@ mod tests {
     }
 
     #[test]
+    fn cookie_never_opens_a_file() -> TRes {
+        ready(&[b"-b", b"@lazy", ECHO], |r| header(r, "Cookie") == Some(b"@lazy"))?;
+        ready(&[b"--cookie", b"@missing", ECHO], |r| header(r, "Cookie") == Some(b"@missing"))
+    }
+
+    #[test]
     fn binary_files_fields_and_auth() -> TRes {
         ready(&[b"-u", b"a:b", b"-b", b"@f", b"--data-binary", b"@binfile", ECHO], |r|
-            payload(r, "POST", b"\0\xff\r\n") && header(r, "Cookie") == Some(b"a; b")
+            payload(r, "POST", b"\0\xff\r\n") && header(r, "Cookie") == Some(b"@f")
             && header(r, "Authorization") == Some(b"Basic YTpi"))?;
         ready(&[b"--data-urlencode", b"k@binfile", b"--data-urlencode", b"@f", ECHO], |r|
             payload(r, "POST", b"k=%00%ff%0d%0a&a%0ab%0a"))?;
