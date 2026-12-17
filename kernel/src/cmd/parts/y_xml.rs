@@ -231,3 +231,113 @@ impl XmlReader {
         }
     }
 }
+
+impl XmlReader {
+    /// Quoted payloads use the same scalar collector as tag names. In
+    /// particular, '>' inside a value cannot terminate the opening tag.
+    fn tag(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Result<()> {
+        use State::*;
+        if let Prefix(at) = self.state {
+            let rest = doc.options.xml_attribute_prefix.get(at..).ok_or(MemError::Overflow)?;
+            self.state = if rest.is_empty() {
+                Attribute
+            } else {
+                Prefix(at + self.token.push(rest, false, doc)?)
+            };
+            return Ok(());
+        }
+        let Some(&b) = src.first() else { return Err(invalid(doc)) };
+        let space = b.is_ascii_whitespace();
+        match self.state {
+            Name if space || matches!(b, b'/' | b'>') || src.starts_with(b"?>") => {
+                return self.open(doc);
+            }
+            Tag | Equals(_) | Quote(_) if space => {}
+            Tag if b == b'>' => self.state = Body,
+            Tag if src.starts_with(b"/>") || src.starts_with(b"?>") => {
+                self.pos += 1;
+                self.state = Close;
+            }
+            Tag if !matches!(b, b'=' | b'<' | b'/' | b'"' | b'\'') => {
+                doc.meter.member(false, 0)?;
+                self.token.clear();
+                self.state = Prefix(0);
+                return Ok(());
+            }
+            Attribute if space || b == b'=' => {
+                let key = self.token.intern(doc)?;
+                self.state = if space { Equals(key) } else { Quote(key) };
+            }
+            Equals(key) if b == b'=' => self.state = Quote(key),
+            Quote(key) if matches!(b, b'"' | b'\'') => {
+                self.token.clear();
+                self.state = Quoted(key, b);
+            }
+            Quoted(key, quote) if b == quote => {
+                let value = self.token.intern(doc)?;
+                self.top()?.attributes.try_push((key, value))?;
+                self.state = Tag;
+            }
+            Name | Attribute if matches!(b, b'<' | b'>' | b'/' | b'=' | b'"' | b'\'') => {
+                return Err(invalid(doc));
+            }
+            Name | Attribute | Quoted(_, _) => {
+                self.pos += self.token.push(src, false, doc)?;
+                return Ok(());
+            }
+            _ => return Err(invalid(doc)),
+        }
+        self.pos += 1;
+        Ok(())
+    }
+
+    fn markup(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Result<()> {
+        // S15 allows only these two <! forms. Reject DTDs and declarations
+        // at the opener, without looking up or expanding any entity.
+        let (state, width) = if src.starts_with(b"<!--") {
+            (State::Comment, 4)
+        } else if src.starts_with(b"<![CDATA[") {
+            (State::Cdata, 9)
+        } else if src.starts_with(b"<!") {
+            return Err(invalid(doc));
+        } else if src.starts_with(b"</") {
+            (State::EndTag, 2)
+        } else {
+            self.token.clear();
+            (State::Name, 1)
+        };
+        self.state = state;
+        self.pos += width;
+        Ok(())
+    }
+
+    fn body(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Result<()> {
+        use State::*;
+        let Some(&b) = src.first() else { return Err(invalid(doc)) };
+        match self.state {
+            Body if b == b'<' => return self.markup(src, doc),
+            Comment if src.starts_with(b"-->") => {
+                self.pos += 3;
+                self.state = Body;
+            }
+            Cdata if src.starts_with(b"]]>") => {
+                self.pos += 3;
+                self.state = Body;
+            }
+            // A closer ends the innermost element even on a name mismatch (01).
+            EndTag if b == b'>' => {
+                self.pos += 1;
+                self.state = if self.stack.is_empty() { Body } else { Close };
+            }
+            EndTag | Comment => self.pos += 1,
+            _ => {
+                if let Some(frame) = self.stack.last_mut() {
+                    self.pos += frame.text.push(src, true, doc)?;
+                } else {
+                    self.pos += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
