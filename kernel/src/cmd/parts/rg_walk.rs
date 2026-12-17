@@ -42,15 +42,46 @@ type Entries = KVec<(KBytes, Kind)>;
 struct Directory {
     path: Candidate,
     cutoff: usize,
-    entries: Entries,
+    children: Paths,
+    rules: u8,
+}
+
+enum Entry {
+    Child(KBytes, Kind),
+    File(Candidate),
+}
+
+impl Entry {
+    fn key(&self) -> &[u8] {
+        match self {
+            Self::Child(name, _) => name,
+            Self::File(file) => &file.display,
+        }
+    }
+}
+
+// Directory names for --sort none, full display paths for default and --sort path.
+struct Paths {
+    entries: KVec<Entry>,
     // Heapify backwards, then remove one minimum at a time. Each call does
     // at most two name comparisons, including for reverse-ordered mounts.
     build: usize,
     sift: Option<usize>,
-    rules: u8,
 }
 
-impl Directory {
+impl Paths {
+    fn new(b: &Budget) -> Self {
+        Self { entries: KVec::new_in(b), build: 0, sift: None }
+    }
+
+    fn push(&mut self, ctx: &mut CmdCtx<'_>, entry: Entry) -> Result<(), Fail> {
+        let passes = 1 + u64::from(self.entries.len().checked_ilog2().unwrap_or(0));
+        ctx.charge_work(passes * (1 + entry.key().len() as u64))?;
+        self.entries.try_push(entry)?;
+        self.build = self.entries.len() / 2;
+        Ok(())
+    }
+
     fn order(&mut self) -> Result<bool, Fail> {
         let Some(parent) = self.sift.take() else {
             if self.build == 0 { return Ok(true); }
@@ -59,26 +90,28 @@ impl Directory {
             return Ok(false);
         };
         let left = parent * 2 + 1;
-        let Some((a, _)) = self.entries.get(left) else { return Ok(false) };
-        let right_first = self.entries.get(left + 1).is_some_and(|(b, _)| name_cmp(b, a).is_lt());
+        let Some(a) = self.entries.get(left) else { return Ok(false) };
+        let right_first = self.entries.get(left + 1).is_some_and(|b| name_cmp(b.key(), a.key()).is_lt());
         let child = left + usize::from(right_first);
-        let (key, _) = self.entries.get(child).ok_or(Fail::Work)?;
-        let (top, _) = self.entries.get(parent).ok_or(Fail::Work)?;
-        if name_cmp(key, top).is_lt() {
+        let key = self.entries.get(child).ok_or(Fail::Work)?;
+        let top = self.entries.get(parent).ok_or(Fail::Work)?;
+        if name_cmp(key.key(), top.key()).is_lt() {
             self.entries.swap(parent, child);
             self.sift = Some(child);
         }
         Ok(false)
     }
 
-    fn pop(&mut self) -> Option<(KBytes, Kind)> {
+    fn pop(&mut self) -> Option<Entry> {
         let last = self.entries.pop()?;
         let Some(top) = self.entries.first_mut() else { return Some(last) };
         self.sift = Some(0);
         Some(core::mem::replace(top, last))
     }
+}
 
-    fn add(&mut self, name: &[u8], kind: Kind, opts: &Options) -> Result<(), Fail> {
+impl Directory {
+    fn add(&mut self, ctx: &mut CmdCtx<'_>, name: &[u8], kind: Kind, opts: &Options) -> Result<(), Fail> {
         if name.len() > BLOCK { return Err(Fail::Work); }
         if matches!(name, b"" | b"." | b"..") || name.contains(&b'/') || name.contains(&0) {
             return Ok(());
@@ -92,7 +125,8 @@ impl Directory {
             };
         }
         if opts.flags.hidden || !name.starts_with(b".") {
-            self.entries.try_push((bytes_in(name, self.entries.budget())?, kind))?;
+            let child = Entry::Child(bytes_in(name, ctx.live_budget())?, kind);
+            self.children.push(ctx, child)?;
         }
         Ok(())
     }
@@ -101,6 +135,7 @@ impl Directory {
 enum Stage {
     Globs(usize),
     Next,
+    Emit,
     Filter(Cursor, Option<Stat>),
     Glob(Cursor),
     Local(KBytes),
@@ -120,6 +155,7 @@ pub struct Walk {
     stage: Stage,
     pending: Option<(Request, VfsAccess)>,
     stack: KVec<Directory>,
+    files: Paths,
     visited: KMap<KBytes, ()>,
     root: usize,
     prefix: usize,
@@ -136,7 +172,7 @@ impl Walk {
         let b = ctx.live_budget();
         Self {
             stage: Stage::Globs(0), pending: None, stack: KVec::new_in(b),
-            visited: KMap::new_in(b), root: 0, prefix: 0, current: None,
+            files: Paths::new(b), visited: KMap::new_in(b), root: 0, prefix: 0, current: None,
             ignores: Rules::new(Source::Ignore, b), globs: Rules::new(Source::Glob, b),
             work: Work::new(ctx.limits()),
             entries_left: ctx.limits().vals[I_TRAVERSAL_ENTRIES],
@@ -179,8 +215,8 @@ impl Walk {
 
     fn child(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options) -> Result<(), Fail> {
         let dir = self.stack.last_mut().ok_or(Fail::Work)?;
-        if !dir.order()? { return Ok(()); }
-        let Some((name, kind)) = dir.pop() else {
+        if !dir.children.order()? { return Ok(()); }
+        let Some(Entry::Child(name, kind)) = dir.children.pop() else {
             if self.ignores.pop_to(dir.cutoff) { self.stack.pop(); }
             return Ok(());
         };
@@ -222,8 +258,7 @@ impl Walk {
             self.pending = Some((Request::List, VfsAccess::read_dir(ctx, &path.read, false)?));
         }
         self.stack.try_push(Directory {
-            path, cutoff: self.ignores.cutoff(), entries: KVec::new_in(ctx.live_budget()),
-            build: 0, sift: None, rules: 0,
+            path, cutoff: self.ignores.cutoff(), children: Paths::new(ctx.live_budget()), rules: 0,
         })?;
         Ok(())
     }
@@ -275,17 +310,12 @@ impl Walk {
     fn add(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, name: &[u8], kind: Kind) -> Result<(), Fail> {
         self.count(ctx)?;
         let dir = self.stack.last_mut().ok_or(Fail::Work)?;
-        let passes = 1 + u64::from(dir.entries.len().checked_ilog2().unwrap_or(0));
-        ctx.charge_work(passes * (1 + name.len() as u64))?;
-        dir.add(name, kind, opts)
+        dir.add(ctx, name, kind, opts)
     }
 
     fn load(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
         let dir = self.stack.last_mut().ok_or(Fail::Work)?;
-        if dir.rules == 0 {
-            dir.build = dir.entries.len() / 2;
-            return Ok(());
-        }
+        if dir.rules == 0 { return Ok(()); }
         let name: &[u8] = if dir.rules & 1 != 0 { b".gitignore" } else { b".ignore" };
         dir.rules &= dir.rules - 1;
         let path = join(&dir.path.read, name, ctx.live_budget())?;
@@ -394,7 +424,17 @@ impl Walk {
                     }
                 }
                 Stage::Next if self.stack.is_empty() => {
-                    if !self.root(ctx, opts)? { return Ok(Next::End); }
+                    if !self.root(ctx, opts)? { self.stage = Stage::Emit; }
+                }
+                Stage::Emit => {
+                    self.stage = Stage::Emit;
+                    if self.files.order()? {
+                        return Ok(match self.files.pop() {
+                            Some(Entry::File(file)) => Next::File(file),
+                            None => Next::End,
+                            _ => return Err(Fail::Work),
+                        });
+                    }
                 }
                 Stage::Next => self.child(ctx, opts)?,
                 Stage::Local(key) => self.local(ctx, opts, key)?,
@@ -416,7 +456,11 @@ impl Walk {
                     match self.globs.poll(ctx, &mut cursor, path, false, &mut self.work)? {
                         Poll::Pending => self.stage = Stage::Glob(cursor),
                         Poll::Ready(hit) if hit.unwrap_or(self.globs.default_include()) => {
-                            return Ok(Next::File(self.current.take().ok_or(Fail::Work)?));
+                            let file = self.current.take().ok_or(Fail::Work)?;
+                            if opts.flags.sort.is_some_and(|loc| opts.value(loc) == b"none") {
+                                return Ok(Next::File(file));
+                            }
+                            self.files.push(ctx, Entry::File(file))?;
                         }
                         _ => {}
                     }
@@ -575,7 +619,7 @@ mod tests {
         finish(probe("-L -T ts", &[], tree, false)?, b"nul\nsub/t.js\nwords\n")?;
         finish(probe("-g !*.ts", &[], tree, false)?, b"nul\nsub/t.js\nwords\n")?;
         finish(probe("missing - sub/ ./a.js /src/nul", &[], tree, true)?,
-               b"sub/t.js=/src/sub/t.js\n./a.js=/src/a.js\n/src/nul=/src/nul\n")?;
+               b"./a.js=/src/a.js\n/src/nul=/src/nul\nsub/t.js=/src/sub/t.js\n")?;
         finish(probe("-L sub", &[], tree, false)?, b"sub/back/alias.ts\nsub/back/nul\nsub/back/words\nsub/t.js\n")?;
         Ok(())
     }
