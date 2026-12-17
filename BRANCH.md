@@ -50,4 +50,4 @@ Register the three checksum commands `md5sum`, `sha1sum` and `sha256sum` on top 
 - [x] Lot 2 — Register the commands, implement both modes and update registry tests.
 - [x] Lot 3 — Run native tests and replay the recorded cases through the parity suite.
 - [x] Lot 4 — Build the kernel and record validation and size measurements.
-- [ ] R2-B1 — Handle one leading BOM per check input and verify that data bytes stay intact.
+- [x] R2-B1 — Handle one leading BOM per check input and verify that data bytes stay intact.

@@ -42,8 +42,10 @@ operand reads standard input.
 
 ### 4.1 Line grammar
 
+Ignore one leading U+FEFF per list file and per use of UTF-8 stdin, explicit or implicit.
+Keep the BOM on invalid UTF-8 stdin and on later lines. Split lists on LF.
 Each line is matched against `^([0-9a-fA-F]+)\s+\*?(.+)$` — hex run, one **whitespace run**, one
-optional `*`, then the name. Split lists on LF. The separator uses JavaScript whitespace,
+optional `*`, then the name. The separator uses JavaScript whitespace,
 including U+FEFF and excluding U+0085 and U+200B. A CR, U+2028 or U+2029 in the name
 invalidates the line, including a trailing CR from CRLF. All three can occur in the separator.
 
