@@ -7,7 +7,7 @@ use super::{
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
 use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_OUTPUT_SIZE, I_STRING_LENGTH};
-use crate::mem::{Budget, KBytes, KVec, MemError};
+use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
 use crate::util::{bytes_in, Env};
@@ -309,6 +309,10 @@ pub(crate) struct State {
     pub(crate) targets: KVec<KBytes>,
     pub(crate) wq: KVec<u64>,
     pub(crate) wbuf: KBytes,
+    main_src: KChunks,
+    main_pos: u64,
+    main_on: bool,
+    gl_raw: KBytes,
 }
 
 fn cached_regex<'a>(
@@ -414,6 +418,7 @@ impl State {
             alias: KVec::new_in(budget), call_vids: KVec::new_in(budget), call_vals: KVec::new_in(budget),
             ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, targets: KVec::new_in(budget),
             wq: KVec::new_in(budget), wbuf: KBytes::new_in(budget),
+            main_src: KChunks::new_in(budget), main_pos: 0, main_on: false, gl_raw: KBytes::new_in(budget),
         }
     }
     pub(crate) fn release(&mut self) {
@@ -436,7 +441,8 @@ impl State {
         self.wq.clear(); self.wq.shrink_to_fit();
         while let Some(mut t) = self.targets.pop() { rel_bytes(&mut t); core::mem::forget(t); }
         self.targets.shrink_to_fit();
-        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg, &mut self.wbuf] {
+        self.main_src.clear(); self.main_on = false; self.main_pos = 0;
+        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg, &mut self.wbuf, &mut self.gl_raw] {
             rel_bytes(b);
         }
     }
@@ -468,6 +474,7 @@ impl State {
         self.alias.clear(); self.call_vids.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.synth_next = SYNTH_AID;
         for t in self.targets.as_mut_slice() { t.clear(); }
         self.targets.clear(); self.wq.clear(); self.wbuf.clear();
+        self.main_src.clear(); self.main_pos = 0; self.main_on = false; self.gl_raw.clear();
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
         let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
         for i in 0..prog.var_count as usize {
@@ -745,6 +752,42 @@ impl State {
         (n < u64::from(u32::MAX)).then_some(n as u32)
     }
     fn pop_for_in(&mut self, start: usize, len: usize) { for i in start..start + len { self.free_slot(self.for_in_keys[i]); } self.for_in_keys.truncate(start); }
+    /// Installs one main source: strips a leading BOM and marks the cursor current.
+    pub(crate) fn set_main_source(&mut self, mut chunks: KChunks) {
+        let mut bom = [0u8; 3];
+        if chunks.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { chunks.drain_front(3, |_| {}); }
+        self.main_src = chunks; self.main_pos = 0; self.main_on = true;
+    }
+    /// Pulls the next raw LF record of the current main source into `out`.
+    pub(crate) fn main_next(&mut self, out: &mut KBytes, runner: &mut dyn Runner) -> Res<bool> {
+        if !self.main_on { return Ok(false); }
+        next_line(&self.main_src, &mut self.main_pos, out, runner)
+    }
+    fn do_main_getline(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>) -> Res<f64> {
+        if !self.main_on { return Ok(-1.0); }
+        if !next_line(&self.main_src, &mut self.main_pos, &mut self.gl_raw, runner)? { return Ok(0.0); }
+        self.apply_getline_record(dest, prog, runner, vals)
+    }
+    /// Delivers the record in `gl_raw`: `$0` plus fields for a bare getline, else the variable.
+    fn apply_getline_record(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>) -> Res<f64> {
+        if dest == u32::MAX {
+            self.pin_recs(vals)?;
+            decode_into(&mut self.rec0, self.gl_raw.as_slice())?;
+            check_str(self.rec0.len(), self.limits.max_str, &self.budget)?;
+        } else {
+            decode_into(&mut self.tmp_rec, self.gl_raw.as_slice())?;
+            check_str(self.tmp_rec.len(), self.limits.max_str, &self.budget)?;
+            let key = core::mem::replace(&mut self.tmp_rec, KBytes::new_in(&self.budget));
+            let v = match self.alloc_slot(key.as_slice()) { Ok(id) => Val::Str(id), Err(e) => { self.tmp_rec = key; return Err(e); } };
+            self.tmp_rec = key;
+            let r = self.write_var(prog, dest as usize, v);
+            self.drop_val(v);
+            r?;
+        }
+        if dest == u32::MAX { self.split_fields(prog, &mut |u| runner.work(u))?; }
+        let old = self.vars[VAR_NR]; self.vars[VAR_NR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
+        Ok(1.0)
+    }
     fn print_rec0(&mut self, prog: &Program) -> Res<()> {
         let ors = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_ORS], &mut self.tmp_a)?;
         push_out(&mut self.out, self.rec0.as_slice(), self.limits.max_out)?;
@@ -1347,7 +1390,11 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
         Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncArr(vid, is_inc, is_post), idx_e) }
         Expr::Getline(dest, src) => {
             st.hit(Cov::Getline as u8)?;
-            if src == u32::MAX { return st.push_v(vals, Val::Num(-1.0)); }
+            if src == u32::MAX {
+                let r = st.st.do_main_getline(dest, st.prog, &mut *st.runner, vals);
+                let rc = st.res(r)?;
+                return st.push_v(vals, Val::Num(rc));
+            }
             (Task::GetlineSrc(dest), src)
         }
         Expr::Call(vid, pstart, pcount) => {
@@ -1671,6 +1718,25 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, roo
     st.pop_v(vals)
 }
 
+/// Extracts one raw LF record from `chunks` at `pos` into `out` (LF excluded, CR kept).
+/// Charges one work unit per 256-byte window scanned.
+fn next_line(chunks: &KChunks, pos: &mut u64, out: &mut KBytes, runner: &mut dyn Runner) -> Res<bool> {
+    out.clear();
+    loop {
+        let mut buf = [0u8; 256];
+        let n = chunks.read_at(*pos, &mut buf);
+        if n == 0 { return Ok(!out.is_empty()); }
+        runner.work(1)?;
+        if let Some(i) = buf[..n].iter().position(|&c| c == b'\n') {
+            out.try_extend_from_slice(&buf[..i]).map_err(Fail::Mem)?;
+            *pos += (i + 1) as u64;
+            return Ok(true);
+        }
+        out.try_extend_from_slice(&buf[..n]).map_err(Fail::Mem)?;
+        *pos += n as u64;
+    }
+}
+
 fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
     out.clear();
     if raw.is_ascii() { return out.try_extend_from_slice(raw).map_err(Fail::Mem); }
@@ -1809,14 +1875,15 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
     if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
     if !st.exiting && (!prog.rules.is_empty() || !prog.ends.is_empty()) {
         let empty_stdin: [(&[u8], &[u8]); 1] = [(b"", b"")];
+        let mut rec = KBytes::new_in(budget);
         for &(name, raw) in if sources.is_empty() { empty_stdin.as_slice() } else { sources } {
             st.set_filename(name)?;
-            let (data, mut pos) = (raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw), 0usize);
-            while pos < data.len() {
-                let end = data[pos..].iter().position(|&b| b == b'\n').map_or(data.len(), |i| pos + i);
-                let mut out = st.step_record(prog, &data[pos..end], &mut noop, false)?;
+            let mut chunks = KChunks::new_in(budget);
+            chunks.try_append(raw).map_err(Fail::Mem)?;
+            st.set_main_source(chunks);
+            while st.main_next(&mut rec, &mut noop)? {
+                let mut out = st.step_record(prog, rec.as_slice(), &mut noop, false)?;
                 while matches!(out, RunOut::Yield) { out = st.resume_record(prog, &mut noop, false)?; }
-                pos = if end < data.len() { end + 1 } else { data.len() };
                 if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
                 if st.exiting { break; }
                 if st.next_file { st.next_file = false; break; }
