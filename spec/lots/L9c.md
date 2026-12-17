@@ -449,3 +449,78 @@ any other write failure text is `unverified` (section 9.3) because no probe in t
 through the only writer available. Created pieces carry mode `0o644` (the VFS write default, snapshots
 pin 420). Nothing is written to stdout by a successful `split`. Exit 0 on success.
 
+### 5.4 `tree` (S4)
+
+Usage: `tree [OPTION]... [DIRECTORY]...`. Prints each operand as a root line, its entries in a
+`|-- `/`` `-- `` outline, and one summary line at the end. With no operand the root is `.`.
+
+#### 5.4.1 Word scan (`ref`, cases `l9c-s4/05`, `l9c-s4/09`)
+
+The scan permutes: it walks every word, options act wherever they stand (`tree d -a` lists hidden
+entries), and the first `--` ends it (later words are operands). Short words are bundles scanned letter
+by letter (`-adf` works); a letter that takes a value takes the rest of its word (`-L2`, `-L=2` reads
+`=2`) or the next word. A usage error writes only to stderr and exits 1, before any output:
+
+| Word | Effect |
+|---|---|
+| `-a` | Include hidden entries (names starting with `.`); without it they are neither printed nor counted, and their subtrees are not entered. An explicitly named hidden operand still lists (`tree d/.hd` without `-a`) |
+| `-d` | Directories only: file entries are neither printed nor counted, and the summary drops its file clause |
+| `-f` | Full-path entry labels (section 5.4.3) |
+| `-L LEVEL` | Depth limit by section 5.4.2's reading; missing value: `tree: option requires an argument -- 'L'`, 1 |
+| Any other short letter `X` | `tree: invalid option -- 'X'`, 1, with `X` one UTF-8 scalar (L9b-1 section 4.1 rule 7) |
+| Any other word starting with `--` | `tree: unrecognized option '<word>'`, 1 |
+
+`-L` values are read with JS `parseInt(word, 10)` (`support::parse_js_int`, saturated): decimal digits
+after optional leading whitespace and sign (`2x` → 2, `1.5` → 1, `0x2` → 0, `+2` → 2). When the parse
+finds no digit the limit is 1; when it finds a number the limit is that number (0 and negative limits
+print the root alone). The last `-L` wins.
+
+#### 5.4.2 Walk, order and counts (`ref`, cases `l9c-s4/03` to `l9c-s4/08`, `l9c-s4/10`)
+
+Operands are processed in word order; a missing operand defaults to `.` only when there are no operands
+at all. For each operand, `stat(operand, follow = true)` decides the root kind: a failure (missing,
+dangling link, an operand below a file) records the diagnostic `tree: <operand>: No such file or
+directory` whatever the `Code`, counts nothing, and the walk continues with the next operand. A file
+root (including a symlink to a file) prints the operand as its root line and counts 1 file. A directory
+root (a symlink to a directory is followed and descended, its root line staying the operand as typed)
+prints the operand verbatim as the root line — `d/`, `d/sub/..`, `` (empty operand: the cwd, root line
+empty) — then its entries recursively:
+
+- Entries of a directory come from `read_dir(path, plus = false)` on the followed path, filtered by the
+  hidden rule, then sorted by the name order below. Directory entries are descended (subject to `-L` and
+  `-d`'s file filter); every other entry kind — regular file, symlink to a file or directory, dangling
+  link — is a leaf counted as a file and never descended. The walk never follows a link below a root, so
+  link loops cannot occur.
+- Depth: the root is level 0; its entries are level 1. An entry at a level above the `-L` limit is
+  neither printed nor counted, and a directory at the limit is not descended. With no `-L`, no limit.
+- **Name order.** Entries sort by this comparator on their raw name bytes, decoded as UTF-8 scalars (an
+  invalid byte is a punctuation-class scalar of its byte value, `unverified`): primary key per scalar is
+  (rank, folded value) — rank 0 for a scalar that is not a letter or ASCII digit, rank 1 for an ASCII
+  digit (value the digit), rank 2 for a letter (value: ASCII letters lower-cased; Latin-1 supplement
+  letters folded to their base letter — `À-Å`→`a`, `È-Ë`→`e`, `Ì-Ï`→`i`, `Ò-Ö`→`o`, `Ù-Ü`→`u`,
+  `Ý`/`ÿ`→`y`, `Ñ`→`n`, `Ç`→`c`, and their lower-case forms likewise; any other scalar lower-cased by
+  `char::to_lowercase`, first scalar of the mapping). Scalars compare rank first, then value; a strict
+  prefix sorts first. On a primary tie, compare per-scalar ranks: ASCII lower-case, digit or
+  punctuation 0; ASCII upper-case 1; non-ASCII 2; then the raw name bytes. Case `l9c-s4/07` pins `_u`
+  before `10`, `Ä.txt` before `a2.txt`, the `ab/aB/Ab/AB` order and `z.txt` before `Z.txt`. Scripts
+  beyond Latin-1 (their foldings, ligatures such as `ﬀ`) are `unverified` (section 9.3).
+- **Counts.** One directory count and one file count accumulate over the whole invocation (all operands,
+  after the `-L`/`-d`/hidden filters; roots that are directories do not themselves count, file roots
+  count 1 file). The summary is `\n<count>` + ` directory`/` directories` + (`, <count> file`/
+  ` files` unless `-d`) + `\n`, always printed once at the end — even when every operand failed (then it
+  is `\n0 directories, 0 files\n`) — with singular exactly for 1. Diagnostics go to stderr after the
+  stdout, in operand order. Exit is 1 when any operand failed, else 0. Traversal bounds and work follow
+  section 4.3, judged with the whole output withheld: the frame renders the whole stdout (roots, outlines,
+  summary) before its first write, so a bound failure writes nothing.
+- Glyphs: a non-last entry is `|-- <label>`, the last is `` `-- <label> ``; the child prefix is `|   `
+  under a non-last entry and four spaces under a last one. Root lines carry no glyph.
+
+#### 5.4.3 Full paths (`-f`, `ref`, case `l9c-s4/06`)
+
+With `-f`, an entry label is the resolved operand path joined with the entry's path below the root:
+the base is `ctx.vfs().resolve(cwd, operand)` (lexical absolutisation, the final component's link not
+followed — a symlink root's children read `/home/user/dirlink/a.txt`, case `l9c-s4/08`), then `/` plus
+the slash-joined entry names from the root down. The root line itself stays the operand as typed, and a
+file root prints the operand as typed (never the resolved path). Without `-f`, labels are entry names
+only.
+
