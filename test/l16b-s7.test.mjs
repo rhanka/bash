@@ -15,7 +15,7 @@ const state = (inst, fetchHandler) => ({
   holder: { attachNow: () => inst }, limits: profileLimits("contain"), headroom: 32 << 20, fetchHandler,
 });
 
-function kernel(network, handler) {
+function kernel(network, handler, fuel) {
   const inst = new Instance(module, internal());
   const { engine } = inst;
   engine.configure(256n << 20n);
@@ -24,6 +24,10 @@ function kernel(network, handler) {
     limits: { profile: "contain", overrides: [] }, grants: { network }, customCommands: [],
     env: [], defaultLayout: false, trace: false, coverage: false,
   });
+  if (fuel) {
+    const run = engine.Fiber.prototype.run;
+    engine.Fiber.prototype.run = function () { return run.call(this, fuel); };
+  }
   const B = { ...state(inst, handler), shell };
   return (script = "__fetch " + url, signal) => runAsync(execLoop(B, script, options(signal)));
 }
@@ -85,7 +89,7 @@ function exchange(handler, upload = new Uint8Array(), signal) {
   const inst = { engine: { Fiber: { spawn: () => fiber } }, call: (fn) => fn(), check() {}, onPoison() {} };
   const B = state(inst, handler);
   const loop = execLoop(B, "", options(signal));
-  return { B, val, reads, pushes, resumes, loop, run: () => runAsync(loop) };
+  return { B, val, reads, pushes, resumes, loop, fiber, run: () => runAsync(loop) };
 }
 
 test("binary transfers use fd 0 and Body in at most 1 MiB chunks and resume once", async () => {
@@ -172,4 +176,33 @@ test("missing upload, inherited handler and synchronous execution fail before di
   assert.equal(inherited.resumes[0][1].tag, "denied");
   assert.throws(() => runSync(exchange(handler).loop), { name: "AsyncCapabilityError" });
   assert.equal(calls, 0);
+});
+
+test("one fuel unit still makes progress through consecutive WIT suspensions", async () => {
+  let count = 0;
+  const run = kernel(true, async () => reply(enc(String(++count))), 1n);
+  const result = await run(`__fetch ${url}\n__fetch ${url}\n__stdin`);
+  assert.equal(result.stdout, "200\n1200\n2unrelated");
+  assert.equal(count, 2);
+});
+
+test("deadline detaches a stalled handler without resuming", async () => {
+  const x = exchange(() => new Promise(() => {}));
+  x.B.limits.maxExecutionTimeMs = 20;
+  x.B.limits.maxExtensionCleanupTimeMs = 1;
+  assert.equal((await x.run()).exitCode, 124);
+  assert.deepEqual([x.pushes, x.resumes], [[], []]);
+});
+
+test("abort between chunks cancels the fiber without publishing a partial response", async () => {
+  const controller = new AbortController();
+  const x = exchange(() => reply(new Uint8Array(CHUNK + 1)), undefined, controller.signal);
+  const push = x.fiber.pushCallData;
+  x.fiber.pushCallData = (...args) => {
+    push(...args);
+    controller.abort();
+  };
+  assert.equal((await x.run()).exitCode, 124);
+  assert.equal(x.pushes.length, 1);
+  assert.deepEqual(x.resumes, []);
 });
