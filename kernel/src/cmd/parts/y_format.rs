@@ -125,3 +125,108 @@ impl Doc<'_> {
         json::build(self.values.budget(), |parts| parts.bytes(detail))
     }
 }
+
+type Loc = (usize, usize);
+
+#[derive(Default)]
+pub(crate) struct Scanner {
+    help_at: usize,
+    arg: usize,
+    short: usize,
+    positional: bool,
+    filter: Option<Loc>,
+    file: Option<Loc>,
+    input: Option<Format>,
+    output: Format,
+    indent: Option<u8>,
+    // Location of the original argument and digit offset, for long runs of zeros.
+    digits: Option<(Loc, usize)>,
+    flags: Flags,
+    prefix: Option<Loc>,
+    content: Option<Loc>,
+    delimiter: Option<Loc>,
+}
+
+pub(crate) enum Scan<'a> {
+    Yield,
+    Help,
+    Ready(Options<'a>),
+    /// Status and borrowed stderr fragments for the command frame.
+    Error(i32, [&'a [u8]; 3]),
+}
+
+impl Scanner {
+    fn finish<'a>(&self, args: &'a [KBytes]) -> Scan<'a> {
+        let at = |loc| support::slice_loc(args, Some(loc));
+        let file = self.file.map(at);
+        if self.flags.inplace && file.is_none() {
+            return Scan::Error(1, [b"yq: -i/--inplace requires a file argument\n", b"", b""]);
+        }
+        Scan::Ready(Options {
+            input: self.input.unwrap_or_else(|| Format::infer(file.unwrap_or_default())),
+            output: self.output,
+            indent: self.indent.unwrap_or(2),
+            flags: self.flags,
+            xml_attribute_prefix: self.prefix.map(at).unwrap_or(b"+@"),
+            xml_content_name: self.content.map(at).unwrap_or(b"+content"),
+            csv_delimiter: self.delimiter.map(at),
+            csv_header: true,
+            filter: self.filter.map(at).unwrap_or(b"."),
+            file,
+        })
+    }
+
+    fn switch(&mut self, key: &[u8]) -> bool {
+        let slot = match key {
+            b"i" | b"--inplace" => &mut self.flags.inplace,
+            b"r" | b"--raw-output" => &mut self.flags.raw,
+            b"c" | b"--compact" => &mut self.flags.compact,
+            b"e" | b"--exit-status" => &mut self.flags.exit_status,
+            b"s" | b"--slurp" => &mut self.flags.slurp,
+            b"n" | b"--null-input" => &mut self.flags.null_input,
+            b"j" | b"--join-output" => &mut self.flags.join,
+            b"f" | b"--front-matter" => &mut self.flags.front_matter,
+            b"P" | b"--prettyPrint" => &mut self.flags.pretty,
+            b"--csv-header" => return true,
+            _ => return false,
+        };
+        *slot = true;
+        true
+    }
+
+    fn value<'a>(&mut self, word: &'a [u8], key: &[u8], loc: Loc, args: &'a [KBytes]) -> Option<Scan<'a>> {
+        let raw = args.get(loc.0).and_then(|arg| arg.get(loc.1..)).unwrap_or(b"undefined");
+        match key {
+            b"p" | b"--input-format" => match Format::parse(raw) {
+                Some(format) => self.input = Some(format),
+                None => return Some(Scan::Error(1, [b"yq: invalid option -- 'p ", raw, b"'\n"])),
+            },
+            b"o" | b"--output-format" => match Format::parse(raw) {
+                Some(format) => self.output = format,
+                None => return Some(Scan::Error(1, [b"yq: invalid option -- 'o ", raw, b"'\n"])),
+            },
+            b"I" | b"--indent" => self.digits = Some((loc, 0)),
+            b"--xml-attribute-prefix" => self.prefix = Some(loc),
+            b"--xml-content-name" => self.content = Some(loc),
+            b"--csv-delimiter" => self.delimiter = Some(loc),
+            _ => return Some(Scan::Error(1, [b"yq: unrecognized option '", word, b"'\n"])),
+        }
+        None
+    }
+
+    fn indent_step<'a>(&mut self, args: &'a [KBytes], loc: Loc, pos: usize) -> Option<Scan<'a>> {
+        let raw = args.get(loc.0).and_then(|arg| arg.get(loc.1..)).unwrap_or(b"undefined");
+        let invalid = || Scan::Error(2, [b"yq: invalid indent '", raw, b"' (expected integer 0..32)\n"]);
+        let tail = raw.get(pos..).unwrap_or_default();
+        // Only two significant digits can fit. Leave those for the final chunk.
+        if tail.len() > BYTE_CHUNK {
+            if tail.iter().take(BYTE_CHUNK - 2).any(|&b| b != b'0') { return Some(invalid()); }
+            self.digits = Some((loc, pos + (BYTE_CHUNK - 2)));
+        } else {
+            let Some(n @ 0..=32) = crate::util::parse_u64(tail) else { return Some(invalid()) };
+            self.indent = Some(n as u8);
+            self.digits = None;
+        }
+        None
+    }
+}
