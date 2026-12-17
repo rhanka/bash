@@ -140,3 +140,89 @@ fn cancellation_and_memory_failure_release_charges() -> Check {
     }
     Ok(())
 }
+
+use bz_bits::{fold_crc, BitWriter, Crc, SymbolMap};
+
+fn fields(w: &mut BitWriter, pairs: &[(u32, u8)]) -> Check {
+    for &(value, width) in pairs {
+        w.put(value, width).map_err(|_| Invalid)?;
+    }
+    Ok(())
+}
+
+// Ascending distinct bytes have primary row zero and last column
+// [largest, smallest, ..., second largest]. Use deliberately different code
+// widths in the second group to expose a switch before or after symbol 51.
+fn stream(blocks: &[&[u8]]) -> Result<KBytes, Error> {
+    let mut w = BitWriter::new(&budget(4096)?, 4096);
+    fields(&mut w, &[(0x425a_6831, 32)])?;
+    let mut combined = 0;
+    for &plain in blocks {
+        let mut map = SymbolMap::default();
+        let mut crc = Crc::new();
+        for &byte in plain {
+            map.include(byte);
+            crc.update(byte);
+        }
+        let checksum = crc.finish();
+        combined = fold_crc(combined, checksum);
+        fields(
+            &mut w,
+            &[(0x3141, 16), (0x5926_5359, 32), (checksum, 32), (0, 25)],
+        )?;
+        map.put(&mut w).map_err(|_| Invalid)?;
+        let n = plain.len() as u32;
+        fields(&mut w, &[(2, 3), (1 + n / 50, 15), (0, 1)])?;
+        if n == 50 {
+            fields(&mut w, &[(2, 2)])?;
+        }
+        for width in [6, 7] {
+            fields(&mut w, &[(width, 5)])?;
+            for _ in 0..n + 2 {
+                fields(&mut w, &[(0, 1)])?;
+            }
+        }
+        fields(&mut w, &[(if n == 1 { 0 } else { n }, 6)])?;
+        for rank in 1..n {
+            fields(&mut w, &[(rank + 1, 6)])?;
+        }
+        fields(&mut w, &[(n + 1, if n == 50 { 7 } else { 6 })])?;
+    }
+    fields(&mut w, &[(0x1772, 16), (0x4538_5090, 32), (combined, 32)])?;
+    w.finish().map_err(|_| Invalid)?;
+    w.into_bytes().ok_or(Invalid)
+}
+
+#[test]
+fn case_30_member_bytes_and_incomplete_archive() -> Check {
+    let snap = include_str!("../../test/cases/l16a1-s11/30-bzip-read.snap.json");
+    let mut steps = snap.split("\"stdout\": \"").skip(1);
+    for byte in [b'A', b'X'] {
+        let stdout = steps
+            .next()
+            .and_then(|s| s.split_once('"'))
+            .ok_or(Invalid)?
+            .0;
+        if decode(&stream(&[&[byte]])?, 1, 1)?.as_slice() != stdout.as_bytes() {
+            return Err(Invalid);
+        }
+    }
+    if !matches!(decode(b"BZh9", 0, 1), Err(Invalid)) {
+        return Err(Invalid);
+    }
+    Ok(())
+}
+
+#[test]
+fn switch_at_fifty_and_fold_unaligned_binary_blocks() -> Check {
+    let bytes: Vec<_> = (0..50).collect();
+    let data = stream(&[b"A", &bytes, b"\xff"])?;
+    let expected = [b"A".as_slice(), &bytes, b"\xff"].concat();
+    if decode(&data, 52, 1)?.as_slice() != expected
+        || !matches!(decode(&data, 51, 1), Err(Error::Limit))
+        || !decode(&stream(&[])?, 0, 1)?.is_empty()
+    {
+        return Err(Invalid);
+    }
+    Ok(())
+}
