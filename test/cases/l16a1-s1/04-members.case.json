@@ -1,0 +1,1 @@
+{"id":"l16a1-s1/04-members","title":"04 members","env":{"TZ":"UTC"},"files":{"/f.gz":{"base64":"H4sIAAAAAAAAA0tMSgYAwkEkNQMAAAAfiwgAAAAAAAQDAQUA+v9TVE9SRceaAwgFAAAA"}},"steps":[{"replaceEnv":true,"script":"zcat f.gz"}]}
