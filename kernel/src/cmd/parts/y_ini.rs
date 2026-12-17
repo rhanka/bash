@@ -134,3 +134,119 @@ impl Field {
         Ok(doc.values.try_text(buf, units)?)
     }
 }
+
+#[derive(Clone, Copy)]
+enum Part {
+    Section,
+    Key(bool),
+    Value(TextId, bool),
+}
+
+pub(crate) struct IniReader {
+    at: usize,
+    row: Row,
+    root: Option<ObjectId>,
+    group: Option<ObjectId>,
+    depth: u64,
+    pending: Option<Part>,
+    field: Field,
+    buf: KBytes,
+}
+
+impl IniReader {
+    pub(crate) fn new(doc: &Doc<'_>) -> Self {
+        Self {
+            at: 0, row: Row::default(), root: None, group: None, depth: 1,
+            pending: None, field: Field::default(), buf: KBytes::new_in(doc.values.budget()),
+        }
+    }
+
+    fn begin(&mut self, input: &[u8], doc: &mut Doc<'_>) -> Result<()> {
+        let mut key = self.row.key;
+        let bytes = key.bytes(input);
+        if bytes.is_empty() { self.row = Row::default(); return Ok(()); }
+        if self.root.is_none() {
+            doc.meter.depth(1)?;
+            self.root = Some(doc.values.try_object()?);
+            self.group = self.root;
+        }
+        self.pending = Some(if self.row.value.is_none() && bytes.starts_with(b"[") && bytes.ends_with(b"]") {
+            key.at += 1;
+            key.end -= 1;
+            self.group = self.root;
+            self.depth = 1;
+            Part::Section
+        } else {
+            let array = bytes.ends_with(b"[]");
+            if array { key.end -= 2; }
+            Part::Key(array)
+        });
+        self.field = Field::new(key, input);
+        Ok(())
+    }
+
+    fn assign(&self, doc: &mut Doc<'_>, key: TextId, array: bool, value: Value) -> Result<()> {
+        let group = self.group.ok_or(MemError::Overflow)?;
+        if array {
+            doc.meter.depth(self.depth + 1)?;
+            let id = match doc.values.object_get(group, key) {
+                Some(Value::Array(id)) => id,
+                _ => {
+                    doc.meter.member(false, doc.values.object_len(group))?;
+                    let id = doc.values.try_array()?;
+                    doc.values.try_set(group, key, Value::Array(id))?;
+                    id
+                }
+            };
+            doc.meter.member(true, doc.values.array(id).len())?;
+            doc.values.try_push(id, value)?;
+        } else {
+            doc.meter.member(false, doc.values.object_len(group))?;
+            doc.values.try_set(group, key, value)?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, part: Part, last: bool, input: &[u8], doc: &mut Doc<'_>) -> Result<()> {
+        match part {
+            Part::Section => {
+                let group = self.group.ok_or(MemError::Overflow)?;
+                self.depth += 1;
+                doc.meter.depth(self.depth)?;
+                let key = self.field.intern(&self.buf, doc)?;
+                self.group = Some(match doc.values.object_get(group, key) {
+                    Some(Value::Object(id)) => id,
+                    _ => {
+                        doc.meter.member(false, doc.values.object_len(group))?;
+                        let id = doc.values.try_object()?;
+                        doc.values.try_set(group, key, Value::Object(id))?;
+                        id
+                    }
+                });
+                self.field.units = 0;
+                if !last { return Ok(()); }
+            }
+            Part::Key(array) => {
+                let key = self.field.intern(&self.buf, doc)?;
+                if let Some(span) = self.row.value {
+                    self.field = Field::new(span, input);
+                    self.pending = Some(Part::Value(key, array));
+                    return Ok(());
+                }
+                self.assign(doc, key, array, Value::Bool(true))?;
+            }
+            Part::Value(key, array) => {
+                let value = match self.buf.as_slice() {
+                    b"true" => Value::Bool(true),
+                    b"false" => Value::Bool(false),
+                    b"null" => Value::Null,
+                    _ => Value::Text(self.field.intern(&self.buf, doc)?),
+                };
+                self.assign(doc, key, array, value)?;
+            }
+        }
+        self.pending = None;
+        self.row = Row::default();
+        Ok(())
+    }
+}
