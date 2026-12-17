@@ -336,3 +336,101 @@ impl YamlReader {
         Ok(())
     }
 }
+
+impl YamlReader {
+    // Y2 returns a bare Value. In documents with references we need each
+    // edge for Y8's expanded weight, so keep the brackets on our own stack
+    // and let Y2 decode each scalar. Other documents go straight to Flow.
+    fn probe(&mut self, input: &[u8], doc: &mut Doc<'_>) -> Read<()> {
+        let end = self.at.saturating_add(BYTE_CHUNK).min(input.len());
+        let chunk = input.get(self.at..end).ok_or(MemError::Overflow)?;
+        self.links = chunk.iter().any(|b| matches!(b, b'&' | b'*'));
+        self.at = end;
+        if self.links || end == input.len() {
+            if doc.options.flags.slurp {
+                doc.meter.depth(1)?;
+                self.stream = Some(doc.values.try_array()?);
+            }
+            self.at = usize::from(input.starts_with(b"\xef\xbb\xbf")) * 3;
+            self.line = self.at;
+            self.phase = Phase::Gap(Gap::Line);
+        }
+        Ok(())
+    }
+
+    fn delimit(&mut self, input: &[u8], doc: &Doc<'_>) {
+        for _ in 0..BYTE_CHUNK {
+            match input.get(self.at) {
+                None | Some(b',' | b']' | b'}' | b'\r' | b'\n') => {
+                    let token = Flow::new(self.start, self.depth(), doc.values.budget());
+                    self.phase = Phase::Token(token, self.at);
+                    break;
+                }
+                _ => self.at += 1,
+            }
+        }
+    }
+
+    fn punctuation(&mut self, b: Option<u8>, gap: Gap, doc: &mut Doc<'_>) -> Read<bool> {
+        let top = self.frames.last().ok_or(MemError::Overflow)?;
+        let list = top.list();
+        let close = if list { b']' } else { b'}' };
+        if b.is_none() || (matches!(b, Some(b']' | b'}')) && b != Some(close)) {
+            self.error(if list { b"Flow sequence must end with a ]" } else { b"Flow map must end with a }" }, self.at);
+        } else if top.pending && (b == Some(close) || b == Some(b',')) {
+            self.attach(Node::new(Value::Null), doc)?;
+            self.after();
+        } else if b == Some(close) {
+            self.close(doc)?;
+            self.at += 1;
+            self.after();
+        } else if b == Some(b',') && gap == Gap::Comma {
+            self.at += 1;
+            self.phase = Phase::Gap(Gap::Item);
+        } else if gap == Gap::Comma || b == Some(b',') {
+            self.error(b"Missing flow collection item or separator", self.at);
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn gap(&mut self, input: &[u8], gap: Gap, doc: &mut Doc<'_>) -> Read<()> {
+        let Some(gap) = self.skip(input, gap) else { return Ok(()) };
+        let rest = input.get(self.at..).ok_or(MemError::Overflow)?;
+        let b = rest.first().copied();
+        let flow = self.frames.last().is_some_and(|f| f.flow);
+        if flow {
+            if self.punctuation(b, gap, doc)? { return Ok(()); }
+        } else if gap == Gap::Line || rest.is_empty() {
+            if !self.line(rest, doc)? { return Ok(()); }
+        } else if gap == Gap::After {
+            self.error(b"Unexpected token at node end", self.at);
+            return Ok(());
+        }
+        self.start = self.at;
+        let key = self.frames.last().is_some_and(|f| !f.list() && !f.pending);
+        match b {
+            Some(b'-') if !flow && separated(rest, b"-") => self.dash(doc)?,
+            Some(b'&' | b'*' | b'|' | b'>' | b'[' | b'{') if key =>
+                self.error(b"Expected a scalar key", self.at),
+            Some(b'&' | b'*') => {
+                self.phase = Phase::Name(b == Some(b'*'), 0);
+                self.at += 1;
+            }
+            Some(b'[' | b'{') if self.links => {
+                self.open(b == Some(b'['), true, doc)?;
+                self.phase = Phase::Gap(Gap::Item);
+                self.at += 1;
+            }
+            Some(b'|' | b'>') if !flow => {
+                let len = rest.iter().take(4).take_while(|b| !b.is_ascii_whitespace()).count();
+                self.phase = Phase::Header(self.at + len);
+                self.at += len;
+            }
+            _ if flow && !matches!(b, Some(b'\'' | b'"')) => self.phase = Phase::Delimit,
+            _ => self.phase = Phase::Token(Flow::new(self.at, self.depth(), doc.values.budget()), input.len()),
+        }
+        Ok(())
+    }
+}
