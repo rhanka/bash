@@ -51,6 +51,8 @@ struct Scan {
     control: bool,
     first_content: Option<u8>,
     content_end: usize,
+    trim_end: usize,
+    separator: bool,
     line_start: usize,
     keep: bool,
     extra: usize,
@@ -75,7 +77,19 @@ impl Scan {
             let i = self.at;
             let Some(&b) = bytes.get(i) else { break };
             if b != b'\n' { self.first_content.get_or_insert(b); }
-            if !matches!(b, b' ' | b'\t' | b'\n') { self.content_end = i + 1; }
+            if !matches!(b, b' ' | b'\t' | b'\n') {
+                self.content_end = i + 1;
+                // YAML style uses ASCII blanks. The command trims ECMAScript
+                // whitespace after rendering, including a trailing BOM.
+                if b.is_ascii() {
+                    self.trim_end = i + 1;
+                } else if b >= 0xc0 {
+                    let (cp, len) = scalar(bytes, i);
+                    if cp != 0xfeff && !char::from_u32(cp).is_some_and(char::is_whitespace) {
+                        self.trim_end = i + len;
+                    }
+                }
+            }
             if i == self.line_start && (root || key) {
                 let line = bytes.get(i..).unwrap_or_default();
                 self.marker |= line.starts_with(b"---") || line.starts_with(b"...")
@@ -161,7 +175,7 @@ impl Payload {
         else if scan.keep { put(out, meter, b"+")?; }
         // The command trims the document tail, including blank lines, before
         // appending its record separator. Never stage these bytes against the cap.
-        let end = if last { scan.content_end } else { body.unwrap_or(bytes).len() };
+        let end = if last { scan.trim_end } else { body.unwrap_or(bytes).len() };
         if !last || end != 0 { put(out, meter, b"\n")?; }
         Ok(Self { id, at: 0, pad, end, style: Style::Literal, fold: false, low: None, used: None })
     }
@@ -346,10 +360,29 @@ impl YamlWriter {
         } else if let Some((id, scan)) = &mut self.scan {
             let key = matches!(self.phase, Phase::Colon(..));
             let bytes = doc.values.text(*id);
-            if let Some(style) = scan.step(bytes, key, self.walk.is_root(), meter)? {
+            let root = self.walk.is_root();
+            if let Some(style) = scan.step(bytes, key, root, meter)? {
+                let last = !key && self.remaining == 0;
+                let end = if last && matches!(style, Style::Plain) { scan.trim_end } else { bytes.len() };
+                if end == 0 && matches!(style, Style::Plain) {
+                    self.scan = None;
+                    if root { self.phase = Phase::Done; }
+                    return Ok(());
+                }
+                // Delay the separator until we know it survives document trimming.
+                if scan.separator {
+                    scan.separator = false;
+                    if self.key_prefix.is_some_and(|n| n > PREFIX)
+                        && doc.values.units(*id) > (LINE - 1).saturating_sub(self.column) {
+                        self.key_prefix = None;
+                        put(out, meter, b"\n")?;
+                        self.pad = self.column;
+                        return Ok(());
+                    }
+                    put(out, meter, b" ")?;
+                }
                 match style {
                     Style::Literal => {
-                        let last = self.remaining == 0;
                         let pad = if scan.marker { 2 } else { self.column };
                         let literal = Payload::literal(*id, bytes, pad, scan, last, meter, out)?;
                         if !last || literal.end != 0 { self.pad = literal.pad; }
@@ -372,7 +405,7 @@ impl YamlWriter {
                         let fold = !key && length >= 40;
                         let wrap = !key && length + self.column > LINE + 1;
                         self.payload = Some(Payload { id: *id, style, at: 0, pad: self.column,
-                            end: bytes.len(), fold, low: None, used: wrap.then_some(prefix.min(PREFIX) + 1) });
+                            end, fold, low: None, used: wrap.then_some(prefix.min(PREFIX) + 1) });
                     }
                 }
                 self.scan = None;
@@ -403,7 +436,7 @@ impl YamlWriter {
             Value::Bool(false) => put(out, meter, b"false"),
             Value::Num(n) => number(n, out, meter, &mut self.number),
             Value::Text(id) => {
-                self.scan = Some((id, Scan::default()));
+                self.scan = Some((id, Scan { separator: !self.walk.is_root(), ..Scan::default() }));
                 Ok(())
             }
             Value::Array(id) if doc.values.array(id).is_empty() => put(out, meter, b"[]"),
@@ -455,13 +488,13 @@ impl YamlWriter {
                 self.phase = Phase::Colon(value);
             }
             Phase::Member(None, value) => {
-                put(out, doc.meter, b"- ")?;
+                put(out, doc.meter, if matches!(value, Value::Text(_)) { b"-" } else { b"- " })?;
                 self.phase = Phase::Open(value);
             }
             Phase::Colon(value) => {
-                let wide = self.key_prefix.is_some_and(|n| n > PREFIX)
-                    && matches!(value, Value::Text(id) if doc.values.units(id) > (LINE - 1).saturating_sub(self.column));
-                if wide || block(value, doc.values) {
+                if matches!(value, Value::Text(_)) {
+                    put(out, doc.meter, b":")?;
+                } else if block(value, doc.values) {
                     self.key_prefix = None;
                     put(out, doc.meter, b":\n")?;
                     self.pad = self.column;
@@ -568,7 +601,7 @@ mod tests {
         let mut csv = Csv::new(&limits);
         let inputs = steps(case, &mut values, &mut meter)?;
         let expected = steps(snap, &mut values, &mut meter)?;
-        if inputs.len() != 6 || expected.len() != 6 { return Err("step count"); }
+        if inputs.is_empty() || inputs.len() != expected.len() { return Err("step count"); }
         for (step, snap) in inputs.into_iter().zip(expected) {
             let script = text(step, b"script", &mut values)?;
             let args = script.split(|&b| b == b' ').skip(1)
@@ -627,6 +660,21 @@ mod tests {
             include_bytes!("../../../../test/cases/l15b1-s4/08b-render-regressions.snap.json"))
     }
 
+    #[test]
+    fn document_tail_08c() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s4/08c-document-tail.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s4/08c-document-tail.snap.json"))
+    }
+
+    #[test]
+    fn trimmed_bytes_do_not_consume_output_capacity() -> Test {
+        let tail = "\u{feff}".repeat(BYTE_CHUNK);
+        check(["\"", &tail, "\""].concat().as_bytes(), b"")?;
+        check([r#"{""#, &"k".repeat(65), r#"":""#, &tail, r#""}"#].concat().as_bytes(),
+            [&"k".repeat(65), ":\n"].concat().as_bytes())?;
+        check([r#"["x\n"#, &tail, r#"\n"]"#].concat().as_bytes(), b"- |\n  x\n")
+    }
+
     fn check(src: &[u8], expected: &[u8]) -> Test {
         check_at(2, src, expected)
     }
@@ -649,6 +697,7 @@ mod tests {
             let mut meter = Meter::new(caps, &budget);
             let mut doc = Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv };
             if short {
+                if expected.is_empty() { break; }
                 if !matches!(render(root, &mut doc, &mut out),
                     Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxOutputSize", .. })))
                     || out.len() > caps.output {
@@ -714,7 +763,7 @@ mod tests {
         check(br#"["x\n\ty\n","\tx\ny\n"," \t x\n","\t\n","a\nb\tc\nd\n"]"#,
             b"- |\n  x\n  \ty\n- |\n  \tx\n  y\n- |2\n   \t x\n- |+\n  \t\n- |\n  a\n  b\tc\n  d\n")?;
         check(br#"["\u0080","a\u0085\nb\n","\u009f","\u00a0"]"#,
-            b"- \"\xc2\x80\"\n- \"a\xc2\x85\\nb\\n\"\n- \"\xc2\x9f\"\n- \xc2\xa0\n")
+            b"- \"\xc2\x80\"\n- \"a\xc2\x85\\nb\\n\"\n- \"\xc2\x9f\"\n-\n")
     }
 
     #[test]
