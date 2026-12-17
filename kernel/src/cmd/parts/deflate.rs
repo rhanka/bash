@@ -93,3 +93,111 @@ impl Trees {
         Ok(false)
     }
 }
+
+fn match_codes(length: u16, distance: u16) -> Result<(Code, Code), Error> {
+    Ok((
+        def_bits::length(length).ok_or(Field)?,
+        def_bits::distance(distance).ok_or(Field)?,
+    ))
+}
+
+fn put_symbol(out: &mut Bits, symbol: u16, widths: &[u8], codes: &[u16]) -> Result<(), Error> {
+    let i = usize::from(symbol);
+    out.put_code(*codes.get(i).ok_or(Field)?, *widths.get(i).ok_or(Field)?)
+}
+
+impl Trees {
+    // The alphabet pass is bounded by 286 + 30 symbols regardless of input.
+    fn header(&self, out: &mut Bits, last: bool) -> Result<(), Error> {
+        out.put(4 | u32::from(last), 3)?;
+        out.put(self.nl.checked_sub(257).ok_or(Field)? as u32, 5)?;
+        out.put(self.nd.checked_sub(1).ok_or(Field)? as u32, 5)?;
+        out.put(self.used.checked_sub(4).ok_or(Field)? as u32, 4)?;
+        for &width in self.wire.iter().take(self.used) {
+            out.put(u32::from(width), 3)?;
+        }
+        for run in self.runs().ok_or(Field)? {
+            put_symbol(out, u16::from(run.symbol), &self.len, &self.len_codes)?;
+            out.put(u32::from(run.extra), run.bits)?;
+        }
+        Ok(())
+    }
+
+    fn token(&self, out: &mut Bits, token: Token) -> Result<(), Error> {
+        match token {
+            Token::Literal(byte) => put_symbol(out, u16::from(byte), &self.lit, &self.lit_codes),
+            Token::Match { length, distance } => {
+                let (l, d) = match_codes(length, distance)?;
+                put_symbol(out, l.symbol, &self.lit, &self.lit_codes)?;
+                out.put(u32::from(l.extra), l.width)?;
+                put_symbol(out, d.symbol, &self.dist, &self.dist_codes)?;
+                out.put(u32::from(d.extra), d.width)
+            }
+        }
+    }
+}
+
+struct Cost {
+    fixed: usize,
+    dynamic: usize,
+}
+
+enum Kind {
+    Stored,
+    Fixed,
+    Dynamic,
+}
+
+impl Cost {
+    // Include BFINAL, BTYPE, the dynamic tables and end-of-block up front.
+    fn new(t: &Trees) -> Result<Self, Error> {
+        let mut dynamic = 3 + 14 + 3 * t.used + usize::from(*t.lit.get(256).ok_or(Field)?);
+        for run in t.runs().ok_or(Field)? {
+            dynamic += usize::from(*t.len.get(usize::from(run.symbol)).ok_or(Field)? + run.bits);
+        }
+        Ok(Self {
+            fixed: 3 + usize::from(def_bits::fixed_code(256).ok_or(Field)?.1),
+            dynamic,
+        })
+    }
+
+    // Each block spans at most 65535 bytes, so even the worst case fits u32.
+    fn add(&mut self, t: &Trees, token: Token) -> Result<(), Error> {
+        let symbol = match token {
+            Token::Literal(byte) => u16::from(byte),
+            Token::Match { length, distance } => {
+                let (l, d) = match_codes(length, distance)?;
+                let extra = usize::from(l.width + d.width);
+                self.fixed += extra + 5;
+                self.dynamic +=
+                    extra + usize::from(*t.dist.get(usize::from(d.symbol)).ok_or(Field)?);
+                l.symbol
+            }
+        };
+        self.fixed += usize::from(def_bits::fixed_code(symbol).ok_or(Field)?.1);
+        self.dynamic += usize::from(*t.lit.get(usize::from(symbol)).ok_or(Field)?);
+        Ok(())
+    }
+
+    fn choose(&self, offset: u8, bytes: usize, last: bool) -> Kind {
+        let start = usize::from(offset);
+        let end = |bits| {
+            let n: usize = start + bits;
+            if last {
+                n.next_multiple_of(8)
+            } else {
+                n
+            }
+        };
+        let fixed = end(self.fixed);
+        let dynamic = end(self.dynamic);
+        let stored = (start + 3).next_multiple_of(8) + 32 + bytes * 8;
+        if stored <= fixed.min(dynamic) {
+            Kind::Stored
+        } else if fixed <= dynamic {
+            Kind::Fixed
+        } else {
+            Kind::Dynamic
+        }
+    }
+}
