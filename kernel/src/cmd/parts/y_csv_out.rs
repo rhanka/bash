@@ -336,16 +336,33 @@ mod tests {
 
     #[test]
     fn recorded_csv_results() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b3-s3/05-csv-out.case.json"),
+            include_bytes!("../../../../test/cases/l15b3-s3/05-csv-out.snap.json"), 5)
+    }
+
+    #[test]
+    fn recorded_csv_fields() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b3-s3/07-csv-fields.case.json"),
+            include_bytes!("../../../../test/cases/l15b3-s3/07-csv-fields.snap.json"), 19)
+    }
+
+    fn replay(case: &[u8], snapshot: &[u8], count: usize) -> Test {
         let b = budget()?;
         let mut values = Values::new_in(&b);
-        let inputs = steps(include_bytes!("../../../../test/cases/l15b3-s3/05-csv-out.case.json"), &mut values)?;
-        let expected = steps(include_bytes!("../../../../test/cases/l15b3-s3/05-csv-out.snap.json"), &mut values)?;
-        if inputs.len() != 5 || expected.len() != 5 { return Err("probe count"); }
+        let inputs = steps(case, &mut values)?;
+        let expected = steps(snapshot, &mut values)?;
+        if inputs.len() != count || expected.len() != count { return Err("probe count"); }
         for (step, snap) in inputs.into_iter().zip(expected) {
-            if text(&mut values, step, b"script")? != b"yq -p json -o csv ." { return Err("script"); }
+            let args: &[&[u8]] = match text(&mut values, step, b"script")? {
+                b"yq -p json -o csv ." => &[b"-p", b"json", b"-o", b"csv", b"."],
+                b"yq -p json -o csv --csv-delimiter='|' ." =>
+                    &[b"-p", b"json", b"-o", b"csv", b"--csv-delimiter=|", b"."],
+                b"yq -p json -o csv --no-csv-header -j ." =>
+                    &[b"-p", b"json", b"-o", b"csv", b"--no-csv-header", b"-j", b"."],
+                _ => return Err("script"),
+            };
             for tiny in [false, true] {
-                let (bytes, result) = render(&b, text(&mut values, step, b"stdin")?,
-                    &[b"-p", b"json", b"-o", b"csv", b"."], &[], tiny)?;
+                let (bytes, result) = render(&b, text(&mut values, step, b"stdin")?, args, &[], tiny)?;
                 let (code, stderr) = match result {
                     Ok(()) => (0.0, Vec::new()),
                     Err(QueryFail::Parse(detail)) =>

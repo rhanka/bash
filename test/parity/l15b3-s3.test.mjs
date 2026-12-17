@@ -9,11 +9,17 @@ import { loadCases, validateSnapshot } from "../../harness/parity/validate.mjs";
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const snapshotsDir = path("../cases/l15b3-s3");
 
-test("l15b3-s3/05-csv-out", async (t) => {
-  const { cases, invalid } = loadCases(snapshotsDir);
+const { cases, invalid } = loadCases(snapshotsDir);
+
+test("I3 covers pinned CSV output and field regressions", () => {
   assert.deepEqual(invalid, []);
-  assert.deepEqual(cases.map(({ id }) => id), ["l15b3-s3/05-csv-out"]);
-  const [entry] = cases;
+  assert.deepEqual(cases.map(({ id, obj }) => [id, obj.steps.length]), [
+    ["l15b3-s3/05-csv-out", 5],
+    ["l15b3-s3/07-csv-fields", 19],
+  ]);
+});
+
+for (const entry of cases) test(entry.id, async (t) => {
   const file = join(snapshotsDir, `${entry.snapRel}.snap.json`);
   const snap = validateSnapshot(JSON.parse(readFileSync(file, "utf8")), file);
   assert.equal(snap.case, entry.id);
@@ -21,7 +27,8 @@ test("l15b3-s3/05-csv-out", async (t) => {
   assert.equal(snap.status, "recorded");
   assert.deepEqual(snap.engine, { name: "just-bash", version: "3.6.0" });
   assert.equal(snap.steps.length, entry.obj.steps.length);
-  assert.equal(snap.steps.length, 5);
+  assert.deepEqual(snap.fs, {});
+  for (const step of snap.steps) assert.deepEqual(step.env, { "?": String(step.exitCode) });
 
   if (!existsSync(path("../../kernel/src/cmd/yq.rs")) ||
       !existsSync(path("../../kernel/src/cmd/parts/y_ic.rs"))) {
