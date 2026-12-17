@@ -282,6 +282,131 @@ impl Location {
     }
 }
 
+// Reader's stream scanner can reject the entire candidate before parsing
+// any members. On failure only, locate the first broken token or separator.
+// Keep just the expected closers, without rebuilding values or charging them twice.
+#[derive(Clone, Copy, PartialEq)]
+enum Want { FirstKey, Key, Colon, FirstItem, Item, After, String(bool), Integer, Fraction, Exponent }
+
+struct Diagnostic {
+    close: KBytes,
+    want: Want,
+    loc: Location,
+}
+
+impl Diagnostic {
+    fn step(&mut self, src: &[u8], doc: &Doc<'_>) -> Result<(), QueryFail> {
+        use Want::*;
+        let loc = &mut self.loc;
+        let rest = src.get(loc.at..).unwrap_or_default();
+        let byte = rest.first().copied();
+        let eof = || json::build(doc.values.budget(), |p| p.bytes(b"Unexpected end of JSON input"));
+        if let String(key) = self.want {
+            match byte {
+                None => return Err(loc.error(doc, b"Unterminated string")),
+                Some(0..=31) => return Err(loc.error(doc, b"Bad control character in string literal")),
+                Some(b'"') => self.want = if key { Colon } else { After },
+                Some(b'\\') => {
+                    loc.advance(src, 1);
+                    match rest.get(1) {
+                        Some(b'u') => {
+                            for i in 2..6 {
+                                loc.advance(src, 1);
+                                if !rest.get(i).is_some_and(u8::is_ascii_hexdigit) {
+                                    return Err(loc.error(doc, b"Bad Unicode escape"));
+                                }
+                            }
+                        }
+                        Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {}
+                        None => return Err(eof()),
+                        _ => return Err(loc.error(doc, b"Bad escaped character")),
+                    }
+                }
+                _ => {}
+            }
+            loc.advance(src, 1);
+            return Ok(());
+        }
+        if matches!(self.want, Integer | Fraction | Exponent) {
+            match byte {
+                Some(b'0'..=b'9') => { loc.advance(src, 1); return Ok(()); }
+                Some(b'.') if self.want == Integer => {
+                    loc.advance(src, 1);
+                    if !rest.get(1).is_some_and(u8::is_ascii_digit) {
+                        return Err(loc.error(doc, b"Unterminated fractional number"));
+                    }
+                    self.want = Fraction;
+                    return Ok(());
+                }
+                Some(b'e' | b'E') if self.want != Exponent => {
+                    let n = if matches!(rest.get(1), Some(b'+' | b'-')) { 2 } else { 1 };
+                    loc.advance(src, n);
+                    if !rest.get(n).is_some_and(u8::is_ascii_digit) {
+                        return Err(loc.error(doc, b"Exponent part is missing a number"));
+                    }
+                    self.want = Exponent;
+                    return Ok(());
+                }
+                _ => self.want = After,
+            }
+        }
+        if matches!(byte, Some(b' ' | b'\n' | b'\t' | b'\r')) { loc.advance(src, 1); return Ok(()); }
+        let closer = self.close.last().copied();
+        match self.want {
+            FirstKey if byte == Some(b'}') => { self.close.pop(); self.want = After; }
+            FirstItem if byte == Some(b']') => { self.close.pop(); self.want = After; }
+            FirstKey | Key if byte == Some(b'"') => self.want = String(true),
+            FirstKey => return Err(loc.error(doc, b"Expected property name or '}'")),
+            Key => return Err(loc.error(doc, b"Expected double-quoted property name")),
+            Colon if byte == Some(b':') => self.want = Item,
+            Colon => return Err(loc.error(doc, b"Expected ':' after property name")),
+            After if closer.is_none() => return Err(loc.error(doc, b"Unexpected non-whitespace character after JSON")),
+            After if byte == closer => { self.close.pop(); }
+            After if byte == Some(b',') => self.want = if closer == Some(b'}') { Key } else { Item },
+            After if closer == Some(b'}') => return Err(loc.error(doc, b"Expected ',' or '}' after property value")),
+            After => return Err(loc.error(doc, b"Expected ',' or ']' after array element")),
+            _ => match byte {
+                Some(b'[' | b'{') => {
+                    doc.meter.depth(self.close.len() as u64 + 1)?;
+                    let object = byte == Some(b'{');
+                    self.close.try_push(if object { b'}' } else { b']' })?;
+                    self.want = if object { FirstKey } else { FirstItem };
+                }
+                Some(b'"') => self.want = String(false),
+                Some(b'-' | b'0'..=b'9') => {
+                    if byte == Some(b'-') { loc.advance(src, 1); }
+                    match src.get(loc.at) {
+                        Some(b'0') if src.get(loc.at + 1).is_some_and(u8::is_ascii_digit) => {
+                            loc.advance(src, 1);
+                            return Err(loc.error(doc, b"Unexpected number"));
+                        }
+                        Some(b'0'..=b'9') => self.want = Integer,
+                        _ => return Err(loc.error(doc, b"No number after minus sign")),
+                    }
+                }
+                Some(b't' | b'f' | b'n') => {
+                    let word: &[u8] = match byte { Some(b't') => b"true", Some(b'f') => b"false", _ => b"null" };
+                    for &b in word {
+                        match src.get(loc.at) {
+                            Some(&found) if found == b => loc.advance(src, 1),
+                            Some(b'0'..=b'9' | b'-') => return Err(loc.error(doc, b"Unexpected number")),
+                            Some(b'"') => return Err(loc.error(doc, b"Unexpected string")),
+                            None => return Err(eof()),
+                            _ => return Err(invalid_token(src, loc.at, doc)),
+                        }
+                    }
+                    self.want = After;
+                    return Ok(());
+                }
+                None => return Err(eof()),
+                _ => return Err(invalid_token(src, loc.at, doc)),
+            }
+        }
+        loc.advance(src, 1);
+        Ok(())
+    }
+}
+
 // V8 quotes short inputs whole. Long inputs show ten UTF-16 units on either
 // side of the failure. A cut through an astral scalar leaves one surrogate.
 fn surrogate(p: &mut json::Parts, unit: u32) -> crate::mem::MemResult<()> {
