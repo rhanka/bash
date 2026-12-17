@@ -102,3 +102,80 @@ fn four_recorded_selections() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn scoped_overrides_and_directory_cutoffs() -> Test {
+    let b = budget()?;
+    let mut rules = Rules::new(Source::Ignore, &b);
+    for line in [
+        "# skip",
+        "",
+        "*.ts",
+        "build/\r",
+        "\\#tag",
+        "\\!literal",
+        "file  ",
+    ] {
+        push(&mut rules, line.as_bytes(), 0)?;
+    }
+    let parent = rules.cutoff();
+    push(&mut rules, b"!ok.ts", 1)?;
+    push(&mut rules, b"/private", 1)?;
+    for (path, directory, expected) in [
+        ("d/ok.ts", false, Some(true)),
+        ("d/more/ok.ts", false, Some(true)),
+        ("d/bad.ts", false, Some(false)),
+        ("d/build", true, Some(false)),
+        ("d/build", false, None),
+        ("d/private", false, Some(false)),
+        ("d/more/private", false, None),
+        ("d/#tag", false, Some(false)),
+        ("!literal", false, Some(false)),
+        ("file", false, Some(false)),
+    ] {
+        if decision(&rules, path.as_bytes(), directory)? != expected {
+            return Err("wrong ignore decision");
+        }
+    }
+    if parent != 5
+        || rules.pop_to(parent)
+        || !rules.pop_to(parent)
+        || decision(&rules, b"sibling/ok.ts", false)? != Some(false)
+        || decision(&rules, b"sibling/private", false)?.is_some()
+        || !rules.default_include()
+    {
+        return Err("child rules leaked");
+    }
+    Ok(())
+}
+
+#[test]
+fn ordered_command_globs() -> Test {
+    let b = budget()?;
+    let mut rules = Rules::new(Source::Glob, &b);
+    push(&mut rules, b"!cache/*", 0)?;
+    if !rules.default_include() || decision(&rules, b"cache/a/b", false)?.is_some() {
+        return Err("negative glob or separator");
+    }
+    push(&mut rules, b"**/src/**/a[0-9]?.rs", 0)?;
+    push(&mut rules, b"!a7*.rs", 0)?;
+    push(&mut rules, b"src/a70.rs", 0)?;
+    if rules.default_include() {
+        return Err("positive glob must restrict files");
+    }
+    for (path, expected) in [
+        ("src/a70.rs", Some(true)),
+        ("src/sub/a70.rs", Some(false)),
+        ("src/a42.rs", Some(true)),
+        (".hidden/src/more/a42.rs", Some(true)),
+        ("src/a42.rs/sub/a42.rs", Some(true)),
+        ("src/a42.rs/sub", None),
+        ("src/a.rs", None),
+        ("cache/.x", Some(false)),
+    ] {
+        if decision(&rules, path.as_bytes(), false)? != expected {
+            return Err("wrong glob decision");
+        }
+    }
+    Ok(())
+}
