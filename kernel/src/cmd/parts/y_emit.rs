@@ -438,4 +438,105 @@ mod tests {
         replay(include_bytes!("../../../../test/cases/l15b1-s4/08-styles.case.json"),
             include_bytes!("../../../../test/cases/l15b1-s4/08-styles.snap.json"))
     }
+
+    fn check(src: &[u8], expected: &[u8]) -> Test {
+        let budget = budget()?;
+        let limits = Resolved::of_profile(0);
+        let mut caps = Caps::of_limits(&limits);
+        let mut meter = Meter::new(caps, &budget);
+        let mut values = Values::new_in(&budget);
+        let root = read(src, &mut values, &mut meter)?;
+        let Ok(Args::Ready(options)) = Scanner::default().poll(&[], &mut meter, || false)
+            else { return Err("defaults") };
+        let mut csv = Csv::new(&limits);
+        let render: Write = write;
+        for short in [false, true] {
+            caps.output = (expected.len() as u64).saturating_sub(u64::from(short));
+            let mut out = KChunks::new_in(&budget);
+            let mut meter = Meter::new(caps, &budget);
+            let mut doc = Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv };
+            if short {
+                if !matches!(render(root, &mut doc, &mut out),
+                    Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxOutputSize", .. })))
+                    || out.len() > caps.output {
+                    return Err("output beyond cap");
+                }
+            } else {
+                single_ticks(root, &mut doc, &mut out)?;
+                if out.chunks().flatten().copied().ne(expected.iter().copied()) {
+                    return Err("wrong spelling at exact cap");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ordered_keys_and_ambiguous_strings() -> Test {
+        check(br#"{"z":[[],{}],"10":true,"2":false,"null":"~","a: b":-1.5}"#,
+            b"\"2\": false\n\"10\": true\nz:\n  - []\n  - {}\n\"null\": \"~\"\n\"a: b\": -1.5\n")?;
+        check(br#"["1e3","-0.5","0xff","False","foo #bar","yes","2024-01-02","x:y","a\tb"]"#,
+            b"- \"1e3\"\n- \"-0.5\"\n- \"0xff\"\n- \"False\"\n- \"foo #bar\"\n- yes\n- 2024-01-02\n- x:y\n- \"a\\tb\"\n")
+    }
+
+    #[test]
+    fn chunk_boundaries_and_literal_lines() -> Test {
+        let key = "k".repeat(4 * BYTE_CHUNK - 1);
+        let digits = "9".repeat(3 * BYTE_CHUNK);
+        let src = [r#"{""#, &key, r#": v":""#, &digits, r#""}"#].concat();
+        let expected = ["\"", &key, ": v\": \"", &digits, "\"\n"].concat();
+        check(src.as_bytes(), expected.as_bytes())?;
+        let src = [r#"[""#, &key, r#"π\n\nend\n","b\nc","x\n\n"]"#].concat();
+        let expected = ["- |\n  ", &key, "π\n\n  end\n- |-\n  b\n  c\n- |+\n  x\n\n"].concat();
+        check(src.as_bytes(), expected.as_bytes())
+    }
+
+    #[test]
+    fn deep_walk_cancellation_and_typed_limits() -> Test {
+        let budget = budget()?;
+        let limits = Resolved::of_profile(0);
+        let mut caps = Caps::of_limits(&limits);
+        let mut meter = Meter::new(caps, &budget);
+        let mut values = Values::new_in(&budget);
+        let mut root = Value::Null;
+        for _ in 0..512 {
+            let array = values.try_array().map_err(|_| "array")?;
+            values.try_push(array, root).map_err(|_| "member")?;
+            root = Value::Array(array);
+        }
+        let Ok(Args::Ready(options)) = Scanner::default().poll(&[], &mut meter, || false)
+            else { return Err("defaults") };
+        let mut csv = Csv::new(&limits);
+        let before = budget.used();
+        {
+            let mut doc = Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv };
+            let mut out = KChunks::new_in(&budget);
+            let mut writer = YamlWriter::new(root, &doc);
+            if !matches!(writer.poll(&mut doc, &mut out, || true), Ok(false)) || !out.is_empty()
+                || !matches!(writer.poll(&mut doc, &mut out, || false), Ok(false)) || out.is_empty() {
+                return Err("fuel");
+            }
+        }
+        if budget.used() != before { return Err("cancelled writer retained memory"); }
+        for (depth, work, string, expected) in [
+            (512, caps.work, caps.string, ""),
+            (511, caps.work, caps.string, "maxQueryDepth"),
+            (512, 0, caps.string, "maxWorkUnits"),
+            (512, caps.work, 1028, "maxStringLength"),
+        ] {
+            caps.depth = depth;
+            caps.work = work;
+            caps.string = string;
+            let mut meter = Meter::new(caps, &budget);
+            let mut out = KChunks::new_in(&budget);
+            let mut doc = Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv };
+            match write(root, &mut doc, &mut out) {
+                Ok(()) if expected.is_empty() && out.len() == 1029 => {}
+                Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == expected => {}
+                _ => return Err("typed limit"),
+            }
+        }
+        Ok(())
+    }
+
 }
