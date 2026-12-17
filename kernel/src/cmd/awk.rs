@@ -120,6 +120,7 @@ impl Runner for CmdCtx<'_> {
         out.try_extend_from_slice(&p).map_err(Fail::Mem)
     }
     fn poll_yield(&mut self) -> bool { CmdCtx::should_yield(self) }
+    #[inline(never)]
     fn read_file_sync(&mut self, path: &[u8], max: u64, cap: u64) -> Result<Option<KChunks>, Fail> {
         let mut acc = VfsAccess::read_all_metered(self, path, max).map_err(Fail::Mem)?;
         loop {
