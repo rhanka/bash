@@ -1395,8 +1395,14 @@ impl Fiber {
 
     fn resume_inner(&mut self, epoch: u64, outcome: Outcome<'_>, work: u64) -> Result<Step, CallError> {
         let pending = self.check_call(epoch)?;
+        let fetching = self.fetch.is_some();
+        if fetching && !matches!(outcome, Outcome::FetchReply(_) | Outcome::FetchError(_)
+            | Outcome::Denied | Outcome::LimitExceeded(_)) {
+            return Err(CallError::BadState);
+        }
         self.state = State::Ready;
-        if self.fetch.take().is_some() {
+        if fetching {
+            self.fetch = None;
             self.input_window = KBytes::new_in(&self.live);
             if !matches!(outcome, Outcome::FetchReply(_)) {
                 self.body.clear();
@@ -1424,12 +1430,19 @@ impl Fiber {
             return Ok(self.advance());
         }
         if matches!(pending, Pending::Kernel) {
-            return Ok(match self.resume_command(Some(outcome)) {
+            let resumed = self.resume_command(Some(outcome));
+            // The receiving frame must move any retained chunks out on this poll.
+            if fetching { self.body.clear(); }
+            return Ok(match resumed {
                 Ok(Some(step)) => step,
                 Ok(None) => self.advance(),
                 Err(fail) => self.end_fail(fail),
             });
         }
+        #[cfg(feature = "test-commands")]
+        let outcome = if fetching && matches!(outcome, Outcome::Denied) {
+            Outcome::NetFailed("access-denied")
+        } else { outcome };
         match self.complete(pending, outcome) {
             Ok(Some((next, req))) => {
                 // Chained host calls (test-command chunking, resolve retries) must still
@@ -2429,6 +2442,75 @@ mod fetch_tests {
             || f.cancel(CancelReason::Aborted).exit != 124 || f.fetch.is_some() || !f.body.is_empty()
             || !matches!(f.resume(epoch, Outcome::Denied), Err(CallError::BadState)) {
             return Err("cancel retained fetch state");
+        }
+        Ok(())
+    }
+
+    struct Heads;
+
+    impl<'a> BatchList<'a, (&'a str, &'a [u8])> for Heads {
+        fn len(&self) -> usize { 1 }
+        fn at(&'a self, i: usize) -> Option<(&'a str, &'a [u8])> {
+            (i == 0).then_some(("x", b"\xff"))
+        }
+    }
+
+    impl<'a> BatchList<'a, ResponseHead<'a>> for Heads {
+        fn len(&self) -> usize { 1 }
+        fn at(&'a self, i: usize) -> Option<ResponseHead<'a>> {
+            (i == 0).then_some(ResponseHead {
+                status: 303, status_text: "See Other", url: "/before", headers: self,
+            })
+        }
+    }
+
+    struct Receiver;
+
+    impl CmdFrame for Receiver {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let ok = match o {
+                Some(Outcome::FetchReply(r)) => {
+                    r.head.status == 200 && r.head.status_text == "OK" && r.head.url == "/after"
+                        && r.head.headers.at(0) == Some(("x", &b"\xff"[..]))
+                        && r.redirect_chain.at(0).is_some_and(|h| h.status == 303 && h.url == "/before")
+                        && first_chunk(&ctx.fiber.body, 2) == b"\0\xff"
+                }
+                Some(Outcome::FetchError(e)) => e.code == "timeout" && e.detail == b"\0late"
+                    && ctx.fiber.body.is_empty(),
+                _ => false,
+            };
+            if !ok { return Err(Fail::Unsupported("bad fetch result")); }
+            Ok(CmdPoll::Yield)
+        }
+    }
+
+    #[test]
+    fn fetch_resume_borrows_heads_and_releases_each_stream() -> Result<(), &'static str> {
+        let mut f = setup(G_NETWORK).map_err(|_| "spawn")?;
+        let reply = FetchResponse {
+            head: ResponseHead { status: 200, status_text: "OK", url: "/after", headers: &Heads },
+            redirect_chain: &Heads,
+        };
+        let err = NetError { code: "timeout", detail: b"\0late" };
+        for (i, outcome) in [Outcome::FetchReply(&reply), Outcome::FetchError(&err),
+            Outcome::FetchReply(&reply)].into_iter().enumerate() {
+            f.active = Some(crate::cmd::dyn_frame(KBox::try_new_in(Receiver, &f.live).map_err(|_| "frame")?));
+            let Step::Host { epoch, .. } = start(&mut f, b"unread", b"value").map_err(|_| "start")?
+                else { return Err("no suspension") };
+            if !matches!(f.resume(epoch, Outcome::Completed), Err(CallError::BadState))
+                || !matches!(f.push_call_data(epoch - 1, Chan::Body, b"x"), Err(CallError::StaleEpoch)) {
+                return Err("unexpected epoch or outcome admitted");
+            }
+            f.push_call_data(epoch, Chan::Body, b"\0\xff").map_err(|_| "push")?;
+            if i == 2 { f.push_call_data(epoch, Chan::Body, b"x").map_err(|_| "over cap")?; }
+            match f.resume(epoch, outcome) {
+                Ok(Step::OutOfFuel) if i < 2 => {}
+                Ok(Step::Done(r)) if i == 2 && r.exit == 126 => {}
+                _ => return Err("incorrect resume"),
+            }
+            if !f.body.is_empty() || f.fetch.is_some() || f.read_call_input(epoch, 0, 1).is_ok() {
+                return Err("fetch survived resume");
+            }
         }
         Ok(())
     }
