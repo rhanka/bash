@@ -149,7 +149,6 @@ GIF|GIF image data|image/gif|\
 \x1f\x8b\x08|gzip compressed data|application/gzip|\
 OTTO\0|OpenType Font|font/otf|\
 ttcf|collection font|font/collection|\
-*\0\x01\0\0\0|TrueType Font|font/ttf|\
 wOFF|Web Open Font Format|font/woff|\
 wOF2|Web Open Font Format 2|font/woff2|\
 \xff\xd8\xff\xf7|JLS image data|image/jls|\
@@ -157,8 +156,6 @@ wOF2|Web Open Font Format 2|font/woff2|\
 II\xbc|VND.MS PHOTO image data|image/vnd.ms-photo|\
 8BPS|Adobe Photoshop Document|image/vnd.adobe.photoshop|\
 icns|Mac OS X icon|image/icns|\
-*\0\0\x01\0|MS Windows icon resource|image/x-icon|\
-*\0\0\x02\0|X ICON image data|image/x-icon|\
 BPG\xfb|BPG image data|image/bpg|\
 FLIF|FLIF image data|image/flif|\
 gimp xcf |X XCF image data|image/x-xcf|\
@@ -198,6 +195,32 @@ acTL|APNG image data|image/apng|\
 P|Zip archive data|application/zip|\
 MZ|PE32 executable|application/x-msdownload|\
 7z\xbc\xaf\x27\x1c|7-zip archive data|application/x-7z-compressed|\
+fLaC|FLAC audio bitstream data|audio/flac|\
+FORM|AIFF audio|audio/aiff|\
+\x0b\x77|VND.DOLBY.DD RAW audio|audio/vnd.dolby.dd-raw|\
+=#!AMR|AMR audio|audio/amr|\
+IMPM|X IT audio|audio/x-it|\
+Extended Module:|X XM audio|audio/x-xm|\
+MPCK|X MUSEPACK audio|audio/x-musepack|\
+DSD |X DSF audio|audio/x-dsf|\
+MAC |Monkey's Audio|audio/ape|\
+=wvpk|WAVPACK audio|audio/wavpack|\
+@QLCM|QCELP audio|audio/qcelp|\
+FLV\x01|Flash Video|video/x-flv|\
+FWS|Adobe Flash|application/x-shockwave-flash|\
+=.RMF|RM data|application/vnd.rn-realmedia|\
+\x06\x0e\x2b\x34\x02\x05\x01\x01\x0d\x01\x02\x01\x01\x02|MXF data|application/mxf|\
+\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9|ASF data|application/vnd.ms-asf|\
+&OpusHead|Ogg Opus audio|audio/ogg; codecs=opus|\
+&\x01vorbis|Ogg data|audio/ogg|\
+&Speex   |OGG audio|audio/ogg|\
+&\x7fFLAC|Ogg audio|audio/ogg|\
+&\x80theora|Ogg video|video/ogg|\
+&|OGX data|application/ogg|\
+^w|WebM|video/webm|\
+^m|Matroska data|video/matroska|\
+^d|DCM data|application/dicom|\
+^t|MPEG transport stream|video/mp2t|\
 A|AAC audio|audio/aac|\
 @AVI|RIFF (little-endian) data, AVI|video/vnd.avi|\
 @WAVE|RIFF (little-endian) data, WAVE audio|audio/wav|\
@@ -213,6 +236,9 @@ Rar!\x1a\x07|RAR archive data|application/x-rar-compressed|\
 SQLi|SQLite 3.x database|application/x-sqlite3|\
 \xfd7zXZ|XZ compressed data|application/x-xz|\
 u|POSIX tar archive|application/x-tar|\
+*\0\x01\0\0\0|TrueType Font|font/ttf|\
+*\0\0\x01\0|MS Windows icon resource|image/x-icon|\
+*\0\0\x02\0|X ICON image data|image/x-icon|\
 #6|Python script, ASCII text executable|text/x-python|\
 #5|JavaScript script, ASCII text executable|text/javascript|\
 #4|Bourne-Again shell script, ASCII text executable|text/x-shellscript|\
@@ -248,6 +274,7 @@ u|POSIX tar archive|application/x-tar|\
 // Header state survives a declared ID3 payload spanning multiple reads.
 #[derive(Default)]
 struct Scan {
+    ogg: [u8; 8], offset: u8,
     head: [u8; 32], header_len: usize, skip: usize, bom: bool, tar: bool, empty: bool,
     rank: u8, tail: [u8; 6], first_line: bool,
     markup: [u8; 14], used: usize,
@@ -275,6 +302,15 @@ impl Scan {
         }
         self.header_len = data.len();
         for (dst, src) in self.head.iter_mut().zip(data) { *dst = *src; }
+        if let Some(bytes) = data.get(28..36) { self.ogg.copy_from_slice(bytes); }
+        self.offset = if data.get(128..132) == Some(b"DICM") { b'd' }
+        else if (data.first() == Some(&71) && data.get(188) == Some(&71))
+            || (data.get(4) == Some(&71) && data.get(196) == Some(&71)) { b't' }
+        else if data.starts_with(b"\x1a\x45\xdf\xa3") && data.get(4) != Some(&128) {
+            if data.windows(7).any(|s| s == b"B\x82\x84webm") { b'w' }
+            else if data.windows(11).any(|s| s == b"B\x82\x88matroska") { b'm' }
+            else { 0 }
+        } else { 0 };
         self.tar = data.get(257..262) == Some(b"ustar") && matches!(data.get(262), None | Some(0 | b' '));
     }
 
@@ -363,6 +399,12 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
             b'!' => scan.header_len >= 21 && data.starts_with(b"!<arch>")
                 && (rest == b"ar" || data.get(8..21) == Some(b"debian-binary")),
             b'W' => data.starts_with(key) && matches!(data[6], 0 | 9 | 10 | 13 | 32),
+            b'=' => data.starts_with(rest),
+            b'^' => rest.first() == Some(&scan.offset),
+            b'&' => data.starts_with(b"OggS") && scan.header_len >= 36 && scan.ogg.starts_with(rest),
+            b'M' if key == b"MPCK" => data.starts_with(key) || data.starts_with(b"MP+"),
+            b'F' if key == b"FWS" => data.starts_with(key) || data.starts_with(b"CWS"),
+            0x30 => data.starts_with(key) && (scan.header_len < 55 || data.get(16..24) != Some(&[0; 8])),
             b'@' => data.starts_with(b"RIFF") && data.get(8..)?.starts_with(rest),
             b'u' => scan.tar && !data.starts_with(b"<?xml "),
             0xfd => data.starts_with(key) && data[5] == 0,
