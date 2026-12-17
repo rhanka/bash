@@ -228,8 +228,6 @@ impl Finish {
         } else if text.starts_with(b"%{size_download}") {
             (b"%{size_download}".len(), fmt_u64(self.offset, &mut digits))
         } else if text.starts_with(b"\\n") { (2, b"\n".as_slice()) }
-        else if text.starts_with(b"\\t") { (2, b"\t".as_slice()) }
-        else if text.starts_with(b"\\r") { (2, b"\r".as_slice()) }
         else {
             let part = chunk(text, 0)?;
             let n = part.iter().skip(1).take_while(|&&c| c != b'%' && c != b'\\').count() + 1;
@@ -529,6 +527,13 @@ mod tests {
         check(probe(&["-I", "-D", "-", "-O", "-w", "%{size_download}", OK], b"ignored", &[])?,
             0, &[HEADER, b"0"].concat(), b"", &[(b"/home/user/ok", b"")])?;
         check(probe(&["-O", "http://a/x?u=/y"], b"", &[])?, 0, b"", b"", &[(b"/home/user/x", b"")])
+    }
+
+    #[test]
+    fn write_out_only_decodes_line_feeds() -> TRes {
+        let fmt = r"A%{http_code}\tB\nC\r%% %{bogus} \\n \x \n%{size_download}";
+        check(probe(&["-w", "first", "-w", fmt, OK], b"ok\n", &[])?, 0,
+            b"ok\nA200\\tB\nC\\r%% %{bogus} \\\n \\x \n3", b"", &[])
     }
 
     #[test]
