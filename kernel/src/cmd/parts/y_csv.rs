@@ -11,6 +11,7 @@ struct Cursor {
     pos: usize,
     quoted: bool,
     started: bool,
+    matched: usize,
 }
 
 enum Part<'a> {
@@ -21,6 +22,18 @@ enum Part<'a> {
 }
 
 impl Cursor {
+    // Compare one byte per step so even overlapping long delimiters yield.
+    fn separator(&mut self, tail: &[u8], delimiter: &[u8]) -> Option<bool> {
+        if tail.len() < delimiter.len() || tail.get(self.matched) != delimiter.get(self.matched) {
+            self.matched = 0;
+            return Some(false);
+        }
+        self.matched += 1;
+        if self.matched < delimiter.len() { return None; }
+        self.matched = 0;
+        Some(true)
+    }
+
     // The sampler and decoder must agree on which separators are structural.
     fn next<'a>(&mut self, input: &'a [u8], delimiter: &[u8]) -> Part<'a> {
         let tail = input.get(self.pos..).unwrap_or_default();
@@ -41,7 +54,8 @@ impl Cursor {
                 self.started = false;
                 return Part::End;
             }
-            if tail.starts_with(delimiter) {
+            let Some(found) = self.separator(tail, delimiter) else { return Part::Quote };
+            if found {
                 self.pos += delimiter.len();
                 self.started = false;
                 return Part::Separator;
@@ -345,7 +359,11 @@ impl CsvReader {
                 }
                 if !self.trimmed { continue; }
             }
-            let explicit = doc.options.csv_delimiter.filter(|d| (1..=4).contains(&d.len()));
+            let explicit = match doc.options.csv_delimiter {
+                None | Some(b"") => None,
+                Some(b"\"") => Some(b",".as_slice()),
+                other => other,
+            };
             let Some(delimiter) = explicit.or(self.detected) else {
                 self.detected = self.sample.step(input, doc.meter)?;
                 continue;
@@ -376,7 +394,7 @@ impl CsvReader {
                 return Ok(Some(Value::Array(id)));
             }
             doc.meter.charge(BYTE_CHUNK as u64)?;
-            while self.cursor.pos - start < BYTE_CHUNK {
+            for _ in 0..BYTE_CHUNK {
                 let part = self.cursor.next(input, delimiter);
                 // A lone empty field (even quoted) consumes no row or cell.
                 // A separator commits the row, including its empty first cell.
@@ -526,10 +544,15 @@ mod tests {
     // Each poll after the zero-fuel probe gets one tick. The same input
     // must complete even if every chunk boundary suspends the reader.
     fn run(input: &[u8], header: bool, limits: &[(&str, u64)]) -> Test<Vec<u8>> {
+        run_with(input, header, limits, None)
+    }
+
+    fn run_with(input: &[u8], header: bool, limits: &[(&str, u64)], delimiter: Option<&[u8]>) -> Test<Vec<u8>> {
         let b = budget()?;
         let Ok(Scan::Ready(mut options)) = Scanner::default().poll(&[], &mut meter(&b), || false)
             else { return Err("defaults") };
         options.csv_header = header;
+        options.csv_delimiter = delimiter;
         options.flags.compact = true;
         let mut lim = Resolved::of_profile(0);
         for &(key, value) in limits {
@@ -611,6 +634,22 @@ mod tests {
         if !run(&data, true, &[])?.ends_with(b"\":1,\"b\":2}]\n") { return Err("long header"); }
         let data = [b"h\n".as_slice(), &long, b";b\n1;2\n"].concat();
         if !run(&data, true, &[])?.ends_with(b";b\"},{\"h\":\"1;2\"}]\n") { return Err("sparse data"); }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_delimiters() -> Test {
+        let long = vec![b'#'; BYTE_CHUNK * 2 + 1];
+        for sep in [b"abcde".as_slice(), b"abcdef", b"||", "—".as_bytes(), &long] {
+            let data = [b"a".as_slice(), sep, b"b\n1", sep, b"2"].concat();
+            if run_with(&data, true, &[], Some(sep))?.trim_ascii_end() != br#"[{"a":1,"b":2}]"# {
+                return Err("explicit delimiter");
+            }
+        }
+        let data = run_with(b"a\"b\n1\"2\n", true, &[], Some(b"\""))?;
+        if data.trim_ascii_end() != br#"[{"a\"b":"1\"2"}]"# { return Err("quote delimiter"); }
+        let data = run_with(b"a;b\n1;2\n", true, &[], Some(b""))?;
+        if data.trim_ascii_end() != br#"[{"a":1,"b":2}]"# { return Err("empty delimiter"); }
         Ok(())
     }
 
