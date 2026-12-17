@@ -130,3 +130,73 @@ impl Tree {
         Err(Error::Code)
     }
 }
+
+struct Alphabet {
+    literals: Tree,
+    distances: Tree,
+}
+
+impl Alphabet {
+    fn fixed(&mut self) -> Result<(), Error> {
+        let mut lengths = [8; 288];
+        lengths[144..256].fill(9);
+        lengths[256..280].fill(7);
+        self.literals.build(&lengths, true)?;
+        self.distances.build(&[5; 32], true)
+    }
+
+    // One bounded header per step: 19 code lengths, then at most 286 + 30 lengths.
+    fn dynamic(&mut self, input: &[u8], bits: &mut Bits) -> Result<(), Error> {
+        const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+        let nl = 257 + usize::from(bits.take(input, 5)?);
+        let nd = 1 + usize::from(bits.take(input, 5)?);
+        if nl > 286 || nd > 30 { return Err(Error::Tree); }
+        let nc = 4 + usize::from(bits.take(input, 4)?);
+        let mut lengths = [0u8; 316];
+        for &idx in ORDER.iter().take(nc) {
+            lengths[idx] = bits.take(input, 3)? as u8;
+        }
+        // Reuse the literal table while reading the length alphabet.
+        self.literals.build(&lengths[..19], true)?;
+        let mut i = 0;
+        let end = nl + nd;
+        while i < end {
+            let (len, copies) = match self.literals.symbol(input, bits)? {
+                n @ 0..=15 => (n as u8, 1),
+                16 if i > 0 => (lengths[i - 1], 3 + bits.take(input, 2)?),
+                17 => (0, 3 + bits.take(input, 3)?),
+                18 => (0, 11 + bits.take(input, 7)?),
+                _ => return Err(Error::Tree),
+            };
+            let next = i + usize::from(copies);
+            if next > end { return Err(Error::Tree); }
+            lengths[i..next].fill(len);
+            i = next;
+        }
+        if lengths[256] == 0 { return Err(Error::Tree); }
+        self.literals.build(&lengths[..nl], false)?;
+        self.distances.build(&lengths[nl..end], false)
+    }
+
+    fn pair(&self, code: u16, input: &[u8], bits: &mut Bits) -> Result<(usize, usize), Error> {
+        let length = match code {
+            257..=264 => code - 254,
+            265..=284 => {
+                // Four adjacent bases for each extra-bit width, starting at 11,13,15,17.
+                let extra = 1 + ((code - 265) / 4) as u8;
+                3 + ((4 + (code - 265) % 4) << extra) + bits.take(input, extra)?
+            }
+            285 => 258,
+            _ => return Err(Error::Code),
+        };
+        let distance = match self.distances.symbol(input, bits)? {
+            n @ 0..=3 => n + 1,
+            n @ 4..=29 => {
+                let extra = (n / 2 - 1) as u8;
+                1 + ((2 + n % 2) << extra) + bits.take(input, extra)?
+            }
+            _ => return Err(Error::Distance),
+        };
+        Ok((usize::from(length), usize::from(distance)))
+    }
+}
