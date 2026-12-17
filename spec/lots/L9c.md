@@ -132,15 +132,40 @@ lazy read suspended at each VFS call.
 
 ## 6. Numbered oracle cases — Annex A
 
-Each prefix and basename below form one case ID. The corresponding .case.json lists the exact ordered
-probes and inputs, and .snap.json fixes their answers. A coverage pipeline also observes the final head.
+The following scripts ran in the listed order for each ID. Multipliers count consecutive repeats with
+different inputs. The matching .case.json supplies files, stdin and options. The .snap.json fixes the
+observations. Flag pipelines also observe the final head command.
 
-- `l9c-s1/` `01-dump`, `02-types`, `13-width`, `18-dash`, `90-od-flags`
-- `l9c-s2/` `03-strings`, `04-strings-args`, `14-enc`, `19-prefix`, `90-strings-flags`
-- `l9c-s3/` `05-split`, `06-pieces`, `15-suffix`, `20-limits`, `90-split-flags`
-- `l9c-s4/` `07-tree`, `08-tree-link`, `21-order`, `90-tree-flags`
-- `l9c-s5/` `09-du`, `10-du-link`, `16-depth`, `22-aggregate`, `90-du-flags`
-- `l9c-s6/` `11-file`, `12-magic`, `17-names`, `23-signature`, `24-binary`, `90-file-flags`
+- **l9c-s1/01-dump** — `od a`, `od -x a`, `od -b a`, `od -c b`, `od -d a`, `od -o a`, `od -a b`, `od -t x1 a`, `od -An -tx1 a`, `od -A d -N 3 -j 1 a`, `od -A x a b`, `od --help`
+- **l9c-s1/02-types** — `od -t u1 b`, `od -t d2 b`, `od -t x4 b`, `od -t f4 a`, `od -t z b`, `od -t x1 -t c a`, `od -w2 a`, `od -v b`, `od -j 9 a`, `od -Q a`, `od missing`, `od -`, `od`
+- **l9c-s1/13-width** — `od -N 2 a`, `od -N2 a`, `od -An -c a`, `od -Ax a`, `od -Ad a`, `od -t x1 a b`, `od -t c a`, `od -t o1 a`, `od -t x2 a`, `od -t a a`, `od -t u a`, `od -c -t x1 a`
+- **l9c-s1/18-dash** — `od -A n -t x1 - -`, `od b miss n/a`, `od -t x1 raw`, `od -c raw`, `od -t x1 -t o1 raw`, `od -c -c b`, `od b -c`
+- **l9c-s1/90-od-flags** — `od -A -a -b -c -d -i -o -x -j -N -t -w -v --help | head -c 0`
+- **l9c-s2/03-strings** — `strings --help`, `strings s`, `strings -n 2 s`, `strings -a -t d s`, `strings -t x -n 2 s`, `strings -t o s`, `strings -e S s`, `strings -3 s`, `strings -n0 s`, `strings -t q s`, `strings -e l s`, `strings miss s`, `strings`
+- **l9c-s2/04-strings-args** — `strings a b`, `strings -n 2 a b`, `strings -z a`, `strings -n bad a`, `strings -n`, `strings -h`, `strings -n 2 -t d a b`
+- **l9c-s2/14-enc** — `strings -e S -n 1 b`, `strings -e s -n 1 b`, `strings -n1 a b`, `strings -n 1 b missing`, `strings -n 1 -t d a b`
+- **l9c-s2/19-prefix** — `strings -n 2.5 n/a`, `strings -n 1e1 b`, `strings -n2x b`, `strings -an b`, `strings -2 n/a`, `strings -9 n/a`, `strings --all n/n`, `strings -tx -n1 n/a`, `strings -eS n/n`
+- **l9c-s2/90-strings-flags** — `strings -n -t -a -e -f -o --help | head -c 0`
+- **l9c-s3/05-split** — `split --help`, `split -l 2 in p`, `split -d -a 3 -b 3 --additional-suffix=.txt in q`, `split -n 3 in t`, `split -n 4 one s`, `split empty`
+- **l9c-s3/06-pieces** — `split -l1 -`, `split -b 2 - u`, `split -b 1K b B`, `split -n 2 b C`, `split -b bad a`, `split -Q a`, `split -l nope a`, `split miss`, `split -b 2 a abc extra`
+- **l9c-s3/15-suffix** — `split -a1 -l1 f y; ls y*`, `split -d -a1 -l1 f z; ls z*`, `split -b 1 - t; cat taa`
+- **l9c-s3/20-limits** — `split -l 2.5 n/a y`, `split -n 2.5 n/a z`, `split -b 2 -n 1 n/n q`, `split -l 1 -b 2 n/n r`, `split -a 0 n/a`, `split --numeric-suffixes n/a f`, `split --bytes=2 n/a`, `split -b 1T n/a t`, `split -b 1 n/a sub/p`
+- **l9c-s3/90-split-flags** — `split -l -b -a -d -n --additional-suffix --help | head -c 0`
+- **l9c-s4/07-tree** — `tree --help`, `tree d`, `tree -a d`, `tree -d d`, `tree -L 1 d`, `tree -f d`, `tree -adf d`, `tree d/b d/b/n`, `tree d/a`, `tree miss`, `tree -X d`, `tree -L bad d`
+- **l9c-s4/08-tree-link** — `ln -s b link; tree`, `tree -f .`, `tree -L 0`, `tree link`, `tree -d b/n`
+- **l9c-s4/21-order** — `tree -L1 n`, `tree -L 2 .`, `tree -L`, `tree -L -1 n`, `tree . miss`, `tree -f n/`, `tree -d .`, `tree -d n/a`, `tree --dirsfirst n`
+- **l9c-s4/90-tree-flags** — `tree -a -d -f -L --help | head -c 0`
+- **l9c-s5/09-du** — `du --help`, `du d`, `du -a d`, `du -sh d`, `du -ac d/a d/b`, `du --max-depth=1 d`, `du -h d/a`, `du -z d`, `du miss d/z`, `du d/ZZ`, `du -ah d`
+- **l9c-s5/10-du-link** — `du`, `ln -s b link; du -a`, `du link`, `du -cs . b`, `du --max-depth=0 .`, `du -sah .`
+- **l9c-s5/16-depth** — `du -ah .`, `du -ah --max-depth=1 .`, `du -h d`, `du --max-depth bad .`, `du -ch d d`, `du -h d/e`
+- **l9c-s5/22-aggregate** — `du -sc b`, `du -s b`, `du -a n/`, `du -a --max-depth=0 n`, `du -ca miss`, `du --max-depth`, `du -ah .`, `ln -s n shortcut; du -h shortcut; du -ah .`
+- **l9c-s5/90-du-flags** — `du -s -a -h -c --max-depth --help | head -c 0`
+- **l9c-s6/11-file** — `file --help`, `file`, `file empty text u s json data a.png n x file.js f.csv`, `file -i empty text u s json data a.png n x file.js f.csv`, `file -bi s`, `file -z s`, `file miss text`, `ln -s text l; file l; file -L l`, `file -`
+- **l9c-s6/12-magic** — `file *`, `file -i *`, `file -b png`, `file --mime gz`, `file --brief --mime text`
+- **l9c-s6/17-names** — `file *`, `file -i *`, `file -b missing`
+- **l9c-s6/23-signature** — `file *`, `file --mime-type *`, `file -bi short`, `ln -s miss sym; file -i sym; file -L sym`
+- **l9c-s6/24-binary** — `file *`, `file -i *`
+- **l9c-s6/90-file-flags** — `file -b -i -L --mime --brief --dereference --help | head -c 0`
 
 ## 7. Exit gates and size
 
