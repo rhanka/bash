@@ -24,7 +24,7 @@ pub struct Policy {
 
 enum Pattern {
     Literal(KBytes, bool),
-    Regex { re: CompiledRegex, width: usize, line_local: bool },
+    Regex { re: CompiledRegex, width: usize, separators: u32, line_local: bool },
 }
 
 pub struct Matcher {
@@ -69,14 +69,24 @@ impl Matcher {
             } else {
                 pat.len() * 4
             };
-            // A dot stops at LF. Escapes and classes may include it.
+            // Without wildcards, any ASCII byte absent even from the folded
+            // pattern cannot lie inside a match. Hash collisions just skip cuts.
+            let separators = if pat.iter().any(|c| b"\\[".contains(c)) {
+                0
+            } else if pat.is_ascii() && !pat.contains(&b'.') {
+                !pat.iter().fold(0, |mask, &ch| mask | bit(ch))
+            } else {
+                0
+            };
             let line_local = !pat.iter().any(|ch| b"\n\\[".contains(ch));
-            Pattern::Regex { re, width, line_local }
+            Pattern::Regex { re, width, separators, line_local }
         };
         self.patterns.try_push(pattern)?;
         Ok(true)
     }
 }
+
+fn bit(c: u8) -> u32 { 1 << (c & 31) }
 
 fn charge(ctx: &mut CmdCtx<'_>, bytes: usize) -> Result<(), Fail> {
     ctx.charge_work(bytes.div_ceil(BYTE_CHUNK).max(1) as u64)
@@ -158,7 +168,7 @@ impl Matches {
     {
         let stop = self.best.as_ref().map_or(input.len() + 1, |h| h.span.start);
         if !fold && pat.is_ascii() && !pat.is_empty() {
-            let count = (WINDOW / pat.len()).min(stop - self.cursor);
+            let count = (WINDOW / pat.len()).min(stop.saturating_sub(self.cursor));
             let end = input.len().min(self.cursor + count + pat.len() - 1);
             charge(ctx, count * pat.len())?;
             let bytes = input.get(self.cursor..end).ok_or(Fail::Input)?;
@@ -208,10 +218,11 @@ impl Matches {
     /// For captures, keep the original left context and enough lookahead
     /// for every atom plus a boundary assertion. Never treat a cut as EOF.
     fn regex(&mut self, ctx: &mut CmdCtx<'_>, input: &[u8], re: &mut CompiledRegex,
-             width: usize, line_local: bool) -> Result<Option<Captures>, Fail> {
+             width: usize, separators: u32, line_local: bool) -> Result<Option<Captures>, Fail> {
         let b = ctx.live_budget().clone();
         let mut end = input.len();
         let mut next = end + 1;
+        if self.cursor > end { return Err(Fail::Input); }
         if end - self.cursor > WINDOW {
             let window = input.get(self.cursor..self.cursor + WINDOW).ok_or(Fail::Input)?;
             charge(ctx, WINDOW)?;
@@ -222,8 +233,10 @@ impl Matches {
                 let mut pos = self.cursor;
                 while pos < next { pos += decode_scalar(input, pos).1; }
                 next = pos;
-            } else if let Some(lf) = line_local.then(|| window.iter().rposition(|&c| c == b'\n')).flatten() {
-                end = self.cursor + lf + 1;
+            } else if let Some(cut) = window.iter().rposition(|&ch|
+                (line_local && ch == b'\n') || (ch.is_ascii() && separators & bit(ch) != 0)
+            ) {
+                end = self.cursor + cut + 1;
                 next = end;
             } else {
                 // No safe cut for a greedy, potentially unbounded capture.
@@ -231,7 +244,8 @@ impl Matches {
                 if self.search.is_none() { self.search = Some(re.start_match(&b)?); }
                 let state = self.search.as_mut().ok_or(Fail::Work)?;
                 let mut fuel = |u| ctx.charge_work(u).map_err(|_| ());
-                match re.is_match_window(input, state, WINDOW, &b, &mut fuel).map_err(match_error)? {
+                let tail = input.get(self.cursor.saturating_sub(1)..).ok_or(Fail::Input)?;
+                match re.is_match_window(tail, state, WINDOW, &b, &mut fuel).map_err(match_error)? {
                     None => return Ok(None),
                     Some(false) => self.cursor = input.len() + 1,
                     Some(true) => return Err(Fail::Work),
@@ -241,7 +255,13 @@ impl Matches {
         }
         let bytes = input.get(..end).ok_or(Fail::Input)?;
         charge(ctx, end - self.cursor)?;
-        let mut fuel = |u| ctx.charge_work(u).map_err(|_| ());
+        // captures_at is synchronous. Bound its Pike transitions even when
+        // a short input fans out across a large repetition or alternation.
+        let mut remaining = 4096u64;
+        let mut fuel = |u| {
+            remaining = remaining.checked_sub(u).ok_or(())?;
+            ctx.charge_work(u).map_err(|_| ())
+        };
         let caps = re.captures_at(bytes, self.cursor, &b, &mut fuel).map_err(match_error)?;
         self.cursor = next;
         Ok(caps.filter(|c| c.full().start < next))
@@ -260,8 +280,8 @@ impl Matches {
             let hit = match pattern {
                 Pattern::Literal(pat, fold) => self.literal(ctx, input, pat, *fold)?
                     .map(|span| Hit { span, pattern: self.pattern, groups: None }),
-                Pattern::Regex { re, width, line_local } => {
-                    self.regex(ctx, input, re, *width, *line_local)?.map(|caps| Hit {
+                Pattern::Regex { re, width, separators, line_local } => {
+                    self.regex(ctx, input, re, *width, *separators, *line_local)?.map(|caps| Hit {
                         span: caps.full(), pattern: self.pattern, groups: Some(caps),
                     })
                 }
@@ -562,6 +582,29 @@ mod tests {
         drop(pending);
         if b.used() != before || scan(ctx, &mut m, &input)?.len() != 0 { return Err(Fail::Input); }
         if f.cancel(crate::fiber::CancelReason::Aborted).exit != 124 { return Err(Fail::Input); }
+        Ok(())
+    }
+
+    #[test]
+    fn window_edges_and_greedy_captures() -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut input = KBytes::new_in(ctx.live_budget());
+        input.try_resize(WINDOW - 1, b'z')?;
+        input.try_extend_from_slice(b"foood")?;
+        let mut m = compile(ctx, &[b"^foo", b"z$", b"f(o+)"])?;
+        let hits = scan(ctx, &mut m, &input)?;
+        if hits.len() != 1 || hits.capture(0, 1) != Some(Span { start: WINDOW, end: WINDOW + 3 }) {
+            return Err(Fail::Input);
+        }
+        let mut finite = compile(ctx, &[b"f.o"])?;
+        if scan(ctx, &mut finite, &input)?.span(0) != Some(Span { start: WINDOW - 1, end: WINDOW + 2 }) {
+            return Err(Fail::Input);
+        }
+        let mut greedy = compile(ctx, &[b"(z+)"])?;
+        let hits = scan(ctx, &mut greedy, &input)?;
+        if hits.capture(0, 1) != Some(Span { start: 0, end: WINDOW - 1 }) { return Err(Fail::Input); }
+        if &*replace(ctx, &hits, &input, b"$1")? != &*input { return Err(Fail::Output); }
         Ok(())
     }
 }
