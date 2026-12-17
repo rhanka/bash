@@ -18,6 +18,7 @@ const TRAVERSAL_WORK: usize = limits::I_TRAVERSAL_DEPTH + 1;
 struct Dir {
     label: KBytes,
     children: KVec<(KBytes, Stat)>,
+    pending: usize,
     built: usize,
     sum: u64,
 }
@@ -27,6 +28,29 @@ fn bare(path: &[u8]) -> &[u8] {
     path.rsplit(|&c| c == b'/').next().unwrap_or_default()
 }
 
+impl Dir {
+    fn less(&self, a: usize, b: usize) -> bool {
+        let Some(((x, left), (y, right))) = self.children.get(a).zip(self.children.get(b)) else {
+            return false;
+        };
+        for (a, b) in x.iter().zip(y.iter()) {
+            let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+            if a != b { return a < b; }
+        }
+        (x.len(), left.ino) < (y.len(), right.ino)
+    }
+
+    // One sift per step, bounded by the number of bits in a child index.
+    fn sift(&mut self, mut i: usize) {
+        loop {
+            let mut j = 2 * i + 1;
+            if self.less(j + 1, j) { j += 1; }
+            if !self.less(j, i) { break; }
+            self.children.swap(i, j);
+            i = j;
+        }
+    }
+}
 
 #[inline(never)]
 fn check(ctx: &CmdCtx<'_>, index: usize, n: u64) -> Result<(), Fail> {
@@ -68,9 +92,23 @@ struct Du {
     stack: KVec<ManuallyDrop<Dir>>,
     entries: u64,
     work: u64,
-    args: KVec<KBytes>, scan: usize, flag: usize, literal: bool, roots: usize, next: usize,
-    summary: bool, all: bool, human: bool, count: bool, depth: i64,
-    label: KBytes, access: Option<VfsAccess>, total: u64, errors: KBytes, out: KChunks, written: u64,
+    args: KVec<KBytes>,
+    scan: usize,
+    flag: usize,
+    literal: bool,
+    roots: usize,
+    next: usize,
+    summary: bool,
+    all: bool,
+    human: bool,
+    count: bool,
+    depth: i64,
+    label: KBytes,
+    access: Option<VfsAccess>,
+    total: u64,
+    errors: KBytes,
+    out: KChunks,
+    written: u64,
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -195,7 +233,7 @@ impl Du {
                         self.stack.try_reserve(1)?;
                         self.stack.try_push(ManuallyDrop::new(Dir {
                             label: core::mem::replace(&mut self.label, KBytes::new_in(b)),
-                            built: 0, children, sum: 0,
+                            pending: children.len() / 2, built: 0, children, sum: 0,
                         }))?;
                     }
                     Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
@@ -209,16 +247,27 @@ impl Du {
             if let Some(frame) = self.stack.last_mut() {
                 let dir = &mut **frame;
                 let height = dir.children.len().checked_ilog2().unwrap_or(0);
-                if let Some((name, _)) = dir.children.get_mut(dir.built) {
+                if let Some((name, meta)) = dir.children.get_mut(dir.built) {
                     // Charge for the name and the heap height before indexing.
                     let units = 1 + name.len() as u64 + 2 * u64::from(height);
                     self.work = self.work.saturating_add(units);
                     check(ctx, TRAVERSAL_WORK, self.work)?;
                     ctx.charge_work(units)?;
+                    // Reuse the unused inode field of the private listing for a stable
+                    // tie-break. No additional allocation or persistent VFS mutation.
+                    meta.ino = dir.built as u64;
                     dir.built += 1;
                     continue;
                 }
-                if let Some((name, stat)) = dir.children.pop() {
+                // Build the min-heap bottom up, then consume in stable folded order.
+                if dir.pending > 0 {
+                    dir.pending -= 1;
+                    dir.sift(dir.pending);
+                    continue;
+                }
+                if !dir.children.is_empty() {
+                    let (name, stat) = dir.children.swap_remove(0);
+                    dir.sift(0);
                     self.label.clear();
                     if dir.label.as_slice() != b"." {
                         self.label.try_extend_from_slice(&dir.label)?;
