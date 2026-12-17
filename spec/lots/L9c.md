@@ -352,12 +352,12 @@ touches nothing, and exits 1:
 | `--all` (exact) | No-op (the `-a` row below) |
 | Any other word starting with `--` | `strings: unrecognized option '<word>'`, 1 — the whole word, `=value` included |
 | `-a` (exact) | No-op: the whole input is scanned either way |
-| `-n` + attached rest matching `^[0-9]+$` | Minimum from the rest (decimal `u64`, saturating): 0 gives `strings: invalid minimum string length '<rest>'`, 1 |
-| `-n` (exact) | Consumes the next word as the minimum value, read with JS `parseInt(word, 10)` over bytes (skip ASCII whitespace, optional sign, then the maximal digit prefix; `support::parse_js_int`, saturating at `i64::MAX`): no digit after the sign, or a result ≤ 0, gives `strings: invalid minimum string length '<word>'`, 1. With no next word: `strings: invalid option -- 'n'`, 1 |
-| `-t` + one attached character | Radix from that character: `o`, `d`, `x` accepted; anything else `strings: invalid radix '<rest>'`, 1 |
-| `-t` (exact) | Consumes the next word as the radix, accepted only when the whole word is `o`, `d` or `x`, else `strings: invalid radix '<word>'`, 1. With no next word: `strings: invalid option -- 't'`, 1 |
-| `-e` + one attached character | Encoding from that character: `s` and `S` accepted (both a no-op row below); anything else `strings: invalid encoding '<rest>'`, 1 |
-| `-e` (exact) | Consumes the next word, accepted only when it is exactly `s` or `S`, else `strings: invalid encoding '<word>'`, 1. With no next word: `strings: invalid option -- 'e'`, 1 |
+| `-n` + attached rest matching `^[0-9]+$` | Minimum from the rest (decimal `u64`, saturating): 0 gives `strings: invalid minimum string length: '<rest>'`, 1 |
+| `-n` (exact) | Consumes the next word as the minimum value, read with JS `parseInt(word, 10)` over bytes (skip ASCII whitespace, optional sign, then the maximal digit prefix; `support::parse_js_int`, saturating at `i64::MAX`): no digit after the sign, or a result ≤ 0, gives `strings: invalid minimum string length: '<word>'`, 1. With no next word: `strings: invalid option -- 'n'`, 1 |
+| `-t` + one attached character | Radix from that character: `o`, `d`, `x` accepted; anything else `strings: invalid radix: '<rest>'`, 1 |
+| `-t` (exact) | Consumes the next word as the radix, accepted only when the whole word is `o`, `d` or `x`, else `strings: invalid radix: '<word>'`, 1. With no next word: `strings: invalid option -- 't'`, 1 |
+| `-e` + one attached character | Encoding from that character: `s` and `S` accepted (both a no-op row below); anything else `strings: invalid encoding: '<rest>'`, 1 |
+| `-e` (exact) | Consumes the next word, accepted only when it is exactly `s` or `S`, else `strings: invalid encoding: '<word>'`, 1. With no next word: `strings: invalid option -- 'e'`, 1 |
 | Any other word starting with `-` | `strings: invalid option -- '<word without its first byte>'`, 1 — the whole remainder is quoted (`-an` reports `'an'`, `-n5x` reports `'n5x'`, `-tzz` reports `'tzz'`) |
 
 A run qualifies when its byte length is at least the minimum integer (`-n 2.5` reads 2 and admits the
@@ -406,10 +406,10 @@ stderr, creates nothing, and exits 1:
 
 | Option | Failure text |
 |---|---|
-| `-l` | `split: invalid number of lines '<word>'` |
-| `-b` | `split: invalid number of bytes '<word>'` — grammar `^[0-9]+[kKmMgGtT]?[bB]?$`, numeric part ≥ 1, multipliers 1024^1..4 for `K M G T` (either case; a trailing `b`/`B` alone multiplies by 1), saturating (case `l9c-s3/05`) |
-| `-n` | `split: invalid number of chunks '<word>'` (no `l/` or `r/` forms) |
-| `-a` | `split: invalid suffix length '<word>'` (no upper bound probed; 999 works, case `l9c-s3/07`) |
+| `-l` | `split: invalid number of lines: '<word>'` |
+| `-b` | `split: invalid number of bytes: '<word>'` — grammar `^[0-9]+[kKmMgGtT]?[bB]?$`, numeric part ≥ 1, multipliers 1024^1..4 for `K M G T` (either case; a trailing `b`/`B` alone multiplies by 1), saturating (case `l9c-s3/05`) |
+| `-n` | `split: invalid number of chunks: '<word>'` (no `l/` or `r/` forms) |
+| `-a` | `split: invalid suffix length: '<word>'` (no upper bound probed; 999 works, case `l9c-s3/07`) |
 
 The fractional-spelling rows of the strict-integer reading (`-l 2.5` failing) and the attached-zero rows
 are `unverified` (section 9.3): every recorded row above (`abc`, `0`, `-1`, `2x` separate; digit and
@@ -1040,3 +1040,122 @@ request for changes):
 6. **Reuse statement.** For each helper of section 4.2 the slice consumes, one line on how the spec's
    call was honoured unchanged; any local reimplementation is named with its spec row (a silent fork of
    `support` is a review failure).
+
+## 9. Decisions, divergences and open points
+
+### 9.1 Proposed rows (the only divergences of this lot)
+
+There is no `GNU` proposed row (`P-L9c-<n>`) in this lot: every observable divergence from GNU coreutils
+inside section 5 is specified at reference parity (section 9.2), under the L9b-1 section 9.1 rule that
+features keep parity. The three sandbox rows below are the lot's only divergences from the recorded
+evidence, each Group D for the conductor's `DIVERGENCES.md` (the builder keys only the local map,
+section 2.3 item 3, and never edits that file):
+
+- `S-L9c-1` (sandbox) Aggregate input bound of S1, S2, S3 (section 5.7 row 1). Cases `l9c-s1/13`,
+  `l9c-s2/11`, `l9c-s3/12` record the unbounded reference answers; the kernel stops at the profile's
+  `maxInputBytes` (126, the row's text). Direct assertions: section 7 gate 4.
+- `S-L9c-2` (sandbox) Traversal bounds of S4, S5 (section 5.7 row 2, section 4.3). Cases `l9c-s4/12`,
+  `l9c-s5/12` record the unbounded walks. Direct assertions: section 7 gate 4.
+- `S-L9c-3` (sandbox) Per-operand read bound of S6 (section 5.7 row 4). No case fixtures a file over the
+  bound; the direct test of gate 4 is its whole proof.
+
+### 9.2 Parity-kept defects and absences (specified in section 5; listed here so no lane "fixes" one)
+
+1. `od`: every unrecognised dash word is silently dropped — `--help`, `-j 4` (the `4` becomes a failing
+   operand), `-w 4`, attached `-tx1`/`-Antx1` — and `-t` consumes the next word even when it names a
+   file. Only `-t x1` and `-t c` are distinguished from the octal default; `-v` never suppresses a
+   repeated block; `-A` radixes other than address suppression do nothing.
+2. `strings`: attached values fall through to `invalid option -- '<whole remainder>'` unless they fit
+   the exact prefix shapes of section 5.2.1; a missing value is `invalid option`, never
+   "requires an argument"; `-e` accepts only `s`/`S` although its help advertises more; `-a` is a no-op.
+3. `split`: `-n` is a plain byte partition (`l/` and `r/` forms rejected); `--lines`, `--bytes=`,
+   `--verbose`, `-e` and `-C` are rejected although GNU has them; missing values are
+   `invalid option -- '<letter>'`.
+4. `tree`: only `-a -d -L -f` exist; a non-numeric `-L` silently means depth 1 (GNU errors); a negative
+   `-L` prints roots only; there are no pattern, size, permission or charset options.
+5. `du`: counts are byte sums rounded up per line (not allocated blocks), floored at 1 in plain mode;
+   `-s` is silent on file operands; `--max-depth` filters directory lines only, so `-a` files print at
+   every depth under any depth value, numeric or not; `-k -m -B -L --si --apparent-size -d` do not exist.
+6. `file`: the magic table is the short list of section 5.6.5 (PNG needs `IHDR` at offset 12, TIFF/JSON/
+   SVG are plain text, every ELF class reads "ELF executable"); text classification never validates
+   UTF-8 (any byte ≥ 128 reads `UTF-8 Unicode text`); `cannot open` lines go to stdout; a script-shaped
+   file at mode `0o644` still reads `…, ASCII text executable`.
+
+### 9.3 Open points (each `unverified` row: builder pins by direct test, then the narrow amendment of section 3)
+
+1. `split`: fractional separate values under the strict-integer reading (`-l 2.5`), attached-zero rows
+   for `-l`/`-n`/`-a`, and the write-failure text beyond the `NoSpace` mechanism of section 5.3.2.
+2. `tree`: name-order foldings for scripts beyond Latin-1 (ligatures such as `ﬀ`, non-Latin letters),
+   invalid-byte name scalars, and secondary-rank orderings where accent and case differ against each
+   other at different positions (section 5.4.2).
+3. `du`: human units `G T P E` (section 5.5.3 algorithm), and the `-s` line under a negative or
+   non-numeric `--max-depth`.
+4. `file`: the generic-RIFF MIME (`application/octet-stream` as stated), MP3 rows for unprobed second
+   bytes under section 5.6.5's bit rules, bzip2's digit requirement, `MZ` at exactly two bytes, the
+   lower-case `<!doctype html` prefix, the HTML/XML leading-whitespace set beyond a single space,
+   `#!` with an empty interpreter token, and cannot-open reasons other than `NotFound`.
+5. `od`: continuation-line blank widths at offsets needing more than 7 octal digits (the stated rule is
+   the offset-proportional one; no case fixtures a 8 MiB input).
+6. `strings`: attached `-n` digit strings longer than `i64` saturate (section 5.2.1) — behaviourally
+   indistinguishable at exclusion, pinned for the record.
+
+## Annex A. Oracle probe commands
+
+All evidence for this spec was produced by running the oracle adapter and reading its recorded
+snapshots; at no point was adapter source read. The adapter binary is the bench-engine path the
+conductor names in the lane brief, shown here as `$ADAPTER`. **The recorded final cases** (section 6,
+the durable evidence) were produced by exactly:
+
+```
+node tools/parity-record.mjs --adapter $ADAPTER --cases test/cases/l9c-s1 --out test/cases/l9c-s1
+node tools/parity-record.mjs --adapter $ADAPTER --cases test/cases/l9c-s2 --out test/cases/l9c-s2
+node tools/parity-record.mjs --adapter $ADAPTER --cases test/cases/l9c-s3 --out test/cases/l9c-s3
+node tools/parity-record.mjs --adapter $ADAPTER --cases test/cases/l9c-s4 --out test/cases/l9c-s4
+node tools/parity-record.mjs --adapter $ADAPTER --cases test/cases/l9c-s5 --out test/cases/l9c-s5
+node tools/parity-record.mjs --adapter $ADAPTER --cases test/cases/l9c-s6 --out test/cases/l9c-s6
+```
+
+**Exploratory probe rounds** (case directories under the spec lane's git-ignored `tmp/`, recorded with
+the same command shape, `--cases tmp/probe-<name> --out tmp/probe-<name>-out`): `probe-od{,2,3,4,5}`,
+`probe-strings{,2,3,4,5}`, `probe-split{,2,3,4,5}`, `probe-tree{,2,3,4}`, `probe-du{,2,3,4}`,
+`probe-file{,2,3,4,5,6}`, plus the closing micro-probes `probe-m1`, `probe-bnd` and `probe-werr`. The
+decisive scripts and their observed answers, by command (fixtures as in section 6 unless noted):
+
+- `od`: `od --help` → empty, 0. `od -t x1`, `od -An -t x1`, `od -c`, `od -t c` print 16-byte blocks;
+  `od -t x2 -t d4 -t z9` print the octal default; `od -c -c` prints each block twice; `od -a -c`,
+  `od -c -a`, `od -o -c`, `od -c -o` print characters once; `od -tx1`, `od -Antx1`, `od -j4`, `od -w4`
+  are dropped (default dump); `od -j 4 a.txt` fails `od: 4: No such file or directory`; `od -t a.txt
+  -c` prints nothing (stdin consumed as value); `od -c a.txt -t` prints characters (trailing `-t`
+  appends nothing); `od missing1 missing2` diagnoses only `missing1`, no stdout; `od - -` on `AB`
+  dumps `ABAB`; `od a.txt -c` applies `-c`; `od -- -c a.txt` applies `-c`.
+- `strings`: `strings -n 2.5 bin.dat` admits the 2-byte run `xy` (parseInt); `strings -n 1e1` behaves
+  as `-n 1`; `strings -n0` → `invalid minimum string length: '0'`; `strings -n-5`, `-n5x` →
+  `invalid option -- 'n-5'`/`'n5x'`; `strings -tz` → `invalid radix 'z'`, `-tzz` →
+  `invalid option -- 'tzz'`; `strings -e s` and `-e S` accepted, `-eZ` → `invalid encoding 'Z'`,
+  `-eSS` → `invalid option -- 'eSS'`; `strings -n` alone → `invalid option -- 'n'`; `strings a.txt
+  missing bin.dat` prints `a.txt` only; printables are tab + `0x20-0x7e` (`-n 1` over bytes 0-159
+  prints exactly the tab run and the 32-126 run).
+- `split`: `split -n 3` on 15 bytes → 5+5+5, `-n 4` → 4+4+4+3, `-n 999` on 6 bytes → six 1-byte
+  pieces; `split -n l/2` → `invalid number of chunks 'l/2'`; `-b 1K` = 1024 (not 1000), `-b 1kb`,
+  `-b 1T`, `-b 1b` valid, `-b 1.5K`, `-b K`, `-b 0K` → `invalid number of bytes`; `split -l 1 -b 4`
+  makes byte pieces, `-b 4 -l 1` makes line pieces; `split -a 1 -l 1` on 30 lines →
+  `split: output file suffixes exhausted at 26 files` creating nothing; `split -dl2` →
+  `invalid option -- 'dl2'`; `split -l 2x` → `invalid number of lines: '2x'`; `split -b` alone →
+  `invalid option -- 'b'`; empty input creates no piece in any mode; `split lines.txt a.txt/p`
+  succeeds (literal-key write under a file).
+- `tree`: `tree -L abc d` lists depth 1, `-L 2x` depth 2, `-L -1` root only, `-L 0x2` root only;
+  `tree -L` → `option requires an argument -- 'L'`; entries sort `_u` < `10` < `2` < `Ä` < `a2` <
+  `ab` < `aB` < `Ab` < `AB` < … < `z` < `Z`; `tree -f dirlink` prints `/home/user/dirlink/…`;
+  `tree e.txt` counts the file, `tree missing` prints only the summary.
+- `du`: `du -h s1280.dat` → `1.3K`; sizes 1023/1024/1025 → plain `1/1/2`, human `1023/1.0K/1.0K`;
+  `du --max-depth=abc -a d` prints only the file line; `du -c missing` → `1 total`;
+  `du -s a.txt` prints nothing; `du -c -s a.txt` prints only `1 total`; a dangling symlink operand
+  fails `cannot access`; `du ''` totals the cwd with `/`-joined labels; hard-linked files count twice
+  under `-c`.
+- `file`: `file b_ff.dat` (`ff 0a`) → `JPEG XL image`; `[ff f1]` → `AAC audio`, `[ff fb]`/`[ff f3]` →
+  `Audio file with ID3`, `[ff fe]`/`[ff f5]` → `MPEG audio`, `[ff e0]` → text; `ID3`+7 bytes matches,
+  `ID3`+6 does not; PNG signature without `IHDR` at 12 falls through to text; `BM` alone matches;
+  `#!/usr/bin/env -S node`, `#!/usr/bin/env FOO=1 node`, `#!/opt/node/bin/node` → JavaScript;
+  `#!/bin/ksh`, `dash`, `fish`, `csh` → POSIX shell script; `#!/usr/bin/python3.11` → Python;
+  `#! /bin/sh` (space after `#!`) works; 5000 `a` bytes + `ff` → `UTF-8 Unicode text` (whole content);
+  `file a.txt -b` is brief (permutation).
