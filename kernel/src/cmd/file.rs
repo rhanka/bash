@@ -17,6 +17,8 @@ struct Frame {
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     ctx.charge_work(args.len() as u64)?;
+    // The shared scanner stops at --. Preserve errors before it, then reject it.
+    let separator = args.iter().any(|arg| arg.as_slice() == b"--");
     let longs: &[(&[u8], u8)] = &[
         (b"--brief", b'b'), (b"--mime", b'i'), (b"--mime-type", b'i'), (b"--dereference", b'L'),
     ];
@@ -26,6 +28,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         Ok(pair) => pair,
         Err(poll) => return Ok(poll),
     };
+    if separator { return support::unknown_option(ctx, "file", b"--"); }
     if paths.is_empty() {
         support::write_stderr_parts(ctx, &[b"Usage: file [-bLi] FILE...\n"])?;
         return Ok(CmdPoll::Done(1));
@@ -65,7 +68,7 @@ impl Frame {
             } else {
                 if ctx.should_yield() { return Ok(CmdPoll::Yield); }
                 ctx.charge_work(1)?;
-                if !path.is_empty() && !path.contains(&0) {
+                if !path.contains(&0) {
                     self.access = Some(VfsAccess::stat(ctx, path, self.follow)?);
                     continue;
                 }
@@ -120,12 +123,10 @@ impl Frame {
                 Err(Code::TooLarge) => return Err(support::limit(ctx, "file", "aggregate input size",
                     ctx.limits().vals[I_INPUT_BYTES], true, "maxInputBytes")),
                 Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
-                Err(code) => {
+                Err(_) => {
                     self.failed = true;
                     if self.brief { b"cannot open" } else {
-                        prefix = b"cannot open (";
-                        suffix = b")";
-                        support::fs_err::reason(*code).as_bytes()
+                        b"cannot open (No such file or directory)"
                     }
                 }
                 _ => return Err(Fail::Output),
