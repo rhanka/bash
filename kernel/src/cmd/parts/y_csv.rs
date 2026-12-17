@@ -55,6 +55,7 @@ impl Cursor {
     }
 }
 
+const BOM: &[u8] = b"\xef\xbb\xbf";
 const CANDIDATES: [&[u8]; 3] = [b",", b"\t", b";"];
 
 #[derive(Default)]
@@ -248,6 +249,9 @@ impl Record {
 /// Retain this state across command polls. The input and options must stay
 /// unchanged until completion. No borrow into either survives a yield.
 pub(crate) struct CsvReader {
+    left: usize,
+    right: usize,
+    trimmed: bool,
     sample: Sample,
     detected: Option<&'static [u8]>,
     cursor: Cursor,
@@ -266,6 +270,7 @@ impl CsvReader {
     pub(crate) fn new(doc: &Doc<'_>) -> Self {
         let budget = doc.values.budget();
         Self {
+            left: 0, right: 0, trimmed: false,
             sample: Sample::default(), detected: None, cursor: Cursor::default(),
             headers: Headers::new(budget), header: doc.options.csv_header,
             root: None, record: Record::default(), active: false,
@@ -321,8 +326,23 @@ impl CsvReader {
 
     pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
         mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>, QueryFail> {
-        let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
         while !should_yield() {
+            // Trim the document once, leaving whitespace inside quotes intact.
+            let remaining = |left, right| input.get(left..input.len().saturating_sub(right)).unwrap_or_default();
+            let mut input = remaining(self.left, self.right);
+            if !self.trimmed {
+                doc.meter.charge(BYTE_CHUNK as u64)?;
+                for _ in 0..BYTE_CHUNK {
+                    if input.is_empty() { return Ok(Some(Value::Null)); }
+                    if input.starts_with(BOM) { self.left += BOM.len(); }
+                    else if input.first().is_some_and(u8::is_ascii_whitespace) { self.left += 1; }
+                    else if input.ends_with(BOM) { self.right += BOM.len(); }
+                    else if input.last().is_some_and(u8::is_ascii_whitespace) { self.right += 1; }
+                    else { self.trimmed = true; break; }
+                    input = remaining(self.left, self.right);
+                }
+                if !self.trimmed { continue; }
+            }
             let explicit = doc.options.csv_delimiter.filter(|d| (1..=4).contains(&d.len()));
             let Some(delimiter) = explicit.or(self.detected) else {
                 self.detected = self.sample.step(input, doc.meter)?;
@@ -347,7 +367,11 @@ impl CsvReader {
             let start = self.cursor.pos;
             doc.meter.charge(BYTE_CHUNK as u64)?;
             if !self.active && start == input.len() {
-                return Ok(Some(self.root.map_or(Value::Null, Value::Array)));
+                let id = match self.root {
+                    Some(id) => id,
+                    None => { doc.meter.depth(1)?; doc.values.try_array()? }
+                };
+                return Ok(Some(Value::Array(id)));
             }
             doc.meter.charge(BYTE_CHUNK as u64)?;
             while self.cursor.pos - start < BYTE_CHUNK {
@@ -364,9 +388,12 @@ impl CsvReader {
                 match part {
                     Part::Quote => {}
                     Part::Data(bytes, units) => {
+                        if self.header && self.field.is_empty() && bytes == BOM { continue; }
                         self.units += u64::from(units);
                         doc.meter.string(self.units)?;
-                        if let Some(&first) = bytes.first() { self.decimal.feed(first); }
+                        if let Some(&first) = bytes.first() {
+                            self.decimal.feed(if bytes == BOM { b' ' } else { first });
+                        }
                         self.field.try_extend_from_slice(bytes)?;
                     }
                     part => {
@@ -551,6 +578,21 @@ mod tests {
         if run(b"a\n\"\"\n1\n", true, &[])?.trim_ascii_end() != br#"[{"a":1}]"# {
             return Err("quoted blank line");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn bom_and_document_whitespace() -> Test {
+        let input = " \u{feff}\u{feff} a ,\"\u{feff}b\",\" c \"\n\u{feff}1,2\u{feff}, x \u{feff}\n";
+        if run(input.as_bytes(), true, &[])?.trim_ascii_end() != br#"[{"a ":1,"b":2," c ":" x"}]"# {
+            return Err("document edges or header");
+        }
+        let input = "a,b\n\u{feff}true,\u{feff}x\n1,\u{feff}2";
+        let json = "[{\"a\":\"\u{feff}true\",\"b\":\"\u{feff}x\"},{\"a\":1,\"b\":2}]";
+        if run(input.as_bytes(), true, &[])?.trim_ascii_end() != json.as_bytes() {
+            return Err("cell BOM");
+        }
+        if run(&vec![b' '; 9000], true, &[])? != b"null\n" { return Err("blank document"); }
         Ok(())
     }
 
