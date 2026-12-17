@@ -111,3 +111,123 @@ fn attach(parent: ObjectId, key: TextId, value: Value, depth: usize, doc: &mut D
     };
     Ok(doc.values.try_push(array, value)?)
 }
+
+#[derive(Clone, Copy)]
+enum State {
+    Body,
+    Comment,
+    Cdata,
+    EndTag,
+    Name,
+    Tag,
+    Prefix(usize),
+    Attribute,
+    Equals(TextId),
+    Quote(TextId),
+    Quoted(TextId, u8),
+    Close,
+    Content(usize),
+    Attributes(usize),
+}
+
+/// The input stays with the caller across yields. Only offsets and arena
+/// IDs are retained, including while scanning either custom label.
+pub(crate) struct XmlReader {
+    pos: usize,
+    state: State,
+    token: Text,
+    stack: KVec<Element>,
+    root: Option<ObjectId>,
+    content: Option<TextId>,
+}
+
+impl XmlReader {
+    pub(crate) fn new(budget: &Budget) -> Self {
+        Self {
+            pos: 0, state: State::Body, token: Text::new(budget),
+            stack: KVec::new_in(budget), root: None, content: None,
+        }
+    }
+
+    fn top(&mut self) -> Result<&mut Element> {
+        self.stack.last_mut().ok_or_else(|| MemError::Overflow.into())
+    }
+
+    fn open(&mut self, doc: &mut Doc<'_>) -> Result<()> {
+        if self.token.end == 0 { return Err(invalid(doc)); }
+        doc.meter.depth(self.stack.len() as u64 + 1)?;
+        let name = self.token.intern(doc)?;
+        self.stack.try_push(Element::new(name, doc.values.budget()))?;
+        self.state = State::Tag;
+        Ok(())
+    }
+
+    fn finish(&mut self, value: Value, doc: &mut Doc<'_>) -> Result<()> {
+        let element = self.stack.pop().ok_or(MemError::Overflow)?;
+        let depth = self.stack.len();
+        let parent = if let Some(frame) = self.stack.last_mut() {
+            frame.object(doc, depth)?
+        } else if let Some(root) = self.root {
+            root
+        } else {
+            let root = doc.values.try_object()?;
+            self.root = Some(root);
+            root
+        };
+        attach(parent, element.name, value, depth + 1, doc)?;
+        self.state = State::Body;
+        Ok(())
+    }
+
+    fn close(&mut self, doc: &mut Doc<'_>) -> Result<()> {
+        let depth = self.stack.len();
+        let frame = self.top()?;
+        if frame.children.is_none() && frame.attributes.is_empty() {
+            let value = Value::Text(frame.text.intern(doc)?);
+            return self.finish(value, doc);
+        }
+        frame.object(doc, depth)?;
+        if frame.text.end == 0 {
+            self.state = State::Attributes(0);
+        } else {
+            doc.meter.member(false, 0)?;
+            self.token.clear();
+            self.state = State::Content(0);
+        }
+        Ok(())
+    }
+
+    fn content(&mut self, at: usize, doc: &mut Doc<'_>) -> Result<()> {
+        let label = doc.options.xml_content_name.get(at..).ok_or(MemError::Overflow)?;
+        let key = if let Some(key) = self.content {
+            key
+        } else if label.is_empty() {
+            let id = self.token.intern(doc)?;
+            self.content = Some(id);
+            id
+        } else {
+            self.state = State::Content(at + self.token.push(label, false, doc)?);
+            return Ok(());
+        };
+        let frame = self.top()?;
+        let id = frame.children.ok_or(MemError::Overflow)?;
+        let value = Value::Text(frame.text.intern(doc)?);
+        doc.values.try_set(id, key, value)?;
+        self.state = State::Attributes(0);
+        Ok(())
+    }
+
+    // Attribute members were reserved when the opening tag was read.
+    fn drain(&mut self, at: usize, doc: &mut Doc<'_>) -> Result<()> {
+        let frame = self.top()?;
+        let id = frame.children.ok_or(MemError::Overflow)?;
+        if let Some(&(key, text)) = frame.attributes.get(at) {
+            doc.meter.charge(1)?;
+            doc.values.try_set(id, key, Value::Text(text))?;
+            self.state = State::Attributes(at + 1);
+            Ok(())
+        } else {
+            self.finish(Value::Object(id), doc)
+        }
+    }
+}
