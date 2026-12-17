@@ -285,7 +285,8 @@ impl Frame {
             self.gread = Some(VfsAccess::read_all_metered(ctx, path, self.rem_input).map_err(Fail::Mem)?);
         }
         let b = ctx.live_budget().clone();
-        match self.gread.as_mut().map_or(Ok(VfsPoll::Ready(Err(Code::Io))), |r| r.poll(ctx, outcome.take()))? {
+        let Some(r) = self.gread.as_mut() else { return Ok(None) };
+        match r.poll(ctx, outcome.take())? {
             VfsPoll::Pending(p) => Ok(Some(p)),
             VfsPoll::Ready(res) => {
                 self.gread = None;

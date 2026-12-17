@@ -817,13 +817,13 @@ impl State {
     fn abandon_suspended(&mut self) {
         self.eval_suspended = false;
         self.pend_print = None;
-        let vals = core::mem::replace(&mut self.vals, KVec::new_in(&self.budget));
-        for &v in vals.as_slice() { self.drop_val(v); }
-        drop(vals);
+        let mut vals = core::mem::replace(&mut self.vals, KVec::new_in(&self.budget));
+        while let Some(v) = vals.pop() { self.drop_val(v); }
+        vals.shrink_to_fit(); core::mem::forget(vals);
         drop(core::mem::replace(&mut self.tasks, KVec::new_in(&self.budget)));
-        let saved = core::mem::replace(&mut self.pend_print_vals, KVec::new_in(&self.budget));
-        for &v in saved.as_slice() { self.drop_val(v); }
-        drop(saved);
+        let mut saved = core::mem::replace(&mut self.pend_print_vals, KVec::new_in(&self.budget));
+        while let Some(v) = saved.pop() { self.drop_val(v); }
+        saved.shrink_to_fit(); core::mem::forget(saved);
     }
     #[inline(never)]
     fn cursor_next(&mut self, ix: usize, runner: &mut dyn Runner) -> Res<bool> {
@@ -1002,7 +1002,7 @@ impl<'a> Ctx<'a> {
         let mut arg0 = 0usize;
         if let Some((ps, pc, tg, ap, j)) = self.st.pend_print {
             if ps == pstart && pc == pcount && tg == target && ap == append {
-                drop(evaluated);
+                evaluated.clear(); evaluated.shrink_to_fit(); core::mem::forget(evaluated);
                 evaluated = core::mem::replace(&mut self.st.pend_print_vals, KVec::new_in(self.budget));
                 arg0 = j as usize;
             } else {
@@ -1067,7 +1067,8 @@ impl<'a> Ctx<'a> {
         })();
         if self.st.pend_open && self.st.pend_print.is_some() {
             // Suspended mid-arguments: park the evaluated prefix for the resume.
-            drop(core::mem::replace(&mut self.st.pend_print_vals, evaluated));
+            let mut old = core::mem::replace(&mut self.st.pend_print_vals, evaluated);
+            old.clear(); old.shrink_to_fit(); core::mem::forget(old);
             return r;
         }
         if self.st.pend_open { self.st.abandon_suspended(); }
@@ -1622,7 +1623,8 @@ fn eval_expr(st: &mut Ctx<'_>, root: u32) -> ERes<Val> {
     if st.st.pend_open {
         // Suspended for a file open: park the stacks in State for the resume.
         st.st.eval_suspended = true;
-        drop(core::mem::replace(&mut st.st.vals, vals));
+        let mut old_v = core::mem::replace(&mut st.st.vals, vals);
+        old_v.clear(); old_v.shrink_to_fit(); core::mem::forget(old_v);
         drop(core::mem::replace(&mut st.st.tasks, tasks));
         return r;
     }
