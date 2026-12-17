@@ -24,14 +24,14 @@ struct Directory {
 }
 
 impl Directory {
-    // A min-heap keeps the next display index at the front. Break folded
+    // Push children onto the stack in reverse display order. Break folded
     // ties by original position so identical keys retain VFS order.
-    fn less(&self, i: usize, j: usize) -> bool {
+    fn greater(&self, i: usize, j: usize) -> bool {
         let Some((&a, &b)) = self.order.get(i).zip(self.order.get(j)) else { return false };
         let Some((left, right)) = self.entries.get(a).zip(self.entries.get(b)) else { return false };
         left.0.iter().map(u8::to_ascii_lowercase)
             .cmp(right.0.iter().map(u8::to_ascii_lowercase))
-            .then(a.cmp(&b)).is_lt()
+            .then(a.cmp(&b)).is_gt()
     }
 
     // One level per tick, both during heap construction and after extraction.
@@ -46,8 +46,8 @@ impl Directory {
         };
         let mut child = parent * 2 + 1;
         if child < self.order.len() {
-            if self.less(child + 1, child) { child += 1; }
-            if self.less(child, parent) {
+            if self.greater(child + 1, child) { child += 1; }
+            if self.greater(child, parent) {
                 self.order.as_mut_slice().swap(child, parent);
                 self.sift = Some(child);
             }
@@ -64,21 +64,11 @@ fn check(ctx: &CmdCtx<'_>, index: usize, value: u64) -> Result<(), Fail> {
 }
 
 impl Tree {
-    fn pop_dir(&mut self) {
-        if let Some(mut dir) = self.stack.pop() {
-            dir.path.release();
-            dir.entries.release();
-            dir.order.release();
-        }
-    }
-
-    // Keep the listing in its VFS buffer. Only visible indices participate in
-    // connector selection, but every examined name consumes the traversal budget.
+    // Use one index for all levels. A zero-length name ends a directory
+    // on the pending stack, so the next item determines the connector.
     #[inline(never)]
     fn walk(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        let depth = self.stack.len();
-        let Some(dir) = self.stack.last_mut() else { return Ok(()) };
-        let dir = &mut **dir;
+        let dir = &mut self.dir;
         let units = dir.entries.get(dir.scan).map_or(1, |(name, _)| 1 + name.len() as u64);
         self.work = self.work.saturating_add(units);
         check(ctx, self.work_index, self.work)?;
@@ -93,33 +83,38 @@ impl Tree {
         }
 
         if dir.sift_step() { return Ok(()); }
-        if dir.order.is_empty() {
-            // Drain even a completely filtered listing one entry per tick.
-            if dir.entries.is_empty() {
-                self.pop_dir();
-                self.prefix.truncate(self.prefix.len().saturating_sub(4));
-            } else {
-                dir.entries.truncate(dir.entries.len() - 1);
+        if !dir.order.is_empty() {
+            let index = dir.order.swap_remove(0);
+            dir.sift = Some(0);
+            if let Some(entry) = dir.entries.get_mut(index) {
+                let name = core::mem::replace(&mut entry.0, KBytes::new_in(ctx.live_budget()));
+                self.stack.try_push((name, entry.1))?;
             }
             return Ok(());
         }
-        let index = dir.order.swap_remove(0);
-        dir.sift = Some(0);
-        let last = dir.order.is_empty();
-        let Some((name, kind)) = dir.entries.get(index) else { return Ok(()) };
-        let descend = *kind == Kind::Dir && !self.link && (depth as i64) < self.levels;
-        if *kind == Kind::Dir { self.dirs += 1; } else { self.files += 1; }
+        if !dir.entries.is_empty() {
+            dir.entries.truncate(dir.entries.len() - 1);
+            return Ok(());
+        }
+        let Some((name, kind)) = self.stack.pop() else { return Ok(()) };
+        if name.is_empty() {
+            self.prefix.truncate(self.prefix.len().saturating_sub(4));
+            let len = dir.path.iter().rposition(|&c| c == b'/').unwrap_or(0).max(1);
+            dir.path.truncate(len);
+            return Ok(());
+        }
+        let last = self.stack.last().is_some_and(|e| e.0.is_empty());
+        let depth = self.prefix.len() / 4 + 1;
+        let descend = kind == Kind::Dir && !self.link && (depth as i64) < self.levels;
+        if kind == Kind::Dir { self.dirs += 1; } else { self.files += 1; }
         io::charge_path(ctx, dir.path.len() + name.len())?;
         let base = dir.path.len();
         if !dir.path.ends_with(b"/") { dir.path.try_push(b'/')?; }
-        dir.path.try_extend_from_slice(name)?;
-        let label = if self.full { &dir.path } else { name };
+        dir.path.try_extend_from_slice(&name)?;
+        let label = if self.full { &dir.path } else { &name };
         let bytes = self.prefix.len() as u64 + 5 + label.len() as u64;
         support::check_out_len(ctx, "tree", self.out.len() + bytes)?;
-        self.out.try_append(&self.prefix)?;
-        self.out.try_append(if last { b"`-- " } else { b"|-- " })?;
-        self.out.try_append(label)?;
-        self.out.try_append(b"\n")?;
+        append(&mut self.out, &[&self.prefix, if last { b"`-- " } else { b"|-- " }, label, b"\n"])?;
         if descend {
             check(ctx, limits::I_TRAVERSAL_DEPTH, depth as u64)?;
             self.pending = Some(VfsAccess::read_dir(ctx, &dir.path, false)?);
@@ -130,7 +125,8 @@ impl Tree {
 }
 
 struct Tree {
-    stack: KVec<ManuallyDrop<Directory>>,
+    dir: Directory,
+    stack: KVec<(KBytes, Kind)>,
     prefix: KBytes,
     link: bool,
     seen: u64,
@@ -158,6 +154,10 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     let b = ctx.live_budget();
     finish_frame(ctx, ManuallyDrop::new(Tree {
+        dir: Directory {
+            path: KBytes::new_in(b), entries: KVec::new_in(b), order: KVec::new_in(b),
+            scan: 0, build: 0, sift: None,
+        },
         stack: KVec::new_in(b), prefix: KBytes::new_in(b), link: false, seen: 0, work: 0,
         work_index: limits::index_of("maxTraversalWork").ok_or(MemError::Ceiling)?,
         args, roots: 0, next: 0, flag: 1, literal: false,
@@ -167,16 +167,20 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }))
 }
 
+#[inline(never)]
+fn append(out: &mut KChunks, parts: &[&[u8]]) -> Result<(), Fail> {
+    for part in parts { out.try_append(part)?; }
+    Ok(())
+}
+
 impl Tree {
     fn summary(&mut self) -> Result<(), Fail> {
         let mut buf = [0; 20];
-        self.out.try_append(b"\n")?;
-        self.out.try_append(support::fmt_u64(self.dirs, &mut buf))?;
-        self.out.try_append(if self.dirs == 1 { b" directory" } else { b" directories" })?;
+        append(&mut self.out, &[b"\n", support::fmt_u64(self.dirs, &mut buf),
+            if self.dirs == 1 { b" directory" } else { b" directories" }])?;
         if !self.dirs_only {
-            self.out.try_append(b", ")?;
-            self.out.try_append(support::fmt_u64(self.files, &mut buf))?;
-            self.out.try_append(if self.files == 1 { b" file" } else { b" files" })?;
+            append(&mut self.out, &[b", ", support::fmt_u64(self.files, &mut buf),
+                if self.files == 1 { b" file" } else { b" files" }])?;
         }
         self.out.try_append(b"\n")?;
         self.flushing = true;
@@ -194,7 +198,9 @@ impl CmdFrame for ManuallyDrop<Tree> {
     }
 
     fn release(&mut self) {
-        while !self.stack.is_empty() { self.pop_dir(); }
+        self.dir.path.release();
+        self.dir.entries.release();
+        self.dir.order.release();
         self.stack.release();
         self.prefix.release();
         self.args.release();
@@ -263,8 +269,7 @@ impl Tree {
                 match reply {
                     Ok(VfsReply::Info(stat)) => {
                         support::check_out_len(ctx, "tree", self.out.len() + root.len() as u64 + 1)?;
-                        self.out.try_append(root)?;
-                        self.out.try_append(b"\n")?;
+                        append(&mut self.out, &[root, b"\n"])?;
                         self.link = stat.kind == Kind::Symlink;
                         if stat.kind == Kind::File {
                             self.files += 1;
@@ -277,15 +282,13 @@ impl Tree {
                     Ok(VfsReply::Entries(entries)) => {
                         self.seen = self.seen.saturating_add(entries.len() as u64);
                         check(ctx, limits::I_TRAVERSAL_ENTRIES, self.seen)?;
-                        if let Some(parent) = self.stack.last() {
-                            self.prefix.try_extend_from_slice(if parent.order.is_empty() { b"    " } else { b"|   " })?;
+                        if let Some((next, _)) = self.stack.last() {
+                            self.prefix.try_extend_from_slice(if next.is_empty() { b"    " } else { b"|   " })?;
                         }
-                        // Reserve before transferring ownership into the manually released stack.
-                        self.stack.try_reserve(1)?;
-                        self.stack.try_push(ManuallyDrop::new(Directory {
-                            path: core::mem::replace(&mut access.a, KBytes::new_in(ctx.live_budget())),
-                            entries, scan: 0, build: 0, sift: None, order: KVec::new_in(ctx.live_budget()),
-                        }))?;
+                        self.stack.try_push((KBytes::new_in(ctx.live_budget()), Kind::Dir))?;
+                        self.dir.entries = entries;
+                        self.dir.scan = 0;
+                        self.dir.path = core::mem::replace(&mut access.a, KBytes::new_in(ctx.live_budget()));
                     }
                     Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
                     other => {
