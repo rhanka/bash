@@ -602,7 +602,7 @@ impl<'a> Parser<'a> {
             }
             if (CONCAT_MASK & (1u128 << (self.cur.kind as u8))) != 0 {
                 if 15 < min_bp { break; }
-                let rhs = self.parse_expr(12, in_print)?;
+                let rhs = self.parse_expr(11, in_print)?;
                 lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
                 continue;
             }

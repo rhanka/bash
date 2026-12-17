@@ -211,7 +211,7 @@ enum Task {
     Eval(u32), Unary(UnOp), BinaryRhs(BinOp, u32), BinaryApply(BinOp),
     MatchLit(BinOp, u32), ToBool, FieldRead, ArrRead(u32),
     InKey(u32), InTuple(u32, u16), TupleKeep(u16), TernaryBranch(u32, u32),
-    AssignVar(AssignOp, u32), AssignFieldIdx(AssignOp, u32), AssignFieldVal(AssignOp),
+    AssignVar(AssignOp, u32), AssignFieldRhs(AssignOp, u32), AssignFieldVal(AssignOp),
     AssignArrRhs(AssignOp, u32, u32), AssignArrApply(AssignOp, u32),
     IncField(bool, bool), IncArr(u32, bool, bool),
     Call(u32, u32, u16),
@@ -792,7 +792,7 @@ impl State {
     fn do_main_getline(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>) -> Res<f64> {
         if !self.main_on { return Ok(-1.0); }
         if !next_line(&self.main_src, &mut self.main_pos, &mut self.gl_raw, runner)? { return Ok(0.0); }
-        self.apply_getline_record(dest, prog, runner, vals)
+        self.apply_getline_record(dest, prog, runner, vals, true)
     }
     fn clear_cursors(&mut self) {
         while let Some(mut c) = self.cursors.pop() { rel_bytes(&mut c.norm); c.chunks.release(); core::mem::forget(c); }
@@ -825,7 +825,8 @@ impl State {
         next_line(&c.chunks, &mut c.pos, &mut self.gl_raw, runner)
     }
     /// Delivers the record in `gl_raw`: `$0` plus fields for a bare getline, else the variable.
-    fn apply_getline_record(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>) -> Res<f64> {
+    /// Only a main-input read advances NR; explicit files leave the counters unchanged.
+    fn apply_getline_record(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>, bump_nr: bool) -> Res<f64> {
         if dest == u32::MAX {
             self.pin_recs(vals)?;
             decode_into(&mut self.rec0, self.gl_raw.as_slice())?;
@@ -841,7 +842,9 @@ impl State {
             r?;
         }
         if dest == u32::MAX { self.split_fields(prog, &mut |u| runner.work(u))?; }
-        let old = self.vars[VAR_NR]; self.vars[VAR_NR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
+        if bump_nr {
+            let old = self.vars[VAR_NR]; self.vars[VAR_NR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
+        }
         Ok(1.0)
     }
     fn print_rec0(&mut self, prog: &Program) -> Res<()> {
@@ -1482,7 +1485,7 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
         Expr::Tuple(start, count) => { st.hit(Cov::Tuple as u8)?; st.push_t(tasks, Task::TupleKeep(count))?; return push_rev_args(st, tasks, start, count); }
         Expr::Ternary(c, t, e) => { st.hit(Cov::Tern as u8)?; (Task::TernaryBranch(t, e), c) }
         Expr::Assign(op, LValue::Var(vid), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignVar(op, vid), rhs) }
-        Expr::Assign(op, LValue::Field(idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignFieldIdx(op, rhs), idx_e) }
+        Expr::Assign(op, LValue::Field(idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignFieldRhs(op, idx_e), rhs) }
         Expr::Assign(op, LValue::Array(vid, idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignArrRhs(op, vid, idx_e), rhs) }
         Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncField(is_inc, is_post), idx_e) }
         Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncArr(vid, is_inc, is_post), idx_e) }
@@ -1732,7 +1735,7 @@ fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, 
     if let Some(ix) = st.st.cursor_ix(st.st.gl_norm.as_slice()) {
         let r = st.st.cursor_next(ix, &mut *st.runner);
         if !st.res(r)? { return Ok(0.0); }
-        let r = st.st.apply_getline_record(dest, st.prog, &mut *st.runner, vals);
+        let r = st.st.apply_getline_record(dest, st.prog, &mut *st.runner, vals, false);
         return st.res(r);
     }
     if st.st.open_failed { st.st.open_failed = false; return Ok(-1.0); }
@@ -1760,7 +1763,7 @@ fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, 
             let ix = st.st.cursors.len() - 1;
             let r = st.st.cursor_next(ix, &mut *st.runner);
             if !st.res(r)? { return Ok(0.0); }
-            let r = st.st.apply_getline_record(dest, st.prog, &mut *st.runner, vals);
+            let r = st.st.apply_getline_record(dest, st.prog, &mut *st.runner, vals, false);
             st.res(r)
         }
     }
@@ -1816,7 +1819,7 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
         }
         Task::MatchLit(op, rid) => { st.hit(Cov::Regex as u8)?; pop_key(st, vals)?; let hit = st.match_lit(rid, true)?; st.push_bool(vals, if matches!(op, BinOp::NotMatch) { !hit } else { hit }) }
         Task::AssignFieldVal(op) => {
-            let (rhs, idx) = (st.pop_v(vals)?, st.pop_num(vals)?); let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
+            let idx = st.pop_num(vals)?; let rhs = st.pop_v(vals)?; let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
             let fv = st.read_field(idx); let out = apply_assign(&mut st.st, st.prog, op, fv, rhs);
             // Pin a record-span result: the store rebuilds the record under the span.
             let r = st.st.pin_one(out); let out = st.res(r)?; st.write_field_val(idx, out)?; st.push_v(vals, out)
@@ -1857,7 +1860,7 @@ fn eval_loop_cont(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>
                 if vid as usize == VAR_NF { let r = st.st.pin_one(out); out = st.res(r)?; let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?; }
                 let r = st.st.write_var(st.prog, vid as usize, out); st.res(r)?; st.push_v(vals, out)?;
             }
-            Task::AssignFieldIdx(op, rhs) => { let idx = st.pop_num(vals)?; st.push_v(vals, Val::Num(idx))?; st.push_eval(tasks, Task::AssignFieldVal(op), rhs)?; }
+            Task::AssignFieldRhs(op, idx_e) => st.push_eval(tasks, Task::AssignFieldVal(op), idx_e)?,
             Task::AssignArrRhs(op, vid, idx_e) => st.push_eval(tasks, Task::AssignArrApply(op, vid), idx_e)?,
             Task::TupleKeep(c) => { let l = st.pop_v(vals)?; for _ in 1..c { let v = st.pop_v(vals)?; st.st.drop_val(v); } st.push_v(vals, l)?; }
             Task::GetlineSrc(dest) => {
