@@ -146,3 +146,78 @@ impl Frame {
         Ok(CmdPoll::Done(i32::from(self.inputs.any_failed())))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::fiber::{CancelReason, Fiber, Opts, Step};
+    use crate::fs::Vfs;
+    use crate::mem::{Budget, KRc, LimitId};
+    use crate::shell::{Config, Shell};
+
+    #[test]
+    fn wide_offsets_do_not_truncate() -> Result<(), &'static str> {
+        for (value, radix, want) in [
+            (10_000_000, 10, "10000000 "),
+            (u64::MAX, 4, "ffffffffffffffff "),
+            (u64::MAX, 3, "1777777777777777777777 "),
+        ] {
+            if super::offset(value, radix, &mut [b' '; 23]) != want.as_bytes() {
+                return Err("offset wider than seven columns");
+            }
+        }
+        Ok(())
+    }
+
+    fn spawn() -> Result<Fiber, &'static str> {
+        let ceil = 1 << 30;
+        crate::mem::testing::reset(ceil);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "meta")?;
+        let root = Vfs::create(1 << 20, LimitId(30)).map_err(|_| "volume")?;
+        let vfs = KRc::try_new_in(root, &meta).map_err(|_| "volume handle")?;
+        let sh = Shell::create(vfs, &Config::default(), ceil).map_err(|_| "shell")?;
+        let shell = KRc::try_new_in(sh, &meta).map_err(|_| "shell handle")?;
+        let opts = Opts { script: b"strings -tx -n257", ..Opts::default() };
+        Fiber::spawn(shell, None, &opts).map_err(|_| "fiber")
+    }
+
+    #[test]
+    fn fuel_one_preserves_runs_and_releases_suspended_buffers() -> Result<(), &'static str> {
+        // Discard a 256-byte candidate. The next run ends at EOF on a block boundary.
+        let mut input = vec![b'a'; 256];
+        input.push(0);
+        input.resize(65536, b'b');
+        let mut expected = b"    101 ".to_vec();
+        expected.extend_from_slice(input.get(257..).ok_or("fixture")?);
+        expected.push(b'\n');
+        for ending in ["complete", "cancel", "drop"] {
+            let mut f = spawn()?;
+            let live = f.live_budget().clone();
+            f.write_stdin(&input, true).map_err(|_| "stdin")?;
+            let mut output = Vec::new();
+            let mut suspended = 0;
+            for _ in 0..1000 {
+                let step = f.run(1);
+                f.drain_output(false, 1 << 20, |chunk| output.extend_from_slice(chunk));
+                match step {
+                    Step::OutOfFuel => {
+                        if f.active.is_some() { suspended += 1; }
+                        if suspended >= 2 && ending == "drop" { break; }
+                        if !output.is_empty() && ending == "cancel" {
+                            if f.cancel(CancelReason::Aborted).exit != 124 { return Err("cancel"); }
+                            break;
+                        }
+                    }
+                    Step::Done(r) if ending == "complete" && r.exit == 0 && output == expected => break,
+                    _ => return Err("unexpected step or output"),
+                }
+            }
+            if suspended < 2 || (ending == "complete" && !f.stderr_chunk(1).is_empty()) {
+                return Err("expected suspension and a clean completion");
+            }
+            if ending != "drop" && !f.is_done() { return Err("did not finish"); }
+            drop(f);
+            if live.used() != 0 || live.ref_count() != 1 { return Err("retained live budget"); }
+        }
+        Ok(())
+    }
+}
