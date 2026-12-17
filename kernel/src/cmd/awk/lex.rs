@@ -13,7 +13,7 @@ pub(crate) enum Kind {
     Dollar, Question, Colon, Not,
     Assign, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, CaretEq,
     Caret, StarStar, Star, Slash, Percent, Plus, Minus, Lt, Le, Eq, Ne, Ge, Gt, Match, NotMatch, And, Or,
-    Pipe, Function, Append,
+    Pipe, Function, Append, Getline,
 }
 
 const KINDS: [Kind; 62] = [
@@ -164,7 +164,7 @@ impl<'a> Lexer<'a> {
             (b"break", Kind::Break), (b"continue", Kind::Continue),
             (b"next", Kind::Next), (b"nextfile", Kind::Nextfile),
             (b"exit", Kind::Exit), (b"return", Kind::Return), (b"delete", Kind::Delete),
-            (b"function", Kind::Function),
+            (b"function", Kind::Function), (b"getline", Kind::Getline),
         ] {
             if s == kw { return k; }
         }

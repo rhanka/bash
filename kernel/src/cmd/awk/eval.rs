@@ -212,6 +212,7 @@ enum Task {
     AssignArrRhs(AssignOp, u32, u32), AssignArrApply(AssignOp, u32),
     IncField(bool, bool), IncArr(u32, bool, bool),
     Call(u32, u32, u16),
+    GetlineSrc(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -235,9 +236,9 @@ enum Ctrl {
     Delete { vid: u32, single: bool, bucket: u32, idx: u32, prev: u32 },
 }
 
-const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple\0call";
+const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple\0call\0getline";
 #[repr(u8)] #[derive(Clone, Copy)]
-enum Cov { ExprStmt, Print, Prtf, If, While, DoWhile, For, ForIn, Break, Del = 14, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple, Call }
+enum Cov { ExprStmt, Print, Prtf, If, While, DoWhile, For, ForIn, Break, Del = 14, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple, Call, Getline }
 
 #[derive(Clone, Copy)]
 pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_depth: u64, pub max_fd: u64 }
@@ -1344,6 +1345,11 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
         Expr::Assign(op, LValue::Array(vid, idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignArrRhs(op, vid, idx_e), rhs) }
         Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncField(is_inc, is_post), idx_e) }
         Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncArr(vid, is_inc, is_post), idx_e) }
+        Expr::Getline(dest, src) => {
+            st.hit(Cov::Getline as u8)?;
+            if src == u32::MAX { return st.push_v(vals, Val::Num(-1.0)); }
+            (Task::GetlineSrc(dest), src)
+        }
         Expr::Call(vid, pstart, pcount) => {
                 st.hit(Cov::Call as u8)?;
             // The core reserved names resolve ahead of any user definition.
@@ -1610,6 +1616,7 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
             let (new_v, ret_v) = inc_step(&st.st, st.prog, old_v, is_inc, is_post); st.st.drop_val(old_v);
             let r = st.st.arr_set_tmp(vid, new_v); st.res(r)?; st.push_v(vals, ret_v)
         }
+        Task::GetlineSrc(_dest) => { let v = st.pop_v(vals)?; st.st.drop_val(v); st.push_v(vals, Val::Num(-1.0)) }
         Task::MatchLit(op, rid) => { st.hit(Cov::Regex as u8)?; pop_key(st, vals)?; let hit = st.match_lit(rid, true)?; st.push_bool(vals, if matches!(op, BinOp::NotMatch) { !hit } else { hit }) }
         Task::AssignFieldVal(op) => {
             let (rhs, idx) = (st.pop_v(vals)?, st.pop_num(vals)?); let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;

@@ -56,7 +56,7 @@ fn cmd_limit(budget: &Budget, what: &[u8], cap: u64, limit: &'static str) -> Fai
     super::support::build_limit(budget, b"awk", what, cap, false, limit, false)
 }
 
-const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0IF\0ELSE\0WHILE\0DO\0FOR\0IN\0BREAK\0CONTINUE\0NEXT\0NEXTFILE\0EXIT\0RETURN\0DELETE\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR\0PIPE\0FUNCTION\0APPEND";
+const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0IF\0ELSE\0WHILE\0DO\0FOR\0IN\0BREAK\0CONTINUE\0NEXT\0NEXTFILE\0EXIT\0RETURN\0DELETE\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR\0PIPE\0FUNCTION\0APPEND\0GETLINE";
 
 pub(crate) fn kind_name(k: lex::Kind) -> &'static str {
     TOKEN_NAMES.split('\0').nth(k as usize).unwrap_or("")
@@ -100,6 +100,8 @@ pub(crate) enum Expr {
     Inc(LValue, bool, bool),
     Tuple(u32, u16),
     Call(u32, u32, u16),
+    /// `getline [var] [< source]`: destination variable id (or MAX for `$0`), source expr (or MAX for main input).
+    Getline(u32, u32),
 }
 
 #[repr(u8)]
@@ -600,7 +602,7 @@ impl<'a> Parser<'a> {
             }
             if (CONCAT_MASK & (1u128 << (self.cur.kind as u8))) != 0 {
                 if 15 < min_bp { break; }
-                let rhs = self.parse_expr(16, in_print)?;
+                let rhs = self.parse_expr(12, in_print)?;
                 lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
                 continue;
             }
@@ -646,6 +648,24 @@ impl<'a> Parser<'a> {
         let out = if count == 1 { self.prog.print_args.as_slice()[start as usize] } else { self.push_expr(Expr::Tuple(start, count))? };
         self.op(2)?; Ok(out)
     }
+    /// `getline [var] [< restricted-source]`: only a plain name is a destination, so a
+    /// following `$field` stays an ordinary concatenation operand (oracle, case 58).
+    #[inline(never)]
+    fn parse_getline(&mut self) -> PRes<u32> {
+        self.op_adv()?;
+        let mut dest = u32::MAX;
+        if self.cur.is(lex::Kind::Name) {
+            let tok = self.op_adv()?;
+            dest = self.intern_var(tok.span)?;
+            self.op(1)?;
+        }
+        let src = if self.cur.is(lex::Kind::Lt) {
+            self.advance()?;
+            self.op(1)?;
+            self.parse_expr(16, false)?
+        } else { u32::MAX };
+        self.push_expr(Expr::Getline(dest, src))
+    }
     #[inline(never)]
     fn parse_primary(&mut self) -> PRes<u32> {
         use lex::Kind::*;
@@ -677,6 +697,7 @@ impl<'a> Parser<'a> {
                 let inner = self.field_operand()?;
                 self.push_expr(Expr::Field(inner))
             }
+            Getline => self.parse_getline(),
             Other => { self.op_adv()?; self.push_expr(Expr::Uninit) }
             LParen => self.parse_paren(),
             _ => self.unexpected(&tok),
