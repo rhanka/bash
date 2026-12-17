@@ -524,3 +524,99 @@ pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Read<Value> {
         if let Some(root) = reader.poll(input, doc, || false)? { return Ok(root); }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::y_format::{Csv, Scan, Scanner};
+    use crate::cmd::jq_core::{JsonMode, Meter, Next, Reader, Style, Values, Writer};
+    use crate::fiber::Fail;
+    use crate::limits::Resolved;
+    use crate::mem::{Budget, KChunks, LimitId};
+
+    type Check<T = ()> = Result<T, &'static str>;
+
+    fn session(slurp: bool, run: impl FnOnce(&mut Doc<'_>, Caps) -> Check) -> Check {
+        crate::mem::testing::reset(1 << 30);
+        let budget = Budget::root(LimitId(42), 1 << 40).map_err(|_| "budget")?;
+        let limits = Resolved::of_profile(0);
+        let caps = Caps::of_limits(&limits);
+        let mut meter = Meter::new(caps, &budget);
+        let Ok(Scan::Ready(mut options)) = Scanner::default().poll(&[], &mut meter, || false)
+            else { return Err("options") };
+        options.flags.slurp = slurp;
+        let mut values = Values::new_in(&budget);
+        let mut csv = Csv::new(&limits);
+        run(&mut Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv }, caps)
+    }
+
+    fn parse(src: &[u8], doc: &mut Doc<'_>, caps: Caps) -> Read<Value> {
+        let mut reader = YamlReader::new(doc, caps);
+        for _ in 0..src.len() * 16 + 8192 {
+            let mut spent = false;
+            if let Some(value) = reader.poll(src, doc, || core::mem::replace(&mut spent, true))? {
+                return Ok(value);
+            }
+        }
+        Err(MemError::Overflow.into())
+    }
+
+    fn json(v: Value, doc: &mut Doc<'_>) -> Read<Vec<u8>> {
+        let mut writer = Writer::new(Style { compact: true, ..Style::default() }, doc.values.budget());
+        let mut out = KChunks::new_in(doc.values.budget());
+        while let Next::Item(()) = writer.poll(v, doc.values, doc.meter, &mut out)? {}
+        Ok(out.chunks().flatten().copied().collect())
+    }
+
+    fn field(doc: &mut Doc<'_>, step: Value, name: &[u8]) -> Check<Value> {
+        let Value::Object(id) = step else { return Err("fixture object") };
+        let key = doc.values.try_text(name, name.len() as u32).map_err(|_| "field")?;
+        doc.values.object_get(id, key).ok_or("missing fixture field")
+    }
+
+    fn steps(doc: &mut Doc<'_>, src: &[u8]) -> Check<Vec<Value>> {
+        let mut r = Reader::new(src, JsonMode::Single, doc.values.budget()).map_err(|_| "reader")?;
+        let Ok(Next::Item(root)) = r.next(doc.values, doc.meter) else { return Err("fixture JSON") };
+        let Value::Array(id) = field(doc, root, b"steps")? else { return Err("steps") };
+        Ok(doc.values.array(id).to_vec())
+    }
+
+    fn replay(input: &[u8], expected: &[u8]) -> Check {
+        session(false, |doc, caps| {
+            let cases = steps(doc, input)?;
+            let snapshots = steps(doc, expected)?;
+            if cases.len() != snapshots.len() { return Err("step count"); }
+            for (step, snap) in cases.into_iter().zip(snapshots) {
+                let Value::Text(id) = field(doc, step, b"stdin")? else { return Err("stdin") };
+                let src = doc.values.text(id).to_vec();
+                let (code, out, err) = match parse(&src, doc, caps) {
+                    Ok(value) => (0., json(value, doc).map_err(|_| "render")?, vec![]),
+                    Err(QueryFail::Parse(msg)) => (5., vec![],
+                        [b"yq: parse error: ".as_slice(), msg.as_slice(), b"\n"].concat()),
+                    _ => return Err("unexpected terminal failure"),
+                };
+                if field(doc, snap, b"exitCode")? != Value::Num(code) { return Err("status"); }
+                for (key, got) in [(b"stdout", out), (b"stderr", err)] {
+                    let Value::Text(id) = field(doc, snap, key)? else { return Err("snapshot text") };
+                    if doc.values.text(id) != got { return Err("snapshot bytes"); }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    macro_rules! recorded {
+        ($name:ident, $file:literal) => {
+            #[test]
+            fn $name() -> Check {
+                replay(include_bytes!(concat!("../../../../test/cases/", $file, ".case.json")),
+                    include_bytes!(concat!("../../../../test/cases/", $file, ".snap.json")))
+            }
+        };
+    }
+    recorded!(block, "l15b1-s3/05-block");
+    recorded!(anchors, "l15b1-s3/06-anchors");
+    recorded!(scalars, "l15b1-s2/03-scalars");
+    recorded!(flow, "l15b1-s2/04-flow");
+    recorded!(strings, "l15b1-s8/14-block-strings");
+}
