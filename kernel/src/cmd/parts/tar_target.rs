@@ -240,3 +240,91 @@ fn apply(ctx: &mut CmdCtx<'_>, mut op: VfsAccess) -> Result<(), Error> {
         VfsPoll::Pending(_) => Err(Code::Unsupported.into()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::diff::input::tests::{chk, fiber_with, run_frame, wf, TRes};
+    use crate::cmd::{dyn_frame, CmdFrame, CmdPoll};
+    use crate::fiber::{CancelReason, Fiber, Opts, Outcome, Status, Step};
+    use crate::mem::{KBox, KRc};
+    use crate::shell::G_HOST_FS;
+
+    struct Write(Target, &'static [u8], Option<u32>, Option<i64>);
+
+    impl CmdFrame for Write {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            Ok(match self.0.poll(ctx, self.1, self.2, self.3) {
+                Ok(Progress::Yield) => CmdPoll::Yield,
+                Ok(Progress::Written) => CmdPoll::Done(0),
+                Ok(Progress::Kept) => CmdPoll::Done(3),
+                Err(Error::Refused(_)) => CmdPoll::Done(2),
+                Err(Error::Limit(e)) => return Err(e),
+            })
+        }
+    }
+
+    fn plan(f: &mut Fiber, name: &[u8], flag: u8, keep: bool) -> Result<Target, String> {
+        let mut ctx = CmdCtx { fiber: f, xpg_echo: false };
+        Target::new(&mut ctx, b"o", name, 0, flag, keep)
+            .map_err(|_| "target rejected")?.ok_or_else(|| "target skipped".into())
+    }
+
+    fn setup(v: &Vfs) -> Result<(), Code> {
+        v.op(Op::Mkdir { path: b"/o", recursive: false, mode: None })?;
+        Ok(())
+    }
+
+    fn contents(v: &Vfs, path: &[u8], expected: &[u8]) -> TRes {
+        let data = v.op(Op::ReadFile { path, offset: 0, len: u32::MAX });
+        chk(matches!(data, Ok(Ok_::Data(d)) if d.as_slice() == expected), "wrong file content")
+    }
+
+    #[test]
+    fn case_36_parents() -> TRes {
+        let mut f = fiber_with(0, &[], |v| { setup(v)?; wf(v, b"/d/f", b"safe") })?;
+        let dir = plan(&mut f, b"d/", b'5', false)?;
+        chk(dir.relative() == b"d", "directory display")?;
+        let (exit, ..) = run_frame(&mut f, Write(dir, b"", None, None), 1)?;
+        chk(exit == 0, "directory status")?;
+        let mut next = Fiber::spawn(f.shell.clone(), None, &Opts { script: b"exit $?", ..Opts::default() })
+            .map_err(|_| "file fiber")?;
+        let file = plan(&mut next, b"d/f", b'0', false)?;
+        chk(file.relative() == b"d/f", "file display")?;
+        let (exit, ..) = run_frame(&mut next, Write(file, b"safe", None, None), 1)?;
+        chk(exit == 0, "file status")?;
+        let v = &f.shell.root;
+        for path in [b"/o".as_slice(), b"/o/d"] {
+            chk(matches!(v.op(Op::Lstat(path)), Ok(Ok_::Info(s))
+                if s.kind == Kind::Dir && s.mode == 0o755), "directory mode")?;
+        }
+        chk(matches!(v.op(Op::Lstat(b"/o/d/f")), Ok(Ok_::Info(s))
+            if s.kind == Kind::File && s.mode == 0o644), "file mode")?;
+        contents(v, b"/d/f", b"safe")?;
+        contents(v, b"/o/d/f", b"safe")
+    }
+
+    #[test]
+    fn names_before_and_after_strip() -> TRes {
+        let mut f = fiber_with(0, &[], setup)?;
+        let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+        for name in [b"".as_slice(), b"/abs", b"//host/share", b"..", b"../d/f", b"d/../f",
+            b"a/b/..", b"C:drive", b"d/c:/abs", b"d/..\\f", b"\\\\server", b"a\0b", b"d/f/", b"d/f/."]
+        {
+            for strip in [0, 1, 9] {
+                chk(matches!(Target::new(&mut ctx, b"/", name, strip, 0, false),
+                    Err(Error::Refused(Code::Invalid))), "unsafe member")?;
+            }
+        }
+        for flag in b"123467x" {
+            chk(matches!(Target::new(&mut ctx, b"/", b"f", 0, *flag, false),
+                Err(Error::Refused(Code::Unsupported))), "special member")?;
+        }
+        for name in [b"dev/fd/1".as_slice(), b"proc/self/fd/2", b"dev/null"] {
+            chk(Target::new(&mut ctx, b"/", name, 0, 0, false).is_err(), "virtual namespace")?;
+        }
+        chk(matches!(Target::new(&mut ctx, b"/", b"d/", 1, b'5', false), Ok(None)), "strip all")?;
+        let t = Target::new(&mut ctx, b"/", b"./d//./n/i", 1, 0, false);
+        chk(matches!(t, Ok(Some(p)) if p.relative() == b"n/i" && p.path.as_slice() == b"/n/i"), "strip one")
+    }
+}
