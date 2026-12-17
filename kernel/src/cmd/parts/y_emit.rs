@@ -45,7 +45,9 @@ struct Scan {
     at: usize,
     numeric: Numeric,
     quote: bool,
-    newline: bool,
+    marker: bool,
+    single: bool,
+    double: bool,
     control: bool,
     first_content: Option<u8>,
     content_end: usize,
@@ -56,12 +58,13 @@ struct Scan {
 enum Style {
     Plain,
     Quoted,
+    Single,
     Literal,
 }
 
 impl Scan {
     // Look across piece boundaries for mapping separators and comments.
-    fn step(&mut self, bytes: &[u8], key: bool, meter: &mut Meter)
+    fn step(&mut self, bytes: &[u8], key: bool, root: bool, meter: &mut Meter)
         -> Result<Option<Style>, QueryFail>
     {
         let end = self.at.saturating_add(BYTE_CHUNK).min(bytes.len());
@@ -72,14 +75,22 @@ impl Scan {
             let Some(&b) = bytes.get(i) else { break };
             if b != b'\n' { self.first_content.get_or_insert(b); }
             if !matches!(b, b' ' | b'\t' | b'\n') { self.content_end = i + 1; }
+            if i == self.line_start && (root || key) {
+                let line = bytes.get(i..).unwrap_or_default();
+                self.marker |= line.starts_with(b"---") || line.starts_with(b"...")
+                    || (root && b == b'%');
+            }
             self.numeric.take(b);
             match b {
                 b'\n' => {
-                    self.newline = true;
                     self.keep = self.content_end <= self.line_start;
                     self.line_start = i + 1;
                 }
+                b'\t' => self.quote |= i == 0 || i + 1 == bytes.len(),
+                b'\'' => self.single = true,
+                b'"' => self.double = true,
                 0..=31 | 127 => self.control = true,
+                0xc2 if matches!(bytes.get(i + 1), Some(0x80..=0x9f)) => self.control = true,
                 b':' if space(bytes.get(i + 1)) => self.quote = true,
                 b'#' if space(i.checked_sub(1).and_then(|n| bytes.get(n))) => self.quote = true,
                 0xed if matches!(bytes.get(i + 1), Some(0xa0..=0xbf)) => self.control = true,
@@ -95,13 +106,17 @@ impl Scan {
                 b".inf" | b".Inf" | b".INF");
         let indicator = bytes.first().is_some_and(|b| b" ,[]{}&*!|>'\"%@\x60".contains(b))
             || (matches!(bytes.first(), Some(b'-' | b'?')) && space(bytes.get(1)))
-            || bytes.starts_with(b"---") || bytes.starts_with(b"...");
-        Ok(Some(if self.control || (key && self.newline) {
+            || (key && self.marker);
+        let newline = self.line_start != 0;
+        let trailing_blank = newline && self.line_start < bytes.len() && self.content_end <= self.line_start;
+        Ok(Some(if self.control || (key && newline) || trailing_blank {
             Style::Quoted
-        } else if self.newline {
+        } else if newline {
             Style::Literal
         } else if reserved || indicator || self.quote || self.numeric.complete() || bytes.ends_with(b" ") {
-            Style::Quoted
+            if self.double && !self.single { Style::Single } else { Style::Quoted }
+        } else if root && self.marker {
+            Style::Literal
         } else {
             Style::Plain
         }))
@@ -178,6 +193,7 @@ pub(crate) struct YamlWriter {
     scan: Option<(TextId, Scan)>,
     literal: Option<Literal>,
     text: Text,
+    single: bool,
     number: KString,
 }
 
@@ -188,7 +204,7 @@ impl YamlWriter {
             walk: Walk::new(budget), phase: Phase::Open(root),
             width: match doc.options.indent { 0 => 2, n => usize::from(n) },
             column: 0, remaining: 0, pad: 0,
-            scan: None, literal: None, text: Text::new(budget), number: KString::new_in(budget),
+            scan: None, literal: None, text: Text::new(budget), single: false, number: KString::new_in(budget),
         }
     }
 
@@ -201,15 +217,20 @@ impl YamlWriter {
         } else if let Some((id, scan)) = &mut self.scan {
             let key = matches!(self.phase, Phase::Colon(..));
             let bytes = doc.values.text(*id);
-            if let Some(style) = scan.step(bytes, key, meter)? {
+            if let Some(style) = scan.step(bytes, key, self.walk.is_root(), meter)? {
                 match style {
                     Style::Literal => {
                         let last = self.remaining == 0;
-                        let literal = Literal::start(*id, bytes, self.column, scan, last, meter, out)?;
+                        let pad = if scan.marker { 2 } else { self.column };
+                        let literal = Literal::start(*id, bytes, pad, scan, last, meter, out)?;
                         if !last || literal.end != 0 { self.pad = literal.pad; }
                         self.literal = Some(literal);
                     }
-                    _ => self.text.start(*id, matches!(style, Style::Quoted), doc.values, out, meter)?,
+                    _ => {
+                        self.single = matches!(style, Style::Single);
+                        if self.single { put(out, meter, b"'")?; }
+                        self.text.start(*id, matches!(style, Style::Quoted), doc.values, out, meter)?;
+                    }
                 }
                 self.scan = None;
             }
@@ -219,6 +240,7 @@ impl YamlWriter {
             }
         } else {
             self.text.step(doc.values, out, meter)?;
+            if self.single && !self.text.pending() { put(out, meter, b"'")?; }
         }
         Ok(())
     }
@@ -492,7 +514,28 @@ mod tests {
         check(br#"{"z":[[],{}],"10":true,"2":false,"null":"~","a: b":-1.5}"#,
             b"\"2\": false\n\"10\": true\nz:\n  - []\n  - {}\n\"null\": \"~\"\n\"a: b\": -1.5\n")?;
         check(br#"["1e3","-0.5","0xff","False","foo #bar","yes","2024-01-02","x:y","a\tb"]"#,
-            b"- \"1e3\"\n- \"-0.5\"\n- \"0xff\"\n- \"False\"\n- \"foo #bar\"\n- yes\n- 2024-01-02\n- x:y\n- \"a\\tb\"\n")
+            b"- \"1e3\"\n- \"-0.5\"\n- \"0xff\"\n- \"False\"\n- \"foo #bar\"\n- yes\n- 2024-01-02\n- x:y\n- a\tb\n")
+    }
+
+    #[test]
+    fn tabs_and_c1_controls() -> Test {
+        check(br#"{"a\tb":"a\t\tb","b":["\t","\ta","a\t","a\t ","a:\tb","a\t#b"]}"#,
+            b"a\tb: a\t\tb\nb:\n  - \"\\t\"\n  - \"\\ta\"\n  - \"a\\t\"\n  - \"a\\t \"\n  - \"a:\\tb\"\n  - \"a\\t#b\"\n")?;
+        check(br#"["x\n\ty\n","\tx\ny\n"," \t x\n","\t\n","a\nb\tc\nd\n"]"#,
+            b"- |\n  x\n  \ty\n- |\n  \tx\n  y\n- |2\n   \t x\n- |+\n  \t\n- |\n  a\n  b\tc\n  d\n")?;
+        check(br#"["\u0080","a\u0085\nb\n","\u009f","\u00a0"]"#,
+            b"- \"\xc2\x80\"\n- \"a\xc2\x85\\nb\\n\"\n- \"\xc2\x9f\"\n- \xc2\xa0\n")
+    }
+
+    #[test]
+    fn document_markers_and_quote_choice() -> Test {
+        check(br#""---""#, b"|-\n  ---\n")?;
+        check_at(4, br#""...foo""#, b"|-\n  ...foo\n")?;
+        check(br#""x\n---\n""#, b"|\n  x\n  ---\n")?;
+        check(br#"{"---":"...","...foo":["---foo","...","---: x"]}"#,
+            b"\"---\": ...\n\"...foo\":\n  - ---foo\n  - ...\n  - \"---: x\"\n")?;
+        check(br#"{"\"foo":["\"","\"hi\""," \"a","a\"b","\"a'b","\"a\nb"]}"#,
+            b"'\"foo':\n  - '\"'\n  - '\"hi\"'\n  - ' \"a'\n  - a\"b\n  - \"\\\"a'b\"\n  - |-\n    \"a\n    b\n")
     }
 
     #[test]
