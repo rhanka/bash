@@ -201,3 +201,92 @@ impl Cost {
         }
     }
 }
+
+enum Phase {
+    Build,
+    Measure(Cost),
+    Copy(Stored),
+    Emit { dynamic: bool },
+}
+
+struct Block {
+    trees: Trees,
+    phase: Phase,
+    index: usize,
+}
+
+impl Block {
+    fn new(freq: &Histogram) -> Result<Self, Error> {
+        Ok(Self {
+            trees: Trees::new(freq)?,
+            phase: Phase::Build,
+            index: 0,
+        })
+    }
+
+    fn poll(
+        &mut self,
+        out: &mut Bits,
+        source: &[u8],
+        last: bool,
+        matcher: &Matcher,
+        fuel: &mut u64,
+    ) -> Result<bool, Error> {
+        let (tokens, freq) = matcher.block().ok_or(Field)?;
+        let t = &mut self.trees;
+        while *fuel != 0 {
+            match &mut self.phase {
+                Phase::Build => {
+                    if !t.poll(freq, fuel)? {
+                        return Ok(false);
+                    }
+                    self.phase = Phase::Measure(Cost::new(t)?);
+                }
+                Phase::Measure(cost) => {
+                    *fuel -= 1;
+                    if let Some(&token) = tokens.get(self.index) {
+                        cost.add(t, token)?;
+                        self.index += 1;
+                        continue;
+                    }
+                    self.index = 0;
+                    self.phase = match cost.choose(out.offset(), source.len(), last) {
+                        Kind::Stored => Phase::Copy(Stored::new(last)),
+                        Kind::Fixed => {
+                            out.fixed_start(last)?;
+                            Phase::Emit { dynamic: false }
+                        }
+                        Kind::Dynamic => {
+                            t.header(out, last)?;
+                            Phase::Emit { dynamic: true }
+                        }
+                    };
+                }
+                Phase::Copy(stored) => return stored.poll(out, source, fuel),
+                Phase::Emit { dynamic } => {
+                    *fuel -= 1;
+                    let Some(&token) = tokens.get(self.index) else {
+                        if *dynamic {
+                            put_symbol(out, 256, &t.lit, &t.lit_codes)?;
+                        } else {
+                            out.fixed_symbol(256)?;
+                        }
+                        return Ok(true);
+                    };
+                    if *dynamic {
+                        t.token(out, token)?;
+                    } else {
+                        match token {
+                            Token::Literal(b) => out.fixed_symbol(u16::from(b))?,
+                            Token::Match { length, distance } => {
+                                out.fixed_match(length, distance)?
+                            }
+                        }
+                    }
+                    self.index += 1;
+                }
+            }
+        }
+        Ok(false)
+    }
+}
