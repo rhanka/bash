@@ -126,7 +126,7 @@ impl Frame {
             let bytes = parts.iter().map(|p| p.len() as u64).sum::<u64>();
             support::check_out_len(ctx, "file", self.out.len().saturating_add(bytes))?;
             ctx.charge_work(bytes.div_ceil(BYTE_CHUNK as u64))?;
-            for part in parts { self.out.try_append(part)?; }
+            for &part in &parts { self.out.try_append(part)?; }
             self.access = None;
             self.scan = Scan::default();
             self.index += 1;
@@ -187,15 +187,15 @@ BEGIN:VCALENDAR|iCalendar data|text/calendar|\
 BEGIN:VCARD|vCard data|text/vcard|\
 =WEBVTT\0,WEBVTT\t,WEBVTT\n,WEBVTT\r,WEBVTT |VTT data|text/vtt|\
 =\xd4\xc3\xb2\xa1,\xa1\xb2\xc3\xd4|pcap capture file|application/vnd.tcpdump.pcap|\
-\xc5\xd0\xd3\xc6|EPS data|application/eps|\
-!deb|Debian binary package|application/x-deb|\
-!ar|Unix ar archive|application/x-unix-archive|\
+^e|EPS data|application/eps|\
+^b|Debian binary package|application/x-deb|\
+^r|Unix ar archive|application/x-unix-archive|\
 \xff\xd8\xff|JPEG image data|image/jpeg|\
 %PDF|PDF document|application/pdf|\
-\x89|PNG image data|image/png|\
-acTL|APNG image data|image/apng|\
+^p|PNG image data|image/png|\
+^a|APNG image data|image/apng|\
 \0asm|WebAssembly (wasm) binary module|application/wasm|\
-P|Zip archive data|application/zip|\
+^z|Zip archive data|application/zip|\
 MZ|PE32 executable|application/x-msdownload|\
 7z\xbc\xaf\x27\x1c|7-zip archive data|application/x-7z-compressed|\
 fLaC|FLAC audio bitstream data|audio/flac|\
@@ -213,7 +213,7 @@ FLV\x01|Flash Video|video/x-flv|\
 =FWS,CWS|Adobe Flash|application/x-shockwave-flash|\
 =.RMF|RM data|application/vnd.rn-realmedia|\
 \x06\x0e\x2b\x34\x02\x05\x01\x01\x0d\x01\x02\x01\x01\x02|MXF data|application/mxf|\
-\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9|ASF data|application/vnd.ms-asf|\
+^s|ASF data|application/vnd.ms-asf|\
 &OpusHead|Ogg Opus audio|audio/ogg; codecs=opus|\
 &\x01vorbis|Ogg data|audio/ogg|\
 &Speex  |OGG audio|audio/ogg|\
@@ -242,26 +242,26 @@ FLV\x01|Flash Video|video/x-flv|\
 +jpx |JPX image data|image/jpx|\
 +jpm |JPM image data|image/jpm|\
 +mjp2|MJ2 image data|image/mj2|\
-:c2|X CANON CR2 image data|image/x-canon-cr2|\
-:ti|TIFF image data|image/tiff|\
-:m1|MPEG video|video/MP1S|\
-:m2|MPEG video|video/MP2P|\
-:mg|MPEG video|video/mpeg|\
-A|AAC audio|audio/aac|\
+^c|X CANON CR2 image data|image/x-canon-cr2|\
+^T|TIFF image data|image/tiff|\
+^1|MPEG video|video/MP1S|\
+^2|MPEG video|video/MP2P|\
+^g|MPEG video|video/mpeg|\
+^A|AAC audio|audio/aac|\
 @AVI|RIFF (little-endian) data, AVI|video/vnd.avi|\
 @WAVE|RIFF (little-endian) data, WAVE audio|audio/wav|\
 @WEBP|WebP image data|image/webp|\
-I|Audio file with ID3|audio/mpeg|\
-m|MPEG audio|audio/mpeg|\
+^I|Audio file with ID3|audio/mpeg|\
+^M|MPEG audio|audio/mpeg|\
 =\xff\x0a,\0\0\0\x0cJXL \r\n\x87\n|JPEG XL image|image/jxl|\
-\xfe|Mach-O binary|application/x-mach-binary|\
-\xca|Java class file|application/java-vm|\
+^f|Mach-O binary|application/x-mach-binary|\
+^j|Java class file|application/java-vm|\
 MThd|MIDI audio|audio/midi|\
 %!|PostScript|application/postscript|\
 =Rar!\x1a\x07\0,Rar!\x1a\x07\x01|RAR archive data|application/x-rar-compressed|\
 SQLi|SQLite 3.x database|application/x-sqlite3|\
 \xfd7zXZ\0|XZ compressed data|application/x-xz|\
-u|POSIX tar archive|application/x-tar|\
+^u|POSIX tar archive|application/x-tar|\
 *\0\x01\0\0\0|TrueType Font|font/ttf|\
 *\0\0\x01\0|MS Windows icon resource|image/x-icon|\
 *\0\0\x02\0|X ICON image data|image/x-icon|\
@@ -390,40 +390,41 @@ impl Scan {
     }
 }
 
-// Select the matching : row for containers that share a signature.
-fn container(scan: &Scan, tar: bool) -> Option<&'static [u8; 2]> {
+// MPEG streams and TIFF images.
+fn container(scan: &Scan, tar: bool) -> Option<u8> {
     let d = &scan.head;
-    let atom = d.get(4..8)?;
+    let atom = &d[4..8];
     if !scan.bom && !tar && d.starts_with(b"\0\0\x01") {
         return match d[3] {
-            0xba if d[4] & 0xf1 == 0x21 => Some(b"m1"),
-            0xba if d[4] & 0xc4 == 0x44 => Some(b"m2"),
-            0xba | 0xb3 => Some(b"mg"), _ => None,
+            0xba if d[4] & 0xf1 == 0x21 => Some(b'1'),
+            0xba if d[4] & 0xc4 == 0x44 => Some(b'2'),
+            0xba | 0xb3 => Some(b'g'), _ => None,
         };
     }
     // A classic TIFF starts with a directory offset, then a 16-bit entry
     // count. The detector checks up to 512 entries, 12 bytes apart.
-    let offset = match d.get(..4)? {
-        b"II+\0" | b"MM\0+" => return Some(b"ti"),
+    let offset = match &d[..4] {
+        b"II+\0" | b"MM\0+" => return Some(b'T'),
         b"II*\0" => u32::from_le_bytes(atom.try_into().ok()?),
         b"MM\0*" => u32::from_be_bytes(atom.try_into().ok()?),
         _ => return None,
     } as usize;
-    if offset >= 8 && d.get(8..10) == Some(b"CR") { return Some(b"c2"); }
+    if offset >= 8 && &d[8..10] == b"CR" { return Some(b'c'); }
     let mut required = offset.checked_add(2)?;
     if let Some(bytes) = d.get(offset..required) {
         let pair = bytes.try_into().ok()?;
         let n = if d[0] == b'I' { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) };
         if (1..=512).contains(&n) { required += 12 * (n as usize - 1) + 2; }
     }
-    (required <= scan.header_len).then_some(b"ti")
+    (required <= scan.header_len).then_some(b'T')
 }
 
 // Only a DocType element at an EBML element boundary identifies the format.
 fn ebml(data: &[u8]) -> Option<u8> {
     let mut tail = data.strip_prefix(b"\x1a\x45\xdf\xa3")?;
-    let width = tail.first()?.leading_zeros() as usize + 1;
-    if width > 8 || (width == 1 && tail.first() == Some(&0x80)) { return None; }
+    let first = *tail.first()?;
+    let width = first.leading_zeros() as usize + 1;
+    if width > 8 || first == 0x80 { return None; }
     tail = tail.get(width..)?;
     loop {
         let id_len = tail.first()?.leading_zeros() as usize + 1;
@@ -439,26 +440,56 @@ fn ebml(data: &[u8]) -> Option<u8> {
     }
 }
 
+// Resolve overlapping ^ rows in priority order. Other signatures still
+// compete at their individual positions in TYPES.
 #[inline(never)]
+fn special(scan: &Scan) -> u8 {
+    let data = &scan.head;
+    if data.starts_with(b"\xc5\xd0\xd3\xc6") || (data.starts_with(b"%!PS-Adobe-") && &data[14..20] == b" EPSF-") {
+        return b'e';
+    }
+    if scan.header_len >= 21 && data.starts_with(b"!<arch>") {
+        return if &data[8..21] == b"debian-binary" { b'b' } else { b'r' };
+    }
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") && data[8] < 128 {
+        if &data[8..16] == b"\0\0\0\rIHDR" || matches!(&data[12..16], b"IDAT" | b"CgBI") { return b'p'; }
+        if &data[12..16] == b"acTL" { return b'a'; }
+    }
+    if matches!(data, [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..]) { return b'z'; }
+    if data.starts_with(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9")
+        && (scan.header_len < 55 || data[16..24] != [0; 8]) {
+        return b's';
+    }
+    if &data[128..132] == b"DICM" { return b'd'; }
+    if (data[0] == 71 && data[188] == 71) || (data[4] == 71 && data[196] == 71) { return b't'; }
+    if let Some(id) = ebml(data) { return id; }
+    let tar = &data[257..262] == b"ustar" && matches!(data[262], 0 | 32);
+    if let Some(id) = container(scan, tar) { return id; }
+    if scan.skip != 0 { return b'I'; }
+    if !scan.bom && data[0] == 0xff && data[1] >= 0xe0 {
+        match data[1] & 6 {
+            0 if data[1] >= 0xf0 => return b'A',
+            2 => return b'I',
+            4 | 6 => return b'M',
+            _ => {}
+        }
+    }
+    if data.starts_with(b"\xca\xfe\xba\xbe") {
+        if matches!(data[4..8], [0, 0, 0, 1..=30]) { return b'f'; }
+        if data[6] != 0 || data[7] > 30 { return b'j'; }
+    }
+    if matches!(&data[..4], [0xfe, 0xed, 0xfa, 0xce | 0xcf] | [0xce | 0xcf, 0xfa, 0xed, 0xfe]) {
+        return b'f';
+    }
+    if tar && !data.starts_with(b"<?xml ") { return b'u'; }
+    0
+}
+
 fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool)> {
     // The oracle compares fixed keys against a zero-padded header.
     let data = &scan.head;
-    let offset = if data.get(128..132) == Some(b"DICM") { b'd' }
-        else if (data.first() == Some(&71) && data.get(188) == Some(&71))
-            || (data.get(4) == Some(&71) && data.get(196) == Some(&71)) { b't' }
-        else { ebml(data).unwrap_or_default() };
+    let id = special(scan);
     let markup = &scan.markup;
-    // Distinguish AAC and MPEG layers I/II and III by the frame bits.
-    let audio = match data {
-        [0xff, byte @ 0xe0..=0xff, ..] if !scan.bom => match byte & 6 {
-            0 if *byte >= 0xf0 => b'A',
-            2 => b'I',
-            4 | 6 => b'm',
-            _ => 0,
-        },
-        _ => 0,
-    };
-    let tar = data.get(257..262) == Some(b"ustar") && matches!(data[262], 0 | 32);
     let ogg = data.starts_with(b"OggS") && scan.header_len >= 36;
     let riff = data.starts_with(b"RIFF");
     let jp2 = data.starts_with(b"\0\0\0\x0cjP  \r\n\x87\n");
@@ -467,9 +498,6 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
         b"moov" | b"mdat" | b"free" | b"wide" => Some(b"qt  ".as_slice()),
         _ => None,
     };
-    let subtype = container(scan, tar);
-    let png = data.starts_with(b"\x89PNG\r\n\x1a\n") && data[8] < 128;
-    let fat = data.starts_with(b"\xca\xfe\xba\xbe");
     let mut fields = TYPES.split(|&b| b == b'|');
     while let Some(key) = fields.next() {
         let description = fields.next()?;
@@ -480,31 +508,16 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
             b'<' if key == b"<html" => markup[..5].eq_ignore_ascii_case(key),
             b'<' => markup.starts_with(key),
             b'*' => !scan.bom && data.starts_with(rest),
-            0xc5 => data.starts_with(key) || (data.starts_with(b"%!PS-Adobe-") && &data[14..20] == b" EPSF-"),
-            b'!' => scan.header_len >= 21 && data.starts_with(b"!<arch>")
-                && (rest == b"ar" || &data[8..21] == b"debian-binary"),
             b'=' | b'?' => {
                 let bytes = if tag == b'=' { data.as_slice() }
                     else if let Some(brand) = brand { brand } else { continue };
                 rest.split(|&b| b == b',').any(|sig| bytes.starts_with(sig))
             }
-            b'^' => rest.first() == Some(&offset),
+            b'^' => rest == &[id],
             b'&' => ogg && data[28..36].starts_with(rest),
-            0x30 => data.starts_with(key) && (scan.header_len < 55 || data.get(16..24) != Some(&[0; 8])),
             b'+' => jp2 && &data[20..24] == rest,
-            b':' => subtype.is_some_and(|id| id == rest),
             b'@' => riff && data[8..].starts_with(rest),
-            b'u' => tar && !data.starts_with(b"<?xml "),
-            0x89 => png && (data.get(8..16) == Some(b"\0\0\0\rIHDR")
-                || matches!(data.get(12..16), Some(b"IDAT" | b"CgBI"))),
-            b'a' => png && data.get(12..16) == Some(key),
-            0xca => fat && (data[6] != 0 || data[7] > 30),
-            0xfe => matches!(data, [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..] | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..])
-                || (fat && matches!(data, [_, _, _, _, 0, 0, 0, 1..=30, ..])),
-            b'P' if rest.is_empty() => matches!(data, [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..]),
-            b'A' | b'm' if rest.is_empty() => audio == tag,
-            b'I' if rest.is_empty() => audio == tag || scan.skip != 0,
-            b'#' => rest.first() == Some(&scan.rank),
+            b'#' => rest == &[scan.rank],
             _ => data[0] == tag && data.starts_with(key),
         };
         if found {
