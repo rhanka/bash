@@ -84,6 +84,7 @@ const PH_COPY: u8 = 8;
 const PH_REF: u8 = 9;
 const PH_PUSH: u8 = 10;
 const PH_EVAL: u8 = 11;
+const PH_ACTION: u8 = 12;
 
 /// Tags of the one pending filesystem access.
 const PT_ROOT: u8 = 0;
@@ -606,6 +607,7 @@ struct Find {
     meta_mode: u32,
     meta_mtime: i64,
     has_action: bool,
+    act_at: u32,
     stats: FindTraceStats,
     final_stats: FindTraceStats,
 }
@@ -682,6 +684,7 @@ impl Find {
             meta_mode: 0,
             meta_mtime: 0,
             has_action: false,
+            act_at: 0,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         })
@@ -1383,33 +1386,60 @@ impl Find {
             let Some(matched) = self.eval_step(ctx)? else {
                 continue;
             };
-            // The finished evaluation prints its recorded actions — or the implicit print on a
-            // match — and opens the child-queue phase of the pending entry.
+            // The finished evaluation opens the action phase of the pending entry: every reached
+            // explicit action runs or queues once, and the implicit print belongs to a match with
+            // no action anywhere in the expression (§5.1).
+            if self.has_action {
+                self.act_at = 0;
+                self.phase = PH_ACTION;
+                return Ok(None);
+            }
             let Some(display) = self.pending.take() else {
                 self.phase = PH_WALK;
                 return Ok(None);
             };
-            if self.has_action {
-                let mut at = 0;
-                while at < self.eval_actions.len() {
-                    let zero = self.eval_actions.get(at).map_or(false, |a| op_of(*a) == OP_PRINT0);
-                    self.print(ctx, display.as_slice(), zero)?;
-                    at += 1;
-                }
-            } else if matched {
+            if matched {
                 self.print(ctx, display.as_slice(), false)?;
             }
-            let tag = self.pending_tag;
-            if tag_kind(tag) == Kind::Dir && tag_depth(tag) < self.maxdepth && !tag_post(tag) {
-                self.pending = Some(display);
-                self.push_marked = false;
-                self.phase = PH_PUSH;
-            } else {
-                self.entries.clear();
-                self.phase = PH_WALK;
-            }
-            return Ok(None);
+            return self.queue_kids(display);
         }
+    }
+
+    /// Runs the recorded actions of the pending entry one per yield check (§5.4): the frame keeps
+    /// the action cursor, so a slow action resumes where it stopped.
+    #[inline(never)]
+    fn step_action(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let Some(display) = self.pending.take() else {
+            self.phase = PH_WALK;
+            return Ok(None);
+        };
+        loop {
+            if ctx.should_yield() {
+                self.pending = Some(display);
+                return Ok(Some(CmdPoll::Yield));
+            }
+            let Some(&node) = self.eval_actions.get(self.act_at as usize) else {
+                return self.queue_kids(display);
+            };
+            let zero = op_of(node) == OP_PRINT0;
+            self.print(ctx, display.as_slice(), zero)?;
+            self.act_at = self.act_at.saturating_add(1);
+        }
+    }
+
+    /// Ends the pending entry after its last action: a descended directory still queues its
+    /// children, every other entry returns to the walk (§5.1).
+    fn queue_kids(&mut self, display: KBytes) -> Result<Option<CmdPoll>, Fail> {
+        let tag = self.pending_tag;
+        if tag_kind(tag) == Kind::Dir && tag_depth(tag) < self.maxdepth && !tag_post(tag) {
+            self.pending = Some(display);
+            self.push_marked = false;
+            self.phase = PH_PUSH;
+        } else {
+            self.entries.clear();
+            self.phase = PH_WALK;
+        }
+        Ok(None)
     }
 
     /// One work item of the pending expression evaluation (short-circuit, no recursion): the work
@@ -2095,10 +2125,11 @@ impl Find {
                     }
                     self.phase = PH_STAT;
                 }
-                PH_COPY | PH_PUSH | PH_EVAL => {
+                PH_COPY | PH_PUSH | PH_EVAL | PH_ACTION => {
                     let poll = match self.phase {
                         PH_COPY => self.step_list(ctx),
                         PH_PUSH => self.step_push(ctx),
+                        PH_ACTION => self.step_action(ctx),
                         _ => self.step_eval(ctx),
                     };
                     if let Some(poll) = poll? {
@@ -2348,6 +2379,7 @@ mod tests {
             meta_mode: 0,
             meta_mtime: 0,
             has_action: false,
+            act_at: 0,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         };
