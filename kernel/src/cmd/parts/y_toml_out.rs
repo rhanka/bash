@@ -332,3 +332,99 @@ pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result
     writer.poll(root, doc, out, || false)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::jq_core::{Caps, JsonMode, Meter, Next, Reader, Values};
+    use crate::cmd::parts::y_format::{Csv, Format, Scan, Scanner, Write};
+    use crate::fiber::Fail;
+    use crate::limits::Resolved;
+    use crate::mem::LimitId;
+
+    type Test<T = ()> = Result<T, &'static str>;
+
+    fn budget() -> Test<Budget> {
+        crate::mem::testing::reset(1 << 30);
+        Budget::root(LimitId(40), 1 << 40).map_err(|_| "budget")
+    }
+
+    fn parse(src: &[u8], values: &mut Values) -> Test<Value> {
+        let mut m = Meter::new(Caps::of_limits(&Resolved::of_profile(0)), values.budget());
+        let mut reader = Reader::new(src, JsonMode::Single, values.budget()).map_err(|_| "reader")?;
+        let Ok(Next::Item(root)) = reader.next(values, &mut m) else { return Err("JSON input") };
+        Ok(root)
+    }
+
+    fn field(values: &mut Values, object: Value, key: &[u8]) -> Test<Value> {
+        let Value::Object(id) = object else { return Err("object") };
+        let name = values.try_text(key, key.len() as u32).map_err(|_| "key")?;
+        values.object_get(id, name).ok_or("field")
+    }
+
+    fn steps(src: &[u8], values: &mut Values) -> Test<Vec<Value>> {
+        let root = parse(src, values)?;
+        let Value::Array(id) = field(values, root, b"steps")? else { return Err("steps") };
+        Ok(values.array(id).to_vec())
+    }
+
+    fn render(src: &[u8], limits: &[(&str, u64)], tiny: bool) -> Test<Vec<u8>> {
+        let b = budget()?;
+        let mut values = Values::new_in(&b);
+        let root = parse(src, &mut values)?;
+        let mut lim = Resolved::of_profile(0);
+        let mut m = Meter::new(Caps::of_limits(&lim), &b);
+        let Ok(Scan::Ready(mut options)) = Scanner::default().poll(&[], &mut m, || false)
+            else { return Err("options") };
+        options.input = Format::Json;
+        options.output = Format::Toml;
+        for &(name, cap) in limits {
+            if !lim.set(name, cap) { return Err("unknown limit"); }
+        }
+        let mut csv = Csv::new(&lim);
+        m = Meter::new(Caps::of_limits(&lim), &b);
+        let mut doc = Doc { values: &mut values, meter: &mut m, options: &options, csv: &mut csv };
+        let mut out = KChunks::new_in(&b);
+        if !tiny {
+            let adapter: Write = write;
+            adapter(root, &mut doc, &mut out).map_err(|_| "write")?;
+            return Ok(out.chunks().flatten().copied().collect());
+        }
+        let mut writer = TomlWriter::new(&b);
+        if !matches!(writer.poll(root, &mut doc, &mut out, || true), Ok(false)) || !out.is_empty() {
+            return Err("zero fuel");
+        }
+        for _ in 0..src.len() * 20 + 20 {
+            let mut spent = false;
+            match writer.poll(root, &mut doc, &mut out, || core::mem::replace(&mut spent, true)) {
+                Ok(false) => continue,
+                Ok(true) => return Ok(out.chunks().flatten().copied().collect()),
+                Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => return Err(limit),
+                Err(QueryFail::Parse(detail)) => return Err(match detail.as_slice() {
+                    b"arrays cannot contain null or undefined values" => "null item",
+                    b"Cannot read properties of null (reading 'getUTCDate')" => "null table",
+                    _ => "other error",
+                }),
+                Err(_) => return Err("unexpected failure"),
+            }
+        }
+        Err("stalled writer")
+    }
+
+    #[test]
+    fn pinned_toml_output() -> Test {
+        let b = budget()?;
+        let mut v = Values::new_in(&b);
+        let inputs = steps(include_bytes!("../../../../test/cases/l15b2-s5/06-toml-out.case.json"), &mut v)?;
+        let expected = steps(include_bytes!("../../../../test/cases/l15b2-s5/06-toml-out.snap.json"), &mut v)?;
+        if inputs.len() != 5 || expected.len() != 5 { return Err("probe count"); }
+        for (input, snap) in inputs.into_iter().zip(expected) {
+            let Value::Text(src) = field(&mut v, input, b"stdin")? else { return Err("stdin") };
+            let Value::Text(want) = field(&mut v, snap, b"stdout")? else { return Err("stdout") };
+            for tiny in [false, true] {
+                if render(v.text(src), &[], tiny)? != v.text(want) { return Err("TOML bytes"); }
+            }
+        }
+        Ok(())
+    }
+}
