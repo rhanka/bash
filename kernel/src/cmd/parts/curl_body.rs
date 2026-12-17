@@ -208,3 +208,124 @@ fn quoted(req: &mut Request, ctx: &CmdCtx<'_>, mut raw: &[u8]) -> Result<(), Fai
     }
     req.emit(ctx, false, raw)
 }
+
+impl Body {
+    fn start(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, action: Action) -> Result<(), Fail> {
+        let loc = match action {
+            Action::Header(v) | Action::User(v) | Action::UserAgent(v) | Action::Referer(v) =>
+                return self.request.metadata(ctx, action, opts.value(v)),
+            Action::Data(v) | Action::Raw(v) | Action::Binary(v) | Action::UrlEncode(v)
+            | Action::Upload(v) | Action::Form(v) | Action::Cookie(v) => v,
+        };
+        let raw = opts.value(loc);
+        let field = matches!(action, Action::Data(_) | Action::Binary(_) | Action::Raw(_) | Action::UrlEncode(_));
+        let query = opts.get && field;
+        if field {
+            if self.fields || query {
+                let sep = if self.fields { b'&' } else { self.separator };
+                self.request.emit(ctx, query, &[sep])?;
+            }
+            self.fields = true;
+        }
+        let mut value = raw;
+        let mut file = false;
+        let mode = match action {
+            Action::Cookie(_) => {
+                self.request.header(ctx, b"Cookie", KBytes::new_in(ctx.live_budget()))?;
+                file = raw.starts_with(b"@");
+                Mode::Cookie
+            }
+            Action::Upload(_) => {
+                file = true;
+                Mode::Copy
+            }
+            Action::Form(_) => {
+                account(ctx, raw.len())?;
+                let Some(i) = raw.iter().position(|&c| c == b'=') else { return Ok(()) };
+                let name = raw.get(..i).ok_or(Fail::Arguments)?;
+                value = raw.get(i + 1..).ok_or(Fail::Arguments)?;
+                self.form(ctx, name, value.strip_prefix(b"@"))?;
+                file = matches!(value.first(), Some(b'@' | b'<'));
+                Mode::Form
+            }
+            Action::UrlEncode(_) => {
+                account(ctx, raw.len())?;
+                if let Some(i) = raw.iter().position(|&c| c == b'=' || c == b'@') {
+                    if i > 0 {
+                        self.request.emit(ctx, query, raw.get(..i).ok_or(Fail::Arguments)?)?;
+                        self.request.emit(ctx, query, b"=")?;
+                    }
+                    file = raw.get(i) == Some(&b'@');
+                    value = raw.get(i + usize::from(!file)..).ok_or(Fail::Arguments)?;
+                }
+                Mode::Encode
+            }
+            _ => {
+                file = !matches!(action, Action::Raw(_)) && raw.starts_with(b"@");
+                if file && matches!(action, Action::Data(_)) { Mode::Strip } else { Mode::Copy }
+            }
+        };
+        if file {
+            if !matches!(action, Action::Upload(_)) {
+                value = value.get(1..).ok_or(Fail::Arguments)?;
+            }
+            account(ctx, value.len())?;
+            let remaining = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.read);
+            self.access = Some(VfsAccess::read_all_metered(ctx, value, remaining)?);
+        }
+        let start = loc.1.checked_add(raw.len() - value.len()).ok_or(Fail::Arguments)?;
+        self.transfer = Some(Transfer { loc: (loc.0, start), file: None, offset: 0, mode, query });
+        Ok(())
+    }
+}
+
+impl Transfer {
+    fn step(&mut self, ctx: &CmdCtx<'_>, opts: &Options, req: &mut Request) -> Result<bool, Fail> {
+        let mut buf = [0; BYTE_CHUNK];
+        let (part, len) = if let Some(data) = &self.file {
+            let n = data.read_at(self.offset, &mut buf);
+            (buf.get(..n).ok_or(Fail::Work)?, data.len())
+        } else {
+            let src = opts.value(self.loc);
+            let tail = src.get(self.offset as usize..).ok_or(Fail::Arguments)?;
+            (tail.get(..BYTE_CHUNK).unwrap_or(tail), src.len() as u64)
+        };
+        self.offset += part.len() as u64;
+        let done = self.offset == len;
+        let mut scratch = [0; 3 * BYTE_CHUNK];
+        match self.mode {
+            Mode::Cookie => {
+                let (_, out) = req.headers.last_mut().ok_or(Fail::Arguments)?;
+                let cap = ctx.limits().vals[I_STRING_LENGTH];
+                for &c in part {
+                    if c == b'\r' { continue; }
+                    if c == b'\n' {
+                        if !out.is_empty() && !out.ends_with(b"; ") { append(out, b"; ", cap)?; }
+                    } else {
+                        append(out, &[c], cap)?;
+                    }
+                }
+                if done && out.ends_with(b"; ") { out.truncate(out.len().saturating_sub(2)); }
+            }
+            Mode::Encode => {
+                let n = encode(part, self.query, &mut scratch)?;
+                req.emit(ctx, self.query, scratch.get(..n).ok_or(Fail::Work)?)?;
+            }
+            Mode::Strip => {
+                let mut n = 0;
+                for &c in part {
+                    if !matches!(c, b'\r' | b'\n') {
+                        *scratch.get_mut(n).ok_or(Fail::Work)? = c;
+                        n += 1;
+                    }
+                }
+                req.emit(ctx, self.query, scratch.get(..n).ok_or(Fail::Work)?)?;
+            }
+            Mode::Form | Mode::Copy => {
+                req.emit(ctx, self.query, part)?;
+                if done && matches!(self.mode, Mode::Form) { req.emit(ctx, false, b"\r\n")?; }
+            }
+        }
+        Ok(done)
+    }
+}
