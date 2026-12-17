@@ -202,7 +202,7 @@ impl JsonReader {
             };
             if detail.starts_with(b"Invalid JSON at position ") {
                 doc.meter.charge(BYTE_CHUNK as u64)?;
-                return Err(invalid_token(src, &detail, doc));
+                return Err(invalid_token(src, 0, doc));
             }
             let trailing = b"Unexpected non-whitespace character after JSON at position ";
             let Some(units) = detail.strip_prefix(trailing).and_then(crate::util::parse_u64) else {
@@ -236,21 +236,56 @@ impl JsonReader {
     }
 }
 
-fn invalid_token(input: &[u8], detail: &[u8], doc: &Doc<'_>) -> QueryFail {
-    // The reader quotes the offending word. Keep a bounded excerpt for long sources.
-    let word = detail.splitn(2, |&b| b == b'\'').nth(1).unwrap_or_default();
-    let token = word.get(..support::utf8::next_char_len(word)).unwrap_or_default();
-    let mut end = 0;
-    for _ in 0..20 {
-        let Some(rest) = input.get(end..).filter(|s| !s.is_empty()) else { break };
-        end += support::utf8::next_char_len(rest.get(..4).unwrap_or(rest));
+// V8 quotes short inputs whole. Long inputs show ten UTF-16 units on either
+// side of the failure. A cut through an astral scalar leaves one surrogate.
+fn surrogate(p: &mut json::Parts, unit: u32) -> crate::mem::MemResult<()> {
+    p.bytes(&[0xed, 0x80 | ((unit >> 6) & 63) as u8, 0x80 | (unit & 63) as u8])
+}
+
+fn invalid_token(src: &[u8], at: usize, doc: &Doc<'_>) -> QueryFail {
+    let short = src.len() <= 60 && support::utf8::utf16_len(src) <= 20;
+    let (mut start, mut left, mut low) = (at, 10, None);
+    while start > 0 && left > 0 {
+        let end = start;
+        start -= 1;
+        while start > 0 && end - start < 4 && matches!(src.get(start), Some(0x80..=0xbf)) { start -= 1; }
+        if end - start == 4 && left == 1 {
+            let (cp, _) = crate::cmd::jq_core::value::scalar(src, start);
+            low = Some(0xdc00 + (cp & 1023));
+            start = end;
+        }
+        left -= if end - start == 4 { 2 } else { 1 };
+    }
+    let mut end = at;
+    let mut right = 10;
+    let mut high = None;
+    while right > 0 && end < src.len() {
+        let (cp, n) = crate::cmd::jq_core::value::scalar(src, end);
+        if n == 4 && right == 1 {
+            high = Some(0xd800 + (cp.saturating_sub(0x10000) >> 10));
+            break;
+        }
+        end += n;
+        right -= if n == 4 { 2 } else { 1 };
     }
     json::build(doc.values.budget(), |p| {
-        p.bytes(b"Unexpected token '")?;
-        p.bytes(token)?;
-        p.bytes(b"', \"")?;
-        p.bytes(input.get(..end).unwrap_or_default())?;
-        if end < input.len() { p.bytes(b"\"...")?; } else { p.bytes(b"\"")?; }
+        if !matches!(src, b"NaN" | b"Infinity" | b"undefined" | b"[object Object]") {
+            p.bytes(b"Unexpected token '")?;
+            let (cp, n) = crate::cmd::jq_core::value::scalar(src, at);
+            if cp >= 0x10000 { surrogate(p, 0xd800 + ((cp - 0x10000) >> 10))?; }
+            else { p.bytes(src.get(at..at + n).unwrap_or_default())?; }
+            p.bytes(b"', ")?;
+        }
+        if short { p.bytes(b"\"")?; p.bytes(src)?; p.bytes(b"\"")?; }
+        else {
+            if left == 0 { p.bytes(b"...")?; }
+            p.bytes(b"\"")?;
+            if let Some(unit) = low { surrogate(p, unit)?; }
+            p.bytes(src.get(start..end).unwrap_or_default())?;
+            if let Some(unit) = high { surrogate(p, unit)?; }
+            p.bytes(b"\"")?;
+            if end < src.len() { p.bytes(b"...")?; }
+        }
         p.bytes(b" is not valid JSON")
     })
 }
@@ -390,6 +425,9 @@ mod tests {
             chk(out.chunks().flatten().eq(expected.as_bytes()), "compact JSON")?;
         }
         for (src, detail) in [(b"bad".as_slice(), "Unexpected token 'b', \"bad\" is not valid JSON"),
+            (b"NaN", "\"NaN\" is not valid JSON"),
+            (b"aaaaaaaaaaaaaaaaaaaaa", "Unexpected token 'a', \"aaaaaaaaaa\"... is not valid JSON"),
+            ("ééééééééééééééééééééééé".as_bytes(), "Unexpected token 'é', \"éééééééééé\"... is not valid JSON"),
             (b"{\"a\":1}\n{\"a\":2}", "Unexpected non-whitespace character after JSON at position 8 (line 2 column 1)")] {
             let Err(QueryFail::Parse(msg)) = read(src, &mut doc) else { return Err("invalid JSON".into()) };
             chk(msg.as_slice() == detail.as_bytes(), "parse detail")?;
