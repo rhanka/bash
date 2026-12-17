@@ -1,0 +1,1 @@
+{"id":"l16a1-s1/09-empty","title":"09 empty","env":{"TZ":"UTC"},"files":{"/f.gz":{"base64":"H4sIAAAAAAAAAwMAAAAAAAAAAAA="}},"steps":[{"replaceEnv":true,"script":"zcat f.gz"}]}
