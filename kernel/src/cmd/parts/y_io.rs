@@ -455,4 +455,111 @@ mod tests {
         }
         Ok(())
     }
+
+    use crate::cmd::diff::input::tests::{run_frame, wf};
+    use crate::cmd::CmdFrame;
+    use crate::fiber::Fiber;
+    use crate::fs::{Ok_, Op};
+
+    // Y7 supplies transformed results. Exercise the staging boundary with their exact bytes.
+    struct Probe {
+        args: Vec<KBytes>,
+        scan: Scanner,
+        input: Option<Input>,
+        expected: Option<Vec<u8>>,
+        output: Output,
+        staged: KChunks,
+        meter: Meter,
+    }
+
+    impl Probe {
+        fn new(f: &Fiber, words: &[&[u8]], expected: Option<&[u8]>, result: &[u8]) -> Result<Self, String> {
+            let b = f.live_budget();
+            let mut staged = KChunks::new_in(b);
+            staged.try_append(result).map_err(|_| "stage")?;
+            Ok(Self { args: args(words, b)?, scan: Scanner::default(), input: Some(Input::new(b)),
+                expected: expected.map(<[u8]>::to_vec), output: Output::default(), staged,
+                meter: Meter::new(Caps::of_limits(&f.shell.lim), b) })
+        }
+
+        fn poll(&mut self, ctx: &mut CmdCtx<'_>, mut reply: Option<Outcome<'_>>) -> Result<CmdPoll, QueryFail> {
+            let opt = match self.scan.poll(&self.args, &mut self.meter, || ctx.should_yield())? {
+                Scan::Ready(opt) => opt,
+                Scan::Error(code, parts) => {
+                    support::write_stderr_parts(ctx, &parts).map_err(QueryFail::Fail)?;
+                    return Ok(CmdPoll::Done(code));
+                }
+                Scan::Yield => return Ok(CmdPoll::Yield),
+                Scan::Help => return Ok(CmdPoll::Done(9)),
+            };
+            if let Some(input) = &mut self.input {
+                if let Some(p) = input.poll(ctx, reply.take(), &opt, &mut self.meter)? { return Ok(p); }
+                if input.document() != self.expected.as_deref() { return Ok(CmdPoll::Done(8)); }
+                if opt.filter == b".bad[" {
+                    crate::cmd::jq_core::parse(opt.filter, &mut Values::new_in(ctx.live_budget()), &mut self.meter)?;
+                }
+                self.input = None;
+            }
+            self.output.poll(ctx, reply, &opt, &mut self.meter, &self.staged)
+        }
+    }
+
+    impl CmdFrame for Probe {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, reply: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            match self.poll(ctx, reply) {
+                Err(QueryFail::Fail(fail)) => Err(fail),
+                Err(QueryFail::Parse(_)) => Ok(CmdPoll::Done(5)),
+                Ok(p) => Ok(p),
+            }
+        }
+    }
+
+    fn content(f: &Fiber, path: &[u8], expected: &[u8]) -> TRes {
+        let Ok(Ok_::Data(data)) = f.shell.root.op(Op::ReadFile { path, offset: 0, len: 65536 })
+            else { return Err("file".into()) };
+        chk(data.as_slice() == expected, "file contents")
+    }
+
+    fn drain(f: &mut Fiber, stderr: bool) -> Vec<u8> {
+        let mut data = Vec::new();
+        f.drain_output(stderr, 65536, |s| data.extend_from_slice(s));
+        data
+    }
+
+    #[test]
+    fn edit_and_parse_failure() -> TRes {
+        for (path, src, filter, expected, staged, status) in [
+            ("a.yml", "v: 1\n", ".v = 2", "v: 1\n", "v: 2\n", 0),
+            ("md", "---\ntitle: hi\n---\nbody\n", ".title = \"new\"", "title: hi\n", "title: new\n", 0),
+            ("a.yml", "v: 2\n", ".v += 1", "v: 2\n", "{\n  \"v\": 3\n}\n", 0),
+            ("b.yml", "v: x", ".bad[", "v: x", "discard", 5),
+        ] {
+            let absolute = [b"/", path.as_bytes()].concat();
+            let mut f = fiber_with(0, &[], |v| wf(v, &absolute, src.as_bytes()))?;
+            let mut words = vec![b"-i".as_slice()];
+            if path == "md" { words.push(b"-f"); }
+            if staged.starts_with('{') { words.extend([b"-o".as_slice(), b"json"]); }
+            words.extend([filter.as_bytes(), path.as_bytes()]);
+            let frame = Probe::new(&f, &words, Some(expected.as_bytes()), staged.as_bytes())?;
+            chk(run_frame(&mut f, frame, 1)?.0 == status && drain(&mut f, false).is_empty(), "edit status")?;
+            content(&f, &absolute, (if status == 0 { staged } else { src }).as_bytes())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_operands_and_fences() -> TRes {
+        for (command, exit, text) in [
+            ("-i .", 1, "yq: -i/--inplace requires a file argument\n"),
+            (". nope", 2, "yq: nope: No such file or directory\n"),
+            ("-f . -", 1, "yq: no front-matter found\n"),
+        ] {
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            f.stdin.try_append(b"---\nx: 1\n---trailing\n").map_err(|_| "stdin")?;
+            let words: Vec<_> = command.split(' ').map(str::as_bytes).collect();
+            let frame = Probe::new(&f, &words, None, b"")?;
+            chk(run_frame(&mut f, frame, 1)?.0 == exit && drain(&mut f, true) == text.as_bytes(), "error")?;
+        }
+        Ok(())
+    }
 }
