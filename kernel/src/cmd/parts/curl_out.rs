@@ -109,3 +109,131 @@ impl Head {
         Ok(h)
     }
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage { Error, Select, Name, Sort, Verbose, Dump, Include, Body, Format, Url, Done }
+
+pub struct Finish {
+    opts: Options,
+    head: Head,
+    body: KChunks,
+    stage: Stage,
+    dump: Option<Value>,
+    file: Option<Value>,
+    remote: Option<(usize, usize)>,
+    format: Option<Value>,
+    write: Option<VfsAccess>,
+    // Line and byte cursors reset between header destinations.
+    line: usize,
+    pos: usize,
+    sorted: usize,
+    offset: u64,
+}
+
+fn chunk(data: &[u8], offset: usize) -> Result<&[u8], Fail> {
+    let tail = data.get(offset..).ok_or(Fail::Work)?;
+    Ok(tail.get(..BYTE_CHUNK).unwrap_or(tail))
+}
+
+impl Finish {
+    pub fn new(ctx: &mut CmdCtx<'_>, opts: Options, reply: Reply<'_>, body: KChunks) -> Result<Self, Fail> {
+        let head = Head::capture(ctx, &opts, reply)?;
+        let stage = if head.exit == 0 { Stage::Select } else { Stage::Error };
+        Ok(Self {
+            opts, head, body, stage, dump: None, file: None, remote: None, format: None,
+            write: None, line: 0, pos: 0, sorted: 2, offset: 0,
+        })
+    }
+
+    fn advance(&mut self, stage: Stage) {
+        self.stage = stage;
+        self.line = 0;
+        self.pos = 0;
+    }
+
+    fn select(&mut self) {
+        match self.opts.outputs.get(self.pos) {
+            Some(Output::File(loc)) => { self.file = Some(*loc); self.remote = None; }
+            Some(Output::RemoteName) => { self.file = None; self.remote = Some((0, 0)); }
+            Some(Output::DumpHeader(loc)) => self.dump = Some(*loc),
+            Some(Output::WriteOut(loc)) => self.format = Some(*loc),
+            Some(Output::CookieJar(_)) => {} // N6 handles the cookie jar.
+            None => {
+                self.advance(if self.remote.is_some() { Stage::Name } else { Stage::Sort });
+                return;
+            }
+        }
+        self.pos += 1;
+    }
+
+    fn name(&mut self) -> Result<(), Fail> {
+        let url = &self.opts.url;
+        let (start, end) = self.remote.as_mut().ok_or(Fail::Work)?;
+        for &byte in chunk(url, *end)? {
+            if matches!(byte, b'?' | b'#') { break; }
+            *end += 1;
+            if byte == b'/' { *start = *end; }
+        }
+        if matches!(url.get(*end), None | Some(b'?' | b'#')) {
+            self.advance(Stage::Sort);
+        }
+        Ok(())
+    }
+
+    // Stable insertion, comparing at most one chunk of two names per tick.
+    fn order(&mut self) -> Result<(), Fail> {
+        let lines = &mut self.head.lines;
+        if self.sorted >= lines.len() ||
+            !(self.opts.include || self.opts.head || self.dump.is_some() || self.opts.verbose) {
+            self.advance(Stage::Verbose);
+            return Ok(());
+        }
+        if self.line == 0 { self.line = self.sorted; }
+        let pair = lines.get_mut(self.line - 1..=self.line).ok_or(Fail::Work)?;
+        let [prev, cur] = pair else { return Err(Fail::Work) };
+        let key = |(start, end, _)| self.head.bytes.get(start..end).ok_or(Fail::Work);
+        let (a, b) = (key(*prev)?, key(*cur)?);
+        let n = a.len().min(b.len());
+        let end = n.min(self.pos + BYTE_CHUNK);
+        let diff = a.get(self.pos..end).cmp(&b.get(self.pos..end));
+        if diff.is_eq() && end < n {
+            self.pos = end;
+            return Ok(());
+        }
+        self.pos = 0;
+        if diff.then(a.len().cmp(&b.len())).is_gt() {
+            core::mem::swap(prev, cur);
+            self.line -= 1;
+            if self.line > 1 { return Ok(()); }
+        }
+        self.sorted += 1;
+        self.line = 0;
+        Ok(())
+    }
+
+    fn write_out(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let Some(loc) = self.format else { self.stage = Stage::Done; return Ok(()) };
+        let text = self.opts.value(loc).get(self.pos..).ok_or(Fail::Work)?;
+        let mut digits = [0; 20];
+        let (used, bytes) = if text.is_empty() {
+            self.stage = Stage::Done;
+            return Ok(());
+        } else if text.starts_with(b"%{url_effective}") {
+            self.stage = Stage::Url;
+            (b"%{url_effective}".len(), b"".as_slice())
+        } else if text.starts_with(b"%{http_code}") {
+            (b"%{http_code}".len(), fmt_u64(self.head.status.into(), &mut digits))
+        } else if text.starts_with(b"%{size_download}") {
+            (b"%{size_download}".len(), fmt_u64(self.body.len(), &mut digits))
+        } else if text.starts_with(b"\\n") { (2, b"\n".as_slice()) }
+        else if text.starts_with(b"\\t") { (2, b"\t".as_slice()) }
+        else if text.starts_with(b"\\r") { (2, b"\r".as_slice()) }
+        else {
+            let part = chunk(text, 0)?;
+            let n = part.iter().skip(1).take_while(|&&c| c != b'%' && c != b'\\').count() + 1;
+            (n, part.get(..n).ok_or(Fail::Work)?)
+        };
+        self.pos += used;
+        ctx.stdout(bytes)
+    }
+}
