@@ -23,7 +23,7 @@ test("rg resumes pattern and source reads, then decodes before testing for NUL",
   const list = await shell.exec("rg --files");
   assert.deepEqual([list.stdout, seen], ["data.gz\nnul.gz\npat\n", []]);
   const r = await shell.exec("rg -z -f pat -o data.gz nul.gz");
-  assert.deepEqual([r.exitCode, r.stderr, r.stdout], [0, "", "data.gz:1:Foo\ndata.gz:2:tail\n"]);
+  assert.deepEqual([r.exitCode, r.stderr, r.stdout], [0, "", "data.gz:Foo\ndata.gz:tail\n"]);
   assert.deepEqual(seen, ["pat", "data", "nul"]);
   assert.equal((await shell.exec("rg -zuuu -o foo nul.gz")).stdout, "Foo\n");
 });
@@ -168,4 +168,18 @@ test("rg limits multiline spans before counting rows and replays JSON lines unde
   assert.deepEqual(events.filter(e => e.type === "match").map(e => e.data.submatches.length), [1, 1, 2]);
   assert.deepEqual(events.filter(e => e.data.stats).map(({ data: { stats } }) =>
     [stats.matches, stats.matched_lines]), [[1, 1], [1, 1], [2, 2]]);
+});
+
+test("rg keeps multiline context and occurrence order across tiny fuel slices", async () => {
+  const tail = "z".repeat(800);
+  const shell = new Bash({ cwd: "/", [INTERNAL]: tiny, files: {
+    "/f": "x\nfoo\nbar foo\nbar\n" + tail,
+  } });
+  for (const [mode, expected] of [
+    ["", "f-1-x\nf:2:2:1:foo\nf:3:bar foo\nf-4-bar\n"],
+    ["-o", "f-1-x\nf:2:2:1:foo\nbar\nf-4-bar\nf:10:3:5:foo\nbar\n"],
+  ]) {
+    const r = await shell.exec("rg -UH -b --column -C1 " + mode + " 'foo\\nbar' f");
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, expected + "f-5-" + tail + "\n", ""]);
+  }
 });
