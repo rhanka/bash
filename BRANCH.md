@@ -2,7 +2,7 @@
 
 ## Objective
 Assemble budgeted, resumable DEFLATE blocks and gzip members for A5 and A9.
-Reproduce the recorded bytes for 13-dynamic and 14-levels.
+Reproduce cases 13 and 14 and Node gzipSync block boundaries at levels 1–9.
 
 ## Scope / Guardrails
 - Work on feat/l16a1-s3 in tmp/plan-a3 via the local lane clone and make commit.
@@ -14,7 +14,7 @@ Reproduce the recorded bytes for 13-dynamic and 14-levels.
   - `BRANCH.md`
   - `kernel/src/cmd/parts/deflate.rs`
   - `kernel/tests/l16a1-s3.rs`
-  - `test/cases/l16a1-s3/**` (unchanged from origin/spec/remaining)
+  - `test/cases/l16a1-s3/**` (preserve cases 13 and 14, add zlib fixtures)
   - `test/l16a1-s3.test.mjs`
   - `test/parity/l16a1-s3.test.mjs`
   - `test/registry/l16a1-s3.json`
@@ -22,13 +22,17 @@ Reproduce the recorded bytes for 13-dynamic and 14-levels.
   - All other paths, including other rows, `spec/**`, `size-budget.json`, `Makefile`,
     `package.json`, `.github/workflows/**`, `.githooks/**`, `LICENSE`,
     `docker-compose*.yml` and `Dockerfile*`.
-- **Conditional Paths** — None.
+- **Conditional Paths** — `kernel/src/cmd/parts/lz77.rs` under BR16a-EX1.
 - **Exception process** — Record BR16a-EXn with reason, impact and rollback before any exception.
 
 ## Feedback Loop
-Report ambiguities, size changes and deferred integration to the conductor.
+BR16a-EX1 covers the A14 matcher for PR #252 review B1. A 65,535-byte
+span cuts matches before the token buffer fills. Allow A3 to request token
+boundaries while retaining history, lookahead and the explicit A14 block API.
+Roll back the matcher and encoder changes together to restore byte slicing.
 
 ## Plan / Todo (lot-based)
 - [x] Confirm scope, prerequisites and oracle IDs.
-- [ ] Integrate matching, tree costing, block emission, CRC and framing.
-- [ ] Check native parity, caps and resumptions, both library configurations and paired sizes.
+- [x] Integrate matching, tree costing, block emission, CRC and framing.
+- [x] Check native parity, caps and resumptions, both library configurations and paired sizes.
+- [ ] Verify B1 with byte fixtures and both library configurations.
