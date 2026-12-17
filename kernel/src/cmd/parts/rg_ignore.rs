@@ -225,3 +225,80 @@ impl Rules {
         Ok(Pending)
     }
 }
+
+/// One counter pair for the entire walk, shared across both rule stacks.
+pub struct Work {
+    traversal_left: u64,
+    glob_cap: u64,
+    glob_left: u64,
+}
+
+// The two Annex B rows between traversal depth and array elements.
+const TRAVERSAL: usize = crate::limits::I_TRAVERSAL_DEPTH + 1;
+const GLOBS: usize = TRAVERSAL + 1;
+
+impl Work {
+    pub fn new(limits: &crate::limits::Resolved) -> Self {
+        Self {
+            traversal_left: limits.vals[TRAVERSAL],
+            glob_cap: limits.vals[GLOBS],
+            glob_left: limits.vals[GLOBS],
+        }
+    }
+
+    /// S3 can debit directory visits against this same traversal allowance.
+    pub fn visit(&mut self) -> Result<(), Fail> {
+        self.traversal_left =
+            self.traversal_left
+                .checked_sub(1)
+                .ok_or(crate::mem::MemError::Limit(crate::limits::id_of_index(
+                    TRAVERSAL,
+                )))?;
+        Ok(())
+    }
+}
+
+impl Rules {
+    pub fn advance(
+        &self,
+        cursor: &mut Cursor,
+        path: &[u8],
+        directory: bool,
+        work: &mut Work,
+        charge: &mut dyn FnMut(u64) -> Result<(), ()>,
+    ) -> Result<core::task::Poll<Option<bool>>, Fail> {
+        if cursor.remaining != 0 {
+            work.visit()?;
+            work.glob_left = work
+                .glob_left
+                .checked_sub(1)
+                .ok_or(Fail::GlobLimit(work.glob_cap))?;
+            charge(1).map_err(|_| Fail::Work)?;
+        }
+        self.step(cursor, path, directory, charge)
+    }
+
+    /// Keep the path and stack unchanged across Pending. Ready(Some(true))
+    /// includes, Ready(Some(false)) excludes and Ready(None) has no opinion.
+    pub fn poll(
+        &self,
+        ctx: &mut crate::cmd::CmdCtx<'_>,
+        cursor: &mut Cursor,
+        path: &[u8],
+        directory: bool,
+        work: &mut Work,
+    ) -> Result<core::task::Poll<Option<bool>>, Fail> {
+        use core::task::Poll::{Pending, Ready};
+        while cursor.remaining != 0 {
+            if ctx.should_yield() {
+                return Ok(Pending);
+            }
+            if let Ready(result) = self.advance(cursor, path, directory, work, &mut |units| {
+                ctx.charge_work(units).map_err(|_| ())
+            })? {
+                return Ok(Ready(result));
+            }
+        }
+        Ok(Ready(None))
+    }
+}
