@@ -350,7 +350,7 @@ mod tests {
     }
 
     fn parse(src: &[u8], values: &mut Values) -> Test<Value> {
-        let mut m = Meter::new(Caps::of_limits(&Resolved::of_profile(0)), values.budget());
+        let mut m = Meter::new(Caps::of_limits(&Resolved::of_profile(3)), values.budget());
         let mut reader = Reader::new(src, JsonMode::Single, values.budget()).map_err(|_| "reader")?;
         let Ok(Next::Item(root)) = reader.next(values, &mut m) else { return Err("JSON input") };
         Ok(root)
@@ -467,6 +467,10 @@ mod tests {
     #[test]
     fn deep_paths_stop_before_output() -> Test {
         let deep = [r#"{"a":"#.repeat(512), "1".into(), "}".repeat(512)].concat();
+        let expected = ["[", &"a.".repeat(510), "a]\na = 1\n\n"].concat();
+        if render(deep.as_bytes(), &[("maxQueryDepth", 512)], true)? != expected.as_bytes() {
+            return Err("deep section header");
+        }
         if render(deep.as_bytes(), &[("maxQueryDepth", 511)], true) != Err("maxQueryDepth") {
             return Err("nested section depth");
         }
