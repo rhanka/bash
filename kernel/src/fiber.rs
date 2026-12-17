@@ -120,17 +120,39 @@ pub enum Step {
     Host { epoch: u64, req: HostReq },
 }
 
+/// A borrowed response head, also used for each hop in wire order.
+pub struct ResponseHead<'a> {
+    pub status: u16,
+    pub status_text: &'a str,
+    pub url: &'a str,
+    pub headers: &'a dyn BatchList<'a, (&'a str, &'a [u8])>,
+}
+
+pub struct FetchResponse<'a> {
+    pub head: ResponseHead<'a>,
+    pub redirect_chain: &'a dyn BatchList<'a, ResponseHead<'a>>,
+}
+
+pub struct NetError<'a> {
+    pub code: &'static str,
+    pub detail: &'a [u8],
+}
+
 /// The driver's answer to a host call, borrowed from the adapter's decoded value.
 pub enum Outcome<'a> {
     Fs(&'a dyn BatchList<'a, BatchResult<'a>>),
     Data(&'a [u8]),
     CommandExit(i32),
-    /// Status of a fetch response.
+    FetchReply(&'a FetchResponse<'a>),
+    FetchError(&'a NetError<'a>),
+    // The original __fetch probe consumes only the status or code.
+    #[cfg(feature = "test-commands")]
     Fetched(u16),
     Clock { wall_ms: i64, monotonic_ns: u64 },
     Completed,
     Denied,
     LimitExceeded(&'a str),
+    #[cfg(feature = "test-commands")]
     NetFailed(&'static str),
     Failed(&'a [u8]),
 }
@@ -1759,7 +1781,15 @@ impl Fiber {
                 return result.map_err(CompleteError::Fail);
             }
             Pending::Kernel | Pending::Redirect => return Err(CompleteError::BadOutcome),
-            Pending::Test(code, aux) => return self.complete_test(code, aux, o),
+            Pending::Test(code, aux) => {
+                #[cfg(feature = "test-commands")]
+                let o = match o {
+                    Outcome::FetchReply(r) => Outcome::Fetched(r.head.status),
+                    Outcome::FetchError(e) => Outcome::NetFailed(e.code),
+                    other => other,
+                };
+                return self.complete_test(code, aux, o);
+            }
         }
         Ok(None)
     }

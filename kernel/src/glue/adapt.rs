@@ -809,19 +809,50 @@ impl<'a> BatchList<'a, BatchResult<'a>> for Vec<T::FsResult> {
     }
 }
 
-fn outcome_in(o: &T::HostOutcome) -> Outcome<'_> {
-    match o {
+impl<'a> BatchList<'a, (&'a str, &'a [u8])> for Vec<T::Header> {
+    fn len(&self) -> usize { Vec::len(self) }
+    fn at(&'a self, index: usize) -> Option<(&'a str, &'a [u8])> {
+        self.get(index).map(|h| (h.name.as_str(), h.value.as_slice()))
+    }
+}
+
+impl<'a> BatchList<'a, fiber::ResponseHead<'a>> for Vec<T::RedirectHop> {
+    fn len(&self) -> usize { Vec::len(self) }
+    fn at(&'a self, index: usize) -> Option<fiber::ResponseHead<'a>> {
+        self.get(index).map(|h| fiber::ResponseHead {
+            status: h.status, status_text: &h.status_text, url: &h.url, headers: &h.headers,
+        })
+    }
+}
+
+// Keep the borrowed views on the resume stack. The command takes the body separately.
+fn resume_in(f: &mut Fiber, epoch: u64, o: &T::HostOutcome, work: u64) -> Result<Step, CallError> {
+    let response;
+    let error;
+    let outcome = match o {
         T::HostOutcome::Fs(list) => Outcome::Fs(list),
         T::HostOutcome::Data(d) => Outcome::Data(d),
         T::HostOutcome::CommandExit(n) => Outcome::CommandExit(*n),
-        T::HostOutcome::Fetched(r) => Outcome::Fetched(r.status),
+        T::HostOutcome::Fetched(r) => {
+            response = fiber::FetchResponse {
+                head: fiber::ResponseHead {
+                    status: r.status, status_text: &r.status_text, url: &r.url, headers: &r.headers,
+                },
+                redirect_chain: &r.redirect_chain,
+            };
+            Outcome::FetchReply(&response)
+        }
         T::HostOutcome::Clock(c) => Outcome::Clock { wall_ms: c.wall_ms, monotonic_ns: c.monotonic_ns },
         T::HostOutcome::Completed => Outcome::Completed,
         T::HostOutcome::Denied => Outcome::Denied,
         T::HostOutcome::LimitExceeded(n) => Outcome::LimitExceeded(n),
-        T::HostOutcome::NetFailed(e) => Outcome::NetFailed(net_code_name(&e.code)),
+        T::HostOutcome::NetFailed(e) => {
+            error = fiber::NetError { code: net_code_name(&e.code), detail: &e.detail };
+            Outcome::FetchError(&error)
+        }
         T::HostOutcome::Failed(b) => Outcome::Failed(b),
-    }
+    };
+    f.resume_charged(epoch, outcome, work)
 }
 
 fn chan_in(c: &T::OutChannel) -> Chan {
@@ -878,7 +909,7 @@ impl E::GuestFiber for FiberRes {
     fn resume(&self, epoch: u64, outcome: T::HostOutcome) -> Result<T::Step, T::KernelError> {
         let mut f = self.0.borrow_mut();
         let work = HOST_WORK_SPENT.swap(0, Relaxed);
-        let step = f.resume_charged(epoch, outcome_in(&outcome), work).map_err(call_err)?;
+        let step = resume_in(&mut f, epoch, &outcome, work).map_err(call_err)?;
         Ok(step_out(&mut f, step))
     }
 
