@@ -5,9 +5,10 @@ use super::{
     finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, FindTraceStats, KBytes, KVec, Outcome,
     VfsAccess, VfsPoll, VfsReply,
 };
+use crate::format::{process_format_escapes, FormatLimitKind};
 use crate::fs::{Code, Kind};
 use crate::glob::{CompiledGlob, GlobError, GlobOptions};
-use crate::limits::{self, I_CALL_DEPTH, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
+use crate::limits::{self, I_CALL_DEPTH, I_STRING_LENGTH, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
 use crate::mem::{Budget, MemError};
 use crate::util::bytes_in;
 use core::cmp::Ordering;
@@ -18,7 +19,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "find",
     kind: CommandKind::Standard,
     flags: &[
-        "-name", "-iname", "-type", "-empty", "-maxdepth", "-mindepth", "-print", "-print0", "-delete",
+        "-name", "-iname", "-type", "-empty", "-maxdepth", "-mindepth", "-print", "-print0", "-printf", "-delete",
     ],
     start,
 }];
@@ -44,6 +45,7 @@ const OP_PERM: u32 = 14;
 const OP_MTIME: u32 = 15;
 const OP_NEWER: u32 = 16;
 const OP_PRUNE: u32 = 17;
+const OP_PRINTF: u32 = 18;
 const OP_DELETE: u32 = 19;
 
 /// Pre-check outcomes of §5.4 for one entry.
@@ -181,6 +183,56 @@ fn basename(display: &[u8]) -> &[u8] {
         Some(i) => display.get(i + 1..).unwrap_or(b""),
         None => display,
     }
+}
+
+/// The `%` directive of one `-printf` format (§5.2): `at` is the index of the marker, `end` the
+/// index just past the conversion byte, and `suffix` the `%T` letter (0 when none follows).
+struct Field {
+    left: bool,
+    digits: bool,
+    width: u64,
+    prec: i64,
+    conv: u8,
+    suffix: u8,
+    end: usize,
+}
+
+/// Parses the directive at `at`, tolerating a format that ends inside it (§5.2 case 40).
+fn field_at(fmt: &[u8], at: usize) -> Option<Field> {
+    let mut i = at.checked_add(1)?;
+    let left = fmt.get(i) == Some(&b'-');
+    if left {
+        i = i.saturating_add(1);
+    }
+    let mut digits = false;
+    let mut width = 0u64;
+    while let Some(&c) = fmt.get(i) {
+        if !c.is_ascii_digit() {
+            break;
+        }
+        digits = true;
+        width = width.saturating_mul(10).saturating_add(u64::from(c - b'0'));
+        i = i.saturating_add(1);
+    }
+    let mut prec: i64 = -1;
+    if fmt.get(i) == Some(&b'.') {
+        i = i.saturating_add(1);
+        prec = 0;
+        while let Some(&c) = fmt.get(i) {
+            if !c.is_ascii_digit() {
+                break;
+            }
+            prec = prec.saturating_mul(10).saturating_add(i64::from(c - b'0'));
+            i = i.saturating_add(1);
+        }
+    }
+    let conv = fmt.get(i).copied().unwrap_or(0);
+    if conv != 0 {
+        i = i.saturating_add(1);
+    }
+    let suffix = if conv == b'T' { fmt.get(i).copied().unwrap_or(0) } else { 0 };
+    let end = if suffix == 0 { i } else { i.saturating_add(1) };
+    Some(Field { left, digits, width, prec, conv, suffix, end })
 }
 
 /// The resumable heapsort state of one directory listing (§5.1): the heap bound `hi`, the next
@@ -427,6 +479,7 @@ const WORDS: &[(&[u8], u32, u8)] = &[
     (b"-mtime", OP_MTIME, 1),
     (b"-newer", OP_NEWER, 1),
     (b"-prune", OP_PRUNE, 0),
+    (b"-printf", OP_PRINTF, 1),
     (b"-delete", OP_DELETE, 0),
     (b"-print", OP_PRINT, 0),
     (b"-print0", OP_PRINT0, 0),
@@ -579,6 +632,7 @@ struct Owned {
     eval_work: KVec<u32>,
     eval_vals: KVec<u8>,
     eval_actions: KVec<u32>,
+    fmts: KVec<KBytes>,
     glob_pats: KVec<KBytes>,
     regexes: KVec<crate::regex::CompiledRegex>,
     sizes: KVec<SizeSpec>,
@@ -660,6 +714,7 @@ impl Find {
                 eval_work: KVec::new_in(b),
                 eval_vals: KVec::new_in(b),
                 eval_actions: KVec::new_in(b),
+                fmts: KVec::new_in(b),
                 glob_pats: KVec::new_in(b),
                 regexes: KVec::new_in(b),
                 sizes: KVec::new_in(b),
@@ -726,6 +781,7 @@ impl Find {
         owned.eval_work.release();
         owned.eval_vals.release();
         owned.eval_actions.release();
+        owned.fmts.release();
         owned.glob_pats.release();
         owned.regexes.release();
         owned.sizes.release();
@@ -966,6 +1022,14 @@ impl Find {
             OP_EMPTY => {
                 self.has_empty = true;
                 (OP_EMPTY, NO_AUX)
+            }
+            OP_PRINTF => {
+                let Some(v) = args.get(i + 1) else {
+                    diag1(ctx, b"missing argument to `", w, b"'")?;
+                    return Ok(None);
+                };
+                self.has_action = true;
+                (OP_PRINTF, self.push_fmt(ctx, v.as_slice())?)
             }
             OP_DELETE => {
                 // `-delete` is an action, and it forces the post-order walk of §5.1.
@@ -1449,6 +1513,13 @@ impl Find {
                 return Ok(None);
             };
             let op = op_of(node);
+            if op == OP_PRINTF {
+                self.render(ctx, aux_of(node), display.as_slice())?;
+                self.pending = Some(display);
+                self.stats.results_found = self.stats.results_found.saturating_add(1);
+                self.act_at = self.act_at.saturating_add(1);
+                continue;
+            }
             if op == OP_DELETE {
                 // The removal leaves its reply to `del_reply`, which resumes this same phase.
                 let path = self.vpath(display.as_slice(), ctx.live_budget())?;
@@ -1608,6 +1679,77 @@ impl Find {
         ctx.stdout(if zero { b"\0".as_slice() } else { b"\n".as_slice() })?;
         self.stats.results_found = self.stats.results_found.saturating_add(1);
         Ok(())
+    }
+
+    /// Decodes and stores one `-printf` format (§5.2): the literal escapes resolve once, at
+    /// parse time, into the byte string the action renders.
+    fn push_fmt(&mut self, ctx: &mut CmdCtx<'_>, raw: &[u8]) -> Result<u32, Fail> {
+        let b = ctx.live_budget().clone();
+        let cap = ctx.limits().vals[I_STRING_LENGTH] as usize;
+        let fmt = {
+            let mut work = |units| ctx.charge_work(units).map_err(|_| ());
+            process_format_escapes(raw, cap, &b, &mut work)
+        }
+        .map_err(|e| match e {
+            FormatLimitKind::Mem(err) => Fail::Mem(err),
+            _ => Fail::StringLength,
+        })?;
+        let index = self.fmts.len() as u32;
+        self.fmts.try_push(fmt)?;
+        Ok(index)
+    }
+
+    /// `%P`: the display path without the walked root (§5.2); a slash-only root keeps it whole.
+    fn rel<'a>(&self, display: &'a [u8]) -> &'a [u8] {
+        if display.len() <= self.root_disp.len() {
+            return b"";
+        }
+        if self.root_disp.ends_with(b"/") {
+            return display;
+        }
+        display.get(self.root_disp.len().saturating_add(1)..).unwrap_or(b"")
+    }
+
+    /// Renders one `-printf` format (§5.2) for the pending entry: the literal runs go out as
+    /// decoded, and each directive is parsed once by `field_at`.
+    fn render(&self, ctx: &mut CmdCtx<'_>, index: u32, display: &[u8]) -> Result<(), Fail> {
+        let Some(fmt) = self.fmts.get(index as usize) else {
+            return Ok(());
+        };
+        let fmt = fmt.as_slice();
+        let mut i = 0usize;
+        let mut lit = 0usize;
+        while i < fmt.len() {
+            if fmt.get(i) != Some(&b'%') {
+                i = i.saturating_add(1);
+                continue;
+            }
+            let Some(f) = field_at(fmt, i) else { break };
+            if lit < i {
+                if let Some(run) = fmt.get(lit..i) {
+                    ctx.stdout(run)?;
+                }
+            }
+            self.field(ctx, &f, display)?;
+            i = f.end;
+            lit = i;
+        }
+        if let Some(run) = fmt.get(lit..) {
+            ctx.stdout(run)?;
+        }
+        Ok(())
+    }
+
+    /// Writes one parsed directive (§5.2): a path conversion takes its value from the entry, and
+    /// a lone `%%` is the marker itself.
+    fn field(&self, ctx: &mut CmdCtx<'_>, f: &Field, display: &[u8]) -> Result<(), Fail> {
+        match f.conv {
+            b'p' => ctx.stdout(display),
+            b'f' => ctx.stdout(basename(display)),
+            b'P' => ctx.stdout(self.rel(display)),
+            b'%' if !f.digits && f.prec < 0 => ctx.stdout(b"%"),
+            _ => Ok(()),
+        }
     }
 
     #[inline(never)]
@@ -2400,6 +2542,7 @@ mod tests {
             eval_work: KVec::new_in(b),
             eval_vals: KVec::new_in(b),
             eval_actions: KVec::new_in(b),
+            fmts: KVec::new_in(b),
             glob_pats: KVec::new_in(b),
             regexes: KVec::new_in(b),
             sizes: KVec::new_in(b),
