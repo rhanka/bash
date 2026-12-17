@@ -263,3 +263,47 @@ impl Matcher {
         Ok(self.cursor == self.end)
     }
 }
+
+impl Matcher {
+    fn finish_search(&mut self, input: &[u8], best: Match) -> Result<(), Error> {
+        let at = self.cursor;
+        self.search = None;
+        self.cursor += 1;
+        if let Some(previous) = self.pending.take() {
+            if best.length <= previous.length {
+                return self.emit_match(at - 1, previous);
+            }
+            self.emit_literal(input, at - 1)?;
+        }
+        if best.length == 0 {
+            return self.emit_literal(input, at);
+        }
+        let next_limit = (self.end - self.cursor).min(usize::from(MAX_MATCH));
+        if self.policy.fast_insert == 0 && usize::from(best.length) < next_limit {
+            self.pending = Some(best);
+            return Ok(());
+        }
+        self.emit_match(at, best)
+    }
+
+    fn emit_literal(&mut self, input: &[u8], at: usize) -> Result<(), Error> {
+        let byte = *input.get(at).ok_or(Error::InvalidBlock)?;
+        self.emit(Token::Literal(byte))
+    }
+
+    fn emit_match(&mut self, at: usize, found: Match) -> Result<(), Error> {
+        self.emit(Token::Match { length: found.length, distance: found.distance })?;
+        self.skip_until = at + usize::from(found.length);
+        // Greedy levels index the interior of short matches only.
+        if self.policy.fast_insert != 0 && found.length > self.policy.fast_insert {
+            self.cursor = self.skip_until;
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self, token: Token) -> Result<(), Error> {
+        self.tokens.try_push(token)?;
+        self.histogram.count(token);
+        Ok(())
+    }
+}
