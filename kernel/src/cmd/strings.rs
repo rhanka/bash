@@ -12,9 +12,9 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     ctx.charge_work(args.len() as u64 + 1)?;
     let (mut minimum, mut radix) = (4, 0);
-    let (mut i, mut files) = (0, 0);
+    let (mut i, mut files, mut after_dd) = (0, 0, false);
     while let Some(arg) = args.get(i) {
-        let w = arg.as_slice();
+        let w = if after_dd { &[] } else { arg.as_slice() };
         i += 1;
         let [b'-', flag, tail @ ..] = w else {
             // Compact operands in place without duplicating argument bytes.
@@ -22,6 +22,7 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
             files += 1;
             continue;
         };
+        if w == b"--" { after_dd = true; continue; }
         if matches!(w, b"-a" | b"--all") { continue; }
         let (kind, value) = match flag {
             b'n' | b'e' | b't' if tail.is_empty() => {
