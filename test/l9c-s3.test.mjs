@@ -127,6 +127,32 @@ test("a host write must fit at least one data byte alongside its path", async ()
   assert.equal(fs.getAllPaths().some(p => p.startsWith("/x")), false);
 });
 
+test("piece limit precedes suffix exhaustion and preserves existing files", async () => {
+  const b = new Bash({ cwd: "/", files: { "/partaa": "keep" }, [INTERNAL]: {
+    onEngine({ Fiber }) {
+      const run = Fiber.prototype.run;
+      Fiber.prototype.run = function () { return run.call(this, 1n); };
+    },
+  } });
+  for (const [opts, stdin, pieces] of [
+    ["-b1", "x".repeat(100000), 100000],
+    ["-b1", "x".repeat(100001), 100001],
+    ["-b2 -a4", "x".repeat(200005), 100003],
+    ["-l1", "\n".repeat(100000), 100000],
+    ["-l1", "\n".repeat(100000) + "x", 100001],
+    ["-l2", "a\n".repeat(200001), 100001],
+    ["-l2 -a4", "\n".repeat(200004), 100002],
+    ["-n100001", "x".repeat(100002), 100001],
+  ]) {
+    const r = await b.exec(`split ${opts} - part`, { stdin });
+    const expected = pieces === 100000 ? "output file suffixes exhausted at 676 files"
+      : `too many output files (${pieces}), limit is 100000`;
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr], [1, "", `split: ${expected}\n`], opts);
+    assert.equal(await b.fs.readFile("/partaa"), "keep");
+    assert.deepEqual(b.fs.getAllPaths().filter(p => p.startsWith("/part")), ["/partaa"]);
+  }
+});
+
 test("chunk count checks the actual number of fixed-width pieces", async () => {
   const b = new Bash({ cwd: "/" });
   const script = "split -n11 -a1 -d";
