@@ -416,4 +416,93 @@ mod tests {
         compare(fixture!("15-options.case.json"), fixture!("15-options.snap.json"), 8)?;
         compare(fixture!("16-reports.case.json"), fixture!("16-reports.snap.json"), 8)
     }
+
+    #[test]
+    fn coverage_pipelines_produce_the_matching_help_before_head() -> TRes {
+        let helps = fixture!("15-options.snap.json");
+        for (case, step) in [
+            (fixture!("90-gzip-flags.case.json"), 0),
+            (fixture!("90-gunzip-flags.case.json"), 1),
+            (fixture!("90-zcat-flags.case.json"), 2),
+        ] {
+            let script = field(case, "\"script\":\"")?;
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            let frame = probe(&f, script)?;
+            let (exit, _, _, _) = run_frame(&mut f, frame, 1)?;
+            let expected = helps.split("\"exitCode\": ").nth(step + 1).ok_or("step")?;
+            let help = field(expected, "\"stdout\": \"")?.replace("\\n", "\n");
+            chk(exit == 0 && output(&mut f, true).is_empty(), script)?;
+            chk(output(&mut f, false) == help.as_bytes(), script)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn policy_and_operand_order() -> TRes {
+        type Check = fn(&Options, &[KBytes]) -> bool;
+        for (script, verify) in [
+            ("gzip", (|o: &Options, _: &[KBytes]| {
+                o.to_stdout(true) && !o.decompress && o.level == 6
+            }) as Check),
+            ("gzip --fast -nc a - b", |o, _| {
+                o.name == Some(false) && o.level == 1 && o.stdout && o.operands.as_slice() == [2, 3, 4]
+            }),
+            ("gzip --best --keep --suffix=.bin f", |o, args| {
+                o.level == 9 && o.keep && o.suffix(args) == b".bin" && !o.to_stdout(false)
+            }),
+            ("gzip -6c -", |o, _| o.level == 6 && o.to_stdout(true)),
+            ("gunzip -rfkN -S .Z a.Z", |o, args| {
+                o.force && o.keep && o.recursive && o.decompress && o.name == Some(true)
+                    && o.suffix(args) == b".Z" && o.operands.as_slice() == [3]
+            }),
+            ("zcat -fv a.gz", |o, _| {
+                o.force && o.verbose && o.to_stdout(false) && o.rejects_suffix(false)
+            }),
+            ("gzip --test --quiet bad", |o, _| o.test && o.quiet && !o.to_stdout(false)),
+        ] {
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            let mut frame = probe(&f, script)?;
+            frame.verify = Some(verify);
+            chk(run_frame(&mut f, frame, 1)?.0 == 0, script)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_bundles_diagnostics_and_cancellation() -> TRes {
+        use crate::fiber::{CancelReason, Step};
+        use crate::mem::KBox;
+        let bundle = ["gzip -", &"f".repeat(1024), "S .Z x"].concat();
+        for cancel in [false, true] {
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            let mut frame = probe(&f, &bundle)?;
+            frame.verify = Some(|o, a| o.force && o.suffix(a) == b".Z" && o.operands.len() == 1);
+            if cancel {
+                let boxed = KBox::try_new_in(frame, f.live_budget()).map_err(|_| "box")?;
+                f.active = Some(crate::cmd::dyn_frame(boxed));
+                chk(matches!(f.run(1), Step::OutOfFuel), "bundle never yielded")?;
+                chk(f.cancel(CancelReason::Aborted).status == Status::Aborted, "abort")?;
+            } else {
+                let (exit, _, _, yields) = run_frame(&mut f, frame, 1)?;
+                chk(exit == 0 && yields > 20, "bundle cursor")?;
+            }
+        }
+        let long = ["--", &"x".repeat(10000)].concat();
+        let mut f = fiber_with(0, &[], |_| Ok(()))?;
+        let frame = probe(&f, &["gzip ", &long].concat())?;
+        let (exit, _, _, yields) = run_frame(&mut f, frame, 1)?;
+        chk(exit == 1 && yields > 1, "long option")?;
+        let err = ["gzip: unrecognized option '", &long, "'\n"].concat();
+        chk(output(&mut f, true) == err.as_bytes(), "resumed diagnostic")
+    }
+
+    #[test]
+    fn output_limit() -> TRes {
+        for (cap, want) in [(9, 0), (8, 126)] {
+            let mut f = fiber_with(0, &[("maxOutputSize", cap)], |_| Ok(()))?;
+            let frame = probe(&f, "gzip -tv f.gz")?;
+            chk(run_frame(&mut f, frame, 1)?.0 == want, "verbose output cap")?;
+        }
+        Ok(())
+    }
 }
