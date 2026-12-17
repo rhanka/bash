@@ -466,4 +466,105 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn extended_emission_and_single_unit_resumption() -> Check {
+        let b = budget()?;
+        let mut h = sample(&b, &[b'a'; NAME_MAX], 0)?;
+        h.link = bytes_in(&[b'l'; 101], &b).map_err(|_| "link")?;
+        h.kind = b'2';
+        let used = b.used();
+        if !matches!(emit(&h), Err(NeedsPax))
+            || !matches!(emit_extended(&h, 4221, 5632), Err(EntryLimit))
+            || !matches!(emit_extended(&h, 4222, 5631), Err(ArchiveLimit))
+            || b.used() != used
+        {
+            return Err("PAX preflight");
+        }
+        let bytes = emit_extended(&h, 4222, 5632).map_err(|_| "PAX emit")?;
+        let ext = read(bytes.get(..BLOCK).ok_or("extension block")?, &b)?;
+        let data = bytes.get(BLOCK..4734).ok_or("PAX payload")?;
+        let pad = bytes.get(4734..5120).ok_or("PAX padding")?;
+        if ext.kind != b'x' || ext.size != 4222 || bytes.len() != 5632
+            || !data.starts_with(b"4107 path=") || !data[4107..].starts_with(b"115 linkpath=")
+            || pad.iter().any(|&v| v != 0)
+        {
+            return Err("PAX framing");
+        }
+        let mut member = read(bytes.get(5120..).ok_or("member")?, &b)?;
+        let mut state = Extensions::default();
+        let mut fuel = 0;
+        if state.poll(b'x', data, &b, &mut fuel) != Ok(false) { return Err("zero fuel advanced"); }
+        fuel = 1;
+        if state.poll(b'x', data, &b, &mut fuel) != Ok(false) || fuel != 0
+            || state.apply(&mut member) != Err(Invalid)
+        {
+            return Err("partial payload applied");
+        }
+        fuel = 1;
+        if state.poll(b'x', data, &b, &mut fuel) != Ok(true) || fuel != 0
+            || state.apply(&mut member).is_err() || member.name.as_slice() != h.name.as_slice()
+            || member.link.as_slice() != h.link.as_slice()
+        {
+            return Err("long name or link lost on resume");
+        }
+        let mut next = sample(&b, b"next", 0)?;
+        if state.apply(&mut next).is_err() || next.name.as_slice() != b"next" || !next.link.is_empty() {
+            return Err("override leaked to next member");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn extension_limits_and_cancellation() -> Check {
+        let b = budget()?;
+        let mut state = Extensions::default();
+        let mut fuel = 100;
+        for data in [
+            b"".as_slice(), b"0 ", b"2 \n", b"12 path=bad", b"12 path=bad!",
+            b"12 path=a\0b\n", b"10 size=-\n", b"13 mtime=2.x\n", b"10 hole:z\n",
+            b"18446744073709551616 ", b"29 size=18446744073709551616\n",
+        ] {
+            if state.poll(b'x', data, &b, &mut fuel) != Err(Invalid) { return Err("invalid PAX accepted"); }
+        }
+        let mut record = [b'a'; RECORD_MAX + 1];
+        record[..7].copy_from_slice(b"4160 k=");
+        record[RECORD_MAX - 1] = b'\n';
+        if state.poll(b'x', &record[..RECORD_MAX], &b, &mut fuel) != Ok(true)
+            || state.poll(b'x', b"4161 k=", &b, &mut fuel) != Err(RecordLimit)
+            || state.poll(b'L', &[1; NAME_MAX + 1], &b, &mut fuel) != Err(NameLimit)
+            || state.poll(b'K', b"a\0b", &b, &mut fuel) != Err(Invalid)
+            || state.poll(b'x', b"12 path=abc\n10 size=7\n", &b, &mut fuel) != Ok(false)
+            || b.used() != 3
+        {
+            return Err("extension boundary");
+        }
+        drop(state);
+        if b.used() != 0 { return Err("cancelled extension retained memory"); }
+        Ok(())
+    }
+
+    #[test]
+    fn gnu_overrides_and_pax_scope() -> Check {
+        let b = budget()?;
+        let mut state = Extensions::default();
+        let mut fuel = 5;
+        let local = b"10 size=7\n13 mtime=6.7\n";
+        for (kind, data, done) in [
+            (b'g', b"11 mtime=5\n".as_slice(), true),
+            (b'L', b"path\0", true), (b'K', b"target\0", true),
+            (b'x', local, false), (b'x', local, true),
+        ] {
+            if state.poll(kind, data, &b, &mut fuel) != Ok(done) { return Err("override poll"); }
+        }
+        let mut first = sample(&b, b"one", 0)?;
+        let mut second = sample(&b, b"two", 0)?;
+        if fuel != 0 || state.apply(&mut first).is_err() || state.apply(&mut second).is_err()
+            || first.name.as_slice() != b"path" || first.link.as_slice() != b"target"
+            || first.size != 7 || first.mtime != 6 || second.size != 0 || second.mtime != 5
+        {
+            return Err("local or global override scope");
+        }
+        Ok(())
+    }
 }
