@@ -1,0 +1,130 @@
+use sentropic_bash_kernel::{mem, util};
+#[path = "../src/cmd/parts/tar_args.rs"]
+mod tar_args;
+use mem::{Budget, KChunks, LimitId, MemError};
+use tar_args::{Compression, Error, List, Operation, Options, Parsed, Parser, Selection, HELP};
+
+const GRAMMAR: &str = include_str!("../../test/cases/l16a1-s7/22-grammar.snap.json");
+const SELECTION: &str = include_str!("../../test/cases/l16a1-s7/23-selection.snap.json");
+const FLAGS: &str = include_str!("../../test/cases/l16a1-s7/90-tar-flags.case.json");
+type Check<T = ()> = Result<T, &'static str>;
+
+fn budget() -> Check<Budget> {
+    Budget::root(LimitId(7), 512 * 1024).map_err(|_| "budget")
+}
+
+fn parse(b: &Budget, args: &str, max: u64) -> Result<Option<Options>, Error> {
+    let mut argv = args.split_ascii_whitespace().map(|s| util::bytes_in(s.as_bytes(), b))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut opts = Options::new(b, max);
+    let mut parser = Parser::default();
+    for _ in 0..(args.len() + 1) * 5 {
+        match parser.poll(&mut argv, &mut opts, &mut 1)? {
+            Parsed::Yield => {}
+            Parsed::Ready => return Ok(Some(opts)),
+            Parsed::Help => return Ok(None),
+        }
+    }
+    Err(Error::Usage("stalled parser"))
+}
+
+fn ready(args: &str) -> Check<Options> {
+    parse(&budget()?, args, 20).map_err(|_| "parse")?.ok_or("unexpected help")
+}
+
+// These snapshots have only LF escapes in the observed strings.
+fn field(snapshot: &str, step: usize, key: &str) -> Check<String> {
+    let row = snapshot.split("\"exitCode\": ").nth(step + 1).ok_or("step")?;
+    let tail = row.split_once(key).ok_or("field")?.1;
+    Ok(tail.split_once('"').ok_or("end")?.0.replace("\\n", "\n"))
+}
+
+#[test]
+fn grammar_and_help_priority() -> Check {
+    let flags = FLAGS.split_once("tar -c ").ok_or("tar")?.1.split_once(" |").ok_or("pipe")?.0;
+    for args in ["--help", &["-c ", flags].concat()] {
+        if !matches!(parse(&budget()?, args, 0), Ok(None)) { return Err("help priority"); }
+    }
+    if field(GRAMMAR, 0, "\"stdout\": \"")? != HELP { return Err("help text"); }
+    let stderr = |i| field(GRAMMAR, i, "\"stderr\": \"");
+    for (step, args) in [(1, ""), (2, "-cf t"), (3, "-xtf t")] {
+        let Err(Error::Usage(message)) = parse(&budget()?, args, 1) else { return Err("usage"); };
+        if message != stderr(step)? { return Err("diagnostic"); }
+    }
+    if !matches!(parse(&budget()?, "-Q", 0), Err(Error::Invalid(0, 1)))
+        || stderr(4)? != "tar: invalid option -- 'Q'\n"
+        || !matches!(parse(&budget()?, "--bad", 0), Err(Error::Unknown(0)))
+        || !matches!(parse(&budget()?, "-cf", 0), Err(Error::Missing(b'f'))) {
+        return Err("offending argument");
+    }
+    for (args, op) in [("cf t x", Operation::Create), ("tf t", Operation::List)] {
+        let opts = ready(args)?;
+        if opts.operation != Some(op) || opts.archive.as_deref() != Some(b"t") {
+            return Err("traditional syntax");
+        }
+    }
+    let missing = ready("-cf t missing")?;
+    if missing.names.first().map(|n| n.as_slice()) != Some(b"missing") {
+        return Err("missing source must reach A18");
+    }
+    for (step, args) in [(7, "-cJf tx x"), (8, "--zstd -cf tz x")] {
+        if ready(args)?.compression.create_error() != Some(stderr(step)?.as_str()) {
+            return Err("codec diagnostic");
+        }
+    }
+    Ok(())
+}
+
+fn selected(opts: &Options, name: &[u8]) -> Check<bool> {
+    let mut cursor = Selection::default();
+    if cursor.poll(opts, name, &mut 0).is_some() { return Err("zero fuel"); }
+    for _ in 0..10000 {
+        if let Some(hit) = cursor.poll(opts, name, &mut 1) { return Ok(hit); }
+    }
+    Err("stalled predicate")
+}
+
+fn listing(opts: &Options, names: &[&str]) -> Check<String> {
+    let mut text = String::new();
+    for name in names {
+        if selected(opts, name.as_bytes())? { text.push_str(name); text.push('\n'); }
+    }
+    Ok(text)
+}
+
+fn load(opts: &mut Options, bytes: &[u8], exclude: bool) -> Result<(), Error> {
+    let b = opts.names.budget().clone();
+    let mut input = KChunks::new_in(&b);
+    input.try_append(bytes)?;
+    let mut list = List::new(&b, exclude);
+    for _ in 0..=bytes.len().div_ceil(256) {
+        if list.poll(&input, opts, &mut 1)? { return Ok(()); }
+    }
+    Err(Error::Usage("stalled list"))
+}
+
+#[test]
+fn selection_oracle() -> Check {
+    let expected = |i| field(SELECTION, i, "\"stdout\": \"");
+    let mut opts = ready("-cf t -T names")?;
+    if opts.files_from.first().map(|s| s.as_slice()) != Some(b"names") { return Err("-T"); }
+    load(&mut opts, b"x\nd/a\n", false).map_err(|_| "names")?;
+    let mut text = Vec::new();
+    for name in opts.names.iter() { text.extend_from_slice(name); text.push(b'\n'); }
+    if text != expected(0)?.as_bytes() { return Err("list order"); }
+
+    let tree = ["d/", "d/a", "d/b.txt", "d/n/", "d/n/i"];
+    if listing(&ready("-cf t --exclude=*.txt d")?, &tree)? != expected(1)? { return Err("glob"); }
+    let mut opts = ready("-cf t -X skip d")?;
+    if opts.exclude_from.first().map(|s| s.as_slice()) != Some(b"skip") { return Err("-X"); }
+    load(&mut opts, b"a\n", true).map_err(|_| "skip")?;
+    if listing(&opts, &tree)? != expected(2)? { return Err("basename"); }
+    let opts = ready("-cf t -C d a")?;
+    if opts.directory.as_deref() != Some(b"d") || opts.names.first().map(|n| n.as_slice())
+        != Some(expected(3)?.trim_end().as_bytes()) { return Err("relative to -C"); }
+    let pipe = ready("-tf -")?;
+    if !pipe.stdio() || !ready("-cf - x")?.stdio() || listing(&pipe, &["x"])? != expected(4)? {
+        return Err("stdio");
+    }
+    Ok(())
+}
