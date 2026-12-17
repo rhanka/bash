@@ -155,6 +155,7 @@ enum State {
     Equals,
     Quote,
     Quoted(TextId, u8),
+    SkipQuoted(u8),
     Close,
     Content(usize),
     Attributes(usize),
@@ -185,7 +186,6 @@ impl XmlReader {
     }
 
     fn open(&mut self, doc: &mut Doc<'_>) -> Result<()> {
-        if self.token.end == 0 { return Err(invalid(doc)); }
         doc.meter.depth(self.stack.len() as u64 + 1)?;
         let name = self.token.intern(doc)?;
         self.stack.try_push(Element::new(name, doc.values.budget()))?;
@@ -286,9 +286,8 @@ impl XmlReader {
         let space = b.is_ascii_whitespace();
         let empty_end = src.starts_with(b"/>") || src.starts_with(b"?>");
         match self.state {
-            Name if space || matches!(b, b'/' | b'>') || src.starts_with(b"?>") => {
-                return self.open(doc);
-            }
+            // A slash belongs to the name unless it closes the tag.
+            Name if space || b == b'>' || empty_end => return self.open(doc),
             Tag | Equals | Quote if space => {}
             Tag | Equals | Quote | Attribute if b == b'>' => self.state = Body,
             Tag | Equals | Quote | Attribute if empty_end => {
@@ -305,9 +304,12 @@ impl XmlReader {
                 self.token.clear();
                 self.state = Quoted(key, b);
             }
+            Tag | Equals | Attribute if matches!(b, b'"' | b'\'') => self.state = SkipQuoted(b),
+            SkipQuoted(quote) if b == quote => self.state = Tag,
+            SkipQuoted(_) => {}
             // A bare name or unquoted value contributes no member. Start the
             // next candidate at the current byte, including after a missing quote.
-            Tag | Equals | Quote if !matches!(b, b'=' | b'<' | b'"' | b'\'') => {
+            Tag | Equals | Quote if !matches!(b, b'=' | b'<') => {
                 self.token.clear();
                 self.state = Prefix(0);
                 return Ok(());
@@ -539,6 +541,12 @@ mod tests {
             include_bytes!("../../../../test/cases/l15b2-s1/05-loose-attributes.snap.json"), 8)
     }
 
+    #[test]
+    fn recorded_delimiters() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b2-s1/06-delimiters.case.json"),
+            include_bytes!("../../../../test/cases/l15b2-s1/06-delimiters.snap.json"), 8)
+    }
+
     fn with_doc(check: impl FnOnce(&mut Doc<'_>, Caps) -> Test) -> Test {
         let budget = budget()?;
         let limits = Resolved::of_profile(0);
@@ -604,7 +612,7 @@ mod tests {
                 b"<!DOCTYPE x SYSTEM 'file:///secret'><x/>".as_slice(),
                 b"<!DOCTYPE a [<!ENTITY x 'boom'>]><a>&x;</a>",
                 b"<r><!ENTITY x SYSTEM 'https://example.invalid'></r>",
-                b"<r>\xff</r>", b"<r a='bad>", b"<r><![CDATA[",
+                b"<r>\xff</r>", b"<r a='bad>", b"<r><![CDATA[", b"<?pi 'bad?>",
             ] {
                 if !matches!(read(input, doc), Err(QueryFail::Parse(s)) if s.as_slice() == b"Invalid XML document") {
                     return Err("expected XML parse failure");
