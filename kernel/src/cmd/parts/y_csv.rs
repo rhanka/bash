@@ -219,3 +219,125 @@ impl Record {
         Ok(())
     }
 }
+
+/// Retain this state across command polls. The input and options must stay
+/// unchanged until completion. No borrow into either survives a yield.
+pub(crate) struct CsvReader {
+    sample: Sample,
+    detected: Option<&'static [u8]>,
+    cursor: Cursor,
+    headers: Headers,
+    header: bool,
+    root: Option<ArrayId>,
+    record: Record,
+    active: bool,
+    field: KBytes,
+    units: u64,
+}
+
+impl CsvReader {
+    pub(crate) fn new(doc: &Doc<'_>) -> Self {
+        let budget = doc.values.budget();
+        Self {
+            sample: Sample::default(), detected: None, cursor: Cursor::default(),
+            headers: Headers::new(budget), header: doc.options.csv_header,
+            root: None, record: Record::default(), active: false,
+            field: KBytes::new_in(budget), units: 0,
+        }
+    }
+
+    fn begin(&mut self, doc: &mut Doc<'_>) -> Result<(), QueryFail> {
+        // Count physical records, including the header. Reserve the full
+        // object width here even when the input omits its last columns.
+        doc.csv_row()?;
+        doc.csv_cells(self.headers.keys.len().max(1) as u64)?;
+        if self.root.is_none() {
+            doc.meter.depth(1)?;
+            self.root = Some(doc.values.try_array()?);
+        }
+        if !self.header {
+            doc.meter.depth(2)?;
+            self.record.row = Some(if doc.options.csv_header {
+                Value::Object(doc.values.try_object()?)
+            } else {
+                Value::Array(doc.values.try_array()?)
+            });
+        }
+        self.active = true;
+        Ok(())
+    }
+
+    fn finish(&mut self, doc: &mut Doc<'_>, end: bool) -> Result<(), QueryFail> {
+        if self.header {
+            let key = intern(doc, &self.field, self.units)?;
+            self.headers.add(key)?;
+        } else {
+            let value = typed(doc, &self.field, self.units)?;
+            self.record.append(doc, &self.headers, value)?;
+        }
+        self.field.clear();
+        self.units = 0;
+        if end {
+            if let (Some(root), Some(row)) = (self.root, self.record.row) {
+                push(doc, root, row)?;
+            }
+            self.header = false;
+            self.record = Record::default();
+            self.active = false;
+        } else if self.header || self.record.column >= self.headers.keys.len() {
+            doc.csv_cells(1)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
+        mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>, QueryFail> {
+        let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
+        while !should_yield() {
+            let explicit = doc.options.csv_delimiter.filter(|d| (1..=4).contains(&d.len()));
+            let Some(delimiter) = explicit.or(self.detected) else {
+                self.detected = self.sample.step(input, doc.meter)?;
+                continue;
+            };
+            if !self.header && self.headers.at < self.headers.keys.len() {
+                self.headers.rename(doc, &mut self.field)?;
+                continue;
+            }
+            let start = self.cursor.pos;
+            doc.meter.charge(BYTE_CHUNK as u64)?;
+            if !self.active {
+                let tail = input.get(start..).unwrap_or_default();
+                if tail.is_empty() { return Ok(Some(self.root.map_or(Value::Null, Value::Array))); }
+                if tail.starts_with(b"\n") || tail.starts_with(b"\r\n") {
+                    self.cursor.pos += 1 + usize::from(tail.starts_with(b"\r"));
+                    continue;
+                }
+                self.begin(doc)?;
+            }
+            doc.meter.charge(BYTE_CHUNK as u64)?;
+            while self.cursor.pos - start < BYTE_CHUNK {
+                match self.cursor.next(input, delimiter) {
+                    Part::Quote => {}
+                    Part::Data(bytes, units) => {
+                        self.units += u64::from(units);
+                        doc.meter.string(self.units)?;
+                        self.field.try_extend_from_slice(bytes)?;
+                    }
+                    part => {
+                        self.finish(doc, matches!(part, Part::End))?;
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Synchronous Y1 adapter. A fuel-aware frame can drive CsvReader directly.
+pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value, QueryFail> {
+    let mut reader = CsvReader::new(doc);
+    loop {
+        if let Some(value) = reader.poll(input, doc, || false)? { return Ok(value); }
+    }
+}
