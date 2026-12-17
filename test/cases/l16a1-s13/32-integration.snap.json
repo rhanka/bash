@@ -1,0 +1,62 @@
+{
+  "case": "l16a1-s13/32-integration",
+  "caseHash": "ace0a769f74e81907841cc7a14e9d3a9d590c64479c77699e0a9484f7fc80b2d",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/o": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/o/d": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/o/d/a": {
+      "content": {
+        "base64": "QQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/o/d/b.txt": {
+      "content": {
+        "base64": "YmV0YQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/o/d/n": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/o/d/n/i": {
+      "content": {
+        "base64": "SQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "A"
+    }
+  ]
+}
