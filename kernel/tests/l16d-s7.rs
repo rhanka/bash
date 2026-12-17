@@ -55,6 +55,9 @@ fn four_recorded_selections() -> Test {
         .ok_or("missing command glob")?
         .0;
     push(&mut globs, pattern.as_bytes(), 0)?;
+    // S1 supplies the type globs. Only this extension occurs in case 13.
+    let mut types = Rules::new(Source::Glob, &b);
+    push(&mut types, b"*.ts", 0)?;
     let mut files = case
         .split("\"/s/")
         .skip(1)
@@ -81,8 +84,7 @@ fn four_recorded_selections() -> Test {
                 if decision(&globs, path.as_bytes(), false)? == Some(false) {
                     continue;
                 }
-            } else if !path.ends_with(".ts") {
-                // S1 owns type data. This fixture contains only one TS extension.
+            } else if decision(&types, path.as_bytes(), false)? != Some(true) {
                 continue;
             }
             output.push_str(path);
@@ -239,6 +241,39 @@ fn exact_limits_and_interruption() -> Test {
     ) || tiny.used() != 0
     {
         return Err("allocation failure");
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_rules_binary_input_and_cancelled_cursor() -> Test {
+    let b = budget()?;
+    {
+        let mut rules = Rules::new(Source::Ignore, &b);
+        if decision(&rules, b"file", false)?.is_some() {
+            return Err("empty stack");
+        }
+        push(&mut rules, &[b' '; 4096], 0)?;
+        if !matches!(
+            rules.push(&[b' '; 4097], 0, &mut |_| Ok(())),
+            Err(Fail::Work)
+        ) {
+            return Err("oversized line");
+        }
+        push(&mut rules, b"ab\0cd", 0)?;
+        if decision(&rules, b"ab", false)?.is_some() {
+            return Err("NUL truncated the rule");
+        }
+        push(&mut rules, b"**/file", 0)?;
+        let mut work = Work::new(&limits::Resolved::of_profile(0));
+        let mut cursor = rules.start();
+        let step = rules.advance(&mut cursor, b"sub/file", false, &mut work, &mut |_| Ok(()));
+        if !matches!(step, Ok(Poll::Pending)) {
+            return Err("expected suspension");
+        }
+    }
+    if b.used() != 0 {
+        return Err("cancelled cursor leaked memory");
     }
     Ok(())
 }
