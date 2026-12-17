@@ -149,7 +149,8 @@ GIF|GIF image data|image/gif|\
 \x1f\x8b\x08|gzip compressed data|application/gzip|\
 \xff\xd8\xff|JPEG image data|image/jpeg|\
 %PDF|PDF document|application/pdf|\
-\x89PNG\r\n\x1a\n\0\0\0\r|PNG image data|image/png|\
+\x89|PNG image data|image/png|\
+acTL|APNG image data|image/apng|\
 \0asm|WebAssembly (wasm) binary module|application/wasm|\
 PK|Zip archive data|application/zip|\
 MZ|PE32 executable|application/x-msdownload|\
@@ -162,10 +163,11 @@ ID3|Audio file with ID3|audio/mpeg|\
 mpeg|MPEG audio|audio/mpeg|\
 \xff\x0a|JPEG XL image|image/jxl|\
 \xfe|Mach-O binary|application/x-mach-binary|\
+\xca|Java class file|application/java-vm|\
 MThd|MIDI audio|audio/midi|\
 %!|PostScript|application/postscript|\
 Rar!\x1a\x07|RAR archive data|application/x-rar-compressed|\
-SQLite|SQLite 3.x database|application/x-sqlite3|\
+SQLi|SQLite 3.x database|application/x-sqlite3|\
 \xfd7zXZ|XZ compressed data|application/x-xz|\
 ustar|POSIX tar archive|application/x-tar|\
 #6|Python script, ASCII text executable|text/x-python|\
@@ -277,6 +279,8 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
         },
         _ => 0,
     };
+    let png = data.starts_with(b"\x89PNG\r\n\x1a\n") && data[8] < 128;
+    let fat = data.starts_with(b"\xca\xfe\xba\xbe");
     let mut fields = TYPES.split(|&b| b == b'|');
     while let Some(key) = fields.next() {
         let description = fields.next()?;
@@ -289,8 +293,13 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
             b'@' => data.starts_with(b"RIFF") && data.get(8..)?.starts_with(rest),
             b'u' => scan.tar && !data.starts_with(b"<?xml "),
             0xfd => data.starts_with(key) && data[5] == 0,
-            0x89 => data.starts_with(key) && matches!(data.get(12..), Some(b"IHDR" | b"IDAT")),
-            0xfe => matches!(data, [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..] | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..]),
+            0x89 => png && (data.get(8..16) == Some(b"\0\0\0\rIHDR")
+                || matches!(data.get(12..16), Some(b"IDAT" | b"CgBI"))),
+            b'a' => png && data.get(12..16) == Some(key),
+            0xca => fat && (data[6] != 0 || data[7] > 30),
+            0xfe => matches!(data, [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..] | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..])
+                || (fat && matches!(data, [_, _, _, _, 0, 0, 0, 1..=30, ..])),
+            b'R' => data.starts_with(key) && data[6] <= 1,
             b'P' => matches!(data, [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..]),
             b'A' | b'm' => audio == tag,
             b'I' => audio == tag || (scan.sample >= 10 && data.starts_with(key)
