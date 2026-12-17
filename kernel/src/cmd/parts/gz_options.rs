@@ -47,9 +47,9 @@ impl Dialect {
         ROWS.iter().copied().filter(move |r| r.0 & self as u8 != 0)
     }
 
-    // The largest response fits in four work chunks. No operand bytes enter help.
-    fn help(self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
-        ctx.charge_work(4)?;
+    // Only static rows enter help. Render once for the report's length check and cursor.
+    fn help(self, budget: &Budget) -> Result<KBytes, Fail> {
+        let mut text = KBytes::with_capacity_in(4 * BYTE_CHUNK, budget)?;
         let (title, description) = match self {
             Self::Gzip => ("compress or expand files", "Compress FILEs (by default, in-place)."),
             Self::Gunzip => ("decompress files", "Decompress FILEs (by default, in-place)."),
@@ -60,25 +60,25 @@ impl Dialect {
             " [OPTION]... [FILE]...\n\nDescription:\n  ", description,
             "\n\n  When no FILE is given, or when FILE is -, read from standard input.\n\n",
         ] {
-            ctx.stdout(part.as_bytes())?;
+            text.try_extend_from_slice(part.as_bytes())?;
         }
         if self == Self::Gzip {
-            ctx.stdout(b"  With -d, decompress instead.\n\n")?;
+            text.try_extend_from_slice(b"  With -d, decompress instead.\n\n")?;
         }
-        ctx.stdout(b"Options:\n")?;
-        for (_, short, long, text) in self.rows() {
-            ctx.stdout(&[b' ', b' ', b'-', short, b',', b' '])?;
-            ctx.stdout(long)?;
+        text.try_extend_from_slice(b"Options:\n")?;
+        for (_, short, long, description) in self.rows() {
+            text.try_extend_from_slice(&[b' ', b' ', b'-', short, b',', b' '])?;
+            text.try_extend_from_slice(long)?;
             if short == b'S' {
-                ctx.stdout(b"=SUF  ")?;
+                text.try_extend_from_slice(b"=SUF  ")?;
             } else if let Some(pad) = b"              ".get(long.len()..) {
-                ctx.stdout(pad)?;
+                text.try_extend_from_slice(pad)?;
             }
-            ctx.stdout(text)?;
-            ctx.stdout(b"\n")?;
+            text.try_extend_from_slice(description)?;
+            text.try_push(b'\n')?;
         }
-        ctx.stdout(b"      --help        display this help and exit\n")?;
-        Ok(CmdPoll::Done(0))
+        text.try_extend_from_slice(b"      --help        display this help and exit\n")?;
+        Ok(text)
     }
 }
 
@@ -132,7 +132,8 @@ pub struct Options {
     arg: usize,
     pos: usize,
     literal: bool,
-    unknown: Report,
+    help: Option<KBytes>,
+    message: Report,
 }
 
 impl Options {
@@ -142,7 +143,7 @@ impl Options {
             force: false, keep: false, list: false, test: false, name: None,
             quiet: false, recursive: false, verbose: false, level: 6,
             operands: KVec::new_in(budget), suffix: None, arg: 0, pos: 0,
-            literal: false, unknown: Report::default(),
+            literal: false, help: None, message: Report::default(),
         }
     }
 
@@ -190,8 +191,12 @@ impl Options {
         if self.pos == 0 {
             self.pos = 1;
             if support::wants_help(args) {
-                return self.dialect.help(ctx).map(Some);
+                self.help = Some(self.dialect.help(ctx.live_budget())?);
             }
+        }
+        if let Some(text) = &self.help {
+            let done = self.message.write(ctx, false, &[text])?;
+            return Ok(Some(if done { CmdPoll::Done(0) } else { CmdPoll::Yield }));
         }
         let cmd = self.dialect.name();
         while let Some(word) = args.get(self.arg).map(KBytes::as_slice) {
@@ -211,7 +216,7 @@ impl Options {
                             return support::unknown_option(ctx, cmd, word).map(Some);
                         }
                         let parts = [cmd.as_bytes(), b": unrecognized option '", word, b"'\n"];
-                        return Ok(Some(if self.unknown.write(ctx, true, &parts)? {
+                        return Ok(Some(if self.message.write(ctx, true, &parts)? {
                             CmdPoll::Done(1)
                         } else {
                             CmdPoll::Yield
@@ -509,6 +514,37 @@ mod tests {
     #[test]
     fn exact_help_precedes_parsing() -> TRes {
         compare(fixture!("92-help-check.case.json"), fixture!("92-help-check.snap.json"), 6)
+    }
+
+    #[test]
+    fn help_output_limit() -> TRes {
+        // Leave one tick of each fuel unit so even the shortest help must resume.
+        struct SlowHelp(Probe);
+        impl CmdFrame for SlowHelp {
+            fn resume(&mut self, ctx: &mut CmdCtx<'_>, out: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+                ctx.fiber.burn_ticks(15);
+                self.0.resume(ctx, out)
+            }
+        }
+        let steps = fixture!("15-options.snap.json").split("\"exitCode\": ").skip(1);
+        for (script, step) in ["gzip --help", "gunzip --help", "zcat --help"].into_iter().zip(steps) {
+            let help = field(step, "\"stdout\": \"")?.replace("\\n", "\n");
+            let len = help.len() as u64;
+            for cap in [10, len - 1, len] {
+                let mut f = fiber_with(0, &[("maxOutputSize", cap)], |_| Ok(()))?;
+                let frame = probe(&f, script)?;
+                let (exit, status, limit, yields) = run_frame(&mut f, SlowHelp(frame), 1)?;
+                if cap < len {
+                    chk(exit == 126 && status == Status::LimitExceeded, script)?;
+                    chk(limit.as_deref() == Some("maxOutputSize"), script)?;
+                    chk(output(&mut f, false).is_empty(), "partial help")?;
+                } else {
+                    chk(exit == 0 && yields > 1, script)?;
+                    chk(output(&mut f, false) == help.as_bytes(), script)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]
