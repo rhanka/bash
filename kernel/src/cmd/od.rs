@@ -159,3 +159,33 @@ fn cell(fmt: u8, b: u8) -> [u8; 4] {
         _ => [32, b'0' + (b >> 6), b'0' + ((b >> 3) & 7), b'0' + (b & 7)],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{address, cell};
+
+    #[test]
+    fn address_keeps_high_octal_digits() -> Result<(), &'static str> {
+        for (offset, expected) in [
+            (0, "0000000"), (16, "0000020"), (0o7777777, "7777777"),
+            (0o10000000, "10000000"), (u64::MAX, "1777777777777777777777"),
+        ] {
+            let mut buf = [0; 22];
+            let start = address(&mut buf, offset);
+            if buf.get(start..) != Some(expected.as_bytes()) { return Err("octal address"); }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn character_fields_match_binary_dump() -> Result<(), &'static str> {
+        for (byte, expected) in [
+            (0, b"  \\0"), (1, b" 001"), (7, b"  \\a"), (8, b"  \\b"), (9, b"  \\t"),
+            (10, b"  \\n"), (11, b"  \\v"), (12, b"  \\f"), (13, b"  \\r"),
+            (32, b"    "), (92, b"   \\"), (126, b"   ~"), (127, b" 177"), (255, b" 377"),
+        ] {
+            if cell(b'c', byte) != *expected { return Err("character field"); }
+        }
+        Ok(())
+    }
+}
