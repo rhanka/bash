@@ -30,6 +30,6 @@ No exceptions requested. Review probes stay in the lane's ignored tmp/ directory
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Confirm B1 discovery and measure the PR merge base.
 - [x] Lot L16d S7 — Compile filters, match, pop and test case 13 natively.
-- [ ] Review B1 — Retain invalid ranges in both stacks and test allowlist fallback and pop.
-- [ ] Final validation — Release tests, oracle hash, paired builds and R4 counts.
+- [x] Review B1 — Retain invalid ranges in both stacks and test allowlist fallback and pop.
+- [x] Final validation — Release tests, oracle hash, paired builds and R4 counts.
 - [ ] Conductor — Remove branch scope before integration and replay with S5.
