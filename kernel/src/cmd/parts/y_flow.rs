@@ -88,11 +88,28 @@ enum Phase {
     Tag,
     Plain,
     Number,
-    Recover,
+    Recover(usize),
     Quote(u8),
     Colon,
     Comma,
     Error(Problem),
+}
+
+#[derive(Default)]
+enum Fold {
+    #[default]
+    Inline,
+    Escaped,
+    Single,
+    Multiple,
+}
+
+fn line_break(src: &[u8]) -> usize {
+    match src {
+        [b'\n', ..] => 1,
+        [b'\r', b'\n', ..] => 2,
+        _ => 0,
+    }
 }
 
 // Long numeric candidates need their own cursor. A decimal prefix only counts
@@ -144,7 +161,9 @@ pub(crate) struct Flow {
     force_text: bool,
     comment: bool,
     number: Numeric,
-    invalid: Option<usize>,
+    special: Option<usize>,
+    blanks: usize,
+    fold: Fold,
     decoded: KBytes,
 }
 
@@ -154,7 +173,8 @@ impl Flow {
         Self {
             stack: KVec::new_in(budget), depth, phase: Phase::Start, at,
             start: at, end: at, units: 0, force_text: false, comment: false, decoded: KBytes::new_in(budget),
-            number: Numeric::default(), invalid: None, typed: KMap::new_in(budget),
+            number: Numeric::default(), special: None, blanks: 0, fold: Fold::Inline,
+            typed: KMap::new_in(budget),
         }
     }
 
@@ -289,15 +309,22 @@ impl Flow {
         while self.at < limit {
             let Some(rest) = src.get(self.at..) else { break };
             let Some(&b) = rest.first() else { break };
-            if matches!(b, b'\r' | b'\n')
+            let br = line_break(rest);
+            if (!flow && matches!(b, b'\r' | b'\n'))
                 || (flow && b",]}".contains(&b))
                 || (b == b'#' && self.at > self.end)
                 || (b == b':' && (self.key() || !flow) && separated(rest.get(1..).unwrap_or_default(), flow))
             {
                 break;
             }
+            if br != 0 {
+                self.special.get_or_insert(self.at);
+                self.at += br;
+                self.units += br as u64;
+                continue;
+            }
             let (cp, len) = next_utf8_recovery(rest);
-            if len == 1 && b >= 128 { self.invalid = Some(self.start); }
+            if len == 1 && b >= 128 { self.special.get_or_insert(self.at); }
             self.at += len;
             self.units += 1 + u64::from(cp > 0xffff);
             if !matches!(b, b' ' | b'\t') { self.end = self.at; }
@@ -305,9 +332,10 @@ impl Flow {
         if self.at >= limit { return Ok(None); }
         let raw = src.get(self.start..self.end).unwrap_or_default();
         self.units = self.units.saturating_sub(self.at.saturating_sub(self.end) as u64);
-        if self.invalid.is_some() {
-            doc.meter.string(self.units)?;
-            self.phase = Phase::Recover;
+        if self.special.take().is_some_and(|pos| pos < self.end) {
+            self.phase = Phase::Recover(self.at);
+            self.at = self.start;
+            self.units = 0;
             self.decoded.clear();
             return Ok(None);
         }
@@ -338,41 +366,71 @@ impl Flow {
         self.accept(value, doc)
     }
 
-    fn recover(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Read<Option<Value>> {
-        let mut at = self.invalid.take().unwrap_or(self.start);
-        let limit = self.end.min(at.saturating_add(BYTE_CHUNK));
-        while at < limit {
-            let rest = src.get(at..self.end).ok_or(MemError::Overflow)?;
-            let (cp, n) = next_utf8_recovery(rest);
-            support::push_cp_utf8(&mut self.decoded, cp)?;
-            at += n;
-        }
-        if at < self.end {
-            self.invalid = Some(at);
-            return Ok(None);
-        }
-        let value = text(&self.decoded, self.units, doc)?;
-        self.accept(value, doc)
+    fn push(&mut self, cp: u32, doc: &Doc<'_>) -> Read<()> {
+        self.units += 1 + u64::from(cp > 0xffff);
+        doc.meter.string(self.units)?;
+        Ok(support::push_cp_utf8(&mut self.decoded, cp)?)
     }
 
-    fn quoted(&mut self, src: &[u8], quote: u8, doc: &mut Doc<'_>) -> Read<Option<Value>> {
+    // Delay horizontal whitespace until the next byte decides whether to
+    // keep it. Drain the original bytes with the same poll bound as input.
+    fn decode(&mut self, src: &[u8], quote: Option<u8>, doc: &mut Doc<'_>) -> Read<Option<Value>> {
         let limit = self.at.saturating_add(BYTE_CHUNK);
-        while self.at < limit {
+        for _ in 0..BYTE_CHUNK {
+            if self.at >= limit { break; }
             let rest = src.get(self.at..).unwrap_or_default();
+            if matches!(rest.first(), Some(b' ' | b'\t')) {
+                if matches!(self.fold, Fold::Inline) { self.blanks += 1; }
+                self.at += 1;
+                continue;
+            }
+            let br = line_break(rest);
+            if br != 0 {
+                self.blanks = 0;
+                self.at += br;
+                self.fold = match self.fold {
+                    Fold::Single | Fold::Multiple => {
+                        self.push(10, doc)?;
+                        Fold::Multiple
+                    }
+                    _ => Fold::Single,
+                };
+                continue;
+            }
+            if self.blanks > 0 {
+                let b = src.get(self.at - self.blanks).ok_or(MemError::Overflow)?;
+                self.push(u32::from(*b), doc)?;
+                self.blanks -= 1;
+                continue;
+            }
+            if matches!(self.fold, Fold::Single) { self.push(32, doc)?; }
+            self.fold = Fold::Inline;
             let Some(&b) = rest.first() else {
+                if let Phase::Recover(next) = self.phase {
+                    self.at = next;
+                    let value = text(&self.decoded, self.units, doc)?;
+                    return self.accept(value, doc);
+                }
                 self.error(b"Missing closing quote", self.at);
                 break;
             };
-            let (cp, len) = if b == quote {
-                if quote == b'\'' && rest.get(1) == Some(&quote) {
-                    (u32::from(quote), 2)
+            let (cp, len) = if Some(b) == quote {
+                if b == b'\'' && rest.get(1) == Some(&b) {
+                    (u32::from(b), 2)
                 } else {
                     self.at += 1;
                     let value = text(&self.decoded, self.units, doc)?;
                     return self.accept(value, doc);
                 }
-            } else if quote == b'"' && b == b'\\' {
-                let Some((cp, n)) = escape(rest.get(1..).unwrap_or_default()) else {
+            } else if quote == Some(b'"') && b == b'\\' {
+                let tail = rest.get(1..).unwrap_or_default();
+                let br = line_break(tail);
+                if br != 0 {
+                    self.at += br + 1;
+                    self.fold = Fold::Escaped;
+                    continue;
+                }
+                let Some((cp, n)) = escape(tail) else {
                     self.error(b"Invalid escape sequence", self.at);
                     break;
                 };
@@ -380,9 +438,7 @@ impl Flow {
             } else {
                 next_utf8_recovery(rest)
             };
-            self.units += 1 + u64::from(cp > 0xffff);
-            doc.meter.string(self.units)?;
-            support::push_cp_utf8(&mut self.decoded, cp)?;
+            self.push(cp, doc)?;
             self.at += len;
         }
         Ok(None)
@@ -498,8 +554,8 @@ impl Flow {
                 Phase::Tag => { self.tag(src); None }
                 Phase::Plain => self.plain(src, doc)?,
                 Phase::Number => self.number(src, doc)?,
-                Phase::Recover => self.recover(src, doc)?,
-                Phase::Quote(q) => self.quoted(src, q, doc)?,
+                Phase::Recover(_) => self.decode(src.get(..self.end).ok_or(MemError::Overflow)?, None, doc)?,
+                Phase::Quote(q) => self.decode(src, Some(q), doc)?,
                 _ => self.token(src, doc)?,
             };
             if let Some(value) = value { return Ok(Some((value, self.at))); }
@@ -627,6 +683,12 @@ mod tests {
     }
 
     #[test]
+    fn recorded_review_lines() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s2/review-lines.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s2/review-lines.snap.json"))
+    }
+
+    #[test]
     fn delimiters_tags_and_cursor() -> Test {
         with_doc(|doc| {
             let src = br#"prefix {url: https://a:b, # ignore ]
@@ -673,6 +735,7 @@ mod tests {
                 (Caps { array: 2, ..base }, b"[0,1]", b"[0,1,2]", "maxArrayElements"),
                 (Caps { string: 2, ..base }, br#""\U0001F600""#, br#""a\U0001F600""#, "maxStringLength"),
                 (Caps { string: 3, ..base }, b"abc  # x", b"abcd", "maxStringLength"),
+                (Caps { string: 3, ..base }, b"[a  \n  b]", b"['a\n  bc']", "maxStringLength"),
                 (Caps { work: 2, ..base }, b"[]", b"[0]", "maxWorkUnits"),
             ] {
                 *doc.meter = Meter::new(caps, doc.values.budget());
@@ -705,6 +768,14 @@ mod tests {
             *doc.meter = Meter::new(Caps::of_limits(&Resolved::of_profile(3)), doc.values.budget());
             let (_, end) = one(&src, 0, 0, doc).map_err(|_| "deep flow")?;
             if end != src.len() { return Err("closing brackets"); }
+            let gap = vec![b' '; BYTE_CHUNK * 2];
+            let folded = [b"[a".as_slice(), &gap, b"\r\n", &gap, b"b,\"x\\\n", &gap,
+                b"y\",'c", &gap, b"d'] tail"].concat();
+            let (v, end) = one(&folded, 0, 0, doc).map_err(|_| "folding")?;
+            let want = [b"[\"a b\",\"xy\",\"c".as_slice(), &gap, b"d\"]\n"].concat();
+            if render(v, doc)? != want || folded.get(end..) != Some(b" tail") {
+                return Err("resuming whitespace");
+            }
             let mut long = vec![b'#'];
             long.extend(vec![b'z'; BYTE_CHUNK * 8]);
             let mut input = [b"[ ".as_slice(), &long, b"\n'"].concat();
