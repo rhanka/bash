@@ -296,3 +296,102 @@ impl Decoder {
         }
     }
 }
+
+impl Decoder {
+    fn block(&mut self, input: &[u8]) -> Result<Phase, Error> {
+        self.final_block = self.bits.take(input, 1)? != 0;
+        match self.bits.take(input, 2)? {
+            0 => {
+                self.bits.align();
+                let n = self.bits.take(input, 16)?;
+                if self.bits.take(input, 16)? != !n { return Err(Error::Block); }
+                return Ok(Phase::Stored(usize::from(n)));
+            }
+            1 => self.alphabet.fixed()?,
+            2 => self.alphabet.dynamic(input, &mut self.bits)?,
+            _ => return Err(Error::Block),
+        }
+        Ok(Phase::Codes)
+    }
+
+    fn end_block(&self) -> Phase {
+        if self.final_block { Phase::Trailer } else { Phase::Block }
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        if bytes.len() as u64 > self.cap.saturating_sub(self.out.len() as u64) {
+            return Err(Error::OutputLimit);
+        }
+        self.out.try_extend_from_slice(bytes)?;
+        self.crc = crc32(self.crc, bytes);
+        Ok(())
+    }
+
+    fn code(&mut self, input: &[u8]) -> Result<Phase, Error> {
+        let sym = self.alphabet.literals.symbol(input, &mut self.bits)?;
+        match sym {
+            0..=255 => self.append(&[sym as u8])?,
+            256 => return Ok(self.end_block()),
+            _ => {
+                let (len, distance) = self.alphabet.pair(sym, input, &mut self.bits)?;
+                let source = self.out.len().checked_sub(distance).ok_or(Error::Distance)?;
+                if source < self.start { return Err(Error::Distance); }
+                // Overlapping matches repeat their first distance bytes.
+                let history = self.out.as_slice().get(source..).ok_or(Error::Distance)?;
+                let mut buf = [0u8; 258];
+                let dest = buf.get_mut(..len).ok_or(Error::Code)?;
+                for (b, &src) in dest.iter_mut().zip(history.iter().cycle()) {
+                    *b = src;
+                }
+                self.append(dest)?;
+            }
+        }
+        Ok(Phase::Codes)
+    }
+
+    fn step(&mut self, input: &[u8]) -> Result<Phase, Error> {
+        match self.phase {
+            Phase::Header => self.header(input),
+            Phase::Fields(flags) => self.fields(input, flags),
+            Phase::Extra(n, flags) => self.field_bytes(input, n, flags),
+            Phase::String(flags) => self.field_string(input, flags),
+            Phase::Block => self.block(input),
+            Phase::Codes => self.code(input),
+            Phase::Stored(left) => {
+                let n = left.min(256);
+                let bytes = self.bits.bytes(input, n)?;
+                self.append(bytes)?;
+                Ok(if n == left { self.end_block() } else { Phase::Stored(left - n) })
+            }
+            Phase::Trailer => self.trailer(input),
+            Phase::Done => Ok(Phase::Done),
+            Phase::Failed(e) => Err(e),
+        }
+    }
+
+    /// Pass the same complete input on every poll. One unit covers one header step,
+    /// block setup, stored chunk, data symbol (including a match), or trailer.
+    pub fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool, Error> {
+        loop {
+            match self.phase {
+                Phase::Done => return Ok(true),
+                Phase::Failed(e) => return Err(e),
+                _ if *fuel == 0 => return Ok(false),
+                _ => {}
+            }
+            *fuel -= 1;
+            self.phase = match self.step(input) {
+                Ok(phase) => phase,
+                Err(e) => {
+                    self.phase = Phase::Failed(e);
+                    return Err(e);
+                }
+            };
+        }
+    }
+
+    /// Only a successful terminal state can hand the staged bytes to a command.
+    pub fn into_output(self) -> Option<KBytes> {
+        matches!(self.phase, Phase::Done).then_some(self.out)
+    }
+}
