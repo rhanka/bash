@@ -113,3 +113,138 @@ xml: *.xml, *.xsl, *.xslt
 yaml: *.yaml, *.yml
 zig: *.zig
 ";
+
+/// Each bit refers to a row of TYPE_LIST. Unknown positive types still restrict the search.
+#[derive(Default)]
+pub struct Types {
+    include: u64,
+    exclude: u64,
+    restricted: bool,
+}
+
+impl Types {
+    fn add(&mut self, name: &[u8], exclude: bool) {
+        self.restricted |= !exclude;
+        for (i, row) in TYPE_LIST.lines().enumerate() {
+            if row.split_once(':').is_some_and(|(key, _)| key.as_bytes() == name) {
+                let mask = if exclude { &mut self.exclude } else { &mut self.include };
+                *mask |= 1 << i;
+                break;
+            }
+        }
+    }
+
+    /// R3 passes a basename. All built-in patterns are exact, prefix or suffix tests.
+    pub fn accepts(&self, basename: &[u8]) -> bool {
+        if !self.restricted && self.exclude == 0 { return true; }
+        let mut accepted = !self.restricted;
+        for (i, row) in TYPE_LIST.lines().enumerate() {
+            let bit = 1u64 << i;
+            if (self.include | self.exclude) & bit == 0 { continue; }
+            let Some((_, patterns)) = row.split_once(": ") else { continue };
+            if patterns.split(", ").any(|p| match p.as_bytes() {
+                [b'*', suffix @ ..] => basename.ends_with(suffix),
+                [prefix @ .., b'*'] => basename.starts_with(prefix),
+                literal => basename == literal,
+            }) {
+                if self.exclude & bit != 0 { return false; }
+                accepted = true;
+            }
+        }
+        accepted
+    }
+}
+
+/// (word index, value offset), including values attached to a short flag.
+pub type Value = (usize, usize);
+
+#[derive(Clone, Copy)]
+pub enum Pattern {
+    Text(Value),
+    File(Value),
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Case {
+    #[default]
+    Smart,
+    Ignore,
+    Sensitive,
+}
+
+#[derive(Default)]
+pub struct Flags {
+    pub case: Case,
+    pub fixed: bool,
+    pub word: bool,
+    pub line: bool,
+    pub invert: bool,
+    pub replace: Option<Value>,
+    pub multiline: bool,
+    pub count: bool,
+    pub count_matches: bool,
+    pub files_with_matches: bool,
+    pub files_without_match: bool,
+    pub files: bool,
+    pub only_matching: bool,
+    pub max_count: Option<u64>,
+    pub quiet: bool,
+    pub stats: bool,
+    pub line_number: Option<bool>,
+    pub no_filename: bool,
+    pub null: bool,
+    pub byte_offset: bool,
+    pub column: bool,
+    pub vimgrep: bool,
+    pub json: bool,
+    pub after: u64,
+    pub before: u64,
+    pub separator: Option<Value>,
+    pub zip: bool,
+    pub follow: bool,
+    pub text: bool,
+    pub hidden: bool,
+    pub no_ignore: bool,
+    pub max_depth: Option<u64>,
+    pub sort: Option<Value>,
+    pub heading: bool,
+    pub passthru: bool,
+    pub include_zero: bool,
+}
+
+pub struct Options {
+    args: KVec<KBytes>,
+    pub flags: Flags,
+    pub patterns: KVec<Pattern>,
+    pub globs: KVec<Value>,
+    pub types: Types,
+    operands: KVec<Value>,
+    first_root: usize,
+}
+
+impl Options {
+    pub fn new(args: KVec<KBytes>) -> Self {
+        let b = args.budget();
+        Self {
+            flags: Flags::default(),
+            patterns: KVec::new_in(b),
+            globs: KVec::new_in(b),
+            types: Types::default(),
+            operands: KVec::new_in(b),
+            first_root: 0,
+            args,
+        }
+    }
+
+    pub fn value(&self, loc: Value) -> &[u8] {
+        support::slice_loc(&self.args, Some(loc))
+    }
+
+    pub fn roots(&self) -> &[Value] {
+        self.operands.get(self.first_root..).unwrap_or_default()
+    }
+
+    pub fn separator(&self) -> &[u8] {
+        self.flags.separator.map_or(b"--", |loc| self.value(loc))
+    }
+}
