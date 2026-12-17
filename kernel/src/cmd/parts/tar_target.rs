@@ -327,4 +327,74 @@ mod tests {
         let t = Target::new(&mut ctx, b"/", b"./d//./n/i", 1, 0, false);
         chk(matches!(t, Ok(Some(p)) if p.relative() == b"n/i" && p.path.as_slice() == b"/n/i"), "strip one")
     }
+
+    #[test]
+    fn no_follow_including_root_and_dangling_leaf() -> TRes {
+        for target in [b"/o".as_slice(), b"/o/d", b"/o/d/f"] {
+            let mut f = fiber_with(0, &[], |v| {
+                wf(v, b"/outside/f", b"safe")?;
+                if target != b"/o" { setup(v)?; }
+                let source = if target == b"/o/d/f" { b"/missing".as_slice() } else { b"/outside" };
+                v.op(Op::Symlink { source, target })?;
+                Ok(())
+            })?;
+            let mut t = plan(&mut f, b"d/f", 0, true)?;
+            let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+            ctx.vfs().limit_link_hops(0);
+            chk(matches!(t.check(&mut ctx), Err(Error::Refused(Code::Permission))), "link accepted")?;
+            chk(ctx.vfs().take_link_hops() == (0, false), "followed link")?;
+            let (exit, ..) = run_frame(&mut f, Write(t, b"x", None, None), 1)?;
+            chk(exit == 2, "link status")?;
+            contents(&f.shell.root, b"/outside/f", b"safe")?;
+            chk(matches!(f.shell.root.op(Op::Lstat(b"/missing")), Err(Code::NotFound)), "dangling target")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_members_and_keep() -> TRes {
+        for (name, flag) in [(b"a/b".as_slice(), b'0'), (b"a/", b'5'), (b"d", b'0')] {
+            let mut f = fiber_with(0, &[], |v| {
+                wf(v, b"/o/a", b"old")?;
+                wf(v, b"/o/d/b", b"child")
+            })?;
+            let t = plan(&mut f, name, flag, false)?;
+            let (exit, ..) = run_frame(&mut f, Write(t, b"", None, None), 1)?;
+            chk(exit == 2, "type conflict")?;
+            contents(&f.shell.root, b"/o/a", b"old")?;
+            contents(&f.shell.root, b"/o/d/b", b"child")?;
+        }
+        for keep in [true, false] {
+            let mut f = fiber_with(0, &[], |v| wf(v, b"/o/a", b"old"))?;
+            let t = plan(&mut f, b"a", 0, keep)?;
+            let (exit, ..) = run_frame(&mut f, Write(t, b"\0", Some(0o4777), Some(99)), 1)?;
+            chk(exit == if keep { 3 } else { 0 }, "keep policy")?;
+            contents(&f.shell.root, b"/o/a", if keep { b"old" } else { b"\0" })?;
+            let st = f.shell.root.op(Op::Lstat(b"/o/a"));
+            chk(matches!(st, Ok(Ok_::Info(s)) if (s.mode, s.mtime_ms) ==
+                if keep { (0o644, 0) } else { (0o777, 99) }), "metadata")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mount_refusal_precedes_parent_creation() -> TRes {
+        for host in [true, false] {
+            let mut f = fiber_with(G_HOST_FS, &[], setup)?;
+            let t = plan(&mut f, b"a/m/f", 0, false)?;
+            let v = f.shell.root.clone();
+            let volume = Vfs::create(1 << 20, limits::id_of_index(I_FS_BYTES)).map_err(|_| "volume")?;
+            let volume = KRc::try_new_in(volume, f.live_budget()).map_err(|_| "volume allocation")?;
+            if host {
+                v.mount_host(b"/o/a/m", 1).map_err(|_| "host mount")?;
+            } else {
+                v.mount_vfs(b"/o/a/m", volume.clone()).map_err(|_| "kernel mount")?;
+            }
+            let (exit, ..) = run_frame(&mut f, Write(t, b"data", None, None), 1)?;
+            chk(exit == 2, "mounted destination")?;
+            chk(matches!(v.op(Op::Lstat(b"/o/a")), Err(Code::NotFound)), "created ancestor")?;
+            chk(matches!(volume.op(Op::Lstat(b"/f")), Err(Code::NotFound)), "mounted file")?;
+        }
+        Ok(())
+    }
 }
