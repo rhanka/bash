@@ -27,7 +27,8 @@ impl Field {
         if !self.copying {
             while self.at < end {
                 let tail = bytes.get(self.at..).unwrap_or_default();
-                if matches!(tail.first(), Some(b'"' | b'\r' | b'\n')) || tail.starts_with(sep) {
+                let edge_space = tail.first() == Some(&b' ') && (self.at == 0 || tail.len() == 1);
+                if edge_space || matches!(tail.first(), Some(b'"' | b'\r' | b'\n')) || tail.starts_with(sep) {
                     self.quoted = true;
                     put(out, meter, b"\"")?;
                     break;
@@ -88,18 +89,20 @@ pub(crate) struct CsvWriter {
     row: usize,
     column: usize,
     header: bool,
+    start: u64,
 }
 
 impl CsvWriter {
     pub(crate) fn new(root: Value, doc: &Doc<'_>) -> Self {
         let budget = doc.values.budget();
         Self { root, keys: KVec::new_in(budget), number: KString::new_in(budget),
-            phase: Phase::Row, row: 0, column: 0, header: false }
+            phase: Phase::Row, row: 0, column: 0, header: false, start: 0 }
     }
 
     // Reserve data cells including projected gaps. Header keys are views
     // of the first record, never a second set of data cells.
     fn begin(&mut self, row: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
+        if self.row == 0 { self.start = out.len(); }
         doc.csv_row()?;
         match row {
             Value::Object(id) if self.row == 0 => {
@@ -107,7 +110,8 @@ impl CsvWriter {
                 doc.csv_cells(width)?;
                 doc.meter.charge(width.saturating_mul(10))?;
                 doc.values.keys_in_order(id, &mut self.keys, doc.meter)?;
-                self.header = doc.options.csv_header && !self.keys.is_empty();
+                // The header option controls CSV input. Object output always lists its keys.
+                self.header = !self.keys.is_empty();
             }
             Value::Object(_) => doc.csv_cells(self.keys.len() as u64)?,
             Value::Array(id) => doc.csv_cells(doc.values.array(id).len() as u64)?,
@@ -166,7 +170,7 @@ impl CsvWriter {
                 v => (self.row == 0).then_some(v),
             };
             let Some(row) = row else {
-                if self.row != 0 && !doc.options.flags.join { put(out, doc.meter, b"\n")?; }
+                if self.row != 0 && out.len() > self.start && !doc.options.flags.join { put(out, doc.meter, b"\n")?; }
                 self.phase = Phase::Done;
                 return Ok(true);
             };
@@ -317,8 +321,8 @@ mod tests {
             return Err("projection or quoting");
         }
         let (out, result) = render(&b, rows, &[b"--no-csv-header", b"-j"], &[], false)?;
-        if result.is_err() || out != b"-0.5,\"x,y\",true\r\nfalse,,|" {
-            return Err("headerless or joined");
+        if result.is_err() || out != b"1,2,z|a\r\n-0.5,\"x,y\",true\r\nfalse,,|" {
+            return Err("object header or join");
         }
         let binary = br#"[["a\u0000b","c\rd","\ud800"],["=1+1"]]"#;
         let (out, result) = render(&b, binary, &[b"--csv-delimiter=\t"], &[], true)?;
