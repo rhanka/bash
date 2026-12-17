@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { gzipSync, gunzipSync } from "node:zlib";
 import { defineParityTests } from "../../harness/parity/replay.mjs";
 import adapter from "../../harness/parity/sentropic-adapter.mjs";
 import { loadCases, validateSnapshot } from "../../harness/parity/validate.mjs";
@@ -37,6 +38,24 @@ test("S3 binds the native encoder inputs and level order to both recorded snapsh
         assert.equal(member.readUInt32LE(member.length - 4), size);
       }
     }
+  }
+});
+
+test("S3 fixtures contain complete Node zlib members at the recorded levels", () => {
+  for (const [name, size, levels] of [
+    ["repeat", 65537, [1, 2, 3, 4, 5, 6, 7, 8, 9]],
+    ["random", 65537, [1, 6]],
+    ["literal", 16383, [1, 6]],
+    ["match", 4226300, [1, 6]],
+    ["lazy", 16409, [6]],
+    ["tail", 16411, [6]],
+  ]) {
+    const bytes = readFileSync(path(`../cases/l16a1-s3/zlib-${name}.gz`));
+    const plain = gunzipSync(bytes);
+    assert.equal(plain.length, size * levels.length);
+    const input = plain.subarray(0, size);
+    const members = levels.map(level => gzipSync(input, { level }));
+    assert.ok(bytes.equals(Buffer.concat(members)), name);
   }
 });
 

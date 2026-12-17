@@ -179,20 +179,12 @@ impl Cost {
         Ok(())
     }
 
-    fn choose(&self, offset: u8, bytes: usize, last: bool) -> Kind {
-        let start = usize::from(offset);
-        let end = |bits| {
-            let n: usize = start + bits;
-            if last {
-                n.next_multiple_of(8)
-            } else {
-                n
-            }
-        };
-        let fixed = end(self.fixed);
-        let dynamic = end(self.dynamic);
-        let stored = (start + 3).next_multiple_of(8) + 32 + bytes * 8;
-        if stored <= fixed.min(dynamic) {
+    // Compare byte estimates for this block alone. Stored data adds LEN
+    // and NLEN. Only the writer accounts for the actual alignment padding.
+    fn choose(&self, bytes: usize) -> Kind {
+        let fixed = self.fixed.div_ceil(8);
+        let dynamic = self.dynamic.div_ceil(8);
+        if bytes + 4 <= fixed.min(dynamic) {
             Kind::Stored
         } else if fixed <= dynamic {
             Kind::Fixed
@@ -250,7 +242,7 @@ impl Block {
                         continue;
                     }
                     self.index = 0;
-                    self.phase = match cost.choose(out.offset(), source.len(), last) {
+                    self.phase = match cost.choose(source.len()) {
                         Kind::Stored => Phase::Copy(Stored::new(last)),
                         Kind::Fixed => {
                             out.fixed_start(last)?;

@@ -113,6 +113,14 @@ fn fast_best_and_six() -> Check {
     )
 }
 
+// Alternate disjoint alphabets so that no three-byte key occurs twice.
+fn unique_triples() -> Vec<u8> {
+    (0..8192)
+        .flat_map(|n| [128 + (n >> 7) as u8, (n & 127) as u8])
+        .take(16_383)
+        .collect()
+}
+
 #[test]
 fn fixed_stored_and_cross_block_history() -> Check {
     let b = budget()?;
@@ -128,11 +136,7 @@ fn fixed_stored_and_cross_block_history() -> Check {
         }
         round_trip(&b, gzip.as_slice(), input)?;
     }
-    // Unique triples fill the token buffer without any matches.
-    let mut mixed: Vec<u8> = (0..8192)
-        .flat_map(|n| [128 + (n >> 7) as u8, (n & 127) as u8])
-        .take(16_383)
-        .collect();
+    let mut mixed = unique_triples();
     mixed.extend_from_slice(&binary);
     let first = encode(&b, 9, &mixed, 20000, 1).map_err(|_| "dynamic then stored")?;
     if first.get(10).map(|byte| byte & 7) != Some(4) {
@@ -188,4 +192,80 @@ fn cancellation_and_terminal_errors_release_charges() -> Check {
     b.set_cap(initial);
     drop(Encoder::new(&b, 1, 512).map_err(|_| "exact allocation cap")?);
     Ok(())
+}
+
+// Each fixture concatenates complete Node gzipSync members in level order.
+fn check_members(input: &[u8], levels: &[u8], mut expected: &[u8]) -> Check {
+    let b = budget()?;
+    for &level in levels {
+        let slice = if input.len() > 100_000 { 4096 } else { 1 };
+        let gzip = encode(&b, level, input, expected.len() as u64, slice)
+            .map_err(|_| "zlib fixture encoding")?;
+        expected = expected.strip_prefix(gzip.as_slice()).ok_or("gzip bytes differ")?;
+    }
+    if !expected.is_empty() {
+        return Err("unconsumed zlib bytes");
+    }
+    Ok(())
+}
+
+fn noise(size: usize, mut seed: u32) -> Vec<u8> {
+    (0..size)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn zlib_large_stored_and_coded_blocks() -> Check {
+    check_members(
+        &vec![b'a'; 65_537],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        include_bytes!("../../test/cases/l16a1-s3/zlib-repeat.gz"),
+    )?;
+    check_members(
+        &noise(65_537, 42),
+        &[1, 6],
+        include_bytes!("../../test/cases/l16a1-s3/zlib-random.gz"),
+    )
+}
+
+#[test]
+fn zlib_full_buffer_at_eof_and_unaligned_stored_tail() -> Check {
+    let mut input = unique_triples();
+    check_members(
+        &input,
+        &[1, 6],
+        include_bytes!("../../test/cases/l16a1-s3/zlib-literal.gz"),
+    )?;
+    input.extend(noise(28, 476));
+    check_members(
+        &input,
+        &[6],
+        include_bytes!("../../test/cases/l16a1-s3/zlib-tail.gz"),
+    )?;
+    // Two literals and 16,381 maximum-length matches force an empty final block.
+    check_members(
+        &vec![b'a'; 2 + 258 * 16_381],
+        &[1, 6],
+        include_bytes!("../../test/cases/l16a1-s3/zlib-match.gz"),
+    )
+}
+
+#[test]
+fn lazy_lookahead_survives_a_full_block() -> Check {
+    // QAB matches three bytes, but the next position matches the alphabet.
+    // The Q literal fills the block before the longer match can be emitted.
+    let primer = b"_QAB#%ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let mut input = unique_triples();
+    input.truncate(16_382 - primer.len());
+    input.extend_from_slice(primer);
+    input.extend_from_slice(b"QABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    check_members(
+        &input,
+        &[6],
+        include_bytes!("../../test/cases/l16a1-s3/zlib-lazy.gz"),
+    )
 }
