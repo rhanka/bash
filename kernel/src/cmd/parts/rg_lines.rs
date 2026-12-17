@@ -497,4 +497,41 @@ mod tests {
         let data = "a".repeat(BYTE_CHUNK - 1) + "💥foo";
         check("-b -o --column foo f", &[("f", data.as_bytes())], 0, b"257:1:258:foo\n")
     }
+
+    #[test]
+    fn caps_are_inclusive_and_typed() -> Check {
+        use crate::fiber::Status;
+        for (key, cap) in [("maxOutputSize", 17), ("maxStringLength", 17), ("maxArrayElements", 2)] {
+            verify(probe("foo", &[A], &[(key, cap)])?, 0, b"foo food\nFOO\nfoo\n")?;
+            let mut f = probe("foo", &[A], &[(key, cap - 1)])?;
+            if !matches!(f.run(1000), Step::Done(r) if r.exit == 126 && r.status == Status::LimitExceeded) {
+                return Err(key);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn long_rows_context_and_cancellation() -> Check {
+        use crate::fiber::{CancelReason, Status};
+        let path = "p".repeat(5000);
+        let sep = "s".repeat(5000);
+        let body = "x".repeat(9000);
+        let data = body.clone() + "\nfoo\nx\ny\n" + &body + "\nfoo";
+        let args = String::from("--heading -B1 --context-separator ") + &sep + " foo";
+        let files = &[(path.as_str(), data.as_bytes())];
+        let expected = path.clone() + "\n" + &body + "\nfoo\n" + &sep + "\n" + &body + "\nfoo\n";
+        verify(probe(&args, files, &[])?, 0, expected.as_bytes())?;
+        let mut f = probe(&args, files, &[])?;
+        if !matches!(f.run(3), Step::OutOfFuel) || f.cancel(CancelReason::Aborted).status != Status::Aborted {
+            return Err("cancel");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dense_spans_resume_without_repeating_prefixes() -> Check {
+        let data = "foo".repeat(256);
+        check("-no foo", &[("f", data.as_bytes())], 0, &b"1:foo\n".repeat(256))
+    }
 }
