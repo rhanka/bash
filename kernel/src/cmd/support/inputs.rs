@@ -165,6 +165,9 @@ impl Inputs {
 
     /// Index and failure code of the first unreadable operand, if any (failures are recorded in operand order).
     pub(crate) fn first_failed(&self) -> Option<(usize, Code)> { self.failed.first().copied() }
+    /// Every unreadable operand, in operand order: a command that prints the diagnostic itself walks
+    /// this list alongside the readable inputs to keep the operand order of its output (`md5sum`).
+    pub(crate) fn failures(&self) -> &[(usize, Code)] { &self.failed }
     #[allow(dead_code)]
     pub(crate) fn operands(&self) -> &[KBytes] { &self.operands }
     /// Inputs that were read, in operand order. Unreadable operands are absent.
