@@ -14,10 +14,11 @@ const { cases, invalid } = loadCases(snapshotsDir);
 const linked = existsSync(path("../../kernel/src/cmd/yq.rs")) &&
   existsSync(path("../../kernel/src/cmd/parts/y_xt.rs"));
 
-test("X1 covers both XML input groups", () => {
+test("X1 covers the XML input groups and review regressions", () => {
   assert.deepEqual(invalid, []);
   assert.deepEqual(cases.map(({ id, obj }) => [id, obj.steps.length]), [
     ["l15b2-s1/01-xml", 7], ["l15b2-s1/02-attributes", 4],
+    ["l15b2-s1/03-values", 9],
   ]);
 });
 

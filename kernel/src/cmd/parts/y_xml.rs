@@ -36,11 +36,20 @@ impl Text {
         self.kept = 0;
     }
 
+    // Normalize XML payloads before counting units. Custom labels stay literal.
+    fn payload(&mut self, src: &[u8], trim: bool, doc: &mut Doc<'_>) -> Result<usize> {
+        if src.starts_with(b"\r") {
+            self.push(b"\n", trim, doc)?;
+            return Ok(1 + usize::from(src.get(1) == Some(&b'\n')));
+        }
+        self.push(src, trim, doc)
+    }
+
     fn push(&mut self, src: &[u8], trim: bool, doc: &mut Doc<'_>) -> Result<usize> {
         let head = src.get(..4).unwrap_or(src);
         let ch = head.utf8_chunks().next().and_then(|c| c.valid().chars().next())
             .ok_or_else(|| invalid(doc))?;
-        let space = trim && (ch.is_whitespace() || ch == '\u{feff}');
+        let space = trim && (ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace()));
         if !space || self.end != 0 {
             self.units += ch.len_utf16() as u64;
             doc.meter.string(self.units)?;
@@ -300,7 +309,11 @@ impl XmlReader {
             Name | Attribute if matches!(b, b'<' | b'>' | b'/' | b'=' | b'"' | b'\'') => {
                 return Err(invalid(doc));
             }
-            Name | Attribute | Quoted(_, _) => {
+            Quoted(_, _) => {
+                self.pos += self.token.payload(src, true, doc)?;
+                return Ok(());
+            }
+            Name | Attribute => {
                 self.pos += self.token.push(src, false, doc)?;
                 return Ok(());
             }
@@ -351,7 +364,7 @@ impl XmlReader {
             EndTag | Comment => self.pos += 1,
             _ => {
                 if let Some(frame) = self.stack.last_mut() {
-                    self.pos += frame.text.push(src, true, doc)?;
+                    self.pos += frame.text.payload(src, true, doc)?;
                 } else {
                     self.pos += 1;
                 }
@@ -492,6 +505,12 @@ mod tests {
             include_bytes!("../../../../test/cases/l15b2-s1/02-attributes.snap.json"), 4)
     }
 
+    #[test]
+    fn recorded_values() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b2-s1/03-values.case.json"),
+            include_bytes!("../../../../test/cases/l15b2-s1/03-values.snap.json"), 9)
+    }
+
     fn with_doc(check: impl FnOnce(&mut Doc<'_>, Caps) -> Test) -> Test {
         let budget = budget()?;
         let limits = Resolved::of_profile(0);
@@ -522,6 +541,8 @@ mod tests {
             boundary(doc, Caps { string: 3, ..caps }, b"<r a='1'/>", b"<r ab='1'/>", "maxStringLength")?;
             boundary(doc, Caps { string: 2, ..caps }, "<r>🦀</r>".as_bytes(),
                 "<r>🦀x</r>".as_bytes(), "maxStringLength")?;
+            boundary(doc, Caps { string: 3, ..caps }, b"<r a='x\r\ny'/>",
+                b"<r a='x\r\nyz'/>", "maxStringLength")?;
             let payload = "x".repeat(BYTE_CHUNK * 8);
             let cdata = |extra: &str| ["<a><![CDATA[", &payload, extra, "]]></a>"].concat();
             boundary(doc, Caps { string: payload.len() as u64, ..caps },
