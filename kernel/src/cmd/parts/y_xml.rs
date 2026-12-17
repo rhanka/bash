@@ -465,4 +465,107 @@ mod tests {
         replay(include_bytes!("../../../../test/cases/l15b2-s1/02-attributes.case.json"),
             include_bytes!("../../../../test/cases/l15b2-s1/02-attributes.snap.json"), 4)
     }
+
+    fn with_doc(check: impl FnOnce(&mut Doc<'_>, Caps) -> Test) -> Test {
+        let budget = budget()?;
+        let limits = Resolved::of_profile(0);
+        let caps = Caps::of_limits(&limits);
+        let mut meter = Meter::new(caps, &budget);
+        let Ok(Scan::Ready(options)) = Scanner::default().poll(&[], &mut meter, || false)
+            else { return Err("defaults") };
+        check(&mut Doc { options: &options, values: &mut Values::new_in(&budget),
+            meter: &mut meter, csv: &mut Csv::new(&limits) }, caps)
+    }
+
+    fn boundary(doc: &mut Doc<'_>, caps: Caps, input: &[u8], over: &[u8], name: &str) -> Test {
+        *doc.meter = Meter::new(caps, doc.values.budget());
+        read(input, doc).map_err(|_| "rejected at cap")?;
+        *doc.meter = Meter::new(caps, doc.values.budget());
+        match read(over, doc) {
+            Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name => Ok(()),
+            _ => Err("wrong limit above cap"),
+        }
+    }
+
+    #[test]
+    fn collection_and_text_caps() -> Test {
+        with_doc(|doc, caps| {
+            boundary(doc, Caps { array: 2, ..caps }, b"<a/><a/>", b"<a/><a/><a/>", "maxArrayElements")?;
+            boundary(doc, Caps { elements: 3, ..caps }, b"<a/><a/>", b"<a/><a/><b/>", "maxQueryElements")?;
+            boundary(doc, Caps { elements: 2, ..caps }, b"<a x='1'/>", b"<a x='1'>x</a>", "maxQueryElements")?;
+            boundary(doc, Caps { string: 3, ..caps }, b"<r a='1'/>", b"<r ab='1'/>", "maxStringLength")?;
+            boundary(doc, Caps { string: 2, ..caps }, "<r>🦀</r>".as_bytes(),
+                "<r>🦀x</r>".as_bytes(), "maxStringLength")?;
+            let payload = "x".repeat(BYTE_CHUNK * 8);
+            let cdata = |extra: &str| ["<a><![CDATA[", &payload, extra, "]]></a>"].concat();
+            boundary(doc, Caps { string: payload.len() as u64, ..caps },
+                cdata("").as_bytes(), cdata("x").as_bytes(), "maxStringLength")?;
+            boundary(doc, Caps { work: 1, ..caps }, b"", cdata("").as_bytes(), "maxWorkUnits")
+        })
+    }
+
+    #[test]
+    fn depth_on_open_and_implicit_close() -> Test {
+        with_doc(|doc, caps| {
+            let deep = b"<n>".repeat(1000);
+            boundary(doc, Caps { depth: 1000, ..caps }, &deep, &b"<n>".repeat(1001), "maxQueryDepth")?;
+            boundary(doc, Caps { depth: 1, ..caps }, b"<a/>", b"<a x='1'/>", "maxQueryDepth")?;
+            boundary(doc, Caps { depth: 1, ..caps }, b"<a/>", b"<a/><a/>", "maxQueryDepth")
+        })
+    }
+
+    #[test]
+    fn reject_declarations_without_resolution() -> Test {
+        with_doc(|doc, _| {
+            for input in [
+                b"<!DOCTYPE x SYSTEM 'file:///secret'><x/>".as_slice(),
+                b"<!DOCTYPE a [<!ENTITY x 'boom'>]><a>&x;</a>",
+                b"<r><!ENTITY x SYSTEM 'https://example.invalid'></r>",
+                b"<r>\xff</r>", b"<r a='bad>", b"<r><![CDATA[",
+            ] {
+                if !matches!(read(input, doc), Err(QueryFail::Parse(s)) if s.as_slice() == b"Invalid XML document") {
+                    return Err("expected XML parse failure");
+                }
+            }
+            if read(b" \n", doc).ok() != Some(Value::Null) { return Err("blank input"); }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn tiny_fuel_and_cancellation() -> Test {
+        with_doc(|doc, _| {
+            let long = "雪".repeat(BYTE_CHUNK * 3);
+            let input = ["<r z = '", &long, "' a=\"x>y\"> before<!--", &long,
+                "--><a>1</a><b/><a>2</a><![CDATA[", &long, "]]><a>3</a>after </r>"].concat();
+            let mut reader = XmlReader::new(doc.values.budget());
+            let mut polls = 0;
+            let root = loop {
+                let mark = reader.pos;
+                if !matches!(reader.poll(input.as_bytes(), doc, || true), Ok(None)) || reader.pos != mark {
+                    return Err("cancelled poll made progress");
+                }
+                let mut used = false;
+                let result = reader.poll(input.as_bytes(), doc, || core::mem::replace(&mut used, true))
+                    .map_err(|_| "resume")?;
+                if reader.pos.saturating_sub(mark) > BYTE_CHUNK { return Err("scan exceeded fuel"); }
+                polls += 1;
+                if let Some(value) = result { break value; }
+                if polls > input.len() { return Err("stalled reader"); }
+            };
+            let r = field(doc.values, root, b"r")?;
+            if bytes(doc.values, r, b"+content")? != ["before", &long, "after"].concat().as_bytes()
+                || bytes(doc.values, r, b"+@z")? != long.as_bytes()
+                || bytes(doc.values, r, b"+@a")? != b"x>y" {
+                return Err("mixed content or quoted attribute");
+            }
+            let Value::Array(a) = field(doc.values, r, b"a")? else { return Err("array") };
+            let items = doc.values.array(a).iter().filter_map(|item| match item {
+                Value::Text(id) => Some(doc.values.text(*id)),
+                _ => None,
+            });
+            if !items.eq([b"1".as_slice(), b"2", b"3"]) { return Err("sibling order"); }
+            Ok(())
+        })
+    }
 }
