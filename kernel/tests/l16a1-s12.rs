@@ -225,3 +225,110 @@ fn binary_alphabets_long_runs_and_group_boundaries() -> Check {
     }
     Ok(())
 }
+
+#[test]
+fn split_after_first_rle_and_fold_both_blocks() -> Check {
+    // 180000 four-byte runs fill exactly one block after inserting counts.
+    let mut raw = [1, 1, 1, 1, 2, 2, 2, 2].repeat(90_000);
+    raw.push(3);
+    verify(&encode(&raw, u64::MAX, 2048)?, &raw, 2)?;
+    // Exercise many selectors, all map bits, and an unaligned second header.
+    let mut state = 1u32;
+    let mut data = Vec::new();
+    for _ in 0..MAX_BLOCK + 1000 {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        data.push((state >> 24) as u8);
+    }
+    verify(&encode(&data, u64::MAX, 2 << 20)?, &data, 2)
+}
+
+// Minimal fixture builder for the small ustar entries in cases 31 and 40.
+fn octal(mut n: usize, field: &mut [u8]) {
+    for digit in field.iter_mut().rev() {
+        *digit = b'0' + (n & 7) as u8;
+        n >>= 3;
+    }
+}
+
+fn member(archive: &mut Vec<u8>, name: &str, body: &[u8]) {
+    let mut h = [0u8; 512];
+    for (to, from) in h.iter_mut().zip(name.bytes()) {
+        *to = from;
+    }
+    octal(0o644, &mut h[100..107]);
+    octal(0, &mut h[108..115]);
+    octal(0, &mut h[116..123]);
+    octal(body.len(), &mut h[124..135]);
+    h[136..148].copy_from_slice(b"07033241600\0");
+    h[148..156].fill(b' ');
+    h[156] = if name.ends_with('/') { b'5' } else { b'0' };
+    h[257..262].copy_from_slice(b"ustar");
+    h[263..269].copy_from_slice(b"00user");
+    h[297..301].copy_from_slice(b"user");
+    let sum = h.iter().map(|&x| x as usize).sum();
+    octal(sum, &mut h[148..154]);
+    h[154] = 0;
+    archive.extend_from_slice(&h);
+    archive.extend_from_slice(body);
+    archive.resize(archive.len().next_multiple_of(512), 0);
+}
+
+#[test]
+fn fixed_mtime_block_matches_case_40_crc() -> Check {
+    let mut tar = Vec::new();
+    member(&mut tar, "f", b"fixture\n");
+    tar.resize(2048, 0);
+    let wire = encode(&tar, 1, 512)?;
+    // Decoded from the fixed-mtime base64 stream. Code groups can differ.
+    if wire.get(..14) != Some(&b"BZh91AY&SY\x06\xeb\x5e\x37"[..]) {
+        return Err(Error::Invalid);
+    }
+    verify(&wire, &tar, 1)
+}
+
+#[test]
+fn case_31_verbose_members_extraction_and_single_listing() -> Check {
+    let case = include_str!("../../test/cases/l16a1-s12/31-bzip-write.case.json");
+    let snap = include_str!("../../test/cases/l16a1-s12/31-bzip-write.snap.json");
+    let step = |key: &str| -> Check<&str> {
+        Ok(snap
+            .split_once(key)
+            .ok_or(Error::Invalid)?
+            .1
+            .split_once('"')
+            .ok_or(Error::Invalid)?
+            .0)
+    };
+    let verbose = step("\"stderr\": \"")?;
+    let extracted = step("\"stdout\": \"")?;
+    let listing = snap
+        .rsplit_once("\"stdout\": \"")
+        .ok_or(Error::Invalid)?
+        .1
+        .split_once('"')
+        .ok_or(Error::Invalid)?
+        .0;
+    for names in [verbose, listing] {
+        let mut tar = Vec::new();
+        for name in names.split_terminator("\\n") {
+            let mut body = "";
+            if !name.ends_with('/') {
+                let key = ["\"/", name, "\":\""].concat();
+                body = case
+                    .split_once(&key)
+                    .ok_or(Error::Invalid)?
+                    .1
+                    .split_once('"')
+                    .ok_or(Error::Invalid)?
+                    .0;
+            }
+            if name == "d/b.txt" && body != extracted {
+                return Err(Error::Invalid);
+            }
+            member(&mut tar, name, body.as_bytes());
+        }
+        tar.resize(tar.len() + 1024, 0);
+        verify(&encode(&tar, 1, 2048)?, &tar, 1)?;
+    }
+    Ok(())
+}
