@@ -27,7 +27,7 @@ const COUNT: usize = PLAIN + 3;
 
 enum Codec { Encode(deflate::Encoder), Decode(inflate::Decoder) }
 
-enum Phase { Parse, Next, Read, Prepare, Collect, Code, Send, Commit, File(Code), Error(&'static [u8]) }
+enum Phase { Parse, Next, Read, Inspect, Scan, List, Prepare, Collect, Code, Send, Commit, File(Code), Error(&'static [u8]) }
 
 struct Directory {
     prefix: usize,
@@ -36,6 +36,8 @@ struct Directory {
 }
 
 struct Gzip {
+    dir: KBytes,
+    cursor: KBytes,
     stack: KVec<Directory>,
     visits: u64,
     work: u64,
@@ -64,6 +66,7 @@ struct Gzip {
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<CmdPoll, Fail> {
     let b = ctx.live_budget();
     let mut frame = KBox::try_new_in(Gzip {
+        dir: KBytes::new_in(b), cursor: KBytes::new_in(b),
         stack: KVec::new_in(b), visits: 0, work: 0,
         input_left: ctx.limits().vals[limits::I_INPUT_BYTES],
         plain_left: ctx.limits().vals[PLAIN], packed_left: ctx.limits().vals[PACKED],
@@ -183,8 +186,78 @@ impl Gzip {
             return Err(limit(limits::I_TRAVERSAL_DEPTH));
         }
         io::charge_resolve(ctx, &self.path)?;
-        self.pending = Some(VfsAccess::read_dir(ctx, &self.path, false)?);
-        self.phase = Phase::Read;
+        self.dir = super::absolute(ctx, &self.path)?;
+        self.pending = Some(VfsAccess::stat(ctx, &self.dir, false)?);
+        self.phase = Phase::Inspect;
+        Ok(())
+    }
+
+    fn visit(&mut self, ctx: &CmdCtx<'_>, n: u64) -> Result<(), Fail> {
+        self.visits = self.visits.saturating_add(n);
+        if self.visits > ctx.limits().vals[limits::I_TRAVERSAL_ENTRIES] {
+            return Err(limit(limits::I_TRAVERSAL_ENTRIES));
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn list(&mut self, ctx: &CmdCtx<'_>, info: crate::fs::Stat) -> Result<(), Fail> {
+        if info.kind != Kind::Dir {
+            self.phase = Phase::File(Code::NotDirectory);
+        } else if ctx.vfs().resolve_host_mount(&self.dir).is_none()
+            && ctx.vfs().stat_normalized(&self.dir)
+                .is_ok_and(|s| (s.dev, s.ino) == (info.dev, info.ino))
+        {
+            self.cursor.clear();
+            self.cursor.try_extend_from_slice(&self.dir)?;
+            if self.dir.as_slice() != b"/" { self.cursor.try_push(b'/')?; }
+            self.stack.try_push(Directory {
+                prefix: self.path.len(), children: KVec::new_in(ctx.live_budget()), next: 0,
+            })?;
+            self.phase = Phase::Scan;
+        } else {
+            self.pending = Some(VfsAccess::read_dir(ctx, &self.dir, false)?);
+            self.phase = Phase::List;
+        }
+        Ok(())
+    }
+
+    // Snapshot one key per tick before writing any sibling. A zero after
+    // the key advances the inclusive cursor. Skip an entire subtree by
+    // advancing past its separator.
+    #[inline(never)]
+    fn scan(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        use core::ops::ControlFlow;
+        let mut next = None;
+        let offset = self.dir.len() + usize::from(self.dir.as_slice() != b"/");
+        let result = ctx.vfs().scan_dir(&self.dir, Some(&self.cursor), false, |key, item| {
+            let Some(tail) = key.get(offset..) else { return Ok(ControlFlow::Break(())) };
+            if key.get(..offset) == self.cursor.get(..offset) {
+                let slash = tail.iter().position(|&c| c == b'/');
+                let head = key.get(..offset + slash.unwrap_or(tail.len())).ok_or(Code::Invalid)?;
+                next = Some((crate::util::bytes_in(head, ctx.live_budget()),
+                    if slash.is_some() { b'/' + 1 } else { 0 }, item.map(|(_, kind)| kind)));
+            }
+            Ok::<_, Code>(ControlFlow::Break(()))
+        });
+        ctx.charge_work(1)?;
+        if let Err(e) = result {
+            if e == Code::NoSpace { return Err(MemError::Ceiling.into()); }
+            self.stack.pop();
+            self.phase = Phase::File(e);
+        } else if let Some((key, after, kind)) = next {
+            self.cursor = key?;
+            io::charge_path(ctx, self.cursor.len())?;
+            if let Some(kind) = kind {
+                self.visit(ctx, 1)?;
+                let name = self.cursor.get(offset..).ok_or(Fail::Input)?;
+                let child = crate::util::bytes_in(name, ctx.live_budget())?;
+                self.stack.last_mut().ok_or(Fail::Input)?.children.try_push((child, kind))?;
+            }
+            self.cursor.try_push(after)?;
+        } else {
+            self.phase = Phase::Next;
+        }
         Ok(())
     }
 
@@ -287,7 +360,7 @@ impl CmdFrame for Gzip {
                     if let Some(p) = self.parse(ctx)? { return Ok(p); }
                     self.phase = Phase::Next;
                 }
-                Phase::Read => {
+                Phase::Read | Phase::Inspect | Phase::List => {
                     let access = self.pending.as_mut().ok_or(Fail::Input)?;
                     let reply = match access.poll(ctx, outcome.take())? {
                         VfsPoll::Pending(p) => return Ok(p),
@@ -296,14 +369,15 @@ impl CmdFrame for Gzip {
                     self.pending = None;
                     self.phase = match reply {
                         Ok(VfsReply::Entries(children)) => {
-                            self.visits = self.visits.saturating_add(children.len() as u64);
-                            if self.visits > ctx.limits().vals[limits::I_TRAVERSAL_ENTRIES] {
-                                return Err(limit(limits::I_TRAVERSAL_ENTRIES));
-                            }
+                            self.visit(ctx, children.len() as u64)?;
                             self.stack.try_push(Directory { prefix: self.path.len(), children, next: 0 })?;
                             Phase::Next
                         }
-                        Err(Code::IsDirectory) if self.opts.recursive && self.stack.is_empty() => {
+                        Ok(VfsReply::Info(s)) if matches!(self.phase, Phase::Inspect) => {
+                            self.list(ctx, s)?;
+                            continue;
+                        }
+                        Err(Code::IsDirectory) if self.opts.recursive && matches!(self.phase, Phase::Read) => {
                             self.enter(ctx)?;
                             continue;
                         }
@@ -358,6 +432,7 @@ impl CmdFrame for Gzip {
                     self.finish(0, ctx);
                 }
                 _ if ctx.should_yield() => return Ok(CmdPoll::Yield),
+                Phase::Scan => self.scan(ctx)?,
                 Phase::Next => {
                     ctx.charge_work(1)?;
                     if !self.next(ctx)? { return Ok(CmdPoll::Done(self.status)); }
