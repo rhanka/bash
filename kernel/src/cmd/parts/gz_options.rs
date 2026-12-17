@@ -306,3 +306,114 @@ impl Report {
         ])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::diff::input::tests::{chk, fiber_with, run_frame, TRes};
+    use crate::cmd::CmdFrame;
+    use crate::fiber::{Fiber, Outcome, Status};
+    use crate::util::bytes_in;
+
+    // Exercise the A4 part of the recorded inputs before A5 supplies a codec
+    // and VFS. The f.gz fixture has 23 bytes and an ISIZE of 3.
+    struct Probe {
+        opts: Options,
+        args: KVec<KBytes>,
+        report: Report,
+        verify: Option<fn(&Options, &[KBytes]) -> bool>,
+    }
+
+    impl CmdFrame for Probe {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            let o = &mut self.opts;
+            if let Some(poll) = o.poll(ctx, &self.args)? { return Ok(poll); }
+            if let Some(check) = self.verify {
+                return Ok(CmdPoll::Done(i32::from(!check(o, &self.args))));
+            }
+            let file = o.operands.first().and_then(|&i| self.args.get(i)).ok_or(Fail::Output)?;
+            let (status, done) = match file.as_slice() {
+                b"f.gz" if o.list && o.decompress && !o.writes_data() => {
+                    let name = file.strip_suffix(o.suffix(&self.args)).ok_or(Fail::Output)?;
+                    (0, self.report.list(ctx, true, name, 23, 3)?)
+                }
+                b"f.gz" if o.decompress && (o.test || o.to_stdout(false)) => {
+                    (0, self.report.tested(ctx, o, file)?)
+                }
+                b"bad" if o.rejects_suffix(false) => {
+                    (1, self.report.failure(ctx, o, file, Problem::Suffix)?)
+                }
+                b"bad" if o.test && !o.writes_data() => {
+                    let problem = Problem::Format(b"not in gzip format");
+                    (1, self.report.failure(ctx, o, file, problem)?)
+                }
+                _ => {
+                    let problem = Problem::File(crate::fs::Code::NotFound);
+                    (1, self.report.failure(ctx, o, file, problem)?)
+                }
+            };
+            Ok(if done { CmdPoll::Done(status) } else { CmdPoll::Yield })
+        }
+    }
+
+    fn probe(f: &Fiber, script: &str) -> Result<Probe, String> {
+        let mut words = script.split_ascii_whitespace();
+        let dialect = match words.next() {
+            Some("gzip") => Dialect::Gzip,
+            Some("gunzip") => Dialect::Gunzip,
+            Some("zcat") => Dialect::Zcat,
+            _ => return Err("command".into()),
+        };
+        let budget = f.live_budget();
+        let mut args = KVec::new_in(budget);
+        for word in words.take_while(|w| *w != "|") {
+            let bytes = bytes_in(word.as_bytes(), budget).map_err(|_| "arg")?;
+            args.try_push(bytes).map_err(|_| "argv")?;
+        }
+        Ok(Probe { opts: Options::new(dialect, budget), args, report: Report::default(), verify: None })
+    }
+
+    fn output(f: &mut Fiber, stderr: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        f.drain_output(stderr, 1 << 20, |chunk| bytes.extend_from_slice(chunk));
+        bytes
+    }
+
+    // These fixtures contain only simple commands and LF/tab escapes.
+    fn field<'a>(s: &'a str, key: &str) -> Result<&'a str, String> {
+        s.split_once(key).and_then(|(_, v)| v.split_once('"')).map(|(v, _)| v)
+            .ok_or_else(|| key.into())
+    }
+
+    fn compare(case: &str, snap: &str, count: usize) -> TRes {
+        let scripts = case.split("\"script\":\"").skip(1);
+        let steps = snap.split("\"exitCode\": ").skip(1);
+        chk(scripts.clone().count() == count && steps.clone().count() == count, "steps")?;
+        for (src, step) in scripts.zip(steps) {
+            let script = src.split_once('"').ok_or("script")?.0;
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            let frame = probe(&f, script)?;
+            let (exit, status, _, _) = run_frame(&mut f, frame, 1)?;
+            chk(status == Status::Completed && step.split_once(',').and_then(|(s, _)| s.parse().ok()) == Some(exit), script)?;
+            for (stderr, key) in [(true, "\"stderr\": \""), (false, "\"stdout\": \"")] {
+                let expected = field(step, key)?.replace("\\n", "\n").replace("\\t", "\t");
+                // The three decoded bytes come from A5. A4 emits no report here.
+                let text = if !stderr && script == "zcat -v f.gz" { "" } else { &expected };
+                chk(output(&mut f, stderr) == text.as_bytes(), script)?;
+            }
+        }
+        Ok(())
+    }
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            include_str!(concat!("../../../../test/cases/l16a1-s4/", $name))
+        };
+    }
+
+    #[test]
+    fn options_and_reports() -> TRes {
+        compare(fixture!("15-options.case.json"), fixture!("15-options.snap.json"), 8)?;
+        compare(fixture!("16-reports.case.json"), fixture!("16-reports.snap.json"), 8)
+    }
+}
