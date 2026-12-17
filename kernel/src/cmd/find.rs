@@ -213,6 +213,24 @@ fn fmt_cap(fmt: &[u8]) -> Option<&'static str> {
     None
 }
 
+/// True when the format reads sampled metadata (§5.4): only those `-printf` formats make the
+/// walk stat every entry it visits.
+fn fmt_needs_stat(fmt: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < fmt.len() {
+        if fmt.get(i) != Some(&b'%') {
+            i = i.saturating_add(1);
+            continue;
+        }
+        let Some(f) = field_at(fmt, i) else { return false };
+        if matches!(f.conv, b's' | b'm' | b'M') {
+            return true;
+        }
+        i = f.end;
+    }
+    false
+}
+
 /// Writes one padded field (§5.2): `prec` truncates the joined value, `width` pads with spaces,
 /// and `-` pads on the right. The value arrives in parts, so no joined copy is built.
 fn put_field(ctx: &mut CmdCtx<'_>, f: &Field, parts: &[&[u8]]) -> Result<(), Fail> {
@@ -1819,6 +1837,9 @@ impl Find {
             FormatLimitKind::Mem(err) => Fail::Mem(err),
             _ => Fail::StringLength,
         })?;
+        if fmt_needs_stat(fmt.as_slice()) {
+            self.needs_stat = true;
+        }
         let index = self.fmts.len() as u32;
         self.fmts.try_push(fmt)?;
         Ok(index)
@@ -1868,16 +1889,25 @@ impl Find {
         Ok(())
     }
 
-    /// Writes one parsed directive (§5.2): a path or depth conversion takes its padded value
-    /// from the entry, a lone `%%` is the marker itself and anything else keeps its own text.
+    /// Writes one parsed directive (§5.2): a conversion takes its padded value from the entry, a
+    /// lone `%%` is the marker itself and anything else keeps its own text.
     fn field(&self, ctx: &mut CmdCtx<'_>, f: &Field, display: &[u8]) -> Result<(), Fail> {
         let mut nb = [0u8; 24];
+        let mut mode = [0u8; 10];
         let value: &[u8] = match f.conv {
             b'p' => display,
             b'f' => basename(display),
             b'h' => dirname(display),
             b'P' => self.rel(display),
             b'd' => digits(&mut nb, u64::from(tag_depth(self.pending_tag)), 10),
+            b's' => digits(&mut nb, self.meta_size, 10),
+            b'm' => digits(&mut nb, u64::from(self.meta_mode & 0o777), 8),
+            b'M' => {
+                // A link reports its own mode under a `-` marker, so only a directory keeps `d`.
+                let kind = if tag_kind(self.pending_tag) == Kind::Dir { Kind::Dir } else { Kind::File };
+                support::mode_fmt::mode_string(kind, self.meta_mode, &mut mode);
+                &mode
+            }
             b'%' if !f.digits && f.prec < 0 => return ctx.stdout(b"%"),
             _ => return put_spec(ctx, f),
         };
