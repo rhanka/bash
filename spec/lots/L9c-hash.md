@@ -93,6 +93,9 @@ invalidates the line, including a trailing CR from CRLF. All three can occur in 
 
 ### 4.2 Per-line output (stdout)
 
+Each exact `-` name checks all of stdin again, even when stdin supplied the list.
+The paths `./-` and `/-` still refer to files.
+
 - `<name>: OK` — the computed digest equals the expected hex.
 - `<name>: FAILED` — it does not.
 - `<name>: FAILED open or read` — the named file cannot be read (missing, directory, or a name that

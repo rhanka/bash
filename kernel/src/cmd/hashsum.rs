@@ -118,7 +118,7 @@ impl CmdFrame for HashFrame {
                 None => Ok(CmdPoll::Done(i32::from(self.inputs.any_failed()))),
             };
         }
-        match self.sums.run(ctx, &self.inputs, self.alg, &mut self.out, outcome)? {
+        match self.sums.run(ctx, &mut self.inputs, self.alg, &mut self.out, outcome)? {
             Some(poll) => Ok(poll),
             None => Ok(CmdPoll::Done(i32::from(self.sums.failed()))),
         }

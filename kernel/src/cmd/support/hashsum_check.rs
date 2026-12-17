@@ -1,7 +1,7 @@
 //! The list walker of check mode (spec L9c-hash §4.3): every valid line of every check input gets a
 //! verdict, and the run ends on one warning line on **standard output** when a line did not match.
 use super::hashsum_digest::cmd_of;
-use super::hashsum_verify::{Line, Verify};
+use super::hashsum_verify::Verify;
 use super::lines::{index_into, ix_at, ix_count, line_bytes};
 use super::{fmt_u64, Inputs};
 use crate::cmd::{CmdCtx, CmdPoll, Outcome};
@@ -39,7 +39,7 @@ impl Check {
     pub(crate) fn run(
         &mut self,
         ctx: &mut CmdCtx<'_>,
-        inputs: &Inputs,
+        inputs: &mut Inputs,
         alg: HashAlg,
         out: &mut KVec<u8>,
         mut outcome: Option<Outcome<'_>>,
@@ -59,10 +59,10 @@ impl Check {
                 let Some(ix) = ix_at(&self.lines, self.li) else { break };
                 let Some(inp) = inputs.inputs().get(self.idx) else { break };
                 line_bytes(&inp.data, &ix, &mut self.line)?;
-                match self.verify.line(ctx, &self.line, alg, out, outcome.take())? {
-                    Line::Skipped | Line::Printed => self.li = self.li.saturating_add(1),
-                    Line::Pending(poll) => return Ok(Some(poll)),
+                if let Some(poll) = self.verify.line(ctx, inputs, &self.line, alg, out, outcome.take())? {
+                    return Ok(Some(poll));
                 }
+                self.li = self.li.saturating_add(1);
             }
             self.idx = self.idx.saturating_add(1);
             self.loaded = false;
