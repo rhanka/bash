@@ -1,0 +1,52 @@
+{
+  "case": "l16b-s1/01-deny",
+  "caseHash": "cede8d2354f6c02bb46c65b0b9fb932e5cdf6a0ee1892a2e998841711faf03af",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "bash: type: curl: not found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "127"
+      },
+      "exitCode": 127,
+      "stderr": "bash: curl: command not found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "127"
+      },
+      "exitCode": 127,
+      "stderr": "bash: curl: command not found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "ls: /bin/curl: No such file or directory\n",
+      "stdout": ""
+    }
+  ]
+}
