@@ -1,10 +1,9 @@
 use sentropic_bash_kernel::{base64, mem};
-#[allow(dead_code)]
 #[path = "../src/cmd/parts/bz_bits.rs"]
 mod bz_bits;
 
 use bz_bits::{
-    fold_crc, BitReader, BitWriter, Crc, WriteError,
+    fold_crc, mtf_rank, mtf_take, BitReader, BitWriter, Crc, Huffman, SymbolMap, WriteError,
 };
 use mem::{Budget, LimitId, MemError};
 
@@ -103,6 +102,90 @@ fn block_crc_and_combination_match_known_vectors() -> Result<(), &'static str> {
         || fold_crc(fold_crc(0, block), 0x1234_5678) != 0xeb26_6449
     {
         return Err("incorrect bzip2 CRC");
+    }
+    Ok(())
+}
+
+#[test]
+fn canonical_codes_and_invalid_prefixes() -> Result<(), &'static str> {
+    let table = Huffman::new(&[3, 1, 3, 3]).ok_or("incomplete table")?;
+    let mut codes = [0; 4];
+    table.codes(&mut codes).ok_or("code generation")?;
+    if codes != [4, 0, 5, 6] || table.codes(&mut [0; 3]).is_some() {
+        return Err("wrong code assignment");
+    }
+    let mut reader = BitReader::new(&[0x4b, 0x80]); // 0 | 100 | 101 | 110
+    for symbol in [1, 0, 2, 3] {
+        if table.read(&mut reader) != Some(symbol) {
+            return Err("wrong decoded symbol");
+        }
+    }
+    let mut reader = BitReader::new(&[0xff]);
+    if table.read(&mut reader).is_some() || reader.read(8) != Some(0xff) {
+        return Err("invalid prefix advanced the reader");
+    }
+    let long = Huffman::new(&[20]).ok_or("maximum code length")?;
+    let mut reader = BitReader::new(&[0; 2]);
+    if long.read(&mut reader).is_some() || reader.read(16) != Some(0) {
+        return Err("truncation advanced the reader");
+    }
+    let mut reader = BitReader::new(&[0; 3]);
+    if long.read(&mut reader) != Some(0) || reader.read(4) != Some(0) {
+        return Err("20-bit code was not decoded");
+    }
+    for invalid in [&[][..], &[0], &[21], &[1, 1, 2], &[9; 259]] {
+        if Huffman::new(invalid).is_some() {
+            return Err("invalid length table accepted");
+        }
+    }
+    let full = Huffman::new(&[9; 258]).ok_or("maximum alphabet size")?;
+    if full.read(&mut BitReader::new(&[0x80, 0x80])) != Some(257) {
+        return Err("last symbol in a full alphabet");
+    }
+    Ok(())
+}
+
+#[test]
+fn symbol_map_wire_order_and_move_to_front() -> Result<(), &'static str> {
+    let budget = Budget::root(LimitId(42), 128).map_err(|_| "budget")?;
+    let mut map = SymbolMap::default();
+    for byte in [0, 15, 16, 32, 255] {
+        map.include(byte);
+    }
+    let expected = [0xe0, 1, 0x80, 1, 0x80, 0, 0x80, 0, 0, 1];
+    let mut writer = BitWriter::new(&budget, expected.len());
+    map.put(&mut writer).map_err(|_| "write symbol map")?;
+    if writer.finish().ok() != Some(&expected) {
+        return Err("wrong symbol map wire order");
+    }
+    let mut writer = BitWriter::new(&budget, expected.len() - 1);
+    if !matches!(map.put(&mut writer), Err(WriteError::Limit)) || writer.finish().ok() != Some(&[])
+    {
+        return Err("oversize map was partially written");
+    }
+    for prefix in 0..expected.len() {
+        let truncated = expected.get(..prefix).ok_or("test prefix")?;
+        let mut reader = BitReader::new(truncated);
+        if SymbolMap::read(&mut reader).is_some()
+            || reader.read(8) != truncated.first().copied().map(u32::from)
+        {
+            return Err("truncated map advanced the reader");
+        }
+    }
+    let map = SymbolMap::read(&mut BitReader::new(&expected)).ok_or("read symbol map")?;
+    let (mut enc, mut dec) = ([0; 256], [0; 256]);
+    let enc = map.alphabet(&mut enc).ok_or("encoder alphabet")?;
+    let dec = map.alphabet(&mut dec).ok_or("decoder alphabet")?;
+    if enc != [0, 15, 16, 32, 255] {
+        return Err("wrong symbol map order");
+    }
+    for (byte, rank) in [(32, 3), (32, 0), (255, 4), (15, 3), (0, 3)] {
+        if mtf_rank(enc, byte) != Some(rank) || mtf_take(dec, rank) != Some(byte) || enc != dec {
+            return Err("incorrect move-to-front rank");
+        }
+    }
+    if mtf_rank(enc, 17).is_some() || mtf_take(dec, usize::MAX).is_some() || enc != dec {
+        return Err("invalid move-to-front operation changed the alphabet");
     }
     Ok(())
 }
