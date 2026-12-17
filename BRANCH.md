@@ -36,4 +36,4 @@ Verify the native handoff against the pinned 09-data and 10-meta probes before N
 - [x] Confirm N5 interface and baseline revision.
 - [x] Build the request frame and exercise both oracle groups with tiny fuel.
 - [x] Run both release library suites, validate hashes and compare paired core sizes.
-- [ ] Correct all four review findings and repeat the release and size checks.
+- [x] Correct all four review findings and repeat the release and size checks.
