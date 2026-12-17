@@ -42,6 +42,7 @@ type Entries = KVec<(KBytes, Kind)>;
 struct Directory {
     path: Candidate,
     cutoff: usize,
+    id: (u64, u64),
     children: Paths,
     rules: u8,
 }
@@ -156,7 +157,7 @@ pub struct Walk {
     pending: Option<(Request, VfsAccess)>,
     stack: KVec<Directory>,
     files: Paths,
-    visited: KMap<KBytes, ()>,
+    visited: KMap<(u64, u64), ()>,
     root: usize,
     prefix: usize,
     current: Option<Candidate>,
@@ -205,7 +206,8 @@ impl Walk {
         if read.len() > BLOCK { return Err(Fail::Work); }
         let display = if raw == b"." { &b""[..] } else { raw };
         self.prefix = display.len() + usize::from(!display.is_empty() && !display.ends_with(b"/"));
-        self.pending = Some((Request::Stat, VfsAccess::stat(ctx, &read, opts.flags.follow)?));
+        // Explicit operands follow links. Only discovered links require -L.
+        self.pending = Some((Request::Stat, VfsAccess::stat(ctx, &read, true)?));
         self.current = Some(Candidate {
             display: bytes_in(display, ctx.live_budget())?,
             read: bytes_in(&read, ctx.live_budget())?, explicit: true,
@@ -217,7 +219,10 @@ impl Walk {
         let dir = self.stack.last_mut().ok_or(Fail::Work)?;
         if !dir.children.order()? { return Ok(()); }
         let Some(Entry::Child(name, kind)) = dir.children.pop() else {
-            if self.ignores.pop_to(dir.cutoff) { self.stack.pop(); }
+            if self.ignores.pop_to(dir.cutoff) {
+                if opts.flags.follow { self.visited.remove(&dir.id); }
+                self.stack.pop();
+            }
             return Ok(());
         };
         ctx.charge_work((dir.path.read.len() + dir.path.display.len() + name.len()) as u64)?;
@@ -238,14 +243,9 @@ impl Walk {
         if opts.flags.max_depth.is_some_and(|max| self.stack.len() as u64 >= max) {
             return Ok(());
         }
-        if opts.flags.follow {
-            // Reuse the VFS byte-key set. Scope IDs by operand so a repeated
-            // explicit root starts a fresh traversal without clearing the set.
-            let mut id = bytes_in(&self.root.to_le_bytes(), ctx.live_budget())?;
-            id.try_extend_from_slice(&info.dev.to_le_bytes())?;
-            id.try_extend_from_slice(&info.ino.to_le_bytes())?;
-            if self.visited.try_insert(id, ())?.is_some() { return Ok(()); }
-        }
+        // Only ancestors form cycles. A sibling alias is a separate display path.
+        let id = (info.dev, info.ino);
+        if opts.flags.follow && self.visited.try_insert(id, ())?.is_some() { return Ok(()); }
         let path = self.current.take().ok_or(Fail::Work)?;
         // Only use the incremental local cursor for a confirmed local directory.
         // Mounts keep their path and go through the normal VFS routing.
@@ -258,7 +258,7 @@ impl Walk {
             self.pending = Some((Request::List, VfsAccess::read_dir(ctx, &path.read, false)?));
         }
         self.stack.try_push(Directory {
-            path, cutoff: self.ignores.cutoff(), children: Paths::new(ctx.live_budget()), rules: 0,
+            path, id, cutoff: self.ignores.cutoff(), children: Paths::new(ctx.live_budget()), rules: 0,
         })?;
         Ok(())
     }
@@ -359,8 +359,11 @@ impl Walk {
             }
             (Request::Resolve(info), Ok(VfsReply::Path(path))) => {
                 if path.len() > BLOCK { return Err(Fail::Work); }
-                if ctx.vfs().resolve_host_mount(&path).is_none() {
-                    self.current.as_mut().ok_or(Fail::Work)?.read = bytes_in(&path, ctx.live_budget())?;
+                self.current.as_mut().ok_or(Fail::Work)?.read = bytes_in(&path, ctx.live_budget())?;
+                if ctx.vfs().resolve_host_mount(&path).is_some() {
+                    // The local mount point's metadata does not describe the host object.
+                    self.pending = Some((Request::Stat, VfsAccess::stat(ctx, &path, true)?));
+                } else {
                     self.stage = Stage::Filter(self.ignores.start(), Some(info));
                 }
             }
@@ -693,27 +696,43 @@ mod tests {
                 names.get(i).map(|&name| (name, HostKind::File))
             }
         }
-        let mut f = probe("--hidden /mnt", &[], |v| v.mount_host(b"/mnt", 7).map_err(|_| "mount"), true)?;
-        let mut step = f.run(1);
-        let mut calls = 0;
-        for _ in 0..100 {
-            match step {
-                Step::Host { epoch, req: HostReq::FsBatch { mount_id: 7, .. } } if calls < 3 => {
-                    step = f.resume(epoch, Outcome::Fs(&Reply(calls))).map_err(|_| "resume")?;
-                    calls += 1;
-                }
-                Step::OutOfFuel => step = f.run(1),
-                Step::Done(r) if r.exit == 0 && calls == 3 => {
-                    let mut buf = Vec::new();
-                    f.drain_output(false, 4096, |chunk| buf.extend_from_slice(chunk));
-                    if buf != b"/mnt/.gitignore=/mnt/.gitignore\n/mnt/a=/mnt/a\n/mnt/z=/mnt/z\n" {
-                        return Err("mount listing");
+        fn run_mount(mut f: Fiber, expected: &[u8]) -> Check {
+            let mut step = f.run(1);
+            let mut calls = 0;
+            for _ in 0..100 {
+                match step {
+                    Step::Host { epoch, req: HostReq::FsBatch { mount_id: 7, .. } } if calls < 3 => {
+                        step = f.resume(epoch, Outcome::Fs(&Reply(calls))).map_err(|_| "resume")?;
+                        calls += 1;
                     }
-                    return Ok(());
+                    Step::OutOfFuel => step = f.run(1),
+                    Step::Done(r) if r.exit == 0 && calls == 3 => {
+                        let mut buf = Vec::new();
+                        f.drain_output(false, 4096, |chunk| buf.extend_from_slice(chunk));
+                        if buf != expected {
+                            return Err("mount listing");
+                        }
+                        return Ok(());
+                    }
+                    _ => return Err("unexpected mount request or status"),
                 }
-                _ => return Err("unexpected mount request or status"),
             }
+            Err("mount stalled")
         }
-        Err("mount stalled")
+        let direct = b"/mnt/.gitignore=/mnt/.gitignore\n/mnt/a=/mnt/a\n/mnt/z=/mnt/z\n";
+        let linked = b"linkm/.gitignore=/mnt/.gitignore\nlinkm/a=/mnt/a\nlinkm/z=/mnt/z\n";
+        for (args, expected) in [
+            ("--hidden /mnt", direct.as_slice()),
+            ("--hidden linkm", linked),
+            ("--hidden -L linkm", linked),
+        ] {
+            let f = probe(args, &[], |v| {
+                v.op(Op::Mkdir { path: b"/mnt", recursive: true, mode: None }).map_err(|_| "dir")?;
+                v.op(Op::Symlink { source: b"/mnt", target: b"/src/linkm" }).map_err(|_| "link")?;
+                v.mount_host(b"/mnt", 7).map_err(|_| "mount")
+            }, true)?;
+            run_mount(f, expected)?;
+        }
+        Ok(())
     }
 }
