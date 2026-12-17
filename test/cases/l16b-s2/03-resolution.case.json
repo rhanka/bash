@@ -1,0 +1,1 @@
+{"id":"l16b-s2/03-resolution","title":"03 resolution","env":{"TZ":"UTC"},"engine":{"network":{"allowedUrlPrefixes":["http://127.0.0.1:47301/v1"],"denyPrivateRanges":true}},"steps":[{"replaceEnv":true,"script":"curl http://127.0.0.1:47301/v1/ok"},{"replaceEnv":true,"script":"curl -sS http://127.0.0.1:47301/v1/ok"}]}

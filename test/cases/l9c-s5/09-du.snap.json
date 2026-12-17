@@ -1,0 +1,100 @@
+{
+  "case": "l9c-s5/09-du",
+  "caseHash": "f7bae63eb46aa646a35cfaed19055cf88cf0a6b23de0e4898fa484b8fbee9f10",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "du - estimate file space usage\n\nUsage: du [OPTION]... [FILE]...\n\nOptions:\n  -a          write counts for all files, not just directories\n  -h          print sizes in human readable format\n  -s          display only a total for each argument\n  -c          produce a grand total\n  --max-depth=N  print total for directory only if N or fewer levels deep\n      --help  display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\td/b/n\n2\td/b\n2\td\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\td/.dot\n1\td/a\n1\td/b/aa\n2\td/b/big\n1\td/b/n/leaf\n1\td/b/n\n2\td/b\n1\td/z\n1\td/ZZ\n2\td\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1.5K\td\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\td/a\n1\td/b/aa\n2\td/b/big\n1\td/b/n/leaf\n1\td/b/n\n2\td/b\n2\ttotal\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "2\td/b\n2\td\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\td/a\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "du: invalid option -- 'z'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "du: cannot access 'miss': No such file or directory\n",
+      "stdout": "1\td/z\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\td/ZZ\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\td/.dot\n1\td/a\n1\td/b/aa\n1.5K\td/b/big\n5\td/b/n/leaf\n5\td/b/n\n1.5K\td/b\n1\td/z\n0\td/ZZ\n1.5K\td\n"
+    }
+  ]
+}
