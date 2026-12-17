@@ -90,6 +90,12 @@ impl Du {
         io::charge_resolve(ctx, path)?;
         self.access = Some(match kind {
             None => VfsAccess::stat(ctx, path, false)?,
+            // Only operand links need a follow check. Keep the link's own size
+            // across a suspended lookup without reading the target's contents.
+            Some(Kind::Symlink) if self.stack.is_empty() => {
+                self.link_size = size;
+                VfsAccess::exists(ctx, path)?
+            }
             Some(Kind::Dir) => VfsAccess::read_dir(ctx, path, true)?,
             _ => return self.fold(ctx, size, false),
         });
@@ -114,6 +120,7 @@ struct Du {
     depth: i64,
     label: KBytes,
     access: Option<VfsAccess>,
+    link_size: u64,
     total: u64,
     errors: KBytes,
     out: KChunks,
@@ -127,7 +134,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         stack: KVec::new_in(b), entries: 0, work: 0,
         args, scan: 0, flag: 1, literal: false, roots: 0, next: 0,
         summary: false, all: false, human: false, count: false, depth: i64::MAX,
-        label: KBytes::new_in(b), access: None, total: 0, errors: KBytes::new_in(b), out: KChunks::new_in(b), written: 0,
+        label: KBytes::new_in(b), access: None, link_size: 0, total: 0, errors: KBytes::new_in(b), out: KChunks::new_in(b), written: 0,
     })))
 }
 
@@ -231,6 +238,7 @@ impl Du {
                 self.access = None;
                 match result {
                     Ok(VfsReply::Info(s)) => self.visit(ctx, Some(s.kind), s.size)?,
+                    Ok(VfsReply::Flag(true)) => self.fold(ctx, self.link_size, false)?,
                     Ok(VfsReply::EntriesPlus(children)) => {
                         self.entries = self.entries.saturating_add(children.len() as u64);
                         check(ctx, limits::I_TRAVERSAL_ENTRIES, self.entries)?;
@@ -245,7 +253,7 @@ impl Du {
                     }
                     Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
                     other => {
-                        support::fs_err::diag_to(&mut self.errors, "du", "access", &self.label, other.err().unwrap_or(Code::Io))?;
+                        support::fs_err::diag_to(&mut self.errors, "du", "access", &self.label, other.err().unwrap_or(Code::NotFound))?;
                     }
                 }
             }
