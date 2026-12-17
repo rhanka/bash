@@ -1,0 +1,49 @@
+{
+  "case": "l9c-s6/23-signature",
+  "caseHash": "be484dd986634934754cd9794f366c2f2516e9055c25fe680a550857d53ca6e3",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/p/sym": {
+      "kind": "symlink",
+      "target": "miss"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.html: HTML document\na.js: JavaScript source\na.json: JSON data\na.png: PNG image data\na.sql: ASCII text\na.ts: TypeScript source\na.tsv: ASCII text\na.txt: POSIX shell script, ASCII text executable\na.zip: ASCII text\nc.css: CSS stylesheet\ncc: HTML document\nd.csv: CSV text\nd.md: Markdown document\nd.rs: Rust source\ne.xml: XML document\nf.log: ASCII text\nff: POSIX shell script, ASCII text executable\nfile.pdf: ASCII text\nh: ASCII text\nk.bin: ASCII text\nlong: gzip compressed data\nmo: PE32 executable\nphp: script, ASCII text executable\ns.svg: SVG image\nshort: UTF-8 Unicode text\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.html: text/html\na.js: text/javascript\na.json: application/json\na.png: image/png\na.sql: text/plain\na.ts: text/typescript\na.tsv: text/plain\na.txt: text/x-shellscript\na.zip: text/plain\nc.css: text/css\ncc: text/html\nd.csv: text/csv\nd.md: text/markdown\nd.rs: text/x-rust\ne.xml: application/xml\nf.log: text/plain\nff: text/x-shellscript\nfile.pdf: text/plain\nh: text/plain\nk.bin: text/plain\nlong: application/gzip\nmo: application/x-msdownload\nphp: text/plain\ns.svg: image/svg+xml\nshort: text/plain; charset=utf-8\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "text/plain; charset=utf-8\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "sym: inode/symlink\nsym: cannot open (No such file or directory)\n"
+    }
+  ]
+}

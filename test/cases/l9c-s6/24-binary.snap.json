@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/24-binary",
+  "caseHash": "fff08ad02d945315a39ac54cf56e3a01b764161eee1b73e44a86f82564f684c9",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "7z: 7-zip archive data\naac: AAC audio\navi: RIFF (little-endian) data, AVI\nid3: Audio file with ID3\njava: UTF-8 Unicode text\njson: ASCII text\njxl: JPEG XL image\nmach: Mach-O binary\nmidi: MIDI audio\nmp3: Audio file with ID3\nmp4: ASCII text\nmz: PE32 executable\nps: PostScript\nrar: RAR archive data\nriff: ASCII text\nsqlite: SQLite 3.x database\nsvg: ASCII text\ntar: POSIX tar archive\nwave: RIFF (little-endian) data, WAVE audio\nwebp: WebP image data\nxml: XML document\nxz: XZ compressed data\nzip: Zip archive data\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "7z: application/x-7z-compressed\naac: audio/aac\navi: video/vnd.avi\nid3: audio/mpeg\njava: text/plain; charset=utf-8\njson: text/plain\njxl: image/jxl\nmach: application/x-mach-binary\nmidi: audio/midi\nmp3: audio/mpeg\nmp4: text/plain\nmz: application/x-msdownload\nps: application/postscript\nrar: application/x-rar-compressed\nriff: text/plain\nsqlite: application/x-sqlite3\nsvg: text/plain\ntar: application/x-tar\nwave: audio/wav\nwebp: image/webp\nxml: application/xml\nxz: application/x-xz\nzip: application/zip\n"
+    }
+  ]
+}
