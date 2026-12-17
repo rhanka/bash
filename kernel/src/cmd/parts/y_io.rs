@@ -19,7 +19,6 @@ fn copy_step(src: &KChunks, dst: &mut KBytes, meter: &mut Meter) -> Result<(), Q
     let pos = dst.len() as u64;
     let want = src.len().saturating_sub(pos).min(BYTE_CHUNK as u64);
     meter.charge(want)?;
-    meter.string(pos.saturating_add(want))?;
     let mut buf = [0; BYTE_CHUNK];
     let n = src.read_at(pos, &mut buf);
     if n == 0 { return Err(QueryFail::Fail(Fail::Input)); }
@@ -79,7 +78,7 @@ impl Input {
         if opt.flags.null_input { return Ok(None); }
         let max = ctx.limits().vals.get(I_INPUT_BYTES).copied().unwrap_or(0);
         let limit = |ctx: &CmdCtx<'_>| QueryFail::Fail(support::limit(ctx, "yq",
-            "input size", max, true, "maxInputBytes"));
+            "aggregate input size", max, true, "maxInputBytes"));
         if self.chunks.is_none() {
             let path = opt.file.unwrap_or_default();
             self.chunks = Some(if opt.read_stdin {
@@ -124,5 +123,46 @@ impl Input {
                 .map(Some).map_err(QueryFail::Fail);
         }
         Ok(None)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Output {
+    written: u64,
+    edit: Option<VfsAccess>,
+}
+
+impl Output {
+    /// Call only after all results and terminators have been staged successfully.
+    /// Keep the VFS operation private until its entire replacement payload is ready.
+    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>,
+        opt: &Options<'_>, meter: &mut Meter, staged: &KChunks) -> Result<CmdPoll, QueryFail> {
+        meter.output(staged.len())?;
+        if !opt.flags.inplace {
+            if self.written == 0 {
+                support::check_out_len(ctx, "yq", staged.len()).map_err(QueryFail::Fail)?;
+            }
+            return support::flush_chunks(ctx, staged, &mut self.written).map_err(QueryFail::Fail);
+        }
+        // The scanner has already rejected -i with stdin.
+        let path = opt.file.ok_or(QueryFail::Fail(Fail::Input))?;
+        let edit = match self.edit.as_mut() {
+            Some(a) => a,
+            None => {
+                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                meter.charge(path.len() as u64)?;
+                self.edit.insert(VfsAccess::write_all(ctx, path, b"", false, false, None, None)?)
+            }
+        };
+        while (edit.data.len() as u64) < staged.len() {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            copy_step(staged, &mut edit.data, meter)?;
+        }
+        if outcome.is_none() && ctx.should_yield() { return Ok(CmdPoll::Yield); }
+        match edit.poll(ctx, outcome).map_err(QueryFail::Fail)? {
+            VfsPoll::Pending(p) => Ok(p),
+            VfsPoll::Ready(Ok(_)) => Ok(CmdPoll::Done(0)),
+            VfsPoll::Ready(Err(c)) => file_error(ctx, path, c),
+        }
     }
 }
