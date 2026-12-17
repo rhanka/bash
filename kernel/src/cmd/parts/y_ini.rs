@@ -491,3 +491,134 @@ pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result
         if writer.poll(root, doc, out, || false)?.is_some() { return Ok(()); }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::jq_core::{Caps, JsonMode, Reader, Values};
+    use crate::cmd::parts::y_format::{Csv, Read, Scan, Scanner, Write};
+    use crate::fiber::Fail;
+    use crate::limits::Resolved;
+    use crate::mem::{Budget, LimitId};
+
+    type Test<T = ()> = core::result::Result<T, &'static str>;
+
+    fn budget() -> Test<Budget> {
+        crate::mem::testing::reset(1 << 30);
+        Budget::root(LimitId(40), 1 << 40).map_err(|_| "budget")
+    }
+
+    fn meter(b: &Budget) -> Meter {
+        Meter::new(Caps::of_limits(&Resolved::of_profile(0)), b)
+    }
+
+    fn parse(input: &[u8], values: &mut Values, b: &Budget) -> Test<Value> {
+        let mut reader = Reader::new(input, JsonMode::Single, b).map_err(|_| "reader")?;
+        let Ok(Next::Item(v)) = reader.next(values, &mut meter(b)) else { return Err("JSON") };
+        Ok(v)
+    }
+
+    fn field(values: &mut Values, obj: Value, name: &[u8]) -> Test<Value> {
+        let Value::Object(id) = obj else { return Err("object") };
+        let key = values.try_text(name, name.len() as u32).map_err(|_| "key")?;
+        values.object_get(id, key).ok_or("missing field")
+    }
+
+    fn probes(bytes: &[u8], name: &[u8], b: &Budget) -> Test<Vec<Vec<u8>>> {
+        let mut values = Values::new_in(b);
+        let root = parse(bytes, &mut values, b)?;
+        let Value::Array(id) = field(&mut values, root, b"steps")? else { return Err("steps") };
+        values.array(id).to_vec().into_iter().map(|obj| {
+            let Value::Text(s) = field(&mut values, obj, name)? else { return Err("string") };
+            Ok(values.text(s).to_vec())
+        }).collect()
+    }
+
+    fn limited<T>(result: Result<T>) -> Test<T> {
+        result.map_err(|e| match e {
+            QueryFail::Fail(Fail::CmdLimit { limit, .. }) => limit,
+            _ => "unexpected failure",
+        })
+    }
+
+    fn run(input: &[u8], encode: bool, limits: &[(&str, u64)], tiny: bool) -> Test<Vec<u8>> {
+        let b = budget()?;
+        let Ok(Scan::Ready(options)) = Scanner::default().poll(&[], &mut meter(&b), || false)
+            else { return Err("defaults") };
+        let mut caps = Resolved::of_profile(0);
+        for &(key, n) in limits {
+            if !caps.set(key, n) { return Err("limit name"); }
+        }
+        let mut m = Meter::new(Caps::of_limits(&caps), &b);
+        let mut csv = Csv::new(&caps);
+        let mut values = Values::new_in(&b);
+        let mut doc = Doc { options: &options, values: &mut values, meter: &mut m, csv: &mut csv };
+        let mut out = KChunks::new_in(&b);
+        let ticks = 0..input.len() * 12 + 32;
+        if encode {
+            let root = parse(input, doc.values, &b)?;
+            if tiny {
+                let mut writer = IniWriter::new(&doc);
+                if limited(writer.poll(root, &mut doc, &mut out, || true))?.is_some() || out.len() != 0 {
+                    return Err("wrote without fuel");
+                }
+                for _ in ticks {
+                    let mut used = false;
+                    if limited(writer.poll(root, &mut doc, &mut out, || core::mem::replace(&mut used, true)))?.is_some() {
+                        return Ok(out.chunks().flatten().copied().collect());
+                    }
+                }
+                return Err("writer stalled");
+            }
+            let emit: Write = write;
+            limited(emit(root, &mut doc, &mut out))?;
+        } else {
+            let root = if tiny {
+                let mut reader = IniReader::new(&doc);
+                if limited(reader.poll(input, &mut doc, || true))?.is_some() || reader.at != 0 {
+                    return Err("read without fuel");
+                }
+                let mut result = None;
+                for _ in ticks {
+                    let mut used = false;
+                    result = limited(reader.poll(input, &mut doc, || core::mem::replace(&mut used, true)))?;
+                    if result.is_some() { break; }
+                }
+                result.ok_or("reader stalled")?
+            } else {
+                let decode: Read = read;
+                limited(decode(input, &mut doc))?
+            };
+            let mut json = Writer::new(Style { compact: true, ..Style::default() }, &b);
+            let mut render = meter(&b);
+            while let Next::Item(()) = limited(json.poll(root, doc.values, &mut render, &mut out))? {}
+        }
+        Ok(out.chunks().flatten().copied().collect())
+    }
+
+    fn replay(case: &[u8], snap: &[u8], encode: bool) -> Test {
+        let (inputs, outputs) = {
+            let b = budget()?;
+            (probes(case, b"stdin", &b)?, probes(snap, b"stdout", &b)?)
+        };
+        if inputs.len() != 4 || outputs.len() != 4 { return Err("step count"); }
+        for (input, expected) in inputs.iter().zip(outputs) {
+            for tiny in [false, true] {
+                if run(input, encode, &[], tiny)? != expected { return Err("snapshot mismatch"); }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_input() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b3-s1/01-ini.case.json"),
+            include_bytes!("../../../../test/cases/l15b3-s1/01-ini.snap.json"), false)
+    }
+
+    #[test]
+    fn pinned_output() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b3-s1/02-ini-out.case.json"),
+            include_bytes!("../../../../test/cases/l15b3-s1/02-ini-out.snap.json"), true)
+    }
+}
