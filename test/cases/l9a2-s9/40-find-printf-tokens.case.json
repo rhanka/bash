@@ -1,0 +1,79 @@
+{
+  "id": "l9a2-s9/40-find-printf-tokens",
+  "title": "find -printf path, name and metadata tokens, escapes, width/precision and unknown directives",
+  "tags": [
+    "s9",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/a.txt": "abc",
+    "/work/sub/b": "",
+    "/work/sub/deep/c": "0123456789"
+  },
+  "steps": [
+    {
+      "script": "ln -s a.txt ln"
+    },
+    {
+      "script": "find . -printf '%p|%f|%h|%P|%d\\n'"
+    },
+    {
+      "script": "find sub -printf '%p %f %h %P %d\\n'"
+    },
+    {
+      "script": "find sub/ -printf '[%p][%P]\\n'"
+    },
+    {
+      "script": "find ./sub -printf '[%p][%P]\\n'"
+    },
+    {
+      "script": "find . -printf '%s|%m|%M\\n'"
+    },
+    {
+      "script": "find a.txt -printf '[%10p][%-10p][%.3p][%5.2f][%05d]\\n'"
+    },
+    {
+      "script": "find a.txt -printf 'tab:\\t hex:\\x41 uni:\\u00e9 oct:\\101 pct:%% back:\\\\ end\\n'"
+    },
+    {
+      "script": "find a.txt -printf 'nul:\\0end\\n'"
+    },
+    {
+      "script": "find a.txt -printf '<%q><%10q><%.3q><%5x><%-q><%10%%><%5>\\n'"
+    },
+    {
+      "script": "find a.txt -printf 'x%5'; echo; echo cut"
+    },
+    {
+      "script": "find a.txt -printf '%10T\\n'"
+    },
+    {
+      "script": "find a.txt -printf raw; echo; echo after"
+    },
+    {
+      "script": "find a.txt -printf '%h\\n'"
+    },
+    {
+      "script": "find a.txt -printf '%f\\n' -printf '%p\\n'"
+    },
+    {
+      "script": "find . -printf; echo rc=$?"
+    },
+    {
+      "script": "find . -name zzz -printf 'x'; echo rc=$?; find . -name zzz"
+    },
+    {
+      "script": "find . -name a.txt -printf 'a\\n'"
+    },
+    {
+      "script": "find a.txt -printf '[%3.1d][%-.1f][%2.3M][%.0p]\\n'"
+    },
+    {
+      "script": "find . -printf '%f\\n' -o -printf '%p\\n'"
+    }
+  ]
+}
