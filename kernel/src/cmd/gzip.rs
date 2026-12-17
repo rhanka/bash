@@ -1,7 +1,9 @@
-use super::parts::{deflate, gz_options::{Dialect, Options, Problem, Report}};
+use super::parts::{deflate, gz_io::FileOutput, gz_options::{Dialect, Options, Problem, Report}};
 use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail,
     KBox, KBytes, KChunks, KVec, MemError, Outcome};
-use crate::fiber::BYTE_CHUNK;
+use super::{VfsAccess, VfsPoll, VfsReply};
+use crate::fiber::{io, BYTE_CHUNK};
+use crate::fs::Code;
 use crate::{inflate, limits};
 
 pub const SPEC: &[CommandSpec] = &[
@@ -19,9 +21,15 @@ pub const SPEC: &[CommandSpec] = &[
 
 enum Codec { Encode(deflate::Encoder), Decode(inflate::Decoder) }
 
-enum Phase { Parse, Collect, Code, Send, Error(&'static [u8]) }
+enum Phase { Parse, Next, Read, Prepare, Collect, Code, Send, Commit, File(Code), Error(&'static [u8]) }
 
 struct Gzip {
+    next: usize,
+    status: i32,
+    path: KBytes,
+    pending: Option<VfsAccess>,
+    file: FileOutput,
+    listed: bool,
     args: KVec<KBytes>,
     opts: Options,
     phase: Phase,
@@ -37,6 +45,8 @@ struct Gzip {
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<CmdPoll, Fail> {
     let b = ctx.live_budget();
     finish_frame(ctx, Gzip {
+        next: 0, status: 0, path: KBytes::new_in(b), pending: None,
+        file: FileOutput::new(b), listed: false,
         args, opts: Options::new(dialect, b), phase: Phase::Parse,
         chunks: KChunks::new_in(b), input: KBytes::new_in(b), codec: None,
         output: KBytes::new_in(b), written: 0, report: Report::default(), cap: limits::I_OUTPUT_SIZE,
@@ -98,28 +108,112 @@ impl Gzip {
                 Codec::Encode(e) => e.into_output(),
                 Codec::Decode(d) => d.into_output(),
             }.ok_or(Fail::Output)?;
-            self.phase = Phase::Send;
+            self.phase = if self.opts.writes_data() && !self.opts.to_stdout(self.path.as_slice() == b"-") {
+                Phase::Commit
+            } else { Phase::Send };
         }
         Ok(())
     }
 }
 
+impl Gzip {
+    fn next(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
+        self.path.clear();
+        if let Some(arg) = self.opts.operands.get(self.next).and_then(|&i| self.args.get(i)) {
+            io::charge_resolve(ctx, arg)?;
+            self.path.try_extend_from_slice(arg)?;
+        } else if self.next == 0 {
+            self.path.try_push(b'-')?;
+        } else {
+            return Ok(false);
+        }
+        self.next += 1;
+        self.phase = if self.path.as_slice() == b"-" {
+            core::mem::swap(&mut self.chunks, ctx.stdin());
+            Phase::Prepare
+        } else if self.path.is_empty() || self.path.contains(&0) {
+            Phase::File(Code::NotFound)
+        } else {
+            let cap = ctx.limits().vals[limits::I_INPUT_BYTES];
+            self.pending = Some(VfsAccess::read_all_metered(ctx, &self.path, cap)?);
+            Phase::Read
+        };
+        Ok(true)
+    }
+
+    fn finish(&mut self, status: i32, ctx: &CmdCtx<'_>) {
+        self.status |= status;
+        self.file = FileOutput::new(ctx.live_budget());
+        self.chunks.clear();
+        self.input.clear();
+        self.output.clear();
+        self.codec = None;
+        self.written = 0;
+        self.report = Report::default();
+        self.phase = Phase::Next;
+    }
+}
+
 impl CmdFrame for Gzip {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             match self.phase {
                 Phase::Parse => {
                     if let Some(p) = self.opts.poll(ctx, &self.args)? { return Ok(p); }
-                    core::mem::swap(&mut self.chunks, ctx.stdin());
-                    self.phase = Phase::Collect;
+                    self.phase = Phase::Next;
                 }
-                Phase::Error(msg) => {
-                    if self.report.failure(ctx, &self.opts, b"-", Problem::Format(msg))? {
-                        return Ok(CmdPoll::Done(1));
+                Phase::Read => {
+                    let access = self.pending.as_mut().ok_or(Fail::Input)?;
+                    self.phase = match access.poll(ctx, outcome.take())? {
+                        VfsPoll::Pending(p) => return Ok(p),
+                        VfsPoll::Ready(Ok(VfsReply::Bytes(data))) => {
+                            self.chunks = data;
+                            Phase::Prepare
+                        }
+                        VfsPoll::Ready(Err(Code::TooLarge)) => return Err(Fail::Input),
+                        VfsPoll::Ready(Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
+                        VfsPoll::Ready(Err(Code::IsDirectory)) => Phase::Error(b"is a directory -- ignored"),
+                        VfsPoll::Ready(Err(e)) => Phase::File(e),
+                        _ => Phase::File(Code::Io),
+                    };
+                    self.pending = None;
+                }
+                Phase::Prepare => match self.file.prepare(ctx, &self.opts, &self.args, &self.path)? {
+                    Some(CmdPoll::Done(s)) => self.finish(s, ctx),
+                    Some(p) => return Ok(p),
+                    None => self.phase = Phase::Collect,
+                },
+                Phase::Commit => match self.file.commit(ctx, &self.opts, &self.path, &self.output, outcome.take())? {
+                    CmdPoll::Done(s) => self.finish(s, ctx),
+                    p => return Ok(p),
+                },
+                Phase::Error(_) | Phase::File(_) => {
+                    let problem = match self.phase {
+                        Phase::Error(msg) => Problem::Format(msg),
+                        Phase::File(e) => Problem::File(e),
+                        _ => return Err(Fail::Input),
+                    };
+                    if !self.report.failure(ctx, &self.opts, &self.path, problem)? {
+                        return Ok(CmdPoll::Yield);
                     }
-                    return Ok(CmdPoll::Yield);
+                    self.finish(1, ctx);
+                }
+                Phase::Send if !self.opts.writes_data() => {
+                    let done = if self.opts.list {
+                        let name = FileOutput::list_name(&self.path, self.opts.suffix(&self.args));
+                        self.report.list(ctx, !self.listed, name, self.input.len() as u64, self.output.len() as u64)?
+                    } else {
+                        self.report.tested(ctx, &self.opts, &self.path)?
+                    };
+                    if !done { return Ok(CmdPoll::Yield); }
+                    self.listed = true;
+                    self.finish(0, ctx);
                 }
                 _ if ctx.should_yield() => return Ok(CmdPoll::Yield),
+                Phase::Next => {
+                    ctx.charge_work(1)?;
+                    if !self.next(ctx)? { return Ok(CmdPoll::Done(self.status)); }
+                }
                 Phase::Collect if !self.chunks.is_empty() => {
                     ctx.charge_work(1)?;
                     let mut r = Ok(());
@@ -132,7 +226,7 @@ impl CmdFrame for Gzip {
                 Phase::Code => self.code(ctx)?,
                 Phase::Send => {
                     let rest = self.output.get(self.written..).ok_or(Fail::Output)?;
-                    if rest.is_empty() { return Ok(CmdPoll::Done(0)); }
+                    if rest.is_empty() { self.finish(0, ctx); continue; }
                     let chunk = rest.get(..BYTE_CHUNK).unwrap_or(rest);
                     ctx.charge_work(1)?;
                     ctx.stdout(chunk)?;
