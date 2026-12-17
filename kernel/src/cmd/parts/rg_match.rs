@@ -24,7 +24,7 @@ pub struct Policy {
 
 enum Pattern {
     Literal(KBytes, bool),
-    Regex(CompiledRegex, usize),
+    Regex { re: CompiledRegex, width: usize, line_local: bool },
 }
 
 pub struct Matcher {
@@ -69,7 +69,9 @@ impl Matcher {
             } else {
                 pat.len() * 4
             };
-            Pattern::Regex(re, width)
+            // A dot stops at LF. Escapes and classes may include it.
+            let line_local = !pat.iter().any(|ch| b"\n\\[".contains(ch));
+            Pattern::Regex { re, width, line_local }
         };
         self.patterns.try_push(pattern)?;
         Ok(true)
@@ -198,5 +200,84 @@ fn match_error(e: MatchError) -> Fail {
     match e {
         MatchError::Mem(e) => Fail::Mem(e),
         _ => Fail::Work,
+    }
+}
+
+impl Matches {
+    /// The L8a window API preserves Pike state but returns only a boolean.
+    /// For captures, keep the original left context and enough lookahead
+    /// for every atom plus a boundary assertion. Never treat a cut as EOF.
+    fn regex(&mut self, ctx: &mut CmdCtx<'_>, input: &[u8], re: &mut CompiledRegex,
+             width: usize, line_local: bool) -> Result<Option<Captures>, Fail> {
+        let b = ctx.live_budget().clone();
+        let mut end = input.len();
+        let mut next = end + 1;
+        if end - self.cursor > WINDOW {
+            let window = input.get(self.cursor..self.cursor + WINDOW).ok_or(Fail::Input)?;
+            charge(ctx, WINDOW)?;
+            if width < WINDOW / 2 {
+                end = self.cursor + WINDOW;
+                next = end - width - 8;
+                // Decode from a known scalar boundary, including malformed bytes.
+                let mut pos = self.cursor;
+                while pos < next { pos += decode_scalar(input, pos).1; }
+                next = pos;
+            } else if let Some(lf) = line_local.then(|| window.iter().rposition(|&c| c == b'\n')).flatten() {
+                end = self.cursor + lf + 1;
+                next = end;
+            } else {
+                // No safe cut for a greedy, potentially unbounded capture.
+                // A resumable negative proof still handles arbitrary misses.
+                if self.search.is_none() { self.search = Some(re.start_match(&b)?); }
+                let state = self.search.as_mut().ok_or(Fail::Work)?;
+                let mut fuel = |u| ctx.charge_work(u).map_err(|_| ());
+                match re.is_match_window(input, state, WINDOW, &b, &mut fuel).map_err(match_error)? {
+                    None => return Ok(None),
+                    Some(false) => self.cursor = input.len() + 1,
+                    Some(true) => return Err(Fail::Work),
+                }
+                return Ok(None);
+            }
+        }
+        let bytes = input.get(..end).ok_or(Fail::Input)?;
+        charge(ctx, end - self.cursor)?;
+        let mut fuel = |u| ctx.charge_work(u).map_err(|_| ());
+        let caps = re.captures_at(bytes, self.cursor, &b, &mut fuel).map_err(match_error)?;
+        self.cursor = next;
+        Ok(caps.filter(|c| c.full().start < next))
+    }
+
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, matcher: &mut Matcher, input: &[u8])
+        -> Result<bool, Fail>
+    {
+        while !self.done {
+            let Some(pattern) = matcher.patterns.get_mut(self.pattern) else {
+                self.finish_round(ctx, input)?;
+                if !self.done && ctx.should_yield() { return Ok(false); }
+                continue;
+            };
+            let stop = self.best.as_ref().map_or(input.len() + 1, |h| h.span.start);
+            let hit = match pattern {
+                Pattern::Literal(pat, fold) => self.literal(ctx, input, pat, *fold)?
+                    .map(|span| Hit { span, pattern: self.pattern, groups: None }),
+                Pattern::Regex { re, width, line_local } => {
+                    self.regex(ctx, input, re, *width, *line_local)?.map(|caps| Hit {
+                        span: caps.full(), pattern: self.pattern, groups: Some(caps),
+                    })
+                }
+            };
+            if hit.is_some() || self.cursor >= stop {
+                self.search = None;
+                self.cursor = self.at;
+                self.pattern += 1;
+                if let Some(candidate) = hit.filter(|h| h.span.start < stop) {
+                    let earliest = candidate.span.start == self.at;
+                    self.best = Some(candidate);
+                    if earliest { self.finish_round(ctx, input)?; }
+                }
+            }
+            if !self.done && ctx.should_yield() { return Ok(false); }
+        }
+        Ok(true)
     }
 }
