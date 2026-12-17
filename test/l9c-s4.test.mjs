@@ -37,7 +37,7 @@ test("tree checks the final summary against the output cap before flushing", asy
   assert.deepEqual([over.exitCode, over.stdout], [126, ""]);
 });
 
-test("tree resumes mounted directory reads and preserves equal folded keys", async () => {
+test("tree resumes mounted directory reads and orders lowercase before uppercase", async () => {
   const ram = new InMemoryFs({ "/p/A/f": "", "/p/a/g": "", "/p/z": "" });
   const reads = [];
   const fs = {
@@ -46,7 +46,7 @@ test("tree resumes mounted directory reads and preserves equal folded keys", asy
     async readdirWithFileTypes(path) {
       reads.push(path);
       const list = await ram.readdirWithFileTypes(path);
-      return list.sort((a, b) => b.name < a.name ? -1 : 1);
+      return list.sort((a, b) => a.name < b.name ? -1 : 1);
     },
   };
   const result = await new Bash({ fs, cwd: "/p" }).exec("tree -f .");

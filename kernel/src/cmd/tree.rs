@@ -22,19 +22,41 @@ struct Directory {
     order: KVec<usize>,
 }
 
+// Primary weights for the oracle's ASCII locale order. Keep digits and
+// non-ASCII bytes in byte order. Zero marks ignorable control characters.
+const WEIGHT: [u8; 256] = {
+    let mut weights = [0; 256];
+    let mut i = 0;
+    while i < weights.len() {
+        let c = i as u8;
+        if !c.is_ascii_control() { weights[i] = c.to_ascii_lowercase(); }
+        i += 1;
+    }
+    let punctuation = b"\t\n\x0b\x0c\r _-,;:!?.'\"()[]{}@*/\\&#%\x60^+<=>|~$";
+    i = 0;
+    while i < punctuation.len() {
+        weights[punctuation[i] as usize] = i as u8 + 1;
+        i += 1;
+    }
+    weights
+};
+
 impl Directory {
-    // Push children onto the stack in reverse display order. Break folded
-    // ties by original position so identical keys retain VFS order.
+    // Only use case once the entire primary key ties. Remember the first
+    // case difference during the scan so long common prefixes are read once.
     fn greater(&self, i: usize, j: usize) -> bool {
         let Some((&a, &b)) = self.order.get(i).zip(self.order.get(j)) else { return false };
         let Some((left, right)) = self.entries.get(a).zip(self.entries.get(b)) else { return false };
-        let mut i = 0;
-        while let Some((&x, &y)) = left.0.get(i).zip(right.0.get(i)) {
-            let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
-            if x != y { return x > y; }
-            i += 1;
+        let significant = |&&c: &&u8| WEIGHT[c as usize] != 0;
+        let mut right = right.0.iter().filter(significant);
+        let mut case = core::cmp::Ordering::Equal;
+        for &x in left.0.iter().filter(significant) {
+            let Some(&y) = right.next() else { return true };
+            let primary = WEIGHT[x as usize].cmp(&WEIGHT[y as usize]);
+            if !primary.is_eq() { return primary.is_gt(); }
+            case = case.then(y.cmp(&x)); // lowercase first
         }
-        left.0.len().cmp(&right.0.len()).then(a.cmp(&b)).is_gt()
+        right.next().is_none() && case.then(a.cmp(&b)).is_gt()
     }
 
     // One level per tick, both during heap construction and after extraction.
