@@ -318,4 +318,85 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn reject_before_strip_and_before_stdout() -> TRes {
+        for flags in ["-xPvf t --strip=1", "-xOPvf t --strip=1"] {
+            for name in ["../f", "/d/f", "d/../f", "D:/f", "d/..\\f"] {
+                let mut f = fiber_with(0, &[], |_| Ok(()))?;
+                let job = frame(&f, flags, &[(name, b"bad")])?;
+                chk(run_frame(&mut f, job, 1)?.0 == 2, name)?;
+                chk(output(&mut f, false).is_empty() && output(&mut f, true).is_empty(), "output")?;
+                chk(matches!(f.shell.root.op(Op::Lstat(b"/f")), Err(Code::NotFound)), "escape")?;
+            }
+        }
+        let mut f = fiber_with(0, &[], |_| Ok(()))?;
+        let mut job = frame(&f, "-xOvf t", &[("d/f", b"bad")])?;
+        job.opts.strip = u64::MAX;
+        chk(run_frame(&mut f, job, 1)?.0 == 0, "strip overflow")?;
+        chk(output(&mut f, false).is_empty() && output(&mut f, true).is_empty(), "stripped entry")
+    }
+
+    #[test]
+    fn conflicts_and_granted_mount() -> TRes {
+        use crate::shell::G_HOST_FS;
+        for mount in [false, true] {
+            let mut f = fiber_with(G_HOST_FS, &[], |v| {
+                setup(v)?;
+                if mount { v.mount_host(b"/out/d", 9)?; }
+                Ok(())
+            })?;
+            let job = frame(&f, "-xf t -C out", &[("d", b"first"), ("d/f", b"second")])?;
+            chk(run_frame(&mut f, job, 1)?.0 == 2, "conflicting targets")?;
+            if mount {
+                f.shell.root.unmount(b"/out/d").map_err(|_| "unmount")?;
+                chk(matches!(f.shell.root.op(Op::Lstat(b"/out/d")), Err(Code::NotFound)), "host write")?;
+            } else {
+                file(&f.shell.root, b"/out/d", b"first")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_or_substitute_after_first_block() -> TRes {
+        use crate::cmd::dyn_frame;
+        use crate::fiber::{CancelReason, Status, Step};
+        use crate::mem::KBox;
+        use crate::shell::G_HOST_FS;
+        for action in 0..3 {
+            let mut f = fiber_with(G_HOST_FS, &[], |v| {
+                setup(v)?;
+                wf(v, b"/other/f", b"unchanged")
+            })?;
+            let job = frame(&f, "-xvf t -C out", &[("d/f", &LARGE)])?;
+            let job = KBox::try_new_in(job, f.live_budget()).map_err(|_| "frame")?;
+            f.active = Some(dyn_frame(job));
+            let v = f.shell.root.clone();
+            for _ in 0..8 {
+                chk(matches!(f.run(1), Step::OutOfFuel), "pause")?;
+                if v.op(Op::Lstat(b"/out/d/f")).is_ok() { break; }
+            }
+            let partial = LARGE.get(..16 * BYTE_CHUNK).ok_or("block")?;
+            file(&v, b"/out/d/f", partial)?;
+            if action == 0 {
+                chk(f.cancel(CancelReason::Aborted).status == Status::Aborted, "cancel")?;
+                chk(matches!(f.run(1), Step::Done(_)), "continued after cancellation")?;
+                file(&v, b"/out/d/f", partial)?;
+            } else {
+                v.op(Op::Rename { source: b"/out/d", target: b"/old" }).map_err(|_| "move")?;
+                if action == 1 {
+                    v.op(Op::Symlink { source: b"/other", target: b"/out/d" }).map_err(|_| "substitute")?;
+                } else {
+                    v.mount_host(b"/out/d", 9).map_err(|_| "mount")?;
+                }
+                chk(matches!(f.run(1000), Step::Done(r) if r.exit == 2), "resumed across change")?;
+                file(&v, b"/old/f", partial)?;
+            }
+            file(&v, b"/other/f", b"unchanged")?;
+            let diagnostic = if action == 0 { b"bash: execution aborted\n".as_slice() } else { b"" };
+            chk(output(&mut f, true) == diagnostic, "logged incomplete extraction")?;
+        }
+        Ok(())
+    }
 }
