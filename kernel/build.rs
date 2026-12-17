@@ -1,4 +1,59 @@
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
+
+const YQ_ADAPTERS: [&str; 2] = ["y_xt", "y_ic"];
+
+fn module_stem(path: &Path) -> io::Result<&str> {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| {
+            *stem != "_"
+                && stem.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid module stem: {}", path.display()),
+            )
+        })
+}
+
+pub(crate) fn write_parts(cmd_dir: &Path, out: &mut String) -> io::Result<Vec<&'static str>> {
+    let mut parts = Vec::new();
+    match fs::read_dir(cmd_dir.join("parts")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "rs") && entry.file_type()?.is_file() {
+                    parts.push(path);
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    parts.sort();
+
+    let yq_registered = cmd_dir.join("yq.rs").is_file();
+    let mut adapters = Vec::new();
+    out.push_str("#[allow(dead_code, unused_imports)]\nmod parts {\n");
+    for path in parts {
+        let stem = module_stem(&path)?;
+        if stem.starts_with("y_") && !yq_registered {
+            out.push_str("    #[cfg(test)]\n");
+        }
+        out.push_str(&format!(
+            "    #[path = {path:?}]\n    pub(super) mod {stem};\n"
+        ));
+        adapters.extend(YQ_ADAPTERS.into_iter().filter(|&adapter| adapter == stem));
+    }
+    out.push_str("}\n");
+    Ok(adapters)
+}
 
 fn field<'a>(entry: &'a str, name: &str) -> &'a str {
     entry
@@ -14,7 +69,7 @@ fn quoted(text: &str) -> &str {
         .expect("expected a plain string literal")
 }
 
-fn main() {
+fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=src/cmd");
     let mut modules = fs::read_dir("src/cmd")
         .unwrap()
@@ -25,8 +80,7 @@ fn main() {
     let mut out = String::new();
     let mut specs = Vec::new();
     for path in modules {
-        let stem = path.file_stem().unwrap().to_str().unwrap();
-        assert!(stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+        let stem = module_stem(&path)?;
         out.push_str(&format!("pub mod cmd_{stem} {{ include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/cmd/{stem}.rs\")); }}\n"));
         let source = fs::read_to_string(&path).unwrap();
         let (_, declaration) = source.split_once("pub const SPEC").expect("missing SPEC");
@@ -96,11 +150,16 @@ fn main() {
         out.push_str(&format!("{index},"));
     }
     out.push_str("];\npub fn coverage_id(feature: &str) -> Option<u16> {\n    COVERAGE_SORTED.binary_search_by(|&i| COVERAGE_FEATURES[i as usize].cmp(feature)).ok().map(|p| COVERAGE_SORTED[p])\n}\n");
+    for adapter in YQ_ADAPTERS {
+        println!("cargo:rustc-check-cfg=cfg({adapter})");
+    }
+    for adapter in write_parts(&env::current_dir()?.join("src/cmd"), &mut out)? {
+        println!("cargo:rustc-cfg={adapter}");
+    }
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("registry.rs"),
         out,
     )
-    .unwrap();
 }
 
 const BASE_FEATURES: &[(&str, &str)] = &[

@@ -1,0 +1,44 @@
+{
+  "capture": {
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s8/35-find-type-empty",
+  "steps": [
+    {
+      "script": "ln -s dir link; mkdir emptyd; ln -s emptyd elink; ln -s a alink; ln -s missing dangling; printf '' > emptyf"
+    },
+    {
+      "script": "echo types:; find . -type f; echo ---; find . -type d; echo ---; find . -type l; echo rc=$?; find . -type fd; echo rc=$?; find . -type ''; echo rc=$?"
+    },
+    {
+      "script": "echo empty:; find . -empty; echo ---; find . -type d -empty; echo ---; find . -type f -empty; echo ---; find . -maxdepth 1 -empty; echo ---; find . -maxdepth 0 -empty; echo rc=$?"
+    },
+    {
+      "script": "echo links:; find elink -empty; echo rc=$?; find alink -empty; echo rc=$?; find link -empty; echo rc=$?; find link -type f; echo ---; find link -type d; echo ---; find emptyf -empty; echo ---; find emptyd -empty"
+    },
+    {
+      "script": "echo dangling:; find dangling -empty; echo rc=$?; find dangling; echo rc=$?; find dangling -type f; echo rc=$?"
+    },
+    {
+      "script": "echo combos:; find . -empty -maxdepth 2; echo ---; find . -type f -name '*.txt'; echo ---; find . -type d -name '.*'; echo ---; find . -type d -empty -print; echo ---; find . -mindepth 1 -empty"
+    }
+  ],
+  "tags": [
+    "s8",
+    "find"
+  ],
+  "title": "find -type f/d errors and -empty for files, directories and symlinks"
+}

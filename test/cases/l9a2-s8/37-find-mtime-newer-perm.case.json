@@ -1,0 +1,50 @@
+{
+  "capture": {
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s8/37-find-mtime-newer-perm",
+  "steps": [
+    {
+      "script": "ln -s dir link; mkdir refs; touch -d '2020-01-01 00:00:00' refs/tgt; touch -d '2021-01-01 00:00:00' refs/midf; touch -d '2022-01-01 00:00:00' refs/newf; ln -s refs/tgt reflink; touch -d '2020-01-01 00:00:00' refs/tgt2"
+    },
+    {
+      "script": "echo fresh-mtime:; find . -maxdepth 1 -mtime 0; echo ---; find . -maxdepth 1 -mtime +0; echo ---; find . -maxdepth 1 -mtime -0; echo ---; find . -maxdepth 1 -mtime -1; echo ---; find . -maxdepth 1 -mtime +1; echo ---; find a -mtime 0; echo ---; find a -mtime -2"
+    },
+    {
+      "script": "echo mtime-errors:; find . -mtime x; echo rc=$?; find . -mtime 1.5; echo rc=$?; find . -mtime +; echo rc=$?; find . -mtime; echo rc=$?; find . -mtime 9007199254740992; echo rc=$?; find . -mtime 9999999999 -maxdepth 0; echo rc=$?"
+    },
+    {
+      "script": "echo newer:; find refs/newf -newer refs/midf; echo ---; find refs/midf -newer refs/newf; echo ---; find refs/midf -newer refs/midf; echo ---; find refs/newf -newer missingref; echo rc=$?; echo ---; find refs/midf -newer reflink; echo ---; find refs/tgt -newer reflink; echo ---; find refs/newf -newer refs/tgt2"
+    },
+    {
+      "script": "echo newer-tree:; find refs -type f -newer refs/tgt; echo ---; find refs -type f -newer refs/newf; echo ---; find refs -type f -newer refs/midf -a -newer refs/tgt; echo rc=$?"
+    },
+    {
+      "script": "chmod 640 a; chmod 755 B.txt; chmod 777 run; chmod 751 dir; echo perm:; find . -maxdepth 1 -perm 640; echo ---; find . -maxdepth 1 -perm -640; echo ---; find . -maxdepth 1 -perm /640; echo ---; find . -maxdepth 1 -perm 0644; echo ---; find . -maxdepth 1 -perm 0755; echo ---; find . -maxdepth 1 -perm 777; echo ---; find . -maxdepth 1 -perm -777"
+    },
+    {
+      "script": "echo permzero:; find a -perm 0; echo rc=$?; find a -perm /0; echo rc=$?; find a -perm -0; echo rc=$?; find link -perm 777; echo ---; find link -perm 755; echo rc=$?"
+    },
+    {
+      "script": "echo perm-errors:; find . -perm 888; echo rc=$?; find . -perm u=rw; echo rc=$?; find . -perm 07777; echo rc=$?; find . -perm 010000; echo rc=$?; find . -perm 7777 -maxdepth 0; echo rc=$?; find . -perm; echo rc=$?; find . -perm -; echo rc=$?; find . -perm /; echo rc=$?"
+    }
+  ],
+  "tags": [
+    "s8",
+    "find"
+  ],
+  "title": "find -mtime fresh ages and errors, -newer ordering and reference links, -perm exact/all/any and errors"
+}
