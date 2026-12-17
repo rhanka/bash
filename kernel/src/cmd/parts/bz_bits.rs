@@ -19,7 +19,11 @@ pub struct BitReader<'a> {
 
 impl<'a> BitReader<'a> {
     pub fn new(input: &'a [u8]) -> Self {
-        Self { input, byte: 0, used: 0 }
+        Self {
+            input,
+            byte: 0,
+            used: 0,
+        }
     }
 
     /// Read up to 32 bits, most significant bit first. Truncation leaves the cursor unchanged.
@@ -55,7 +59,12 @@ pub struct BitWriter {
 
 impl BitWriter {
     pub fn new(budget: &Budget, cap: usize) -> Self {
-        Self { bytes: KBytes::new_in(budget), cap, pending: 0, used: 0 }
+        Self {
+            bytes: KBytes::new_in(budget),
+            cap,
+            pending: 0,
+            used: 0,
+        }
     }
 
     pub fn put(&mut self, value: u32, width: u8) -> Result<(), WriteError> {
@@ -85,7 +94,9 @@ impl BitWriter {
         if additional > remaining {
             return Err(WriteError::Limit);
         }
-        self.bytes.try_reserve(additional).map_err(WriteError::Memory)
+        self.bytes
+            .try_reserve(additional)
+            .map_err(WriteError::Memory)
     }
 
     /// Pad the final byte with zero bits, leaving the writer available on failure.
@@ -168,7 +179,11 @@ impl Huffman {
             *symbols.get_mut(*position)? = symbol as u16;
             *position += 1;
         }
-        Some(Self { counts, symbols, max_bits })
+        Some(Self {
+            counts,
+            symbols,
+            max_bits,
+        })
     }
 
     /// Decode at most 20 bits. An invalid prefix or truncation leaves the reader unchanged.
@@ -232,9 +247,10 @@ impl SymbolMap {
     }
 
     pub fn put(&self, writer: &mut BitWriter) -> Result<(), WriteError> {
-        let groups = self.0.iter().fold(0u16, |mask, &group| {
-            (mask << 1) | u16::from(group != 0)
-        });
+        let groups = self
+            .0
+            .iter()
+            .fold(0u16, |mask, &group| (mask << 1) | u16::from(group != 0));
         writer.reserve_bits(16 * (1 + groups.count_ones() as usize))?;
         writer.put(u32::from(groups), 16)?;
         for &group in self.0.iter().filter(|&&group| group != 0) {
