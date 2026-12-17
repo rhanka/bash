@@ -291,3 +291,100 @@ pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value> {
         if let Some(root) = reader.poll(input, doc, || false)? { return Ok(root); }
     }
 }
+
+// Defer subsection traversal until after the parent's last scalar. Header
+// emission waits for a real pair, so intermediate and empty maps disappear.
+struct Group {
+    id: ObjectId,
+    name: Option<TextId>,
+    keys: KVec<TextId>,
+    at: usize,
+    item: usize,
+    children: bool,
+    started: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Payload {
+    Inspect(TextId, usize),
+    Plain(TextId, usize, bool),
+    Json(Value),
+}
+
+impl Payload {
+    fn step(self, doc: &mut Doc<'_>, out: &mut KChunks, json: &mut Writer) -> Result<Option<Self>> {
+        match self {
+            Self::Json(v) => match json.poll(v, doc.values, doc.meter, out)? {
+                Next::Item(()) => Ok(Some(self)),
+                Next::End => Ok(None),
+            },
+            Self::Inspect(id, at) => {
+                let bytes = doc.values.text(id);
+                let tail = bytes.get(at..).ok_or(MemError::Overflow)?;
+                let piece = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+                doc.meter.charge(piece.len() as u64)?;
+                let quote = bytes.first().is_some_and(u8::is_ascii_whitespace)
+                    || bytes.last().is_some_and(u8::is_ascii_whitespace)
+                    || matches!(bytes.first(), Some(b'[' | b'"' | b'\''))
+                    || piece.iter().any(|b| matches!(b, b'=' | b'\n' | b'\r'));
+                Ok(Some(if quote { Self::Json(Value::Text(id)) }
+                    else if piece.len() == tail.len() { Self::Plain(id, 0, false) }
+                    else { Self::Inspect(id, at + piece.len()) }))
+            }
+            Self::Plain(id, at, section) => {
+                let tail = doc.values.text(id).get(at..).ok_or(MemError::Overflow)?;
+                let piece = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+                doc.meter.charge(piece.len() as u64)?;
+                let mut start = 0;
+                for (i, &b) in piece.iter().enumerate() {
+                    if matches!(b, b';' | b'#') || (section && b == b'.') {
+                        emit::put(out, doc.meter, piece.get(start..i).ok_or(MemError::Overflow)?)?;
+                        emit::put(out, doc.meter, b"\\")?;
+                        start = i;
+                    }
+                }
+                emit::put(out, doc.meter, piece.get(start..).ok_or(MemError::Overflow)?)?;
+                Ok((piece.len() < tail.len()).then_some(Self::Plain(id, at + piece.len(), section)))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Start,
+    Visit,
+    Header(usize),
+    Key,
+    Value,
+    LineEnd,
+}
+
+pub(crate) struct IniWriter {
+    stack: KVec<Group>,
+    stage: Stage,
+    pair: Option<(TextId, bool, Value)>,
+    pending: Option<Payload>,
+    json: Writer,
+    wrote: bool,
+}
+
+impl IniWriter {
+    pub(crate) fn new(doc: &Doc<'_>) -> Self {
+        let budget = doc.values.budget();
+        let style = Style { compact: true, join: true, ..Style::default() };
+        Self {
+            stack: KVec::new_in(budget), stage: Stage::Start, pair: None,
+            pending: None, json: Writer::new(style, budget), wrote: false,
+        }
+    }
+
+    fn push(&mut self, id: ObjectId, name: Option<TextId>, doc: &mut Doc<'_>) -> Result<()> {
+        doc.meter.depth(self.stack.len() as u64 + 1)?;
+        doc.meter.charge(doc.values.object_len(id) as u64)?;
+        let mut keys = KVec::new_in(doc.values.budget());
+        doc.values.keys_in_order(id, &mut keys, doc.meter)?;
+        self.stack.try_push(Group { id, name, keys, at: 0, item: 0, children: false, started: false })?;
+        Ok(())
+    }
+}
