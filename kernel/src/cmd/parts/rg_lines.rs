@@ -61,6 +61,10 @@ fn suffix<'a>(part: &[u8], sep: &'a [u8]) -> &'a [u8] {
 #[derive(Default)]
 pub struct Lines {
     row: Row,
+    last: u64,
+    occurrence: usize,
+    base: Position,
+    column: Position,
 }
 
 impl Lines {
@@ -88,5 +92,104 @@ impl Lines {
                 support::fmt_u64(count, &mut buf), b"\n"])?
         } else { true };
         Ok(if written { done } else { CmdPoll::Yield })
+    }
+}
+
+/// Supply each line without LF. Spans are relative to text. A selected line carries
+/// its one-based hit ordinal (including inverted selections), a miss carries None.
+pub struct Line<'a> {
+    pub number: u64,
+    pub base: usize,
+    pub text: &'a [u8],
+    pub hit: Option<u64>,
+    pub spans: &'a [crate::regex::Span],
+    /// R2 expansion, one whole line or one element per occurrence with -o.
+    pub rendered: &'a [crate::mem::KBytes],
+}
+
+/// The oracle displays both -b and --column in UTF-16 units even for non-ASCII input.
+/// Walk forward once per cursor, keeping complete scalars together at fuel boundaries.
+#[derive(Default)]
+struct Position {
+    byte: usize,
+    units: u64,
+}
+
+impl Position {
+    fn advance(&mut self, ctx: &mut CmdCtx<'_>, data: &[u8], target: usize) -> Result<bool, Fail> {
+        while self.byte < target {
+            if ctx.should_yield() { return Ok(false); }
+            ctx.charge_work(1)?;
+            let rest = data.get(self.byte..target).ok_or(Fail::Input)?;
+            let mut n = rest.len().min(BYTE_CHUNK);
+            for _ in 0..3 {
+                if !matches!(rest.get(n), Some(0x80..=0xbf)) { break; }
+                n = n.saturating_sub(1);
+            }
+            self.units += support::utf8::utf16_len(rest.get(..n).ok_or(Fail::Input)?);
+            self.byte += n;
+        }
+        Ok(true)
+    }
+}
+
+impl Lines {
+    fn emit(&mut self, ctx: &mut CmdCtx<'_>, out: &mut KChunks, file: &File<'_>,
+        number: u64, body: &[u8], matched: bool, context: bool) -> Result<bool, Fail> {
+        let f = &file.opts.flags;
+        let columns = f.column || f.vimgrep;
+        let sep = if matched { b":" } else { b"-" };
+        let heading = file.heading(self.last == 0);
+        let gap = context && self.last != 0 && number > self.last.saturating_add(1);
+        let path = file.prefix();
+        let (mut a, mut b, mut c) = ([0; 20], [0; 20], [0; 20]);
+        let offset: &[u8] = if f.byte_offset && !context {
+            support::fmt_u64(self.base.units.saturating_add(self.column.units), &mut a)
+        } else { b"" };
+        let num: &[u8] = if f.line_number.unwrap_or(file.numbers || columns) {
+            support::fmt_u64(number, &mut b)
+        } else { b"" };
+        let col: &[u8] = if matched && columns && (!context || (f.only_matching && !f.passthru)) {
+            support::fmt_u64(self.column.units.saturating_add(1), &mut c)
+        } else { b"" };
+        if !self.row.write(ctx, out, &[
+            heading, suffix(heading, b"\n"),
+            if gap { file.opts.separator() } else { b"" }, if gap { b"\n" } else { b"" },
+            path, suffix(path, sep), offset, suffix(offset, sep), num, suffix(num, sep),
+            col, suffix(col, sep), body, b"\n",
+        ])? { return Ok(false); }
+        self.last = number;
+        Ok(true)
+    }
+
+    fn occurrences(&mut self, ctx: &mut CmdCtx<'_>, out: &mut KChunks, file: &File<'_>,
+        line: &Line<'_>, context: bool) -> Result<bool, Fail> {
+        let f = &file.opts.flags;
+        let only = f.only_matching && !f.passthru;
+        let repeated = only || (f.vimgrep && !context);
+        if f.byte_offset && !context && !self.base.advance(ctx, file.input, line.base)? {
+            return Ok(false);
+        }
+        loop {
+            let span = line.spans.get(self.occurrence).filter(|_| !f.invert);
+            if repeated && span.is_none() { break; }
+            let at = span.map_or(0, |s| s.start);
+            if (f.byte_offset || f.column || f.vimgrep) && (!context || only)
+                && !self.column.advance(ctx, line.text, at)? { return Ok(false); }
+            let mut body = line.text;
+            if only {
+                let s = span.ok_or(Fail::Input)?;
+                body = body.get(s.start..s.end).ok_or(Fail::Input)?;
+            }
+            if only || (!context && !f.vimgrep) {
+                if let Some(rendered) = line.rendered.get(self.occurrence) { body = rendered; }
+            }
+            if !self.emit(ctx, out, file, line.number, body, true, context)? { return Ok(false); }
+            if !repeated { break; }
+            self.occurrence += 1;
+        }
+        self.occurrence = 0;
+        self.column = Position::default();
+        Ok(true)
     }
 }
