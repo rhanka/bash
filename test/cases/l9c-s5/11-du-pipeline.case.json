@@ -1,0 +1,24 @@
+{
+  "id": "l9c-s5/11-du-pipeline",
+  "title": "du as a pipeline stage",
+  "tags": [
+    "l9c-s5",
+    "du"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "123456",
+    "/home/user/e.txt": "",
+    "/home/user/d/f.txt": "123",
+    "/home/user/d/sub/g.txt": "1234",
+    "/home/user/d/sub/deep/h.txt": "12345"
+  },
+  "steps": [
+    {
+      "script": "du d | head -n 1"
+    },
+    {
+      "script": "du -s d | cat"
+    }
+  ]
+}
