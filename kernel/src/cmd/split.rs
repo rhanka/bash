@@ -11,7 +11,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 
 const HELP: &str = "split - split a file into pieces\n\nUsage: split [OPTION]... [FILE [PREFIX]]\n\nDescription:\n  Output pieces of FILE to PREFIXaa, PREFIXab, ...; default size is 1000 lines, and default PREFIX is 'x'.\n\nOptions:\n  -l N         Put N lines per output file\n  -b SIZE      Put SIZE bytes per output file (K, M, G suffixes)\n  -n CHUNKS    Split into CHUNKS equal-sized files\n  -d           Use numeric suffixes (00, 01, ...) instead of alphabetic\n  -a LENGTH    Use suffixes of length LENGTH (default: 2)\n  --additional-suffix=SUFFIX  Append SUFFIX to file names\n\nExamples:\n  split -l 100 file.txt        # Split into 100-line chunks\n  split -b 1M file.bin         # Split into 1MB chunks\n  split -n 5 file.txt          # Split into 5 equal parts\n  split -d file.txt part_      # part_00, part_01, ...\n  split -a 3 -d file.txt x     # x000, x001, ...\n";
 
-fn count(opt: u8, mut raw: &[u8]) -> Option<u64> {
+fn count(opt: u8, mut raw: &[u8]) -> Option<u32> {
     let mut factor = 1;
     if opt == b'b' {
         if let Some((b'B' | b'b', rest)) = raw.split_last() { raw = rest; }
@@ -22,7 +22,13 @@ fn count(opt: u8, mut raw: &[u8]) -> Option<u64> {
             }
         }
     }
-    Some(crate::util::parse_u64(raw)?.saturating_mul(factor))
+    // No input can contain more bytes or lines than the WASM address space.
+    Some(crate::util::parse_u64(raw)?.saturating_mul(factor).min(u32::MAX as u64) as u32)
+}
+
+fn invalid(ctx: &mut CmdCtx<'_>, reason: &[u8], value: &[u8]) -> Result<CmdPoll, Fail> {
+    write_stderr_parts(ctx, &[b"split: ", reason, b" '", value, b"'\n"])?;
+    Ok(CmdPoll::Done(1))
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -37,16 +43,13 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         if !options || !w.starts_with(b"-") || w == b"-" {
             if input.is_none() { input = Some(w); }
             else if prefix.is_none() { prefix = Some(w); }
-            else {
-                write_stderr_parts(ctx, &[b"split: extra operand '", w, b"'\n"])?;
-                return Ok(CmdPoll::Done(1));
-            }
+            else { return invalid(ctx, b"extra operand", w); }
         } else if w == b"--" {
             options = false;
         } else if matches!(w, b"-d" | b"--numeric-suffixes") {
             zero = b'0';
-        } else if let Some(rest) = w.strip_prefix(b"--additional-suffix") {
-            let text = if rest.is_empty() { words.next() } else { rest.strip_prefix(b"=") };
+        } else if let Some(rest) = w.strip_prefix(b"--additional-suffix".as_slice()) {
+            let text = if rest.is_empty() { words.next() } else { rest.strip_prefix(b"=".as_slice()) };
             let Some(text) = text else { return support::unknown_option(ctx, "split", w) };
             extra = text;
         } else if let [b'-', opt @ (b'l' | b'b' | b'n' | b'a'), rest @ ..] = w {
@@ -59,12 +62,10 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             }
             let value = value.unwrap_or(0);
             if value == 0 {
-                let what: &[u8] = match opt {
-                    b'l' => b"number of lines", b'n' => b"number of chunks",
-                    b'a' => b"suffix length", _ => b"number of bytes",
-                };
-                write_stderr_parts(ctx, &[b"split: invalid ", what, b": '", raw, b"'\n"])?;
-                return Ok(CmdPoll::Done(1));
+                return invalid(ctx, match opt {
+                    b'l' => b"invalid number of lines:", b'n' => b"invalid number of chunks:",
+                    b'a' => b"invalid suffix length:", _ => b"invalid number of bytes:",
+                }, raw);
             };
             if *opt == b'a' { width = value; }
             else { mode = *opt; size = value; }
@@ -73,7 +74,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         }
     }
     let prefix = prefix.unwrap_or(b"x");
-    let len = width.saturating_add(prefix.len() as u64 + extra.len() as u64);
+    let len = u64::from(width) + prefix.len() as u64 + extra.len() as u64;
     let cap = ctx.limits().vals[crate::limits::I_STRING_LENGTH].min(usize::MAX as u64);
     if len > cap { return Err(support::limit(ctx, "split", "file name", cap, true, "maxStringLength")); }
     ctx.charge_work(len.div_ceil(BYTE_CHUNK as u64))?;
@@ -82,8 +83,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     path.try_extend_from_slice(prefix)?;
     let extra = bytes_in(extra, ctx.live_budget())?;
     let radix: u32 = if zero == b'a' { 26 } else { 10 };
-    // A piece contains at least one byte and the kernel has a 32-bit address space.
-    let capacity = u64::from(radix.saturating_pow(width.min(10) as u32));
+    let capacity = radix.saturating_pow(width);
     let mut files = KVec::new_in(ctx.live_budget());
     if let Some(file) = input { files.try_push(bytes_in(file, ctx.live_budget())?)?; }
     let mut inputs = Inputs::new(ctx, "split", files, Dash::Stdin)?;
@@ -101,11 +101,11 @@ struct Split {
     extra: ManuallyDrop<KBytes>,
     end: usize,
     zero: u8,
-    capacity: u64,
+    capacity: u32,
     mode: u8,
-    size: u64,
+    size: u32,
     offset: u64,
-    remaining: u64,
+    remaining: u32,
 }
 
 impl Split {
@@ -125,7 +125,7 @@ impl Split {
                 return Ok(CmdPoll::Done(1));
             }
             let Some(input) = self.inputs.inputs().first() else { return Ok(CmdPoll::Done(0)) };
-            let len = input.data.len();
+            let len = input.data.len() as u32;
             if len == 0 { return Ok(CmdPoll::Done(0)); }
             if self.mode == b'n' { self.size = len.div_ceil(self.size); }
             self.remaining = self.capacity.saturating_mul(self.size);
@@ -156,7 +156,7 @@ impl Split {
                 ctx.charge_work(1 + self.path.len() as u64 / BYTE_CHUNK as u64)?;
                 let write = VfsAccess::write_all(ctx, &self.path, b"", false, true, Some(0o644), None)?;
                 // A host batch must fit the resolved path and at least one data byte.
-                if write.a.len() >= super::VFS_CHUNK - super::HOST_REQ_FIXED && ctx.vfs().resolve_host_mount(&write.a).is_some() {
+                if ctx.vfs().resolve_host_mount(&write.a).is_some_and(|(_, p)| p.len() >= super::VFS_CHUNK - super::HOST_REQ_FIXED) {
                     return self.write_error(ctx, Code::TooLarge);
                 }
                 *self.inputs.access() = Some(write);
@@ -167,21 +167,21 @@ impl Split {
             let Some(input) = self.inputs.inputs().first() else { return Err(Fail::Work) };
             let mut buf = [0; BYTE_CHUNK];
             let n = input.data.read_at(self.offset, &mut buf);
-            let mut bytes = buf.get(..n).unwrap_or_default();
-            for (i, &byte) in bytes.iter().enumerate() {
+            let mut used = n;
+            for (i, &byte) in buf.iter().take(n).enumerate() {
                 if self.mode != b'l' || byte == b'\n' {
                     self.remaining -= 1;
                     if self.remaining == 0 {
-                        bytes = bytes.get(..=i).unwrap_or_default();
+                        used = i + 1;
                         break;
                     }
                 }
             }
-            self.offset += bytes.len() as u64;
+            self.offset += used as u64;
             let eof = self.offset == input.data.len();
             if let Some(write) = self.inputs.access() {
                 // Fill the pending write directly, without a second whole-piece copy.
-                write.data.try_extend_from_slice(bytes)?;
+                write.data.try_extend_from_slice(buf.get(..used).unwrap_or_default())?;
                 if eof { self.remaining = 0; }
             } else if eof {
                 // The line-count pass fit. Rewind to start the first piece.
@@ -200,7 +200,7 @@ impl Split {
 
     fn exhausted(&self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         write_stderr_parts(ctx, &[b"split: output file suffixes exhausted at ",
-            support::fmt_u64(self.capacity, &mut [0; 20]), b" files\n"])?;
+            support::fmt_u64(self.capacity.into(), &mut [0; 20]), b" files\n"])?;
         Ok(CmdPoll::Done(1))
     }
 }
