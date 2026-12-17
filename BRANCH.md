@@ -29,8 +29,11 @@ Verify the native handoff against the pinned 09-data and 10-meta probes before N
 
 ## Feedback Loop
 - No exceptions. N9 owns the transport handoff and loopback replay.
+- Review of PR #278 found differences in encoded data, raw query spaces, literal cookies
+  and multipart file metadata. Check the request bytes in native tests before transport.
 
 ## Plan / Todo (lot-based)
 - [x] Confirm N5 interface and baseline revision.
-- [ ] Build the request frame and exercise both oracle groups with tiny fuel.
-- [ ] Run both release library suites, validate hashes and compare paired core sizes.
+- [x] Build the request frame and exercise both oracle groups with tiny fuel.
+- [x] Run both release library suites, validate hashes and compare paired core sizes.
+- [ ] Correct all four review findings and repeat the release and size checks.
