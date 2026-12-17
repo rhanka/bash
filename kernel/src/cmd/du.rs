@@ -81,7 +81,8 @@ impl Du {
             else if dir { self.stack.len() as i64 <= self.depth }
             else { root || self.all };
         if show {
-            Self::emit(ctx, &mut self.out, size, self.human, &self.label)?;
+            let label = self.label.get(self.empty_root as usize..).unwrap_or_default();
+            Self::emit(ctx, &mut self.out, size, self.human, label)?;
         }
         Ok(())
     }
@@ -121,6 +122,7 @@ struct Du {
     human: bool,
     count: bool,
     depth: i64,
+    empty_root: bool,
     label: KBytes,
     access: Option<VfsAccess>,
     link_size: u64,
@@ -137,7 +139,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         stack: KVec::new_in(b), entries: 0, work: 0,
         args, scan: 0, flag: 1, literal: false, roots: 0, next: 0,
         summary: false, all: false, human: false, count: false, depth: i64::MAX,
-        label: KBytes::new_in(b), access: None, link_size: 0, total: 0, errors: KBytes::new_in(b), out: KChunks::new_in(b), written: 0,
+        empty_root: false, label: KBytes::new_in(b),
+        access: None, link_size: 0, total: 0, errors: KBytes::new_in(b), out: KChunks::new_in(b), written: 0,
     })))
 }
 
@@ -248,7 +251,7 @@ impl Du {
                         if !children.is_empty() {
                             check(ctx, limits::I_TRAVERSAL_DEPTH, self.stack.len() as u64 + 1)?;
                         }
-                        if self.label.as_slice() == b"." { self.label.clear(); }
+                        if !self.empty_root && self.label.as_slice() == b"." { self.label.clear(); }
                         self.stack.try_push(Dir {
                             prefix: self.label.len(),
                             pending: children.len() / 2, built: 0, children, sum: 0,
@@ -297,6 +300,10 @@ impl Du {
             let path = self.args.get(self.next).filter(|_| self.roots != 0);
             self.label.clear();
             self.label.try_extend_from_slice(path.map_or(&b"."[..], |arg| arg.as_slice()))?;
+            // Resolve '' and its children as . and ./name, hiding the initial dot
+            // only on output. A literal dot still has bare children and a dot total.
+            self.empty_root = self.label.is_empty();
+            if self.empty_root { self.label.try_push(b'.')?; }
             self.visit(ctx, None, 0)?;
             self.next += 1;
         }
