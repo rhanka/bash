@@ -138,9 +138,10 @@ impl Split {
                 if let Some(write) = self.inputs.access() {
                     match write.poll(ctx, outcome.take())? {
                         VfsPoll::Pending(poll) => return Ok(poll),
-                        VfsPoll::Ready(Err(Code::NoSpace)) => return Err(fs_err::fail_of(Code::NoSpace)),
-                        VfsPoll::Ready(Err(code)) => return self.write_error(ctx, code),
-                        VfsPoll::Ready(Ok(_)) => {}
+                        VfsPoll::Ready(reply) => if let Err(code) = reply {
+                            if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
+                            return self.write_error(ctx, code);
+                        }
                     }
                     *self.inputs.access() = None;
                     if self.inputs.inputs().first().is_none_or(|i| self.offset == i.data.len()) {
