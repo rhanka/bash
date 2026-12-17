@@ -20,7 +20,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 
 enum Stage {
     Args, Pattern, Read, Copy, Inflate, Inspect, Compile, Walk, Project, Match, Map, Select,
-    Replace, Begin, Json, Show, Finish, Summary, Flush,
+    Rematch, Replace, Parts, Begin, Json, Show, Finish, Summary, Flush,
 }
 
 struct Search {
@@ -59,6 +59,10 @@ struct Search {
     continued: bool,
     replace: Replacement,
     rendered: KBytes,
+    pieces: KVec<KBytes>,
+    token: usize,
+    pending: Option<Span>,
+    staged: u64,
     selected: Option<u64>,
     count: u64,
     occurrences: u64,
@@ -81,6 +85,7 @@ fn start_rg(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         offset: 0, units: 0, events: Events::default(), totals: Stats::default(),
         whole: KVec::new_in(b), spans: KVec::new_in(b), first: 0, row_len: 0, continued: false,
         replace: Replacement::default(), rendered: KBytes::new_in(b),
+        pieces: KVec::new_in(b), token: 0, pending: None, staged: 0,
         hits: Matches::new(b), selected: None, count: 0, occurrences: 0,
         walk: Walk::new(ctx), path: KBytes::new_in(b), input: KBytes::new_in(b),
         lines: Lines::default(), out: KChunks::new_in(b), written: 0, hit: false,
@@ -91,6 +96,52 @@ fn start_rg(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 impl Search {
     fn skip(&self) -> Stage {
         if self.stdin { Stage::Summary } else { Stage::Walk }
+    }
+
+    // -o substitutes only explicit captures. The line replacement callback's
+    // extra offset and input arguments do not exist in this mode.
+    fn part(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let index = self.pieces.len();
+        if index == self.spans.len() {
+            self.stage = Stage::Show;
+            return Ok(());
+        }
+        let template = self.opts.value(self.opts.flags.replace.ok_or(Fail::Arguments)?);
+        let rest = template.get(self.token..).ok_or(Fail::Arguments)?;
+        let bytes = if let Some(s) = self.pending {
+            let end = s.end.min(s.start.saturating_add(BYTE_CHUNK));
+            self.pending = (end < s.end).then_some(Span { start: end, end: s.end });
+            self.input.get(s.start..end).ok_or(Fail::Input)?
+        } else if rest.is_empty() {
+            self.pieces.try_push(core::mem::replace(&mut self.rendered, KBytes::new_in(ctx.live_budget())))?;
+            self.token = 0;
+            return Ok(());
+        } else if self.opts.flags.multiline && rest.starts_with(b"$0") {
+            self.token += 2;
+            b"$&"
+        } else if !self.opts.flags.multiline && rest.first() == Some(&b'$')
+            && matches!(rest.get(1), Some(b'&' | b'0'..=b'9')) {
+            let mut group = 0usize;
+            self.token += 1;
+            if rest.get(1) == Some(&b'&') { self.token += 1; }
+            else {
+                for &d in rest.iter().skip(1).take(20).take_while(|b| b.is_ascii_digit()) {
+                    group = group.saturating_mul(10).saturating_add(usize::from(d - b'0'));
+                    self.token += 1;
+                }
+            }
+            self.pending = self.hits.capture(index, group)
+                .map(|s| Span { start: self.base + s.start, end: self.base + s.end });
+            return Ok(());
+        } else {
+            let n = 1 + rest.iter().skip(1).take(BYTE_CHUNK - 1).take_while(|&&b| b != b'$').count();
+            self.token += n;
+            rest.get(..n).ok_or(Fail::Arguments)?
+        };
+        self.staged = self.staged.saturating_add(bytes.len() as u64);
+        support::check_out_len(ctx, "rg", self.staged)?;
+        self.rendered.try_extend_from_slice(bytes)?;
+        Ok(())
     }
 
     fn gzip(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
@@ -358,12 +409,27 @@ impl CmdFrame for Search {
                                 self.end = self.end.max(self.base + last.end);
                             }
                         }
-                        if f.replace.is_some() && !f.multiline && !f.invert {
+                        if f.replace.is_some() && !f.invert && !f.quiet && !f.count && !f.count_matches {
                             self.replace = Replacement::default();
-                            self.stage = Stage::Replace;
+                            if f.only_matching && !f.passthru {
+                                self.staged = self.out.len();
+                                self.stage = Stage::Parts;
+                            } else if f.multiline {
+                                self.hits = Matches::new(ctx.live_budget());
+                                self.stage = Stage::Rematch;
+                            } else {
+                                self.stage = Stage::Replace;
+                            }
                         }
                     }
                 }
+                Stage::Rematch => {
+                    // Multiline selection spans the file, but replacement is applied to each row.
+                    let text = self.input.get(self.base..self.end).ok_or(Fail::Input)?;
+                    if !self.hits.poll(ctx, &mut self.matcher, text)? { return Ok(CmdPoll::Yield); }
+                    self.stage = Stage::Replace;
+                }
+                Stage::Parts => self.part(ctx)?,
                 Stage::Replace => {
                     let text = self.input.get(self.base..self.end).ok_or(Fail::Input)?;
                     let template = self.opts.value(self.opts.flags.replace.ok_or(Fail::Arguments)?);
@@ -395,10 +461,15 @@ impl CmdFrame for Search {
                     let line = Line { number: self.number, base: self.base,
                         text: self.input.get(self.base..self.end).ok_or(Fail::Input)?,
                         hit: self.selected, spans: &self.spans,
-                        rendered: if self.opts.flags.replace.is_some() && !self.opts.flags.multiline
-                            && !self.opts.flags.invert { core::slice::from_ref(&self.rendered) } else { &[] } };
+                        rendered: if !self.pieces.is_empty() { &self.pieces }
+                            else if self.opts.flags.replace.is_some() && !self.opts.flags.invert {
+                                core::slice::from_ref(&self.rendered)
+                            } else { &[] } };
                     match self.lines.poll_line(ctx, &mut self.out, &file, &line)? {
-                        CmdPoll::Done(_) => self.stage = Stage::Project,
+                        CmdPoll::Done(_) => {
+                            self.pieces.clear();
+                            self.stage = Stage::Project;
+                        }
                         pending => return Ok(pending),
                     }
                 }
