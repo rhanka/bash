@@ -183,14 +183,10 @@ impl Tok {
     }
 }
 
-/// The tokens that end a `try` group: it has no closing keyword, so the level around it takes over at
-/// the first of these, after the body and after the handler alike (§5.5).
-fn ends_try(kind: Tok) -> bool {
-    matches!(
-        kind,
-        Tok::Pipe | Tok::Comma | Tok::Close | Tok::BracketEnd | Tok::BraceEnd | Tok::Eof | Tok::Then
-            | Tok::Elif | Tok::Else | Tok::End
-    )
+/// The tokens that still extend the term a `try` body or handler holds: the selectors and `?` bind
+/// tighter than the group, so every other token ends it (§5.3, §5.5).
+fn extends_term(kind: Tok) -> bool {
+    matches!(kind, Tok::Dot | Tok::Bracket | Tok::Question)
 }
 
 /// The kind a bare word spells: one of the keywords of the boolean policy (§5.4), or an identifier.
@@ -935,20 +931,22 @@ impl<'a> Parser<'a> {
             let end = self.cur.end;
             let token = if end { Token { kind: Tok::Eof, ..self.cur } } else { self.cur };
             let ready = cur != NONE;
-            // A `try` group has no closing keyword: the level around it takes over here, and the token
-            // that ended it is read again at that level (§5.5).
-            if let Some(frame) = self.try_top().filter(|_| ends_try(token.kind)) {
-                if !ready {
-                    return Err(self.error(token, values));
+            // A `try` group has no closing keyword and takes one prefix term for its body and one for
+            // its handler, so the level around it takes over at the first token that cannot extend
+            // that term, and reads that token again (§5.5).
+            if let Some(frame) = self.try_top() {
+                let catches = frame.phase == 0 && token.kind == Tok::Catch;
+                // A call keeps the argument list that follows its name, so `(` extends its term too.
+                let extends = extends_term(token.kind) || (token.kind == Tok::Open && self.call_waiting(cur));
+                if ready && !catches && !extends {
+                    let (body, handler) = if frame.phase == 1 { (frame.base, cur) } else { (cur, NONE) };
+                    self.frames.pop();
+                    self.floor = frame.floor as usize;
+                    self.signs = frame.signs;
+                    cur = self.node(Node::Try { body, handler })?;
+                    (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+                    continue;
                 }
-                let done = self.section(true, pipe, left, cur, token, values)?;
-                let (body, handler) = if frame.phase == 1 { (frame.base, done) } else { (done, NONE) };
-                self.frames.pop();
-                self.floor = frame.floor as usize;
-                self.signs = frame.signs;
-                cur = self.node(Node::Try { body, handler })?;
-                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
-                continue;
             }
             // A term is final once the token cannot extend it; the signs this level read wrap it here.
             if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
@@ -1116,8 +1114,12 @@ impl<'a> Parser<'a> {
                         self.advance(values, meter)?;
                         continue;
                     }
-                    // A sign belongs to the term that follows it, so it is read before that term (§5.4).
+                    // A sign belongs to the term that follows it, so it is read before that term (§5.4);
+                    // the body and handler of a `try` start with a term, which a sign is not (§5.5).
                     Tok::Neg => {
+                        if self.try_top().is_some() {
+                            return Err(self.error(token, values));
+                        }
                         self.advance(values, meter)?;
                         if !self.cur.kind.starts_term() { return Err(self.error(self.cur, values)) }
                         self.signs = self.signs.saturating_add(1);
@@ -1192,13 +1194,16 @@ impl<'a> Parser<'a> {
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }
-                // `catch` keeps the body of the open `try` and opens its handler (§5.5).
+                // `catch` keeps the prefix term the open `try` parsed as its body and opens its
+                // handler (§5.5).
                 Tok::Catch if self.try_top().is_some_and(|f| f.phase == 0) => {
-                    let body = self.section(ready, pipe, left, cur, token, values)?;
-                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
-                        (slot.base, slot.phase) = (body, 1);
+                    if !ready {
+                        return Err(self.error(token, values));
                     }
-                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                        (slot.base, slot.phase) = (cur, 1);
+                    }
+                    cur = NONE;
                     self.advance(values, meter)?;
                 }
                 // `?` is the `try` of one filter: it keeps the body alone (§5.5).
