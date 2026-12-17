@@ -1,0 +1,57 @@
+{
+  "id": "l9c-hash/05-options-invalid",
+  "title": "unknown words name the whole word and land on standard error",
+  "files": {
+    "/a.txt": "abc\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum -x",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -z /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -tb /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -bc /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -- /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum --bogus",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum --tag /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum --status /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum --check=/a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -w /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "sha1sum -q",
+      "stdin": ""
+    },
+    {
+      "script": "sha256sum --quiet",
+      "stdin": ""
+    }
+  ]
+}
