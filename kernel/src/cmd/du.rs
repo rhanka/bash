@@ -1,9 +1,9 @@
 use super::{finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail,
             KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::io;
-use core::mem::ManuallyDrop;
 use crate::fs::{Code, Kind, Stat};
 use crate::{limits, mem::MemError};
+use core::mem::ManuallyDrop;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "du", kind: CommandKind::Standard, flags: &["-s", "-a", "-h", "-c", "--max-depth"], start,
@@ -52,26 +52,28 @@ impl Dir {
 }
 
 #[inline(never)]
-fn check(ctx: &CmdCtx<'_>, index: usize, n: u64) -> Result<(), MemError> {
+fn check(ctx: &CmdCtx<'_>, index: usize, n: u64) -> Result<(), Fail> {
     if n > ctx.limits().vals.get(index).copied().unwrap_or(0) {
-        return Err(MemError::Limit(limits::id_of_index(index)));
+        return Err(MemError::Limit(limits::id_of_index(index)).into());
     }
     Ok(())
 }
 
 impl Du {
     // A file adds to the current subtree, a completed directory to its parent.
+    #[inline(never)]
     fn fold(&mut self, ctx: &mut CmdCtx<'_>, size: u64, dir: bool) -> Result<(), Fail> {
         let sum = self.stack.last_mut().map_or(&mut self.total, |parent| &mut parent.sum);
         *sum = sum.saturating_add(size);
         let show = if dir { self.stack.len() as i64 <= self.depth } else { !self.summary };
         if show && (self.stack.is_empty() || (!self.summary && (dir || self.all))) {
-            self.emit(ctx, size)?;
+            Self::emit(ctx, &mut self.out, size, self.human, &self.label)?;
         }
         Ok(())
     }
 
     // VfsAccess normalizes the request independently of the displayed label.
+    #[inline(never)]
     fn visit(&mut self, ctx: &mut CmdCtx<'_>, kind: Option<Kind>, size: u64) -> Result<(), Fail> {
         let path = &self.label;
         io::charge_resolve(ctx, path)?;
@@ -85,7 +87,7 @@ impl Du {
 }
 
 struct Du {
-    stack: KVec<ManuallyDrop<Dir>>,
+    stack: KVec<Dir>,
     entries: u64,
     work: u64,
     args: KVec<KBytes>,
@@ -119,11 +121,11 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 }
 
 impl Du {
-    fn emit(&mut self, ctx: &mut CmdCtx<'_>, size: u64) -> Result<(), Fail> {
+    fn emit(ctx: &mut CmdCtx<'_>, out: &mut KChunks, size: u64, human: bool, label: &[u8]) -> Result<(), Fail> {
         let mut buf = [0; 20];
         let mut tail = [b'.', b'0', 0, b'\t'];
         let mut n = size;
-        if !self.human {
+        if !human {
             n = size.div_ceil(1024).max(1);
         } else if size >= 1024 {
             // At most six binary units. Round once on the original remainder.
@@ -137,10 +139,10 @@ impl Du {
         }
         let digits = support::fmt_u64(n, &mut buf);
         let suffix: &[u8] = if tail[2] == 0 { b"\t" } else { &tail };
-        let len = digits.len() + suffix.len() + self.label.len() + 1;
+        let len = digits.len() + suffix.len() + label.len() + 1;
         io::charge_path(ctx, len)?;
-        support::check_out_len(ctx, "du", self.out.len().saturating_add(len as u64))?;
-        for part in [digits, suffix, &self.label, b"\n"] { self.out.try_append(part)?; }
+        support::check_out_len(ctx, "du", out.len().saturating_add(len as u64))?;
+        for part in [digits, suffix, label, b"\n"] { out.try_append(part)?; }
         Ok(())
     }
 }
@@ -163,38 +165,38 @@ impl CmdFrame for Frame {
         du.label.release();
         du.errors.release();
         du.out.release();
-        for dir in &mut du.stack { dir.children.release(); }
         du.stack.release();
     }
 }
 
 impl Du {
+    #[inline(never)]
     fn run(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         while let Some(arg) = self.args.get(self.scan) {
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
             let w = arg.as_slice();
-            if self.literal || !w.starts_with(b"-") || w == b"-" {
-                // Move each operand to the consumed prefix, retaining argument order.
+            if self.literal || !matches!(w, [b'-', _, ..]) {
+                // Move operands into the consumed prefix, retaining argument order.
                 self.args.swap(self.roots, self.scan);
                 self.roots += 1;
-            } else if w == b"--" {
-                self.literal = true;
-            } else if let Some(rest) = w.strip_prefix(b"--max-depth") {
-                let value = match rest {
-                    [b'=', value @ ..] => value,
-                    [] => {
+            } else if let [b'-', b'-', long @ ..] = w {
+                if long.is_empty() {
+                    self.literal = true;
+                } else {
+                    let value = if long == b"max-depth" {
                         self.scan += 1;
                         let Some(value) = self.args.get(self.scan) else {
                             return support::usage_error(ctx, "du", b"option '--max-depth' requires an argument", 1);
                         };
                         value.as_slice()
-                    }
-                    _ => return support::unknown_option(ctx, "du", w),
-                };
-                self.depth = support::parse_js_int(value).unwrap_or(-1);
-            } else if w.starts_with(b"--") {
-                return support::unknown_option(ctx, "du", w);
+                    } else if let Some(value) = long.strip_prefix(b"max-depth=") {
+                        value
+                    } else {
+                        return support::unknown_option(ctx, "du", w);
+                    };
+                    self.depth = support::parse_js_int(value).unwrap_or(-1);
+                }
             } else if let Some(rest) = w.get(self.flag..) {
                 match rest.first() {
                     Some(b's') => self.summary = true,
@@ -225,11 +227,10 @@ impl Du {
                             check(ctx, limits::I_TRAVERSAL_DEPTH, self.stack.len() as u64 + 1)?;
                         }
                         if self.label.as_slice() == b"." { self.label.clear(); }
-                        self.stack.try_reserve(1)?;
-                        self.stack.try_push(ManuallyDrop::new(Dir {
+                        self.stack.try_push(Dir {
                             prefix: self.label.len(),
                             pending: children.len() / 2, built: 0, children, sum: 0,
-                        }))?;
+                        })?;
                     }
                     Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
                     other => {
@@ -239,8 +240,7 @@ impl Du {
             }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             if self.access.is_some() { continue; }
-            if let Some(frame) = self.stack.last_mut() {
-                let dir = &mut **frame;
+            if let Some(dir) = self.stack.last_mut() {
                 let height = dir.children.len().checked_ilog2().unwrap_or(0);
                 if let Some((name, meta)) = dir.children.get_mut(dir.built) {
                     // Charge for the name and the heap height before indexing.
@@ -268,7 +268,6 @@ impl Du {
                     self.label.try_extend_from_slice(bare(&name))?;
                     self.visit(ctx, Some(stat.kind), stat.size)?;
                 } else if let Some(done) = self.stack.pop() {
-                    let done = ManuallyDrop::into_inner(done);
                     self.label.truncate(done.prefix);
                     if done.prefix == 0 { self.label.try_push(b'.')?; }
                     self.fold(ctx, done.sum, true)?;
@@ -284,14 +283,15 @@ impl Du {
         }
         if self.count {
             self.count = false;
-            self.label.clear();
-            self.label.try_extend_from_slice(b"total")?;
-            self.emit(ctx, self.total)?;
+            Self::emit(ctx, &mut self.out, self.total, self.human, b"total")?;
         }
-        if !matches!(support::flush_chunks(ctx, &self.out, &mut self.written)?, CmdPoll::Done(_)) {
-            return Ok(CmdPoll::Yield);
+        let mut poll = support::flush_chunks(ctx, &self.out, &mut self.written)?;
+        if let CmdPoll::Done(code) = &mut poll {
+            if !self.errors.is_empty() {
+                support::write_stderr_parts(ctx, &[&self.errors])?;
+                *code = 1;
+            }
         }
-        if !self.errors.is_empty() { support::write_stderr_parts(ctx, &[&self.errors])?; }
-        Ok(CmdPoll::Done(i32::from(!self.errors.is_empty())))
+        Ok(poll)
     }
 }
