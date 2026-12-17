@@ -5,7 +5,7 @@ Implement the shared gzip input kernel from the committed L16a-1 spec and compar
 pinned zcat cases without exposing any shell commands.
 
 ## Scope / Guardrails
-Use the feat-l16a1-s1 worktree, worktree tmp/, pinned tools and make commit with hooks.
+Use the fix-220 worktree and its tmp/lane-clone on feat/l16a1-s1, pinned tools and make commit with hooks.
 No reference or adapter code, no external dependency or host imports.
 
 ## Branch Scope Boundaries
@@ -29,7 +29,12 @@ No exception. Conductor removes the scope file before merge.
 - [x] Implement bounded decoding and error propagation.
 - [x] Verify native, parity and unchanged shipped core.
 
-## Validation
+## PR #220 review follow-up
+Limit this fix to the decoder and its native tests. Check all bytes following a validated
+trailer, bound padding scans by fuel, and keep output staged until the full stream validates.
+Leave command registration and the oracle discrepancy after padding for S5 review.
+
+## Original validation
 
 Native tests passed in both configurations (1155 and 1201, one existing ignored sweep each).
 The decoder replayed all ten fixtures. All 105 Node tests passed. Both default builds shipped
