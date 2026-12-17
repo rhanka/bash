@@ -102,3 +102,83 @@ impl Sink<'_, '_> {
         self.put(bytes.get(start..).ok_or(Fail::Arguments)?)
     }
 }
+
+/// Half-open spans use the same byte coordinates as base. Text excludes LF.
+/// For a single line with line-relative spans, pass base = 0.
+#[derive(Clone, Copy)]
+pub struct Line<'a> {
+    pub text: &'a [u8],
+    pub number: u64,
+    pub base: usize,
+    pub absolute_offset: u64,
+    pub spans: &'a [Span],
+    pub continued: bool,
+}
+
+impl Line<'_> {
+    /// A crossing span belongs to its first line for -o. JSON reports only
+    /// complete line-local matches, even when the file counters include more.
+    fn local(&self) -> &[Span] {
+        match self.spans.split_last() {
+            Some((last, rest)) if last.end > self.base.saturating_add(self.text.len()) => rest,
+            _ => self.spans,
+        }
+    }
+}
+
+pub enum Next<'a> { Yield, Line(Line<'a>), Done }
+
+/// Single pass over a file and its ordered nonoverlapping R2 matches. No line
+/// index or per-line allocation. R4 can use unmatched rows for context.
+#[derive(Default)]
+pub struct Projection {
+    base: usize,
+    pos: usize,
+    number: u64,
+    units: u64,
+    offset: u64,
+    first: usize,
+    next: usize,
+}
+
+impl Projection {
+    pub fn poll<'a>(&mut self, ctx: &mut CmdCtx<'_>, input: &'a [u8], spans: &'a [Span])
+        -> Result<Next<'a>, Fail>
+    {
+        if spans.len() as u64 > ctx.limits().vals[I_ARRAY_ELEMENTS] { return Err(Fail::Elements); }
+        while !ctx.should_yield() {
+            ctx.charge_work(1)?;
+            if self.base >= input.len() { return Ok(Next::Done); }
+            let part = window(input.get(self.pos..).ok_or(Fail::Arguments)?);
+            let line = part.split(|&b| b == b'\n').next().ok_or(Fail::Arguments)?;
+            self.pos += line.len();
+            self.units += support::utf8::utf16_len(line);
+            if line.len() == part.len() && self.pos < input.len() { continue; }
+
+            let previous = self.next.checked_sub(1).and_then(|i| spans.get(i));
+            if let Some(span) = spans.get(self.next) {
+                if span.start > span.end || span.end > input.len()
+                    || previous.is_some_and(|p| p.end > span.start) { return Err(Fail::Arguments); }
+                if span.start <= self.pos {
+                    self.next += 1;
+                    continue;
+                }
+            }
+            self.number += 1;
+            let row = Line {
+                text: input.get(self.base..self.pos).ok_or(Fail::Arguments)?,
+                number: self.number, base: self.base, absolute_offset: self.offset,
+                spans: spans.get(self.first..self.next).ok_or(Fail::Arguments)?,
+                continued: self.first.checked_sub(1).and_then(|i| spans.get(i))
+                    .is_some_and(|p| p.end > self.base),
+            };
+            self.first = self.next;
+            self.pos += usize::from(self.pos < input.len());
+            self.base = self.pos;
+            self.offset = self.units + 1;
+            self.units = self.offset;
+            return Ok(Next::Line(row));
+        }
+        Ok(Next::Yield)
+    }
+}
