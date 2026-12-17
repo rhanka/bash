@@ -123,3 +123,143 @@ const LEVELS: [Policy; 9] = [
     Policy { probes: 1024, nice: MAX_MATCH, fast_insert: 0 },
     Policy { probes: 4096, nice: MAX_MATCH, fast_insert: 0 },
 ];
+
+#[derive(Clone, Copy, Default)]
+struct Match {
+    length: u16,
+    distance: u16,
+}
+
+struct Search {
+    candidate: Option<usize>,
+    compared: Option<u16>,
+    best: Match,
+    probes: u16,
+    limit: u16,
+}
+
+impl Search {
+    fn step(&mut self, window: &Window, input: &[u8], at: usize, nice: u16) {
+        let Some(candidate) = self.candidate else { return };
+        let Some(compared) = self.compared else {
+            self.probes -= 1;
+            self.compared = Some(0);
+            return;
+        };
+        let offset = usize::from(compared);
+        let equal = input.get(at + offset) == input.get(candidate + offset);
+        let length = compared + u16::from(equal);
+        if equal && length < self.limit {
+            self.compared = Some(length);
+            return;
+        }
+        // The chain visits nearer candidates first, so keep the first tie.
+        if length >= 3 && length > self.best.length {
+            self.best = Match { length, distance: (at - candidate) as u16 };
+        }
+        self.candidate = if self.probes == 0 || length >= nice.min(self.limit) {
+            None
+        } else {
+            window.previous(at, candidate)
+        };
+        self.compared = None;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Error {
+    InvalidLevel,
+    InvalidBlock,
+    Memory(MemError),
+}
+
+impl From<MemError> for Error {
+    fn from(error: MemError) -> Self {
+        Self::Memory(error)
+    }
+}
+
+pub(crate) struct Matcher {
+    window: Window,
+    policy: Policy,
+    tokens: KVec<Token>,
+    histogram: Histogram,
+    cursor: usize,
+    end: usize,
+    skip_until: usize,
+    search: Option<Search>,
+    pending: Option<Match>,
+}
+
+impl Matcher {
+    pub(crate) fn new(level: u8, budget: &Budget) -> Result<Self, Error> {
+        let index = level.checked_sub(1).ok_or(Error::InvalidLevel)?;
+        let policy = *LEVELS.get(usize::from(index)).ok_or(Error::InvalidLevel)?;
+        Ok(Self {
+            window: Window::new(budget)?,
+            policy,
+            tokens: KVec::new_in(budget),
+            histogram: Histogram::empty_block(),
+            cursor: 0,
+            end: 0,
+            skip_until: 0,
+            search: None,
+            pending: None,
+        })
+    }
+
+    /// Start the next contiguous block with an exclusive end offset.
+    /// Reserve the worst case before polling so emission cannot resize the buffer.
+    pub(crate) fn start_block(&mut self, end: usize) -> Result<(), Error> {
+        if self.cursor != self.end || end < self.cursor || end - self.cursor > u16::MAX as usize {
+            return Err(Error::InvalidBlock);
+        }
+        self.tokens.try_reserve_exact((end - self.cursor).saturating_sub(self.tokens.len()))?;
+        self.tokens.clear();
+        self.histogram = Histogram::empty_block();
+        self.end = end;
+        Ok(())
+    }
+
+    pub(crate) fn block(&self) -> Option<(&[Token], &Histogram)> {
+        (self.cursor == self.end).then_some((self.tokens.as_slice(), &self.histogram))
+    }
+
+    /// Resume against the same immutable input. A false result requests more fuel.
+    /// The caller can cancel by dropping the matcher, releasing its charged storage.
+    pub(crate) fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool, Error> {
+        if self.end > input.len() {
+            return Err(Error::InvalidBlock);
+        }
+        if self.cursor == self.end {
+            return Ok(true);
+        }
+        if !self.window.initialize(fuel)? {
+            return Ok(false);
+        }
+        while self.cursor < self.end && *fuel > 0 {
+            *fuel -= 1;
+            if self.cursor < self.skip_until {
+                self.window.insert(input, self.cursor);
+                self.cursor += 1;
+            } else if let Some(search) = &mut self.search {
+                search.step(&self.window, input, self.cursor, self.policy.nice);
+                if search.candidate.is_none() {
+                    let best = search.best;
+                    self.finish_search(input, best)?;
+                }
+            } else {
+                let limit = (self.end - self.cursor).min(usize::from(MAX_MATCH)) as u16;
+                let previous = self.window.insert(input, self.cursor);
+                self.search = Some(Search {
+                    candidate: previous.filter(|_| limit >= 3),
+                    compared: None,
+                    best: Match::default(),
+                    probes: self.policy.probes,
+                    limit,
+                });
+            }
+        }
+        Ok(self.cursor == self.end)
+    }
+}
