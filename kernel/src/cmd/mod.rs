@@ -749,7 +749,8 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 382);
+        let flag_count: usize = ALL_COMMANDS.iter().map(|spec| spec.flags.len()).sum();
+        assert_eq!(COVERAGE_FEATURES.len(), 181 + flag_count + 1);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
