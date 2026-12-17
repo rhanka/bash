@@ -2,7 +2,8 @@
 //! should_yield between polls and charges spent fuel even on terminal errors.
 //! Drop the cursor to cancel. Never hold a source borrow across suspension.
 use super::tar_header::{self as wire, Extensions, Header, BLOCK, END};
-use crate::mem::Budget;
+use super::tar_args::{Options, Selection};
+use crate::mem::{Budget, KBytes, MemError};
 use core::ops::Range;
 
 #[derive(PartialEq, Eq)]
@@ -24,6 +25,7 @@ pub struct Member {
     /// Unpadded payload and complete wire record (including extensions).
     pub data: Range<usize>,
     pub record: Range<usize>,
+    stripped: Option<KBytes>,
     uid: u32,
     gid: u32,
 }
@@ -111,9 +113,123 @@ impl Cursor {
             let record = self.start..self.pos;
             self.start = self.pos;
             return Ok(Step::Member(Member {
-                header: h, data, record, uid: owner(&block[108..116]), gid: owner(&block[116..124]),
+                header: h, data, record, stripped: None,
+                uid: owner(&block[108..116]), gid: owner(&block[116..124]),
             }));
         }
         Ok(Step::Yield)
+    }
+}
+
+impl From<MemError> for Error {
+    fn from(e: MemError) -> Self { wire::Error::Memory(e).into() }
+}
+
+impl Member {
+    pub fn name(&self) -> &[u8] {
+        self.stripped.as_deref().unwrap_or(&self.header.name)
+    }
+
+    // Names are bounded by A6's NAME_MAX. With --strip, ignore empty
+    // components, including a trailing directory slash.
+    fn strip(&mut self, mut count: u64) -> Result<bool, Error> {
+        if count == 0 { return Ok(true); }
+        let path = &self.header.name;
+        let mut out = KBytes::new_in(path.budget());
+        for part in path.split(|&c| c == b'/').filter(|p| !p.is_empty()) {
+            if count > 0 {
+                count -= 1;
+                continue;
+            }
+            if !out.is_empty() { out.try_push(b'/')?; }
+            out.try_extend_from_slice(part)?;
+        }
+        if out.is_empty() { return Ok(false); }
+        self.stripped = Some(out);
+        Ok(true)
+    }
+}
+
+/// A8 and A13 keep this state while reading with a fixed set of options.
+pub struct Reader {
+    cursor: Cursor,
+    pending: Option<(Member, Selection)>,
+}
+
+impl Reader {
+    pub fn new(cursor: Cursor) -> Self { Self { cursor, pending: None } }
+
+    pub fn next(&mut self, source: &[u8], opts: &Options, fuel: &mut u64) -> Result<Step, Error> {
+        while *fuel != 0 {
+            if let Some((member, mut selection)) = self.pending.take() {
+                match selection.poll(opts, member.name(), fuel) {
+                    Some(true) => return Ok(Step::Member(member)),
+                    Some(false) => continue,
+                    None => {
+                        self.pending = Some((member, selection));
+                        return Ok(Step::Yield);
+                    }
+                }
+            }
+            let step = self.cursor.next(source, fuel)?;
+            let Step::Member(mut member) = step else { return Ok(step); };
+            if member.strip(opts.strip)? {
+                self.pending = Some((member, Selection::default()));
+            }
+        }
+        Ok(Step::Yield)
+    }
+}
+
+impl Member {
+    /// Produce a single bounded stdout line. Pass the remaining output cap.
+    /// A13 checks should_yield and charges a work unit before each line.
+    pub fn listing(&self, verbose: bool, remaining: u64) -> Result<KBytes, Error> {
+        use crate::cmd::support::{fmt_u64, mode_fmt::mode_string};
+        use crate::format::{format_strftime, FormatLimitKind};
+        use crate::fs::Kind;
+
+        let h = &self.header;
+        let budget = h.name.budget();
+        let name = self.name();
+        let mut length = name.len() + 1;
+        let show_link = verbose && h.kind == b'2';
+        if show_link { length += 4 + h.link.len(); }
+        let (mut u, mut g, mut s) = ([0; 20], [0; 20], [0; 20]);
+        let uid = fmt_u64(self.uid.into(), &mut u);
+        let gid = fmt_u64(self.gid.into(), &mut g);
+        let size = fmt_u64(h.size, &mut s);
+        // Mode, owner (left aligned), size (right aligned), UTC timestamp.
+        let owner_width = 10.max(uid.len() + 1 + gid.len());
+        let size_width = 8.max(size.len());
+        if verbose { length += 11 + owner_width + 1 + size_width + 14; }
+        if length as u64 > remaining { return Err(Error::Output); }
+        let mut out = KBytes::with_capacity_in(length, budget)?;
+        if verbose {
+            let mut mode = [0; 10];
+            let kind = if h.kind == b'5' { Kind::Dir } else { Kind::File };
+            mode_string(kind, h.mode, &mut mode);
+            out.try_extend_from_slice(&mode)?;
+            out.try_push(b' ')?;
+            out.try_extend_from_slice(uid)?;
+            out.try_push(b'/')?;
+            out.try_extend_from_slice(gid)?;
+            out.try_resize(12 + owner_width + size_width - size.len(), b' ')?;
+            out.try_extend_from_slice(size)?;
+            let time = i64::try_from(h.mtime).map_err(|_| INVALID)?;
+            let stamp = format_strftime(b" %b %e %H:%M ", time, None, 16, 14, budget, &mut |_| Ok(()))
+                .map_err(|e| match e {
+                    FormatLimitKind::Mem(m) => Error::from(m),
+                    _ => INVALID,
+                })?;
+            out.try_extend_from_slice(&stamp)?;
+        }
+        out.try_extend_from_slice(name)?;
+        if show_link {
+            out.try_extend_from_slice(b" -> ")?;
+            out.try_extend_from_slice(&h.link)?;
+        }
+        out.try_push(b'\n')?;
+        Ok(out)
     }
 }
