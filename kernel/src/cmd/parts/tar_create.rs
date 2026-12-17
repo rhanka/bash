@@ -235,17 +235,14 @@ impl Children {
 }
 
 fn member(b: &Budget, parent: &[u8], word: &[u8]) -> Result<KBytes, Error> {
-    if parent.len().saturating_add(word.len()) > NAME_MAX
-        || word.is_empty() || word.starts_with(b"/")
-        || word.iter().any(|c| matches!(c, 0 | b'\\' | b':'))
-        || word.split(|&c| c == b'/').any(|part| part == b"..")
-        || (!parent.is_empty() && (word == b"." || word.contains(&b'/')))
+    // Keep root operands verbatim. A directory listing must supply a single child.
+    if parent.len().saturating_add(word.len()) > NAME_MAX || word.is_empty() || word.contains(&0)
+        || (!parent.is_empty() && (matches!(word, b"." | b"..") || word.contains(&b'/')))
     {
         return Err(Code::Invalid.into());
     }
     let mut name = bytes_in(parent, b)?;
     name.try_extend_from_slice(word)?;
-    while name.last() == Some(&b'/') { name.pop(); }
     Ok(name)
 }
 
@@ -316,6 +313,7 @@ impl Create {
 
     fn header(&mut self, ctx: &mut CmdCtx<'_>, st: Stat, verbose: bool) -> Result<(), Error> {
         let dir = st.kind == Kind::Dir;
+        let trailing = dir && self.name.ends_with(b"/");
         if dir {
             if self.stack.len() as u64 >= ctx.limits().vals[I_TRAVERSAL_DEPTH] {
                 return Err(limit(I_TRAVERSAL_DEPTH));
@@ -327,7 +325,7 @@ impl Create {
                 return Err(Code::LinkLoop.into());
             }
             if self.name.len() == NAME_MAX { return Err(Code::TooLarge.into()); }
-            self.name.try_push(b'/')?;
+            if !trailing { self.name.try_push(b'/')?; }
         } else if st.kind != Kind::File {
             return Err(Code::Unsupported.into());
         } else if ctx.vfs().resolve_host_mount(&self.path).is_none() {
@@ -339,7 +337,7 @@ impl Create {
             checked_path(&real)?;
         }
         let b = ctx.live_budget();
-        let h = Header {
+        let mut h = Header {
             name: core::mem::replace(&mut self.name, KBytes::new_in(b)),
             kind: if dir { b'5' } else { b'0' },
             size: if dir { 0 } else { st.size },
@@ -350,6 +348,8 @@ impl Create {
         ctx.charge_work(work)?;
         ctx.fiber.burn_ticks(work);
         self.archive.begin(&h)?;
+        // Verbose names and child prefixes always add a slash to the source word.
+        if trailing { h.name.try_push(b'/')?; }
         if verbose { crate::cmd::support::write_stderr_parts(ctx, &[&h.name, b"\n"])?; }
         if dir {
             let children = match Children::open(ctx, &self.path, st.dev)? {
@@ -546,6 +546,33 @@ mod tests {
     }
 
     #[test]
+    fn source_spelling_is_independent_of_vfs_resolution() -> TRes {
+        let mut f = fiber_with(0, &[], |v| {
+            wf(v, b"/d/a", b"A")?;
+            wf(v, b"/d/sub/f", b"F")?;
+            wf(v, b"/odd/a:b", b"C")?;
+            wf(v, b"/odd/a\\b", b"B")
+        })?;
+        let data = run(&mut f, &["-cf", "t", "/d", "/d/a", "d/sub/../a", "odd"], 0)?;
+        inspect(&f, &data, b"/d/\n/d/a\n/d/sub/\n/d/sub/f\n/d/a\nd/sub/../a\nodd/\nodd/a:b\nodd/a\\b\n",
+            b"AFAACB")?;
+        let mut f = fiber_with(0, &[], source)?;
+        let data = run(&mut f, &["-cf", "t", "-C", "d", "../d"], 0)?;
+        inspect(&f, &data, b"../d/\n../d/f\n", b"safe")
+    }
+
+    #[test]
+    fn trailing_slash_is_kept_before_joining_children() -> TRes {
+        let mut f = fiber_with(0, &[], |v| {
+            wf(v, b"/d/a", b"A")?;
+            wf(v, b"/d/sub/f", b"F")
+        })?;
+        let data = run(&mut f, &["-cvf", "t", "d/"], 0)?;
+        inspect(&f, &data, b"d/\nd//a\nd//sub/\nd//sub/f\n", b"AF")?;
+        chk(output(&mut f, true) == b"d//\nd//a\nd//sub/\nd//sub/f\n", "verbose prefix")
+    }
+
+    #[test]
     fn ordered_lists_filter_and_prune_before_stat() -> TRes {
         let mut f = fiber_with(0, &[], |v| {
             wf(v, b"/names", b"# files\n x \r\nd\n")?;
@@ -569,14 +596,12 @@ mod tests {
         run(&mut f, &["-cf", "t", "missing"], 2)?;
         chk(output(&mut f, true) == b"tar: missing: ENOENT: no such file or directory, stat '/missing'\n",
             "missing source diagnostic")?;
-        for path in ["d", "../d", "/d", "d/../d", "D:dir", "a\\b"] {
-            let mut f = fiber_with(0, &[], |v| {
-                source(v)?;
-                v.op(Op::Symlink { source: b".", target: b"/d/loop" })?;
-                Ok(())
-            })?;
-            run(&mut f, &["-cPf", "t", path], 2)?;
-        }
+        let mut f = fiber_with(0, &[], |v| {
+            source(v)?;
+            v.op(Op::Symlink { source: b".", target: b"/d/loop" })?;
+            Ok(())
+        })?;
+        run(&mut f, &["-cPf", "t", "d"], 2)?;
         let mut f = fiber_with(0, &[], |v| {
             wf(v, b"/dev/target", b"data")?;
             v.op(Op::Symlink { source: b"/dev/target", target: b"/alias" })?;
