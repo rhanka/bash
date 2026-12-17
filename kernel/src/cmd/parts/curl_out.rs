@@ -123,6 +123,8 @@ pub struct Finish {
     remote: Option<(usize, usize)>,
     format: Option<Value>,
     write: Option<VfsAccess>,
+    flush: bool,
+    append: bool,
     // Line and byte cursors reset between header destinations.
     line: usize,
     pos: usize,
@@ -141,7 +143,7 @@ impl Finish {
         let stage = if head.exit == 0 { Stage::Select } else { Stage::Error };
         Ok(Self {
             opts, head, body, stage, dump: None, file: None, remote: None, format: None,
-            write: None, line: 0, pos: 0, sorted: 2, offset: 0,
+            write: None, flush: false, append: false, line: 0, pos: 0, sorted: 2, offset: 0,
         })
     }
 
@@ -235,5 +237,124 @@ impl Finish {
         };
         self.pos += used;
         ctx.stdout(bytes)
+    }
+}
+
+impl Finish {
+    fn open(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        if self.write.is_some() { return Ok(()); }
+        let path = if self.stage == Stage::Dump {
+            self.dump.map(|v| self.opts.value(v))
+        } else if let Some((a, b)) = self.remote {
+            let name = self.opts.url.get(a..b).ok_or(Fail::Work)?;
+            Some(if name.is_empty() { b"index.html".as_slice() } else { name })
+        } else {
+            self.file.map(|v| self.opts.value(v))
+        };
+        if let Some(path) = path.filter(|&p| p != b"-") {
+            ctx.charge_work(1 + path.len() as u64 / BYTE_CHUNK as u64)?;
+            let op = VfsAccess::write_all(ctx, path, b"", self.append, false, Some(0o644), None)?;
+            if ctx.vfs().resolve_host_mount(&op.a).is_some_and(|(_, p)|
+                p.len() >= crate::cmd::VFS_CHUNK - crate::cmd::HOST_REQ_FIXED) {
+                return Err(Fail::StringLength);
+            }
+            self.write = Some(op);
+        }
+        Ok(())
+    }
+
+    fn output(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let verbose = self.stage == Stage::Verbose;
+        let next = match self.stage {
+            Stage::Verbose => Stage::Dump,
+            Stage::Dump => Stage::Include,
+            Stage::Include => Stage::Body,
+            _ => Stage::Format,
+        };
+        let enabled = match self.stage {
+            Stage::Verbose => self.opts.verbose && !self.opts.silent,
+            Stage::Dump => self.dump.is_some(),
+            Stage::Include => self.opts.head || self.opts.include,
+            _ => !self.opts.head,
+        };
+        if enabled {
+            if !verbose { self.open(ctx)?; }
+            let mut buf = [0; BYTE_CHUNK];
+            let (bytes, done) = if self.stage == Stage::Body {
+                let n = self.body.read_at(self.offset, &mut buf);
+                self.offset += n as u64;
+                (buf.get(..n).ok_or(Fail::Work)?, self.offset == self.body.len())
+            } else {
+                let line = if let Some(&(a, _, end)) = self.head.lines.get(self.line) {
+                    self.head.bytes.get(a..end).ok_or(Fail::Work)?
+                } else { b"\r\n".as_slice() };
+                if verbose && self.pos == 0 { ctx.stderr(b"< ")?; }
+                let part = chunk(line, self.pos)?;
+                self.pos += part.len();
+                if self.pos == line.len() { self.line += 1; self.pos = 0; }
+                (part, self.line > self.head.lines.len())
+            };
+            if let Some(op) = &mut self.write {
+                op.data.try_extend_from_slice(bytes)?;
+                // Bound each local write and retain the operation across host suspension.
+                if op.data.len() >= 64 * 1024 { self.flush = true; self.append = true; }
+            } else if verbose {
+                ctx.stderr(bytes)?;
+            } else {
+                ctx.stdout(bytes)?;
+            }
+            if !done { return Ok(()); }
+        }
+        if next != Stage::Body {
+            self.flush = self.write.is_some();
+            self.append = false;
+        }
+        self.advance(next);
+        Ok(())
+    }
+}
+
+impl CmdFrame for Finish {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            // Consume a borrowed reply before any yield, even with exhausted fuel.
+            if self.flush {
+                let op = self.write.as_mut().ok_or(Fail::Work)?;
+                match op.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(poll),
+                    VfsPoll::Ready(Err(Code::NoSpace)) => return Err(fs_err::fail_of(Code::NoSpace)),
+                    VfsPoll::Ready(Err(code)) => {
+                        if self.opts.diagnostics() { fs_err::diag(ctx, "curl", "write", &op.a, code)?; }
+                        return Ok(CmdPoll::Done(1));
+                    }
+                    VfsPoll::Ready(Ok(_)) => { self.write = None; self.flush = false; }
+                }
+            }
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            match self.stage {
+                Stage::Select => self.select(),
+                Stage::Name => self.name()?,
+                Stage::Sort => self.order()?,
+                Stage::Error => {
+                    let part = chunk(&self.head.bytes, self.pos)?;
+                    ctx.stderr(part)?;
+                    self.pos += part.len();
+                    if self.pos == self.head.bytes.len() { return Ok(CmdPoll::Done(self.head.exit)); }
+                }
+                Stage::Verbose | Stage::Dump | Stage::Include | Stage::Body => self.output(ctx)?,
+                Stage::Format => self.write_out(ctx)?,
+                Stage::Url => {
+                    let part = chunk(&self.head.url, self.line)?;
+                    ctx.stdout(part)?;
+                    self.line += part.len();
+                    if self.line == self.head.url.len() {
+                        self.line = 0;
+                        self.stage = Stage::Format;
+                    }
+                }
+                Stage::Done => return Ok(CmdPoll::Done(0)),
+            }
+        }
     }
 }
