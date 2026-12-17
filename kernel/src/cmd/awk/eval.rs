@@ -6,7 +6,7 @@ use super::{
     VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS, VAR_RLENGTH, VAR_RSTART,
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
-use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_OUTPUT_SIZE, I_STRING_LENGTH};
+use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_INPUT_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
@@ -21,6 +21,9 @@ pub(crate) trait Runner {
     /// True when the host slice is spent and execution must suspend at the next
     /// statement-machine checkpoint. The default runner never suspends.
     fn poll_yield(&mut self) -> bool { false }
+    /// Synchronous metered read for a first file open while a user call is active
+    /// (evaluation cannot suspend there): `Ok(Some)` loaded, `Ok(None)` open failed.
+    fn read_file_sync(&mut self, _path: &[u8], _max: u64, _cap: u64) -> Result<Option<KChunks>, Fail> { Ok(None) }
 }
 
 #[derive(Clone, Copy)]
@@ -217,6 +220,8 @@ enum Task {
 
 #[derive(Clone, Copy)]
 struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, val: Val }
+/// One cached explicit-file cursor: normalized path, captured bytes, byte position.
+struct Cursor { norm: KBytes, chunks: KChunks, pos: u64 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sig { None, Break, Continue, Return }
 
@@ -241,13 +246,14 @@ const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for
 enum Cov { ExprStmt, Print, Prtf, If, While, DoWhile, For, ForIn, Break, Del = 14, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple, Call, Getline }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_depth: u64, pub max_fd: u64 }
-impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX, max_depth: u64::MAX, max_fd: u64::MAX } } }
+pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_depth: u64, pub max_fd: u64, pub max_input: u64 }
+impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX, max_depth: u64::MAX, max_fd: u64::MAX, max_input: u64::MAX } } }
 impl RunLimits {
     pub(crate) fn from_limits(lim: &Resolved) -> Self {
         Self {
             max_iters: lim.vals[7], max_elems: lim.vals[I_ARRAY_ELEMENTS], max_str: lim.vals[I_STRING_LENGTH],
             max_out: lim.vals[I_OUTPUT_SIZE], max_depth: lim.vals[I_CALL_DEPTH], max_fd: lim.vals[I_FILE_DESC],
+            max_input: lim.vals[I_INPUT_BYTES],
         }
     }
 }
@@ -313,6 +319,10 @@ pub(crate) struct State {
     main_pos: u64,
     main_on: bool,
     gl_raw: KBytes,
+    cursors: KVec<Cursor>,
+    gl_norm: KBytes,
+    open_failed: bool,
+    rem_input: u64,
 }
 
 fn cached_regex<'a>(
@@ -419,6 +429,7 @@ impl State {
             ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, targets: KVec::new_in(budget),
             wq: KVec::new_in(budget), wbuf: KBytes::new_in(budget),
             main_src: KChunks::new_in(budget), main_pos: 0, main_on: false, gl_raw: KBytes::new_in(budget),
+            cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), open_failed: false, rem_input: u64::MAX,
         }
     }
     pub(crate) fn release(&mut self) {
@@ -442,7 +453,8 @@ impl State {
         while let Some(mut t) = self.targets.pop() { rel_bytes(&mut t); core::mem::forget(t); }
         self.targets.shrink_to_fit();
         self.main_src.clear(); self.main_on = false; self.main_pos = 0;
-        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg, &mut self.wbuf, &mut self.gl_raw] {
+        self.clear_cursors();
+        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg, &mut self.wbuf, &mut self.gl_raw, &mut self.gl_norm] {
             rel_bytes(b);
         }
     }
@@ -475,6 +487,7 @@ impl State {
         for t in self.targets.as_mut_slice() { t.clear(); }
         self.targets.clear(); self.wq.clear(); self.wbuf.clear();
         self.main_src.clear(); self.main_pos = 0; self.main_on = false; self.gl_raw.clear();
+        self.clear_cursors(); self.gl_norm.clear(); self.open_failed = false; self.rem_input = limits.max_input;
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
         let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
         for i in 0..prog.var_count as usize {
@@ -767,6 +780,24 @@ impl State {
         if !self.main_on { return Ok(-1.0); }
         if !next_line(&self.main_src, &mut self.main_pos, &mut self.gl_raw, runner)? { return Ok(0.0); }
         self.apply_getline_record(dest, prog, runner, vals)
+    }
+    fn clear_cursors(&mut self) {
+        while let Some(mut c) = self.cursors.pop() { rel_bytes(&mut c.norm); c.chunks.release(); core::mem::forget(c); }
+    }
+    fn cursor_ix(&self, norm: &[u8]) -> Option<usize> {
+        self.cursors.iter().position(|c| c.norm.as_slice() == norm)
+    }
+    /// Caches one opened file under its normalized path, stripping a leading BOM.
+    pub(crate) fn install_cursor(&mut self, norm: &[u8], mut chunks: KChunks) -> Res<()> {
+        let mut bom = [0u8; 3];
+        if chunks.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { chunks.drain_front(3, |_| {}); }
+        let mut key = KBytes::new_in(&self.budget);
+        key.try_extend_from_slice(norm).map_err(Fail::Mem)?;
+        self.cursors.try_push(Cursor { norm: key, chunks, pos: 0 }).map_err(Fail::Mem)
+    }
+    fn cursor_next(&mut self, ix: usize, runner: &mut dyn Runner) -> Res<bool> {
+        let c = &mut self.cursors[ix];
+        next_line(&c.chunks, &mut c.pos, &mut self.gl_raw, runner)
     }
     /// Delivers the record in `gl_raw`: `$0` plus fields for a bare getline, else the variable.
     fn apply_getline_record(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>) -> Res<f64> {
@@ -1615,6 +1646,38 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
     Ok(out)
 }
 
+/// Serves one file `getline` for the normalized path in `gl_norm`: a cached cursor first,
+/// then the failed-open marker, then a first open charged to the shared input budget.
+fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, dest: u32) -> ERes<f64> {
+    if let Some(ix) = st.st.cursor_ix(st.st.gl_norm.as_slice()) {
+        let r = st.st.cursor_next(ix, &mut *st.runner);
+        if !st.res(r)? { return Ok(0.0); }
+        let r = st.st.apply_getline_record(dest, st.prog, &mut *st.runner, vals);
+        return st.res(r);
+    }
+    if st.st.open_failed { st.st.open_failed = false; return Ok(-1.0); }
+    if st.st.cursors.len() as u64 >= st.st.limits.max_fd {
+        return Err(st.set_fail(super::cmd_limit(st.budget, b"file cursor", st.st.limits.max_fd, "maxFileDescriptors")));
+    }
+    let (max, cap) = (st.st.rem_input, st.st.limits.max_input);
+    let r = st.runner.read_file_sync(st.st.gl_norm.as_slice(), max, cap);
+    match st.res(r)? {
+        None => Ok(-1.0),
+        Some(chunks) => {
+            st.st.rem_input = st.st.rem_input.saturating_sub(chunks.len());
+            let norm = core::mem::replace(&mut st.st.gl_norm, KBytes::new_in(st.budget));
+            let r = st.st.install_cursor(norm.as_slice(), chunks);
+            st.st.gl_norm = norm;
+            st.res(r)?;
+            let ix = st.st.cursors.len() - 1;
+            let r = st.st.cursor_next(ix, &mut *st.runner);
+            if !st.res(r)? { return Ok(0.0); }
+            let r = st.st.apply_getline_record(dest, st.prog, &mut *st.runner, vals);
+            st.res(r)
+        }
+    }
+}
+
 #[inline(never)]
 fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()> {
     let budget = st.budget;
@@ -1663,7 +1726,6 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
             let (new_v, ret_v) = inc_step(&st.st, st.prog, old_v, is_inc, is_post); st.st.drop_val(old_v);
             let r = st.st.arr_set_tmp(vid, new_v); st.res(r)?; st.push_v(vals, ret_v)
         }
-        Task::GetlineSrc(_dest) => { let v = st.pop_v(vals)?; st.st.drop_val(v); st.push_v(vals, Val::Num(-1.0)) }
         Task::MatchLit(op, rid) => { st.hit(Cov::Regex as u8)?; pop_key(st, vals)?; let hit = st.match_lit(rid, true)?; st.push_bool(vals, if matches!(op, BinOp::NotMatch) { !hit } else { hit }) }
         Task::AssignFieldVal(op) => {
             let (rhs, idx) = (st.pop_v(vals)?, st.pop_num(vals)?); let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
@@ -1711,6 +1773,17 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, roo
             Task::AssignFieldIdx(op, rhs) => { let idx = st.pop_num(vals)?; st.push_v(vals, Val::Num(idx))?; st.push_eval(tasks, Task::AssignFieldVal(op), rhs)?; }
             Task::AssignArrRhs(op, vid, idx_e) => st.push_eval(tasks, Task::AssignArrApply(op, vid), idx_e)?,
             Task::TupleKeep(c) => { let l = st.pop_v(vals)?; for _ in 1..c { let v = st.pop_v(vals)?; st.st.drop_val(v); } st.push_v(vals, l)?; }
+            Task::GetlineSrc(dest) => {
+                let v = st.pop_v(vals)?;
+                let r = path_bytes(&mut st.st, st.prog, v);
+                st.st.drop_val(v);
+                let p = st.res(r)?;
+                let r = st.runner.norm(p.as_slice(), &mut st.st.gl_norm);
+                st.res(r)?;
+                st.st.open_failed = false;
+                let rc = proceed_file(st, vals, dest)?;
+                st.push_v(vals, Val::Num(rc))?;
+            }
             _ => eval_task_slow(st, vals, task)?,
         }
     }
@@ -1854,6 +1927,26 @@ fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, li
     push_out(out, formatted.as_slice(), lim.max_out)
 }
 
+/// Native-entry runner: explicit files resolve against the preloaded sources.
+struct SrcRunner<'a> { sources: &'a [(&'a [u8], &'a [u8])], budget: Budget }
+impl Runner for SrcRunner<'_> {
+    fn work(&mut self, _: u64) -> Res<()> { Ok(()) }
+    fn cov(&mut self, _: &str) -> Res<()> { Ok(()) }
+    fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Res<()> {
+        out.clear(); out.try_extend_from_slice(path).map_err(Fail::Mem)
+    }
+    fn read_file_sync(&mut self, path: &[u8], _max: u64, _cap: u64) -> Result<Option<KChunks>, Fail> {
+        match self.sources.iter().find(|(n, _)| *n == path) {
+            Some((_, data)) => {
+                let mut chunks = KChunks::new_in(&self.budget);
+                chunks.try_append(data).map_err(Fail::Mem)?;
+                Ok(Some(chunks))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
 struct NoopRunner;
 impl Runner for NoopRunner {
     fn work(&mut self, _: u64) -> Res<()> { Ok(()) }
@@ -1869,7 +1962,7 @@ pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])
         for &(n, _) in sources { args.try_push(bytes_in(n, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?; }
     }
     let env = Env::new_in(budget);
-    let (mut st, mut noop) = (State::idle(budget), NoopRunner);
+    let (mut st, mut noop) = (State::idle(budget), SrcRunner { sources, budget: budget.clone() });
     st.init(prog, args.as_slice(), &env, RunLimits::default())?;
     while matches!(st.run_blocks(prog, prog.begins.as_slice(), &mut noop, false)?, RunOut::Yield) {}
     if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
