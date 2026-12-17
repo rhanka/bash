@@ -11,7 +11,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 
 const HELP: &str = "split - split a file into pieces\n\nUsage: split [OPTION]... [FILE [PREFIX]]\n\nDescription:\n  Output pieces of FILE to PREFIXaa, PREFIXab, ...; default size is 1000 lines, and default PREFIX is 'x'.\n\nOptions:\n  -l N         Put N lines per output file\n  -b SIZE      Put SIZE bytes per output file (K, M, G suffixes)\n  -n CHUNKS    Split into CHUNKS equal-sized files\n  -d           Use numeric suffixes (00, 01, ...) instead of alphabetic\n  -a LENGTH    Use suffixes of length LENGTH (default: 2)\n  --additional-suffix=SUFFIX  Append SUFFIX to file names\n\nExamples:\n  split -l 100 file.txt        # Split into 100-line chunks\n  split -b 1M file.bin         # Split into 1MB chunks\n  split -n 5 file.txt          # Split into 5 equal parts\n  split -d file.txt part_      # part_00, part_01, ...\n  split -a 3 -d file.txt x     # x000, x001, ...\n";
 
-fn count(opt: u8, mut raw: &[u8]) -> Option<u32> {
+fn count(opt: u8, mut raw: &[u8]) -> Option<u64> {
     let mut factor = 1;
     if opt == b'b' {
         if let Some((b'B' | b'b', rest)) = raw.split_last() { raw = rest; }
@@ -22,8 +22,7 @@ fn count(opt: u8, mut raw: &[u8]) -> Option<u32> {
             }
         }
     }
-    // No input can contain more bytes or lines than the WASM address space.
-    Some(crate::util::parse_u64(raw)?.saturating_mul(factor).min(u32::MAX as u64) as u32)
+    crate::util::parse_u64(raw)?.checked_mul(factor)
 }
 
 fn invalid(ctx: &mut CmdCtx<'_>, reason: &[u8], value: &[u8]) -> Result<CmdPoll, Fail> {
@@ -57,17 +56,23 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             let Some(raw) = raw else { return support::unknown_option(ctx, "split", w) };
             ctx.charge_work(raw.len() as u64 / BYTE_CHUNK as u64)?;
             let value = count(*opt, raw);
-            if value.is_none() && *opt != b'b' && !rest.is_empty() {
-                return support::unknown_option(ctx, "split", w);
+            if value.is_none() && !rest.is_empty() {
+                // Attached counts require digits, but -b accepts any single-line argument.
+                let malformed = if *opt == b'b' {
+                    rest.iter().any(|b| matches!(b, b'\r' | b'\n'))
+                        || rest.windows(3).any(|s| matches!(s, [0xe2, 0x80, 0xa8 | 0xa9]))
+                } else { !rest.iter().all(u8::is_ascii_digit) };
+                if malformed { return support::unknown_option(ctx, "split", w); }
             }
             let value = value.unwrap_or(0);
-            if value == 0 {
+            let max = if *opt == b'a' { 1_000_000 } else { crate::num::MAX_SAFE_INT };
+            if value == 0 || value > max {
                 return invalid(ctx, match opt {
                     b'l' => b"invalid number of lines:", b'n' => b"invalid number of chunks:",
                     b'a' => b"invalid suffix length:", _ => b"invalid number of bytes:",
                 }, raw);
             };
-            if *opt == b'a' { width = value; }
+            if *opt == b'a' { width = value as u32; }
             else { mode = *opt; size = value; }
         } else {
             return support::unknown_option(ctx, "split", w);
@@ -104,9 +109,9 @@ struct Split {
     zero: u8,
     capacity: u32,
     mode: u8,
-    size: u32,
+    size: u64,
     offset: u64,
-    remaining: u32,
+    remaining: u64,
 }
 
 impl Split {
@@ -126,10 +131,10 @@ impl Split {
                 return Ok(CmdPoll::Done(1));
             }
             let Some(input) = self.inputs.inputs().first() else { return Ok(CmdPoll::Done(0)) };
-            let len = input.data.len() as u32;
+            let len = input.data.len();
             if len == 0 { return Ok(CmdPoll::Done(0)); }
             if self.mode == b'n' { self.size = len.div_ceil(self.size); }
-            self.remaining = self.capacity.saturating_mul(self.size);
+            self.remaining = u64::from(self.capacity).saturating_mul(self.size);
             // Each unit needs at least one byte. Only lines may need a counting pass.
             if len <= self.remaining { self.remaining = 0; }
             else if self.mode != b'l' { return self.exhausted(ctx); }

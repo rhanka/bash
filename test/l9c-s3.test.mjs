@@ -41,7 +41,7 @@ test("input and file name caps apply at the boundary before creating output", as
   assert.equal(ok.exitCode, 0, ok.stderr);
   assert.equal((await b.fs.stat("/p" + "a".repeat(98))).size, 512);
   for (const [script, reason] of [["split over q", "aggregate input size"],
-    ["split -a100 at q", "file name"], ["split -a18446744073709551615 at q", "file name"]]) {
+    ["split -a100 at q", "file name"], ["split -a1000000 at q", "file name"]]) {
     const r = await b.exec(script);
     assert.equal(r.exitCode, 126, r.stderr);
     assert.ok(r.stderr.includes(reason), r.stderr);
@@ -121,7 +121,7 @@ test("long suffixes resume with their extension and saturate the piece count", a
 test("a host write must fit at least one data byte alongside its path", async () => {
   const fs = new InMemoryFs();
   const b = new Bash({ fs, cwd: "/" });
-  const r = await b.exec("split -a1048502", { stdin: "x" });
+  const r = await b.exec("split -a1000000 --additional-suffix=" + "z".repeat(48502), { stdin: "x" });
   assert.equal(r.exitCode, 1);
   assert.ok(r.stderr.endsWith("File too large\n"));
   assert.equal(fs.getAllPaths().some(p => p.startsWith("/x")), false);
