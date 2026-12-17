@@ -156,12 +156,13 @@ impl Finish {
 
     fn select(&mut self) {
         match self.opts.outputs.get(self.pos) {
-            Some(Output::File(loc)) => { self.file = Some(*loc); self.remote = None; }
-            Some(Output::RemoteName) => { self.file = None; self.remote = Some((0, 0)); }
+            Some(Output::File(loc)) => self.file = (!self.opts.value(*loc).is_empty()).then_some(*loc),
+            Some(Output::RemoteName) => self.remote = Some((0, 0)),
             Some(Output::DumpHeader(loc)) => self.dump = Some(*loc),
             Some(Output::WriteOut(loc)) => self.format = Some(*loc),
             Some(Output::CookieJar(_)) => {} // N6 handles the cookie jar.
             None => {
+                if self.file.is_some() { self.remote = None; }
                 self.advance(if self.remote.is_some() { Stage::Name } else { Stage::Sort });
                 return;
             }
@@ -227,7 +228,7 @@ impl Finish {
         } else if text.starts_with(b"%{http_code}") {
             (b"%{http_code}".len(), fmt_u64(self.head.status.into(), &mut digits))
         } else if text.starts_with(b"%{size_download}") {
-            (b"%{size_download}".len(), fmt_u64(self.body.len(), &mut digits))
+            (b"%{size_download}".len(), fmt_u64(self.offset, &mut digits))
         } else if text.starts_with(b"\\n") { (2, b"\n".as_slice()) }
         else if text.starts_with(b"\\t") { (2, b"\t".as_slice()) }
         else if text.starts_with(b"\\r") { (2, b"\r".as_slice()) }
@@ -245,14 +246,14 @@ impl Finish {
     fn open(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         if self.write.is_some() { return Ok(()); }
         let path = if self.stage == Stage::Dump {
-            self.dump.map(|v| self.opts.value(v))
+            self.dump.map(|v| self.opts.value(v)).filter(|&p| p != b"-")
         } else if let Some((a, b)) = self.remote {
             let name = self.opts.url.get(a..b).ok_or(Fail::Work)?;
             Some(if name.is_empty() { b"index.html".as_slice() } else { name })
         } else {
             self.file.map(|v| self.opts.value(v))
         };
-        if let Some(path) = path.filter(|&p| p != b"-") {
+        if let Some(path) = path {
             let cwd = if path.starts_with(b"/") { 0 } else { ctx.cwd().len().saturating_add(1) };
             let len = cwd.saturating_add(path.len());
             if len > crate::cmd::VFS_CHUNK - crate::cmd::HOST_REQ_FIXED - BYTE_CHUNK {
@@ -261,15 +262,10 @@ impl Finish {
             let units = 1 + len as u64 / BYTE_CHUNK as u64;
             ctx.charge_work(units)?;
             ctx.fiber.burn_ticks(units);
-            let op = VfsAccess::write_all(ctx, path, b"", self.append, false, Some(0o644), None)?;
+            let op = VfsAccess::write_all(ctx, path, b"", self.append, true, Some(0o644), None)?;
             if !self.append {
-                let header = self.head.bytes.len() as u64 + 2;
-                let body = if self.opts.head { 0 } else { self.body.len() };
-                self.total = match self.stage {
-                    Stage::Dump => header,
-                    Stage::Include => header.saturating_add(body),
-                    _ => body,
-                };
+                self.total = if self.stage == Stage::Dump { self.head.bytes.len() as u64 + 2 }
+                    else if self.opts.head { 0 } else { self.body.len() };
             }
             self.write = Some(op);
         }
@@ -287,16 +283,16 @@ impl Finish {
         let enabled = match self.stage {
             Stage::Verbose => self.opts.verbose && !self.opts.silent,
             Stage::Dump => self.dump.is_some(),
-            Stage::Include => self.opts.head || self.opts.include,
-            _ => !self.opts.head,
+            Stage::Include => (self.opts.head || self.opts.include) && self.file.is_none() && self.remote.is_none(),
+            _ => true,
         };
         if enabled {
-            if !verbose { self.open(ctx)?; }
+            if matches!(self.stage, Stage::Dump | Stage::Body) { self.open(ctx)?; }
             let mut buf = [0; BYTE_CHUNK];
             let (bytes, done) = if self.stage == Stage::Body {
-                let n = self.body.read_at(self.offset, &mut buf);
+                let n = if self.opts.head { 0 } else { self.body.read_at(self.offset, &mut buf) };
                 self.offset += n as u64;
-                (buf.get(..n).ok_or(Fail::Work)?, self.offset == self.body.len())
+                (buf.get(..n).ok_or(Fail::Work)?, self.opts.head || self.offset == self.body.len())
             } else {
                 let line = if let Some(&(a, _, end)) = self.head.lines.get(self.line) {
                     self.head.bytes.get(a..end).ok_or(Fail::Work)?
@@ -318,10 +314,8 @@ impl Finish {
             }
             if !done { return Ok(()); }
         }
-        if next != Stage::Body {
-            self.flush = self.write.is_some();
-            self.append = false;
-        }
+        self.flush = self.write.is_some();
+        self.append = false;
         self.advance(next);
         Ok(())
     }
@@ -506,7 +500,10 @@ mod tests {
         }
         check(probe(&["-sf", ERROR], b"absent\n", &[])?, 22, b"", b"", &[])?;
         check(probe(&["-i", "-o", "f", "-w", "(%{http_code})", OK], b"ok\n", &[])?,
-            0, b"(200)", b"", &[(b"/home/user/f", &joined)])?;
+            0, b"(200)", b"", &[(b"/home/user/f", b"ok\n")])?;
+        check(probe(&["-I", "-o", "h", OK], b"ignored", &[])?, 0, b"", b"", &[(b"/home/user/h", b"")])?;
+        check(probe(&["-I", "-D", "-", "-O", "-w", "%{size_download}", OK], b"ignored", &[])?,
+            0, &[HEADER, b"0"].concat(), b"", &[(b"/home/user/ok", b"")])?;
         check(probe(&["-O", "http://a/x?u=/y"], b"", &[])?, 0, b"", b"", &[(b"/home/user/x", b"")])
     }
 
@@ -572,8 +569,17 @@ mod tests {
             let head = Head::capture(&mut ctx, &opts, Reply::Failed(code, b"detail")).map_err(|_| "capture")?;
             chk(head.exit == exit, code)?;
         }
-        let args = ["-s", "-o", "missing/f", "-w", "success", OK];
-        check(probe(&args, b"x", &[])?, 1, b"", b"", &[])
+        let args = ["-s", "-o", "missing/dir/f", "-D", "other/h", "-w", "success", OK];
+        check(probe(&args, b"x", &[])?, 0, b"success", b"",
+            &[(b"/home/user/missing/dir/f", b"x"), (b"/home/user/other/h", HEADER)])
+    }
+
+    #[test]
+    fn dash_only_redirects_header_dumps() -> TRes {
+        for args in [&["-D", "-", "-o", "-", OK][..], &["-i", "-o", "-", "-O", "-D", "-", OK]] {
+            check(probe(args, b"ok\n", &[])?, 0, HEADER, b"", &[(b"/home/user/-", b"ok\n")])?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -583,7 +589,7 @@ mod tests {
         let v = f.shell.root.clone();
         let path = b"/home/user/f";
         crate::cmd::diff::input::tests::wf(&v, path, b"prior").map_err(|_| "seed")?;
-        v.set_content_cap((data.len() + HEADER.len() - 1) as u64);
+        v.set_content_cap((data.len() - 1) as u64);
         let Step::Done(r) = f.run(10000) else { return Err("quota stalled".into()) };
         chk(r.exit == 126, "VFS limit")?;
         let read = v.op(Op::ReadFile { path, offset: 0, len: 100000 });
