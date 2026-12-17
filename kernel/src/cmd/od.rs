@@ -56,8 +56,15 @@ impl Od {
                 let format = match word.as_slice() {
                     b"-c" => b'c',
                     b"-t" => {
-                        self.arg += usize::from(next.is_some());
-                        match next { Some(b"x1") => b'x', Some(b"c") => b'c', _ => b'o' }
+                        // Only nonempty words are consumed. Unknown types add no row.
+                        let Some(kind @ [_, ..]) = next else { continue; };
+                        self.arg += 1;
+                        match kind {
+                            b"x1" => b'x',
+                            b"c" => b'c',
+                            [b'o', ..] => b'o',
+                            _ => continue,
+                        }
                     }
                     b"-An" => { self.hide = true; continue; }
                     b"-A" if next == Some(b"n") => { self.hide = true; self.arg += 1; continue; }
