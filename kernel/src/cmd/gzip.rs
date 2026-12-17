@@ -36,7 +36,6 @@ struct Directory {
 }
 
 struct Gzip {
-    dir: KBytes,
     cursor: KBytes,
     stack: KVec<Directory>,
     visits: u64,
@@ -65,7 +64,7 @@ struct Gzip {
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<CmdPoll, Fail> {
     let b = ctx.live_budget();
     let mut frame = KBox::try_new_in(Gzip {
-        dir: KBytes::new_in(b), cursor: KBytes::new_in(b),
+        cursor: KBytes::new_in(b),
         stack: KVec::new_in(b), visits: 0, work: 0,
         input_left: ctx.limits().vals[limits::I_INPUT_BYTES],
         plain_left: ctx.limits().vals[PLAIN], packed_left: ctx.limits().vals[PACKED],
@@ -179,14 +178,23 @@ impl Gzip {
     }
 }
 
+// Keep explicit operands verbatim. Recursive children are resolved paths
+// with a leading cwd + "/" removed (at root that prefix would be "//").
+fn label<'a>(path: &'a [u8], cwd: &[u8], recursive: bool) -> &'a [u8] {
+    if !recursive { return path; }
+    path.strip_prefix(cwd).and_then(|p| p.strip_prefix(b"/")).unwrap_or(path)
+}
+
 impl Gzip {
     fn enter(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         if self.stack.len() as u64 >= ctx.limits().vals[limits::I_TRAVERSAL_DEPTH] {
             return Err(limit(limits::I_TRAVERSAL_DEPTH));
         }
         io::charge_resolve(ctx, &self.path)?;
-        self.dir = super::absolute(ctx, &self.path)?;
-        self.pending = Some(VfsAccess::stat(ctx, &self.dir, false)?);
+        if self.stack.is_empty() {
+            self.path = super::absolute(ctx, &self.path)?;
+        }
+        self.pending = Some(VfsAccess::stat(ctx, &self.path, false)?);
         self.phase = Phase::Inspect;
         Ok(())
     }
@@ -203,19 +211,19 @@ impl Gzip {
     fn list(&mut self, ctx: &CmdCtx<'_>, info: crate::fs::Stat) -> Result<(), Fail> {
         if info.kind != Kind::Dir {
             self.phase = Phase::File(Code::NotDirectory);
-        } else if ctx.vfs().resolve_host_mount(&self.dir).is_none()
-            && ctx.vfs().stat_normalized(&self.dir)
+        } else if ctx.vfs().resolve_host_mount(&self.path).is_none()
+            && ctx.vfs().stat_normalized(&self.path)
                 .is_ok_and(|s| (s.dev, s.ino) == (info.dev, info.ino))
         {
             self.cursor.clear();
-            self.cursor.try_extend_from_slice(&self.dir)?;
-            if self.dir.as_slice() != b"/" { self.cursor.try_push(b'/')?; }
+            self.cursor.try_extend_from_slice(&self.path)?;
+            if self.path.as_slice() != b"/" { self.cursor.try_push(b'/')?; }
             self.stack.try_push(Directory {
                 prefix: self.path.len(), children: KVec::new_in(ctx.live_budget()), next: 0,
             })?;
             self.phase = Phase::Scan;
         } else {
-            self.pending = Some(VfsAccess::read_dir(ctx, &self.dir, false)?);
+            self.pending = Some(VfsAccess::read_dir(ctx, &self.path, false)?);
             self.phase = Phase::List;
         }
         Ok(())
@@ -228,8 +236,8 @@ impl Gzip {
     fn scan(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         use core::ops::ControlFlow;
         let mut next = None;
-        let offset = self.dir.len() + usize::from(self.dir.as_slice() != b"/");
-        let result = ctx.vfs().scan_dir(&self.dir, Some(&self.cursor), false, |key, item| {
+        let offset = self.path.len() + usize::from(self.path.as_slice() != b"/");
+        let result = ctx.vfs().scan_dir(&self.path, Some(&self.cursor), false, |key, item| {
             let Some(tail) = key.get(offset..) else { return Ok(ControlFlow::Break(())) };
             if key.get(..offset) == self.cursor.get(..offset) {
                 let slash = tail.iter().position(|&c| c == b'/');
@@ -275,8 +283,8 @@ impl Gzip {
         let name = name.as_slice();
         if *kind == Kind::Symlink || matches!(name, b"" | b"." | b"..")
             || name.contains(&0) || name.contains(&b'/') { return Ok(()); }
-        // A recursive decode visits only compressed files, even when -f is set.
-        if *kind == Kind::File && self.opts.decompress && !name.ends_with(self.opts.suffix(&self.args)) {
+        // Filter both directions before opening a child, even with -f.
+        if *kind == Kind::File && self.opts.decompress != name.ends_with(self.opts.suffix(&self.args)) {
             return Ok(());
         }
         if !self.path.ends_with(b"/") { self.path.try_push(b'/')?; }
@@ -343,13 +351,14 @@ impl Gzip {
                 else if input == 0.0 { 0.0 } else { 1.0 - output / input };
             let ratio = crate::num::fmt_f64_fixed(savings * 100.0, 1, ctx.live_budget())
                 .map_err(|e| e.into_mem_error())?;
-            let base = self.path.rsplit(|&c| c == b'/').next().unwrap_or_default();
+            let source = label(&self.path, ctx.cwd(), !self.stack.is_empty());
+            let base = source.rsplit(|&c| c == b'/').next().unwrap_or_default();
             let suffix = self.opts.suffix(&self.args);
             let (name, tail) = if self.opts.decompress {
                 (FileOutput::list_name(base, suffix), b"".as_slice())
             } else { (base, suffix) };
             super::support::write_stderr_parts(ctx, &[
-                &self.path, b":\t", ratio.as_bytes(), b"% -- replaced with ", name, tail, b"\n",
+                source, b":\t", ratio.as_bytes(), b"% -- replaced with ", name, tail, b"\n",
             ])?;
         }
         Ok(poll)
@@ -438,7 +447,7 @@ impl CmdFrame for Gzip {
                     };
                     let label = if self.path.as_slice() == b"-" && self.opts.writes_data() {
                         b"stdin".as_slice()
-                    } else { &self.path };
+                    } else { label(&self.path, ctx.cwd(), !self.stack.is_empty()) };
                     if !self.report.failure(ctx, &self.opts, label, problem)? {
                         return Ok(CmdPoll::Yield);
                     }

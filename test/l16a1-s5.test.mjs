@@ -141,3 +141,15 @@ test("no truncated header or trailer publishes data", async () => {
     assert.deepEqual([r.exitCode, r.stdout], [1, ""], String(n));
   }
 });
+
+test("one tick resumes gzip reports without repeating a header or replacement", async () => {
+  const name = "x".repeat(5000);
+  const sh = new Bash({ cwd: "/", files: { ["/d/" + name]: "abc" }, [INTERNAL]: slices() });
+  const write = await sh.exec("gzip -rvk d");
+  assert.deepEqual([write.exitCode, write.stderr], [0, "/d/" + name + ":\t-666.7% -- replaced with " + name + ".gz\n"]);
+  const list = await sh.exec("gzip -l missing d/" + name + ".gz");
+  assert.equal(list.exitCode, 1);
+  assert.equal(list.stderr, "gzip: missing: No such file or directory\n");
+  assert.equal(list.stdout, "  compressed uncompressed  ratio uncompressed_name\n" +
+    "        23          3 -666.7% d/" + name + "\n");
+});
