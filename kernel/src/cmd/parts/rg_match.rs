@@ -350,3 +350,89 @@ fn append(ctx: &CmdCtx<'_>, out: &mut KBytes, bytes: &[u8]) -> Result<(), Fail> 
     out.try_extend_from_slice(bytes)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fiber::{Fiber, Opts};
+    use crate::fs::Vfs;
+    use crate::mem::{KRc, LimitId};
+    use crate::shell::{Config, Shell};
+
+    fn spawn(overrides: &[(&str, u64)]) -> Result<Fiber, Fail> {
+        let ceiling = 1 << 30;
+        crate::mem::testing::reset(ceiling);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX)?;
+        let root = Vfs::create(8 << 20, LimitId(30))?;
+        let vfs = KRc::try_new_in(root, &meta).map_err(|(_, e)| e)?;
+        let cfg = Config { profile: 1, overrides, ..Config::default() };
+        let shell = Shell::create(vfs, &cfg, ceiling).map_err(|_| Fail::Input)?;
+        let sh = KRc::try_new_in(shell, &meta).map_err(|(_, e)| e)?;
+        Ok(Fiber::spawn(sh, None, &Opts::default())?)
+    }
+
+    // A freshly spawned fiber has no fuel. Every yield check forces resumption.
+    fn scan(ctx: &mut CmdCtx<'_>, m: &mut Matcher, input: &[u8]) -> Result<Matches, Fail> {
+        let mut hits = Matches::new(ctx.live_budget());
+        for _ in 0..10000 {
+            if hits.poll(ctx, m, input)? { return Ok(hits); }
+        }
+        Err(Fail::Work)
+    }
+
+    fn replace(ctx: &mut CmdCtx<'_>, hits: &Matches, input: &[u8], template: &[u8])
+        -> Result<KBytes, Fail>
+    {
+        let mut state = Replacement::default();
+        let mut out = KBytes::new_in(ctx.live_budget());
+        for _ in 0..10000 {
+            if state.poll(ctx, hits, input, template, &mut out)? { return Ok(out); }
+        }
+        Err(Fail::Work)
+    }
+
+    fn compile(ctx: &mut CmdCtx<'_>, pats: &[&[u8]]) -> Result<Matcher, Fail> {
+        let mut m = Matcher::new(Policy::default(), ctx.live_budget());
+        for pat in pats {
+            if !m.push(ctx, pat)? { return Err(Fail::Input); }
+        }
+        Ok(m)
+    }
+
+    #[test]
+    fn order_and_capture_indices() -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut m = compile(ctx, &[b"end", b"f(o+)", b"food"])?;
+        let input = b"FOOd end";
+        let hits = scan(ctx, &mut m, input)?;
+        if hits.len() != 2 || hits.pattern(0) != Some(1) || hits.pattern(1) != Some(0)
+            || hits.capture(0, 1) != Some(Span { start: 1, end: 3 })
+            || hits.capture(1, 1).is_some() || hits.span(2).is_some() { return Err(Fail::Input); }
+        let out = replace(ctx, &hits, input, b"<$0:$1>")?;
+        if &*out != b"<FOO:OO>d <end:>" { return Err(Fail::Input); }
+        let mut reverse = compile(ctx, &[b"food", b"foo"])?;
+        if scan(ctx, &mut reverse, input)?.span(0) != Some(Span { start: 0, end: 4 }) {
+            return Err(Fail::Input);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_and_binary() -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let input = b"x\xc3\xa9\xff\0";
+        let mut m = compile(ctx, &[b"()"])?;
+        let hits = scan(ctx, &mut m, input)?;
+        if hits.len() != 5 || hits.span(2) != Some(Span { start: 3, end: 3 })
+            || &*replace(ctx, &hits, input, b"|")? != b"|x|\xc3\xa9|\xff|\0|" {
+            return Err(Fail::Input);
+        }
+        if scan(ctx, &mut m, b"")?.len() != 1 { return Err(Fail::Input); }
+        let mut dots = compile(ctx, &[br"\w.\d"])?;
+        if scan(ctx, &mut dots, b"x\n1")?.len() != 0
+            || scan(ctx, &mut dots, b"x\x001")?.len() != 1 { return Err(Fail::Input); }
+        Ok(())
+    }
+}
