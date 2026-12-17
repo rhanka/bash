@@ -114,3 +114,138 @@ impl Tables {
         Ok(symbol)
     }
 }
+
+struct Block {
+    tables: Tables,
+    alphabet: [u8; 256],
+    used: usize,
+    ready: bool,
+    pending: Option<usize>,
+    run: usize,
+    weight: usize,
+    primary: usize,
+}
+
+impl Block {
+    fn new(wire: &mut Wire, budget: &Budget, max: usize) -> Result<Self> {
+        // Obsolete randomized blocks are outside the supported format.
+        if wire.read(1)? != 0 {
+            return Err(Invalid);
+        }
+        let primary = wire.read(24)? as usize;
+        if primary >= max {
+            return Err(Invalid);
+        }
+        let mut alphabet = [0; 256];
+        let used = wire.map()?.alphabet(&mut alphabet).ok_or(Invalid)?.len();
+        if used == 0 {
+            return Err(Invalid);
+        }
+        Ok(Self {
+            tables: Tables::new(wire, budget)?,
+            alphabet,
+            used,
+            ready: false,
+            pending: None,
+            run: 0,
+            weight: 1,
+            primary,
+        })
+    }
+
+    // RUNA and RUNB are little-endian digits 1 and 2. Check the whole
+    // count before emitting a run. Keep its terminating symbol across yields.
+    fn step(&mut self, wire: &mut Wire, last: &mut KBytes, max: usize) -> Result<bool> {
+        if !self.ready {
+            self.ready = self.tables.step(wire, self.used + 2)?;
+            return Ok(false);
+        }
+        if self.pending.is_none() {
+            let symbol = self.tables.symbol(wire)?;
+            if symbol < 2 {
+                // weight - 1 <= run <= max (at most 900000) before each digit.
+                self.run += (symbol + 1) * self.weight;
+                if self.run > max - last.len() {
+                    return Err(Invalid);
+                }
+                self.weight *= 2;
+                return Ok(false);
+            }
+            self.pending = Some(symbol);
+        }
+        let alphabet = self.alphabet.get_mut(..self.used).ok_or(Invalid)?;
+        if self.run != 0 {
+            last.try_push(*alphabet.first().ok_or(Invalid)?)?;
+            self.run -= 1;
+        } else {
+            self.weight = 1;
+            let symbol = self.pending.take().ok_or(Invalid)?;
+            if symbol == self.used + 1 {
+                return Ok(true);
+            }
+            if last.len() == max {
+                return Err(Invalid);
+            }
+            last.try_push(mtf_take(alphabet, symbol - 1).ok_or(Invalid)?)?;
+        }
+        Ok(false)
+    }
+}
+
+enum Stage {
+    Header,
+    Marker,
+    Read(Block),
+    Invert(Option<Inverse>),
+    Expand(Option<RunDecoder>),
+    Check(Crc, usize),
+    Done,
+    Failed,
+}
+
+pub(crate) struct Decoder {
+    stage: Stage,
+    pos: u64,
+    max: usize,
+    expected: u32,
+    combined: u32,
+    block: KBytes,
+    output: KBytes,
+    cap: u64,
+}
+
+impl Decoder {
+    /// The caller checks the compressed input cap before starting.
+    pub(crate) fn new(budget: &Budget, output_cap: u64) -> Self {
+        Self {
+            stage: Stage::Header,
+            pos: 0,
+            max: 0,
+            expected: 0,
+            combined: 0,
+            block: KBytes::new_in(budget),
+            output: KBytes::new_in(budget),
+            cap: output_cap,
+        }
+    }
+
+    fn marker(&mut self, wire: &mut Wire) -> Result<Stage> {
+        let magic = (wire.read(16)?, wire.read(32)?);
+        self.expected = wire.read(32)?;
+        match magic {
+            (0x3141, 0x5926_5359) => Ok(Stage::Read(Block::new(
+                wire,
+                self.output.budget(),
+                self.max,
+            )?)),
+            (0x1772, 0x4538_5090) if self.expected == self.combined => {
+                let pad = (8 - wire.pos % 8) % 8;
+                if wire.read(pad as u8)? != 0 || wire.bits.read(1).is_some() {
+                    return Err(Invalid);
+                }
+                Ok(Stage::Done)
+            }
+            _ => Err(Invalid),
+        }
+    }
+}
