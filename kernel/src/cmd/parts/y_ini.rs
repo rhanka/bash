@@ -69,11 +69,12 @@ fn unicode(tail: &[u8]) -> Option<(char, usize)> {
     Some((ch, if pair { 12 } else { 6 }))
 }
 
-fn character(tail: &[u8], quoted: bool, section: bool) -> (char, usize) {
+fn character(tail: &[u8], quoted: bool, separators: Option<u64>) -> (char, usize) {
     if let [b'\\', b, ..] = tail {
         match b {
+            b'.' if separators == Some(0) => return ('.', 2),
+            _ if separators.is_some() => return ('\\', 1),
             b';' | b'#' | b'\\' => return (char::from(*b), 2),
-            b'.' if section => return ('.', 2),
             b'u' if quoted => if let Some(decoded) = unicode(tail) { return decoded; },
             _ if quoted => {
                 let c = match b {
@@ -109,8 +110,8 @@ impl Field {
         Self { span, quoted, ..Self::default() }
     }
 
-    // A dot ends a section component. Each completed component is interned
-    // separately so neither huge paths nor payloads need a line-sized copy.
+    // The first pass decodes the field. When linking, split its decoded
+    // path at unescaped dots and remove dot escapes only in the leaf.
     fn step(&mut self, input: &[u8], section: bool, buf: &mut KBytes, meter: &mut Meter)
         -> Result<Option<bool>> {
         meter.charge(BYTE_CHUNK as u64)?;
@@ -118,12 +119,13 @@ impl Field {
         while self.span.at - start < BYTE_CHUNK {
             let tail = self.span.bytes(input);
             if tail.is_empty() { return Ok(Some(true)); }
-            if section && tail.starts_with(b".") {
+            if section && tail.starts_with(b".") && buf.last() != Some(&b'\\') {
                 self.span.at += 1;
+                self.dots = self.dots.saturating_sub(1);
                 return Ok(Some(false));
             }
-            let (ch, width) = character(tail, self.quoted, section);
-            if ch == '.' {
+            let (ch, width) = character(tail, self.quoted, section.then_some(self.dots));
+            if !section && ch == '.' {
                 self.dotted = true;
                 if buf.last() != Some(&b'\\') { self.dots += 1; }
             }
@@ -157,7 +159,7 @@ pub(crate) struct IniReader {
     root: Option<ObjectId>,
     group: Value,
     dotted: Option<ObjectId>,
-    paths: KVec<TextId>,
+    paths: KVec<(TextId, u64)>,
     link: usize,
     depth: u64,
     pending: Option<Part>,
@@ -222,8 +224,13 @@ impl IniReader {
                 Value::Array(_) => return Ok(()), // Named array properties are invisible in JSON.
                 _ => return Err(MemError::Overflow.into()),
             };
+            let read_only = matches!(self.group, Value::Text(id) if name == b"length"
+                || doc.values.index_key(key).is_some_and(|i| (i as usize) < doc.values.units(id)));
+            let (prefix, prep): (&[u8], &[u8]) = if read_only {
+                (b"Cannot assign to read only property '", b"' of ")
+            } else { (b"Cannot create property '", b"' on ") };
             let mut detail = KBytes::new_in(doc.values.budget());
-            for piece in [b"Cannot create property '".as_slice(), name, b"' on ", kind, b" '", text, b"'"] {
+            for piece in [prefix, name, prep, kind, b" '", text, b"'"] {
                 doc.meter.charge(piece.len() as u64)?;
                 doc.meter.string((detail.len() + piece.len()) as u64)?;
                 detail.try_extend_from_slice(piece)?;
@@ -275,7 +282,9 @@ impl IniReader {
                     self.depth += self.field.dots;
                     if self.dotted.is_none() { self.dotted = Some(doc.values.try_object()?); }
                     group = self.dotted.ok_or(MemError::Overflow)?;
-                    if doc.values.object_get(group, key).is_none() { self.paths.try_push(key)?; }
+                    if doc.values.object_get(group, key).is_none() {
+                        self.paths.try_push((key, self.field.dots))?;
+                    }
                 }
                 doc.meter.depth(self.depth)?;
                 self.group = match doc.values.object_get(group, key) {
@@ -331,11 +340,11 @@ impl IniReader {
                 continue;
             }
             if self.at > input.len() {
-                if let Some(&path) = self.paths.get(self.link) {
+                if let Some(&(path, dots)) = self.paths.get(self.link) {
                     self.link += 1;
                     self.group = Value::Object(self.root.ok_or(MemError::Overflow)?);
                     self.depth = 1;
-                    self.field = Field::default();
+                    self.field = Field { dots, ..Field::default() };
                     self.field.span.end = doc.values.text(path).len();
                     self.pending = Some(Part::Link(path));
                     continue;
@@ -753,6 +762,13 @@ mod tests {
         if run(&json, true, &[], true)? != ini || run(&ini, false, &[], true)?.trim_ascii_end() != json {
             return Err("long payload");
         }
+        let json = [br#"{""#.as_slice(), &long, br#"z=":{"x":"1"}}"#].concat();
+        let ini = [b"[\"".as_slice(), &long, b"z=\"]\nx=1\n\n"].concat();
+        if run(&json, true, &[], true)? != ini || run(&ini, false, &[], true)?.trim_ascii_end() != json {
+            return Err("long header");
+        }
+        if run(b"[a\\.b.c\\.d]\nx=1", false, &[], true)?.trim_ascii_end() !=
+            br#"{"a\\.b":{"c.d":{"x":"1"}}}"# { return Err("escaped path"); }
         Ok(())
     }
 
@@ -787,10 +803,17 @@ mod tests {
         let mut csv = Csv::new(&Resolved::of_profile(0));
         let mut values = Values::new_in(&b);
         let mut doc = Doc { options: &options, values: &mut values, meter: &mut m, csv: &mut csv };
-        match read(b"a=5\n[a]\nx=1", &mut doc) {
-            Err(QueryFail::Parse(msg)) if msg.as_slice() == b"Cannot create property 'x' on string '5'" => Ok(()),
-            _ => Err("scalar section diagnostic"),
+        for (src, expected) in [
+            ("a=5\n[a]\nx=1", "Cannot create property 'x' on string '5'"),
+            ("a=true\n[a]\nflag", "Cannot create property 'flag' on boolean 'true'"),
+            ("a=5\n[a]\n0=1", "Cannot assign to read only property '0' of string '5'"),
+        ] {
+            match read(src.as_bytes(), &mut doc) {
+                Err(QueryFail::Parse(msg)) if msg.as_slice() == expected.as_bytes() => (),
+                _ => return Err("scalar section diagnostic"),
+            }
         }
+        Ok(())
     }
 
     #[test]
