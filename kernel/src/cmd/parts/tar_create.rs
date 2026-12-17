@@ -704,17 +704,21 @@ mod tests {
 
     #[test]
     fn short_read_discards_only_the_unfinished_record() -> TRes {
+        // A fuel unit covers up to 16 ticks. Force a yield between payload chunks.
+        const SIZE_BEFORE: usize = BYTE_CHUNK * 32;
         struct Shrink(Frame);
         impl CmdFrame for Shrink {
             fn resume(&mut self, ctx: &mut CmdCtx<'_>, o: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-                if self.0.1.as_ref().is_some_and(|c| c.name.as_slice() == b"d/a" && c.remaining == 1) {
+                if self.0.1.as_ref().is_some_and(|c| {
+                    c.name.as_slice() == b"d/a" && (1..SIZE_BEFORE as u64).contains(&c.remaining)
+                }) {
                     wf(ctx.vfs(), b"/d/a", b"").map_err(|_| Fail::Output)?;
                 }
                 self.0.resume(ctx, o)
             }
         }
         let mut f = fiber_with(0, &[(COUNT, 2)], |v| {
-            wf(v, b"/d/a", &[b'A'; BYTE_CHUNK + 1])?;
+            wf(v, b"/d/a", &[b'A'; SIZE_BEFORE])?;
             source(v)
         })?;
         let job = frame(&mut f, &["-cvf", "t", "d"])?;
