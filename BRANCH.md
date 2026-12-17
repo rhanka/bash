@@ -29,6 +29,9 @@ and command registration unchanged. Pin the 08-parse case from the lot design.
 ## Feedback Loop
 Round 1 of PR #259 covers help precedence, short bundles, redirect counts,
 silent parse errors and the bare dash. Regressions live in curl_args.rs.
+Round 2 checks all 14 value-taking short options against just-bash 3.6.0,
+including attached, separate and bundled forms and diagnostics for bundled dashes.
+Keep the 08-parse pair unchanged and exercise the scanner with native regressions.
 No exceptions requested. Refer ambiguities to the conductor.
 
 ## Plan / Todo (lot-based)
