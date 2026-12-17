@@ -39,15 +39,21 @@ fn weight(c: u8) -> u8 {
 
 impl Dir {
     fn less(&self, a: usize, b: usize) -> bool {
-        let Some(((x, _), (y, _))) = self.children.get(a).zip(self.children.get(b)) else {
+        let Some(((x, left), (y, right))) = self.children.get(a).zip(self.children.get(b)) else {
             return false;
         };
-        for (&a, &b) in x.iter().zip(y.iter()) {
+        // Skip C0 controls and DEL except for the five whitespace controls.
+        let significant = |&&c: &&u8| !matches!(c, 0..=8 | 14..=31 | 127);
+        let mut ys = y.iter().filter(significant);
+        let mut case = core::cmp::Ordering::Equal;
+        for &a in x.iter().filter(significant) {
+            let Some(&b) = ys.next() else { return false };
             if a == b { continue; }
-            let (a, b) = (weight(a), weight(b));
-            if a != b { return a < b; }
+            let primary = weight(a).cmp(&weight(b));
+            if !primary.is_eq() { return primary.is_lt(); }
+            case = case.then(b.cmp(&a)); // lowercase first
         }
-        x.len() < y.len() || (x.len() == y.len() && x.as_slice() > y.as_slice())
+        ys.next().is_some() || case.then(left.ino.cmp(&right.ino)).is_lt()
     }
 
     // One sift per step, bounded by the number of bits in a child index.
@@ -267,12 +273,15 @@ impl Du {
             if self.access.is_some() { continue; }
             if let Some(dir) = self.stack.last_mut() {
                 let height = dir.children.len().checked_ilog2().unwrap_or(0);
-                if let Some((name, _)) = dir.children.get(dir.built) {
+                if let Some((name, meta)) = dir.children.get_mut(dir.built) {
                     // Charge for the name and the heap height before indexing.
                     let units = 1 + name.len() as u64 + 2 * u64::from(height);
                     self.work = self.work.saturating_add(units);
                     check(ctx, TRAVERSAL_WORK, self.work)?;
                     ctx.charge_work(units)?;
+                    // Keep listing order on full ties without a second allocation.
+                    // Only this private copy of the unused inode field changes.
+                    meta.ino = dir.built as u64;
                     dir.built += 1;
                     continue;
                 }
