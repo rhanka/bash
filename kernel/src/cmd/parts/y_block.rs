@@ -345,4 +345,111 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn paragraphs_chomping_indentation_and_boundaries() -> Test {
+        let (b, mut caps) = setup()?;
+        let mut v = Values::new_in(&b);
+        let mut m = Meter::new(caps, &b);
+        for (token, body, want) in [
+            ("|", "  first\n  second\n\n", "first\nsecond\n"),
+            ("|+", "  first\n  second\n\n", "first\nsecond\n\n"),
+            (">-", "  a\r\n  b\r\n\r\n  c\n    d\n  e\n", "a b\nc\n  d\ne"),
+            ("|2-", "\n    extra\n  # literal\n", "\n  extra\n# literal"),
+            (">", "", ""),
+        ] {
+            let input = [body, "next: value"].concat();
+            let (end, id) = scalar(token.as_bytes(), input.as_bytes(), &mut v, &mut m)?;
+            if end != body.len() || v.text(id) != want.as_bytes() { return Err("block boundary"); }
+        }
+        // One header charge and one scan. A cancelled poll consumes neither.
+        let mut limited = Meter::new(Caps { work: 2, ..caps }, &b);
+        let mut block = Block::new(b"|", 0, 0, &b, &mut limited).map_err(|_| "header")?.ok_or("style")?;
+        let spaces = [b' '; BYTE_CHUNK + 1];
+        if !matches!(block.poll(&spaces, &mut limited, || true), Ok(None))
+            || !matches!(block.poll(&spaces, &mut limited, || false), Ok(None))
+            || block.pos != BYTE_CHUNK || !matches!(block.poll(&spaces, &mut limited, || false),
+                Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. }))) { return Err("work"); }
+        let large = ["a".repeat(BYTE_CHUNK - 1), "🙂".repeat(4096)].concat();
+        let input = [" ".repeat(BYTE_CHUNK + 1), large.clone(), "\n".repeat(1024)].concat();
+        caps.string = (BYTE_CHUNK - 1 + 8192) as u64;
+        let (_, id) = scalar(b"|-", input.as_bytes(), &mut v, &mut Meter::new(caps, &b))?;
+        if v.text(id) != large.as_bytes() { return Err("chunk boundary"); }
+        let mut m = Meter::new(caps, &b);
+        let mut block = Block::new(b"|", 0, 0, &b, &mut m).map_err(|_| "clip")?.ok_or("header")?;
+        for _ in 0..2048 {
+            match block.poll(input.as_bytes(), &mut m, || false) {
+                Ok(None) => continue,
+                Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxStringLength", .. })) => return Ok(()),
+                _ => return Err("one excess LF"),
+            }
+        }
+        Err("stalled at string cap")
+    }
+
+    #[test]
+    fn missing_recursive_and_shadowed_names() -> Test {
+        let (b, caps) = setup()?;
+        let mut v = Values::new_in(&b);
+        let mut m = Meter::new(caps, &b);
+        let mut a = Anchors::new(&b, caps);
+        let key = v.try_text(b"missing", 7).map_err(|_| "name")?;
+        let mut missing = a.alias(key, 0, &v, &mut m).map_err(|_| "lookup")?;
+        if !matches!(missing.poll(&v, &mut m, || false), Err(QueryFail::Parse(detail))
+            if detail.as_slice() == b"Unresolved alias (the anchor must be set before the alias): missing") {
+            return Err("unresolved alias detail");
+        }
+        let outer = a.begin(key, &mut m).map_err(|_| "outer")?;
+        if !matches!(a.alias(key, 0, &v, &mut m),
+            Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))) { return Err("cycle"); }
+        let inner = a.begin(key, &mut m).map_err(|_| "inner")?;
+        a.finish(inner, Node::new(Value::Bool(true)), &mut m).map_err(|_| "inner value")?;
+        a.finish(outer, Node::new(Value::Null), &mut m).map_err(|_| "outer value")?;
+        let mut alias = a.alias(key, 0, &v, &mut m).map_err(|_| "shadow lookup")?;
+        if !matches!(alias.poll(&v, &mut m, || false), Ok(Some(node)) if node.value == Value::Bool(true)) {
+            return Err("latest definition");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn doubled_aliases_charge_every_descendant_before_reuse() -> Test {
+        let (b, mut caps) = setup()?;
+        caps.elements = 4072; // Sum of 2^(level + 1) - 2 for levels 1 through 10.
+        caps.depth = 10;
+        let mut m = Meter::new(caps, &b);
+        let mut v = Values::new_in(&b);
+        let mut a = Anchors::new(&b, caps);
+        let mut key = v.try_text(b"base", 4).map_err(|_| "base")?;
+        let base = a.begin(key, &mut m).map_err(|_| "base binding")?;
+        a.finish(base, Node::new(Value::Null), &mut m).map_err(|_| "base value")?;
+        for level in 1..=10 {
+            let next = v.try_text(&[b'a' + level], 1).map_err(|_| "name")?;
+            let binding = a.begin(next, &mut m).map_err(|_| "binding")?;
+            let id = v.try_array().map_err(|_| "array")?;
+            let mut parent = Node::new(Value::Array(id));
+            for len in 0..2 {
+                let mut alias = a.alias(key, 1, &v, &mut m).map_err(|_| "depth at cap")?;
+                if !matches!(alias.poll(&v, &mut m, || true), Ok(None)) { return Err("cancel"); }
+                let mut ready = None;
+                for _ in 0..1024 {
+                    let mut spent = false;
+                    ready = alias.poll(&v, &mut m, || core::mem::replace(&mut spent, true))
+                        .map_err(|_| "alias at cap")?;
+                    if ready.is_some() { break; }
+                }
+                let child = ready.ok_or("stalled alias")?;
+                parent.member(child, len, &mut m).map_err(|_| "exact cap")?;
+                v.try_push(id, child.value).map_err(|_| "child")?;
+            }
+            a.finish(binding, parent, &mut m).map_err(|_| "finish")?;
+            key = next;
+        }
+        if !matches!(a.alias(key, 1, &v, &mut m),
+            Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))) { return Err("depth"); }
+        let mut alias = a.alias(key, 0, &v, &mut m).map_err(|_| "root")?;
+        if !matches!(alias.poll(&v, &mut m, || false),
+            Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))) { return Err("weight"); }
+        Ok(())
+    }
 }
