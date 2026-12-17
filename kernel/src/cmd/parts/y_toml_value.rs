@@ -515,3 +515,96 @@ pub(crate) fn error_at(source: &[u8], pos: usize, reason: &[u8], doc: &mut Doc<'
         Err(fail) => fail,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::y_format::{self, Csv};
+    use crate::cmd::jq_core::{Caps, JsonMode, Next, Reader, Style, Values, Writer};
+    use crate::limits::Resolved;
+    use crate::mem::{KChunks, LimitId};
+
+    type Test<T = ()> = Result<T, &'static str>;
+
+    fn run(test: impl FnOnce(&mut Doc<'_>) -> Test) -> Test {
+        crate::mem::testing::reset(1 << 30);
+        let b = Budget::root(LimitId(40), 1 << 30).map_err(|_| "budget")?;
+        let limits = Resolved::of_profile(0);
+        let mut meter = Meter::new(Caps::of_limits(&limits), &b);
+        let mut scan = y_format::Scanner::default();
+        let Ok(y_format::Scan::Ready(options)) = scan.poll(&[], &mut meter, || false)
+            else { return Err("options") };
+        test(&mut Doc { options: &options, values: &mut Values::new_in(&b),
+            meter: &mut meter, csv: &mut Csv::new(&limits) })
+    }
+
+    fn json(root: Value, doc: &mut Doc<'_>) -> Test<Vec<u8>> {
+        let mut out = KChunks::new_in(doc.values.budget());
+        let mut writer = Writer::new(Style { compact: true, ..Style::default() }, doc.values.budget());
+        let Ok(Next::End) = writer.poll(root, doc.values, doc.meter, &mut out)
+            else { return Err("render") };
+        let mut buf = vec![0; out.len() as usize];
+        out.read_at(0, &mut buf);
+        Ok(buf)
+    }
+
+    fn field(doc: &mut Doc<'_>, obj: Value, name: &[u8]) -> Test<Value> {
+        let Value::Object(id) = obj else { return Err("fixture object") };
+        let key = doc.values.try_text(name, name.len() as u32).map_err(|_| "key")?;
+        doc.values.object_get(id, key).ok_or("missing field")
+    }
+
+    fn bytes(doc: &mut Doc<'_>, obj: Value, name: &[u8]) -> Test<Vec<u8>> {
+        let Value::Text(id) = field(doc, obj, name)? else { return Err("fixture text") };
+        Ok(doc.values.text(id).to_vec())
+    }
+
+    fn steps(src: &[u8], doc: &mut Doc<'_>) -> Test<Vec<Value>> {
+        let mut reader = Reader::new(src, JsonMode::Single, doc.values.budget()).map_err(|_| "JSON")?;
+        let Ok(Next::Item(root)) = reader.next(doc.values, doc.meter) else { return Err("fixture") };
+        let Value::Array(a) = field(doc, root, b"steps")? else { return Err("steps") };
+        Ok(doc.values.array(a).to_vec())
+    }
+
+    // The fixture has simple one-byte keys. Only the test binds these names,
+    // so X4 can exercise full document semantics independently.
+    fn fixture(src: &[u8], doc: &mut Doc<'_>) -> Test<(i32, Vec<u8>)> {
+        let root = doc.values.try_object().map_err(|_| "root")?;
+        let mut at = 0;
+        while let Some(&name) = src.get(at) {
+            let key = doc.values.try_text(&[name], 1).map_err(|_| "name")?;
+            let rhs = at + src.get(at..).and_then(|s| s.iter().position(|&c| c == b'=')).ok_or("rhs")? + 1;
+            let error = match value_at(src, rhs, doc) {
+                Ok((v, end)) if doc.values.object_get(root, key).is_none() => {
+                    doc.values.try_set(root, key, v).map_err(|_| "insert")?;
+                    at = src.get(end..).and_then(|s| s.iter().position(|&c| c == b'\n'))
+                        .map_or(src.len(), |n| end + n + 1);
+                    continue;
+                }
+                Ok(_) => error_at(src, at, REDEFINED, doc),
+                Err(e) => e,
+            };
+            let QueryFail::Parse(detail) = error else { return Err("unexpected limit") };
+            return Ok((5, [b"yq: parse error: ", detail.as_slice(), b"\n"].concat()));
+        }
+        Ok((0, json(Value::Object(root), doc)?))
+    }
+
+    #[test]
+    fn recorded_values_and_error_positions() -> Test {
+        run(|doc| {
+            let input = steps(include_bytes!("../../../../test/cases/l15b2-s3/04-toml-values.case.json"), doc)?;
+            let output = steps(include_bytes!("../../../../test/cases/l15b2-s3/04-toml-values.snap.json"), doc)?;
+            if input.len() != 6 || output.len() != 6 { return Err("step count"); }
+            for (step, snap) in input.into_iter().zip(output) {
+                let src = bytes(doc, step, b"stdin")?;
+                let (status, actual) = fixture(&src, doc)?;
+                if field(doc, snap, b"exitCode")? != Value::Num(f64::from(status))
+                    || bytes(doc, snap, if status == 0 { b"stdout" } else { b"stderr" })? != actual {
+                    return Err("recorded TOML mismatch");
+                }
+            }
+            Ok(())
+        })
+    }
+}
