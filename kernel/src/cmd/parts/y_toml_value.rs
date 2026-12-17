@@ -368,7 +368,14 @@ impl Scanner {
             Numeric => {
                 if boundary(src.first()) {
                     match self.number.step(self.buf.as_slice()) {
-                        Some(Some(n)) => return self.finish(Value::Num(n), doc),
+                        Some(Some(n)) => {
+                            if !self.number.fraction && !self.number.exponent
+                                && n.abs() > crate::num::MAX_SAFE_INT_F64 {
+                                self.pos = self.start;
+                                return Ok(Bad(b"integer value cannot be represented losslessly"));
+                            }
+                            return self.finish(Value::Num(n), doc);
+                        }
                         None => return Ok(Numeric),
                         Some(None) => {}
                     }
@@ -658,6 +665,25 @@ mod tests {
                 invalid(doc, src, pos, b"trying to redefine an already defined value")?;
             }
             Ok(())
+        })
+    }
+
+    #[test]
+    fn lossless_integers() -> Test {
+        run(|doc| {
+            let src = b"[9007199254740991,-9007199254740991,0x1FFFFFFFFFFFFF,9007199254740993.0,1e400]";
+            let (v, end) = value_at(src, 0, doc).map_err(|_| "integer boundary")?;
+            if end != src.len() || json(v, doc)? !=
+                b"[9007199254740991,-9007199254740991,9007199254740991,9007199254740992,null]\n" {
+                return Err("integer or float conversion");
+            }
+            let reason = b"integer value cannot be represented losslessly";
+            for src in [b"9007199254740992".as_slice(), b"-9007199254740992", b"+9_007_199_254_740_992",
+                b"9223372036854775807", b"0x20000000000000", b"0x20000000000001", b"0xFFFFFFFFFFFFFFFF",
+                b"0o400000000000000000", b"0b100000000000000000000000000000000000000000000000000000"] {
+                invalid(doc, src, 0, reason)?;
+            }
+            invalid(doc, b"[0, -9007199254740992]", 4, reason)
         })
     }
 
