@@ -196,3 +196,84 @@ impl Builder {
         Some(())
     }
 }
+
+/// One code-length alphabet symbol followed by its low-bit-first extra field.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Run {
+    pub symbol: u8,
+    pub extra: u8,
+    pub bits: u8,
+}
+
+/// Iterate the trimmed literal and distance alphabets separately. Restart the
+/// iterator after building the histogram to emit the same symbols without a buffer.
+#[derive(Clone)]
+pub struct Runs<'a> {
+    rest: &'a [u8],
+    previous: Option<u8>,
+}
+
+impl<'a> Runs<'a> {
+    pub fn new(lengths: &'a [u8]) -> Option<Self> {
+        if lengths.len() > MAX || lengths.iter().any(|&bits| bits > 15) {
+            return None;
+        }
+        Some(Self {
+            rest: lengths,
+            previous: None,
+        })
+    }
+}
+
+impl Iterator for Runs<'_> {
+    type Item = Run;
+
+    fn next(&mut self) -> Option<Run> {
+        let &value = self.rest.first()?;
+        let cap = if value == 0 {
+            138
+        } else if self.previous == Some(value) {
+            6
+        } else {
+            1
+        };
+        let count = self
+            .rest
+            .iter()
+            .take(cap)
+            .take_while(|&&v| v == value)
+            .count();
+        let (symbol, extra, bits, used) = match (value, count) {
+            (0, 11..) => (18, count - 11, 7, count),
+            (0, 3..) => (17, count - 3, 3, count),
+            (_, 3..) => (16, count - 3, 2, count),
+            _ => (value, 0, 0, 1),
+        };
+        self.previous = Some(value);
+        self.rest = self.rest.get(used..)?;
+        Some(Run {
+            symbol,
+            extra: extra as u8,
+            bits,
+        })
+    }
+}
+
+/// RFC 1951 §3.2.7. Emit HCLEN = returned length - 4, then each width on three bits.
+pub fn permutation(lengths: &[u8; 19], wire: &mut [u8; 19]) -> Option<usize> {
+    let order = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+    let mut used = 4;
+    for (index, symbol) in order.into_iter().enumerate() {
+        let bits = *lengths.get(symbol)?;
+        if bits > 7 {
+            return None;
+        }
+        if bits != 0 {
+            used = index + 1;
+        }
+        *wire.get_mut(index)? = bits;
+    }
+    Some(used.max(4))
+}
