@@ -715,6 +715,11 @@ impl Eval {
         Ok(QueryFail::Raise(text, value))
     }
 
+    /// The failure an empty argument stream raises: a null payload and no diagnostic detail (§5.5).
+    fn raise_empty(&self) -> QueryFail {
+        QueryFail::Raise(KVec::new_in(&self.budget), Value::Null)
+    }
+
     /// `//` (§5.4): every truthy left result, or the right side run once on the input when there is
     /// none; the left results it discards are never answered.
     fn alternative(&mut self, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
@@ -1369,8 +1374,9 @@ impl Eval {
                         self.spawn(arg, input)?;
                         continue;
                     }
-                    // A call with no argument result raises null, which is what `error(empty)` means.
-                    let value = self.get(0, 0).unwrap_or(Value::Null);
+                    // A call with no argument result raises null without a diagnostic detail, which is
+                    // what `error(empty)` means (§5.5).
+                    let Some(value) = self.get(0, 0) else { return Err(self.raise_empty()) };
                     return Err(self.raise(values, value, meter)?);
                 }
                 // `not` negates the truth of its input (§5.4).
