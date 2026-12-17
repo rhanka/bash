@@ -1,0 +1,1 @@
+{"id":"l16a1-s4/90-zcat-flags","title":"90 zcat flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"zcat -f -l -q -S -t -v --help | head -c 0"}]}
