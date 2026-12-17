@@ -1,0 +1,60 @@
+{
+  "case": "l16a1-s4/92-help-check",
+  "caseHash": "bbeb01a78994d050da5c56064c43aedec98bbfbe2345b79d17b925b328988d7e",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "gzip - compress or expand files\n\nUsage: gzip [OPTION]... [FILE]...\n\nDescription:\n  Compress FILEs (by default, in-place).\n\n  When no FILE is given, or when FILE is -, read from standard input.\n\n  With -d, decompress instead.\n\nOptions:\n  -c, --stdout      write to standard output, keep original files\n  -d, --decompress  decompress\n  -f, --force       force overwrite of output file\n  -k, --keep        keep (don't delete) input files\n  -l, --list        list compressed file contents\n  -n, --no-name     do not save or restore the original name and timestamp\n  -N, --name        save or restore the original file name and timestamp\n  -q, --quiet       suppress all warnings\n  -r, --recursive   operate recursively on directories\n  -S, --suffix=SUF  use suffix SUF on compressed files (default: .gz)\n  -t, --test        test compressed file integrity\n  -v, --verbose     verbose mode\n  -1, --fast        compress faster\n  -9, --best        compress better\n      --help        display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "gunzip - decompress files\n\nUsage: gunzip [OPTION]... [FILE]...\n\nDescription:\n  Decompress FILEs (by default, in-place).\n\n  When no FILE is given, or when FILE is -, read from standard input.\n\nOptions:\n  -c, --stdout      write to standard output, keep original files\n  -f, --force       force overwrite of output file\n  -k, --keep        keep (don't delete) input files\n  -l, --list        list compressed file contents\n  -n, --no-name     do not restore the original name and timestamp\n  -N, --name        restore the original file name and timestamp\n  -q, --quiet       suppress all warnings\n  -r, --recursive   operate recursively on directories\n  -S, --suffix=SUF  use suffix SUF on compressed files (default: .gz)\n  -t, --test        test compressed file integrity\n  -v, --verbose     verbose mode\n      --help        display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "zcat - decompress files to stdout\n\nUsage: zcat [OPTION]... [FILE]...\n\nDescription:\n  Decompress FILEs to standard output.\n\n  When no FILE is given, or when FILE is -, read from standard input.\n\nOptions:\n  -f, --force       force; read compressed data even from a terminal\n  -l, --list        list compressed file contents\n  -q, --quiet       suppress all warnings\n  -S, --suffix=SUF  use suffix SUF on compressed files (default: .gz)\n  -t, --test        test compressed file integrity\n  -v, --verbose     verbose mode\n      --help        display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "gzip - compress or expand files\n\nUsage: gzip [OPTION]... [FILE]...\n\nDescription:\n  Compress FILEs (by default, in-place).\n\n  When no FILE is given, or when FILE is -, read from standard input.\n\n  With -d, decompress instead.\n\nOptions:\n  -c, --stdout      write to standard output, keep original files\n  -d, --decompress  decompress\n  -f, --force       force overwrite of output file\n  -k, --keep        keep (don't delete) input files\n  -l, --list        list compressed file contents\n  -n, --no-name     do not save or restore the original name and timestamp\n  -N, --name        save or restore the original file name and timestamp\n  -q, --quiet       suppress all warnings\n  -r, --recursive   operate recursively on directories\n  -S, --suffix=SUF  use suffix SUF on compressed files (default: .gz)\n  -t, --test        test compressed file integrity\n  -v, --verbose     verbose mode\n  -1, --fast        compress faster\n  -9, --best        compress better\n      --help        display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "gunzip - decompress files\n\nUsage: gunzip [OPTION]... [FILE]...\n\nDescription:\n  Decompress FILEs (by default, in-place).\n\n  When no FILE is given, or when FILE is -, read from standard input.\n\nOptions:\n  -c, --stdout      write to standard output, keep original files\n  -f, --force       force overwrite of output file\n  -k, --keep        keep (don't delete) input files\n  -l, --list        list compressed file contents\n  -n, --no-name     do not restore the original name and timestamp\n  -N, --name        restore the original file name and timestamp\n  -q, --quiet       suppress all warnings\n  -r, --recursive   operate recursively on directories\n  -S, --suffix=SUF  use suffix SUF on compressed files (default: .gz)\n  -t, --test        test compressed file integrity\n  -v, --verbose     verbose mode\n      --help        display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: unrecognized option '--help=x'\n",
+      "stdout": ""
+    }
+  ]
+}
