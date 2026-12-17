@@ -213,7 +213,7 @@ FWS|Adobe Flash|application/x-shockwave-flash|\
 \x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9|ASF data|application/vnd.ms-asf|\
 &OpusHead|Ogg Opus audio|audio/ogg; codecs=opus|\
 &\x01vorbis|Ogg data|audio/ogg|\
-&Speex   |OGG audio|audio/ogg|\
+&Speex  |OGG audio|audio/ogg|\
 &\x7fFLAC|Ogg audio|audio/ogg|\
 &\x80theora|Ogg video|video/ogg|\
 &|OGX data|application/ogg|\
@@ -294,47 +294,55 @@ u|POSIX tar archive|application/x-tar|\
 .zsh|Zsh shell script|text/x-shellscript|\
 .bash|Bourne-Again shell script|text/x-shellscript";
 
-// Header state survives a declared ID3 payload spanning multiple reads.
-#[derive(Default)]
+// Keep at most one read of magic bytes, even after a long ID3 payload.
+// Zero padding is significant for short font, icon, XZ and RAR signatures.
 struct Scan {
-    ogg: [u8; 8], offset: u8,
-    head: [u8; 32], header_len: usize, skip: usize, bom: bool, tar: bool, empty: bool,
+    head: [u8; 512], header_len: usize, skip: usize, bom: bool, empty: bool,
     rank: u8, tail: [u8; 6], first_line: bool,
     markup: [u8; 14], used: usize,
     sample: usize, unicode: bool, cr: bool, has_cr: bool, crlf: bool,
 }
 
+impl Default for Scan {
+    fn default() -> Self {
+        Self {
+            head: [0; 512], header_len: 0, skip: 0, bom: false, empty: false,
+            rank: 0, tail: [0; 6], first_line: false, markup: [0; 14], used: 0,
+            sample: 0, unicode: false, cr: false, has_cr: false, crlf: false,
+        }
+    }
+}
+
 impl Scan {
     fn header(&mut self, mut data: &[u8]) {
-        if self.header_len != 0 { self.header_len += data.len(); return; }
-        loop {
+        while !data.is_empty() {
             let Some(bytes) = data.get(self.skip..) else {
                 self.skip -= data.len();
                 return;
             };
             self.skip = 0;
-            data = bytes;
-            if let Some(tail) = data.strip_prefix(b"\xef\xbb\xbf") {
+            // Stop at each possible prefix boundary, including across reads.
+            let end = match self.header_len { 0..=2 => 3, 3..=9 => 10, _ => self.head.len() };
+            let Some(dst) = self.head.get_mut(self.header_len..end) else { break; };
+            let n = dst.len().min(bytes.len());
+            for (slot, byte) in dst.iter_mut().zip(bytes) { *slot = *byte; }
+            self.header_len += n;
+            if self.header_len == 3 && self.head.starts_with(b"\xef\xbb\xbf") {
                 self.bom = true;
-                data = tail;
-            } else if let [b'I', b'D', b'3', _, _, _, a, b, c, d, tail @ ..] = data {
-                self.skip = ((*a as usize) << 21) | ((*b as usize) << 14)
-                    | ((*c as usize) << 7) | (*d as usize & 127);
-                data = tail;
-            } else { break; }
+            } else if self.header_len == 10 && self.head.starts_with(b"ID3") {
+                let h = &self.head;
+                self.skip = ((h[6] as usize) << 21) | ((h[7] as usize) << 14)
+                    | ((h[8] as usize) << 7) | (h[9] as usize & 127);
+            } else {
+                if end == self.head.len() { self.header_len += bytes.len() - n; return; }
+                data = bytes.get(n..).unwrap_or_default();
+                continue;
+            }
+            self.header_len = 0;
+            self.head[..10].fill(0);
+            data = bytes.get(n..).unwrap_or_default();
         }
-        self.header_len = data.len();
-        for (dst, src) in self.head.iter_mut().zip(data) { *dst = *src; }
-        if let Some(bytes) = data.get(28..36) { self.ogg.copy_from_slice(bytes); }
-        self.offset = if data.get(128..132) == Some(b"DICM") { b'd' }
-        else if (data.first() == Some(&71) && data.get(188) == Some(&71))
-            || (data.get(4) == Some(&71) && data.get(196) == Some(&71)) { b't' }
-        else if data.starts_with(b"\x1a\x45\xdf\xa3") && data.get(4) != Some(&128) {
-            if data.windows(7).any(|s| s == b"B\x82\x84webm") { b'w' }
-            else if data.windows(11).any(|s| s == b"B\x82\x88matroska") { b'm' }
-            else { 0 }
-        } else { 0 };
-        self.tar = data.get(257..262) == Some(b"ustar") && matches!(data.get(262), None | Some(0 | b' '));
+        self.header_len += data.len();
     }
 
     fn push(&mut self, mut data: &[u8]) {
@@ -388,7 +396,7 @@ impl Scan {
 }
 
 // Select the matching ? row for containers that share a signature.
-fn container(scan: &Scan) -> Option<&'static [u8; 2]> {
+fn container(scan: &Scan, tar: bool) -> Option<&'static [u8; 2]> {
     let d = &scan.head;
     let atom = d.get(4..8)?;
     if atom == b"ftyp" && d[8] & 0x60 != 0 {
@@ -415,7 +423,7 @@ fn container(scan: &Scan) -> Option<&'static [u8; 2]> {
             b"jpm " => Some(b"jm"), b"mjp2" => Some(b"mj"), _ => None,
         };
     }
-    if !scan.bom && !scan.tar && d.starts_with(b"\0\0\x01") {
+    if !scan.bom && !tar && d.starts_with(b"\0\0\x01") {
         return match d[3] {
             0xba if d[4] & 0xf1 == 0x21 => Some(b"m1"),
             0xba if d[4] & 0xc4 == 0x44 => Some(b"m2"),
@@ -438,6 +446,14 @@ fn container(scan: &Scan) -> Option<&'static [u8; 2]> {
 fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool)> {
     // The oracle compares fixed keys against a zero-padded header.
     let data = &scan.head;
+    let offset = if data.get(128..132) == Some(b"DICM") { b'd' }
+        else if (data.first() == Some(&71) && data.get(188) == Some(&71))
+            || (data.get(4) == Some(&71) && data.get(196) == Some(&71)) { b't' }
+        else if data.starts_with(b"\x1a\x45\xdf\xa3") && data.get(4) != Some(&128) {
+            if data.windows(7).any(|s| s == b"B\x82\x84webm") { b'w' }
+            else if data.windows(11).any(|s| s == b"B\x82\x88matroska") { b'm' }
+            else { 0 }
+        } else { 0 };
     let markup = &scan.markup;
     // Distinguish AAC and MPEG layers I/II and III by the frame bits.
     let audio = match data {
@@ -449,7 +465,8 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
         },
         _ => 0,
     };
-    let subtype = container(scan);
+    let tar = data.get(257..262) == Some(b"ustar") && matches!(data[262], 0 | 32);
+    let subtype = container(scan, tar);
     let png = data.starts_with(b"\x89PNG\r\n\x1a\n") && data[8] < 128;
     let fat = data.starts_with(b"\xca\xfe\xba\xbe");
     let mut fields = TYPES.split(|&b| b == b'|');
@@ -471,14 +488,14 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
                 && (rest == b"ar" || data.get(8..21) == Some(b"debian-binary")),
             b'W' => data.starts_with(key) && matches!(data[6], 0 | 9 | 10 | 13 | 32),
             b'=' => data.starts_with(rest),
-            b'^' => rest.first() == Some(&scan.offset),
-            b'&' => data.starts_with(b"OggS") && scan.header_len >= 36 && scan.ogg.starts_with(rest),
+            b'^' => rest.first() == Some(&offset),
+            b'&' => data.starts_with(b"OggS") && scan.header_len >= 36 && data.get(28..36)?.starts_with(rest),
             b'M' if key == b"MPCK" => data.starts_with(key) || data.starts_with(b"MP+"),
             b'F' if key == b"FWS" => data.starts_with(key) || data.starts_with(b"CWS"),
             0x30 => data.starts_with(key) && (scan.header_len < 55 || data.get(16..24) != Some(&[0; 8])),
             b'?' => subtype.is_some_and(|id| id == rest),
             b'@' => data.starts_with(b"RIFF") && data.get(8..)?.starts_with(rest),
-            b'u' => scan.tar && !data.starts_with(b"<?xml "),
+            b'u' => tar && !data.starts_with(b"<?xml "),
             0xff if key == b"\xff\x0a" => data.starts_with(key) || data.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n"),
             0xfd => data.starts_with(key) && data[5] == 0,
             0x89 => png && (data.get(8..16) == Some(b"\0\0\0\rIHDR")
