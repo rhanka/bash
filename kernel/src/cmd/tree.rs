@@ -7,6 +7,7 @@ use crate::fiber::io;
 use crate::fs::{Code, Kind};
 use crate::{limits, mem::MemError};
 use crate::util::bytes_in;
+use core::mem::ManuallyDrop;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "tree", kind: CommandKind::Standard, flags: &["-a", "-d", "-f", "-L"], start,
@@ -148,14 +149,14 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     let b = ctx.live_budget();
     args.try_push(bytes_in(b".", b)?)?;
-    finish_frame(ctx, Tree {
+    finish_frame(ctx, ManuallyDrop::new(Tree {
         stack: KVec::new_in(b), prefix: KBytes::new_in(b), link: false, seen: 0, work: 0,
         work_index: limits::index_of("maxTraversalWork").ok_or(MemError::Ceiling)?,
         args, roots: KVec::new_in(b), next: 0, flag: 0, literal: false,
         all: false, dirs_only: false, full: false, levels: i64::MAX,
         pending: None, dirs: 0, files: 0, status: 0,
         out: KChunks::new_in(b), written: 0, flushing: false,
-    })
+    }))
 }
 
 impl Tree {
@@ -175,8 +176,27 @@ impl Tree {
     }
 }
 
-impl CmdFrame for Tree {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+// As in find, avoid a new frame destructor. The VM calls release for
+// cancellation and failed suspension. Normal terminal polls release here.
+impl CmdFrame for ManuallyDrop<Tree> {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let poll = self.run(ctx, outcome);
+        if matches!(poll, Err(_) | Ok(CmdPoll::Done(_))) { self.release(); }
+        poll
+    }
+
+    fn release(&mut self) {
+        self.stack.release();
+        self.prefix.release();
+        self.args.release();
+        self.roots.release();
+        self.pending = None;
+        self.out.release();
+    }
+}
+
+impl Tree {
+    fn run(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         while !self.flushing {
             if outcome.is_none() && ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
