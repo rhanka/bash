@@ -204,7 +204,7 @@ enum Frame {
 #[derive(Clone, Copy)]
 enum Mode {
     Start,
-    Key(bool), // Can close an empty table here.
+    Key(bool), // A closing brace is allowed except after a dot.
     Equals(TextId),
     Bare,
     String(Quoted, bool),
@@ -407,10 +407,11 @@ impl Scanner {
         }
         let Some(c) = b else { return Ok(Bad(INVALID)) };
         let array = matches!(self.top(), Some(Frame::Array(_)));
-        if array && c == b'#' { self.comment = true; }
+        let layout = array || matches!(self.mode, Key(true) | After);
+        if layout && c == b'#' { self.comment = true; }
         if c == b'\n' { self.comment = false; }
         if self.comment || matches!(c, b' ' | b'\t')
-            || (array && (c == b'\n' || src.starts_with(b"\r\n"))) {
+            || (layout && (c == b'\n' || src.starts_with(b"\r\n"))) {
             self.pos += 1;
             return Ok(self.mode);
         }
@@ -422,7 +423,7 @@ impl Scanner {
             Equals(id) => self.bind(id, c, doc),
             After if c == b',' => {
                 self.pos += 1;
-                Ok(if array { Start } else { Key(false) })
+                Ok(if array { Start } else { Key(true) })
             }
             _ => Ok(Bad(INVALID)),
         }
@@ -626,10 +627,23 @@ mod tests {
     }
 
     #[test]
+    fn inline_layout() -> Test {
+        run(|doc| {
+            let src = b"[{b=1,},{b=1,\nc=2},{b=1 #c\n},{\r\n#x\r\nb=1,\r\n},{ #x\n},{k='#',}]";
+            let (v, end) = value_at(src, 0, doc).map_err(|_| "inline layout")?;
+            if end != src.len() || json(v, doc)? !=
+                b"[{\"b\":1},{\"b\":1,\"c\":2},{\"b\":1},{\"b\":1},{},{\"k\":\"#\"}]\n" {
+                return Err("inline entries");
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn malformed_inputs() -> Test {
         run(|doc| {
             for src in [b"".as_slice(), b"[,", b"[1,,2]", b"{a=1,a=2}", b"{a=1,a.b=2}",
-                b"{a={},a.b=0}", b"{a=2,}", b"0_2", b"01", b"-0x2", b"0o8", b"0b_1",
+                b"{a={},a.b=0}", b"{a=2,,}", b"{a.}", b"{a=\n1}", b"{a.\nb=1}", b"0_2", b"01", b"-0x2", b"0o8", b"0b_1",
                 b"2023-02-29", b"0x", b"1__2", b"1_", b"1._0", b"1e_5", b"+.5", b"3.", b"4e+", b"falsey",
                 b"'abc", b"'\0'", b"'\xff'", b"\"\\q\"", b"\"\\uD800\"", b"\"\\U00110000\""] {
                 if !matches!(value_at(src, 0, doc), Err(QueryFail::Parse(_))) {
