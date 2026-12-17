@@ -33,7 +33,7 @@ and command registration unchanged. Pin the 08-parse case from the lot design.
 No exceptions requested. Refer ambiguities to the conductor.
 
 ## Plan / Todo (lot-based)
-- [ ] Measure origin/main and import the unchanged oracle pair.
-- [ ] Implement bounded option parsing, ordered actions, help and errors.
-- [ ] Check native limits, snapshots, both library feature sets and release size.
-- [ ] Verify the lane bundle. CI and scope file removal belong to integration.
+- [x] Measure origin/main and import the unchanged oracle pair.
+- [x] Implement bounded option parsing, ordered actions, help and errors.
+- [x] Check native limits, snapshots, both library feature sets and release size.
+- [x] Audit paths and commits for the lane bundle. CI and scope file removal belong to integration.
