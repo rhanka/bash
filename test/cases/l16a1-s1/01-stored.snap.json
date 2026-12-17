@@ -1,0 +1,20 @@
+{
+  "case": "l16a1-s1/01-stored",
+  "caseHash": "23fe39fc64b644700b59ce44443447901fc4de828c8d7802e35654186db47d87",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "STORE"
+    }
+  ]
+}
