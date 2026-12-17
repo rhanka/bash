@@ -1,0 +1,1 @@
+{"id":"l9c-s4/90-tree-flags","title":"90 tree flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"tree -a -d -f -L --help | head -c 0"}]}
