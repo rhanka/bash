@@ -71,7 +71,7 @@ impl Matcher {
                 ignore_case: fold, multiline: p.multiline, whole_word: p.whole_word,
                 line_regexp: p.whole_line, ..RegexFlags::default()
             };
-            let mode = RegexMode::Extended;
+            let mode = RegexMode::Rg;
             let mut re = match CompiledRegex::compile(pat, mode, flags, CompileLimits::default(), b) {
                 Ok(re) => re,
                 Err(RegexError::Syntax(_)) => return Ok(false),
@@ -603,6 +603,26 @@ mod tests {
         let hits = scan(ctx, &mut greedy, &input)?;
         if hits.capture(0, 1) != Some(Span { start: 0, end: WINDOW - 1 }) { return Err(Fail::Input); }
         if &*replace(ctx, &hits, &input, b"$1")? != &*input { return Err(Fail::Output); }
+        Ok(())
+    }
+
+    #[test]
+    fn reject_stacked_postfix_but_preserve_lazy_and_grouped_repeats() -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut m = Matcher::new(Policy::default(), ctx.live_budget());
+        for pat in [b"a**".as_slice(), b"a*+", b"a+*", b"a?*", b"a{2}*", b"a?+", b"a*??",
+                    b"a{2}{3}", br"(a)\1", b"a{2,1}"] {
+            if m.push(ctx, pat)? { return Err(Fail::Input); }
+        }
+        for pat in [b"(a*)*".as_slice(), br"\**", b"[+*]+", b"a??", b"(?:aa)", b"(?<x>a+)",
+                    b"(?P<x>a+)", br"\x61"] {
+            if !m.push(ctx, pat)? { return Err(Fail::Input); }
+        }
+        for pat in [b"a*?a".as_slice(), b"a+?"] {
+            let mut lazy = compile(ctx, &[pat])?;
+            if scan(ctx, &mut lazy, b"aa")?.len() != 2 { return Err(Fail::Input); }
+        }
         Ok(())
     }
 

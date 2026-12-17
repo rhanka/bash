@@ -34,6 +34,8 @@ pub enum RegexMode {
     Basic(BreDialect),
     Fixed,
     Perl,
+    /// ERE with strict postfix syntax, lazy repeats and rg group extensions.
+    Rg,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
