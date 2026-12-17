@@ -1,5 +1,5 @@
 // Y1 exercises the recorded arguments in cmd::parts::y_format::tests.
-// The shell can run 01 at Y7 and all of 02 once both additional groups are linked.
+// Mixed-format cases also need both additional groups to be linked.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,7 +17,9 @@ const mixed = ["y_xt", "y_ic"].every((group) =>
 
 test("Y1 has all recorded case groups", () => {
   assert.deepEqual(invalid, []);
-  assert.deepEqual(cases.map((entry) => entry.name), ["01-formats", "02-auto", "03-options"]);
+  assert.deepEqual(cases.map((entry) => entry.name), [
+    "01-formats", "02-auto", "03-options", "04-operands", "05-labels",
+  ]);
 });
 
 for (const entry of cases) {
@@ -29,7 +31,7 @@ for (const entry of cases) {
     assert.equal(snap.status, "recorded");
     assert.deepEqual(snap.engine, { name: "just-bash", version: "3.6.0" });
     assert.equal(snap.steps.length, entry.obj.steps.length);
-    if (!registered || (entry.name === "02-auto" && !mixed)) {
+    if (!registered || (["02-auto", "05-labels"].includes(entry.name) && !mixed)) {
       t.diagnostic("Native scanner coverage only. Shell replay requires " +
         (!registered ? "yq registration." : "both XML/TOML and INI/CSV dispatchers."));
       return;

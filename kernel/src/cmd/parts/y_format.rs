@@ -69,6 +69,8 @@ pub(crate) struct Options<'a> {
     pub csv_header: bool,
     pub filter: &'a [u8],
     pub file: Option<&'a [u8]>,
+    /// A sole dash selects stdin. With more file operands it is a literal path.
+    pub read_stdin: bool,
 }
 
 /// Shared across documents. Reserve rows and cells before inserting any fields.
@@ -81,8 +83,9 @@ pub(crate) struct Csv {
 
 impl Csv {
     pub(crate) fn new(limits: &Resolved) -> Self {
-        // Same indices as the two CSV rows of limits::LIMITS.
-        Self { rows: 0, cells: 0, max_rows: limits.vals[17], max_cells: limits.vals[18] }
+        let limit = |name| crate::limits::index_of(name)
+            .and_then(|i| limits.vals.get(i)).copied().unwrap_or(0);
+        Self { rows: 0, cells: 0, max_rows: limit("maxCsvRows"), max_cells: limit("maxCsvCells") }
     }
 }
 
@@ -135,6 +138,8 @@ pub(crate) struct Scanner {
     short: usize,
     filter: Option<Loc>,
     file: Option<Loc>,
+    extra_file: bool,
+    no_csv_header: bool,
     input: Option<Format>,
     output: Format,
     indent: Option<u8>,
@@ -158,7 +163,7 @@ impl Scanner {
     fn finish<'a>(&self, args: &'a [KBytes]) -> Scan<'a> {
         let at = |loc| support::slice_loc(args, Some(loc));
         let file = self.file.map(at);
-        if self.flags.inplace && file.is_none() {
+        if self.flags.inplace && matches!(file, None | Some(b"-")) {
             return Scan::Error(1, [b"yq: -i/--inplace requires a file argument\n", b"", b""]);
         }
         Scan::Ready(Options {
@@ -169,9 +174,10 @@ impl Scanner {
             xml_attribute_prefix: self.prefix.map(at).unwrap_or(b"+@"),
             xml_content_name: self.content.map(at).unwrap_or(b"+content"),
             csv_delimiter: self.delimiter.map(at),
-            csv_header: true,
+            csv_header: !self.no_csv_header,
             filter: self.filter.map(at).unwrap_or(b"."),
             file,
+            read_stdin: !self.flags.null_input && (file.is_none() || (file == Some(b"-") && !self.extra_file)),
         })
     }
 
@@ -186,7 +192,10 @@ impl Scanner {
             b"j" | b"--join-output" => &mut self.flags.join,
             b"f" | b"--front-matter" => &mut self.flags.front_matter,
             b"P" | b"--prettyPrint" => &mut self.flags.pretty,
-            b"--csv-header" => return true,
+            b"--csv-header" | b"--no-csv-header" => {
+                self.no_csv_header = key == b"--no-csv-header";
+                return true;
+            }
             _ => return false,
         };
         *slot = true;
@@ -270,10 +279,13 @@ impl Scanner {
             let Some(word) = args.get(index).map(KBytes::as_slice) else { break };
             self.arg += 1;
             if word == b"-" || !word.starts_with(b"-") {
-                if self.filter.is_none() {
+                // A dash is always a file operand, even before the filter.
+                if word != b"-" && self.filter.is_none() {
                     self.filter = Some((index, 0));
                 } else if self.file.is_none() {
                     self.file = Some((index, 0));
+                } else {
+                    self.extra_file = true;
                 }
             } else if word.starts_with(b"--") || matches!(word, b"-p" | b"-o" | b"-I") {
                 if self.switch(word) { continue; }
@@ -361,13 +373,16 @@ mod tests {
         Ok(values.array(id).to_vec())
     }
 
-    fn replay(case: &[u8], snapshot: &[u8], formats: &[Format]) -> Test {
+    enum Case { Formats, Auto, Errors, Operands, Labels }
+
+    fn replay(case: &[u8], snapshot: &[u8], group: Case) -> Test {
+        use Format::*;
         let budget = budget()?;
         let mut values = Values::new_in(&budget);
         let mut meter = meter(&budget);
         let inputs = steps(case, &mut values, &mut meter)?;
         let expected = steps(snapshot, &mut values, &mut meter)?;
-        if inputs.len() != expected.len() || (!formats.is_empty() && inputs.len() != formats.len()) { return Err("step count"); }
+        if inputs.len() != expected.len() { return Err("step count"); }
         for (i, (step, snap)) in inputs.into_iter().zip(expected).enumerate() {
             // Quoted fixture arguments contain no spaces.
             let script = text(&mut values, step, b"script")?.strip_prefix(b"yq ").ok_or("command")?;
@@ -382,25 +397,42 @@ mod tests {
                         return Err("usage diagnostic");
                     }
                 }
-                Scan::Help if formats.len() == 9 && i == 0 && text(&mut values, snap, b"stdout")?.starts_with(b"yq - ") => {}
+                Scan::Help if status == Value::Num(0.0) && text(&mut values, snap, b"stdout")?.starts_with(b"yq - ") => {}
                 Scan::Ready(o) => {
-                    if formats.get(i) != Some(&o.input) || o.indent != 2 || o.xml_attribute_prefix != b"+@"
-                        || o.xml_content_name != b"+content" || !o.csv_header || o.csv_delimiter.is_some() {
-                        return Err("inference or defaults");
-                    }
-                    if formats.len() == 7 {
-                        let output = if i < 2 { Format::Yaml } else { Format::Json };
-                        if o.output != output || o.filter != b"." || o.file != args.last().map(KBytes::as_slice)
-                            || status != Value::Num(0.0) { return Err("02-auto"); }
-                    } else {
-                        match i {
-                            6 if o.output == Format::Json && o.file == Some(b"nope") && status == Value::Num(2.0) => {}
-                            7 if o.flags.null_input && o.output == Format::Yaml && o.filter == b"." => {}
-                            8 if o.flags.null_input && o.output == Format::Json && o.flags.compact
-                                && o.filter == b"[1,2]" => {}
-                            _ => return Err("01-formats"),
-                        }
-                    }
+                    let missing = matches!(group, Case::Formats) && i == 6;
+                    if status != Value::Num(if missing { 2.0 } else { 0.0 }) { return Err("expected usage error"); }
+                    let defaults = o.indent == 2 && o.xml_attribute_prefix == b"+@" && o.xml_content_name == b"+content"
+                        && o.csv_header && o.csv_delimiter.is_none();
+                    let valid = match group {
+                        Case::Errors => false,
+                        Case::Formats => defaults && o.input == Yaml && match i {
+                            6 => o.output == Json && o.file == Some(b"nope"),
+                            7 => o.flags.null_input && o.output == Yaml && o.filter == b".",
+                            8 => o.flags.null_input && o.output == Json && o.flags.compact && o.filter == b"[1,2]",
+                            _ => false,
+                        },
+                        Case::Auto => defaults && [Json, Csv, Ini, Toml, Xml, Csv, Yaml].get(i) == Some(&o.input)
+                            && o.output == (if i < 2 { Yaml } else { Json }) && o.filter == b"."
+                            && o.file == args.last().map(KBytes::as_slice),
+                        Case::Operands => match i {
+                            0 => o.input == Json && o.output == Json && o.flags.raw && o.flags.compact && o.indent == 4,
+                            1 => o.input == Json && o.output == Json && o.indent == 32,
+                            2 => o.xml_attribute_prefix.is_empty() && o.xml_content_name.is_empty()
+                                && o.csv_delimiter == Some(b"") && o.flags.null_input,
+                            3..=7 => o.filter == b".n" && o.file == Some(b"-") && o.read_stdin == (i <= 4),
+                            8 => o.filter == b".n" && o.file == Some(b"f") && !o.read_stdin,
+                            12 => o.flags.null_input && !o.read_stdin && o.filter == b"123",
+                            13 => o.indent == 0 && o.output == Json && o.read_stdin,
+                            _ => false,
+                        },
+                        Case::Labels => o.output == Json && o.flags.compact && match i {
+                            0..=2 => o.input == Csv && o.csv_header == (i == 1),
+                            3 => o.input == Xml && o.xml_attribute_prefix.is_empty() && o.xml_content_name.is_empty(),
+                            4 => o.input == Xml && o.xml_attribute_prefix == b"@=Z" && o.xml_content_name == b"a=b",
+                            _ => false,
+                        },
+                    };
+                    if !valid { return Err("unexpected options"); }
                 }
                 _ => return Err("unexpected scan outcome"),
             }
@@ -410,18 +442,25 @@ mod tests {
 
     #[test]
     fn recorded_options_and_formats() -> Test {
-        use Format::*;
         replay(include_bytes!("../../../../test/cases/l15b1-s1/01-formats.case.json"),
-            include_bytes!("../../../../test/cases/l15b1-s1/01-formats.snap.json"), &[Yaml; 9])?;
+            include_bytes!("../../../../test/cases/l15b1-s1/01-formats.snap.json"), Case::Formats)?;
         replay(include_bytes!("../../../../test/cases/l15b1-s1/02-auto.case.json"),
             include_bytes!("../../../../test/cases/l15b1-s1/02-auto.snap.json"),
-            &[Json, Csv, Ini, Toml, Xml, Csv, Yaml])
+            Case::Auto)
     }
 
     #[test]
     fn recorded_usage_errors() -> Test {
         replay(include_bytes!("../../../../test/cases/l15b1-s1/03-options.case.json"),
-            include_bytes!("../../../../test/cases/l15b1-s1/03-options.snap.json"), &[])
+            include_bytes!("../../../../test/cases/l15b1-s1/03-options.snap.json"), Case::Errors)
+    }
+
+    #[test]
+    fn recorded_operands_and_labels() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s1/04-operands.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s1/04-operands.snap.json"), Case::Operands)?;
+        replay(include_bytes!("../../../../test/cases/l15b1-s1/05-labels.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s1/05-labels.snap.json"), Case::Labels)
     }
 
     #[test]
