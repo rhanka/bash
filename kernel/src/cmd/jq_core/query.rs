@@ -32,8 +32,8 @@ pub(crate) enum Node {
     Binary { op: Op, left: u32, right: u32 },
 }
 
-/// The binary operators of the ladder (§5.3): `//` binds loosest, then one comparison, then `+` and
-/// `-`, then `*`, `/` and `%`.
+/// The binary operators of the ladder (§5.3): `//` binds loosest, then `or`, then `and`, then one
+/// comparison, then `+` and `-`, then `*`, `/` and `%`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
     Add,
@@ -48,6 +48,8 @@ pub(crate) enum Op {
     Gt,
     Ge,
     Alt,
+    And,
+    Or,
 }
 
 impl Op {
@@ -63,6 +65,8 @@ impl Op {
         }
         match self {
             Op::Alt => 1,
+            Op::Or => 2,
+            Op::And => 3,
             Op::Add | Op::Sub => 5,
             _ => 6,
         }
@@ -121,17 +125,20 @@ enum Tok {
     /// `//`, the alternative operator (§5.4).
     Alt,
     Op,
+    /// The keyword operators of the boolean policy, folded by the lexer (§5.4).
+    And,
+    Or,
     /// The frame an interpolation opens; never a token of the source.
     Interp,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 29] = [
+        const NAMES: [&[u8]; 31] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
-            b"INTERP",
+            b"AND", b"OR", b"INTERP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -152,6 +159,15 @@ impl Tok {
             Tok::Brace => b"}",
             _ => b"]",
         }
+    }
+}
+
+/// The kind a bare word spells: one of the keywords of the boolean policy (§5.4), or an identifier.
+fn keyword(name: &[u8]) -> Tok {
+    match name {
+        b"and" => Tok::And,
+        b"or" => Tok::Or,
+        _ => Tok::Ident,
     }
 }
 
@@ -189,7 +205,10 @@ struct Lexer<'a> {
     starts: KVec<usize>,
     resume: bool,
     closed: bool,
+    /// The next token sits where an object key or a field name is expected (§5.4).
     name: bool,
+    /// The next token directly follows a `.`, where only an adjacent word is a field (§5.3).
+    dot: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -205,6 +224,7 @@ impl<'a> Lexer<'a> {
             resume: false,
             closed: false,
             name: false,
+            dot: false,
         }
     }
 
@@ -419,6 +439,7 @@ impl<'a> Lexer<'a> {
     /// where its interpolation stopped, and a `$` starts a name.
     fn next(&mut self, values: &mut Values, meter: &mut Meter) -> Result<Token, QueryFail> {
         let key = core::mem::take(&mut self.name);
+        let dot = core::mem::take(&mut self.dot);
         let mut token = Token { at: self.unit.saturating_sub(self.base()), adjacent: !self.gap, ..Token::eof() };
         if self.resume {
             self.resume = false;
@@ -447,7 +468,9 @@ impl<'a> Lexer<'a> {
             }
             _ if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
                 token.text = self.ident(values)?;
-                Tok::Ident
+                // A keyword is a keyword unless the word is a bare key or the field an adjacent word
+                // spells after a `.` (§5.3).
+                if if dot { token.adjacent } else { key } { Tok::Ident } else { keyword(values.text(token.text)) }
             }
             _ => match self.punct(b) {
                 Some(kind) => kind,
@@ -542,6 +565,13 @@ impl<'a> Parser<'a> {
     fn advance_name(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         self.lex.name = true;
         self.advance(values, meter)
+    }
+
+    /// The next token after a `.`: only an adjacent word names the field, so `. and` still reads the
+    /// keyword while `.and` reads a field (§5.3).
+    fn advance_field(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        self.lex.dot = true;
+        self.advance_name(values, meter)
     }
 
     fn top(&self) -> Option<Frame> {
@@ -643,6 +673,8 @@ impl<'a> Parser<'a> {
             Tok::Gt => Some(Op::Gt),
             Tok::Ge => Some(Op::Ge),
             Tok::Alt => Some(Op::Alt),
+            Tok::And => Some(Op::And),
+            Tok::Or => Some(Op::Or),
             _ => None,
         }
     }
@@ -884,7 +916,7 @@ impl<'a> Parser<'a> {
             if !ready {
                 match token.kind {
                     Tok::Dot => {
-                        self.advance_name(values, meter)?;
+                        self.advance_field(values, meter)?;
                         cur = match self.name_after(self.cur) {
                             Some(name) => {
                                 self.advance(values, meter)?;
@@ -978,7 +1010,7 @@ impl<'a> Parser<'a> {
                     self.advance(values, meter)?;
                 }
                 Tok::Dot => {
-                    self.advance_name(values, meter)?;
+                    self.advance_field(values, meter)?;
                     let Some(name) = self.name_after(self.cur) else { return Err(self.error(token, values)) };
                     self.advance(values, meter)?;
                     cur = self.node(Node::Field { base: cur, name })?;
@@ -1006,15 +1038,16 @@ impl<'a> Parser<'a> {
                 // A binary operator after a complete term (§5.3): a looser one waits above a tighter
                 // one, and `-` here subtracts where a term slot would negate.
                 // A key is a bare name or one group: an operator or a pipe after it closes no entry (§5.4).
-                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Pipe | Tok::Op
-                | Tok::Eq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt
+                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Pipe
+                | Tok::Eq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt | Tok::And
+                | Tok::Or
                     if self.key_state() =>
                 {
                     let bare = self.top().is_some_and(|f| f.base != NONE);
                     return Err(if bare { self.expected(token, values) } else { self.expected_colon(token, values) });
                 }
                 Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Eq | Tok::Ne | Tok::Lt
-                | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt => {
+                | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt | Tok::And | Tok::Or => {
                     let Some(op) = Self::op_of(token.kind) else { return Err(self.error(token, values)) };
                     // One comparison per level: the reference reports the second one (§5.3, case 16b).
                     if op.comparison() && self.compared() {

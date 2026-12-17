@@ -664,8 +664,36 @@ impl Eval {
         Ok(())
     }
 
+    /// `and` and `or` (§5.4): the left results are answered one by one, and the right side runs on the
+    /// input of the node for every left result that does not settle the answer.
+    fn logic(&mut self, op: Op, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
+        let settled = matches!(op, Op::Or);
+        if self.current.j != 0 {
+            self.current.j = 0;
+            if let Some(list) = self.current.lists.pop() {
+                for value in list.as_slice() {
+                    meter.iteration()?;
+                    self.acc(Value::Bool(truthy(*value)))?;
+                }
+            }
+        }
+        let at = self.current.i;
+        self.current.i = at.saturating_add(1);
+        let Some(left) = self.get(0, at) else {
+            self.phase(DONE);
+            return Ok(());
+        };
+        if truthy(left) == settled {
+            self.acc(Value::Bool(settled))?;
+            return Ok(());
+        }
+        self.current.j = 1;
+        self.phase(1);
+        self.spawn(right, input)
+    }
+
     /// `//` (§5.4): every truthy left result, or the right side run once on the input when there is
-    /// none; the falsey left results are never answered.
+    /// none; the left results it discards are never answered.
     fn alternative(&mut self, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
         let mut any = false;
         for at in 0..self.len(0) {
@@ -703,7 +731,9 @@ impl Eval {
             // Equality is the compact JSON equality of §5.4, which the metered comparison already is.
             Op::Eq => Ok(Value::Bool(self.equal(values, left, right, meter)?)),
             Op::Ne => Ok(Value::Bool(!self.equal(values, left, right, meter)?)),
-            op => Ok(Value::Bool(self.ordinal(values, left, right, op, meter)?)),
+            // `and`, `or` and `//` answer their own streams and never pair two values (§5.4).
+            Op::And | Op::Or | Op::Alt => Ok(Value::Bool(false)),
+            Op::Lt | Op::Le | Op::Gt | Op::Ge => Ok(Value::Bool(self.ordinal(values, left, right, op, meter)?)),
         }
     }
 
@@ -1238,22 +1268,27 @@ impl Eval {
                         self.spawn(left, input)?;
                         continue;
                     }
-                    // `//` keeps the truthy left results and runs the right side only without one.
-                    if op == Op::Alt {
-                        if phase == 1 {
-                            self.alternative(input, right, meter)?;
-                            continue;
+                    match op {
+                        // `//` keeps the truthy left results, so the right side runs only without one.
+                        Op::Alt => {
+                            if phase == 1 {
+                                self.alternative(input, right, meter)?;
+                                continue;
+                            }
+                            self.absorb()?;
+                            self.phase(DONE);
                         }
-                        self.absorb()?;
-                        self.phase(DONE);
-                        continue;
+                        // `and` and `or` short-circuit each left result and answer booleans (§5.4).
+                        Op::And | Op::Or => self.logic(op, input, right, meter)?,
+                        _ => {
+                            if phase == 1 {
+                                self.spawn(right, input)?;
+                                continue;
+                            }
+                            self.binary(op, values, meter)?;
+                            self.phase(DONE);
+                        }
                     }
-                    if phase == 1 {
-                        self.spawn(right, input)?;
-                        continue;
-                    }
-                    self.binary(op, values, meter)?;
-                    self.phase(DONE);
                 }
                 Node::Iterate { base } => {
                     if phase == 0 {

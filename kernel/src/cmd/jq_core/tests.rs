@@ -590,6 +590,7 @@ fn recorded_query_cases_replay() -> T {
         "15c-string-split-and-mixed",
         "16a-equality",
         "16b-ordering",
+        "16c-comparison-token-names",
         "19a-interpolation-diagnostics",
         "19c-equality-budget",
         "19d-equality-rules",
@@ -669,6 +670,27 @@ fn query_alternative() -> T {
     ok(query_of(b"null", b"1 // 2 // 3") == Ok(b"1\n".to_vec()), "the ladder keeps the first truth")?;
     ok(query_of(b"null", b"1 + 1 // 2") == Ok(b"2\n".to_vec()), "the fallback binds loosest")?;
     ok(query_of(b"null", b"1 //") == Err(b"Unexpected token EOF at position 4".to_vec()), "a missing fallback")?;
+    Ok(())
+}
+
+/// The boolean ops of §5.4: `and` and `or` short-circuit per left result and answer one boolean per
+/// right-hand result, and a keyword after a space is still an operator where `.and` is a field.
+#[test]
+fn query_boolean_policy() -> T {
+    ok(query_of(b"true", b". and false") == Ok(b"false\n".to_vec()), "and answers the right truth")?;
+    ok(query_of(b"true", b". and true") == Ok(b"true\n".to_vec()), "a keyword after a space is the operator")?;
+    ok(query_of(b"{\"and\":1}", b".and") == Ok(b"1\n".to_vec()), "an adjacent word after a dot is the field")?;
+    ok(query_of(b"true", b". or false") == Ok(b"true\n".to_vec()), "or settles on a truthy left")?;
+    ok(query_of(b"0", b". and \"x\"") == Ok(b"true\n".to_vec()), "zero is truthy")?;
+    ok(query_of(b"1", b"false and (1/0)") == Ok(b"false\n".to_vec()), "and short-circuits")?;
+    ok(query_of(b"1", b"true or (1/0)") == Ok(b"true\n".to_vec()), "or short-circuits")?;
+    ok(query_of(b"1", b"true or false and false") == Ok(b"true\n".to_vec()), "and binds tighter than or")?;
+    let zero = b"number (1) and number (0) cannot be divided because the divisor is zero";
+    ok(query_of(b"1", b"true and (1/0)") == Err(zero.to_vec()), "and runs the right side")?;
+    ok(query_of(b"[1,false,2]", b".[] and true") == Ok(b"true\nfalse\ntrue\n".to_vec()), "one boolean per left result")?;
+    ok(query_of(b"[0,null,false]", b".[] or false") == Ok(b"true\nfalse\nfalse\n".to_vec()), "or answers every left result")?;
+    ok(query_of(b"null", b"true and") == Err(b"Unexpected token EOF at position 8".to_vec()), "a missing right side")?;
+    ok(query_of(b"null", b"true and and") == Err(b"Unexpected token AND at position 9".to_vec()), "a keyword starts no term")?;
     Ok(())
 }
 
