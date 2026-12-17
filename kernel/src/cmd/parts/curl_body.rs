@@ -329,3 +329,105 @@ impl Transfer {
         Ok(done)
     }
 }
+
+impl Body {
+    /// None hands the complete request to N9. Forward any suspension or local exit.
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, mut outcome: Option<Outcome<'_>>)
+        -> Result<Option<CmdPoll>, Fail>
+    {
+        loop {
+            if let Some(access) = &mut self.access {
+                let data = match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(p) => return Ok(Some(p)),
+                    VfsPoll::Ready(Ok(VfsReply::Bytes(data))) => data,
+                    VfsPoll::Ready(Err(Code::TooLarge)) => return Err(Fail::Input),
+                    VfsPoll::Ready(Err(Code::NoSpace)) => return Err(fs_err::fail_of(Code::NoSpace)),
+                    VfsPoll::Ready(Err(code)) => {
+                        if opts.diagnostics() {
+                            let msg: &[u8] = if code == Code::IsDirectory {
+                                b"EISDIR: illegal operation on a directory, read '"
+                            } else { b"ENOENT: no such file or directory, open '" };
+                            support::write_stderr_parts(ctx, &[b"curl: (1) ", msg, &access.a, b"'\n"])?;
+                        }
+                        return Ok(Some(CmdPoll::Done(1)));
+                    }
+                    _ => return Err(Fail::Work),
+                };
+                self.access = None;
+                self.read = self.read.saturating_add(data.len());
+                self.transfer.as_mut().ok_or(Fail::Work)?.file = Some(data);
+            }
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            if let Some(t) = &mut self.transfer {
+                if t.step(ctx, opts, &mut self.request)? { self.transfer = None; }
+            } else if !self.fragment && self.url_pos < opts.url.len() {
+                self.url_step(ctx, opts)?;
+            } else if let Some(&action) = opts.actions.get(self.action) {
+                self.action += 1;
+                self.start(ctx, opts, action)?;
+            } else if self.url_pos < opts.url.len() {
+                self.url_step(ctx, opts)?;
+            } else if let Some(&out) = opts.outputs.get(self.output) {
+                if let Output::CookieJar(loc) = out { self.jar = Some(loc); }
+                self.output += 1;
+            } else {
+                self.finish(ctx, opts)?;
+                return Ok(None);
+            }
+        }
+    }
+}
+
+/// Capture the borrowed final headers before handing Options to Finish.
+/// Only the cookie pairs go into the VFS, never the response attributes.
+pub struct CookieJar {
+    write: VfsAccess,
+    diagnostics: bool,
+}
+
+impl CookieJar {
+    pub fn capture<'a>(
+        ctx: &mut CmdCtx<'_>, opts: &Options, dest: Option<Value>,
+        headers: &'a dyn BatchList<'a, (&'a str, &'a [u8])>,
+    ) -> Result<Option<Self>, Fail> {
+        let Some(loc) = dest else { return Ok(None) };
+        let path = opts.value(loc);
+        account(ctx, path.len())?;
+        let count = headers.len();
+        if count as u64 > ctx.limits().vals[I_ARRAY_ELEMENTS] { return Err(Fail::Elements); }
+        let mut left = (ctx.limits().headroom() / 2)
+            .checked_sub((count as u64).saturating_mul(16)).ok_or(Fail::StringLength)?;
+        ctx.charge_work(count as u64)?;
+        ctx.fiber.burn_ticks(count as u64);
+        let cap = ctx.limits().vals[I_STRING_LENGTH];
+        let mut jar = KBytes::new_in(ctx.live_budget());
+        for i in 0..count {
+            let (name, value) = headers.at(i).ok_or(Fail::Arguments)?;
+            left = left.checked_sub(name.len() as u64).and_then(|n| n.checked_sub(value.len() as u64))
+                .ok_or(Fail::StringLength)?;
+            if !name.eq_ignore_ascii_case("set-cookie") { continue; }
+            account(ctx, value.len())?;
+            let pair = value.split(|&c| c == b';').next().ok_or(Fail::Arguments)?.trim_ascii();
+            if !pair.contains(&b'=') { continue; }
+            if !jar.is_empty() { append(&mut jar, b"\n", cap)?; }
+            append(&mut jar, pair, cap)?;
+        }
+        let write = VfsAccess::write_all(ctx, path, &jar, false, false, Some(0o644), None)?;
+        Ok(Some(Self { write, diagnostics: opts.diagnostics() }))
+    }
+
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>)
+        -> Result<Option<CmdPoll>, Fail>
+    {
+        match self.write.poll(ctx, outcome)? {
+            VfsPoll::Pending(p) => Ok(Some(p)),
+            VfsPoll::Ready(Ok(_)) => Ok(None),
+            VfsPoll::Ready(Err(Code::NoSpace)) => Err(fs_err::fail_of(Code::NoSpace)),
+            VfsPoll::Ready(Err(code)) => {
+                if self.diagnostics { fs_err::diag(ctx, "curl", "write", &self.write.a, code)?; }
+                Ok(Some(CmdPoll::Done(1)))
+            }
+        }
+    }
+}
