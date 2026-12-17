@@ -14,7 +14,7 @@ test("L16d S2 native rg probes use the pinned recordings and review regressions"
   const { cases, invalid } = loadCases(casesDir);
   assert.deepEqual(invalid, []);
   assert.deepEqual(cases.map(({ name, obj }) => [name, obj.steps.length]),
-    [["03-case", 9], ["04-pattern", 7], ["14-review", 29]]);
+    [["03-case", 9], ["04-pattern", 7], ["14-review", 29], ["15-names", 9]]);
   for (const entry of cases) {
     const file = join(casesDir, entry.snapRel + ".snap.json");
     const snap = validateSnapshot(JSON.parse(readFileSync(file, "utf8")), file);
