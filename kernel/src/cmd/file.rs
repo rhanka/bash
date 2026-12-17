@@ -11,44 +11,30 @@ const HELP: &str = "file - determine file type\n\nUsage: file [OPTION]... FILE..
 struct Frame {
     paths: KVec<KBytes>, index: usize, access: Option<VfsAccess>, remaining: u64,
     out: KChunks, written: u64, failed: bool, brief: bool, mime: bool, follow: bool,
+    first: bool, kind: Option<&'static [u8]>, unicode: bool, cr: bool, crlf: bool,
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     ctx.charge_work(args.len() as u64)?;
-    let mut paths = KVec::new_in(ctx.live_budget());
-    let (mut brief, mut mime, mut follow, mut literal) = (false, false, false, false);
-    for arg in &args {
-        let w = arg.as_slice();
-        if literal || w == b"-" || !w.starts_with(b"-") {
-            paths.try_push(crate::util::bytes_in(w, ctx.live_budget())?)?;
-            continue;
-        }
-        match w {
-            b"--" => literal = true,
-            b"--brief" => brief = true,
-            b"--mime" | b"--mime-type" => mime = true,
-            b"--dereference" => follow = true,
-            [b'-', b'-', ..] => return support::unknown_option(ctx, "file", w),
-            [b'-', bundle @ ..] => { let mut rest = bundle; while let Some((&ch, tail)) = rest.split_first() {
-                match ch {
-                    b'b' => brief = true,
-                    b'i' => mime = true,
-                    b'L' => follow = true,
-                    _ => return support::invalid_bundle_opt(ctx, "file", rest),
-                }
-                rest = tail; }
-            },
-            _ => {}
-        }
-    }
+    let longs: &[(&[u8], u8)] = &[
+        (b"--brief", b'b'), (b"--mime", b'i'), (b"--mime-type", b'i'), (b"--dereference", b'L'),
+    ];
+    let (flags, paths) = match super::cmd_cat::scan_mixed(ctx, "file", args, longs, |ch| {
+        match ch { b'b' => 1, b'i' => 2, b'L' => 4, _ => 255 }
+    })? {
+        Ok(pair) => pair,
+        Err(poll) => return Ok(poll),
+    };
     if paths.is_empty() {
         support::write_stderr_parts(ctx, &[b"Usage: file [-bLi] FILE...\n"])?;
         return Ok(CmdPoll::Done(1));
     }
     finish_frame(ctx, ManuallyDrop::new(Frame {
         paths, index: 0, access: None, remaining: ctx.limits().vals[I_INPUT_BYTES],
-        out: KChunks::new_in(ctx.live_budget()), written: 0, failed: false, brief, mime, follow,
+        out: KChunks::new_in(ctx.live_budget()), written: 0, failed: false,
+        brief: flags & 1 != 0, mime: flags & 2 != 0, follow: flags & 4 != 0,
+        first: true, kind: None, unicode: false, cr: false, crlf: false,
     }))
 }
 
@@ -69,6 +55,8 @@ impl Frame {
     fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         while let Some(path) = self.paths.get(self.index) {
             let reply = if let Some(access) = &mut self.access {
+                // Meter lazy publication as well as the individual chunk requests.
+                access.mode = super::AccessMode::Metered;
                 match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(poll),
                     VfsPoll::Ready(reply) => reply,
@@ -92,7 +80,7 @@ impl Frame {
                     self.access = Some(if s.kind == Kind::Symlink {
                         VfsAccess::read_link(ctx, path)?
                     } else {
-                        VfsAccess::read_all_metered(ctx, path, self.remaining)?
+                        VfsAccess::read_chunk(ctx, path, self.remaining, 512)?
                     });
                     continue;
                 }
@@ -100,26 +88,34 @@ impl Frame {
                     self.out.try_append(b"symbolic link to ")?;
                     target
                 },
-                Ok(VfsReply::Bytes(data)) => {
-                    self.remaining = self.remaining.saturating_sub(data.len());
-                    if data.is_empty() {
-                        if self.mime { b"inode/x-empty" } else { b"empty" }
-                    } else {
-                        let mut prefix = [0; 512];
-                        let n = data.read_at(0, &mut prefix);
-                        ctx.charge_work((n as u64).div_ceil(BYTE_CHUNK as u64))?;
-                        let head = prefix.get(..n).unwrap_or_default();
-                        if let Some(kind) = identify(head, path, self.mime) {
-                            kind
-                        } else {
-                            let unicode = !head.is_ascii();
-                            if self.mime {
-                                if unicode { b"text/plain; charset=utf-8" } else { b"text/plain" }
-                            } else {
-                                self.out.try_append(if unicode { b"UTF-8 Unicode text" } else { b"ASCII text" })?;
-                                if head.windows(2).any(|w| w == b"\r\n") { b", with CRLF line terminators" } else { b"" }
-                            }
+                Ok(VfsReply::Chunk(data, eof)) => {
+                    let len = data.len() as u64;
+                    ctx.charge_work(2 * len.div_ceil(BYTE_CHUNK as u64))?;
+                    self.remaining = self.remaining.saturating_sub(len);
+                    if self.first {
+                        self.first = false;
+                        self.kind = if data.is_empty() {
+                            Some(if self.mime { b"inode/x-empty" } else { b"empty" })
+                        } else { identify(data, path, self.mime) };
+                        self.unicode = false;
+                        self.cr = false;
+                        self.crlf = false;
+                    }
+                    if self.kind.is_none() {
+                        for &byte in data.iter() {
+                            self.unicode |= !byte.is_ascii();
+                            self.crlf |= self.cr && byte == b'\n';
+                            self.cr = byte == b'\r';
                         }
+                    }
+                    if !eof { continue; }
+                    if let Some(kind) = self.kind {
+                        kind
+                    } else if self.mime {
+                        if self.unicode { b"text/plain; charset=utf-8" } else { b"text/plain" }
+                    } else {
+                        self.out.try_append(if self.unicode { b"UTF-8 Unicode text" } else { b"ASCII text" })?;
+                        if self.crlf { b", with CRLF line terminators" } else { b"" }
                     }
                 }
                 Err(Code::TooLarge) => return Err(support::limit(ctx, "file", "aggregate input size",
@@ -135,11 +131,12 @@ impl Frame {
                 }
                 _ => return Err(Fail::Output),
             };
-            ctx.charge_work(((path.len() + text.len() + 1) as u64).div_ceil(BYTE_CHUNK as u64))?;
+            ctx.charge_work((path.len() as u64 + text.len() as u64 + 1).div_ceil(BYTE_CHUNK as u64))?;
             self.out.try_append(text)?;
             self.out.try_append(b"\n")?;
             support::check_out_len(ctx, "file", self.out.len())?;
             self.access = None;
+            self.first = true;
             self.index += 1;
         }
         match support::flush_chunks(ctx, &self.out, &mut self.written)? {

@@ -52,7 +52,7 @@ test("file resumes stat, readlink and each chunk of a lazy mounted file", async 
     [0, "link: symbolic link to f\nlink: ASCII text\n", ""]);
   assert.equal(loads, 1);
   assert.deepEqual(state.calls,
-    ["stat", "lstat", "read-link", "stat", "stat", "lazy-file", "stat", "read-file", "read-file", "read-file"]);
+    ["stat", "lstat", "read-link", "stat", "stat", "lazy-file", "stat", "read-file", "read-file"]);
 });
 
 test("file meters local lazy reads with tiny fuel and preserves operand order", async () => {
@@ -73,4 +73,29 @@ test("file releases a suspended read on cancellation", async () => {
   const result = await bash.exec("file ok lazy", { signal: controller.signal });
   assert.deepEqual([result.exitCode, result.stdout], [124, ""]);
   assert.equal((await bash.exec("file ok")).stdout, "ok: ASCII text\n");
+});
+
+test("file scans text across chunk boundaries and resets its classifier per path", async () => {
+  const files = {
+    "/crlf": "a".repeat(511) + "\r\né",
+    "/exact": "a".repeat(1024),
+    "/code.js": "#!/usr/bin/env sh -e\n",
+    "/empty.rs": "",
+    "/plain.zip": "\0\x01",
+  };
+  const { bash } = probe({ files }, true);
+  const result = await bash.exec("file -b crlf exact code.js empty.rs plain.zip");
+  assert.deepEqual([result.exitCode, result.stderr, result.stdout], [0, "",
+    "UTF-8 Unicode text, with CRLF line terminators\nASCII text\n" +
+    "POSIX shell script, ASCII text executable\nempty\nASCII text\n"]);
+});
+
+test("file requires IHDR in the right position and keeps short prefixes safe", async () => {
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+  const files = { "/png": png, "/wrong": Buffer.concat([png.subarray(0, 12), Buffer.from("IDAT")]) };
+  for (let i = 0; i < png.length; i++) files["/p" + i] = png.subarray(0, i);
+  const script = "file -bi png wrong " + Array.from({ length: png.length }, (_, i) => "p" + i).join(" ");
+  const result = await new Bash({ cwd: "/", files }).exec(script);
+  assert.equal(result.stdout, "image/png\ntext/plain; charset=utf-8\ninode/x-empty\n" +
+    "text/plain; charset=utf-8\n".repeat(15));
 });
