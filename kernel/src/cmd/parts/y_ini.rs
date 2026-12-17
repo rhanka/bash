@@ -307,7 +307,7 @@ struct Group {
 #[derive(Clone, Copy)]
 enum Payload {
     Inspect(TextId, usize),
-    Plain(TextId, usize, bool),
+    Plain(TextId, usize),
     Json(Value),
 }
 
@@ -328,23 +328,23 @@ impl Payload {
                     || matches!(bytes.first(), Some(b'[' | b'"' | b'\''))
                     || piece.iter().any(|b| matches!(b, b'=' | b'\n' | b'\r'));
                 Ok(Some(if quote { Self::Json(Value::Text(id)) }
-                    else if piece.len() == tail.len() { Self::Plain(id, 0, false) }
+                    else if piece.len() == tail.len() { Self::Plain(id, 0) }
                     else { Self::Inspect(id, at + piece.len()) }))
             }
-            Self::Plain(id, at, section) => {
+            Self::Plain(id, at) => {
                 let tail = doc.values.text(id).get(at..).ok_or(MemError::Overflow)?;
                 let piece = tail.get(..BYTE_CHUNK).unwrap_or(tail);
                 doc.meter.charge(piece.len() as u64)?;
                 let mut start = 0;
                 for (i, &b) in piece.iter().enumerate() {
-                    if matches!(b, b';' | b'#') || (section && b == b'.') {
+                    if matches!(b, b';' | b'#') {
                         emit::put(out, doc.meter, piece.get(start..i).ok_or(MemError::Overflow)?)?;
                         emit::put(out, doc.meter, b"\\")?;
                         start = i;
                     }
                 }
                 emit::put(out, doc.meter, piece.get(start..).ok_or(MemError::Overflow)?)?;
-                Ok((piece.len() < tail.len()).then_some(Self::Plain(id, at + piece.len(), section)))
+                Ok((piece.len() < tail.len()).then_some(Self::Plain(id, at + piece.len())))
             }
         }
     }
@@ -354,7 +354,8 @@ impl Payload {
 enum Stage {
     Start,
     Visit,
-    Header(usize),
+    Header(usize, usize),
+    Close,
     Key,
     Value,
     LineEnd,
@@ -366,6 +367,8 @@ pub(crate) struct IniWriter {
     pair: Option<(TextId, bool, Value)>,
     pending: Option<Payload>,
     json: Writer,
+    header: KBytes,
+    units: u64,
     wrote: bool,
 }
 
@@ -376,6 +379,7 @@ impl IniWriter {
         Self {
             stack: KVec::new_in(budget), stage: Stage::Start, pair: None,
             pending: None, json: Writer::new(style, budget), wrote: false,
+            header: KBytes::new_in(budget), units: 0,
         }
     }
 
@@ -425,7 +429,7 @@ impl IniWriter {
         self.stage = Stage::Key;
         if !group.started && group.name.is_some() {
             emit::put(out, doc.meter, if self.wrote { b"\n[" } else { b"[" })?;
-            self.stage = Stage::Header(1);
+            self.stage = Stage::Header(1, 0);
         }
         group.started = true;
         Ok(())
@@ -450,15 +454,40 @@ impl IniWriter {
                     return Ok(Some(()));
                 }
                 Stage::Visit => self.visit(doc, out)?,
-                Stage::Header(i) => {
+                Stage::Header(i, at) => {
                     if let Some(id) = self.stack.get(i).and_then(|g| g.name) {
-                        if i > 1 { emit::put(out, doc.meter, b".")?; }
-                        self.pending = Some(Payload::Plain(id, 0, true));
-                        self.stage = Stage::Header(i + 1);
+                        // Escape literal dots before inspecting the entire joined name.
+                        if at == 0 {
+                            self.units += doc.values.units(id) as u64 + u64::from(i > 1);
+                            doc.meter.string(self.units)?;
+                            if i > 1 { self.header.try_push(b'.')?; }
+                        }
+                        let tail = doc.values.text(id).get(at..).ok_or(MemError::Overflow)?;
+                        let piece = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+                        doc.meter.charge(piece.len() as u64)?;
+                        for &b in piece {
+                            if b == b'.' {
+                                self.units += 1;
+                                doc.meter.string(self.units)?;
+                                self.header.try_push(b'\\')?;
+                            }
+                            self.header.try_push(b)?;
+                        }
+                        self.stage = if piece.len() == tail.len() { Stage::Header(i + 1, 0) }
+                            else { Stage::Header(i, at + piece.len()) };
                     } else {
-                        emit::put(out, doc.meter, b"]\n")?;
-                        self.stage = Stage::Key;
+                        doc.meter.charge(2 * self.header.len() as u64)?;
+                        let units = u32::try_from(self.units).map_err(|_| MemError::Overflow)?;
+                        let id = doc.values.try_text(&self.header, units)?;
+                        self.header.clear();
+                        self.units = 0;
+                        self.pending = Some(Payload::Inspect(id, 0));
+                        self.stage = Stage::Close;
                     }
+                }
+                Stage::Close => {
+                    emit::put(out, doc.meter, b"]\n")?;
+                    self.stage = Stage::Key;
                 }
                 Stage::Key => {
                     let (key, ..) = self.pair.ok_or(MemError::Overflow)?;
@@ -601,7 +630,7 @@ mod tests {
             let b = budget()?;
             (probes(case, b"stdin", &b)?, probes(snap, b"stdout", &b)?)
         };
-        if inputs.len() != 4 || outputs.len() != 4 { return Err("step count"); }
+        if inputs.is_empty() || inputs.len() != outputs.len() { return Err("step count"); }
         for (input, expected) in inputs.iter().zip(outputs) {
             for tiny in [false, true] {
                 if run(input, encode, &[], tiny)? != expected { return Err("snapshot mismatch"); }
@@ -619,7 +648,9 @@ mod tests {
     #[test]
     fn pinned_output() -> Test {
         replay(include_bytes!("../../../../test/cases/l15b3-s1/02-ini-out.case.json"),
-            include_bytes!("../../../../test/cases/l15b3-s1/02-ini-out.snap.json"), true)
+            include_bytes!("../../../../test/cases/l15b3-s1/02-ini-out.snap.json"), true)?;
+        replay(include_bytes!("../../../../test/cases/l15b3-s1/04-headers.case.json"),
+            include_bytes!("../../../../test/cases/l15b3-s1/04-headers.snap.json"), true)
     }
 
     #[test]

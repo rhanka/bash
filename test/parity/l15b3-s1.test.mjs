@@ -11,10 +11,10 @@ const { cases, invalid } = loadCases(snapshotsDir);
 const active = existsSync(path("../../kernel/src/cmd/yq.rs")) &&
   existsSync(path("../../kernel/src/cmd/parts/y_ic.rs"));
 
-test("I1 covers both directions and all eight INI probes", () => {
+test("I1 covers both directions and INI review regressions", () => {
   assert.deepEqual(invalid, []);
   assert.deepEqual(cases.map(({ name, obj }) => [name, obj.steps.length]), [
-    ["01-ini", 4], ["02-ini-out", 4],
+    ["01-ini", 4], ["02-ini-out", 4], ["04-headers", 6],
   ]);
 });
 
