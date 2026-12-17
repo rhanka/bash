@@ -28,9 +28,13 @@ impl Directory {
     fn greater(&self, i: usize, j: usize) -> bool {
         let Some((&a, &b)) = self.order.get(i).zip(self.order.get(j)) else { return false };
         let Some((left, right)) = self.entries.get(a).zip(self.entries.get(b)) else { return false };
-        left.0.iter().map(u8::to_ascii_lowercase)
-            .cmp(right.0.iter().map(u8::to_ascii_lowercase))
-            .then(a.cmp(&b)).is_gt()
+        let mut i = 0;
+        while let Some((&x, &y)) = left.0.get(i).zip(right.0.get(i)) {
+            let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
+            if x != y { return x > y; }
+            i += 1;
+        }
+        left.0.len().cmp(&right.0.len()).then(a.cmp(&b)).is_gt()
     }
 
     // One level per tick, both during heap construction and after extraction.
@@ -67,6 +71,7 @@ fn check(ctx: &CmdCtx<'_>, index: usize, value: u64) -> Result<(), MemError> {
 impl Tree {
     // Use one index for all levels. A zero-length name ends a directory
     // on the pending stack, so the next item determines the connector.
+    #[inline(never)]
     fn walk(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let dir = &mut self.dir;
         let units = dir.entries.get(dir.scan).map_or(1, |(name, _)| 1 + name.len() as u64);
@@ -84,9 +89,11 @@ impl Tree {
         }
 
         if dir.sift_step() { return Ok(()); }
-        if !dir.order.is_empty() {
-            let index = dir.order.swap_remove(0);
-            dir.sift = Some(0);
+        if let Some(mut index) = dir.order.pop() {
+            if let Some(front) = dir.order.first_mut() {
+                core::mem::swap(front, &mut index);
+                dir.sift = Some(0);
+            }
             if let Some(entry) = dir.entries.get_mut(index) {
                 let name = core::mem::replace(&mut entry.0, KBytes::new_in(ctx.live_budget()));
                 self.stack.try_push((name, entry.1))?;
@@ -117,7 +124,7 @@ impl Tree {
         if kind == Kind::Dir { self.dirs += 1; } else { self.files += 1; }
         io::charge_path(ctx, path.len() + name.len())?;
         let base = path.len();
-        if !path.ends_with(b"/") { path.try_push(b'/')?; }
+        if base > 1 { path.try_push(b'/')?; }
         path.try_extend_from_slice(&name)?;
         let label = if self.full { &*path } else { &name };
         let bytes = self.prefix.len() as u64 + 5 + label.len() as u64;
@@ -185,6 +192,7 @@ fn append(out: &mut KChunks, parts: &[&[u8]]) -> Result<(), MemError> {
 }
 
 impl Tree {
+    #[inline(never)]
     fn summary(&mut self) -> Result<(), MemError> {
         let mut buf = [0; 20];
         append(&mut self.out, &[b"\n", support::fmt_u64(self.dirs as u64, &mut buf),
@@ -227,14 +235,13 @@ impl Tree {
             let end = self.args.len();
             if self.next < end {
                 let Some(word) = self.args.get(self.next) else { break };
-                if self.literal || word.len() < 2 || !word.starts_with(b"-") {
+                if self.literal || word.len() < 2 || word.first() != Some(&b'-') {
                     // Compact operands into the already scanned part of argv.
                     self.args.swap(self.roots, self.next);
                     self.roots += 1;
-                } else if word.as_slice() == b"--" {
+                } else if word.get(1) == Some(&b'-') {
+                    if word.len() > 2 { return support::unknown_option(ctx, "tree", word); }
                     self.literal = true;
-                } else if word.starts_with(b"--") {
-                    return support::unknown_option(ctx, "tree", word);
                 } else if let Some(rest) = word.get(self.flag..) {
                     match rest.split_first() {
                         Some((b'a', _)) => self.all = true,
@@ -317,9 +324,51 @@ impl Tree {
             }
         }
         support::check_out_len(ctx, "tree", self.out.len())?;
-        match support::flush_chunks(ctx, &self.out, &mut self.written)? {
-            CmdPoll::Done(_) => Ok(CmdPoll::Done(self.status)),
-            p => Ok(p),
+        let mut poll = support::flush_chunks(ctx, &self.out, &mut self.written)?;
+        if let CmdPoll::Done(status) = &mut poll { *status = self.status; }
+        Ok(poll)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        fiber::{Fiber, Opts, Step},
+        fs::{Op, Vfs},
+        mem::{testing, Budget, KRc, LimitId},
+        shell::{Config, Shell},
+    };
+
+    #[test]
+    fn tree_under_one_unit_of_fuel() -> Result<(), &'static str> {
+        const CEILING: u64 = 1 << 30;
+        testing::reset(CEILING);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "budget")?;
+        let fs = Vfs::create(1 << 20, LimitId(30)).map_err(|_| "volume")?;
+        fs.op(Op::Mkdir { path: b"/d/b/n", recursive: true, mode: None }).map_err(|_| "mkdir")?;
+        for file in ["/d/a", "/d/.dot", "/d/b/aa", "/d/b/n/leaf", "/d/ZZ", "/d/z"] {
+            fs.op(Op::WriteFile {
+                path: file.as_bytes(), data: b"\0\xff", offset: None, truncate: true, mode: None, mtime_ms: None,
+            }).map_err(|_| "write")?;
         }
+        let fs = KRc::try_new_in(fs, &meta).map_err(|_| "volume handle")?;
+        let config = Config { profile: 1, env: &[(b"PATH", b"/usr/bin:/bin", true)], cwd: Some(b"/"), ..Config::default() };
+        let shell = Shell::create(fs, &config, CEILING).map_err(|_| "shell")?;
+        let shell = KRc::try_new_in(shell, &meta).map_err(|_| "shell handle")?;
+        let opts = Opts { script: b"tree d", ..Opts::default() };
+        let mut fiber = Fiber::spawn(shell, None, &opts).map_err(|_| "spawn")?;
+        let expected = b"d\n|-- a\n|-- b\n|   |-- aa\n|   `-- n\n|       `-- leaf\n|-- z\n`-- ZZ\n\n2 directories, 5 files\n";
+        for _ in 0..10_000 {
+            match fiber.run(1) {
+                Step::OutOfFuel => continue,
+                Step::Host { .. } => return Err("unexpected host request"),
+                Step::Done(r) => {
+                    if r.exit != 0 || !fiber.stderr_chunk(256).is_empty() { return Err("tree failed"); }
+                    if fiber.stdout_chunk(256) != expected { return Err("07-tree display mismatch"); }
+                    return Ok(());
+                }
+            }
+        }
+        Err("one-unit execution did not complete")
     }
 }
