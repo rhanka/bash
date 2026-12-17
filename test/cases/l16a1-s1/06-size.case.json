@@ -1,0 +1,1 @@
+{"id":"l16a1-s1/06-size","title":"06 size","env":{"TZ":"UTC"},"files":{"/f.gz":{"base64":"H4sIAAAAAAAAA0tMSgYAwkEkNQIAAAA="}},"steps":[{"replaceEnv":true,"script":"zcat f.gz"}]}
