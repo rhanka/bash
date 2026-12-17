@@ -124,6 +124,7 @@ impl Options {
 
 #[derive(Default)]
 pub struct Scanner {
+    preview: usize,
     word: usize,
     offset: usize,
     last_url: Option<usize>,
@@ -151,7 +152,7 @@ impl Scanner {
         let i = self.word;
         let Some(word) = opts.args.get(i).map(KBytes::as_slice) else { return Ok(Step::End) };
         if !word.starts_with(b"-") || word == b"-" {
-            self.last_url = Some(i);
+            if word != b"-" { self.last_url = Some(i); }
             self.word += 1;
             return Ok(Step::More);
         }
@@ -162,7 +163,6 @@ impl Scanner {
         let end = if long { len } else { start + 1 };
         let flag = word.get(start..end).ok_or(Fail::Arguments)?;
         match flag {
-            b"--help" => self.report = Some(Report::Help),
             b"G" | b"--get" => opts.get = true,
             b"I" | b"--head" => opts.head = true,
             b"i" | b"--include" => opts.include = true,
@@ -172,6 +172,8 @@ impl Scanner {
             b"L" | b"--location" => opts.follow_redirects = true,
             b"v" | b"--verbose" => opts.verbose = true,
             b"O" | b"--remote-name" => opts.output(Output::RemoteName, cap)?,
+            // Only switches can follow another flag in a short bundle.
+            _ if start > 1 => return Ok(Step::Invalid((i, start))),
             _ => {
                 // Only value flags can use '='. Limit the search to the longest name.
                 let split = if long {
@@ -291,6 +293,15 @@ impl Scanner {
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options) -> Result<Scan, Fail> {
         while !ctx.should_yield() {
             ctx.charge_work(1)?;
+            // An exact --help wins even in a value position. Charge each word.
+            if let Some(arg) = opts.args.get(self.preview) {
+                self.preview += 1;
+                if arg.as_slice() == b"--help" {
+                    self.preview = opts.args.len();
+                    self.report = Some(Report::Help);
+                }
+                continue;
+            }
             if let Some(report) = &self.report {
                 let help = matches!(report, Report::Help);
                 let bytes = match report {
@@ -333,10 +344,8 @@ impl Scanner {
                         }
                         continue;
                     }
-                    if !opts.diagnostics() { return Ok(Scan::Exit(2)); }
                     support::usage_error(ctx, "curl", b"no URL specified", 2)?
                 }
-                Step::Invalid(_) if !opts.diagnostics() => return Ok(Scan::Exit(1)),
                 Step::Invalid((i, 0)) if opts.value((i, 0)).len() > BYTE_CHUNK => {
                     self.report = Some(Report::Unknown(i));
                     continue;
@@ -424,6 +433,47 @@ mod tests {
     }
 
     #[test]
+    fn help_precedes_validation_and_value_consumption() -> TRes {
+        let help: &[&[&[u8]]] = &[
+            &[b"--bad", b"--help"], &[b"-Z", b"--help"], &[b"-d", b"--help", b"h"],
+            &[b"-X", b"--help", b"h"], &[b"--max-time", b"--help", b"h"],
+            &[b"--max-redirs", b"bad", b"--help"],
+        ];
+        for args in help {
+            verify(probe(args, &[], |_| false)?, 0, HELP.as_bytes(), b"")?;
+        }
+        verify(probe(&[b"--help=x"], &[], |_| false)?, 1, b"", b"curl: unrecognized option '--help=x'\n")?;
+        ready(&[b"--data=--help", b"h"], |o| o.method() == b"POST")
+    }
+
+    #[test]
+    fn short_values_must_start_the_word() -> TRes {
+        let invalid: &[&[&[u8]]] = &[&[b"-sXPOST", b"h"], &[b"-sX", b"POST", b"h"]];
+        for args in invalid {
+            verify(probe(args, &[], |_| false)?, 1, b"", b"curl: invalid option -- 'X'\n")?;
+        }
+        verify(probe(&[b"-so"], &[], |_| false)?, 1, b"", b"curl: invalid option -- 'o'\n")?;
+        ready(&[b"-XPOST", b"h"], |o| o.method() == b"POST")?;
+        ready(&[b"-Xs", b"h"], |o| o.method() == b"s" && !o.silent)
+    }
+
+    #[test]
+    fn silent_preserves_parse_errors() -> TRes {
+        let missing: &[&[&[u8]]] = &[&[b"-s"], &[b"-s", b"-o"]];
+        for args in missing {
+            verify(probe(args, &[], |_| false)?, 2, b"", b"curl: no URL specified\n")?;
+        }
+        verify(probe(&[b"-s", b"--bad"], &[], |_| false)?, 1, b"", b"curl: unrecognized option '--bad'\n")?;
+        verify(probe(&[b"-s", b"-Z"], &[], |_| false)?, 1, b"", b"curl: invalid option -- 'Z'\n")
+    }
+
+    #[test]
+    fn lone_dash_is_ignored_as_an_operand() -> TRes {
+        verify(probe(&[b"-"], &[], |_| false)?, 2, b"", b"curl: no URL specified\n")?;
+        ready(&[b"h", b"-"], |o| o.url.as_slice() == b"https://h")
+    }
+
+    #[test]
     fn parse_08_handoffs() -> TRes {
         ready(&[b"bad"], |o| o.url.as_slice() == b"https://bad" && o.method() == b"GET")?;
         ready(&[b"--max-time", b"bad", b"http://127.0.0.1:47301/v1/ok"], |o| {
@@ -486,7 +536,7 @@ mod tests {
         })?;
         let bad = String::from("--") + &"z".repeat(8192);
         let err = String::from("curl: unrecognized option '") + &bad + "'\n";
-        verify(probe(&[bad.as_bytes()], &[], |_| false)?, 1, b"", err.as_bytes())?;
+        verify(probe(&[b"-s", bad.as_bytes()], &[], |_| false)?, 1, b"", err.as_bytes())?;
         verify(probe(&[b"-iZ"], &[], |_| false)?, 1, b"", b"curl: invalid option -- 'Z'\n")
     }
 
