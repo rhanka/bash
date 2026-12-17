@@ -110,3 +110,115 @@ impl TomlWriter {
         Ok(())
     }
 }
+
+fn null_error(doc: &mut Doc<'_>, table: bool) -> Result<(), QueryFail> {
+    let detail: &[u8] = if table {
+        b"Cannot read properties of null (reading 'getUTCDate')"
+    } else {
+        b"arrays cannot contain null or undefined values"
+    };
+    doc.meter.charge(detail.len() as u64)?;
+    doc.meter.string(detail.len() as u64)?;
+    Err(json::build(doc.values.budget(), |p| p.bytes(detail)))
+}
+
+impl TomlWriter {
+    fn enter(&mut self, doc: &Doc<'_>) -> Result<(), QueryFail> {
+        doc.meter.depth(self.depth + 1)?;
+        self.depth += 1;
+        Ok(())
+    }
+
+    // Reserve one member per tick before asking the arena for its numeric-key ordering.
+    fn open(&mut self, id: ObjectId, kind: Kind, at: usize, doc: &mut Doc<'_>) -> Result<(), QueryFail> {
+        if at == 0 { self.enter(doc)?; }
+        if at < doc.values.object_len(id) {
+            doc.meter.member(false, at)?;
+            self.tasks.try_push(Task::Open(id, kind, at + 1))?;
+        } else {
+            let mut keys = KVec::new_in(doc.values.budget());
+            doc.values.keys_in_order(id, &mut keys, doc.meter)?;
+            let table = Table { id, kind, keys, next: 0, deferred: 0, rows: false };
+            self.tasks.try_push(Task::Rows(table, 0))?;
+        }
+        Ok(())
+    }
+
+    fn header(&mut self, double: bool, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
+        if self.blank { put(out, doc.meter, b"\n")?; }
+        put(out, doc.meter, if double { b"[[" } else { b"[" })?;
+        self.tasks.try_push(Task::Header(0, double))?;
+        Ok(())
+    }
+
+    fn end_rows(&mut self, mut t: Table, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
+        if t.kind == Kind::Inline {
+            self.depth -= 1;
+            return put(out, doc.meter, if t.rows { b" }" } else { b"}" });
+        }
+        let empty = t.deferred == 0;
+        let kind = t.kind;
+        let rows = t.rows;
+        t.next = 0;
+        self.tasks.try_push(Task::Children(t))?;
+        // A path-only parent is implicit. Empty tables and array elements need a header.
+        if !rows && (empty || kind == Kind::Element) {
+            if kind == Kind::Root {
+                put(out, doc.meter, b"\n")?;
+            } else {
+                self.header(kind == Kind::Element, doc, out)?;
+                self.blank = empty && kind == Kind::Element;
+            }
+        }
+        Ok(())
+    }
+
+    fn rows(&mut self, mut t: Table, scan: usize, doc: &mut Doc<'_>, out: &mut KChunks)
+        -> Result<(), QueryFail> {
+        let Some(&key) = t.keys.get(t.next) else { return self.end_rows(t, doc, out) };
+        let value = doc.values.object_get(t.id, key).unwrap_or(Value::Null);
+        let inline = t.kind == Kind::Inline;
+        let section = match value {
+            Value::Null if inline => return null_error(doc, true),
+            Value::Object(_) => !inline,
+            Value::Array(id) if !inline => {
+                doc.meter.depth(self.depth + 1)?;
+                match doc.values.array(id).get(scan) {
+                    Some(Value::Object(_)) => {
+                        self.tasks.try_push(Task::Rows(t, scan + 1))?;
+                        return Ok(());
+                    }
+                    Some(Value::Null) => return null_error(doc, true),
+                    None => scan != 0,
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        t.next += 1;
+        if section {
+            if let Some(slot) = t.keys.get_mut(t.deferred) { *slot = key; }
+            t.deferred += 1;
+        }
+        if section || value == Value::Null {
+            self.tasks.try_push(Task::Rows(t, 0))?;
+            return Ok(());
+        }
+
+        let first = !t.rows;
+        let kind = t.kind;
+        t.rows = true;
+        self.tasks.try_push(Task::Rows(t, 0))?;
+        if !inline { self.tasks.try_push(Task::Bytes(b"\n"))?; }
+        self.tasks.try_push(Task::Value(value))?;
+        self.tasks.try_push(Task::Bytes(b" = "))?;
+        self.tasks.try_push(Task::Key(key, 0))?;
+        if inline {
+            put(out, doc.meter, if first { b" " } else { b", " })?;
+        } else {
+            if first && kind != Kind::Root { self.header(kind == Kind::Element, doc, out)?; }
+            self.blank = true;
+        }
+        Ok(())
+    }
+}
