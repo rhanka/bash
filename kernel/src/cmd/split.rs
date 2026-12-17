@@ -2,6 +2,7 @@ use super::support::{self, fs_err, Dash, Inputs, write_stderr_parts};
 use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes,
     KVec, Outcome, VfsAccess, VfsPoll, BYTE_CHUNK};
 use crate::fs::Code;
+use crate::util::bytes_in;
 use core::mem::ManuallyDrop;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -15,13 +16,13 @@ fn count(opt: u8, mut raw: &[u8]) -> Option<u64> {
     if opt == b'b' {
         if let Some((b'B' | b'b', rest)) = raw.split_last() { raw = rest; }
         if let Some((&unit, rest)) = raw.split_last() {
-            if let Some(i) = b"KMGT".iter().position(|&b| b == unit.to_ascii_uppercase()) {
+            if let Some(i) = b"KMGTP".iter().position(|&b| b == unit.to_ascii_uppercase()) {
                 factor = 1024u64 << (10 * i);
                 raw = rest;
             }
         }
     }
-    crate::util::parse_u64(raw).filter(|&v| v > 0).map(|v| v.saturating_mul(factor))
+    Some(crate::util::parse_u64(raw)?.saturating_mul(factor))
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -44,19 +45,20 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             options = false;
         } else if matches!(w, b"-d" | b"--numeric-suffixes") {
             zero = b'0';
-        } else if let Some(text) = w.strip_prefix(b"--additional-suffix=") {
-            extra = text;
-        } else if w == b"--additional-suffix" {
-            let Some(text) = words.next() else { return support::unknown_option(ctx, "split", w) };
+        } else if let Some(rest) = w.strip_prefix(b"--additional-suffix") {
+            let text = if rest.is_empty() { words.next() } else { rest.strip_prefix(b"=") };
+            let Some(text) = text else { return support::unknown_option(ctx, "split", w) };
             extra = text;
         } else if let [b'-', opt @ (b'l' | b'b' | b'n' | b'a'), rest @ ..] = w {
             let raw = if rest.is_empty() { words.next() } else { Some(rest) };
             let Some(raw) = raw else { return support::unknown_option(ctx, "split", w) };
             ctx.charge_work(raw.len() as u64 / BYTE_CHUNK as u64)?;
-            let Some(value) = count(*opt, raw) else {
-                if *opt != b'b' && !rest.iter().all(u8::is_ascii_digit) {
-                    return support::unknown_option(ctx, "split", w);
-                }
+            let value = count(*opt, raw);
+            if value.is_none() && *opt != b'b' && !rest.is_empty() {
+                return support::unknown_option(ctx, "split", w);
+            }
+            let value = value.unwrap_or(0);
+            if value == 0 {
                 let what: &[u8] = match opt {
                     b'l' => b"number of lines", b'n' => b"number of chunks",
                     b'a' => b"suffix length", _ => b"number of bytes",
@@ -71,31 +73,32 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         }
     }
     let prefix = prefix.unwrap_or(b"x");
-    let len = width.saturating_add(prefix.len() as u64).saturating_add(extra.len() as u64);
-    let cap = ctx.limits().vals[crate::limits::I_STRING_LENGTH];
+    let len = width.saturating_add(prefix.len() as u64 + extra.len() as u64);
+    let cap = ctx.limits().vals[crate::limits::I_STRING_LENGTH].min(usize::MAX as u64);
     if len > cap { return Err(support::limit(ctx, "split", "file name", cap, true, "maxStringLength")); }
     ctx.charge_work(len.div_ceil(BYTE_CHUNK as u64))?;
-    let mut path = KBytes::with_capacity_in(usize::try_from(len).map_err(|_| crate::mem::MemError::Ceiling)?, ctx.live_budget())?;
+    let mut path = KBytes::with_capacity_in(len as usize, ctx.live_budget())?;
     let end = prefix.len() + width as usize;
     path.try_extend_from_slice(prefix)?;
-    path.try_resize(end, zero)?;
-    path.try_extend_from_slice(extra)?;
-    let radix: u64 = if zero == b'a' { 26 } else { 10 };
-    let capacity = radix.saturating_pow(width.min(20) as u32);
+    let extra = bytes_in(extra, ctx.live_budget())?;
+    let radix: u32 = if zero == b'a' { 26 } else { 10 };
+    // A piece contains at least one byte and the kernel has a 32-bit address space.
+    let capacity = u64::from(radix.saturating_pow(width.min(10) as u32));
     let mut files = KVec::new_in(ctx.live_budget());
-    if let Some(file) = input { files.try_push(crate::util::bytes_in(file, ctx.live_budget())?)?; }
+    if let Some(file) = input { files.try_push(bytes_in(file, ctx.live_budget())?)?; }
     let mut inputs = Inputs::new(ctx, "split", files, Dash::Stdin)?;
     inputs.set_aggregate(0);
     inputs.set_stop_on_failure();
     finish_frame(ctx, Split {
-        inputs: ManuallyDrop::new(inputs), path: ManuallyDrop::new(path),
-        end, zero, capacity, mode, size, offset: 0, remaining: 0, checking: true,
+        inputs: ManuallyDrop::new(inputs), path: ManuallyDrop::new(path), extra: ManuallyDrop::new(extra),
+        end, zero, capacity, mode, size, offset: 0, remaining: 0,
     })
 }
 
 struct Split {
     inputs: ManuallyDrop<Inputs>,
     path: ManuallyDrop<KBytes>,
+    extra: ManuallyDrop<KBytes>,
     end: usize,
     zero: u8,
     capacity: u64,
@@ -103,11 +106,18 @@ struct Split {
     size: u64,
     offset: u64,
     remaining: u64,
-    checking: bool,
 }
 
 impl Split {
+    #[inline(never)]
     fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        // A large -a must not turn a single fuel unit into a full-width fill.
+        while self.path.len() < self.end {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            let n = self.end.min(self.path.len().saturating_add(BYTE_CHUNK));
+            self.path.try_resize(n, self.zero)?;
+            if n == self.end { self.path.try_extend_from_slice(&self.extra)?; }
+        }
         if self.inputs.inputs().is_empty() {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
             if self.inputs.any_failed() {
@@ -120,19 +130,16 @@ impl Split {
             if self.mode == b'n' { self.size = len.div_ceil(self.size); }
             self.remaining = self.capacity.saturating_mul(self.size);
             // Each unit needs at least one byte. Only lines may need a counting pass.
-            if len <= self.remaining { self.checking = false; self.remaining = 0; }
+            if len <= self.remaining { self.remaining = 0; }
             else if self.mode != b'l' { return self.exhausted(ctx); }
         }
         loop {
-            if !self.checking && self.remaining == 0 {
+            if self.remaining == 0 {
                 if let Some(write) = self.inputs.access() {
                     match write.poll(ctx, outcome.take())? {
                         VfsPoll::Pending(poll) => return Ok(poll),
                         VfsPoll::Ready(Err(Code::NoSpace)) => return Err(fs_err::fail_of(Code::NoSpace)),
-                        VfsPoll::Ready(Err(code)) => {
-                            fs_err::diag(ctx, "split", "write", &self.path, code)?;
-                            return Ok(CmdPoll::Done(1));
-                        }
+                        VfsPoll::Ready(Err(code)) => return self.write_error(ctx, code),
                         VfsPoll::Ready(Ok(_)) => {}
                     }
                     *self.inputs.access() = None;
@@ -146,7 +153,12 @@ impl Split {
                     }
                 }
                 ctx.charge_work(1 + self.path.len() as u64 / BYTE_CHUNK as u64)?;
-                *self.inputs.access() = Some(VfsAccess::write_all(ctx, &self.path, b"", false, true, Some(0o644), None)?);
+                let write = VfsAccess::write_all(ctx, &self.path, b"", false, true, Some(0o644), None)?;
+                // A host batch must fit the resolved path and at least one data byte.
+                if write.a.len() >= super::VFS_CHUNK - super::HOST_REQ_FIXED && ctx.vfs().resolve_host_mount(&write.a).is_some() {
+                    return self.write_error(ctx, Code::TooLarge);
+                }
+                *self.inputs.access() = Some(write);
                 self.remaining = self.size;
             }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
@@ -155,37 +167,34 @@ impl Split {
             let mut buf = [0; BYTE_CHUNK];
             let n = input.data.read_at(self.offset, &mut buf);
             let mut bytes = buf.get(..n).unwrap_or_default();
-            if self.mode == b'l' {
-                for (i, &byte) in bytes.iter().enumerate() {
-                    if byte == b'\n' {
-                        self.remaining -= 1;
-                        if self.remaining == 0 {
-                            bytes = bytes.get(..=i).unwrap_or_default();
-                            break;
-                        }
+            for (i, &byte) in bytes.iter().enumerate() {
+                if self.mode != b'l' || byte == b'\n' {
+                    self.remaining -= 1;
+                    if self.remaining == 0 {
+                        bytes = bytes.get(..=i).unwrap_or_default();
+                        break;
                     }
                 }
-            } else {
-                let take = self.remaining.min(n as u64);
-                self.remaining -= take;
-                bytes = bytes.get(..take as usize).unwrap_or_default();
             }
             self.offset += bytes.len() as u64;
-            if self.offset == input.data.len() {
-                self.remaining = 0;
-                if self.checking {
-                    self.checking = false;
-                    self.offset = 0;
-                    continue;
-                }
-            }
-            if self.checking {
-                if self.remaining == 0 { return self.exhausted(ctx); }
-            } else if let Some(write) = self.inputs.access() {
+            let eof = self.offset == input.data.len();
+            if let Some(write) = self.inputs.access() {
                 // Fill the pending write directly, without a second whole-piece copy.
                 write.data.try_extend_from_slice(bytes)?;
+                if eof { self.remaining = 0; }
+            } else if eof {
+                // The line-count pass fit. Rewind to start the first piece.
+                self.offset = 0;
+                self.remaining = 0;
+            } else if self.remaining == 0 {
+                return self.exhausted(ctx);
             }
         }
+    }
+
+    fn write_error(&self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<CmdPoll, Fail> {
+        fs_err::diag(ctx, "split", "write", &self.path, code)?;
+        Ok(CmdPoll::Done(1))
     }
 
     fn exhausted(&self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
@@ -205,5 +214,6 @@ impl CmdFrame for Split {
     fn release(&mut self) {
         self.inputs.release();
         self.path.release();
+        self.extra.release();
     }
 }
