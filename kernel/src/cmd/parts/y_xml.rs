@@ -380,3 +380,89 @@ pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value> {
     XmlReader::new(doc.values.budget()).poll(input, doc, || false)?
         .ok_or_else(|| MemError::Overflow.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::y_format::{Csv, Read, Scan, Scanner};
+    use crate::cmd::jq_core::{Caps, JsonMode, Meter, Next, Reader, Style, Values, Writer};
+    use crate::fiber::Fail;
+    use crate::limits::Resolved;
+    use crate::mem::{KChunks, LimitId};
+    use crate::util::bytes_in;
+
+    type Test<T = ()> = core::result::Result<T, &'static str>;
+
+    fn budget() -> Test<Budget> {
+        crate::mem::testing::reset(1 << 30);
+        Budget::root(LimitId(40), 1 << 40).map_err(|_| "root budget")
+    }
+
+    fn field(values: &mut Values, object: Value, key: &[u8]) -> Test<Value> {
+        let Value::Object(id) = object else { return Err("fixture object") };
+        let key = values.try_text(key, key.len() as u32).map_err(|_| "key")?;
+        values.object_get(id, key).ok_or("missing field")
+    }
+
+    fn bytes<'a>(values: &'a mut Values, object: Value, key: &[u8]) -> Test<&'a [u8]> {
+        let Value::Text(id) = field(values, object, key)? else { return Err("fixture text") };
+        Ok(values.text(id))
+    }
+
+    fn steps(data: &[u8], values: &mut Values, meter: &mut Meter) -> Test<Vec<Value>> {
+        let mut reader = Reader::new(data, JsonMode::Single, values.budget()).map_err(|_| "json")?;
+        let Ok(Next::Item(root)) = reader.next(values, meter) else { return Err("fixture") };
+        let Value::Array(id) = field(values, root, b"steps")? else { return Err("steps") };
+        Ok(values.array(id).to_vec())
+    }
+
+    fn render(root: Value, doc: &mut Doc<'_>) -> Test<Vec<u8>> {
+        let budget = doc.values.budget();
+        let style = Style { compact: doc.options.flags.compact, ..Style::default() };
+        let mut writer = Writer::new(style, budget);
+        let mut out = KChunks::new_in(budget);
+        while let Next::Item(()) = writer.poll(root, doc.values, doc.meter, &mut out)
+            .map_err(|_| "JSON rendering")? {}
+        Ok(out.chunks().flatten().copied().collect())
+    }
+
+    fn replay(case: &[u8], snapshot: &[u8], count: usize) -> Test {
+        let budget = budget()?;
+        let limits = Resolved::of_profile(0);
+        let mut meter = Meter::new(Caps::of_limits(&limits), &budget);
+        let mut fixtures = Values::new_in(&budget);
+        let inputs = steps(case, &mut fixtures, &mut meter)?;
+        let outputs = steps(snapshot, &mut fixtures, &mut meter)?;
+        if inputs.len() != count || outputs.len() != count { return Err("probe count"); }
+        for (input, expected) in inputs.into_iter().zip(outputs) {
+            let script = bytes(&mut fixtures, input, b"script")?.strip_prefix(b"yq ").ok_or("argv")?;
+            let args = script.split(|&b| b == b' ').map(|s| bytes_in(s, &budget))
+                .collect::<core::result::Result<Vec<_>, _>>().map_err(|_| "arguments")?;
+            let Ok(Scan::Ready(options)) = Scanner::default().poll(&args, &mut meter, || false)
+                else { return Err("scan") };
+            let mut doc = Doc { options: &options, values: &mut Values::new_in(&budget),
+                meter: &mut meter, csv: &mut Csv::new(&limits) };
+            let decode: Read = read;
+            let root = decode(bytes(&mut fixtures, input, b"stdin")?, &mut doc)
+                .map_err(|_| "XML input")?;
+            if render(root, &mut doc)? != bytes(&mut fixtures, expected, b"stdout")?
+                || field(&mut fixtures, expected, b"exitCode")? != Value::Num(0.0)
+                || !bytes(&mut fixtures, expected, b"stderr")?.is_empty() {
+                return Err("XML probe mismatch");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recorded_xml() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b2-s1/01-xml.case.json"),
+            include_bytes!("../../../../test/cases/l15b2-s1/01-xml.snap.json"), 7)
+    }
+
+    #[test]
+    fn recorded_attributes() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b2-s1/02-attributes.case.json"),
+            include_bytes!("../../../../test/cases/l15b2-s1/02-attributes.snap.json"), 4)
+    }
+}
