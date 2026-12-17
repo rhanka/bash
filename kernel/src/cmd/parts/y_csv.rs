@@ -442,4 +442,89 @@ mod tests {
         replay(include_bytes!("../../../../test/cases/l15b3-s2/04-options.case.json"),
             include_bytes!("../../../../test/cases/l15b3-s2/04-options.snap.json"))
     }
+
+    // Each poll after the zero-fuel probe gets one tick. The same input
+    // must complete even if every chunk boundary suspends the reader.
+    fn run(input: &[u8], header: bool, limits: &[(&str, u64)]) -> Test<Vec<u8>> {
+        let b = budget()?;
+        let Ok(Scan::Ready(mut options)) = Scanner::default().poll(&[], &mut meter(&b), || false)
+            else { return Err("defaults") };
+        options.csv_header = header;
+        options.flags.compact = true;
+        let mut lim = Resolved::of_profile(0);
+        for &(key, value) in limits {
+            if !lim.set(key, value) { return Err("limit name"); }
+        }
+        let mut csv = Csv::new(&lim);
+        let mut values = Values::new_in(&b);
+        let mut m = Meter::new(Caps::of_limits(&lim), &b);
+        let mut doc = Doc { options: &options, values: &mut values, meter: &mut m, csv: &mut csv };
+        let mut reader = CsvReader::new(&doc);
+        if !matches!(reader.poll(input, &mut doc, || true), Ok(None)) { return Err("zero fuel"); }
+        for _ in 0..input.len() * 6 + 16 {
+            let mut spent = false;
+            match reader.poll(input, &mut doc, || core::mem::replace(&mut spent, true)) {
+                Ok(None) => continue,
+                Ok(Some(root)) => {
+                    *doc.meter = meter(&b);
+                    return render(root, &mut doc);
+                }
+                Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) => return Err(limit),
+                Err(_) => return Err("unexpected failure"),
+            }
+        }
+        Err("stalled reader")
+    }
+
+    #[test]
+    fn quoted_delimiters_and_collision_free_suffixes() -> Test {
+        let input = b"\xef\xbb\xbfa;a;a_1;a\r\n\"1,2,3\";\"a\"\"b\";\"c\r\nd\";false\r\n\r\n";
+        let json = br#"[{"a":"1,2,3","a_2":"a\"b","a_1":"c\r\nd","a_3":false}]"#;
+        if run(input, true, &[])?.trim_ascii_end() != json { return Err("headers or quoting"); }
+        let input = b"a\tb\n-0.5\t\"2e3\"\n1\t\tfalse\ttext\n";
+        let json = br#"[{"a":-0.5,"b":2000},{"a":1,"b":null,"__parsed_extra":[false,"text"]}]"#;
+        if run(input, true, &[])?.trim_ascii_end() != json { return Err("typed cells"); }
+        Ok(())
+    }
+
+    #[test]
+    fn headerless_and_binary() -> Test {
+        let result = run(b"n,x\n1,2\n", false, &[("maxCsvRows", 2), ("maxCsvCells", 4)])?;
+        if result != b"[[\"n\",\"x\"],[1,2]]\n" { return Err("headerless rows"); }
+        let result = run(b"x\n\xff\0$(false)\n", true, &[])?;
+        if result != "[{\"x\":\"�\\u0000$(false)\"}]\n".as_bytes() { return Err("binary"); }
+        Ok(())
+    }
+
+    fn boundary(input: &[u8], name: &'static str, needed: u64) -> Test {
+        run(input, true, &[(name, needed)])?;
+        if run(input, true, &[(name, needed - 1)]) != Err(name) { return Err("one over cap"); }
+        Ok(())
+    }
+
+    #[test]
+    fn reserve_missing_and_extra_fields() -> Test {
+        let input = b"a,b,c\n1\n2,3,4,5,6\n\n";
+        boundary(input, "maxCsvRows", 3)?;
+        boundary(input, "maxCsvCells", 11)?;
+        boundary(input, "maxQueryDepth", 3)?;
+        boundary(input, "maxArrayElements", 2)?;
+        boundary(input, "maxQueryElements", 9)?;
+        boundary(b"a,b\n", "maxCsvCells", 2)?;
+        if run(input, true, &[("maxWorkUnits", 1)]) != Err("maxWorkUnits") {
+            return Err("sampling work");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wide_rows_and_long_quoted_cells() -> Test {
+        let wide = [b"a\n".as_slice(), &vec![b','; 1024]].concat();
+        boundary(&wide, "maxCsvCells", 1026)?;
+        let quoted = [b"a\n\"".as_slice(), &vec![b'x'; 9000], b"\"\"\n\""].concat();
+        boundary(&quoted, "maxStringLength", 9002)?;
+        boundary(&quoted, "maxCsvCells", 2)?;
+        if run(&quoted, true, &[])?.len() != 9015 { return Err("long field length"); }
+        Ok(())
+    }
 }
