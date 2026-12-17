@@ -1,6 +1,6 @@
 {
   "case": "l15b1-s4/08b-render-regressions",
-  "caseHash": "cff7177f3413136be0f269633de588a6c033263a6280bd06f2fa2c78a4f769cd",
+  "caseHash": "cea47120dae123be65f4eaab4546ec887b7293e23f23ac2aea4476f018cde04f",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -103,6 +103,54 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\nbc\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  bc\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab\nab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab\nab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab\nab ab ab end\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "- word word word word word word word word word word word word word word word\n  word word word word word word word word word word word word word word word\n  word word word word word word word word word word word word word word word end\n- abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef\n  abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef\n  abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef\n  abcdef abcdef end\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\nmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm:\n  a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  bc\n"
     }
   ]
 }

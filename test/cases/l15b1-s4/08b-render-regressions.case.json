@@ -64,6 +64,36 @@
       "replaceEnv": true,
       "script": "yq -p json -o yaml -I 2 .",
       "stdin": "\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a bc\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a bc\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "\"ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab end\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 3 .",
+      "stdin": "[\"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word end\",\"abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef end\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a bc\"}"
     }
   ]
 }
