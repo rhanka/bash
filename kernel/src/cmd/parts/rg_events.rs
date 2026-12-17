@@ -404,4 +404,60 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn unicode_binary_and_final_partial_line() -> Check {
+        const INPUT: &[u8] = "é🎶\n\u{0}\t\"\\é🎶foo".as_bytes();
+        let got = run(probe(INPUT, &[Span { start: 17, end: 20 }], 1, false, &[])?, 0)?;
+        if !got.contains(r#""text":"\u0000\t\"\\é🎶foo\n"},"line_number":2,"absolute_offset":4,"submatches":[{"match":{"text":"foo"},"start":7,"end":10}"#) {
+            return Err("offset or escape");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn multiline_continuation_and_miss() -> Check {
+        let mut f = probe(DATA, &[], 0, false, &[])?;
+        if !matches!(f.run(100), Step::Done(_)) { return Err("setup"); }
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let mut p = Projection::default();
+        use crate::regex::{CompiledRegex, RegexFlags, RegexMode};
+        let b = ctx.live_budget();
+        let find = |pat: &[u8]| -> Check<Option<Span>> {
+            let flags = RegexFlags { multiline: true, ..RegexFlags::default() };
+            let mut regex = CompiledRegex::compile(pat, RegexMode::Extended, flags, Default::default(), b)
+                .map_err(|_| "compile")?;
+            regex.find_at(DATA, 0, b, &mut |_| Ok(())).map_err(|_| "find")
+        };
+        if find(b"foo.*FOO")?.is_some() { return Err("dot crossed LF"); }
+        let spans = &[find(b"nil\nfoo")?.ok_or("literal LF")?];
+        for n in 1..=4 {
+            let Next::Line(row) = p.poll(ctx, DATA, spans).map_err(|_| "projection")?
+                else { return Err("missing line"); };
+            if row.number != n || row.continued != (n == 4) || !row.local().is_empty()
+                || row.spans.len() != usize::from(n == 3) { return Err("crossing span"); }
+            if n == 3 && (row.base != 13 || row.text != b"nil") { return Err("first line"); }
+        }
+        if !matches!(p.poll(ctx, DATA, spans), Ok(Next::Done)) { return Err("extra line"); }
+        Ok(())
+    }
+
+    #[test]
+    fn caps_yield_and_cancel() -> Check {
+        let size = run(probe(DATA, HITS, 3, false, &[])?, 0)?.len() as u64;
+        run(probe(DATA, HITS, 3, false, &[("maxOutputSize", size), ("maxArrayElements", 4)])?, 0)?;
+        for limit in [("maxOutputSize", size - 1), ("maxArrayElements", 3)] {
+            run(probe(DATA, HITS, 3, false, &[limit])?, 126)?;
+        }
+        const LONG: &[u8] = &[b'a'; 8192];
+        const FULL: &[Span] = &[Span { start: 0, end: LONG.len() }];
+        let large = || probe(LONG, FULL, 1, false, &[]);
+        let mut f = large()?;
+        if !matches!(f.run(1), Step::OutOfFuel) || f.cancel(CancelReason::Aborted).status != Status::Aborted {
+            return Err("cancel");
+        }
+        drop(f);
+        if !run(large()?, 0)?.contains(r#""start":0,"end":8192"#) { return Err("resume"); }
+        Ok(())
+    }
 }
