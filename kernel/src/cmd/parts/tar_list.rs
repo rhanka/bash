@@ -343,4 +343,134 @@ mod tests {
         if !out.is_empty() { return Err("overstrip"); }
         Ok(())
     }
+
+    #[test]
+    fn caps_and_truncations() -> Check {
+        let b = budget()?;
+        let mut a = KBytes::new_in(&b);
+        add(&mut a, b'0', b"f", b"\0")?;
+        finish(&mut a)?;
+        let cursor = || Cursor::new(&b, 2048, 1, 1);
+        let mut c = cursor();
+        let Ok(Step::Member(m)) = c.next(&a, &mut 1) else { return Err("exact limits"); };
+        if m.data != (512..513) || m.record != (0..1024)
+            || !matches!(c.next(&a, &mut 1), Ok(Step::End(1024)))
+            || !matches!(m.listing(false, 2), Ok(line) if line.as_slice() == b"f\n")
+            || !matches!(m.listing(false, 1), Err(Error::Output))
+            || !matches!(m.listing(true, 46), Ok(line) if line.len() == 46)
+            || !matches!(m.listing(true, 45), Err(Error::Output))
+        {
+            return Err("range, end or output cap");
+        }
+        for (archive, entry, count, error) in [
+            (2047, 1, 1, wire::Error::ArchiveLimit.into()),
+            (2048, 0, 1, wire::Error::EntryLimit.into()),
+            (2048, 1, 0, Error::Entries),
+        ] {
+            if Cursor::new(&b, archive, entry, count).next(&a, &mut 1).err() != Some(error) {
+                return Err("cap exceeded");
+            }
+        }
+        for n in 0..a.len() {
+            let mut c = cursor();
+            let source = a.get(..n).ok_or("short slice")?;
+            let mut step = c.next(source, &mut 1);
+            if n >= 1024 && matches!(step, Ok(Step::Member(_))) {
+                step = c.next(source, &mut 1);
+            }
+            if step.err() != Some(INVALID) { return Err("truncated archive"); }
+        }
+        if !matches!(cursor().next(&END, &mut 1), Ok(Step::End(0))) { return Err("empty"); }
+        *a.last_mut().ok_or("end byte")? = 1;
+        if c.next(&a, &mut 1).err() != Some(INVALID) { return Err("bad second end block"); }
+        *a.first_mut().ok_or("first byte")? ^= 1;
+        if cursor().next(&a, &mut 1).err() != Some(INVALID) { return Err("checksum"); }
+        Ok(())
+    }
+
+    #[test]
+    fn extensions_resume_cancel_and_count() -> Check {
+        let b = budget()?;
+        let mut a = KBytes::new_in(&b);
+        add(&mut a, b'x', b"pax", b"12 path=abc\n10 size=2\n")?;
+        add(&mut a, b'0', b"raw", b"x\0z")?;
+        add(&mut a, b'L', b"long", b"abc\0")?;
+        add(&mut a, b'0', b"raw", b"Y")?;
+        finish(&mut a)?;
+        let cursor = |count| Cursor::new(&b, a.len() as u64, 22, count);
+        let used = b.used();
+        let mut c = cursor(4);
+        if !matches!(c.next(&a, &mut 0), Ok(Step::Yield)) || b.used() != used
+            || !matches!(c.next(&a, &mut 2), Ok(Step::Yield)) || b.used() == used
+        {
+            return Err("extension suspension");
+        }
+        drop(c);
+        if b.used() != used { return Err("cancel"); }
+        let mut c = cursor(3);
+        let Ok(Step::Member(m)) = c.next(&a, &mut 4) else { return Err("PAX"); };
+        if m.name() != b"abc" || m.header.size != 2 || m.record != (0..2048)
+            || a.get(m.data) != Some(b"x\0".as_slice())
+            || c.next(&a, &mut 3).err() != Some(Error::Entries)
+        {
+            return Err("effective size, extension span or count");
+        }
+        let mut out = KBytes::new_in(&b);
+        read(&a, &Options::new(&b, 4), true, &mut out)?;
+        if out.as_slice() != b"x\0Y" { return Err("duplicate extraction"); }
+        out.clear();
+        read(&a, &Options::new(&b, 4), false, &mut out)?;
+        if out.as_slice() != b"abc\nabc\n" { return Err("duplicate list"); }
+        Ok(())
+    }
+
+    #[test]
+    fn reject_before_strip_or_selection() -> Check {
+        let b = budget()?;
+        let mut a = KBytes::new_in(&b);
+        let mut opts = Options::new(&b, 1);
+        opts.strip = 2;
+        for (kind, name) in [
+            (b'0', b"../a".as_slice()), (b'0', b"/a"), (b'0', b"C:/a"), (b'0', b"a\\b"),
+            (b'3', b"device"), (b'L', b"orphan"),
+        ] {
+            a.clear();
+            add(&mut a, kind, name, b"x")?;
+            finish(&mut a)?;
+            let mut reader = Reader::new(Cursor::new(&b, 2048, 1, 1));
+            if reader.next(&a, &opts, &mut 4).err() != Some(INVALID) { return Err("invalid member"); }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn check_effective_headers_before_payload_access() -> Check {
+        let b = budget()?;
+        let mut a = KBytes::new_in(&b);
+        for (kind, data, member, error) in [
+            (b'x', b"12 size=999\n".as_slice(), b'0', wire::Error::EntryLimit.into()),
+            (b'K', b"../out\0", b'2', INVALID),
+            (b'L', b"/out\0", b'0', INVALID),
+            (b'x', b"12 path=..x", b'0', INVALID),
+        ] {
+            a.clear();
+            add(&mut a, kind, b"ext", data)?;
+            add(&mut a, member, b"file", b"")?;
+            finish(&mut a)?;
+            let mut c = Cursor::new(&b, 2560, 12, 2);
+            if c.next(&a, &mut 3).err() != Some(error) { return Err("override validation"); }
+        }
+        a.clear();
+        let mut deep = [b'/'; wire::NAME_MAX];
+        for byte in deep.iter_mut().step_by(2) { *byte = b'x'; }
+        add(&mut a, b'L', b"long", &deep)?;
+        add(&mut a, b'5', b"dir", b"")?;
+        finish(&mut a)?;
+        let mut opts = Options::new(&b, 2);
+        opts.strip = 2047;
+        let mut out = KBytes::new_in(&b);
+        read(&a, &opts, false, &mut out)?;
+        if out.as_slice() != b"x\n" { return Err("deep name"); }
+        Ok(())
+    }
 }
