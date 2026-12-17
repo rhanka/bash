@@ -37,7 +37,7 @@ fn fuel_and_invalid_inputs() -> Check {
     // Cancelling here discards only fixed scratch. A fresh builder starts at the first merge.
     if table(&[2, 3, 4], 2) != Some(([2, 2, 1], [2, 3, 0]))
         || table(&[0, 0, 0], 1) != Some(([1, 1, 0], [0, 1, 0]))
-        || table(&[0, 0, 9], 1) != Some(([1, 0, 1], [0, 0, 0]))
+        || table(&[0, 0, 9], 1) != Some(([1, 0, 1], [0, 0, 1]))
         || table(&[u32::MAX, 1], 15).is_some()
         || Builder::new(&[1; 287], 15).is_some()
         || Builder::new(&[1; 129], 7).is_some()
