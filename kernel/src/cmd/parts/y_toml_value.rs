@@ -83,7 +83,7 @@ fn literal(src: &[u8]) -> Option<(Value, usize)> {
         };
         (Value::Num(num), sign + 3)
     };
-    boundary(src.get(n)).then_some((value, n))
+    Some((value, n))
 }
 
 // The same two fields occur in clock times and UTC offsets.
@@ -110,6 +110,7 @@ enum Piece {
     More(usize),
     Char(char, usize),
     End(usize),
+    Bad(usize, &'static [u8]),
 }
 
 impl Quoted {
@@ -145,10 +146,9 @@ impl Quoted {
         if b == self.quote {
             if !self.triple { return Some(End(1)); }
             // Four or five closing quotes contribute one or two literal quotes.
-            let run = src.iter().take(6).take_while(|&&c| c == b).count();
+            let run = src.iter().take(5).take_while(|&&c| c == b).count();
             return match run {
-                3 => Some(End(3)),
-                6 => None,
+                3..=5 => Some(End(run)),
                 _ => Some(Char(char::from(b), 1)),
             };
         }
@@ -160,6 +160,7 @@ impl Quoted {
                     self.newline = false;
                     return Some(More(1));
                 }
+                b'e' => '\u{1b}',
                 b'b' => '\u{8}',
                 b't' => '\t',
                 b'n' => '\n',
@@ -167,15 +168,19 @@ impl Quoted {
                 b'r' => '\r',
                 b'"' => '"',
                 b'\\' => '\\',
-                code @ (b'u' | b'U') => {
-                    let end = if *code == b'u' { 6 } else { 10 };
+                code @ (b'x' | b'u' | b'U') => {
+                    let end = match code { b'x' => 4, b'u' => 6, _ => 10 };
                     let mut cp = 0;
-                    for &digit in src.get(2..end)? {
-                        cp = (cp << 4) | char::from(digit).to_digit(16)?;
+                    for i in 2..end {
+                        let Some(d) = src.get(i).and_then(|&c| char::from(c).to_digit(16)) else {
+                            return Some(Bad(i.min(src.len()), b"invalid non-hex character in unicode escape"));
+                        };
+                        cp = (cp << 4) | d;
                     }
-                    return Some(Char(char::from_u32(cp)?, end));
+                    let Some(ch) = char::from_u32(cp) else { return Some(Bad(0, b"invalid unicode escape")) };
+                    return Some(Char(ch, end));
                 }
-                _ => return None,
+                _ => return Some(Bad(1, b"unrecognised escape sequence")),
             };
             return Some(Char(c, 2));
         }
@@ -470,7 +475,12 @@ impl Scanner {
             }
             String(mut q, key) => {
                 match q.piece(src) {
+                    Some(Piece::Bad(n, reason)) => {
+                        self.pos += n;
+                        return Ok(Bad(reason));
+                    }
                     Some(Piece::End(n)) => {
+                        for _ in 3..n { append(&mut self.buf, &mut self.units, char::from(q.quote), doc.meter)?; }
                         self.pos += n;
                         return self.text(key, doc);
                     }
@@ -494,7 +504,9 @@ impl Scanner {
             }
             _ => {}
         }
-        let Some(c) = b else { return Ok(Bad(INVALID)) };
+        let missing: &[u8] = if matches!(self.mode, After) { b"expected comma or end of structure" }
+            else { INVALID };
+        let Some(c) = b else { return Ok(Bad(missing)) };
         let array = matches!(self.top(), Some(Frame::Array(_)));
         let layout = array || matches!(self.mode, Key(true) | After);
         if layout && c == b'#' { self.comment = true; }
@@ -514,7 +526,7 @@ impl Scanner {
                 self.pos += 1;
                 Ok(if array { Start } else { Key(true) })
             }
-            _ => Ok(Bad(INVALID)),
+            _ => Ok(Bad(missing)),
         }
     }
 }
@@ -802,11 +814,28 @@ mod tests {
     }
 
     #[test]
+    fn escapes_and_boundaries() -> Test {
+        run(|doc| {
+            invalid(doc, br#""\q""#, 2, b"unrecognised escape sequence")?;
+            invalid(doc, br#""\uD800""#, 1, b"invalid unicode escape")?;
+            invalid(doc, br#""\xG1""#, 3, b"invalid non-hex character in unicode escape")?;
+            invalid(doc, b"[1 2]", 3, b"expected comma or end of structure")?;
+            invalid(doc, b"[1 #x", 5, b"expected comma or end of structure")?;
+            for (src, end) in [(b"truex".as_slice(), 4), (b"nanx", 3), (br#""""a"""""""#, 9)] {
+                if !matches!(value_at(src, 0, doc), Ok((_, at)) if at == end) { return Err("suffix"); }
+            }
+            let (v, _) = value_at(br#""\e\x41""#, 0, doc).map_err(|_| "escapes")?;
+            if json(v, doc)? != b"\"\\u001bA\"\n" { return Err("escape values"); }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn malformed_inputs() -> Test {
         run(|doc| {
             for src in [b"".as_slice(), b"[,", b"[1,,2]", b"{a=1,a=2}", b"{a=1,a.b=2}",
                 b"{a={},a.b=0}", b"{a=2,,}", b"{a.}", b"{a=\n1}", b"{a.\nb=1}", b"0_2", b"01", b"-0x2", b"0o8", b"0b_1",
-                b"2023-02-32", b"0x", b"1__2", b"1_", b"1._0", b"1e_5", b"+.5", b"3.", b"4e+", b"falsey",
+                b"2023-02-32", b"0x", b"1__2", b"1_", b"1._0", b"1e_5", b"+.5", b"3.", b"4e+", b"[falsey]",
                 b"'abc", b"'\0'", b"'\xff'", b"\"\\q\"", b"\"\\uD800\"", b"\"\\U00110000\""] {
                 if !matches!(value_at(src, 0, doc), Err(QueryFail::Parse(_))) {
                     return Err("invalid token accepted");
