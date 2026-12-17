@@ -1,7 +1,7 @@
 # Feature — L15b-2 S2 XML output for yq
 
 ## Objective
-Emit XML from the shared query arena and verify the five 03-xml-out probes.
+Emit XML from the shared query arena and verify 03-xml-out and the mixed-content regressions from review 280.
 Leave dispatch and command replay to X6.
 
 ## Scope / Guardrails
@@ -17,7 +17,7 @@ Leave dispatch and command replay to X6.
   - `test/l15b2-s2.test.mjs`
   - `test/parity/l15b2-s2.test.mjs`
   - `test/registry/l15b2-s2.json`
-  - `test/cases/l15b2-s2/**` (verbatim from origin/spec/remaining)
+  - `test/cases/l15b2-s2/**` (keep 03 verbatim, add review cases)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `LICENSE`, `.github/workflows/**`, `.githooks/**`
   - `Dockerfile*`, `docker-compose*.yml`, `size-budget.json`, `spec/**`
@@ -28,9 +28,11 @@ Leave dispatch and command replay to X6.
   - Record BR15b-EXn with rationale, impact and rollback before changing scope.
 
 ## Feedback Loop
-- No exceptions requested.
+- BR15b-EX1. The owner authorized additional X2 oracle probes to resolve the review findings.
+  Preserve the pinned pair and limit new cases to XML output. Roll back by removing the additional pair and its tests.
 
 ## Plan / Todo (lot-based)
-- [ ] Confirm baseline size and pinned case identity.
-- [ ] Implement bounded arena traversal, attributes, text, arrays and escaping.
-- [ ] Run release tests, validate oracle hashes and compare built core sizes.
+- [x] Confirm baseline size and pinned case identity.
+- [x] Implement bounded arena traversal, attributes, text, arrays and escaping.
+- [x] Run release tests, validate oracle hashes and compare built core sizes.
+- [ ] Preserve mixed text order and handle null content according to just-bash 3.6.0.
