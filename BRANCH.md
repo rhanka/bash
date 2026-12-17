@@ -25,10 +25,11 @@ Give S3 resumable last-match decisions and per-directory cutoffs.
 - **Exception process** Record BRxx-EXn with reason, impact and rollback before any exception.
 
 ## Feedback Loop
-No exceptions requested.
+No exceptions requested. Review probes stay in the lane's ignored tmp/ directory.
 
 ## Plan / Todo (lot-based)
-- [ ] Lot 0 — Confirm B1 discovery and measure origin/main.
-- [ ] Lot L16d S7 — Compile filters, match, pop and test case 13 natively.
-- [ ] Final validation — Release tests, oracle hash, paired builds and size judges.
+- [x] Lot 0 — Confirm B1 discovery and measure the PR merge base.
+- [x] Lot L16d S7 — Compile filters, match, pop and test case 13 natively.
+- [ ] Review B1 — Retain invalid ranges in both stacks and test allowlist fallback and pop.
+- [ ] Final validation — Release tests, oracle hash, paired builds and R4 counts.
 - [ ] Conductor — Remove branch scope before integration and replay with S5.
