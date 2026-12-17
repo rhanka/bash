@@ -99,3 +99,118 @@ impl Scan {
         }))
     }
 }
+
+struct Literal {
+    id: TextId,
+    at: usize,
+    pad: usize,
+}
+
+impl Literal {
+    // The next member separator (or record terminator) supplies the final LF.
+    fn start(id: TextId, bytes: &[u8], width: usize, column: usize, leading_space: bool,
+        meter: &mut Meter, out: &mut KChunks) -> Result<Self, QueryFail>
+    {
+        let marker: &[u8] = if !bytes.ends_with(b"\n") { b"-" }
+            else if bytes == b"\n" || bytes.ends_with(b"\n\n") { b"+" }
+            else { b"" };
+        put(out, meter, b"|")?;
+        // Without an explicit indicator the reader would eat leading spaces.
+        let mut pad = column.max(width);
+        if leading_space {
+            let unit = width.min(9);
+            put(out, meter, &[b'0' + unit as u8])?;
+            pad = pad.saturating_sub(width).saturating_add(unit);
+        }
+        put(out, meter, marker)?;
+        put(out, meter, b"\n")?;
+        Ok(Self { id, at: 0, pad })
+    }
+
+    fn step(&mut self, values: &Values, pad: &mut usize, out: &mut KChunks, meter: &mut Meter)
+        -> Result<bool, QueryFail>
+    {
+        let bytes = values.text(self.id);
+        let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+        let tail = body.get(self.at..).unwrap_or_default();
+        let piece = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+        meter.charge(piece.len() as u64)?;
+        let n = piece.iter().position(|&b| b == b'\n');
+        let count = n.map_or(piece.len(), |i| i + 1);
+        put(out, meter, piece.get(..count).unwrap_or_default())?;
+        self.at += count;
+        if n.is_some() && body.get(self.at).is_some_and(|&b| b != b'\n') { *pad = self.pad; }
+        Ok(self.at == body.len())
+    }
+}
+
+enum Phase {
+    Open(Value),
+    Member(Option<TextId>, Value),
+    Colon(Value),
+    Next,
+    Done,
+}
+
+fn block(value: Value, values: &Values) -> bool {
+    match value {
+        Value::Array(id) => !values.array(id).is_empty(),
+        Value::Object(id) => values.object_len(id) != 0,
+        _ => false,
+    }
+}
+
+pub(crate) struct YamlWriter {
+    walk: Walk,
+    phase: Phase,
+    width: usize,
+    column: usize,
+    pad: usize,
+    scan: Option<(TextId, Scan)>,
+    literal: Option<Literal>,
+    text: Text,
+    number: KString,
+}
+
+impl YamlWriter {
+    pub(crate) fn new(root: Value, doc: &Doc<'_>) -> Self {
+        let budget = doc.values.budget();
+        Self {
+            walk: Walk::new(budget), phase: Phase::Open(root),
+            width: match doc.options.indent { 0 => 2, n => usize::from(n) },
+            column: 0, pad: 0,
+            scan: None, literal: None, text: Text::new(budget), number: KString::new_in(budget),
+        }
+    }
+
+    fn payload(&mut self, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
+        let meter = &mut *doc.meter;
+        if self.pad != 0 {
+            let count = self.pad.min(BYTE_CHUNK);
+            put(out, meter, [b' '; BYTE_CHUNK].get(..count).unwrap_or_default())?;
+            self.pad -= count;
+        } else if let Some((id, scan)) = &mut self.scan {
+            let key = matches!(self.phase, Phase::Colon(..));
+            let bytes = doc.values.text(*id);
+            if let Some(style) = scan.step(bytes, key, meter)? {
+                match style {
+                    Style::Literal => {
+                        let literal = Literal::start(*id, bytes, self.width, self.column,
+                            scan.first_content == Some(b' '), meter, out)?;
+                        if !bytes.starts_with(b"\n") { self.pad = literal.pad; }
+                        self.literal = Some(literal);
+                    }
+                    _ => self.text.start(*id, matches!(style, Style::Quoted), doc.values, out, meter)?,
+                }
+                self.scan = None;
+            }
+        } else if let Some(literal) = &mut self.literal {
+            if literal.step(doc.values, &mut self.pad, out, meter)? {
+                self.literal = None;
+            }
+        } else {
+            self.text.step(doc.values, out, meter)?;
+        }
+        Ok(())
+    }
+}
