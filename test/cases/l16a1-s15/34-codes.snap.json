@@ -1,0 +1,28 @@
+{
+  "case": "l16a1-s15/34-codes",
+  "caseHash": "72e7616defa5d819eae2570714381f0d6e62dc797df33cf237a80d01c9ebb25b",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAAAA+3Lyw2AQAwD0VZcAT0FSMRKKMDCConq+dTAcXwdP0vZvE7W+6ElNJYIr56HovrW\nPIfiuyxHmcJP1Zb7+7u+dU+Bw+FwOBwOh8PhcDgcDofD4b/xG3jKOf6wEwAA\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAACA+3Lyw2AQAwD0VZcAT0FSMRKKMDCConq+dTAcXwdP0vZvE7W+6ElNJYIr56HovrW\nPIfiuyxHmcJP1Zb7+7u+dU+Bw+FwOBwOh8PhcDgcDofD4b/xG3jKOf6wEwAA\n"
+    }
+  ]
+}
