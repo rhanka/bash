@@ -1,5 +1,5 @@
 use super::parts::{deflate, gz_io::FileOutput, gz_options::{Dialect, Options, Problem, Report}};
-use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail,
+use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail,
     KBox, KBytes, KChunks, KVec, MemError, Outcome};
 use super::{VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{io, BYTE_CHUNK};
@@ -50,7 +50,7 @@ struct Gzip {
     phase: Phase,
     chunks: KChunks,
     input: KBytes,
-    codec: Option<KBox<Codec>>,
+    codec: Option<Codec>,
     output: KBytes,
     written: usize,
     report: Report,
@@ -63,7 +63,7 @@ struct Gzip {
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<CmdPoll, Fail> {
     let b = ctx.live_budget();
-    finish_frame(ctx, Gzip {
+    let mut frame = KBox::try_new_in(Gzip {
         stack: KVec::new_in(b), visits: 0, work: 0,
         input_left: ctx.limits().vals[limits::I_INPUT_BYTES],
         plain_left: ctx.limits().vals[PLAIN], packed_left: ctx.limits().vals[PACKED],
@@ -73,7 +73,10 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<C
         args, opts: Options::new(dialect, b), phase: Phase::Parse,
         chunks: KChunks::new_in(b), input: KBytes::new_in(b), codec: None,
         output: KBytes::new_in(b), written: 0, report: Report::default(), cap: limits::I_OUTPUT_SIZE,
-    })
+    }, b).map_err(|(_, e)| e)?;
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) { ctx.suspend(dyn_frame(frame)); }
+    Ok(poll)
 }
 
 fn limit(i: usize) -> Fail {
@@ -131,7 +134,7 @@ impl Gzip {
             Codec::Encode(deflate::Encoder::new(b, self.opts.level, max)
                 .map_err(|e| encode_error(e, self.cap))?)
         };
-        self.codec = Some(KBox::try_new_in(codec, b).map_err(|(_, e)| e)?);
+        self.codec = Some(codec);
         self.phase = Phase::Code;
         Ok(())
     }
@@ -139,7 +142,7 @@ impl Gzip {
     #[inline(never)]
     fn code(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         use inflate::Error::*;
-        let codec = self.codec.as_deref_mut().ok_or(Fail::Output)?;
+        let codec = self.codec.as_mut().ok_or(Fail::Output)?;
         let mut fuel = BYTE_CHUNK as u64;
         let result = match codec {
             Codec::Encode(e) => e.poll(&self.input, &mut fuel).map_err(|e| encode_error(e, self.cap)),
@@ -160,7 +163,7 @@ impl Gzip {
         };
         ctx.charge_work(BYTE_CHUNK as u64 - fuel)?;
         if result? {
-            self.output = match self.codec.take().ok_or(Fail::Output)?.into_inner() {
+            self.output = match self.codec.take().ok_or(Fail::Output)? {
                 Codec::Encode(e) => e.into_output(),
                 Codec::Decode(d) => d.into_output(),
             }.ok_or(Fail::Output)?;
@@ -218,6 +221,7 @@ impl Gzip {
         Ok(())
     }
 
+    #[inline(never)]
     fn next(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
         if !self.stack.is_empty() {
             self.child(ctx)?;
@@ -245,6 +249,23 @@ impl Gzip {
         Ok(true)
     }
 
+    // Keep the argument scan and the two resumable file operations out
+    // of the codec dispatch loop.
+    #[inline(never)]
+    fn parse(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        self.opts.poll(ctx, &self.args)
+    }
+
+    #[inline(never)]
+    fn prepare(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        self.file.prepare(ctx, &self.opts, &self.args, &self.path)
+    }
+
+    #[inline(never)]
+    fn commit(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        self.file.commit(ctx, &self.opts, &self.path, &self.output, outcome)
+    }
+
     fn finish(&mut self, status: i32, ctx: &CmdCtx<'_>) {
         self.status |= status;
         self.file = FileOutput::new(ctx.live_budget());
@@ -263,7 +284,7 @@ impl CmdFrame for Gzip {
         loop {
             match self.phase {
                 Phase::Parse => {
-                    if let Some(p) = self.opts.poll(ctx, &self.args)? { return Ok(p); }
+                    if let Some(p) = self.parse(ctx)? { return Ok(p); }
                     self.phase = Phase::Next;
                 }
                 Phase::Read => {
@@ -297,7 +318,7 @@ impl CmdFrame for Gzip {
                         _ => Phase::File(Code::Io),
                     };
                 }
-                Phase::Prepare => match self.file.prepare(ctx, &self.opts, &self.args, &self.path)? {
+                Phase::Prepare => match self.prepare(ctx)? {
                     Some(CmdPoll::Done(s)) => self.finish(s, ctx),
                     Some(p) => return Ok(p),
                     None => {
@@ -310,7 +331,7 @@ impl CmdFrame for Gzip {
                         self.phase = Phase::Collect;
                     }
                 },
-                Phase::Commit => match self.file.commit(ctx, &self.opts, &self.path, &self.output, outcome.take())? {
+                Phase::Commit => match self.commit(ctx, outcome.take())? {
                     CmdPoll::Done(s) => self.finish(s, ctx),
                     p => return Ok(p),
                 },
@@ -356,7 +377,11 @@ impl CmdFrame for Gzip {
                     if rest.is_empty() { self.finish(0, ctx); continue; }
                     let chunk = rest.get(..BYTE_CHUNK).unwrap_or(rest);
                     ctx.charge_work(1)?;
-                    ctx.stdout(chunk)?;
+                    if self.opts.decompress {
+                        ctx.stdout(chunk)?;
+                    } else {
+                        ctx.fiber.write_out(crate::fiber::Chan::StdoutBytes, chunk)?;
+                    }
                     self.written += chunk.len();
                 }
             }
