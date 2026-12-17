@@ -344,3 +344,128 @@ impl Parser {
         Ok(Parsed::Yield)
     }
 }
+
+/// One -T or -X file supplied by the caller, in command-line order.
+/// A parked list keeps only the current line and the next input offset.
+pub struct List {
+    exclude: bool,
+    offset: u64,
+    line: KBytes,
+}
+
+impl List {
+    pub fn new(b: &Budget, exclude: bool) -> Self {
+        Self { exclude, offset: 0, line: KBytes::new_in(b) }
+    }
+
+    fn finish_line(&mut self, out: &mut Options) -> Result<(), Error> {
+        if self.line.last() == Some(&b'\r') { self.line.pop(); }
+        if self.line.is_empty() { return Ok(()); }
+        let empty = KBytes::new_in(self.line.budget());
+        let word = core::mem::replace(&mut self.line, empty);
+        if self.exclude {
+            out.excludes.try_push(word)?;
+            Ok(())
+        } else {
+            out.name(word)
+        }
+    }
+
+    pub fn poll(&mut self, input: &crate::mem::KChunks, out: &mut Options, fuel: &mut u64)
+        -> Result<bool, Error>
+    {
+        let mut buf = [0; 256];
+        while *fuel != 0 {
+            *fuel -= 1;
+            let n = input.read_at(self.offset, &mut buf);
+            if n == 0 {
+                self.finish_line(out)?;
+                return Ok(true);
+            }
+            for &byte in buf.iter().take(n) {
+                match byte {
+                    b'\n' => self.finish_line(out)?,
+                    0 => return Err(Error::Usage("tar: invalid name in list\n")),
+                    _ => self.line.try_push(byte)?,
+                }
+                self.offset += 1;
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Selection runs on the original archive name, before stripping for extraction.
+/// The shell glob engine cannot park mid-pattern. Keep the two tar wildcards
+/// resumable by remembering just the last star and its next candidate suffix.
+#[derive(Default)]
+pub struct Selection {
+    scanned: usize,
+    basename: usize,
+    leaf: bool,
+    include: bool,
+    index: usize,
+    pattern: usize,
+    subject: usize,
+    star: Option<(usize, usize)>,
+}
+
+impl Selection {
+    /// Start with a fresh cursor per member. None means yield. A18 applies
+    /// exclusions only, A20 also applies the requested names and directories.
+    pub fn poll(&mut self, opts: &Options, name: &[u8], fuel: &mut u64) -> Option<bool> {
+        let path = name.strip_suffix(b"/").unwrap_or(name);
+        while *fuel != 0 {
+            *fuel -= 1;
+            if let Some(&byte) = path.get(self.scanned) {
+                self.scanned += 1;
+                if byte == 0 { return Some(false); }
+                if byte == b'/' { self.basename = self.scanned; }
+                continue;
+            }
+            let patterns = if self.include { &opts.names } else { &opts.excludes };
+            let Some(pattern) = patterns.get(self.index) else {
+                if self.include { return Some(false); }
+                if opts.writing() || opts.names.is_empty() { return Some(true); }
+                self.include = true;
+                self.index = 0;
+                continue;
+            };
+            let pattern = pattern.strip_suffix(b"/").unwrap_or(pattern);
+            let glob = !self.include || opts.wildcards;
+            let token = pattern.get(self.pattern);
+            let byte = path.get(self.subject);
+            if token.is_none() && (byte.is_none() || byte == Some(&b'/')) {
+                return Some(self.include);
+            }
+            if glob && token == Some(&b'*') {
+                self.pattern += 1;
+                self.star = Some((self.pattern, self.subject));
+                continue;
+            }
+            if byte.is_some() && (token == byte || (glob && token == Some(&b'?'))) {
+                self.pattern += 1;
+                self.subject += 1;
+                continue;
+            }
+            if let Some((resume, from)) = self.star {
+                if from < path.len() {
+                    self.pattern = resume;
+                    self.subject = from + 1;
+                    self.star = Some((resume, self.subject));
+                    continue;
+                }
+            }
+            self.pattern = 0;
+            self.star = None;
+            self.leaf = !self.include && !self.leaf && self.basename != 0;
+            if self.leaf {
+                self.subject = self.basename;
+            } else {
+                self.subject = 0;
+                self.index += 1;
+            }
+        }
+        None
+    }
+}
