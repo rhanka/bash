@@ -2622,6 +2622,25 @@ impl Fiber {
 
     /// POST dispatch and explicit command stubs share the current fiber and its I/O.
     pub(crate) fn run_stateful(&mut self, action: Stateful, args: &[KBytes]) -> Result<i32, Fail> {
+        self.charge_work(args.len() as u64)?;
+        // Flag hits precede help, even for -a following --help or --.
+        if matches!(action, Stateful::Unalias) {
+            for arg in args {
+                if arg.as_slice() == b"-a" {
+                    self.hit_coverage("cmd:flag:unalias:-a")?;
+                }
+            }
+        }
+        if crate::cmd::support::wants_help(args) {
+            // Each reply fits in one BYTE_CHUNK, including on the synchronous POST path.
+            let text = action.help();
+            self.charge_work(1)?;
+            if !self.out_len_ok(text.len() as u64) {
+                return Err(Fail::Output);
+            }
+            self.write_out(Chan::Stdout, text)?;
+            return Ok(0);
+        }
         match action {
             Stateful::Alias => self.exec_alias(args),
             Stateful::History => self.exec_history_builtin(args),

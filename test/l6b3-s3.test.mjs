@@ -123,3 +123,37 @@ test("a custom command cannot restore a filtered builtin via origCommand", async
   await check(bash, "history", "custom\n", "bash: history: command not found\n", 127);
   await check(bash, "builtin history", "", "bash: history: command not found\n", 127);
 });
+
+test("help preserves every unalias -a hit and the V45 history exception", async () => {
+  const hits = [];
+  const bash = new Bash({ coverage: { hit: name => hits.push(name) } });
+  for (const prefix of ["", "command ", "builtin ", "/bin/", "/usr/bin/"]) {
+    hits.length = 0;
+    const result = await bash.exec(`${prefix}unalias -a --help -a; ${prefix}history --help -c`);
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stderr, "");
+    assert.deepEqual(hits.filter(h => h.startsWith("cmd:flag:")), [
+      "cmd:flag:unalias:-a", "cmd:flag:unalias:-a",
+    ], prefix);
+  }
+});
+
+test("help requires an enabled command and enough space for the entire reply", async () => {
+  const filtered = new Bash({ commands: [] });
+  for (const name of names) {
+    await check(filtered, name + " --help", "", `bash: ${name}: command not found\n`, 127);
+    const { stdout } = await new Bash().exec(name + " --help");
+    const size = Buffer.byteLength(stdout);
+    for (const prefix of ["", "/usr/bin/"]) {
+      const script = prefix + name + " --help";
+      await check(new Bash({ executionLimits: { maxOutputSize: size } }), script, stdout);
+      for (const maxOutputSize of [1, size - 1]) {
+        const limited = new Bash({ executionLimits: { maxOutputSize } });
+        const result = await limited.exec(script);
+        assert.equal(result.exitCode, 126, script);
+        assert.equal(result.stdout, "", script);
+        assert.match(result.stderr, /maxOutputSize/);
+      }
+    }
+  }
+});

@@ -13,6 +13,16 @@ pub(crate) enum Action {
     Unalias,
 }
 
+impl Action {
+    pub(crate) fn help(&self) -> &'static [u8] {
+        match self {
+            Self::Alias => b"alias - define or display aliases\n\nUsage: alias [name[=value] ...]\n\nOptions:\n      --help display this help and exit\n",
+            Self::History => b"history - display command history\n\nUsage: history [n]\n\nOptions:\n  -c      clear the history list\n      --help display this help and exit\n",
+            Self::Unalias => b"unalias - remove alias definitions\n\nUsage: unalias name [name ...]\n\nOptions:\n  -a      remove all aliases\n      --help display this help and exit\n",
+        }
+    }
+}
+
 fn alias(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     ctx.fiber.run_stateful(Action::Alias, &args).map(CmdPoll::Done)
 }
