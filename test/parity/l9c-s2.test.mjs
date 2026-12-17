@@ -20,5 +20,5 @@ for (const entry of cases) {
 test("strings replays all oracle groups", () => {
   writeReport(buildReport(outcomes, invalid), path("../../tmp/parity-report-l9c-s2.json"));
   assert.deepEqual(invalid, []);
-  assert.equal(outcomes.length, 6);
+  assert.equal(outcomes.length, 7);
 });

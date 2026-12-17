@@ -30,14 +30,14 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
                 i += 1;
                 (*flag, next.as_slice())
             }
-            b'e' | b't' if tail.len() == 1 => (*flag, tail),
+            b'e' | b't' if tail.len() <= 3 && support::utf8::utf16_len(tail) == 1 => (*flag, tail),
             b'n' | b'0'..=b'9' if tail.iter().all(u8::is_ascii_digit) => {
                 (b'n', if *flag == b'n' { tail } else { w.get(1..).unwrap_or_default() })
             }
             _ => return support::unknown_option(ctx, CMD, w),
         };
         let invalid: &[u8] = match kind {
-            b'n' => match support::parse_js_int(value) {
+            b'n' => match parse_minimum(value) {
                 Some(n) if n > 0 => { minimum = n as u64; continue; }
                 _ => b"minimum string length",
             },
@@ -61,6 +61,13 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
         inputs: ManuallyDrop::new(inputs), out: ManuallyDrop::new(KChunks::new_in(ctx.live_budget())),
         minimum, radix, file: 0, pos: 0, start: 0, copying: false, written: 0,
     })
+}
+
+// The separate -n argument permits ECMAScript whitespace before its decimal prefix.
+fn parse_minimum(value: &[u8]) -> Option<i64> {
+    let text = value.utf8_chunks().next()?.valid();
+    let trimmed = text.trim_start_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()));
+    support::parse_js_int(trimmed.as_bytes())
 }
 
 struct Frame {
