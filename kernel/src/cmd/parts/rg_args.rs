@@ -444,6 +444,9 @@ impl Scanner {
                 } else {
                     return Ok(Step::Invalid((i, offset)));
                 };
+                if key == SORT && !matches!(opts.value(loc), b"path" | b"none") {
+                    return Ok(Step::Invalid((i, offset)));
+                }
                 self.argument(opts, key, loc, cap)?;
                 self.word = loc.0 + 1;
                 self.offset = 0;
@@ -646,6 +649,9 @@ mod tests {
             (&[][..], 2, "rg: no pattern given\n"),
             (&["--ignore-case=true"][..], 1, "rg: unrecognized option '--ignore-case=true'\n"),
             (&["--help=foo"][..], 1, "rg: unrecognized option '--help=foo'\n"),
+            (&["--sort", "bad"][..], 1, "rg: unrecognized option '--sort'\n"),
+            (&["--sort="][..], 1, "rg: unrecognized option '--sort='\n"),
+            (&["--sort=bad"][..], 1, "rg: unrecognized option '--sort=bad'\n"),
             (&["--bad"][..], 1, "rg: unrecognized option '--bad'\n"),
             (&["-e"][..], 1, "rg: invalid option -- 'e'\n"),
             (&["-g"][..], 1, "rg: invalid option -- 'g'\n"),
@@ -723,7 +729,7 @@ mod tests {
             || !f.sort.is_some_and(|p| opts.value(p) == b"path") {
             return Err("attached values");
         }
-        let empty = parse(&["--max-count=", "--type=", "--files"])?;
+        let empty = parse(&["--max-count=", "--type=", "--sort=none", "--files"])?;
         if empty.flags.max_count.is_some() || empty.types.accepts(b"a.js") { return Err("empty value"); }
         Ok(())
     }
