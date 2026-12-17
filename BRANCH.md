@@ -2,7 +2,7 @@
 
 ## Objective
 Walk VFS sources in order and produce a bounded, padded tar stream using A6 and A7.
-Verify case 37 before A13 registers tar.
+Verify case 37 and the five round-one review findings before A13 registers tar.
 
 ## Scope / Guardrails
 - Worktree `tmp/plan-a18`, branch `feat/l16a1-s18`. Commit via make commit with the hook active.
@@ -32,5 +32,7 @@ Verify case 37 before A13 registers tar.
 
 ## Plan / Todo (lot-based)
 - [x] Confirm baseline and slice ownership.
-- [ ] Import case 37 unchanged and test native source creation.
+- [x] Import case 37 unchanged and test native source creation.
+- [ ] Preserve source spellings and return completed archives with recoverable source errors.
+- [ ] Check each review finding with a native regression under single-unit fuel.
 - [ ] Verify release suites, build, paired size and rule counts. Leave full CI to integration.
