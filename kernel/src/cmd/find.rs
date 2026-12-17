@@ -2950,4 +2950,75 @@ mod tests {
         let (code, closer, err) = run("printf x > ']'; find . -maxdepth 1 -name '[]]'; find . -maxdepth 1 -name '[^]]'")?;
         eq((code, closer, err), (0, Vec::from(&b"./]\n.\n./a\n"[..]), Vec::new()), "sole close member classes")
     }
+
+    /// One fixture file carries no mtime, so the date conversions of the test tree are the epoch
+    /// itself: that pins the layout without depending on the machine clock.
+    #[test]
+    fn find_printf_tokens_and_padding() -> Res {
+        let (_, tokens, _) = run("find dir/c.txt -printf '%p|%f|%h|%P|%s|%d|%m|%M\\n'")?;
+        eq(
+            tokens,
+            Vec::from(&b"dir/c.txt|c.txt|dir||3|0|644|-rw-r--r--\n"[..]),
+            "path, size, depth and mode tokens of one root",
+        )?;
+        let (_, pad, _) = run("find dir -maxdepth 0 -printf '[%12p][%-8f][%.2p][%05d]\\n'")?;
+        eq(pad, Vec::from(&b"[         dir][dir     ][di][    0]\n"[..]), "width pads and precision truncates")?;
+        let (_, dates, _) = run("find dir -maxdepth 0 -printf '%t|%TY|%Tm|%Td|%TH|%TM|%TS|%TF|%TT|%T@\\n'")?;
+        eq(
+            dates,
+            Vec::from(&b"Thu Jan  1 00:00:00 1970|1970|01|01|00|00|00|1970-01-01|00:00:00|0\n"[..]),
+            "textual mtime and the date suffixes",
+        )?;
+        let (_, literal, _) = run("find dir -maxdepth 0 -printf 'a\\tb\\x41%%\\n'")?;
+        eq(literal, Vec::from(&b"a\tbA%\n"[..]), "decoded escapes and a doubled percent")
+    }
+
+    /// The reference rebuilds the directives it does not implement instead of dropping them, and a
+    /// format cut inside one keeps only its marker (§5.2 case 40).
+    #[test]
+    fn find_printf_unknown_directives() -> Res {
+        let (_, raw, _) = run("find dir -maxdepth 0 -printf '[%10q][%.3q][%5x][%-q][%10%%]'")?;
+        eq(
+            raw,
+            Vec::from(&b"[%10.-1q][%0.3q][%5.-1x][%q][%10.-1%%]"[..]),
+            "unknown directives keep their own spec",
+        )?;
+        let (_, cut, _) = run("find dir -maxdepth 0 -printf 'x%5'; find dir -maxdepth 0 -printf 'y%10T'")?;
+        eq(cut, Vec::from(&b"x%y        %T"[..]), "a cut directive keeps the marker only")?;
+        let (_, unknown_t, _) = run("find dir -maxdepth 0 -printf '[%10Tz][%.2Tz]'")?;
+        eq(unknown_t, Vec::from(&b"[       %Tz][%T]"[..]), "an unknown %T letter is a padded field")
+    }
+
+    /// The field cap is one fixed number, and it only fires when an action actually renders.
+    #[test]
+    fn find_printf_cap_and_delete() -> Res {
+        let (code, out, err) = run("find dir -maxdepth 0 -printf '%10485761p\\n'")?;
+        eq(
+            (code, out, err),
+            (
+                126,
+                Vec::new(),
+                Vec::from(&b"bash: format width limit exceeded (10485760 bytes)\n"[..]),
+            ),
+            "width past the cap fails the run",
+        )?;
+        let (code, out, _) = run("find dir -name absent -printf '%10485761p\\n'; echo rc=$?")?;
+        eq((code, out), (0, Vec::from(&b"rc=0\n"[..])), "an unrendered format never checks the cap")?;
+        let (code, out, err) = run("find dir/sub -delete; echo rc=$?; ls dir")?;
+        eq(
+            (code, out, err),
+            (0, Vec::from(&b"rc=0\nc.txt\n"[..]), Vec::new()),
+            "delete removes an empty directory after its children",
+        )?;
+        let (code, out, err) = run("find dir -maxdepth 0 -delete; echo rc=$?")?;
+        eq(
+            (code, out, err),
+            (
+                0,
+                Vec::from(&b"rc=1\n"[..]),
+                Vec::from(&b"find: cannot delete 'dir': ENOTEMPTY: directory not empty, rm '/w/dir'\n"[..]),
+            ),
+            "a nonempty removal reports the rm words and sets status 1",
+        )
+    }
 }
