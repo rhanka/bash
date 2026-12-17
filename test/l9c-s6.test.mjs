@@ -91,14 +91,28 @@ test("file scans text across chunk boundaries and resets its classifier per path
     "POSIX shell script, ASCII text executable\nempty\nASCII text\n"]);
 });
 
-test("file recognizes IHDR and IDAT after a PNG length of 13 and rejects partial headers", async () => {
-  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
-  const files = { "/png": png, "/idat": Buffer.concat([png.subarray(0, 12), Buffer.from("IDAT")]) };
-  for (let i = 0; i < png.length; i++) files["/p" + i] = png.subarray(0, i);
-  const script = "file -bi png idat " + Array.from({ length: png.length }, (_, i) => "p" + i).join(" ");
-  const result = await new Bash({ cwd: "/", files }).exec(script);
-  assert.equal(result.stdout, "image/png\nimage/png\ninode/x-empty\n" +
-    "text/plain; charset=utf-8\n".repeat(15));
+test("file checks PNG chunk lengths and rejects every truncated prefix", async () => {
+  const files = {};
+  const expected = [];
+  const plain = "text/plain; charset=utf-8";
+  for (const chunk of ["IHDR", "IDAT", "CgBI", "acTL"]) {
+    const png = Buffer.from("89504e470d0a1a0a0000000d00000000", "hex");
+    png.write(chunk, 12);
+    for (const length of [0, 12, 13, 14, 0x7fffffff, 0x80000000]) {
+      png.writeUInt32BE(length, 8);
+      files["/p" + expected.length] = Buffer.from(png);
+      const valid = chunk === "IHDR" ? length === 13 : length < 0x80000000;
+      expected.push(valid ? (chunk === "acTL" ? "image/apng" : "image/png") : plain);
+    }
+    png.writeUInt32BE(13, 8);
+    for (let i = 0; i < png.length; i++) {
+      files["/p" + expected.length] = png.subarray(0, i);
+      expected.push(i ? plain : "inode/x-empty");
+    }
+  }
+  const names = expected.map((_, i) => "p" + i).join(" ");
+  const result = await new Bash({ cwd: "/", files }).exec("file -bi " + names);
+  assert.deepEqual([result.exitCode, result.stderr, result.stdout], [0, "", expected.join("\n") + "\n"]);
 });
 
 test("file samples high bytes through offset 8191 and scans later line endings", async () => {
