@@ -193,6 +193,7 @@ fn append(buf: &mut KBytes, units: &mut u32, ch: char, meter: &Meter) -> Result<
 }
 
 pub(crate) const REDEFINED: &[u8] = b"trying to redefine an already defined table or value";
+const INLINE_REDEFINED: &[u8] = b"trying to redefine an already defined value";
 const INVALID: &[u8] = b"invalid value";
 
 #[derive(Clone, Copy)]
@@ -294,7 +295,7 @@ impl Scanner {
                         child
                     }
                     Some(Value::Object(child)) if self.implicit.get(&child).is_some() => child,
-                    _ => { self.pos = self.start; return Ok(Mode::Bad(REDEFINED)); }
+                    _ => { self.pos = self.start; return Ok(Mode::Bad(INLINE_REDEFINED)); }
                 };
                 *parent = child;
                 self.pos += 1;
@@ -304,13 +305,14 @@ impl Scanner {
             _ => return Ok(Mode::Bad(INVALID)),
         }
         self.pos = self.start;
-        Ok(Mode::Bad(REDEFINED))
+        Ok(Mode::Bad(INLINE_REDEFINED))
     }
 }
 
 impl Scanner {
     fn begin(&mut self, src: &[u8], key: bool, doc: &mut Doc<'_>) -> Result<Mode, QueryFail> {
-        self.start = self.pos;
+        // Conflicts point at the first component of the repeated key.
+        if !matches!(self.mode, Mode::Key(false)) { self.start = self.pos; }
         self.buf.clear();
         self.units = 0;
         match src.first() {
@@ -634,6 +636,26 @@ mod tests {
             if end != src.len() || json(v, doc)? !=
                 b"[{\"b\":1},{\"b\":1,\"c\":2},{\"b\":1},{\"b\":1},{},{\"k\":\"#\"}]\n" {
                 return Err("inline entries");
+            }
+            Ok(())
+        })
+    }
+
+    fn invalid(doc: &mut Doc<'_>, src: &[u8], pos: usize, reason: &[u8]) -> Test {
+        let mut scan = Scanner::new(0, 0, doc.values.budget());
+        match scan.poll(src, doc, || false) {
+            Ok(Scan::Invalid(at, why)) if at == pos && why == reason => Ok(()),
+            _ => Err("wrong TOML diagnostic or position"),
+        }
+    }
+
+    #[test]
+    fn inline_conflicts() -> Test {
+        run(|doc| {
+            for (src, pos) in [(b"{b=1,b=2}".as_slice(), 5), (b"{b.c=1,b=2}", 7),
+                (b"{b={},b.c=2}", 6), (b"{b.c=1,b.c=2}", 7), (b"{b={c=1},b=2}", 9),
+                (b"{a.b=1,a.b.c=2}", 7)] {
+                invalid(doc, src, pos, b"trying to redefine an already defined value")?;
             }
             Ok(())
         })
