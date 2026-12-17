@@ -271,17 +271,19 @@ impl Parser {
             }
             if let Some(Value { key, index, start, copied }) = self.value.take() {
                 let word = args.get_mut(index).ok_or(Error::Missing(key))?;
+                let len = word.len().checked_sub(start).ok_or(Error::Missing(key))?;
+                let end = len.min(copied.saturating_add(256));
+                let chunk = word.get(start..).and_then(|v| v.get(copied..end))
+                    .ok_or(Error::Missing(key))?;
+                if chunk.contains(&0) { return Err(Error::Usage("tar: invalid argument\n")); }
                 if start != 0 {
-                    let len = word.len().checked_sub(start).ok_or(Error::Missing(key))?;
-                    if copied > len { return Err(Error::Missing(key)); }
-                    let end = len.min(copied.saturating_add(256));
                     word.copy_within(start + copied..start + end, copied);
-                    if end < len {
-                        self.value = Some(Value { key, index, start, copied: end });
-                        continue;
-                    }
-                    word.truncate(len);
                 }
+                if end < len {
+                    self.value = Some(Value { key, index, start, copied: end });
+                    continue;
+                }
+                word.truncate(len);
                 let empty = KBytes::new_in(word.budget());
                 out.value(key, core::mem::replace(word, empty))?;
                 continue;
@@ -401,8 +403,8 @@ impl List {
 #[derive(Default)]
 pub struct Selection {
     scanned: usize,
-    basename: usize,
-    leaf: bool,
+    component: usize,
+    advance: bool,
     include: bool,
     index: usize,
     pattern: usize,
@@ -420,7 +422,23 @@ impl Selection {
             if let Some(&byte) = path.get(self.scanned) {
                 self.scanned += 1;
                 if byte == 0 { return Some(false); }
-                if byte == b'/' { self.basename = self.scanned; }
+                continue;
+            }
+            // Excluding a directory during creation prunes its children. Apply
+            // the same rule when reading an archive that contains them.
+            if self.advance {
+                if let Some(&byte) = path.get(self.component) {
+                    self.component += 1;
+                    if byte == b'/' {
+                        self.subject = self.component;
+                        self.advance = false;
+                    }
+                } else {
+                    self.component = 0;
+                    self.subject = 0;
+                    self.advance = false;
+                    self.index += 1;
+                }
                 continue;
             }
             let patterns = if self.include { &opts.names } else { &opts.excludes };
@@ -458,12 +476,12 @@ impl Selection {
             }
             self.pattern = 0;
             self.star = None;
-            self.leaf = !self.include && !self.leaf && self.basename != 0;
-            if self.leaf {
-                self.subject = self.basename;
-            } else {
+            // A leading star already checked every suffix of this member.
+            if self.include || pattern.first() == Some(&b'*') {
                 self.subject = 0;
                 self.index += 1;
+            } else {
+                self.advance = true;
             }
         }
         None

@@ -128,3 +128,80 @@ fn selection_oracle() -> Check {
     }
     Ok(())
 }
+
+#[test]
+fn selectors_and_forms() -> Check {
+    let tree = ["d/", "d/a", "d/b.txt", "d/n/", "d/n/i", "dog", "x"];
+    for (args, expected) in [
+        ("tf t d", "d/\nd/a\nd/b.txt\nd/n/\nd/n/i\n"),
+        ("-tf t d/n/", "d/n/\nd/n/i\n"),
+        ("--list --file=t nope", ""),
+        ("-tft *.txt", ""),
+        ("-tf t --wildcards *.txt", "d/b.txt\n"),
+        ("-xOf t --wildcards d/? d/n/i --exclude=n", "d/a\n"),
+        ("-tf t --exclude=*.txt", "d/\nd/a\nd/n/\nd/n/i\ndog\nx\n"),
+    ] {
+        if listing(&ready(args)?, &tree)? != expected { return Err("selector mismatch"); }
+    }
+    let opts = ready("xfvOmkpPC t out --strip=1")?;
+    if opts.strip != 1 || !opts.verbose || !opts.keep || !opts.stdout || !opts.touch
+        || !opts.preserve || opts.directory.as_deref() != Some(b"out")
+        || opts.archive.as_deref() != Some(b"t") { return Err("traditional bundle"); }
+    if ready("-czf - x")?.compression != Compression::Gzip
+        || ready("--create --bzip2 --file t x")?.compression != Compression::Bzip2
+        || !ready("-caf x.tgz x")?.auto
+        || ready("-rf t d/a")?.operation != Some(Operation::Append)
+        || ready("--update -f t x")?.operation != Some(Operation::Update) {
+        return Err("operation or compression");
+    }
+    Ok(())
+}
+
+#[test]
+fn limits_and_resumption() -> Check {
+    let b = budget()?;
+    let mut opts = parse(&b, "-tf t -T list", 2).map_err(|_| "parse")?.ok_or("help")?;
+    load(&mut opts, b"\na\r\nb", false).map_err(|_| "exact cap")?;
+    if listing(&opts, &["a", "b", "c"])? != "a\nb\n"
+        || !matches!(load(&mut opts, b"c\n", false), Err(Error::Entries))
+        || !matches!(parse(&b, "-cf t a b", 1), Err(Error::Entries))
+        || !matches!(load(&mut opts, b"a\0b", true), Err(Error::Usage(_)))
+        || !matches!(parse(&b, "-cf t a\0b", 2), Err(Error::Usage(_)))
+        || selected(&opts, b"a/\0b")? { return Err("entry limits or NUL"); }
+    let small = Budget::root(LimitId(8), 1).map_err(|_| "small budget")?;
+    let mut limited = Options::new(&small, 2);
+    let word = |v: &[u8]| util::bytes_in(v, &b).map_err(|_| "argv");
+    let mut args = [word(b"-t")?, word(b"x")?];
+    if !matches!(Parser::default().poll(&mut args, &mut limited, &mut 20),
+        Err(Error::Memory(MemError::Limit(LimitId(8))))) { return Err("allocation"); }
+
+    let long = "a".repeat(600);
+    let opts = ready(&["-t --exclude=", &long].concat())?;
+    if selected(&opts, long.as_bytes())? { return Err("attached argument"); }
+    let mut opts = ready("-cf t -T names")?;
+    if opts.check_sources().is_ok() { return Err("empty list"); }
+    load(&mut opts, long.as_bytes(), false).map_err(|_| "long line")?;
+    if opts.check_sources().is_err() || opts.names.first().map(|n| n.as_slice())
+        != Some(long.as_bytes()) { return Err("line across polls"); }
+    Ok(())
+}
+
+#[test]
+fn cancellation_releases_partial_line() -> Check {
+    let b = budget()?;
+    let mut opts = Options::new(&b, 1);
+    let mut bytes = KChunks::new_in(&b);
+    bytes.try_append(&[b'x'; 512]).map_err(|_| "input")?;
+    let before = b.used();
+    {
+        let mut list = List::new(&b, false);
+        if !matches!(list.poll(&bytes, &mut opts, &mut 0), Ok(false)) || b.used() != before
+            || !matches!(list.poll(&bytes, &mut opts, &mut 1), Ok(false)) || b.used() <= before {
+            return Err("list suspension");
+        }
+    }
+    if b.used() != before || !opts.names.is_empty() { return Err("partial name or leak"); }
+    load(&mut opts, b"d/\xff\n", false).map_err(|_| "binary list")?;
+    if !selected(&opts, b"d/\xff")? || selected(&opts, b"d/x")? { return Err("binary name"); }
+    Ok(())
+}
