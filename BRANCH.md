@@ -44,3 +44,12 @@ Build resumable LZ77 matching and block histograms for the gzip encoder.
 - [ ] Port the recorded case and verify its hash.
 - [ ] Implement the window, policies and histograms.
 - [ ] Verify native token parity and the zero-byte shipped size ceiling.
+
+## Review follow-up
+
+- Keep the existing A14 path boundaries and recorded fixtures.
+- Check the encoder distance limit, lazy cutoffs, distant triples and probe limits
+  against the gzip oracle. Cover the position-zero sentinel and inspect fast matches
+  in stored and compressed blocks.
+- Exercise the native matcher under concurrent tests and compare the shipped core
+  with the PR base.
