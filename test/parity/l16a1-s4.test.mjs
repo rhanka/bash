@@ -15,9 +15,9 @@ const flags = {
   zcat: "fqv",
 };
 
-test("A4 has the two report and usage cases and all three flag probes", () => {
+test("A4 covers usage, reports, flag probes and review regressions", () => {
   assert.deepEqual(invalid, []);
-  const ids = ["15-options", "16-reports", ...Object.keys(flags).map(name => `90-${name}-flags`)];
+  const ids = ["15-options", "16-reports", ...Object.keys(flags).map(name => `90-${name}-flags`), "91-quiet-test"];
   assert.deepEqual(cases.map(c => c.id).sort(), ids.map(id => `l16a1-s4/${id}`));
 });
 

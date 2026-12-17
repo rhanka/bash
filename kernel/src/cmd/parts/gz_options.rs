@@ -280,7 +280,7 @@ impl Report {
     pub fn tested(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, operand: &[u8])
         -> Result<bool, Fail>
     {
-        if !opts.test || !opts.verbose || opts.quiet { return Ok(true); }
+        if !opts.test || !opts.verbose { return Ok(true); }
         self.write(ctx, true, &[operand, b":\tOK\n"])
     }
 
@@ -337,7 +337,7 @@ mod tests {
                     let name = file.strip_suffix(o.suffix(&self.args)).ok_or(Fail::Output)?;
                     (0, self.report.list(ctx, true, name, 23, 3)?)
                 }
-                b"f.gz" if o.decompress && (o.test || o.to_stdout(false)) => {
+                b"f.gz" | b"-" if o.decompress && (o.test || o.to_stdout(false)) => {
                     (0, self.report.tested(ctx, o, file)?)
                 }
                 b"bad" if o.rejects_suffix(false) => {
@@ -494,6 +494,11 @@ mod tests {
         chk(exit == 1 && yields > 1, "long option")?;
         let err = ["gzip: unrecognized option '", &long, "'\n"].concat();
         chk(output(&mut f, true) == err.as_bytes(), "resumed diagnostic")
+    }
+
+    #[test]
+    fn quiet_verbose_integrity() -> TRes {
+        compare(fixture!("91-quiet-test.case.json"), fixture!("91-quiet-test.snap.json"), 7)
     }
 
     #[test]
