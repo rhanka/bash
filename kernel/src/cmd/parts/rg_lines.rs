@@ -294,3 +294,142 @@ impl Lines {
         Ok(CmdPoll::Done(0))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::rg_args::{Pattern, Scan, Scanner};
+    use crate::cmd::{dyn_frame, CmdFrame};
+    use crate::fiber::{Fiber, Opts, Outcome, Step};
+    use crate::fs::Vfs;
+    use crate::mem::{Budget, KBox, KRc, KVec, LimitId};
+    use crate::regex::Span;
+    use crate::shell::{Config, Shell};
+    use crate::util::bytes_in;
+
+    type Check = Result<(), &'static str>;
+    type Input<'a> = (&'a str, &'a [u8]);
+    const A: Input = ("a.js", b"foo food\nFOO\nnil\nfoo\n");
+    const Z: Input = ("z.ts", b"none\n");
+    const SUB: Input = ("sub/t.js", b"Foo\nfoo\n");
+
+    struct Probe {
+        opts: Options,
+        scanner: Option<Scanner>,
+        inputs: Vec<(Vec<u8>, Vec<u8>)>,
+        index: usize,
+        base: usize,
+        number: u64,
+        hits: u64,
+        matches: u64,
+        sink: Lines,
+        out: KChunks,
+        written: u64,
+        any: bool,
+    }
+
+    // Stand in for R5 with the literal, case-insensitive patterns in 07 and 08.
+    impl CmdFrame for Probe {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            if let Some(scanner) = &mut self.scanner {
+                match scanner.poll(ctx, &mut self.opts)? {
+                    Scan::Yield => return Ok(CmdPoll::Yield),
+                    Scan::Ready => self.scanner = None,
+                    _ => return Err(Fail::Arguments),
+                }
+            }
+            let pattern = match self.opts.patterns.first() {
+                Some(Pattern::Text(value)) => self.opts.value(*value),
+                _ => b"foo",
+            };
+            while let Some((path, input)) = self.inputs.get(self.index) {
+                let names = self.inputs.len() > 1;
+                let file = File { opts: &self.opts, path, input, names, numbers: names };
+                while self.base < input.len() && !self.opts.flags.files {
+                    let tail = input.get(self.base..).ok_or(Fail::Input)?;
+                    let text = tail.split(|&b| b == b'\n').next().ok_or(Fail::Input)?;
+                    let spans: Vec<_> = text.windows(pattern.len().max(1)).enumerate()
+                        .filter(|(_, s)| s.eq_ignore_ascii_case(pattern))
+                        .map(|(start, s)| Span { start, end: start + s.len() }).collect();
+                    let selected = spans.is_empty() == self.opts.flags.invert;
+                    let line = Line { number: self.number, base: self.base, text,
+                        hit: selected.then_some(self.hits + 1), spans: &spans, rendered: &[] };
+                    if matches!(self.sink.poll_line(ctx, &mut self.out, &file, &line)?, CmdPoll::Yield) {
+                        return Ok(CmdPoll::Yield);
+                    }
+                    self.hits += u64::from(selected);
+                    self.matches += spans.len() as u64;
+                    self.number += 1;
+                    self.base += text.len() + 1;
+                }
+                let poll = self.sink.finish(ctx, &mut self.out, &file, self.hits, self.matches)?;
+                let CmdPoll::Done(code) = poll else { return Ok(poll) };
+                self.any |= code == 0;
+                self.index += 1;
+                self.base = 0;
+                self.number = 1;
+                self.hits = 0;
+                self.matches = 0;
+                self.sink = Lines::default();
+            }
+            match support::flush_chunks(ctx, &self.out, &mut self.written)? {
+                CmdPoll::Done(_) => Ok(CmdPoll::Done(i32::from(!self.any))),
+                poll => Ok(poll),
+            }
+        }
+    }
+
+    fn probe(args: &str, inputs: &[Input<'_>], overrides: &[(&str, u64)]) -> Result<Fiber, &'static str> {
+        let ceiling = 1 << 30;
+        crate::mem::testing::reset(ceiling);
+        let b = Budget::root(LimitId::HEADROOM, ceiling).map_err(|_| "budget")?;
+        let root = Vfs::create(1 << 20, LimitId(30)).map_err(|_| "fs")?;
+        let cfg = Config { profile: 1, overrides, ..Config::default() };
+        let sh = Shell::create(KRc::try_new_in(root, &b).map_err(|_| "vfs")?, &cfg, ceiling)
+            .map_err(|_| "shell")?;
+        let mut f = Fiber::spawn(KRc::try_new_in(sh, &b).map_err(|_| "rc")?, None,
+            &Opts { script: b"exit $?", ..Opts::default() }).map_err(|_| "spawn")?;
+        let mut argv = KVec::new_in(f.live_budget());
+        for word in args.split_ascii_whitespace() {
+            let arg = bytes_in(word.as_bytes(), f.live_budget()).map_err(|_| "arg")?;
+            argv.try_push(arg).map_err(|_| "argv")?;
+        }
+        let frame = Probe {
+            opts: Options::new(argv), scanner: Some(Scanner::default()),
+            inputs: inputs.iter().map(|(name, data)| (name.as_bytes().to_vec(), data.to_vec())).collect(),
+            index: 0, base: 0, number: 1, hits: 0, matches: 0, sink: Lines::default(),
+            out: KChunks::new_in(f.live_budget()), written: 0, any: false,
+        };
+        f.active = Some(dyn_frame(KBox::try_new_in(frame, f.live_budget()).map_err(|_| "box")?));
+        Ok(f)
+    }
+
+    fn verify(mut f: Fiber, code: i32, expected: &[u8]) -> Check {
+        for _ in 0..10000 {
+            match f.run(1) {
+                Step::OutOfFuel => continue,
+                Step::Host { .. } => return Err("unexpected host"),
+                Step::Done(r) => {
+                    let mut buf = Vec::new();
+                    f.drain_output(false, 1 << 20, |chunk| buf.extend_from_slice(chunk));
+                    if r.exit != code { return Err("status"); }
+                    if buf != expected { return Err("stdout"); }
+                    f.drain_output(true, 1 << 20, |chunk| buf.extend_from_slice(chunk));
+                    return (buf == expected).then_some(()).ok_or("stderr");
+                }
+            }
+        }
+        Err("stalled")
+    }
+
+    #[test]
+    fn heading_across_files() -> Check {
+        verify(probe("--heading foo a.js sub", &[A, SUB], &[])?, 0,
+            b"a.js\n1:foo food\n2:FOO\n4:foo\nsub/t.js\n1:Foo\n2:foo\n")
+    }
+
+    #[test]
+    fn zero_count_keeps_miss_status() -> Check {
+        verify(probe("-c --include-zero foo z.ts", &[Z], &[])?, 1, b"0\n")
+    }
+}
