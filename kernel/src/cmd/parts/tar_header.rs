@@ -97,3 +97,50 @@ pub fn parse(block: &[u8], budget: &Budget) -> Result<Option<Header>, Error> {
         size, mode, mtime, link: bytes_in(link, budget)?,
     }))
 }
+
+fn put_octal(mut n: u64, bytes: &mut [u8]) -> Result<(), Error> {
+    for slot in bytes.iter_mut().rev() {
+        *slot = b'0' + (n & 7) as u8;
+        n >>= 3;
+    }
+    if n != 0 { return Err(Invalid); }
+    Ok(())
+}
+
+// Prefer the rightmost separator that leaves a nonempty suffix, even for
+// directory names ending in '/'. Never normalize a potentially unsafe path.
+fn split(name: &[u8]) -> Option<(&[u8], &[u8])> {
+    if name.len() <= 100 { return Some((&[], name)); }
+    if name.len() > 256 { return None; }
+    let pos = (name.len() - 101..=155.min(name.len() - 2))
+        .rev().find(|&i| i != 0 && name.get(i) == Some(&b'/'))?;
+    Some((name.get(..pos)?, name.get(pos + 1..)?))
+}
+
+fn write_block(h: &Header, prefix: &[u8], name: &[u8], link: &[u8]) -> Result<[u8; BLOCK], Error> {
+    let mut b = [0; BLOCK];
+    b.get_mut(..name.len()).ok_or(Invalid)?.copy_from_slice(name);
+    put_octal(h.mode.into(), &mut b[100..107])?;
+    b[108..115].fill(b'0');
+    b[116..123].fill(b'0');
+    put_octal(h.size, &mut b[124..135])?;
+    put_octal(h.mtime, &mut b[136..147])?;
+    b[156] = h.kind;
+    b[157..257].get_mut(..link.len()).ok_or(Invalid)?.copy_from_slice(link);
+    b[257..269].copy_from_slice(b"ustar\x0000user");
+    b[297..301].copy_from_slice(b"user");
+    b[345..500].get_mut(..prefix.len()).ok_or(Invalid)?.copy_from_slice(prefix);
+    let sum = checksum(&b);
+    put_octal(sum, &mut b[148..154])?;
+    b[155] = b' ';
+    Ok(b)
+}
+
+/// Emit a standalone ustar header. Never silently truncate names.
+pub fn emit(h: &Header) -> Result<[u8; BLOCK], Error> {
+    let (prefix, name) = split(&h.name).ok_or(Invalid)?;
+    if name.is_empty() || h.link.len() > 100 || h.name.contains(&0) || h.link.contains(&0) {
+        return Err(Invalid);
+    }
+    write_block(h, prefix, name, &h.link)
+}
