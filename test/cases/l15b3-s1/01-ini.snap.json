@@ -1,0 +1,44 @@
+{
+  "case": "l15b3-s1/01-ini",
+  "caseHash": "08e5da711f85992f5de967d85ec77d00e697d5c3922b2372b3077345012ad3ab",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"x\":\"1\",\"a\":{\"b\":{\"y\":true,\"z\":\"test\"}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"s\":{\"k\":\"next\",\"arr\":[\"a\",\"b\"]}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"bad line\":true,\"q\":\"hi\"}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"s\":{\"x\":\"a=b\",\"flag\":true,\"n\":null}}\n"
+    }
+  ]
+}
