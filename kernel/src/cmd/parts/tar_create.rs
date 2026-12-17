@@ -246,3 +246,113 @@ fn member(b: &Budget, parent: &[u8], word: &[u8]) -> Result<KBytes, Error> {
     while name.last() == Some(&b'/') { name.pop(); }
     Ok(name)
 }
+
+pub(crate) struct Create {
+    lists: Option<Lists>,
+    archive: Archive,
+    stack: KVec<Directory>,
+    root: usize,
+    visited: u64,
+    name: KBytes,
+    path: KBytes,
+    select: Option<Selection>,
+    access: Option<VfsAccess>,
+    remaining: u64,
+    done: bool,
+}
+
+impl Create {
+    pub(crate) fn new(ctx: &CmdCtx<'_>) -> Result<Self, Error> {
+        let b = ctx.live_budget();
+        Ok(Self {
+            lists: Some(Lists::default()), archive: Archive::new(ctx)?,
+            stack: KVec::new_in(b), root: 0, visited: 0,
+            name: KBytes::new_in(b), path: KBytes::new_in(b),
+            select: None, access: None, remaining: 0, done: false,
+        })
+    }
+
+    fn advance(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options) -> Result<(), Error> {
+        let b = ctx.live_budget();
+        self.name = if let Some(parent) = self.stack.last_mut() {
+            match parent.children.next(ctx)? {
+                Child::End => { self.stack.pop(); return Ok(()); }
+                Child::Advance => return Ok(()),
+                Child::Name(word) => member(b, &parent.name, &word)?,
+            }
+        } else if let Some(word) = opts.names.get(self.root) {
+            self.root += 1;
+            member(b, b"", word)?
+        } else {
+            self.archive.bytes.try_extend_from_slice(&END)?;
+            self.done = true;
+            return Ok(());
+        };
+        if self.visited >= ctx.limits().vals[I_TRAVERSAL_ENTRIES] {
+            return Err(limit(I_TRAVERSAL_ENTRIES));
+        }
+        self.visited += 1;
+        self.select = Some(Selection::default());
+        Ok(())
+    }
+
+    fn start(&mut self, ctx: &CmdCtx<'_>, opts: &Options) -> Result<(), Error> {
+        self.archive.claim()?;
+        let base = opts.directory.as_deref().unwrap_or_default();
+        if ctx.cwd().len().saturating_add(base.len()) > NAME_MAX || base.contains(&0) {
+            return Err(Code::Invalid.into());
+        }
+        let dir = ctx.vfs().resolve(ctx.cwd(), base)?;
+        let path = ctx.vfs().resolve(&dir, &self.name)?;
+        checked_path(&path)?;
+        self.path = bytes_in(&path, ctx.live_budget())?;
+        self.access = Some(VfsAccess::stat(ctx, &self.path, true)?);
+        Ok(())
+    }
+
+    fn header(&mut self, ctx: &mut CmdCtx<'_>, st: Stat, verbose: bool) -> Result<(), Error> {
+        let dir = st.kind == Kind::Dir;
+        if dir {
+            if self.stack.len() as u64 >= ctx.limits().vals[I_TRAVERSAL_DEPTH] {
+                return Err(limit(I_TRAVERSAL_DEPTH));
+            }
+            let depth = self.stack.len() as u64;
+            ctx.charge_work(depth)?;
+            ctx.fiber.burn_ticks(depth);
+            if self.stack.iter().any(|p| p.id == (st.dev, st.ino)) {
+                return Err(Code::LinkLoop.into());
+            }
+            if self.name.len() == NAME_MAX { return Err(Code::TooLarge.into()); }
+            self.name.try_push(b'/')?;
+        } else if st.kind != Kind::File {
+            return Err(Code::Unsupported.into());
+        }
+        let b = ctx.live_budget();
+        let h = Header {
+            name: core::mem::replace(&mut self.name, KBytes::new_in(b)),
+            kind: if dir { b'5' } else { b'0' },
+            size: if dir { 0 } else { st.size },
+            mode: st.mode & 0o7777, mtime: st.mtime_ms.max(0) as u64 / 1000,
+            link: KBytes::new_in(b),
+        };
+        let work = (h.name.len() + BLOCK).div_ceil(BYTE_CHUNK) as u64;
+        ctx.charge_work(work)?;
+        ctx.fiber.burn_ticks(work);
+        self.archive.begin(&h)?;
+        if verbose { crate::cmd::support::write_stderr_parts(ctx, &[&h.name, b"\n"])?; }
+        if dir {
+            let children = match Children::open(ctx, &self.path, st.dev)? {
+                Some(local) => local,
+                None => {
+                    self.access = Some(VfsAccess::read_dir(ctx, &self.path, false)?);
+                    Children::Mounted { entries: KVec::new_in(ctx.live_budget()), next: 0 }
+                }
+            };
+            self.stack.try_push(Directory { name: h.name, id: (st.dev, st.ino), children })?;
+        } else {
+            self.remaining = h.size;
+            self.access = Some(VfsAccess::read_chunk(ctx, &self.path, h.size, BYTE_CHUNK as u32)?);
+        }
+        Ok(())
+    }
+}
