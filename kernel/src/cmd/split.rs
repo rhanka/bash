@@ -13,22 +13,24 @@ const HELP: &str = "split - split a file into pieces\n\nUsage: split [OPTION]...
 
 const MAX_FILES: u64 = 100_000;
 
-fn count(opt: u8, mut raw: &[u8]) -> Option<u64> {
-    let mut factor = 1;
+fn count(opt: u8, mut raw: &[u8]) -> u64 {
+    let mut shift = 0;
     if opt == b'b' {
         if let Some((b'B' | b'b', rest)) = raw.split_last() { raw = rest; }
         if let Some((&unit, rest)) = raw.split_last() {
             if let Some(i) = b"KMGTP".iter().position(|&b| b == unit.to_ascii_uppercase()) {
-                factor = 1024u64 << (10 * i);
+                shift = 10 * (i + 1);
                 raw = rest;
             }
         }
     }
-    crate::util::parse_u64(raw)?.checked_mul(factor)
+    let n = crate::util::parse_u64(raw).unwrap_or(0);
+    let max = if opt == b'a' { 1_000_000 } else { crate::num::MAX_SAFE_INT >> shift };
+    if n > max { 0 } else { n << shift }
 }
 
-fn invalid(ctx: &mut CmdCtx<'_>, reason: &[u8], value: &[u8]) -> Result<CmdPoll, Fail> {
-    write_stderr_parts(ctx, &[b"split: ", reason, b" '", value, b"'\n"])?;
+fn diagnostic(ctx: &mut CmdCtx<'_>, reason: &[u8], value: &[u8], tail: &[u8]) -> Result<CmdPoll, Fail> {
+    write_stderr_parts(ctx, &[b"split: ", reason, value, tail])?;
     Ok(CmdPoll::Done(1))
 }
 
@@ -58,21 +60,17 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             let Some(raw) = raw else { return support::unknown_option(ctx, "split", w) };
             ctx.charge_work(raw.len() as u64 / BYTE_CHUNK as u64)?;
             let value = count(*opt, raw);
-            if value.is_none() && !rest.is_empty() {
+            if value == 0 {
                 // Attached counts require digits, but -b accepts any single-line argument.
                 let malformed = if *opt == b'b' {
                     rest.iter().any(|b| matches!(b, b'\r' | b'\n'))
                         || rest.windows(3).any(|s| matches!(s, [0xe2, 0x80, 0xa8 | 0xa9]))
                 } else { !rest.iter().all(u8::is_ascii_digit) };
                 if malformed { return support::unknown_option(ctx, "split", w); }
-            }
-            let value = value.unwrap_or(0);
-            let max = if *opt == b'a' { 1_000_000 } else { crate::num::MAX_SAFE_INT };
-            if value == 0 || value > max {
-                return invalid(ctx, match opt {
-                    b'l' => b"invalid number of lines:", b'n' => b"invalid number of chunks:",
-                    b'a' => b"invalid suffix length:", _ => b"invalid number of bytes:",
-                }, raw);
+                return diagnostic(ctx, match opt {
+                    b'l' => b"invalid number of lines: '", b'n' => b"invalid number of chunks: '",
+                    b'a' => b"invalid suffix length: '", _ => b"invalid number of bytes: '",
+                }, raw, b"'\n");
             };
             if *opt == b'a' { width = value as u32; }
             else { mode = *opt; size = value; }
@@ -80,7 +78,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             return support::unknown_option(ctx, "split", w);
         }
     }
-    if let Some(w) = surplus { return invalid(ctx, b"extra operand", w); }
+    if let Some(w) = surplus { return diagnostic(ctx, b"extra operand '", w, b"'\n"); }
     let prefix = prefix.unwrap_or(b"x");
     let len = u64::from(width) + prefix.len() as u64 + extra.len() as u64;
     let cap = ctx.limits().vals[crate::limits::I_STRING_LENGTH].min(usize::MAX as u64);
@@ -90,8 +88,11 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let end = prefix.len() + width as usize;
     path.try_extend_from_slice(prefix)?;
     let extra = bytes_in(extra, ctx.live_budget())?;
-    let radix: u32 = if zero == b'a' { 26 } else { 10 };
-    let capacity = radix.saturating_pow(width);
+    // Five digits in either radix already cover every legal output count.
+    let radix = if zero == b'a' { 26 } else { 10 };
+    let mut capacity = 1;
+    for _ in 0..width.min(5) { capacity *= radix; }
+    let capacity = capacity.min(MAX_FILES);
     let mut files = KVec::new_in(ctx.live_budget());
     if let Some(file) = input { files.try_push(bytes_in(file, ctx.live_budget())?)?; }
     let mut inputs = Inputs::new(ctx, "split", files, Dash::Stdin)?;
@@ -110,7 +111,7 @@ struct Split {
     start: usize,
     end: usize,
     zero: u8,
-    capacity: u32,
+    capacity: u64,
     mode: u8,
     size: u64,
     offset: u64,
@@ -133,41 +134,19 @@ impl Split {
                 self.inputs.write_failures(ctx)?;
                 return Ok(CmdPoll::Done(1));
             }
-        }
-        // Once writing starts, every suspension retains the pending write.
-        if self.inputs.access().is_none() {
             let Some(input) = self.inputs.inputs().first() else { return Ok(CmdPoll::Done(0)) };
             let len = input.data.len();
             if len == 0 { return Ok(CmdPoll::Done(0)); }
-            let capacity = u64::from(self.capacity);
-            let mut pieces = if self.mode == b'n' { self.size } else { len.div_ceil(self.size) };
-            // Byte length bounds line count. Only scan when that bound could fail a check.
-            if self.mode == b'l' && pieces > capacity.min(MAX_FILES) {
-                while self.offset < len {
-                    if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                    ctx.charge_work(1)?;
-                    let mut buf = [0; BYTE_CHUNK];
-                    let n = input.data.read_at(self.offset, &mut buf);
-                    let chunk = buf.get(..n).unwrap_or_default();
-                    self.remaining += chunk.iter().filter(|&&b| b == b'\n').count() as u64;
-                    self.offset += n as u64;
-                    if self.offset == len && chunk.last() != Some(&b'\n') { self.remaining += 1; }
-                }
-                pieces = self.remaining.div_ceil(self.size);
-                self.remaining = 0;
-                self.offset = 0;
-            }
-            if pieces > MAX_FILES {
-                write_stderr_parts(ctx, &[b"split: too many output files (",
-                    support::fmt_u64(pieces, &mut [0; 20]), b"), limit is 100000\n"])?;
-                return Ok(CmdPoll::Done(1));
-            }
-            // -n bounds the request, but only actual pieces need suffixes.
             if self.mode == b'n' {
-                self.size = len.div_ceil(pieces);
-                pieces = len.div_ceil(self.size);
+                if self.size > MAX_FILES { return self.excess(ctx, self.size); }
+                self.size = len.div_ceil(self.size);
             }
-            if pieces > capacity { return self.exhausted(ctx); }
+            // Byte length bounds line count. Count lines only if the bound exceeds a limit.
+            let pieces = len.div_ceil(self.size);
+            if pieces > self.capacity {
+                if self.mode != b'l' { return self.excess(ctx, pieces); }
+                self.remaining = len;
+            }
         }
         loop {
             if self.remaining == 0 {
@@ -215,9 +194,18 @@ impl Split {
             }
             self.offset += used as u64;
             let eof = self.offset == input.data.len();
-            let Some(write) = self.inputs.access() else { return Err(Fail::Work) };
-            write.data.try_extend_from_slice(buf.get(..used).unwrap_or_default())?;
-            if eof { self.remaining = 0; }
+            let chunk = buf.get(..used).unwrap_or_default();
+            if let Some(write) = self.inputs.access() {
+                write.data.try_extend_from_slice(chunk)?;
+                if eof { self.remaining = 0; }
+            } else if eof {
+                // The counting pass subtracted one per LF from the byte length.
+                let lines = self.offset - self.remaining + u64::from(chunk.last() != Some(&b'\n'));
+                let pieces = lines.div_ceil(self.size);
+                if pieces > self.capacity { return self.excess(ctx, pieces); }
+                self.offset = 0;
+                self.remaining = 0;
+            }
         }
     }
 
@@ -226,10 +214,13 @@ impl Split {
         Ok(CmdPoll::Done(1))
     }
 
-    fn exhausted(&self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
-        write_stderr_parts(ctx, &[b"split: output file suffixes exhausted at ",
-            support::fmt_u64(self.capacity.into(), &mut [0; 20]), b" files\n"])?;
-        Ok(CmdPoll::Done(1))
+    fn excess(&self, ctx: &mut CmdCtx<'_>, pieces: u64) -> Result<CmdPoll, Fail> {
+        let mut buf = [0; 20];
+        if pieces > MAX_FILES {
+            diagnostic(ctx, b"too many output files (", support::fmt_u64(pieces, &mut buf), b"), limit is 100000\n")
+        } else {
+            diagnostic(ctx, b"output file suffixes exhausted at ", support::fmt_u64(self.capacity, &mut buf), b" files\n")
+        }
     }
 }
 
