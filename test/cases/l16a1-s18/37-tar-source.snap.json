@@ -1,0 +1,27 @@
+{
+  "case": "l16a1-s18/37-tar-source",
+  "caseHash": "aff1dca29e840cfb257d6eb030c162c617084116e1d064f2da8b9d45b5e6020c",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "d/\nd/f\n",
+      "stdout": "d/\nd/f\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "safesafe"
+    }
+  ]
+}
