@@ -599,6 +599,15 @@ fn recorded_query_cases_replay() -> T {
         "19a-interpolation-diagnostics",
         "19c-equality-budget",
         "19d-equality-rules",
+        "20a-try-prefix-terms",
+        "20b-try-body-nesting",
+        "20c-not-bare-term",
+        "20d-call-empty-arguments",
+        "20e-empty-ignores-arguments",
+        "20f-nonfinite-ordering",
+        "20g-error-empty-detail",
+        "20h-if-and-chain-diagnostics",
+        "20i-negated-if-term",
     ] {
         replay_query(S5, case)?;
     }
@@ -750,7 +759,9 @@ fn query_errors() -> T {
     ok(query_of(b"null", b"error(\"x\")") == Err(b"x".to_vec()), "a text raises its own bytes")?;
     ok(query_of(b"null", b"error(1)") == Err(b"1".to_vec()), "a number spells its compact form")?;
     ok(query_of(b"null", br#"error({"a":1})"#) == Err(br#"{"a":1}"#.to_vec()), "an object spells its JSON")?;
-    ok(query_of(b"null", b"error(empty)") == Err(b"null".to_vec()), "no argument result raises null")?;
+    ok(query_of(b"null", b"error(empty)") == Err(Vec::new()), "no argument result spells no detail")?;
+    ok(query_of(b"null", b"try error(empty) catch .") == Ok(b"null\n".to_vec()), "and raises a null payload")?;
+    ok(query_of(b"null", b"error()") == Err(b"null".to_vec()), "the empty argument list raises the input")?;
     ok(query_of(b"null", b"error(1,2)") == Err(b"1".to_vec()), "the first argument result raises")?;
     ok(query_of(b"null", b"error(.)") == Err(b"null".to_vec()), "the argument reads the input")?;
     ok(query_of(b"null", b"\"Unknown function: x\" | error") == Err(b"Unknown function: x".to_vec()), "a raised name")?;
