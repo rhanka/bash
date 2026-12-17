@@ -250,3 +250,59 @@ impl Options {
         Ok(None)
     }
 }
+
+pub enum Problem {
+    File(crate::fs::Code),
+    Suffix,
+    Format(&'static [u8]),
+}
+
+const HEADER: &[u8] = b"  compressed uncompressed  ratio uncompressed_name\n";
+
+impl Report {
+    /// The caller records status 1 even when quiet mode hides the diagnostic.
+    pub fn failure(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, operand: &[u8], problem: Problem)
+        -> Result<bool, Fail>
+    {
+        let reason = match problem {
+            Problem::File(code) => support::fs_err::reason(code).as_bytes(),
+            _ if opts.quiet => return Ok(true),
+            Problem::Suffix => b"unknown suffix -- ignored",
+            Problem::Format(message) => message,
+        };
+        self.write(ctx, true, &[
+            opts.dialect.name().as_bytes(), b": ", operand, b": ", reason, b"\n",
+        ])
+    }
+
+    /// Called after a successful integrity check. A stdout decode (including
+    /// verbose zcat) leaves the byte stream and stderr alone.
+    pub fn tested(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, operand: &[u8])
+        -> Result<bool, Fail>
+    {
+        if !opts.test || !opts.verbose || opts.quiet { return Ok(true); }
+        self.write(ctx, true, &[operand, b":\tOK\n"])
+    }
+
+    /// Supply the complete gzip size, including envelope, and the output name
+    /// derived by the file layer. Only the first listed operand needs a header.
+    pub fn list(&mut self, ctx: &mut CmdCtx<'_>, first: bool, name: &[u8], compressed: u64, plain: u64)
+        -> Result<bool, Fail>
+    {
+        let (mut a, mut b) = ([0; 20], [0; 20]);
+        let savings = if plain == 0 { 0.0 } else {
+            (1.0 - compressed as f64 / plain as f64) * 100.0
+        };
+        ctx.charge_work(1)?;
+        let ratio = crate::num::fmt_f64_fixed(savings, 1, ctx.live_budget())
+            .map_err(|e| e.into_mem_error())?;
+        let left = support::fmt_u64(compressed, &mut a);
+        let right = support::fmt_u64(plain, &mut b);
+        let pad = |width: usize, len| b"          ".get(..width.saturating_sub(len)).unwrap_or(b"");
+        self.write(ctx, false, &[
+            if first { HEADER } else { b"" },
+            pad(10, left.len()), left, b" ", pad(10, right.len()), right,
+            b" ", pad(5, ratio.len()), ratio.as_bytes(), b"% ", name, b"\n",
+        ])
+    }
+}
