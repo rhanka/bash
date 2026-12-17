@@ -155,7 +155,7 @@ impl Types {
     }
 }
 
-/// (word index, value offset), including values attached to a short flag.
+/// (word index, value offset), including attached short and long values.
 pub type Value = (usize, usize);
 
 #[derive(Clone, Copy)]
@@ -411,7 +411,11 @@ impl Scanner {
             b"--passthru" => f.passthru = true,
             b"--include-zero" => f.include_zero = true,
             _ => {
-                let key = match opt {
+                // Only value options accept '='. Bound the search by the longest such name.
+                let end = if long {
+                    opt.iter().take(b"--context-separator=".len()).position(|&c| c == b'=').unwrap_or(end)
+                } else { end };
+                let key = match arg.get(offset..end).ok_or(Fail::Arguments)? {
                     b"e" | b"--regexp" => b'e',
                     b"f" | b"--file" => b'f',
                     b"r" | b"--replace" => b'r',
@@ -426,7 +430,7 @@ impl Scanner {
                     _ => return Ok(Step::Invalid((i, offset))),
                 };
                 let loc = if end < arg.len() {
-                    (i, end)
+                    (i, end + usize::from(long))
                 } else if i + 1 < opts.args.len() {
                     (i + 1, 0)
                 } else {
@@ -632,6 +636,8 @@ mod tests {
     fn recorded_diagnostics_and_listings() -> Check {
         for (args, code, err) in [
             (&[][..], 2, "rg: no pattern given\n"),
+            (&["--ignore-case=true"][..], 1, "rg: unrecognized option '--ignore-case=true'\n"),
+            (&["--help=foo"][..], 1, "rg: unrecognized option '--help=foo'\n"),
             (&["--bad"][..], 1, "rg: unrecognized option '--bad'\n"),
             (&["-e"][..], 1, "rg: invalid option -- 'e'\n"),
             (&["-g"][..], 1, "rg: invalid option -- 'g'\n"),
@@ -684,6 +690,27 @@ mod tests {
             }
         }
         Err("scan stalled")
+    }
+
+    #[test]
+    fn attached_long_values() -> Check {
+        let opts = parse(&["--regexp=", "--file=words", "--replace=a=b", "--max-count=1",
+            "--glob=*.js", "--type=js", "--type-not=ts", "--max-depth=01",
+            "--context-separator=SEP", "--sort=path", "a.js"])?;
+        let f = &opts.flags;
+        if !matches!(&*opts.patterns, [Pattern::Text(p), Pattern::File(q)]
+            if opts.value(*p).is_empty() && opts.value(*q) == b"words")
+            || !matches!(opts.roots(), [r] if opts.value(*r) == b"a.js")
+            || !matches!(&*opts.globs, [g] if opts.value(*g) == b"*.js")
+            || !opts.types.accepts(b"a.js") || opts.types.accepts(b"a.ts")
+            || f.max_count != Some(1) || f.max_depth != Some(1) || opts.separator() != b"SEP"
+            || !f.replace.is_some_and(|p| opts.value(p) == b"a=b")
+            || !f.sort.is_some_and(|p| opts.value(p) == b"path") {
+            return Err("attached values");
+        }
+        let empty = parse(&["--max-count=", "--type=", "--files"])?;
+        if empty.flags.max_count.is_some() || empty.types.accepts(b"a.js") { return Err("empty value"); }
+        Ok(())
     }
 
     #[test]
