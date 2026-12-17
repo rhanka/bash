@@ -1,14 +1,14 @@
 //! L16b S8. Own the borrowed fetch result before yielding to the VFS or VM.
-use super::curl_args::{Options, Output, Value};
+use super::curl_args::{Action, Options, Output, Value};
 use crate::cmd::{support::{fmt_u64, fs_err}, CmdCtx, CmdPoll, VfsAccess, VfsPoll};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::{BatchList, Code};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
-use crate::mem::{KBytes, KChunks, KVec};
+use crate::mem::{KBytes, KChunks, KMap, KVec};
 use crate::util::bytes_in;
 
 /// N9 passes the final response head or the wire error code and public detail.
-/// Request headers, including policy overrides, never enter this frame.
+/// Only argv supplies verbose request fields. Host policy overrides never enter this frame.
 pub enum Reply<'a> {
     Http {
         status: u16,
@@ -110,7 +110,10 @@ impl Head {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Stage { Error, Select, Name, Sort, Dump, Request, Verbose, Include, Body, Format, Url, Done }
+enum Stage {
+    Error, Select, Name, Sort, Dump, Method, RequestUrl, Fields, FieldName, FieldValue,
+    Verbose, Include, Body, Format, Url, Done,
+}
 
 pub struct Finish {
     opts: Options,
@@ -121,6 +124,7 @@ pub struct Finish {
     file: Option<Value>,
     remote: Option<(usize, usize)>,
     format: Option<Value>,
+    fields: KMap<KBytes, KBytes>,
     write: Option<VfsAccess>,
     flush: bool,
     append: bool,
@@ -142,6 +146,7 @@ impl Finish {
         let head = Head::capture(ctx, &opts, reply)?;
         Ok(Self {
             opts, head, body, stage: Stage::Select, dump: None, file: None, remote: None, format: None,
+            fields: KMap::new_in(ctx.live_budget()),
             write: None, flush: false, append: false, total: 0, line: 0, pos: 0, sorted: 2, offset: 0,
         })
     }
@@ -217,18 +222,69 @@ impl Finish {
         self.file.is_some() || self.remote.is_some()
     }
 
+    // Process one argv action per tick. Explicit -H appends, named options replace.
+    fn request_field(&mut self, ctx: &mut CmdCtx<'_>, action: Action) -> Result<(), Fail> {
+        let (name, loc) = match action {
+            Action::Header(loc) => (None, loc),
+            Action::UserAgent(loc) => (Some(b"user-agent".as_slice()), loc),
+            Action::Referer(loc) => (Some(b"referer".as_slice()), loc),
+            Action::Cookie(loc) => (Some(b"cookie".as_slice()), loc),
+            _ => return Ok(()),
+        };
+        let arg = self.opts.value(loc);
+        let units = 1 + arg.len() as u64 / BYTE_CHUNK as u64;
+        ctx.charge_work(units)?;
+        ctx.fiber.burn_ticks(units);
+        let (key, value) = if let Some(key) = name { (key, arg) } else {
+            let mut parts = arg.splitn(2, |&c| c == b':');
+            let (Some(key), Some(value)) = (parts.next(), parts.next()) else { return Ok(()) };
+            (key.trim_ascii(), value)
+        };
+        let mut key = bytes_in(key, ctx.live_budget())?;
+        key.make_ascii_lowercase();
+        let value = value.trim_ascii();
+        if name.is_none() {
+            if let Some(old) = self.fields.get_mut(&key) {
+                old.try_extend_from_slice(if key.as_slice() == b"cookie" { b"; " } else { b", " })?;
+                old.try_extend_from_slice(value)?;
+                return Ok(());
+            }
+        }
+        self.fields.try_insert(key, bytes_in(value, ctx.live_budget())?)?;
+        Ok(())
+    }
+
     // The request precedes any redirects. The final URL belongs to write-out.
     fn request(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        let field = match self.line {
-            0 => self.opts.method(),
-            1 => self.opts.url.as_slice(),
-            _ => { self.advance(Stage::Verbose); return ctx.stdout(b"\n>\n"); }
+        let (prefix, field, next) = match self.stage {
+            Stage::Method => (b"> ".as_slice(), if self.opts.head { b"HEAD" } else { self.opts.method() }, Stage::RequestUrl),
+            Stage::RequestUrl => (b" ".as_slice(), self.opts.url.as_slice(), Stage::Fields),
+            Stage::Fields => {
+                if let Some(&action) = self.opts.actions.get(self.pos) {
+                    self.pos += 1;
+                    return self.request_field(ctx, action);
+                }
+                self.advance(Stage::FieldName);
+                return Ok(());
+            }
+            _ => match self.fields.first_key_value() {
+                Some((key, _)) if self.stage == Stage::FieldName => (b"\n> ".as_slice(), key.as_slice(), Stage::FieldValue),
+                Some((_, value)) => (b": ".as_slice(), value.as_slice(), Stage::FieldName),
+                None => { self.advance(Stage::Verbose); return ctx.stdout(b"\n>\n"); }
+            }
         };
-        if self.pos == 0 { ctx.stdout(if self.line == 0 { b"> " } else { b" " })?; }
+        if self.pos == 0 { ctx.stdout(prefix)?; }
         let part = chunk(field, self.pos)?;
         ctx.stdout(part)?;
         self.pos += part.len();
-        if self.pos == field.len() { self.line += 1; self.pos = 0; }
+        if self.pos == field.len() {
+            if self.stage == Stage::FieldValue {
+                let (key, _) = self.fields.first_key_value().ok_or(Fail::Work)?;
+                let key = bytes_in(key, ctx.live_budget())?;
+                self.fields.remove(&key);
+            }
+            self.advance(next);
+        }
         Ok(())
     }
 
@@ -297,7 +353,7 @@ impl Finish {
         let verbose = self.stage == Stage::Verbose;
         let next = match self.stage {
             Stage::Dump if self.head.exit != 0 => Stage::Error,
-            Stage::Dump if self.opts.verbose => Stage::Request,
+            Stage::Dump if self.opts.verbose => Stage::Method,
             Stage::Dump => Stage::Include,
             Stage::Verbose => Stage::Body,
             Stage::Include => Stage::Body,
@@ -374,7 +430,7 @@ impl Finish {
                 Stage::Select => self.select(),
                 Stage::Name => self.name()?,
                 Stage::Sort => self.order()?,
-                Stage::Request => self.request(ctx)?,
+                Stage::Method | Stage::RequestUrl | Stage::Fields | Stage::FieldName | Stage::FieldValue => self.request(ctx)?,
                 Stage::Error => {
                     let part = chunk(&self.head.diagnostic, self.pos)?;
                     ctx.stderr(part)?;
@@ -576,6 +632,25 @@ mod tests {
             &[(b"/home/user/f", b"ok\n")])?;
         let head = [b"> HEAD ".as_slice(), OK.as_bytes(), lines].concat();
         check(probe(&["-vI", "-o", "h", OK], b"", &[])?, 0, &head, b"", &[(b"/home/user/h", b"")])
+    }
+
+    #[test]
+    fn verbose_argv_fields() -> TRes {
+        let args = ["-v", "-H", "X-Demo: one", "-e", "ref", "-H", "x-demo: two", "-A", "old",
+            "-A", "demo", "-b", "n=blue", "-u", "u:p", "-d", "hello", OK];
+        let lines = b"\n> cookie: n=blue\n> referer: ref\n> user-agent: demo\n> x-demo: one, two\n>\n";
+        let response = b"< HTTP/1.1 200 OK\n< connection: close\n< content-length: 3\n< content-type: text/plain\n<\nok\n";
+        let out = [b"> POST ".as_slice(), OK.as_bytes(), lines, response].concat();
+        check(probe(&args, b"ok\n", &[])?, 0, &out, b"", &[])
+    }
+
+    #[test]
+    fn verbose_chunk_boundaries() -> TRes {
+        let value = "v".repeat(BYTE_CHUNK + 3);
+        let field = String::from("X: ") + &value;
+        let out = [b"> GET ".as_slice(), OK.as_bytes(), b"\n> x: ", value.as_bytes(),
+            b"\n>\n< HTTP/1.1 200 OK\n< connection: close\n< content-length: 3\n< content-type: text/plain\n<\nok\n"].concat();
+        check(probe(&["-sv", "-H", &field, OK], b"ok\n", &[])?, 0, &out, b"", &[])
     }
 
     #[test]
