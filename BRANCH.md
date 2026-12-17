@@ -1,12 +1,12 @@
 # Feature: L9c S5 disk usage
 
 ## Objective
-Implement du in the kernel and replay the five pinned L5 cases.
+Correct the four round-one review findings for du and replay the pinned L5 cases and new regressions.
 
 ## Scope / Guardrails
 - Work in tmp/plan-l5 on feat/l9c-s5. Use make commit with the hook active.
 - Clean-room Rust, zero dependencies, no Python. English text and commits.
-- Stop at +2350 gzip core bytes. Split before 950 changed lines outside cases.
+- Report growth above +2350 gzip core bytes to the conductor. Split before 950 changed lines outside cases.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -16,7 +16,7 @@ Implement du in the kernel and replay the five pinned L5 cases.
   - `test/l9c-s5.test.mjs`
   - `test/parity/l9c-s5.test.mjs`
   - `test/registry/l9c-s5.json`
-  - `test/cases/l9c-s5/**` (unchanged from origin/spec/remaining)
+  - `test/cases/l9c-s5/**` (keep the five pinned pairs unchanged)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**`, `LICENSE`
   - All other paths including size budgets, specs, shared registry, exclusions and other slices.
@@ -26,10 +26,10 @@ Implement du in the kernel and replay the five pinned L5 cases.
   - Declare BRxx-EXn in Feedback Loop with reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- BR05-EX1 adds four review cases with recorder output to verify #229. Remove the new pairs to roll back.
 - Report blockers and size stops to the conductor for owner review.
 
 ## Plan / Todo (lot-based)
-- [ ] Confirm baseline and import pinned cases.
-- [ ] Implement postorder byte totals and independent display filters.
+- [ ] Fix child ordering, symlink operands, summary depth and empty labels.
 - [ ] Verify native, registry, parity and size results. Leave full checks to CI.
 - [ ] Remove branch scope before integration.
