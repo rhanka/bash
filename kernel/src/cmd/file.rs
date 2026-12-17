@@ -191,9 +191,12 @@ Rar!\x1a\x07|RAR archive data|application/x-rar-compressed|\
 SQLite|SQLite 3.x database|application/x-sqlite3|\
 \xfd7zXZ|XZ compressed data|application/x-xz|\
 ustar|POSIX tar archive|application/x-tar|\
+#python|Python script, ASCII text executable|text/x-python|\
+#node|JavaScript script, ASCII text executable|text/javascript|\
 #bash|Bourne-Again shell script, ASCII text executable|text/x-shellscript|\
 #sh|POSIX shell script, ASCII text executable|text/x-shellscript|\
-#node|JavaScript script, ASCII text executable|text/javascript|\
+#ruby|Ruby script, ASCII text executable|text/x-ruby|\
+#perl|Perl script, ASCII text executable|text/x-perl|\
 #!|script, ASCII text executable|text/plain|\
 <html|HTML document|text/html|\
 <!DOCTYPE html|HTML document|text/html|\
@@ -214,18 +217,9 @@ ustar|POSIX tar archive|application/x-tar|\
 .sh|Bourne-Again shell script|text/x-shellscript|\
 .bash|Bourne-Again shell script|text/x-shellscript";
 
-fn interpreter(line: &[u8]) -> &[u8] {
-    let line = line.split(|&b| b == b'\n').next().unwrap_or_default();
-    for word in line.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty()) {
-        let name = super::cmd_basename::compute_basename(word, b"");
-        if name != b"env" { return name; }
-    }
-    b""
-}
-
 #[inline(never)]
 fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<(&'static [u8], bool)> {
-    let shell = data.strip_prefix(b"#!").map(interpreter);
+    let shell = data.strip_prefix(b"#!").and_then(|s| s.split(|&b| b == b'\n').next());
     let mut markup = data;
     while !markup.is_empty() {
         let (cp, len) = crate::num::next_utf8_recovery(markup);
@@ -256,7 +250,11 @@ fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<(&'static [u8], bool
             b"ID3" => layer == 2 || (data.starts_with(key) && matches!(data.get(6..10),
                 Some([a, b, c, d]) if a | b | c | (d & 0x7f) != 0)),
             b"#!" => shell.is_some(),
-            [b'#', name @ ..] => shell == Some(name),
+            // Search the whole first line in family order, including env arguments.
+            [b'#', name @ ..] => shell.is_some_and(|line| {
+                let has = |s| support::fields::find_subslice(line, s).is_some();
+                has(name) || (name == b"node" && (has(b"bun") || has(b"deno")))
+            }),
             _ => data.starts_with(key),
         };
         if found {
