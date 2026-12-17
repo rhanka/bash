@@ -131,3 +131,104 @@ impl Compression {
         }
     }
 }
+
+impl Options {
+    fn value(&mut self, key: u8, word: KBytes) -> Result<(), Error> {
+        match key {
+            b'f' => self.archive = Some(word),
+            b'C' => self.directory = Some(word),
+            b'T' => self.files_from.try_push(word)?,
+            b'X' => self.exclude_from.try_push(word)?,
+            EXCLUDE => self.excludes.try_push(word)?,
+            STRIP => {
+                self.strip = (word.len() <= 20).then(|| parse_u64(&word)).flatten()
+                    .ok_or(Error::Usage("tar: invalid strip count\n"))?;
+            }
+            _ => return self.name(word),
+        }
+        Ok(())
+    }
+}
+
+fn takes_value(key: u8) -> bool {
+    matches!(key, b'f' | b'C' | b'T' | b'X' | STRIP | EXCLUDE)
+}
+
+fn long(name: &[u8]) -> Option<u8> {
+    Some(match name {
+        b"create" => b'c',
+        b"append" => b'r',
+        b"update" => b'u',
+        b"extract" => b'x',
+        b"list" => b't',
+        b"file" => b'f',
+        b"auto-compress" => b'a',
+        b"gzip" => b'z',
+        b"bzip2" => b'j',
+        b"xz" => b'J',
+        b"zstd" => ZSTD,
+        b"verbose" => b'v',
+        b"to-stdout" => b'O',
+        b"keep-old-files" => b'k',
+        b"touch" => b'm',
+        b"directory" => b'C',
+        b"preserve" => b'p',
+        b"absolute-names" => b'P',
+        b"files-from" => b'T',
+        b"exclude-from" => b'X',
+        b"strip" => STRIP,
+        b"exclude" => EXCLUDE,
+        b"wildcards" => WILDCARDS,
+        _ => return None,
+    })
+}
+
+pub const HELP: &str = "tar - manipulate tape archives
+
+Usage: tar [options] [file...]
+
+Description:
+  Create, extract, or list contents of tar archives.
+
+  One of -c, -r, -u, -x, or -t is required to specify the operation.
+
+Options:
+  -c, --create           create a new archive
+  -r, --append           append files to the end of an archive
+  -u, --update           only append files newer than copy in archive
+  -x, --extract          extract files from an archive
+  -t, --list             list contents of an archive
+  -f, --file=ARCHIVE     use archive file ARCHIVE
+  -a, --auto-compress    use archive suffix to determine compression
+  -z, --gzip             filter archive through gzip
+  -j, --bzip2            filter archive through bzip2
+  -J, --xz               filter archive through xz
+  --zstd                 filter archive through zstd
+  -v, --verbose          verbosely list files processed
+  -O, --to-stdout        extract files to standard output
+  -k, --keep-old-files   don't replace existing files when extracting
+  -m, --touch            don't extract file modified time
+  -C, --directory=DIR    change to directory DIR before performing operations
+  -p, --preserve         preserve permissions
+  -P, --absolute-names   do not strip leading '/' or block '..' paths
+  -T, --files-from=FILE  read files to extract/create from FILE
+  -X, --exclude-from=FILE read exclude patterns from FILE
+  --strip=N              strip N leading path components on extraction
+  --exclude=PATTERN      exclude files matching PATTERN
+  --wildcards            use wildcards for pattern matching
+      --help             display this help and exit
+
+Examples:
+  tar -cvf archive.tar file1 file2     Create archive from files
+  tar -czvf archive.tar.gz dir/        Create gzip-compressed archive
+  tar -cjvf archive.tar.bz2 dir/       Create bzip2-compressed archive
+  tar -rf archive.tar newfile.txt      Append file to archive
+  tar -uf archive.tar dir/             Update archive with newer files
+  tar -xvf archive.tar                 Extract archive
+  tar -xvf archive.tar -C /tmp         Extract to /tmp
+  tar -tvf archive.tar                 List archive contents
+  tar -xzf archive.tar.gz              Extract gzip archive
+  tar -xf archive.tar file1.txt        Extract specific file
+  tar -xOf archive.tar file.txt        Extract file to stdout
+  tar -xf archive.tar --wildcards '*.txt'  Extract matching files
+";
