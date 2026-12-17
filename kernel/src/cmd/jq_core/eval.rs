@@ -760,8 +760,9 @@ impl Eval {
         }
     }
 
-    /// One ordered comparison of §5.4: numbers compare as binary64 and texts by UTF-16 unit, while every
-    /// other pair acts as equal, so `<` and `>` are false there and `<=` and `>=` true.
+    /// One ordered comparison of §5.4: numbers compare by the sign of their difference, so a NaN gap
+    /// (two infinities of one sign, or a NaN operand) has no order and answers false, texts compare by
+    /// UTF-16 unit, and every other pair acts as equal.
     fn ordinal(
         &mut self,
         values: &Values,
@@ -770,16 +771,17 @@ impl Eval {
         op: Op,
         meter: &mut Meter,
     ) -> Result<bool, QueryFail> {
-        let order = match (comparable(left), comparable(right)) {
-            (Value::Num(a), Value::Num(b)) => a.partial_cmp(&b),
+        let order = match (left, right) {
+            (Value::Num(a), Value::Num(b)) => Some((a - b).partial_cmp(&0.0)),
             (Value::Text(a), Value::Text(b)) => {
                 let (x, y) = (values.text(a), values.text(b));
                 meter.charge(x.len() as u64 + y.len() as u64)?;
-                Some(text_cmp(x, y))
+                Some(Some(text_cmp(x, y)))
             }
             _ => None,
         };
         let Some(order) = order else { return Ok(matches!(op, Op::Le | Op::Ge)) };
+        let Some(order) = order else { return Ok(false) };
         Ok(match op {
             Op::Lt => order.is_lt(),
             Op::Le => order.is_le(),
