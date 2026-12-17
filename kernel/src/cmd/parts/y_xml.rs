@@ -367,8 +367,10 @@ impl XmlReader {
     pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
         mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>> {
         use State::*;
-        while !should_yield() {
+        for _ in 0..32 {
+            if should_yield() { break; }
             doc.meter.charge(1)?;
+            let start = self.pos;
             for _ in 0..BYTE_CHUNK / 4 {
                 let src = input.get(self.pos..).ok_or(MemError::Overflow)?;
                 match self.state {
@@ -386,7 +388,10 @@ impl XmlReader {
                     Attributes(at) => self.drain(at, doc)?,
                     _ => self.tag(src, doc)?,
                 }
-                if matches!(self.state, Close | Tag | Attributes(_)) { break; }
+                // A CDATA opener consumes nine bytes in one transition.
+                if self.pos - start > BYTE_CHUNK - 9 || matches!(self.state, Close | Tag | Attributes(_)) {
+                    break;
+                }
             }
         }
         Ok(None)
@@ -396,8 +401,10 @@ impl XmlReader {
 /// L15b-1 Read entry point for the XML/TOML dispatcher. Frames with
 /// cooperative fuel can keep XmlReader and call poll directly.
 pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value> {
-    XmlReader::new(doc.values.budget()).poll(input, doc, || false)?
-        .ok_or_else(|| MemError::Overflow.into())
+    let mut reader = XmlReader::new(doc.values.budget());
+    loop {
+        if let Some(root) = reader.poll(input, doc, || false)? { return Ok(root); }
+    }
 }
 
 #[cfg(test)]
@@ -551,6 +558,27 @@ mod tests {
                 }
             }
             if read(b" \n", doc).ok() != Some(Value::Null) { return Err("blank input"); }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn cancel_during_dense_markup() -> Test {
+        with_doc(|doc, _| {
+            let input = ["<r>", &"<![CDATA[]]>".repeat(2048), "</r>"].concat();
+            let mut reader = XmlReader::new(doc.values.budget());
+            if !matches!(reader.poll(input.as_bytes(), doc, || false), Ok(None)) {
+                return Err("poll did not yield");
+            }
+            let mark = reader.pos;
+            let mut spent = false;
+            let result = reader.poll(input.as_bytes(), doc, || core::mem::replace(&mut spent, true));
+            if !matches!(result, Ok(None)) || reader.pos - mark > BYTE_CHUNK {
+                return Err("unbounded markup scan");
+            }
+            let used = doc.values.budget().used();
+            drop(reader);
+            if doc.values.budget().used() >= used { return Err("frame retained after cancellation"); }
             Ok(())
         })
     }
