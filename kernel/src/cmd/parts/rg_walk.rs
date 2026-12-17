@@ -97,3 +97,102 @@ impl Directory {
         Ok(())
     }
 }
+
+enum Stage {
+    Globs(usize),
+    Next,
+    Filter(Cursor, Option<Stat>),
+    Glob(Cursor),
+    Local(KBytes),
+    Copy(Entries),
+    Load,
+    Lines(KChunks, u64),
+}
+
+enum Request {
+    Stat,
+    Resolve(Stat),
+    List,
+    Ignore,
+}
+
+pub struct Walk {
+    stage: Stage,
+    pending: Option<(Request, VfsAccess)>,
+    stack: KVec<Directory>,
+    visited: KMap<KBytes, ()>,
+    root: usize,
+    prefix: usize,
+    current: Option<Candidate>,
+    ignores: Rules,
+    globs: Rules,
+    work: Work,
+    entries_left: u64,
+    input_left: u64,
+}
+
+impl Walk {
+    pub fn new(ctx: &CmdCtx<'_>) -> Self {
+        let b = ctx.live_budget();
+        Self {
+            stage: Stage::Globs(0), pending: None, stack: KVec::new_in(b),
+            visited: KMap::new_in(b), root: 0, prefix: 0, current: None,
+            ignores: Rules::new(Source::Ignore, b), globs: Rules::new(Source::Glob, b),
+            work: Work::new(ctx.limits()),
+            entries_left: ctx.limits().vals[I_TRAVERSAL_ENTRIES],
+            input_left: ctx.limits().vals[I_INPUT_BYTES],
+        }
+    }
+
+    fn count(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        self.work.visit()?;
+        self.entries_left = self.entries_left.checked_sub(1)
+            .ok_or(MemError::Limit(id_of_index(I_TRAVERSAL_ENTRIES)))?;
+        if self.stack.len() as u64 > ctx.limits().vals[I_TRAVERSAL_DEPTH] {
+            return Err(MemError::Limit(id_of_index(I_TRAVERSAL_DEPTH)).into());
+        }
+        Ok(())
+    }
+
+    fn root(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options) -> Result<bool, Fail> {
+        let raw = match opts.roots().get(self.root) {
+            Some(&loc) => opts.value(loc),
+            None if self.root == 0 => b".",
+            None => return Ok(false),
+        };
+        self.root += 1;
+        self.count(ctx)?;
+        if raw.len() > BLOCK || ctx.cwd().len() > BLOCK { return Err(Fail::Work); }
+        ctx.charge_work(1 + raw.len() as u64)?;
+        if matches!(raw, b"-" | b"") || raw.contains(&0) { return Ok(true); }
+        let read = ctx.vfs().resolve(ctx.cwd(), raw).map_err(|_| MemError::Ceiling)?;
+        if read.len() > BLOCK { return Err(Fail::Work); }
+        let display = if raw == b"." { &b""[..] } else { raw };
+        self.prefix = display.len() + usize::from(!display.is_empty() && !display.ends_with(b"/"));
+        self.pending = Some((Request::Stat, VfsAccess::stat(ctx, &read, opts.flags.follow)?));
+        self.current = Some(Candidate {
+            display: bytes_in(display, ctx.live_budget())?,
+            read: bytes_in(&read, ctx.live_budget())?, explicit: true,
+        });
+        Ok(true)
+    }
+
+    fn child(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options) -> Result<(), Fail> {
+        let dir = self.stack.last_mut().ok_or(Fail::Work)?;
+        if !dir.order()? { return Ok(()); }
+        let Some((name, kind)) = dir.pop() else {
+            if self.ignores.pop_to(dir.cutoff) { self.stack.pop(); }
+            return Ok(());
+        };
+        ctx.charge_work((dir.path.read.len() + dir.path.display.len() + name.len()) as u64)?;
+        let display = join(&dir.path.display, &name, ctx.live_budget())?;
+        let read = join(&dir.path.read, &name, ctx.live_budget())?;
+        if kind == Kind::File {
+            self.stage = Stage::Filter(self.ignores.start(), None);
+        } else {
+            self.pending = Some((Request::Stat, VfsAccess::stat(ctx, &read, opts.flags.follow)?));
+        }
+        self.current = Some(Candidate { display, read, explicit: false });
+        Ok(())
+    }
+}
