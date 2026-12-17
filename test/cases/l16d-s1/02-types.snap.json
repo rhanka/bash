@@ -1,0 +1,44 @@
+{
+  "case": "l16d-s1/02-types",
+  "caseHash": "5afc52ab4a639fd421b60e2f46ddd0a06eaebe6042318834f8bca5ffdd30eb1a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bat: *.bat, *.cmd\nc: *.c, *.h\nclojure: *.clj, *.cljc, *.cljs, *.edn\ncpp: *.cpp, *.cc, *.cxx, *.hpp, *.hh, *.hxx, *.h\ncss: *.css, *.scss, *.sass, *.less\ncsv: *.csv, *.tsv\ndocker: Dockerfile, Dockerfile.*, *.dockerfile\ngo: *.go\ngraphql: *.graphql, *.gql\nhtml: *.html, *.htm, *.xhtml\nini: *.ini, *.cfg, *.conf\njava: *.java\njs: *.js, *.mjs, *.cjs, *.jsx\njson: *.json, *.jsonc, *.json5\nkotlin: *.kt, *.kts\nlua: *.lua\nmake: *.mk, *.mak, Makefile, GNUmakefile, makefile\nmarkdown: *.md, *.mdx, *.markdown, *.mdown, *.mkd\nmd: *.md, *.mdx, *.markdown, *.mdown, *.mkd\nperl: *.pl, *.pm, *.pod, *.t\nphp: *.php, *.phtml, *.php3, *.php4, *.php5\nproto: *.proto\nps: *.ps1, *.psm1, *.psd1\npy: *.py, *.pyi, *.pyw\nrb: *.rb, *.rake, *.gemspec, Rakefile, Gemfile\nrst: *.rst\nrust: *.rs\nscala: *.scala, *.sc\nsh: *.sh, *.bash, *.zsh, *.fish, .bashrc, .zshrc, .profile\nsql: *.sql\ntex: *.tex, *.ltx, *.sty, *.cls\ntf: *.tf, *.tfvars\ntoml: *.toml, Cargo.toml, pyproject.toml\nts: *.ts, *.tsx, *.mts, *.cts\ntxt: *.txt, *.text\nxml: *.xml, *.xsl, *.xslt\nyaml: *.yaml, *.yml\nzig: *.zig\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\nsub/t.js\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "z.ts\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "nul\nwords\nz.ts\n"
+    }
+  ]
+}

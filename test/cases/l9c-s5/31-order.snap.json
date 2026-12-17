@@ -1,0 +1,36 @@
+{
+  "case": "l9c-s5/31-order",
+  "caseHash": "a9ee7a1414217ec34809a8799a50e12df91d789fb256d65886ed0784413adaf8",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "4\td/A\n2\td/z\n1\td/Z\n3\td/zZ\n10\ttotal\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\tb/bfile\n1\tb/Bfile\n1\tb\n1\tc/bfile\n1\tc/Bfile\n1\tc\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\tt/_x\n1\tt/!x\n1\tt/~x\n1\tt/$x\n1\tt/a_b\n1\tt/a-b\n1\tt/a.b\n1\tt/a0b\n1\tt/aa\n1\tt/aA\n1\tt/Aa\n1\tt/AA\n1\tt/ab\n1\tt/Ab\n1\tt/az\n1\tt/x\n1\tt\n"
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "case": "l9c-s5/34-empty",
+  "caseHash": "5e3a9fac5e97132cc8b455b27caa3d97fe183d3ab162d7f9520d49145fab8ab6",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\t/d/b/n\n1\t/d/b\n1\t/d\n1\t\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\t\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\t/d/a\n2\t/d/b/aa\n3\t/d/b/n/leaf\n3\t/d/b/n\n5\t/d/b\n4\t/d/z\n10\t/d\n10\t\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\t/d/b/n\n1\t/d/b\n1\t/d\n1\t\n1\ttotal\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\td/a\n2\td/b/aa\n3\td/b/n/leaf\n3\td/b/n\n5\td/b\n4\td/z\n10\td\n10\t.\n1\t/d/a\n2\t/d/b/aa\n3\t/d/b/n/leaf\n3\t/d/b/n\n5\t/d/b\n4\t/d/z\n10\t/d\n10\t\n1\td/a\n2\td/b/aa\n3\td/b/n/leaf\n3\td/b/n\n5\td/b\n4\td/z\n10\td\n1\t.//d/a\n2\t.//d/b/aa\n3\t.//d/b/n/leaf\n3\t.//d/b/n\n5\t.//d/b\n4\t.//d/z\n10\t.//d\n10\t./\n"
+    }
+  ]
+}

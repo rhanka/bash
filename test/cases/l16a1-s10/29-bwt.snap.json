@@ -1,0 +1,27 @@
+{
+  "case": "l16a1-s10/29-bwt",
+  "caseHash": "435e2cef7c398c9e6f14db9970141908749b4fd201bc8c37c5e7f405cdb5e5b4",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "BZh9d/\nd/a\nd/b.txt\nd/n/\nd/n/i\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "BZh9x\n"
+    }
+  ]
+}

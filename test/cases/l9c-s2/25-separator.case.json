@@ -1,0 +1,87 @@
+{
+  "id": "l9c-s2/25-separator",
+  "title": "Stop option parsing at the first unconsumed double dash",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/s": "xy\u0000hello\tworld\u0000ab",
+    "/a": "dddd",
+    "/-2": "zz"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "strings -- s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -- -n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings a -- -z"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings --"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings s --"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -n 2 -- s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -- -t"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -- -a s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -- -- s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -- -"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -n1 -- -"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -- --help"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings --- s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -n -- s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -t -- s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -e -- s"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings -t d a -2 -- - s -",
+      "stdin": "pipe\u0000ok"
+    },
+    {
+      "replaceEnv": true,
+      "script": "strings s -n 2 -- -2 a"
+    }
+  ]
+}

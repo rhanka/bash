@@ -1,0 +1,83 @@
+{
+  "case": "l16a1-s7/22-grammar",
+  "caseHash": "d46f10ef011bf6b11f3294b227e4f35d75898c179026ddf3daac09904a910b8b",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "tar - manipulate tape archives\n\nUsage: tar [options] [file...]\n\nDescription:\n  Create, extract, or list contents of tar archives.\n\n  One of -c, -r, -u, -x, or -t is required to specify the operation.\n\nOptions:\n  -c, --create           create a new archive\n  -r, --append           append files to the end of an archive\n  -u, --update           only append files newer than copy in archive\n  -x, --extract          extract files from an archive\n  -t, --list             list contents of an archive\n  -f, --file=ARCHIVE     use archive file ARCHIVE\n  -a, --auto-compress    use archive suffix to determine compression\n  -z, --gzip             filter archive through gzip\n  -j, --bzip2            filter archive through bzip2\n  -J, --xz               filter archive through xz\n  --zstd                 filter archive through zstd\n  -v, --verbose          verbosely list files processed\n  -O, --to-stdout        extract files to standard output\n  -k, --keep-old-files   don't replace existing files when extracting\n  -m, --touch            don't extract file modified time\n  -C, --directory=DIR    change to directory DIR before performing operations\n  -p, --preserve         preserve permissions\n  -P, --absolute-names   do not strip leading '/' or block '..' paths\n  -T, --files-from=FILE  read files to extract/create from FILE\n  -X, --exclude-from=FILE read exclude patterns from FILE\n  --strip=N              strip N leading path components on extraction\n  --exclude=PATTERN      exclude files matching PATTERN\n  --wildcards            use wildcards for pattern matching\n      --help             display this help and exit\n\nExamples:\n  tar -cvf archive.tar file1 file2     Create archive from files\n  tar -czvf archive.tar.gz dir/        Create gzip-compressed archive\n  tar -cjvf archive.tar.bz2 dir/       Create bzip2-compressed archive\n  tar -rf archive.tar newfile.txt      Append file to archive\n  tar -uf archive.tar dir/             Update archive with newer files\n  tar -xvf archive.tar                 Extract archive\n  tar -xvf archive.tar -C /tmp         Extract to /tmp\n  tar -tvf archive.tar                 List archive contents\n  tar -xzf archive.tar.gz              Extract gzip archive\n  tar -xf archive.tar file1.txt        Extract specific file\n  tar -xOf archive.tar file.txt        Extract file to stdout\n  tar -xf archive.tar --wildcards '*.txt'  Extract matching files\n"
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "tar: You must specify one of -c, -r, -u, -x, or -t\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "tar: Cowardly refusing to create an empty archive\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "tar: You may not specify more than one of -c, -r, -u, -x, or -t\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "tar: invalid option -- 'Q'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x\n"
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "tar: missing: ENOENT: no such file or directory, stat '/missing'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "tar: error creating archive: xz compression requires node-liblzma which failed to load. Install liblzma-dev (apt) or xz (brew) and reinstall dependencies.\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "tar: error creating archive: zstd compression requires @mongodb-js/zstd which is not installed. Install it with: npm install @mongodb-js/zstd\n",
+      "stdout": ""
+    }
+  ]
+}
