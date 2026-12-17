@@ -35,5 +35,5 @@ Verify case 37 and both review rounds before A13 registers tar.
 - [x] Import case 37 unchanged and test native source creation.
 - [x] Preserve source spellings and return completed archives with recoverable source errors.
 - [x] Check each round-one finding with a native regression under single-unit fuel.
-- [ ] Report stat failures even for excluded sources. Prune excluded directories before descent.
-- [ ] Verify release suites, build, paired size and R4 counts. Leave full CI to integration.
+- [x] Report stat failures even for excluded sources. Prune excluded directories before descent.
+- [x] Verify release suites, build, paired size and R4 counts. Leave full CI to integration.
