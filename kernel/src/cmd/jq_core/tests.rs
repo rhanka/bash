@@ -591,6 +591,7 @@ fn recorded_query_cases_replay() -> T {
         "16a-equality",
         "16b-ordering",
         "16c-comparison-token-names",
+        "17b-conditionals",
         "19a-interpolation-diagnostics",
         "19c-equality-budget",
         "19d-equality-rules",
@@ -703,6 +704,28 @@ fn query_calls_and_unknown() -> T {
     ok(query_of(b"null", b"null // not") == Ok(b"true\n".to_vec()), "not is a term of its level")?;
     ok(query_of(b"null", b"nosuchfn") == Err(b"Unknown function: nosuchfn".to_vec()), "an unknown call")?;
     ok(query_of(b"null", b"x | length") == Err(b"Unknown function: x".to_vec()), "the name the source spells")?;
+    Ok(())
+}
+
+/// The conditionals of §5.4: one branch per condition result, and an `if` without `else` answers the
+/// input for a falsey condition.
+#[test]
+fn query_conditionals() -> T {
+    ok(query_of(b"true", b"if . then 1 else 2 end") == Ok(b"1\n".to_vec()), "the truthy branch")?;
+    ok(query_of(b"false", b"if . then 1 else 2 end") == Ok(b"2\n".to_vec()), "the falsey branch")?;
+    ok(query_of(b"[]", b"if . then 1 end") == Ok(b"1\n".to_vec()), "an empty array is truthy")?;
+    ok(query_of(b"false", b"if . then 1 end") == Ok(b"false\n".to_vec()), "no else answers the input")?;
+    ok(query_of(b"3", b"if . == 1 then \"a\" elif . == 2 then \"b\" end") == Ok(b"3\n".to_vec()), "an elif chain")?;
+    ok(query_of(b"2", b"if . == 1 then \"a\" elif . == 2 then \"b\" else \"c\" end") == Ok(b"\"b\"\n".to_vec()), "the second condition")?;
+    ok(query_of(b"null", b"if (true,false) then 1 else 2 end") == Ok(b"1\n2\n".to_vec()), "one branch per condition result")?;
+    ok(query_of(b"null", b"if empty then 1 else 2 end") == Ok(Vec::new()), "no condition answers nothing")?;
+    ok(query_of(b"1", b"if . then . else . + 1 end") == Ok(b"1\n".to_vec()), "a branch reads the if's input")?;
+    ok(query_of(b"false", b"[if . then 1 end]") == Ok(b"[false]\n".to_vec()), "an if is a term of a builder")?;
+    ok(query_of(b"true", b"if . then 1 else 2 end + 1") == Ok(b"2\n".to_vec()), "the group closes before the operator")?;
+    ok(query_of(b"true", b"1 + if . then 1 else 2 end") == Ok(b"2\n".to_vec()), "an if is a right operand")?;
+    ok(query_of(b"null", b"if . then 1") == Err(b"Expected 'end' at position 11, got EOF".to_vec()), "the missing end")?;
+    ok(query_of(b"null", b"if . then else end") == Err(b"Unexpected token ELSE at position 10".to_vec()), "an empty branch")?;
+    ok(query_of(b"null", b"then 1 end") == Err(b"Unexpected token THEN at position 0".to_vec()), "a keyword without if")?;
     Ok(())
 }
 
