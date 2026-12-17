@@ -1,0 +1,42 @@
+{
+  "id": "l9c-s5/05-du-summarize-total",
+  "title": "-s totals, silent file operands under -s, -c grand total",
+  "tags": [
+    "l9c-s5",
+    "du"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "123456",
+    "/home/user/e.txt": "",
+    "/home/user/d/f.txt": "123",
+    "/home/user/d/sub/g.txt": "1234",
+    "/home/user/d/sub/deep/h.txt": "12345"
+  },
+  "steps": [
+    {
+      "script": "du -s d"
+    },
+    {
+      "script": "du -s a.txt"
+    },
+    {
+      "script": "du -s d a.txt"
+    },
+    {
+      "script": "du -a -s d"
+    },
+    {
+      "script": "du -c d a.txt"
+    },
+    {
+      "script": "du -c -s a.txt"
+    },
+    {
+      "script": "du -c missing"
+    },
+    {
+      "script": "du -s missing"
+    }
+  ]
+}
