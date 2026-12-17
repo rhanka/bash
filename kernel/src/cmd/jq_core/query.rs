@@ -30,8 +30,8 @@ pub(crate) enum Node {
     Neg { base: u32 },
     /// Two operand streams, one value per pair (§5.3).
     Binary { op: Op, left: u32, right: u32 },
-    /// The call of `name` on the `len` filters from `first` of `Program::args` (§5.5).
-    Call { name: TextId, first: u32, len: u32 },
+    /// The call of `name` on `arg`, or without an argument when `arg` is `NONE` (§5.5).
+    Call { name: TextId, arg: u32 },
     /// One branch per condition result; `NONE` as `alt` answers the input itself (§5.4).
     If { cond: u32, then: u32, alt: u32 },
     /// One `then` or `elif` section while its `if` is still open; the parser folds the chain (§5.4).
@@ -670,6 +670,21 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Whether the node a `(` follows is a call that still waits for its one argument (§5.5).
+    fn call_waiting(&self, cur: u32) -> bool {
+        matches!(self.nodes.as_slice().get(cur as usize), Some(Node::Call { arg: NONE, .. }))
+    }
+
+    /// Fills in the one argument of a call and hands the call back as the group's value (§5.5).
+    fn argument(&mut self, call: u32, arg: u32) -> u32 {
+        if let Some(node) = self.nodes.as_mut_slice().get_mut(call as usize) {
+            if let Node::Call { arg: slot, .. } = node {
+                *slot = arg;
+            }
+        }
+        call
+    }
+
     /// The node an index frame closes with: iteration, one index, or a slice whose omitted bound is a
     /// literal (0 for a start, an unbounded stop).
     fn close_index(&mut self, frame: Frame, end: u32) -> Result<u32, QueryFail> {
@@ -841,7 +856,7 @@ impl<'a> Parser<'a> {
         match self.ident_word(values) {
             Some(value) => self.node(Node::Literal(value)),
             // Any other word is a call: the library resolves it, or the evaluation reports the name.
-            None => self.node(Node::Call { name: token.text, first: NONE, len: 0 }),
+            None => self.node(Node::Call { name: token.text, arg: NONE }),
         }
     }
 
@@ -1013,7 +1028,7 @@ impl<'a> Parser<'a> {
                     }
                     Tok::Ident => cur = self.name_term(token, values)?,
                     // `not` is the one nullary keyword call of the library (§5.5).
-                    Tok::Not => cur = self.node(Node::Call { name: token.text, first: NONE, len: 0 })?,
+                    Tok::Not => cur = self.node(Node::Call { name: token.text, arg: NONE })?,
                     // `if` opens the group its four keywords close (§5.4).
                     Tok::If => {
                         self.push(Self::frame(Tok::If, NONE, NONE, (left, pipe, acc)), meter)?;
@@ -1098,9 +1113,20 @@ impl<'a> Parser<'a> {
                     (cur, left, pipe) = (NONE, NONE, NONE);
                     self.advance(values, meter)?;
                 }
+                // A `(` after a call opens its one argument instead of a plain group (§5.5).
+                Tok::Open if self.call_waiting(cur) => {
+                    self.push(Self::frame(Tok::Open, cur, NONE, (left, pipe, acc)), meter)?;
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
                 Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
                     let (frame, done) = self.pop(values, cur)?;
-                    cur = self.fold(pipe, left, done)?;
+                    let folded = self.fold(pipe, left, done)?;
+                    cur = if frame.base == NONE {
+                        folded
+                    } else {
+                        self.argument(frame.base, folded)
+                    };
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }

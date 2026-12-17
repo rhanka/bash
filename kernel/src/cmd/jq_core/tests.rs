@@ -591,6 +591,7 @@ fn recorded_query_cases_replay() -> T {
         "16a-equality",
         "16b-ordering",
         "16c-comparison-token-names",
+        "17a-booleans-and-alternative",
         "17b-conditionals",
         "19a-interpolation-diagnostics",
         "19c-equality-budget",
@@ -627,14 +628,24 @@ fn replay_query(dir: &str, case: &str) -> T {
                 ok(bytes == want, &format!("{at}: {} != {}", show(&bytes), show(&want)))?;
                 ok(stderr.is_empty() && status == 0, &format!("{at}: recorded failure"))?;
             }
-            Err(QueryFail::Parse(detail)) => {
-                let mut expected = b"jq: parse error: ".to_vec();
-                expected.extend_from_slice(detail.as_slice());
+            Err(fail) => {
+                let detail = match fail {
+                    QueryFail::Parse(text) => text.as_slice().to_vec(),
+                    QueryFail::Raise(text, _) => text.as_slice().to_vec(),
+                    QueryFail::Fail(_) => return Err(bad(format!("{at}: terminal failure"))),
+                };
+                // A name the library does not carry is the compile diagnostic, not a runtime one (§5.5).
+                let (label, code) = if detail.starts_with(b"Unknown function: ") {
+                    (b"jq: error: ".as_slice(), 3)
+                } else {
+                    (b"jq: parse error: ".as_slice(), 5)
+                };
+                let mut expected = label.to_vec();
+                expected.extend_from_slice(&detail);
                 expected.push(b'\n');
                 ok(stderr == expected, &format!("{at}: {} != {}", show(&stderr), show(&expected)))?;
-                ok(status == 5, &format!("{at}: status {status}"))?;
+                ok(status == code, &format!("{at}: status {status}"))?;
             }
-            Err(_) => return Err(bad(format!("{at}: terminal failure"))),
         }
     }
     Ok(())
@@ -729,10 +740,25 @@ fn query_conditionals() -> T {
     Ok(())
 }
 
+/// `error` (§5.5): the argument it raises, the input without one, and the text its diagnostic spells.
+#[test]
+fn query_errors() -> T {
+    ok(query_of(b"\"boom\"", b"error") == Err(b"boom".to_vec()), "a bare error raises the input")?;
+    ok(query_of(b"null", b"error(\"x\")") == Err(b"x".to_vec()), "a text raises its own bytes")?;
+    ok(query_of(b"null", b"error(1)") == Err(b"1".to_vec()), "a number spells its compact form")?;
+    ok(query_of(b"null", br#"error({"a":1})"#) == Err(br#"{"a":1}"#.to_vec()), "an object spells its JSON")?;
+    ok(query_of(b"null", b"error(empty)") == Err(b"null".to_vec()), "no argument result raises null")?;
+    ok(query_of(b"null", b"error(1,2)") == Err(b"1".to_vec()), "the first argument result raises")?;
+    ok(query_of(b"null", b"error(.)") == Err(b"null".to_vec()), "the argument reads the input")?;
+    ok(query_of(b"null", b"\"Unknown function: x\" | error") == Err(b"Unknown function: x".to_vec()), "a raised name")?;
+    Ok(())
+}
+
 /// The diagnostic text of one query over `src`, or the bytes it printed.
 fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
     query_bytes(src, filter, compact()).map_err(|fail| match fail {
         QueryFail::Parse(detail) => detail.as_slice().to_vec(),
+        QueryFail::Raise(text, _) => text.as_slice().to_vec(),
         _ => b"<failure>".to_vec(),
     })
 }

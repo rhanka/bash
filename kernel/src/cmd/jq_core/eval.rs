@@ -701,6 +701,20 @@ impl Eval {
         })
     }
 
+    /// The failure a raised value reports: the text its diagnostic spells, which is a text's own bytes
+    /// and the compact form of anything else, plus the value a `catch` will receive (§5.5).
+    fn raise(&mut self, values: &mut Values, value: Value, meter: &mut Meter) -> Result<QueryFail, QueryFail> {
+        let text = match value {
+            Value::Text(id) => {
+                let mut out = KVec::new_in(values.budget());
+                out.try_extend_from_slice(values.text(id))?;
+                out
+            }
+            other => self.compact(values, other, meter)?,
+        };
+        Ok(QueryFail::Raise(text, value))
+    }
+
     /// `//` (§5.4): every truthy left result, or the right side run once on the input when there is
     /// none; the left results it discards are never answered.
     fn alternative(&mut self, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
@@ -1299,13 +1313,26 @@ impl Eval {
                         }
                     }
                 }
-                // `not` is the library call of this slice, and every other name is unknown (§5.5).
-                Node::Call { name, .. } => {
+                // `not` negates its input and `error` raises its argument, or the input without one;
+                // every other name is a call the library does not carry (§5.5).
+                Node::Call { name, arg } => {
                     if values.text(name) == b"not" {
                         self.emit(Value::Bool(!truthy(input)))?;
-                    } else {
+                        continue;
+                    }
+                    if values.text(name) != b"error" {
                         return Err(self.unknown(name, values));
                     }
+                    if arg == NONE {
+                        return Err(self.raise(values, input, meter)?);
+                    }
+                    if phase == 0 {
+                        self.spawn(arg, input)?;
+                        continue;
+                    }
+                    // A call with no argument result raises null, which is what `error(empty)` means.
+                    let value = self.get(0, 0).unwrap_or(Value::Null);
+                    return Err(self.raise(values, value, meter)?);
                 }
                 // One branch per condition result, and a group without `else` answers the input for a
                 // falsey condition, so `if empty …` answers nothing at all (§5.4).
