@@ -138,11 +138,11 @@ fn selectors_and_forms() -> Check {
     let tree = ["d/", "d/a", "d/b.txt", "d/n/", "d/n/i", "dog", "x"];
     for (args, expected) in [
         ("tf t d", "d/\nd/a\nd/b.txt\nd/n/\nd/n/i\n"),
-        ("-tf t d/n/", "d/n/\nd/n/i\n"),
+        ("-tf t d/n/", "d/n/\n"),
         ("--list --file=t nope", ""),
         ("-tft *.txt", ""),
         ("-tf t --wildcards *.txt", "d/b.txt\n"),
-        ("-xOf t --wildcards d/? d/n/i --exclude=n", "d/a\n"),
+        ("-xOf t --wildcards d/? d/n/i --exclude=n", "d/a\nd/n/\nd/n/i\n"),
         ("-tf t --exclude=*.txt", "d/\nd/a\nd/n/\nd/n/i\ndog\nx\n"),
     ] {
         if listing(&ready(args)?, &tree)? != expected { return Err("selector mismatch"); }
@@ -250,5 +250,24 @@ fn strip_decimal_prefix_and_errors() -> Check {
     }
     if ready("-t --strip-components=2")?.strip != 2
         || !matches!(parse(&b, "-t --strip 1", 1), Err(Error::Unknown(1))) { return Err("strip syntax"); }
+    Ok(())
+}
+
+#[test]
+fn component_filters() -> Check {
+    let tree = ["d/", "d/a", "d/b.txt", "d/n/", "d/n/i", "d/n/i.txt", "x", "dog"];
+    for (args, expected) in [
+        ("--wildcards d/*.txt", "d/b.txt\n"), ("--wildcards d*.txt", ""),
+        ("--wildcards */b.txt", "d/b.txt\n"), ("--wildcards d?b.txt", "d/b.txt\n"),
+        ("--wildcards d/*", "d/\nd/a\nd/b.txt\nd/n/\n"), ("--wildcards */n", "d/n/\n"),
+        ("--wildcards n", "d/n/\n"), ("--wildcards i.txt", "d/n/i.txt\n"),
+        ("--wildcards d/n", "d/n/\nd/n/i\nd/n/i.txt\n"),
+        ("--wildcards *?*?i", "d/n/i\n"), ("--wildcards **/*.txt", "d/b.txt\nd/n/i.txt\n"),
+        ("--exclude=d/*.txt", "d/\nd/a\nd/n/\nd/n/i\nd/n/i.txt\nx\ndog\n"),
+        ("--exclude=n", "d/\nd/a\nd/b.txt\nd/n/\nd/n/i\nd/n/i.txt\nx\ndog\n"),
+        ("--exclude=d/*", "x\ndog\n"), ("--exclude=*/n", "d/\nd/a\nd/b.txt\nx\ndog\n"),
+    ] {
+        if listing(&ready(&["-tf t ", args].concat())?, &tree)? != expected { return Err(args); }
+    }
     Ok(())
 }

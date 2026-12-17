@@ -454,48 +454,35 @@ impl List {
     }
 }
 
-/// Selection runs on the original archive name, before stripping for extraction.
-/// The shell glob engine cannot park mid-pattern. Keep the two tar wildcards
-/// resumable by remembering just the last star and its next candidate suffix.
+/// A18 passes each source path before adding a directory slash, pruning rejected
+/// directories. On read A20 passes the member after applying --strip.
+/// Park within a match, including retries at a star or the basename.
 #[derive(Default)]
 pub struct Selection {
     scanned: usize,
-    component: usize,
-    advance: bool,
+    basename: usize,
+    retry: bool,
+    wildcard: bool,
     include: bool,
     index: usize,
     pattern: usize,
     subject: usize,
     star: Option<(usize, usize)>,
+    deep: Option<(usize, usize)>,
+    cross: Option<(usize, usize)>,
 }
 
 impl Selection {
     /// Start with a fresh cursor per member. None means yield. A18 applies
     /// exclusions only, A20 also applies the requested names and directories.
     pub fn poll(&mut self, opts: &Options, name: &[u8], fuel: &mut u64) -> Option<bool> {
-        let path = name.strip_suffix(b"/").unwrap_or(name);
+        let trimmed = name.strip_suffix(b"/").unwrap_or(name);
         while *fuel != 0 {
             *fuel -= 1;
-            if let Some(&byte) = path.get(self.scanned) {
+            if let Some(&byte) = name.get(self.scanned) {
                 self.scanned += 1;
                 if byte == 0 { return Some(false); }
-                continue;
-            }
-            // Excluding a directory during creation prunes its children. Apply
-            // the same rule when reading an archive that contains them.
-            if self.advance {
-                if let Some(&byte) = path.get(self.component) {
-                    self.component += 1;
-                    if byte == b'/' {
-                        self.subject = self.component;
-                        self.advance = false;
-                    }
-                } else {
-                    self.component = 0;
-                    self.subject = 0;
-                    self.advance = false;
-                    self.index += 1;
-                }
+                if byte == b'/' && self.scanned < name.len() { self.basename = self.scanned; }
                 continue;
             }
             let patterns = if self.include { &opts.names } else { &opts.excludes };
@@ -506,39 +493,71 @@ impl Selection {
                 self.index = 0;
                 continue;
             };
-            let pattern = pattern.strip_suffix(b"/").unwrap_or(pattern);
+            let path = if self.retry && self.include { trimmed } else { name };
             let glob = !self.include || opts.wildcards;
             let token = pattern.get(self.pattern);
             let byte = path.get(self.subject);
-            if token.is_none() && (byte.is_none() || byte == Some(&b'/')) {
+            // Exclusions match ancestor prefixes. Only literal includes cascade.
+            let boundary = byte == Some(&b'/') && (!self.include || !self.wildcard
+                || self.subject == trimmed.len());
+            if token.is_none() && (byte.is_none() || boundary) {
                 return Some(self.include);
             }
             if glob && token == Some(&b'*') {
+                self.wildcard = true;
                 self.pattern += 1;
-                self.star = Some((self.pattern, self.subject));
+                if pattern.get(self.pattern) == Some(&b'*') {
+                    self.pattern += 1;
+                    self.deep = Some((self.pattern, self.subject));
+                    self.cross = None;
+                    self.star = None;
+                } else {
+                    self.star = Some((self.pattern, self.subject));
+                }
                 continue;
             }
             if byte.is_some() && (token == byte || (glob && token == Some(&b'?'))) {
+                if glob && token == Some(&b'?') {
+                    self.wildcard = true;
+                    // In *?*, retry the first star so ? can consume a separator.
+                    if byte != Some(&b'/') && self.cross.is_none() { self.cross = self.star; }
+                }
                 self.pattern += 1;
                 self.subject += 1;
                 continue;
             }
-            if let Some((resume, from)) = self.star {
+            let can_extend = |&(_, from): &(usize, usize)| path.get(from).is_some_and(|&c| c != b'/');
+            if self.star == self.cross { self.cross = None; }
+            if let Some((resume, from)) = self.star.take().filter(can_extend)
+                .or_else(|| self.cross.take().filter(can_extend)) {
+                self.pattern = resume;
+                self.subject = from + 1;
+                self.star = Some((resume, self.subject));
+                continue;
+            }
+            if let Some((resume, from)) = self.deep {
                 if from < path.len() {
                     self.pattern = resume;
                     self.subject = from + 1;
-                    self.star = Some((resume, self.subject));
+                    self.deep = Some((resume, self.subject));
                     continue;
                 }
             }
             self.pattern = 0;
-            self.star = None;
-            // A leading star already checked every suffix of this member.
-            if self.include || pattern.first() == Some(&b'*') {
-                self.subject = 0;
-                self.index += 1;
+            self.deep = None;
+            self.wildcard = false;
+            // A directory's raw basename is empty. Wildcard includes additionally
+            // try the final component without its trailing slash.
+            let directory = trimmed.len() != name.len();
+            if glob && !self.retry && (self.basename != 0 || directory) {
+                self.retry = true;
+                self.subject = if directory && (!self.include || pattern.is_empty()) {
+                    name.len()
+                } else { self.basename };
             } else {
-                self.advance = true;
+                self.retry = false;
+                self.index += 1;
+                self.subject = 0;
             }
         }
         None
