@@ -358,3 +358,124 @@ impl CmdFrame for Finish {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::curl_args::{Scan, Scanner};
+    use crate::cmd::diff::input::tests::{chk, fiber_with, TRes};
+    use crate::cmd::dyn_frame;
+    use crate::fiber::{CancelReason, Fiber, HostReq, Step};
+    use crate::fs::{BatchOk, BatchOp, BatchResult, Ok_, Op};
+    use crate::mem::KBox;
+    use crate::shell::G_HOST_FS;
+
+    const OK: &str = "http://127.0.0.1:47301/v1/ok";
+    const ERROR: &str = "http://127.0.0.1:47301/v1/error";
+    const HEADER: &[u8] = b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 3\r\ncontent-type: text/plain\r\n\r\n";
+
+    struct Headers(bool);
+    impl<'a> BatchList<'a, (&'a str, &'a [u8])> for Headers {
+        fn len(&self) -> usize { 3 }
+        fn at(&self, i: usize) -> Option<(&'a str, &'a [u8])> {
+            match i {
+                0 => Some(("Content-Type", b"text/plain")),
+                1 => Some(("CONTENT-length", if self.0 { b"7" } else { b"3" })),
+                2 => Some(("Connection", b"close")),
+                _ => None,
+            }
+        }
+    }
+
+    struct Probe(Scanner, Option<Options>, Option<Finish>);
+
+    impl CmdFrame for Probe {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            if let Some(opts) = &mut self.1 {
+                match self.0.poll(ctx, opts)? {
+                    Scan::Yield => return Ok(CmdPoll::Yield),
+                    Scan::Exit(code) => return Ok(CmdPoll::Done(code)),
+                    Scan::Ready => {}
+                }
+                let opts = self.1.take().ok_or(Fail::Work)?;
+                let error = opts.url.as_slice() == ERROR.as_bytes();
+                let headers = Headers(error);
+                let reply = if opts.url.ends_with(b"/closed") {
+                    Reply::Failed("network", b"fetch failed")
+                } else {
+                    Reply::Http {
+                        status: if error { 404 } else { 200 }, text: if error { "Not Found" } else { "OK" },
+                        url: if error { ERROR } else { OK }, headers: &headers,
+                    }
+                };
+                let empty = KChunks::new_in(ctx.live_budget());
+                let body = core::mem::replace(&mut ctx.fiber.body, empty);
+                self.2 = Some(Finish::new(ctx, opts, reply, body)?);
+            }
+            self.2.as_mut().ok_or(Fail::Work)?.resume(ctx, outcome)
+        }
+    }
+
+    fn probe(args: &[&str], data: &[u8], limits: &[(&str, u64)]) -> Result<Fiber, String> {
+        let mut f = fiber_with(G_HOST_FS, limits, |v| {
+            v.mount_host(b"/m", 1)?;
+            v.op(Op::Mkdir { path: b"/home/user", recursive: true, mode: None }).map(|_| ())
+        })?;
+        f.cwd = bytes_in(b"/home/user", f.live_budget()).map_err(|_| "cwd")?;
+        f.body.try_append(data).map_err(|_| "body")?;
+        let b = f.live_budget();
+        let mut argv = KVec::new_in(b);
+        for arg in args {
+            argv.try_push(bytes_in(arg.as_bytes(), b).map_err(|_| "arg")?).map_err(|_| "argv")?;
+        }
+        let p = Probe(Scanner::default(), Some(Options::new(argv)), None);
+        f.active = Some(dyn_frame(KBox::try_new_in(p, b).map_err(|_| "frame")?));
+        Ok(f)
+    }
+
+    fn check(mut f: Fiber, code: i32, out: &[u8], err: &[u8], files: &[(&[u8], &[u8])]) -> TRes {
+        for _ in 0..10000 {
+            match f.run(1) {
+                Step::OutOfFuel => continue,
+                Step::Host { .. } => return Err("unexpected request".into()),
+                Step::Done(r) => {
+                    chk(r.exit == code, "exit")?;
+                    for (stderr, want) in [(false, out), (true, err)] {
+                        let mut bytes = Vec::new();
+                        f.drain_output(stderr, 1 << 20, |data| bytes.extend_from_slice(data));
+                        chk(bytes == want, if stderr { "stderr" } else { "stdout" })?;
+                    }
+                    for &(path, want) in files {
+                        let v = &f.shell.root;
+                        chk(matches!(v.op(Op::Stat(path)), Ok(Ok_::Info(s)) if s.mode & 0o777 == 0o644), "mode")?;
+                        let read = v.op(Op::ReadFile { path, offset: 0, len: 1 << 20 });
+                        chk(matches!(read, Ok(Ok_::Data(b)) if b.as_slice() == want), "file bytes")?;
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        Err("stalled output".into())
+    }
+
+    #[test]
+    fn output_12() -> TRes {
+        let missing = b"absent\n";
+        let head = b"HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 7\r\ncontent-type: text/plain\r\n\r\n";
+        check(probe(&["-o", "result", OK], b"ok\n", &[])?, 0, b"", b"", &[(b"/home/user/result", b"ok\n")])?;
+        check(probe(&["-O", OK], b"ok\n", &[])?, 0, b"", b"", &[(b"/home/user/ok", b"ok\n")])?;
+        check(probe(&["-D", "headers", "-o", "body", ERROR], missing, &[])?, 0, b"", b"",
+            &[(b"/home/user/headers", head), (b"/home/user/body", missing)])?;
+        check(probe(&["-sS", "-f", ERROR], missing, &[])?, 22, b"",
+            b"curl: (22) The requested URL returned error: 404\n", &[])?;
+        let fmt = "%{url_effective} %{http_code} %{size_download}";
+        check(probe(&["-w", fmt, OK], b"ok\n", &[])?, 0, b"ok\nhttp://127.0.0.1:47301/v1/ok 200 3", b"", &[])
+    }
+
+    #[test]
+    fn failure_15() -> TRes {
+        let url = "http://127.0.0.1:47301/v1/closed";
+        check(probe(&[url], b"", &[])?, 1, b"", b"curl: (1) fetch failed\n", &[])?;
+        check(probe(&["-s", url], b"discard", &[])?, 1, b"", b"", &[])
+    }
+}
