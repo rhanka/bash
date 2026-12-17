@@ -98,3 +98,81 @@ impl FileOutput {
         Ok(None)
     }
 }
+
+impl FileOutput {
+    /// Commit only a completed codec result. Pass the same source and bytes
+    /// on resumption. Done is the status of this operand, not the whole argv.
+    pub fn commit(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, src: &[u8], data: &[u8],
+        mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail>
+    {
+        loop {
+            if let Phase::Done(status) = self.phase { return Ok(CmdPoll::Done(status)); }
+            if let Phase::Error(code) = self.phase {
+                if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
+                if code == Code::Exists {
+                    if !opts.quiet {
+                        let path = crate::cmd::absolute(ctx, &self.name)?;
+                        support::write_stderr_parts(ctx, &[
+                            opts.dialect.name().as_bytes(), b": ", &path,
+                            b" already exists; not overwritten\n",
+                        ])?;
+                    }
+                } else if !self.report.failure(ctx, opts, src, Problem::File(code))? {
+                    return Ok(CmdPoll::Yield);
+                }
+                self.phase = Phase::Done(1);
+                continue;
+            }
+            let end = self.pos.saturating_add(BYTE_CHUNK).min(data.len());
+            if self.pending.is_none() {
+                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                let dst = self.name.as_slice();
+                let units = (dst.len().max(src.len()) as u64).div_ceil(BYTE_CHUNK as u64);
+                ctx.charge_work(1 + units)?;
+                ctx.fiber.burn_ticks(units);
+                self.pending = Some(match self.phase {
+                    // Claim the name atomically. With -f still refuse a
+                    // directory or a symlink back onto the source.
+                    Phase::Check if !opts.force => VfsAccess::create_exclusive(ctx, dst, 0o644, false),
+                    Phase::Check => VfsAccess::stat(ctx, dst, false),
+                    Phase::Write => {
+                        let chunk = data.get(self.pos..end).ok_or(Fail::Output)?;
+                        VfsAccess::write_all(ctx, dst, chunk, self.pos != 0, false, None, None)
+                    }
+                    Phase::Remove => VfsAccess::remove(ctx, src, false, false),
+                    _ => return Err(Fail::Output),
+                }?);
+            }
+            let access = self.pending.as_mut().ok_or(Fail::Output)?;
+            // Preflight the entire replacement against the root volume quota
+            // before truncating. Never leave a reservation across suspension.
+            let first = matches!(self.phase, Phase::Write) && self.pos == 0;
+            if first { ctx.vfs().reserve_write(data.len() as u64); }
+            let reply = access.poll(ctx, outcome.take());
+            if first { ctx.vfs().reserve_write(u64::MAX); }
+            let result = match reply? {
+                VfsPoll::Pending(poll) => return Ok(poll),
+                VfsPoll::Ready(result) => result,
+            };
+            self.pending = None;
+            self.phase = match (&self.phase, result) {
+                (Phase::Check, Err(Code::NotFound)) if opts.force => Phase::Write,
+                (Phase::Check, Ok(VfsReply::Info(st))) if opts.force => match st.kind {
+                    Kind::File => Phase::Write,
+                    Kind::Dir => Phase::Error(Code::IsDirectory),
+                    Kind::Symlink => Phase::Error(Code::LinkLoop),
+                },
+                (Phase::Check, Ok(VfsReply::None)) if !opts.force => Phase::Write,
+                (Phase::Write, Ok(VfsReply::None)) => {
+                    self.pos = end;
+                    if end < data.len() { Phase::Write }
+                    else if opts.keep { Phase::Done(0) }
+                    else { Phase::Remove }
+                }
+                (Phase::Remove, Ok(VfsReply::None)) => Phase::Done(0),
+                (_, Err(code)) => Phase::Error(code),
+                _ => Phase::Error(Code::Io),
+            };
+        }
+    }
+}
