@@ -183,9 +183,40 @@ impl Flow {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Mark {
+    Point,
+    Comment,
+    Pair(usize),
+}
+
+// Only scan the visible diagnostic suffix. A comma inside quotes or a
+// nested collection does not delimit the offending mapping pair.
+fn pair_end(line: &[u8], colon: usize) -> usize {
+    let mut depth = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, &b) in line.iter().enumerate().skip(colon + 1) {
+        if let Some(q) = quote {
+            if !escaped && b == q { quote = None; }
+            escaped = !escaped && q == b'"' && b == b'\\';
+        } else {
+            match b {
+                b',' | b'}' | b']' if depth == 0 => return i,
+                b'[' | b'{' => depth += 1,
+                b']' | b'}' => depth -= 1,
+                b'\'' | b'"' => quote = Some(b),
+                _ => {}
+            }
+        }
+    }
+    0
+}
+
 /// Lazily locate the line only on error. Y3 may use the same cursor for block errors.
 #[derive(Clone, Copy)]
 pub(crate) struct Problem {
+    mark: Mark,
     message: &'static [u8],
     at: usize,
     scan: usize,
@@ -197,7 +228,7 @@ pub(crate) struct Problem {
 
 impl Problem {
     pub(crate) fn new(message: &'static [u8], at: usize) -> Self {
-        Self { message, at, scan: 0, line: 1, column: 1, previous: 0, start: 0 }
+        Self { message, mark: Mark::Point, at, scan: 0, line: 1, column: 1, previous: 0, start: 0 }
     }
 
     /// Advance one chunk. The caller adds the command prefix and final newline.
@@ -223,16 +254,27 @@ impl Problem {
         doc.meter.charge(3 * BYTE_CHUNK as u64)?;
         let tail = src.get(stop..).unwrap_or_default();
         let after = tail.iter().take(80).take_while(|&&b| b != b'\n').count();
-        let from = if self.column == 1 { self.previous } else { self.start };
+        let indent_only = stop.saturating_sub(self.start) <= 80 &&
+            src.get(self.start..stop).is_some_and(|s| s.iter().all(u8::is_ascii_whitespace));
+        let from = if indent_only { self.previous } else { self.start };
         let begin = from.max(stop.saturating_sub(80));
         let excerpt = src.get(begin..stop + after).unwrap_or_default();
         let indent = support::utf8::utf16_len(src.get(self.start.max(begin)..stop).unwrap_or_default());
+        let line = tail.get(..after).unwrap_or_default();
+        let span = match self.mark {
+            Mark::Point => 0,
+            Mark::Comment => after,
+            Mark::Pair(colon) => pair_end(line, colon),
+        };
+        let width = support::utf8::utf16_len(line.get(..span).unwrap_or_default()).max(1);
+        let carets = [b'^'; 80];
+        let underline = carets.get(..width as usize).unwrap_or(b"^");
         let spaces = [b' '; 80];
         let padding = spaces.get(..indent as usize).unwrap_or_default();
         let mut a = [0; 20];
         let mut b = [0; 20];
         let parts = [self.message, b" at line ", support::fmt_u64(self.line, &mut a),
-            b", column ", support::fmt_u64(self.column, &mut b), b":\n\n", excerpt, b"\n", padding, b"^\n"];
+            b", column ", support::fmt_u64(self.column, &mut b), b":\n\n", excerpt, b"\n", padding, underline, b"\n"];
         doc.meter.string(parts.iter().map(|part| part.len() as u64).sum())?;
         Err(json::build(doc.values.budget(), |out| {
             for part in parts { out.bytes(part)?; }
@@ -313,9 +355,33 @@ impl Flow {
             if (!flow && matches!(b, b'\r' | b'\n'))
                 || (flow && b",]}".contains(&b))
                 || (b == b'#' && self.at > self.end)
-                || (b == b':' && (self.key() || !flow) && separated(rest.get(1..).unwrap_or_default(), flow))
             {
                 break;
+            }
+            if b == b':' && separated(rest.get(1..).unwrap_or_default(), flow) {
+                if !flow || self.key() { break; }
+                if let Some(pos) = self.special.filter(|&i| matches!(src.get(i), Some(b'\r' | b'\n'))) {
+                    if matches!(self.stack.last(), Some(Frame::List(_))) {
+                        let msg = b"Implicit keys of flow sequence pairs need to be on a single line";
+                        self.error(msg, if pos < self.end { self.start } else { pos });
+                    } else if pos < self.end {
+                        self.error(b"Implicit keys need to be on a single line", self.start);
+                    } else {
+                        self.error(b"Missing , between flow map items", self.at);
+                    }
+                    return Ok(None);
+                }
+                if matches!(self.stack.last(), Some(Frame::Map(_, Some(_)))) {
+                    if self.at == self.start {
+                        self.error(b"Unexpected : in flow map", self.at);
+                    } else {
+                        let msg = b"Block collections are not allowed within flow collections";
+                        self.phase = Phase::Error(Problem {
+                            mark: Mark::Pair(self.at - self.start), ..Problem::new(msg, self.start)
+                        });
+                    }
+                    return Ok(None);
+                }
             }
             if br != 0 {
                 self.special.get_or_insert(self.at);
@@ -456,7 +522,8 @@ impl Flow {
             } else if b == b'#' {
                 if !self.comment && self.at > 0
                     && !src.get(self.at - 1).is_some_and(u8::is_ascii_whitespace) {
-                    self.error(b"Comments must be separated from other tokens by white space characters", self.at);
+                    let msg = b"Comments must be separated from other tokens by white space characters";
+                    self.phase = Phase::Error(Problem { mark: Mark::Comment, ..Problem::new(msg, self.at) });
                     return true;
                 }
                 self.comment = true;
@@ -508,12 +575,18 @@ impl Flow {
                     self.at += 1;
                     self.phase = Phase::Start;
                 } else {
-                    self.error(b"Missing , between flow collection items", self.at);
+                    self.error(if list { b"Missing , or : between flow sequence items" }
+                        else { b"Missing , between flow map items" }, self.at);
                 }
                 return Ok(None);
             }
             if matches!(b, b',' | b']' | b'}') {
-                self.error(b"Unexpected flow collection indicator", self.at);
+                let msg: &[u8] = match (b, list) {
+                    (b',', true) => b"Unexpected , in flow sequence",
+                    (b',', false) => b"Unexpected , in flow map",
+                    _ => b"Unexpected flow collection indicator",
+                };
+                self.error(msg, self.at);
                 return Ok(None);
             }
         }
@@ -686,6 +759,12 @@ mod tests {
     fn recorded_review_lines() -> Test {
         replay(include_bytes!("../../../../test/cases/l15b1-s2/review-lines.case.json"),
             include_bytes!("../../../../test/cases/l15b1-s2/review-lines.snap.json"))
+    }
+
+    #[test]
+    fn recorded_review_messages() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s2/review-messages.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s2/review-messages.snap.json"))
     }
 
     #[test]
