@@ -1,0 +1,36 @@
+{
+  "case": "l16a1-s19/38-files",
+  "caseHash": "23e84cf733d2d363b6e36f149c8392cca5e0fd8d328601b5d40295c0512bb01c",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/b.gz": {
+      "content": {
+        "base64": "H4sIAAAAAAAAA0tKSgIADc9lQAMAAAA="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.gz\nb\nbin\ndev\nproc\nusr\na\nb\nbin\ndev\nproc\nusr\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        23          3 -666.7% b\n"
+    }
+  ]
+}

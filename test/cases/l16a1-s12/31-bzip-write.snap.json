@@ -1,0 +1,27 @@
+{
+  "case": "l16a1-s12/31-bzip-write",
+  "caseHash": "fa5c9832a77caa99697e8386156bf9fa12789956b528a56f5ee22352395e4cf1",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "d/\nd/a\nd/b.txt\nd/n/\nd/n/i\n",
+      "stdout": "beta"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d/a\n"
+    }
+  ]
+}
