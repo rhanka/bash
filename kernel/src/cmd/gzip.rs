@@ -336,7 +336,24 @@ impl Gzip {
 
     #[inline(never)]
     fn commit(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        self.file.commit(ctx, &self.opts, &self.path, &self.output, outcome)
+        let poll = self.file.commit(ctx, &self.opts, &self.path, &self.output, outcome)?;
+        if self.opts.verbose && matches!(poll, CmdPoll::Done(0)) {
+            let (input, output) = (self.input.len() as f64, self.output.len() as f64);
+            // Empty input compresses at 0.0%, while an empty decoded file reports -Infinity.
+            let savings = if self.opts.decompress { 1.0 - input / output }
+                else if input == 0.0 { 0.0 } else { 1.0 - output / input };
+            let ratio = crate::num::fmt_f64_fixed(savings * 100.0, 1, ctx.live_budget())
+                .map_err(|e| e.into_mem_error())?;
+            let base = self.path.rsplit(|&c| c == b'/').next().unwrap_or_default();
+            let suffix = self.opts.suffix(&self.args);
+            let (name, tail) = if self.opts.decompress {
+                (FileOutput::list_name(base, suffix), b"".as_slice())
+            } else { (base, suffix) };
+            super::support::write_stderr_parts(ctx, &[
+                &self.path, b":\t", ratio.as_bytes(), b"% -- replaced with ", name, tail, b"\n",
+            ])?;
+        }
+        Ok(poll)
     }
 
     fn finish(&mut self, status: i32, ctx: &CmdCtx<'_>) {
