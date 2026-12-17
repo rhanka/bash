@@ -4,7 +4,7 @@ use crate::cmd::jq_core::{json, ArrayId, ObjectId, QueryFail, TextId, Value};
 use crate::cmd::support;
 use crate::fiber::BYTE_CHUNK;
 use crate::mem::{Budget, KBytes, KVec, MemError};
-use crate::num::{next_utf8_recovery, parse_f64_strict};
+use crate::num::{next_utf8_recovery, parse_f64_strict, PrintfFloatScan};
 
 type Read<T> = Result<T, QueryFail>;
 
@@ -67,10 +67,46 @@ enum Phase {
     Start,
     Tag,
     Plain,
+    Number,
+    Recover,
     Quote(u8),
     Colon,
     Comma,
     Error(Problem),
+}
+
+// Long numeric candidates need their own cursor. A decimal prefix only counts
+// if it consumed the entire token, including an optional exponent sign.
+#[derive(Default)]
+struct Numeric {
+    scan: PrintfFloatScan,
+    consumed: usize,
+    radix_value: f64,
+}
+
+impl Numeric {
+    fn step(&mut self, raw: &[u8]) -> Option<Option<Value>> {
+        if let [b'0', base @ (b'x' | b'o'), ..] = raw {
+            let radix = if *base == b'x' { 16 } else { 8 };
+            self.consumed = self.consumed.max(2);
+            for _ in 0..BYTE_CHUNK {
+                let Some(&b) = raw.get(self.consumed) else { return Some(Some(Value::Num(self.radix_value))) };
+                let Some(d) = char::from(b).to_digit(radix) else { return Some(None) };
+                self.radix_value = self.radix_value * f64::from(radix) + f64::from(d);
+                self.consumed += 1;
+            }
+            return None;
+        }
+        if self.consumed == 0 && matches!(raw.first(), Some(b'+' | b'-')) { self.consumed = 1; }
+        for _ in 0..BYTE_CHUNK {
+            if let Some(result) = self.scan.step(raw) {
+                return Some(if self.consumed == raw.len() { result.map(Value::Num) } else { None });
+            }
+            let sign = matches!(raw.get(self.consumed..), Some([b'e' | b'E', b'+' | b'-', ..]));
+            self.consumed += 1 + usize::from(sign);
+        }
+        None
+    }
 }
 
 /// No borrowed input or document state survives a yield.
@@ -84,6 +120,8 @@ pub(crate) struct Flow {
     units: u64,
     force_text: bool,
     comment: bool,
+    number: Numeric,
+    invalid: Option<usize>,
     decoded: KBytes,
 }
 
@@ -93,6 +131,7 @@ impl Flow {
         Self {
             stack: KVec::new_in(budget), depth, phase: Phase::Start, at,
             start: at, end: at, units: 0, force_text: false, comment: false, decoded: KBytes::new_in(budget),
+            number: Numeric::default(), invalid: None,
         }
     }
 
@@ -224,23 +263,61 @@ impl Flow {
                 break;
             }
             let (cp, len) = next_utf8_recovery(rest);
+            if len == 1 && b >= 128 { self.invalid = Some(self.start); }
             self.at += len;
             self.units += 1 + u64::from(cp > 0xffff);
             if !matches!(b, b' ' | b'\t') { self.end = self.at; }
         }
         if self.at >= limit { return Ok(None); }
         let raw = src.get(self.start..self.end).unwrap_or_default();
-        let units = self.units.saturating_sub(self.at.saturating_sub(self.end) as u64);
+        self.units = self.units.saturating_sub(self.at.saturating_sub(self.end) as u64);
+        if self.invalid.is_some() {
+            doc.meter.string(self.units)?;
+            self.phase = Phase::Recover;
+            self.decoded.clear();
+            return Ok(None);
+        }
         let implicit = if self.force_text || self.key() {
             None
+        } else if raw.len() > BYTE_CHUNK && matches!(raw.first(), Some(b'0'..=b'9' | b'.' | b'-' | b'+')) {
+            self.number = Numeric::default();
+            self.phase = Phase::Number;
+            return Ok(None);
         } else {
             doc.meter.charge(raw.len() as u64)?;
             implicit(raw)
         };
         let value = match implicit {
             Some(v) => v,
-            None => text(raw, units, doc)?,
+            None => text(raw, self.units, doc)?,
         };
+        self.accept(value, doc)
+    }
+
+    fn number(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Read<Option<Value>> {
+        let raw = src.get(self.start..self.end).unwrap_or_default();
+        let value = match self.number.step(raw) {
+            None => return Ok(None),
+            Some(Some(value)) => value,
+            Some(None) => text(raw, self.units, doc)?,
+        };
+        self.accept(value, doc)
+    }
+
+    fn recover(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Read<Option<Value>> {
+        let mut at = self.invalid.take().unwrap_or(self.start);
+        let limit = self.end.min(at.saturating_add(BYTE_CHUNK));
+        while at < limit {
+            let rest = src.get(at..self.end).ok_or(MemError::Overflow)?;
+            let (cp, n) = next_utf8_recovery(rest);
+            support::push_cp_utf8(&mut self.decoded, cp)?;
+            at += n;
+        }
+        if at < self.end {
+            self.invalid = Some(at);
+            return Ok(None);
+        }
+        let value = text(&self.decoded, self.units, doc)?;
         self.accept(value, doc)
     }
 
@@ -381,6 +458,8 @@ impl Flow {
                 Phase::Error(ref mut problem) => { problem.step(src, doc)?; None }
                 Phase::Tag => { self.tag(src); None }
                 Phase::Plain => self.plain(src, doc)?,
+                Phase::Number => self.number(src, doc)?,
+                Phase::Recover => self.recover(src, doc)?,
                 Phase::Quote(q) => self.quoted(src, q, doc)?,
                 _ => self.token(src, doc)?,
             };
@@ -572,6 +651,40 @@ mod tests {
                 else { return Err("array") };
             if !matches!(doc.values.array(id), [Value::Text(id)] if doc.values.units(*id) == BYTE_CHUNK * 4)
                 || end != input.len() { return Err("resumption"); }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn long_candidates_yield_without_losing_suffixes() -> Test {
+        with_doc(|doc| {
+            let zeros = vec![b'0'; BYTE_CHUNK * 8];
+            for (head, tail, want) in [
+                (b"-".as_slice(), b"1.25e+2".as_slice(), -125.),
+                (b"0x", b"ff", 255.), (b"0o", b"10", 8.),
+            ] {
+                let src = [head, &zeros, tail].concat();
+                let mut flow = Flow::new(0, 0, doc.values.budget());
+                let mut polls = 0;
+                loop {
+                    polls += 1;
+                    if polls > 30 { return Err("no progress"); }
+                    let mut spent = false;
+                    let result = flow.poll(&src, doc, || core::mem::replace(&mut spent, true));
+                    match result {
+                        Ok(None) => continue,
+                        Ok(Some((v, end))) if v == Value::Num(want) && end == src.len() && polls > 16 => break,
+                        _ => return Err("numeric scan"),
+                    }
+                }
+            }
+            for suffix in [b"e+2x".as_slice(), b"\xff"] {
+                let src = [&zeros[..], suffix].concat();
+                let (Value::Text(id), _) = one(&src, 0, 0, doc).map_err(|_| "long text")?
+                    else { return Err("numeric prefix") };
+                let tail = if suffix == b"\xff" { "ÿ".as_bytes() } else { suffix };
+                if doc.values.text(id) != [zeros.as_slice(), tail].concat() { return Err("suffix"); }
+            }
             Ok(())
         })
     }
