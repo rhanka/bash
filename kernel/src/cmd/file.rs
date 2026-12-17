@@ -147,6 +147,49 @@ BZh|bzip2 compressed data|application/x-bzip2|\
 \x7fELF|ELF executable|application/x-elf|\
 GIF|GIF image data|image/gif|\
 \x1f\x8b\x08|gzip compressed data|application/gzip|\
+OTTO\0|OpenType Font|font/otf|\
+ttcf|collection font|font/collection|\
+*\0\x01\0\0\0|TrueType Font|font/ttf|\
+wOFF|Web Open Font Format|font/woff|\
+wOF2|Web Open Font Format 2|font/woff2|\
+\xff\xd8\xff\xf7|JLS image data|image/jls|\
+\xff\x4f\xff\x51|J2C image data|image/j2c|\
+II\xbc|VND.MS PHOTO image data|image/vnd.ms-photo|\
+8BPS|Adobe Photoshop Document|image/vnd.adobe.photoshop|\
+icns|Mac OS X icon|image/icns|\
+*\0\0\x01\0|MS Windows icon resource|image/x-icon|\
+*\0\0\x02\0|X ICON image data|image/x-icon|\
+BPG\xfb|BPG image data|image/bpg|\
+FLIF|FLIF image data|image/flif|\
+gimp xcf |X XCF image data|image/x-xcf|\
+FUJIFILMCCD-RAW|X FUJIFILM RAF image data|image/x-fujifilm-raf|\
+\x06\x06\xed\xf5\xd8\x1d\x46\xe5\xbd\x31\xef\xe7\xfe\x74\xb7\x1d|Adobe InDesign|application/x-indesign|\
+\x1f|Z data|application/x-compress|\
+\x28\xb5\x2f\xfd|Zstandard compressed data|application/zstd|\
+\x04\x22\x4d\x18|LZ4 data|application/x-lz4|\
+LZIP|lzip compressed data|application/x-lzip|\
+\xed\xab\xee\xdb|RPM package|application/x-rpm|\
+MSCF|Microsoft Cabinet archive|application/vnd.ms-cab-compressed|\
+\x60\xea|ARJ data|application/x-arj|\
+Cr24|CRX data|application/x-google-chrome-extension|\
+x\x01|Apple disk image|application/x-apple-diskimage|\
+\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1|CFB data|application/x-cfb|\
+ARROW1\0\0|Apache Arrow|application/vnd.apache.arrow.file|\
+PAR1|Apache Parquet|application/vnd.apache.parquet|\
+Obj\x01|AVRO data|application/avro|\
+BLENDER|Blender|application/x-blender|\
+solid |Stereolithography CAD|model/stl|\
+glTF\x02\0\0\0|GL Transmission Format (binary)|model/gltf-binary|\
+NES\x1a|NES data|application/x-nintendo-nes-rom|\
+-----BEGIN PGP MESSAGE-----|PGP data|application/pgp-encrypted|\
+{\\rtf|RTF data|application/rtf|\
+BEGIN:VCALENDAR|iCalendar data|text/calendar|\
+BEGIN:VCARD|vCard data|text/vcard|\
+WEBVTT|VTT data|text/vtt|\
+\xd4\xc3\xb2\xa1|pcap capture file|application/vnd.tcpdump.pcap|\
+\xc5\xd0\xd3\xc6|EPS data|application/eps|\
+!deb|Debian binary package|application/x-deb|\
+!ar|Unix ar archive|application/x-unix-archive|\
 \xff\xd8\xff|JPEG image data|image/jpeg|\
 %PDF|PDF document|application/pdf|\
 \x89|PNG image data|image/png|\
@@ -311,6 +354,15 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
             b'.' => path.get(path.len().saturating_sub(key.len())..).is_some_and(|s| s.eq_ignore_ascii_case(key)),
             b'<' if key == b"<html" => markup.get(..5)?.eq_ignore_ascii_case(key),
             b'<' => markup.starts_with(key),
+            b'*' => !scan.bom && data.starts_with(rest),
+            b'w' => data.starts_with(key) && matches!(data.get(4..8), Some(b"\0\x01\0\0" | b"OTTO")),
+            0x1f if rest.is_empty() => matches!(data, [0x1f, 0x9d | 0xa0, ..]),
+            b'M' if key == b"MSCF" => data.starts_with(key) || data.starts_with(b"ISc("),
+            0xd4 => data.starts_with(key) || data.starts_with(b"\xa1\xb2\xc3\xd4"),
+            0xc5 => data.starts_with(key) || (data.starts_with(b"%!PS-Adobe-") && data.get(14..20) == Some(b" EPSF-")),
+            b'!' => scan.header_len >= 21 && data.starts_with(b"!<arch>")
+                && (rest == b"ar" || data.get(8..21) == Some(b"debian-binary")),
+            b'W' => data.starts_with(key) && matches!(data[6], 0 | 9 | 10 | 13 | 32),
             b'@' => data.starts_with(b"RIFF") && data.get(8..)?.starts_with(rest),
             b'u' => scan.tar && !data.starts_with(b"<?xml "),
             0xfd => data.starts_with(key) && data[5] == 0,
@@ -325,7 +377,7 @@ fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool
             b'A' | b'm' if rest.is_empty() => audio == tag,
             b'I' if rest.is_empty() => audio == tag || scan.skip != 0,
             b'#' => rest.first() == Some(&scan.rank),
-            _ => data.starts_with(key),
+            _ => data[0] == tag && data.starts_with(key),
         };
         if found {
             let lines = tag == b'.' && media.starts_with(b"text/");
