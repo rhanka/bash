@@ -389,3 +389,117 @@ impl Flow {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::y_format::{Csv, Scan, Scanner};
+    use crate::cmd::jq_core::{Caps, JsonMode, Meter, Next, Reader, Style, Values, Writer};
+    use crate::limits::Resolved;
+    use crate::mem::{KChunks, LimitId};
+
+    type Test<T = ()> = Result<T, &'static str>;
+
+    fn with_doc(run: impl FnOnce(&mut Doc<'_>) -> Test) -> Test {
+        crate::mem::testing::reset(1 << 30);
+        let b = Budget::root(LimitId(42), 1 << 40).map_err(|_| "budget")?;
+        let limits = Resolved::of_profile(0);
+        let mut values = Values::new_in(&b);
+        let mut csv = Csv::new(&limits);
+        let mut meter = Meter::new(Caps::of_limits(&limits), &b);
+        let Ok(Scan::Ready(options)) = Scanner::default().poll(&[], &mut meter, || false)
+            else { return Err("default options") };
+        run(&mut Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv })
+    }
+
+    fn one(input: &[u8], at: usize, depth: u64, doc: &mut Doc<'_>) -> Read<(Value, usize)> {
+        let mut flow = Flow::new(at, depth, doc.values.budget());
+        for _ in 0..input.len().saturating_mul(5) + 10 {
+            let mut spent = false;
+            if let Some(pair) = flow.poll(input, doc, || core::mem::replace(&mut spent, true))? {
+                return Ok(pair);
+            }
+        }
+        Err(MemError::Overflow.into())
+    }
+
+    // The two composite probes have one scalar per field. Supply only the block
+    // boundaries here until Y3 takes over indentation and Y7 replays the scripts.
+    fn decode(input: &[u8], doc: &mut Doc<'_>) -> Read<Value> {
+        if !input.starts_with(b"a: ") && !input.starts_with(b"x: ") {
+            return one(input, 0, 0, doc).map(|pair| pair.0);
+        }
+        let id = doc.values.try_object()?;
+        for line in input.split(|&b| b == b'\n') {
+            let (Value::Text(key), colon) = one(line, 0, 1, doc)? else { return Err(MemError::Overflow.into()) };
+            if line.get(colon) != Some(&b':') { return Err(MemError::Overflow.into()); }
+            let (v, _) = one(line, colon + 1, 1, doc)?;
+            doc.meter.member(false, doc.values.object_len(id))?;
+            doc.values.try_set(id, key, v)?;
+        }
+        Ok(Value::Object(id))
+    }
+
+    fn field(obj: Value, name: &[u8], doc: &mut Doc<'_>) -> Test<Value> {
+        let Value::Object(id) = obj else { return Err("expected fixture object") };
+        let key = doc.values.try_text(name, name.len() as u32).map_err(|_| "key")?;
+        doc.values.object_get(id, key).ok_or("missing field")
+    }
+
+    fn bytes(obj: Value, name: &[u8], doc: &mut Doc<'_>) -> Test<Vec<u8>> {
+        let Value::Text(id) = field(obj, name, doc)? else { return Err("expected fixture text") };
+        Ok(doc.values.text(id).to_vec())
+    }
+
+    fn steps(src: &[u8], doc: &mut Doc<'_>) -> Test<Vec<Value>> {
+        let mut reader = Reader::new(src, JsonMode::Single, doc.values.budget()).map_err(|_| "fixture reader")?;
+        let Ok(Next::Item(root)) = reader.next(doc.values, doc.meter) else { return Err("fixture") };
+        let Value::Array(id) = field(root, b"steps", doc)? else { return Err("expected steps") };
+        Ok(doc.values.array(id).to_vec())
+    }
+
+    fn render(value: Value, doc: &mut Doc<'_>) -> Test<Vec<u8>> {
+        let mut out = KChunks::new_in(doc.values.budget());
+        let mut writer = Writer::new(Style { compact: true, ..Style::default() }, doc.values.budget());
+        loop {
+            match writer.poll(value, doc.values, doc.meter, &mut out) {
+                Ok(Next::Item(())) => continue,
+                Ok(Next::End) => return Ok(out.chunks().flatten().copied().collect()),
+                Err(_) => return Err("compact JSON"),
+            }
+        }
+    }
+
+    fn replay(case: &[u8], snapshot: &[u8]) -> Test {
+        with_doc(|doc| {
+            let inputs = steps(case, doc)?;
+            let expected = steps(snapshot, doc)?;
+            if inputs.len() != expected.len() { return Err("step count"); }
+            for (input, snap) in inputs.into_iter().zip(expected) {
+                let src = bytes(input, b"stdin", doc)?;
+                let (status, stdout, stderr) = match decode(&src, doc) {
+                    Ok(v) => (0., render(v, doc)?, vec![]),
+                    Err(QueryFail::Parse(msg)) => (5., vec![],
+                        [b"yq: parse error: ".as_slice(), msg.as_slice(), b"\n"].concat()),
+                    Err(_) => return Err("terminal error in fixture"),
+                };
+                if field(snap, b"exitCode", doc)? != Value::Num(status) { return Err("status"); }
+                if bytes(snap, b"stdout", doc)? != stdout { return Err("stdout"); }
+                if bytes(snap, b"stderr", doc)? != stderr { return Err("stderr"); }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn recorded_scalars() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s2/03-scalars.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s2/03-scalars.snap.json"))
+    }
+
+    #[test]
+    fn recorded_flow() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s2/04-flow.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s2/04-flow.snap.json"))
+    }
+}
