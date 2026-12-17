@@ -41,3 +41,10 @@ Honor stripping, keep, verbose output, permissions and timestamp options.
 - Match verbose stderr for kept members, including stripped paths.
 - Suppress directory names on stdout extraction while retaining empty file names.
 - Exercise both changes with native frames and recheck the release and size gates.
+
+## PR 267 round 2
+- Keep the A8 boundaries above. Limit changes to this file and tar_extract.rs.
+- Match verbose directory names for new and existing targets, including -k,
+  redirection to -C, stripped names, dot components and repeated separators.
+- Check the emitted byte count before mutation and cover both review findings
+  with native tests. Compare temporary oracle probes with the native frame.
