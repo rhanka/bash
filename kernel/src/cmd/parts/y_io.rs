@@ -347,3 +347,112 @@ impl JsonWriter {
 pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
     JsonWriter::new(root, doc).poll(root, doc, out, || false).map(|_| ())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::y_format::{Csv, Format, Scan, Scanner};
+    use crate::cmd::diff::input::tests::{chk, fiber_with, TRes};
+    use crate::cmd::jq_core::{Caps, Values};
+    use crate::limits::Resolved;
+    use crate::util::bytes_in;
+
+    fn args(words: &[&[u8]], b: &Budget) -> Result<Vec<KBytes>, String> {
+        words.iter().map(|s| bytes_in(s, b).map_err(|_| "argument".into())).collect()
+    }
+
+    #[test]
+    fn json_single_root_and_flags() -> TRes {
+        let f = fiber_with(0, &[], |_| Ok(()))?;
+        let b = f.live_budget();
+        let limits = Resolved::of_profile(1);
+        let mut meter = Meter::new(Caps::of_limits(&limits), b);
+        let mut values = Values::new_in(b);
+        let mut csv = Csv::new(&limits);
+        let argv = args(&[b"-p", b"json", b"-o", b"json", b"-c", b"."], b)?;
+        let Ok(Scan::Ready(mut opt)) = Scanner::default().poll(&argv, &mut meter, || false)
+            else { return Err("JSON options".into()) };
+        chk(opt.input == Format::Json && opt.output == Format::Json, "formats")?;
+        let mut doc = Doc { options: &opt, values: &mut values, meter: &mut meter, csv: &mut csv };
+        let decode: super::super::y_format::Read = read;
+        let encode: super::super::y_format::Write = write;
+        for (src, expected) in [(br#"{"n":3}"#.as_slice(), "{\"n\":3}\n"),
+            (b"[1,2]", "[1,2]\n"), (b" ", "null\n"), (b"\"\xff\"", "\"ÿ\"\n")] {
+            let root = decode(src, &mut doc).map_err(|_| "decode")?;
+            let mut out = KChunks::new_in(b);
+            encode(root, &mut doc, &mut out).map_err(|_| "encode")?;
+            chk(out.chunks().flatten().eq(expected.as_bytes()), "compact JSON")?;
+        }
+        for (src, detail) in [(b"bad".as_slice(), "Unexpected token 'b', \"bad\" is not valid JSON"),
+            (b"{\"a\":1}\n{\"a\":2}", "Unexpected non-whitespace character after JSON at position 8 (line 2 column 1)")] {
+            let Err(QueryFail::Parse(msg)) = read(src, &mut doc) else { return Err("invalid JSON".into()) };
+            chk(msg.as_slice() == detail.as_bytes(), "parse detail")?;
+        }
+        let Value::Object(id) = read(br#"{"x":"ok"}"#, &mut doc).map_err(|_| "object")?
+            else { return Err("object root".into()) };
+        let key = values.try_text(b"x", 1).map_err(|_| "key")?;
+        let x = values.object_get(id, key).ok_or("field")?;
+        opt.flags.raw = true;
+        let mut out = KChunks::new_in(b);
+        for join in [false, true] {
+            opt.flags.join = join;
+            let mut doc = Doc { options: &opt, values: &mut values, meter: &mut meter, csv: &mut csv };
+            write(x, &mut doc, &mut out).map_err(|_| "raw")?;
+        }
+        chk(out.chunks().flatten().eq(b"ok\nok"), "raw and joined string")?;
+        let argv = args(&[b"--input-format=json", b"--output-format=yaml", b"."], b)?;
+        let Ok(Scan::Ready(opt)) = Scanner::default().poll(&argv, &mut meter, || false)
+            else { return Err("long options".into()) };
+        let mut doc = Doc { options: &opt, values: &mut values, meter: &mut meter, csv: &mut csv };
+        let Ok(Value::Array(id)) = read(b"[1,2]", &mut doc) else { return Err("array".into()) };
+        chk(opt.output == Format::Yaml && values.array(id) == [Value::Num(1.), Value::Num(2.)], "YAML handoff")?;
+        let words = b"-p -o -i -r -c -e -s -n -j -f -P -I --front-matter --compact --inplace --help";
+        let argv = args(&words.split(|&b| b == b' ').collect::<Vec<_>>(), b)?;
+        chk(matches!(Scanner::default().poll(&argv, &mut meter, || false), Ok(Scan::Help)), "help wins")
+    }
+
+    #[test]
+    fn json_resume_and_caps() -> TRes {
+        let f = fiber_with(0, &[], |_| Ok(()))?;
+        let b = f.live_budget();
+        let limits = Resolved::of_profile(1);
+        let mut caps = Caps::of_limits(&limits);
+        let mut meter = Meter::new(caps, b);
+        let mut values = Values::new_in(b);
+        let mut csv = Csv::new(&limits);
+        let Ok(Scan::Ready(mut opt)) = Scanner::default().poll(&[], &mut meter, || false)
+            else { return Err("options".into()) };
+        let src = br#"{"n":[1,{},"]:,"]}"#;
+        for indent in [0, 2, 32] {
+            opt.indent = indent;
+            let pad = " ".repeat(indent as usize);
+            let expected = "{\n{pad}\"n\": [\n{pad}{pad}1,\n{pad}{pad}{},\n{pad}{pad}\"]:,\"\n{pad}]\n}\n".replace("{pad}", &pad);
+            for extra in [0, 1] {
+                caps.output = expected.len() as u64 - extra;
+                let mut meter = Meter::new(caps, b);
+                let mut doc = Doc { options: &opt, values: &mut values, meter: &mut meter, csv: &mut csv };
+                let mut reader = JsonReader::default();
+                let mut spent = false;
+                let first = reader.poll(src, &mut doc, || core::mem::replace(&mut spent, true));
+                chk(matches!(first, Ok(None)), "reader checkpoint")?;
+                let Ok(Some(root)) = reader.poll(src, &mut doc, || false) else { return Err("resume".into()) };
+                let mut out = KChunks::new_in(b);
+                let mut writer = JsonWriter::new(root, &doc);
+                let mut complete = false;
+                for _ in 0..100 {
+                    let mut spent = false;
+                    match writer.poll(root, &mut doc, &mut out, || core::mem::replace(&mut spent, true)) {
+                        Ok(false) => continue,
+                        Ok(true) => chk(extra == 0 && out.chunks().flatten().eq(expected.as_bytes()), "indent")?,
+                        Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxOutputSize", .. })) if extra == 1 => {}
+                        _ => return Err("output cap".into()),
+                    }
+                    complete = true;
+                    break;
+                }
+                chk(complete && out.len() <= caps.output, "bounded resume")?;
+            }
+        }
+        Ok(())
+    }
+}
