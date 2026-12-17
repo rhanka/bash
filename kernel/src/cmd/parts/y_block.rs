@@ -13,6 +13,7 @@ pub(crate) struct Node {
 }
 
 impl Node {
+    /// Start with a scalar or empty container. Count each child as it is parsed.
     pub(crate) fn new(value: Value) -> Self {
         let container = matches!(value, Value::Array(_) | Value::Object(_));
         Self { value, members: 0, depth: u64::from(container) }
@@ -67,7 +68,7 @@ impl Anchors {
         match self.names.get(&name) {
             Some((_, Some(node))) => {
                 meter.depth(parents.saturating_add(node.depth))?;
-                Ok(Alias::Reuse(*node, node.members))
+                Ok(Alias(Resolution::Reuse(*node, node.members)))
             }
             // A back edge to an unfinished value has infinite expanded weight.
             Some((_, None)) => Err(QueryFail::Fail(support::build_limit(values.budget(), b"yq",
@@ -78,13 +79,15 @@ impl Anchors {
                 meter.charge(prefix.len() as u64)?;
                 let mut detail = KBytes::new_in(values.budget());
                 detail.try_extend_from_slice(prefix)?;
-                Ok(Alias::Missing(name, 0, detail))
+                Ok(Alias(Resolution::Missing(name, 0, detail)))
             }
         }
     }
 }
 
-pub(crate) enum Alias {
+pub(crate) struct Alias(Resolution);
+
+enum Resolution {
     Reuse(Node, u64),
     Missing(TextId, usize, KBytes),
 }
@@ -95,14 +98,14 @@ impl Alias {
         mut should_yield: impl FnMut() -> bool) -> Result<Option<Node>, QueryFail> {
         for _ in 0..BYTE_CHUNK {
             if should_yield() { return Ok(None); }
-            match self {
-                Self::Reuse(node, 0) => return Ok(Some(*node)),
-                Self::Reuse(_, remaining) => {
+            match &mut self.0 {
+                Resolution::Reuse(node, 0) => return Ok(Some(*node)),
+                Resolution::Reuse(_, remaining) => {
                     // Array lengths were checked on construction. Reuse adds no array slots.
                     meter.member(false, 0)?;
                     *remaining -= 1;
                 }
-                Self::Missing(name, at, detail) => {
+                Resolution::Missing(name, at, detail) => {
                     let text = values.text(*name);
                     let end = at.saturating_add(BYTE_CHUNK).min(text.len());
                     if let Some(bytes) = text.get(*at..end) {
