@@ -137,7 +137,7 @@ enum Stage {
     Globs(usize),
     Next,
     Emit,
-    Filter(Cursor, Option<Stat>),
+    Filter(usize, Option<Cursor>, Option<Stat>),
     Glob(Cursor),
     Local(KBytes),
     Copy(Entries),
@@ -161,7 +161,7 @@ pub struct Walk {
     root: usize,
     prefix: usize,
     current: Option<Candidate>,
-    ignores: Rules,
+    ignores: KVec<Rules>,
     globs: Rules,
     work: Work,
     entries_left: u64,
@@ -174,7 +174,7 @@ impl Walk {
         Self {
             stage: Stage::Globs(0), pending: None, stack: KVec::new_in(b),
             files: Paths::new(b), visited: KMap::new_in(b), root: 0, prefix: 0, current: None,
-            ignores: Rules::new(Source::Ignore, b), globs: Rules::new(Source::Glob, b),
+            ignores: KVec::new_in(b), globs: Rules::new(Source::Glob, b),
             work: Work::new(ctx.limits()),
             entries_left: ctx.limits().vals[I_TRAVERSAL_ENTRIES],
             input_left: ctx.limits().vals[I_INPUT_BYTES],
@@ -219,7 +219,9 @@ impl Walk {
         let dir = self.stack.last_mut().ok_or(Fail::Work)?;
         if !dir.children.order()? { return Ok(()); }
         let Some(Entry::Child(name, kind)) = dir.children.pop() else {
-            if self.ignores.pop_to(dir.cutoff) {
+            if self.ignores.len() > dir.cutoff {
+                if self.ignores.last_mut().ok_or(Fail::Work)?.pop_to(0) { self.ignores.pop(); }
+            } else {
                 if opts.flags.follow { self.visited.remove(&dir.id); }
                 self.stack.pop();
             }
@@ -229,7 +231,7 @@ impl Walk {
         let display = join(&dir.path.display, &name, ctx.live_budget())?;
         let read = join(&dir.path.read, &name, ctx.live_budget())?;
         if kind == Kind::File {
-            self.stage = Stage::Filter(self.ignores.start(), None);
+            self.stage = Stage::Filter(0, None, None);
         } else {
             self.pending = Some((Request::Stat, VfsAccess::stat(ctx, &read, opts.flags.follow)?));
         }
@@ -258,7 +260,7 @@ impl Walk {
             self.pending = Some((Request::List, VfsAccess::read_dir(ctx, &path.read, false)?));
         }
         self.stack.try_push(Directory {
-            path, id, cutoff: self.ignores.cutoff(), children: Paths::new(ctx.live_budget()), rules: 0,
+            path, id, cutoff: self.ignores.len(), children: Paths::new(ctx.live_budget()), rules: 0,
         })?;
         Ok(())
     }
@@ -335,7 +337,7 @@ impl Walk {
         let depth = self.stack.len().checked_sub(1).ok_or(Fail::Work)?;
         self.work.visit()?;
         ctx.charge_work(n.div_ceil(BYTE_CHUNK) as u64)?;
-        self.ignores.push(line, depth, &mut |n| ctx.charge_work(n).map_err(|_| ()))?;
+        self.ignores.last_mut().ok_or(Fail::Work)?.push(line, depth, &mut |n| ctx.charge_work(n).map_err(|_| ()))?;
         self.stage = Stage::Lines(data, pos + line.len() as u64 + 1);
         Ok(())
     }
@@ -354,7 +356,7 @@ impl Walk {
                 {
                     self.pending = Some((Request::Resolve(info), VfsAccess::real_path(ctx, path)?));
                 } else {
-                    self.stage = Stage::Filter(self.ignores.start(), Some(info));
+                    self.stage = Stage::Filter(0, None, Some(info));
                 }
             }
             (Request::Resolve(info), Ok(VfsReply::Path(path))) => {
@@ -364,12 +366,14 @@ impl Walk {
                     // The local mount point's metadata does not describe the host object.
                     self.pending = Some((Request::Stat, VfsAccess::stat(ctx, &path, true)?));
                 } else {
-                    self.stage = Stage::Filter(self.ignores.start(), Some(info));
+                    self.stage = Stage::Filter(0, None, Some(info));
                 }
             }
             (Request::List, Ok(VfsReply::Entries(list))) => self.stage = Stage::Copy(list),
             (Request::Ignore, Ok(VfsReply::Bytes(data))) => {
                 self.input_left = self.input_left.checked_sub(data.len()).ok_or(Fail::Input)?;
+                // Negation can undo an exclusion only within the same ignore file.
+                self.ignores.try_push(Rules::new(Source::Ignore, ctx.live_budget()))?;
                 self.stage = Stage::Lines(data, 0);
             }
             (Request::Ignore, _) => self.stage = Stage::Load,
@@ -378,20 +382,19 @@ impl Walk {
         Ok(())
     }
 
-    fn filter(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, mut cursor: Cursor,
-              info: Option<Stat>) -> Result<(), Fail> {
+    fn filter(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, index: usize,
+              cursor: Option<Cursor>, info: Option<Stat>) -> Result<(), Fail> {
         let path = self.current.as_ref().ok_or(Fail::Work)?;
         let dir = info.filter(|s| s.kind == Kind::Dir);
-        if !path.explicit {
+        if let Some(rules) = self.ignores.get(index) {
             let relative = path.display.get(self.prefix..).ok_or(Fail::Work)?;
-            match self.ignores.poll(ctx, &mut cursor, relative, dir.is_some(), &mut self.work)? {
-                Poll::Pending => {
-                    self.stage = Stage::Filter(cursor, info);
-                    return Ok(());
-                }
-                Poll::Ready(Some(false)) => return Ok(()),
-                _ => {}
+            let mut cursor = cursor.unwrap_or_else(|| rules.start());
+            match rules.poll(ctx, &mut cursor, relative, dir.is_some(), &mut self.work)? {
+                Poll::Pending => self.stage = Stage::Filter(index, Some(cursor), info),
+                Poll::Ready(Some(false)) => {}
+                Poll::Ready(_) => self.stage = Stage::Filter(index + 1, None, info),
             }
+            return Ok(());
         }
         if let Some(stat) = dir {
             return self.enter(ctx, opts, stat);
@@ -451,7 +454,7 @@ impl Walk {
                 }
                 Stage::Load => self.load(ctx)?,
                 Stage::Lines(data, pos) => self.line(ctx, data, pos)?,
-                Stage::Filter(cursor, stat) => self.filter(ctx, opts, cursor, stat)?,
+                Stage::Filter(i, cursor, stat) => self.filter(ctx, opts, i, cursor, stat)?,
                 Stage::Glob(mut cursor) => {
                     let file = self.current.as_ref().ok_or(Fail::Work)?;
                     let start = if file.explicit { 0 } else { self.prefix };
@@ -619,8 +622,8 @@ mod tests {
             Ok(())
         };
         finish(probe("-L -t ts", &[], tree, true)?, b"alias.ts=/src/sub/t.js\nz.ts=/src/z.ts\n")?;
-        finish(probe("-L -T ts", &[], tree, false)?, b"nul\nsub/t.js\nwords\n")?;
-        finish(probe("-g !*.ts", &[], tree, false)?, b"nul\nsub/t.js\nwords\n")?;
+        finish(probe("-L -T ts", &[], tree, false)?, b"nul\nwords\n")?;
+        finish(probe("-g !*.ts", &[], tree, false)?, b"nul\nwords\n")?;
         finish(probe("missing - sub/ ./a.js /src/nul", &[], tree, true)?,
                b"./a.js=/src/a.js\n/src/nul=/src/nul\nsub/t.js=/src/sub/t.js\n")?;
         finish(probe("-L sub", &[], tree, false)?, b"sub/back/alias.ts\nsub/back/nul\nsub/back/words\nsub/t.js\n")?;
