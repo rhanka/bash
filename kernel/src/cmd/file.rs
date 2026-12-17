@@ -96,19 +96,24 @@ impl Frame {
                     self.remaining = self.remaining.saturating_sub(len);
                     self.scan.push(data);
                     if !eof { continue; }
-                    let found = identify(&self.scan, path, self.mime);
-                    if self.scan.has_cr && !self.mime && !matches!(found, Some((_, false))) {
-                        suffix = if self.scan.crlf { b", with CRLF line terminators" } else { b", with CR line terminators" };
-                    }
-                    if self.scan.empty {
-                        if self.mime { b"inode/x-empty" } else { b"empty" }
-                    } else if let Some((kind, _)) = found {
-                        kind
-                    } else if self.mime {
-                        if self.scan.unicode { b"text/plain; charset=utf-8" } else { b"text/plain" }
+                    let scan = &self.scan;
+                    let (kind, lines): (&[u8], bool) = if scan.empty {
+                        (if self.mime { b"inode/x-empty" } else { b"empty" }, false)
+                    } else if let Some(found) = identify(scan, path, self.mime) {
+                        found
                     } else {
-                        if self.scan.unicode { b"UTF-8 Unicode text" } else { b"ASCII text" }
+                        let plain: &[u8] = match (self.mime, scan.unicode) {
+                            (true, true) => b"text/plain; charset=utf-8",
+                            (true, false) => b"text/plain",
+                            (false, true) => b"UTF-8 Unicode text",
+                            (false, false) => b"ASCII text",
+                        };
+                        (plain, true)
+                    };
+                    if lines && scan.has_cr && !self.mime {
+                        suffix = if scan.crlf { b", with CRLF line terminators" } else { b", with CR line terminators" };
                     }
+                    kind
                 }
                 Err(Code::TooLarge) => return Err(support::limit(ctx, "file", "aggregate input size",
                     ctx.limits().vals[I_INPUT_BYTES], true, "maxInputBytes")),
