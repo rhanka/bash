@@ -16,25 +16,24 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
     while let Some(arg) = args.get(i) {
         let w = arg.as_slice();
         i += 1;
-        let (kind, value) = match w {
-            b"-a" | b"--all" => continue,
-            [b'-', k @ (b'n' | b'e' | b't')] => {
+        let [b'-', flag, tail @ ..] = w else {
+            // Compact operands in place without duplicating argument bytes.
+            if let Some([dst, .., src]) = args.get_mut(files..i) { core::mem::swap(dst, src); }
+            files += 1;
+            continue;
+        };
+        if matches!(w, b"-a" | b"--all") { continue; }
+        let (kind, value) = match flag {
+            b'n' | b'e' | b't' if tail.is_empty() => {
                 let Some(next) = args.get(i) else { return support::unknown_option(ctx, CMD, w) };
                 i += 1;
-                (*k, next.as_slice())
+                (*flag, next.as_slice())
             }
-            [b'-', k @ (b'e' | b't'), v @ ..] if v.len() == 1 => (*k, v),
-            [b'-', _, ..] => {
-                let tail = w.get(1..).unwrap_or_default();
-                let digits = tail.strip_prefix(b"n").unwrap_or(tail);
-                if !digits.iter().all(u8::is_ascii_digit) { return support::unknown_option(ctx, CMD, w); }
-                (b'n', digits)
+            b'e' | b't' if tail.len() == 1 => (*flag, tail),
+            b'n' | b'0'..=b'9' if tail.iter().all(u8::is_ascii_digit) => {
+                (b'n', if *flag == b'n' { tail } else { w.get(1..).unwrap_or_default() })
             }
-            _ => {
-                if let Some([dst, .., src]) = args.get_mut(files..i) { core::mem::swap(dst, src); }
-                files += 1;
-                continue;
-            }
+            _ => return support::unknown_option(ctx, CMD, w),
         };
         let invalid: &[u8] = match kind {
             b'n' => match support::parse_js_int(value) {
@@ -78,20 +77,20 @@ impl CmdFrame for Frame {
     }
 }
 
-// Decimal uses the shared formatter. Octal and hex use three or four bits per digit.
+// Reserve 22 octal digits and the trailing space. Short fields include leading spaces.
 fn offset(mut n: u64, radix: u8, buf: &mut [u8; 23]) -> &[u8] {
     if radix == 0 { return b""; }
     let mut i = 22;
     if radix == 10 {
-        let mut dec = [0; 20];
-        let digits = support::fmt_u64(n, &mut dec);
-        i -= digits.len();
-        for (dst, byte) in buf.iter_mut().skip(i).zip(digits) { *dst = *byte; }
+        let [_, _, digits @ .., _] = buf;
+        i -= support::fmt_u64(n, digits).len();
     } else {
-        loop {
+        // Radix codes 3 and 4 are the bits per octal or hexadecimal digit.
+        let mask = (1u64 << radix) - 1;
+        for slot in buf.iter_mut().rev().skip(1) {
+            let d = (n & mask) as u8;
+            *slot = d + if d < 10 { b'0' } else { b'a' - 10 };
             i -= 1;
-            let d = (n & ((1 << radix) - 1)) as u8;
-            if let Some(b) = buf.get_mut(i) { *b = if d < 10 { b'0' + d } else { b'a' + (d - 10) }; }
             n >>= radix;
             if n == 0 { break; }
         }
@@ -107,8 +106,10 @@ impl Frame {
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
             let data = &input.data;
+            let at = if self.copying { self.start } else { self.pos };
+            let limit = if self.copying { (self.pos - self.start).min(BYTE_CHUNK as u64) as usize } else { BYTE_CHUNK };
+            let count = data.read_at(at, buf.get_mut(..limit).unwrap_or_default());
             if self.copying {
-                let count = data.read_at(self.start, &mut buf).min((self.pos - self.start) as usize);
                 self.out.try_append(buf.get(..count).unwrap_or_default())?;
                 self.start += count as u64;
                 if self.start < self.pos { continue; }
@@ -116,13 +117,12 @@ impl Frame {
                 self.copying = false;
                 self.pos += 1;
                 self.start = self.pos;
-            } else if self.pos > data.len() {
+            } else if count == 0 && self.start == self.pos {
                 self.file += 1;
                 self.pos = 0;
                 self.start = 0;
             } else {
                 // A zero terminator at EOF also closes a run ending on a chunk boundary.
-                let count = data.read_at(self.pos, &mut buf);
                 if let Some(end) = buf.get_mut(count) { *end = 0; }
                 for &b in buf.iter().take(count + 1) {
                     if !matches!(b, b'\t' | 32..=126) {
