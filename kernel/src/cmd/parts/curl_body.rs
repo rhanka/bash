@@ -109,3 +109,102 @@ fn encode(raw: &[u8], query: bool, buf: &mut [u8]) -> Result<usize, Fail> {
     }
     Ok(n)
 }
+
+#[derive(Clone, Copy)]
+enum Mode { Copy, Strip, Encode, Cookie, Form }
+
+struct Transfer {
+    loc: Value,
+    file: Option<KChunks>,
+    offset: u64,
+    mode: Mode,
+    query: bool,
+}
+
+pub struct Body {
+    pub request: Request,
+    pub jar: Option<Value>,
+    action: usize,
+    output: usize,
+    url_pos: usize,
+    fragment: bool,
+    separator: u8,
+    fields: bool,
+    boundary: KBytes,
+    read: u64,
+    access: Option<VfsAccess>,
+    transfer: Option<Transfer>,
+}
+
+impl Body {
+    pub fn new(ctx: &mut CmdCtx<'_>, opts: &Options) -> Result<Self, Fail> {
+        Ok(Self {
+            request: Request::new(ctx, opts)?, jar: None, action: 0, output: 0,
+            url_pos: 0, fragment: false, separator: b'?', fields: false,
+            boundary: KBytes::new_in(ctx.live_budget()), read: 0, access: None, transfer: None,
+        })
+    }
+
+    // Copy the original fragment after all query fields.
+    fn url_step(&mut self, ctx: &CmdCtx<'_>, opts: &Options) -> Result<(), Fail> {
+        let tail = opts.url.get(self.url_pos..).ok_or(Fail::Arguments)?;
+        let mut part = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+        if !self.fragment {
+            if let Some(i) = part.iter().position(|&c| c == b'#') {
+                self.fragment = true;
+                part = part.get(..i).ok_or(Fail::Work)?;
+            }
+            if part.contains(&b'?') { self.separator = b'&'; }
+        }
+        self.request.emit(ctx, true, part)?;
+        self.url_pos += part.len();
+        Ok(())
+    }
+
+    fn form(&mut self, ctx: &CmdCtx<'_>, name: &[u8], file: Option<&[u8]>) -> Result<(), Fail> {
+        if self.boundary.is_empty() {
+            self.boundary.try_extend_from_slice(b"----curl-")?;
+            self.boundary.try_extend_from_slice(support::fmt_u64(ctx.next_random(), &mut [0; 20]))?;
+        }
+        let req = &mut self.request;
+        req.emit(ctx, false, b"--")?;
+        req.emit(ctx, false, &self.boundary)?;
+        req.emit(ctx, false, b"\r\nContent-Disposition: form-data; name=\"")?;
+        quoted(req, ctx, name)?;
+        if let Some(path) = file {
+            req.emit(ctx, false, b"\"; filename=\"")?;
+            quoted(req, ctx, path.rsplit(|&c| c == b'/').next().ok_or(Fail::Arguments)?)?;
+            req.emit(ctx, false, b"\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+        } else {
+            req.emit(ctx, false, b"\"\r\n\r\n")
+        }
+    }
+
+    fn finish(&mut self, ctx: &CmdCtx<'_>, opts: &Options) -> Result<(), Fail> {
+        let req = &mut self.request;
+        let value = if !self.boundary.is_empty() {
+            req.emit(ctx, false, b"--")?;
+            req.emit(ctx, false, &self.boundary)?;
+            req.emit(ctx, false, b"--\r\n")?;
+            let mut value = bytes_in(b"multipart/form-data; boundary=", ctx.live_budget())?;
+            value.try_extend_from_slice(&self.boundary)?;
+            value
+        } else if self.fields && !opts.get {
+            bytes_in(b"application/x-www-form-urlencoded", ctx.live_budget())?
+        } else { return Ok(()) };
+        if !req.explicit_type { req.header(ctx, b"Content-Type", value)?; }
+        Ok(())
+    }
+}
+
+// Quote field metadata without introducing extra MIME headers.
+fn quoted(req: &mut Request, ctx: &CmdCtx<'_>, mut raw: &[u8]) -> Result<(), Fail> {
+    while let Some(i) = raw.iter().position(|c| matches!(c, b'"' | b'\n' | b'\r')) {
+        let (left, right) = raw.split_at_checked(i).ok_or(Fail::Work)?;
+        req.emit(ctx, false, left)?;
+        let (&byte, rest) = right.split_first().ok_or(Fail::Work)?;
+        req.emit(ctx, false, &[b'%', hex(byte >> 4), hex(byte & 15)])?;
+        raw = rest;
+    }
+    req.emit(ctx, false, raw)
+}
