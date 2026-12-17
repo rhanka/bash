@@ -36,6 +36,8 @@ enum Task {
     Element(Name, Value, usize, usize),
     Attributes(Fields, usize, usize, bool),
     Children(Fields, usize, usize),
+    CheckAttribute(ArrayId, usize, usize),
+    Nulls(ArrayId, Name, usize, usize, usize),
     Items(ArrayId, Option<Name>, usize, usize, usize),
     Bytes(&'static [u8]),
     Indent(usize),
@@ -116,8 +118,33 @@ impl XmlWriter {
             Attributes(fields, level, depth, pi) => self.fields(fields, level, depth, pi, doc),
             Children(mut fields, level, depth) => {
                 if let Some((key, value)) = fields.next(doc) {
+                    let inline = fields.content == Some(key);
                     self.push(Children(fields, level, depth))?;
+                    if inline { return self.push(Scalar(value)); }
                     self.child(Name::Key(key), value, level, depth, doc)?;
+                }
+                Ok(())
+            }
+            // Attribute arrays still undergo primitive conversion before becoming children.
+            CheckAttribute(id, i, depth) => {
+                if let Some(&value) = doc.values.array(id).get(i) {
+                    self.push(CheckAttribute(id, i + 1, depth))?;
+                    match value {
+                        Value::Array(inner) => {
+                            doc.meter.depth(depth as u64 + 1)?;
+                            self.push(CheckAttribute(inner, 0, depth + 1))?;
+                        }
+                        Value::Object(_) => self.push(Scalar(value))?,
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }
+            // Repeated elements group self-closing tags first. Keep both passes resumable.
+            Nulls(id, name, i, level, depth) => {
+                if let Some(&value) = doc.values.array(id).get(i) {
+                    self.push(Nulls(id, name, i + 1, level, depth))?;
+                    if value == Value::Null { self.push(Element(name, value, level, depth))?; }
                 }
                 Ok(())
             }
@@ -125,7 +152,7 @@ impl XmlWriter {
                 if let Some(&value) = doc.values.array(id).get(i) {
                     self.push(Items(id, name, i + 1, level, depth))?;
                     if let Some(key) = name {
-                        self.push(Element(key, value, level, depth))?;
+                        if value != Value::Null { self.push(Element(key, value, level, depth))?; }
                     } else {
                         self.child(Name::Index(i), value, level, depth, doc)?;
                     }
@@ -145,6 +172,8 @@ impl XmlWriter {
             Scalar(Value::Text(id)) => self.text(id, 0, true, doc, out),
             Scalar(Value::Bool(b)) => put(out, doc.meter, if b { b"true" } else { b"false" }),
             Scalar(Value::Num(n)) => number(n, out, doc.meter, &mut self.number),
+            Scalar(Value::Null) => put(out, doc.meter, b"null"),
+            Scalar(Value::Array(_)) => error(doc, b"t.replace is not a function"),
             Scalar(_) => error(doc, b"Cannot convert object to primitive value"),
         }
     }
@@ -157,7 +186,7 @@ struct Fields {
     keys: KVec<TextId>,
     at: usize,
     kept: usize,
-    content: Option<Value>,
+    content: Option<TextId>,
     compared: usize,
     attribute: bool,
     inline: bool,
@@ -166,6 +195,7 @@ struct Fields {
 enum Field {
     More,
     Attribute(TextId, Value),
+    CheckAttribute(ArrayId),
     Done,
 }
 
@@ -184,7 +214,7 @@ impl Fields {
         Some((key, doc.values.object_get(self.id, key)?))
     }
 
-    fn scan(&mut self, doc: &mut Doc<'_>) -> Result<Field> {
+    fn scan(&mut self, element: bool, doc: &mut Doc<'_>) -> Result<Field> {
         let Some(&key) = self.keys.as_slice().get(self.at) else {
             self.keys.truncate(self.kept);
             self.at = 0;
@@ -216,19 +246,24 @@ impl Fields {
         let value = doc.values.object_get(self.id, key).ok_or(MemError::Overflow)?;
         match value {
             Value::Array(id) if doc.values.array(id).is_empty() => return Ok(Field::More),
-            Value::Array(_) if self.inline => error(doc, b"t.replace is not a function")?,
-            Value::Array(_) => {}
-            Value::Null if self.attribute => return Ok(Field::More),
-            Value::Null => {}
-            _ if self.attribute => return Ok(Field::Attribute(key, value)),
+            // A sole content key inside an element is coerced to text. Count original
+            // keys here, including attributes and empty arrays removed by this pass.
             _ if self.inline => {
-                self.content = Some(value);
-                return Ok(Field::More);
+                if (element && self.keys.len() == 1) || matches!(value, Value::Text(_) | Value::Bool(_) | Value::Num(_)) {
+                    self.content = Some(key);
+                }
             }
+            Value::Array(_) => {}
+            Value::Object(_) if !element => {}
+            Value::Null if self.attribute => return Ok(Field::More),
+            _ if self.attribute => return Ok(Field::Attribute(key, value)),
             _ => {}
         }
         *self.keys.as_mut_slice().get_mut(self.kept).ok_or(MemError::Overflow)? = key;
         self.kept += 1;
+        if element && self.attribute && !self.inline {
+            if let Value::Array(id) = value { return Ok(Field::CheckAttribute(id)); }
+        }
         Ok(Field::More)
     }
 }
@@ -258,7 +293,8 @@ impl XmlWriter {
     fn child(&mut self, name: Name, value: Value, level: usize, depth: usize, doc: &Doc<'_>) -> Result {
         if let Value::Array(id) = value {
             doc.meter.depth(depth as u64 + 1)?;
-            self.push(Task::Items(id, Some(name), 0, level, depth + 1))
+            self.push(Task::Items(id, Some(name), 0, level, depth + 1))?;
+            self.push(Task::Nulls(id, name, 0, level, depth + 1))
         } else {
             self.push(Task::Element(name, value, level, depth))
         }
@@ -300,8 +336,13 @@ impl XmlWriter {
 
     fn fields(&mut self, mut fields: Fields, level: usize, depth: usize, pi: bool, doc: &mut Doc<'_>) -> Result {
         use Task::*;
-        match fields.scan(doc)? {
+        match fields.scan(level != 0, doc)? {
             Field::More => self.push(Attributes(fields, level, depth, pi)),
+            Field::CheckAttribute(id) => {
+                doc.meter.depth(depth as u64 + 1)?;
+                self.push(Attributes(fields, level, depth, pi))?;
+                self.push(CheckAttribute(id, 0, depth + 1))
+            }
             Field::Attribute(key, value) => {
                 self.push(Attributes(fields, level, depth, pi))?;
                 if level == 0 { return Ok(()); }
@@ -309,10 +350,9 @@ impl XmlWriter {
             }
             Field::Done if pi => self.push(Bytes(b"?>")),
             Field::Done => {
-                let block = fields.kept != 0;
+                let block = fields.kept > usize::from(fields.content.is_some());
                 if block { self.indent(level.saturating_sub(1), doc)?; }
-                if let Some(value) = fields.content { self.push(Scalar(value))?; }
-                if block { self.push(Children(fields, level, depth))?; }
+                if fields.kept != 0 { self.push(Children(fields, level, depth))?; }
                 if level != 0 {
                     self.push(Bytes(if block && !doc.options.flags.compact { b">\n" } else { b">" }))?;
                 }
@@ -447,8 +487,8 @@ mod tests {
     fn resume_attributes_and_text() -> Test {
         setup(|doc, _| {
             let pad = "é".repeat(BYTE_CHUNK * 4);
-            let input = [r#"{"r":{"z":[null,{}],"+@id":""#, &pad, r#"&\"","+content":"<>'"}}"#].concat();
-            let expected = ["<r id=\"", &pad, "&amp;&quot;\">\n  <z/>\n  <z></z>\n&lt;&gt;&apos;</r>\n\n"].concat();
+            let input = [r#"{"r":{"+content":"<>'","z":[null,{}],"+@id":""#, &pad, r#"&\""}}"#].concat();
+            let expected = ["<r id=\"", &pad, "&amp;&quot;\">\n&lt;&gt;&apos;  <z/>\n  <z></z>\n</r>\n\n"].concat();
             let root = decode(input.as_bytes(), doc)?;
             let mut writer = XmlWriter::new(root, doc.values.budget());
             let mut out = KChunks::new_in(doc.values.budget());
