@@ -404,6 +404,8 @@ impl Encoder {
     }
 
     pub fn into_output(self) -> Option<KBytes> {
+        // Release the search window once for both completed and abandoned members.
+        drop(self.matcher);
         if matches!(self.stage, Stage::Done) {
             self.out.finish().ok()
         } else {

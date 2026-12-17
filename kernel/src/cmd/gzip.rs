@@ -5,6 +5,7 @@ use super::{VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{io, BYTE_CHUNK};
 use crate::fs::{Code, Kind};
 use crate::{inflate, limits};
+use core::mem::ManuallyDrop;
 
 pub const SPEC: &[CommandSpec] = &[
     CommandSpec { name: "gzip", kind: CommandKind::Standard,
@@ -50,7 +51,9 @@ struct Gzip {
     phase: Phase,
     chunks: KChunks,
     input: KBytes,
-    codec: Option<Codec>,
+    // Each operand takes its codec on success or in finish. Frame::release
+    // handles failures and cancellation before another operand can start.
+    codec: ManuallyDrop<Option<Codec>>,
     output: KBytes,
     written: usize,
     report: Report,
@@ -63,7 +66,7 @@ struct Gzip {
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<CmdPoll, Fail> {
     let b = ctx.live_budget();
-    let mut frame = KBox::try_new_in(Gzip {
+    let state = Gzip {
         cursor: KBytes::new_in(b),
         stack: KVec::new_in(b), visits: 0, work: 0,
         input_left: ctx.limits().vals[limits::I_INPUT_BYTES],
@@ -72,11 +75,14 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, dialect: Dialect) -> Result<C
         next: 0, status: 0, path: KBytes::new_in(b), pending: None,
         file: FileOutput::new(b),
         args, opts: Options::new(dialect, b), phase: Phase::Parse,
-        chunks: KChunks::new_in(b), input: KBytes::new_in(b), codec: None,
+        chunks: KChunks::new_in(b), input: KBytes::new_in(b), codec: ManuallyDrop::new(None),
         output: KBytes::new_in(b), written: 0, report: Report::default(), cap: limits::I_OUTPUT_SIZE,
-    }, b).map_err(|(_, e)| e)?;
+    };
+    let frame = KBox::try_new_in(Frame(ManuallyDrop::new(state)), b)
+        .map_err(|(mut frame, e)| { frame.release(); e })?;
+    let mut frame = dyn_frame(frame);
     let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) { ctx.suspend(dyn_frame(frame)); }
+    if !matches!(poll, CmdPoll::Done(_)) { ctx.suspend(frame); }
     Ok(poll)
 }
 
@@ -135,9 +141,18 @@ impl Gzip {
             Codec::Encode(deflate::Encoder::new(b, self.opts.level, max)
                 .map_err(|e| encode_error(e, self.cap))?)
         };
-        self.codec = Some(codec);
+        self.codec = ManuallyDrop::new(Some(codec));
         self.phase = Phase::Code;
         Ok(())
+    }
+
+    // Unfinished codecs discard their staged bytes on error or cancellation.
+    #[inline(never)]
+    fn take_output(&mut self) -> Option<KBytes> {
+        match self.codec.take()? {
+            Codec::Encode(e) => e.into_output(),
+            Codec::Decode(d) => d.into_output(),
+        }
     }
 
     #[inline(never)]
@@ -164,10 +179,7 @@ impl Gzip {
         };
         ctx.charge_work(BYTE_CHUNK as u64 - fuel)?;
         if result? {
-            self.output = match self.codec.take().ok_or(Fail::Output)? {
-                Codec::Encode(e) => e.into_output(),
-                Codec::Decode(d) => d.into_output(),
-            }.ok_or(Fail::Output)?;
+            self.output = self.take_output().ok_or(Fail::Output)?;
             let left = if self.opts.decompress { &mut self.plain_left } else { &mut self.packed_left };
             *left = left.saturating_sub(self.output.len() as u64);
             self.phase = if self.opts.writes_data() && !self.opts.to_stdout(self.path.as_slice() == b"-") {
@@ -250,7 +262,7 @@ impl Gzip {
         ctx.charge_work(1)?;
         if let Err(e) = result {
             if e == Code::NoSpace { return Err(MemError::Ceiling.into()); }
-            self.stack.pop();
+            self.pop_dir();
             self.phase = Phase::File(e);
         } else if let Some((key, after, kind)) = next {
             self.cursor = key?;
@@ -268,11 +280,16 @@ impl Gzip {
         Ok(())
     }
 
+    #[inline(never)]
+    fn pop_dir(&mut self) {
+        self.stack.pop();
+    }
+
     fn child(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let dir = self.stack.last_mut().ok_or(Fail::Input)?;
         self.path.truncate(dir.prefix);
         let Some((name, kind)) = dir.children.get(dir.next) else {
-            self.stack.pop();
+            self.pop_dir();
             return Ok(());
         };
         dir.next += 1;
@@ -364,21 +381,55 @@ impl Gzip {
         Ok(poll)
     }
 
+    #[inline(never)]
+    fn reset_file(&mut self, b: &crate::mem::Budget) {
+        self.file = FileOutput::new(b);
+    }
+
     fn finish(&mut self, status: i32, ctx: &CmdCtx<'_>) {
         self.status |= status;
-        self.file = FileOutput::new(ctx.live_budget());
+        self.reset_file(ctx.live_budget());
         self.chunks.clear();
         self.input.clear();
         self.output.clear();
-        self.codec = None;
+        drop(self.take_output());
         self.written = 0;
         self.report = Report::default();
         self.phase = Phase::Next;
     }
 }
 
-impl CmdFrame for Gzip {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+// Share one release path for startup failure, terminal polls and fibre
+// cancellation, as in od. Return every buffer and its live budget handle.
+struct Frame(ManuallyDrop<Gzip>);
+
+impl CmdFrame for Frame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let poll = self.0.drive(ctx, outcome);
+        if matches!(poll, Ok(CmdPoll::Done(_)) | Err(_)) { self.release(); }
+        poll
+    }
+
+    #[inline(never)]
+    fn release(&mut self) {
+        let f = &mut *self.0;
+        let idle = crate::mem::headroom();
+        f.cursor.release();
+        f.stack.release();
+        f.path.release();
+        f.pending = None;
+        f.reset_file(&idle);
+        f.args.release();
+        f.opts = Options::new(f.opts.dialect, &idle);
+        f.chunks.release();
+        f.input.release();
+        drop(f.take_output());
+        f.output.release();
+    }
+}
+
+impl Gzip {
+    fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             match self.phase {
                 Phase::Parse => {
