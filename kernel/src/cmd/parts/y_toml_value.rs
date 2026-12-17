@@ -88,7 +88,11 @@ fn literal(src: &[u8]) -> Option<(Value, usize)> {
 fn local_date(src: &[u8]) -> bool {
     let Some(day) = src.get(..10) else { return false };
     day.get(4) == Some(&b'-') && day.get(7) == Some(&b'-') && boundary(src.get(10))
-        && support::date_parse::parse_date_ms(day, 0).is_some()
+        && support::date_parse::parse_date_ms(day, 0).is_some_and(|ms| {
+            // The date command permits day rollover. A TOML local date must exist.
+            let d = crate::format::civil_from_timestamp(ms / 1000, 0).day;
+            day.get(8..) == Some(&[b'0' + d / 10, b'0' + d % 10])
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -279,7 +283,7 @@ impl Scanner {
                 return Ok(Mode::Start);
             }
             b'.' => {
-                self.depth += 1;
+                self.depth = self.depth.checked_add(1).ok_or(MemError::Overflow)?;
                 doc.meter.depth(self.depth)?;
                 let child = match prev {
                     None => {
@@ -318,7 +322,7 @@ impl Scanner {
             }
             _ if key => Ok(Mode::Bare),
             Some(b'[' | b'{') => {
-                self.depth += 1;
+                self.depth = self.depth.checked_add(1).ok_or(MemError::Overflow)?;
                 doc.meter.depth(self.depth)?;
                 self.pos += 1;
                 if src.first() == Some(&b'[') {
@@ -331,7 +335,7 @@ impl Scanner {
                 }
             }
             _ if local_date(src) => {
-                doc.meter.depth(self.depth + 1)?;
+                doc.meter.depth(self.depth.checked_add(1).ok_or(MemError::Overflow)?)?;
                 self.pos += 10;
                 self.finish(Value::Object(doc.values.try_object()?), doc)
             }
@@ -605,6 +609,95 @@ mod tests {
                 }
             }
             Ok(())
+        })
+    }
+
+    #[test]
+    fn nested_values_and_escapes() -> Test {
+        run(|doc| {
+            let src = b"v= [ # skip\n{'a.b' = [0o17,0b1_1,-2.5e+1],a.b = true,a.c = false},\
+                \"\"\"\r\nhi\\  \r\n   #\\t\\u03bb\\U0001F603\"\"\", '''\nraw\\n'''', +1_0.0_5,] # end";
+            let (root, end) = value_at(src, 2, doc).map_err(|_| "nested")?;
+            if src.get(end..) != Some(b" # end") { return Err("end byte"); }
+            if json(root, doc)? != "[{\"a.b\":[15,3,-25],\"a\":{\"b\":true,\"c\":false}},\
+                \"hi#\\tλ😃\",\"raw\\\\n'\",10.05]\n".as_bytes() { return Err("decoded values"); }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn malformed_inputs() -> Test {
+        run(|doc| {
+            for src in [b"".as_slice(), b"[,", b"[1,,2]", b"{a=1,a=2}", b"{a=1,a.b=2}",
+                b"{a={},a.b=0}", b"{a=2,}", b"0_2", b"01", b"-0x2", b"0o8", b"0b_1",
+                b"2023-02-29", b"0x", b"1__2", b"1_", b"1._0", b"1e_5", b"+.5", b"3.", b"4e+", b"falsey",
+                b"'abc", b"'\0'", b"'\xff'", b"\"\\q\"", b"\"\\uD800\"", b"\"\\U00110000\""] {
+                if !matches!(value_at(src, 0, doc), Err(QueryFail::Parse(_))) {
+                    return Err("invalid token accepted");
+                }
+            }
+            let mut scan = Scanner::new(2, 0, doc.values.budget());
+            if !matches!(scan.poll(b"x=[0, bad]", doc, || false), Ok(Scan::Invalid(6, INVALID))) {
+                return Err("nested byte offset");
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn pause_resume_and_cancel() -> Test {
+        run(|doc| {
+            let src = b"[# a long comment crossing the poll boundary\n\
+                \"abcdefghijklmnopqrstuvwxyz\",1.00000000000000000000000]";
+            let mut scan = Scanner::new(0, 0, doc.values.budget());
+            if !matches!(scan.poll(src, doc, || true), Ok(Scan::Yield)) || scan.pos != 0 {
+                return Err("no fuel");
+            }
+            let mut spent = false;
+            if !matches!(scan.poll(src, doc, || core::mem::replace(&mut spent, true)), Ok(Scan::Yield))
+                || scan.pos == 0 || scan.pos >= src.len() { return Err("first poll"); }
+            let pos = scan.pos;
+            if !matches!(scan.poll(src, doc, || true), Ok(Scan::Yield)) || scan.pos != pos {
+                return Err("interrupted scan advanced");
+            }
+            for tick in 0..32 {
+                let mut spent = false;
+                match scan.poll(src, doc, || core::mem::replace(&mut spent, true)) {
+                    Ok(Scan::Yield) => {}
+                    Ok(Scan::Ready(v, end)) if end == src.len() && tick > 2
+                        && json(v, doc)? == b"[\"abcdefghijklmnopqrstuvwxyz\",1]\n" => return Ok(()),
+                    _ => return Err("resume"),
+                }
+            }
+            Err("stalled")
+        })
+    }
+
+    #[test]
+    fn charged_limits() -> Test {
+        use crate::fiber::Fail;
+        run(|doc| {
+            let caps = Caps::of_limits(&Resolved::of_profile(0));
+            for (src, exact, low, name) in [
+                (b"[[[]]]".as_slice(), Caps { depth: 3, ..caps }, Caps { depth: 2, ..caps }, "maxQueryDepth"),
+                (b"{a.b=1}", Caps { elements: 2, ..caps }, Caps { elements: 1, ..caps }, "maxQueryElements"),
+                (b"[1,2]", Caps { array: 2, ..caps }, Caps { array: 1, ..caps }, "maxArrayElements"),
+                (b"\"\\U0001f603\"", Caps { string: 2, ..caps }, Caps { string: 1, ..caps }, "maxStringLength"),
+                (b"true", Caps { work: 1, ..caps }, Caps { work: 0, ..caps }, "maxWorkUnits"),
+            ] {
+                *doc.meter = Meter::new(exact, doc.values.budget());
+                value_at(src, 0, doc).map_err(|_| "at cap")?;
+                *doc.meter = Meter::new(low, doc.values.budget());
+                if !matches!(value_at(src, 0, doc),
+                    Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name) {
+                    return Err("wrong limit");
+                }
+            }
+            *doc.meter = Meter::new(Caps { depth: 8, ..caps }, doc.values.budget());
+            match value_at(&[b'['; 8192], 0, doc) {
+                Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. })) => Ok(()),
+                _ => Err("deep array"),
+            }
         })
     }
 }
