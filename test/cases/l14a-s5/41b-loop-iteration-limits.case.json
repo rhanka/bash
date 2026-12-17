@@ -1,0 +1,13 @@
+{
+  "engine": { "executionLimits": { "maxAwkIterations": 2 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5/41b-loop-iteration-limits",
+  "steps": [
+    { "script": "awk 'BEGIN { for (i = 0; i < 2; i++) print i }'" },
+    { "script": "awk 'BEGIN { print \"pre\"; for (i = 0; i < 3; i++) print i } END { print \"end\" }'; echo follow" },
+    { "script": "awk 'BEGIN { print \"pre\"; i = 0; while (i < 3) { i++; continue } } END { print \"end\" }'; echo follow" },
+    { "script": "awk 'BEGIN { print \"pre\"; i = 0; do { i++ } while (i < 3) } END { print \"end\" }'; echo follow" },
+    { "script": "awk 'BEGIN { for (i = 0; i < 2; i++) { for (j = 0; j < 2; j++) print i, j } }'" }
+  ],
+  "title": "loop iteration cap at 2 and fresh inner-loop counters"
+}

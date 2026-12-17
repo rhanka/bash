@@ -1,0 +1,34 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s3/10-iterate-and-recurse",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[].x'",
+      "stdin": "{\"a\":[{\"x\":1},{\"y\":2}]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[]'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '..'",
+      "stdin": "{\"a\":[1,{\"b\":2}]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[]'",
+      "stdin": "{\"2\":\"a\",\"1\":\"b\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '..'",
+      "stdin": "[[1],[2,{\"z\":{}}]]"
+    }
+  ],
+  "title": "Iteration and recursive descent: empty bases, preorder and index-key traversal order"
+}

@@ -1,0 +1,76 @@
+{
+  "case": "l15a1-s2/04-render-json-and-numbers",
+  "caseHash": "9dde2cf3d54ab42d0e60f49d9cce7cda8a37779bc9afb7fa47b8ae1a4df019c5",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ],\n  \"c\": {\n    \"d\": null\n  },\n  \"e\": [],\n  \"f\": {},\n  \"g\": [\n    {\n      \"h\": true\n    }\n  ]\n}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":1,\"b\":[1,2],\"c\":{\"d\":null},\"e\":[],\"f\":{},\"g\":[{\"h\":true}]}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0\n0\n1\n-1.5\n100\n100\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[]\n{}\n\"\"\n0\n-1.5e-8\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1e+21\n1e-7\n1.5e+300\n-1e-300\n1.2345678901234568e+21\n5e-324\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,null,0]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\n  \"nested\": {\n    \"deep\": [\n      1,\n      [\n        2,\n        [\n          3\n        ]\n      ]\n    ]\n  }\n}\n"
+    }
+  ]
+}

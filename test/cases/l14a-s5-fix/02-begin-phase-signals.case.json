@@ -1,0 +1,12 @@
+{
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s5-fix/02-begin-phase-signals",
+  "steps": [
+    { "script": "printf 'a\\nb\\n' | awk 'BEGIN { nextfile } { print NR } END { print NR }'" },
+    { "script": "printf 'a\\nb\\n' | awk 'BEGIN { next } { print NR } END { print NR }'" },
+    { "script": "printf 'a\\nb\\n' | awk 'BEGIN { nextfile } END { print NR, FNR }'" },
+    { "script": "awk 'BEGIN { next; print \"no\" } BEGIN { print \"b2\" } { print NR } END { print \"end\", NR }'", "stdin": "x\ny\n" },
+    { "script": "awk 'BEGIN { print \"b1\"; nextfile; print \"no\" } END { print \"end\", NR }'", "stdin": "x\ny\nz\n" }
+  ],
+  "title": "next and nextfile in BEGIN stop only the current BEGIN action"
+}

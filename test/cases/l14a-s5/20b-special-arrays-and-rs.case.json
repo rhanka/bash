@@ -1,0 +1,13 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/a": " a  02\tZ\nb:3\n" },
+  "id": "l14a-s5/20b-special-arrays-and-rs",
+  "steps": [
+    { "script": "awk 'BEGIN { print (\"LC_ALL\" in ENVIRON), ENVIRON[\"LC_ALL\"], (\"NOPE\" in ENVIRON), ENVIRON[\"NOPE\"] }'" },
+    { "script": "awk 'BEGIN { ENVIRON[\"LC_ALL\"] = \"fr\"; delete ENVIRON[\"TZ\"]; print ENVIRON[\"LC_ALL\"], (\"TZ\" in ENVIRON) }'; echo \"$LC_ALL|$TZ\"" },
+    { "script": "awk 'BEGIN { print ARGC, ARGV[0], ARGV[1], (0 in ARGV), (1 in ARGV), (2 in ARGV); ARGV[1] = \"other\"; delete ARGV[1]; print (1 in ARGV), ARGV[1] }' a" },
+    { "script": "awk 'NR == 1 { RS = \":\" } { print NR, $0 }'" , "stdin": "a:b\nc:d\n" }
+  ],
+  "title": "ENVIRON and ARGV reads/writes/membership/delete and conditional RS change"
+}

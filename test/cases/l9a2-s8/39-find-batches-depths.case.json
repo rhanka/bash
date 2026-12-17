@@ -1,0 +1,50 @@
+{
+  "capture": {
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s8/39-find-batches-depths",
+  "steps": [
+    {
+      "script": "mkdir -p deep/a/b/c; printf x > deep/a/b/c/leaf; printf x > deep/top; printf x > deep/a/mid"
+    },
+    {
+      "script": "find deep; echo ---; find deep -depth; echo ---; find deep -mindepth 3; echo ---; find deep -maxdepth 2"
+    },
+    {
+      "script": "find deep -mindepth 2 -maxdepth 3 -size 1c; echo ---; find deep -type d -empty; echo ---; find deep -name leaf"
+    },
+    {
+      "script": "mkdir big; i=0; while [ $i -lt 501 ]; do printf x > big/f$i; i=$((i+1)); done; echo made=$?; ls big | wc -l"
+    },
+    {
+      "script": "find big -name missing; echo rc=$?"
+    },
+    {
+      "script": "find big -maxdepth 1 -name 'f50*'; echo ---; find big -name 'f499'"
+    },
+    {
+      "script": "mkdir big500; i=0; while [ $i -lt 500 ]; do printf x > big500/g$i; i=$((i+1)); done; echo made=$?"
+    },
+    {
+      "script": "find big500 -name missing; echo rc=$?; find big500 -name 'g499'; echo ---; find . -maxdepth 0 -name big"
+    }
+  ],
+  "tags": [
+    "s8",
+    "find"
+  ],
+  "title": "find 499/500/501 sibling batches, unequal branch depths and traversal counters"
+}
