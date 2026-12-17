@@ -108,20 +108,22 @@ impl Window {
 struct Policy {
     probes: u16,
     nice: u16,
-    fast_insert: u16,
-    max_lazy: u16,
+    // Greedy levels (good == 0) use the cutoff for interior insertion.
+    // Lazy levels use it to stop looking ahead.
+    cutoff: u16,
+    good: u16,
 }
 
 const LEVELS: [Policy; 9] = [
-    Policy { probes: 4, nice: 8, fast_insert: 4, max_lazy: 0 },
-    Policy { probes: 8, nice: 16, fast_insert: 5, max_lazy: 0 },
-    Policy { probes: 32, nice: 32, fast_insert: 6, max_lazy: 0 },
-    Policy { probes: 16, nice: 16, fast_insert: 0, max_lazy: 4 },
-    Policy { probes: 32, nice: 32, fast_insert: 0, max_lazy: 16 },
-    Policy { probes: 128, nice: 128, fast_insert: 0, max_lazy: 16 },
-    Policy { probes: 256, nice: 128, fast_insert: 0, max_lazy: 32 },
-    Policy { probes: 1024, nice: MAX_MATCH, fast_insert: 0, max_lazy: 128 },
-    Policy { probes: 4096, nice: MAX_MATCH, fast_insert: 0, max_lazy: MAX_MATCH },
+    Policy { probes: 4, nice: 8, cutoff: 4, good: 0 },
+    Policy { probes: 8, nice: 16, cutoff: 5, good: 0 },
+    Policy { probes: 32, nice: 32, cutoff: 6, good: 0 },
+    Policy { probes: 16, nice: 16, cutoff: 4, good: 4 },
+    Policy { probes: 32, nice: 32, cutoff: 16, good: 8 },
+    Policy { probes: 128, nice: 128, cutoff: 16, good: 8 },
+    Policy { probes: 256, nice: 128, cutoff: 32, good: 8 },
+    Policy { probes: 1024, nice: MAX_MATCH, cutoff: 128, good: 32 },
+    Policy { probes: 4096, nice: MAX_MATCH, cutoff: MAX_MATCH, good: 32 },
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -255,7 +257,12 @@ impl Matcher {
                     candidate: previous.filter(|_| limit >= 3),
                     compared: None,
                     best: Match::default(),
-                    probes: self.policy.probes,
+                    // Only the lookahead after a good match gets a shorter chain.
+                    probes: if self.pending.is_some_and(|m| m.length >= self.policy.good) {
+                        self.policy.probes / 4
+                    } else {
+                        self.policy.probes
+                    },
                     limit,
                 });
             }
@@ -276,12 +283,14 @@ impl Matcher {
             self.emit_literal(input, at - 1)?;
         }
         // Lazy levels discard distant triples after searching for longer matches.
-        let too_far = self.policy.max_lazy != 0 && best.length == 3 && best.distance > 4096;
+        let too_far = self.policy.good != 0 && best.length == 3 && best.distance > 4096;
         if best.length == 0 || too_far {
             return self.emit_literal(input, at);
         }
         let next_limit = (self.end - self.cursor).min(usize::from(MAX_MATCH));
-        if best.length < self.policy.max_lazy && usize::from(best.length) < next_limit {
+        if self.policy.good != 0 && best.length < self.policy.cutoff
+            && usize::from(best.length) < next_limit
+        {
             self.pending = Some(best);
             return Ok(());
         }
@@ -297,7 +306,7 @@ impl Matcher {
         self.emit(Token::Match { length: found.length, distance: found.distance })?;
         self.skip_until = at + usize::from(found.length);
         // Greedy levels index the interior of short matches only.
-        if self.policy.fast_insert != 0 && found.length > self.policy.fast_insert {
+        if self.policy.good == 0 && found.length > self.policy.cutoff {
             self.cursor = self.skip_until;
         }
         Ok(())

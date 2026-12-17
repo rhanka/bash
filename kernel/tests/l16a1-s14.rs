@@ -233,6 +233,31 @@ fn distant_triples_are_only_useful_at_fast_levels() -> TestResult {
 }
 
 #[test]
+fn good_pending_match_quarters_the_lookahead_chain() -> TestResult {
+    use Token::{Literal, Match};
+    let pattern = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn";
+    // At level 4 the good length already stops lookahead. At higher levels
+    // the recent Q prefix and n copies of ABC! precede the full ABC match.
+    for (level, good, probes) in [(5, 8, 8), (6, 8, 32), (7, 8, 64), (8, 32, 256), (9, 32, 1024)] {
+        for (size, n, reached) in [(good, probes - 2, true), (good, probes - 1, false), (good - 1, probes - 1, true)] {
+            let input = [
+                b"_%".as_slice(), pattern, b"#", &b"ABC!".repeat(n), b"Q",
+                &pattern[..size - 1], b"?&Q", pattern, b"$",
+            ].concat();
+            let distance = (input.len() - pattern.len() - 3) as u16;
+            let length = size as u16;
+            let tail = if reached {
+                [Literal(b'Q'), Match { length: 40, distance }, Literal(b'$')]
+            } else {
+                [Match { length, distance: length + 2 }, Match { length: 41 - length, distance }, Literal(b'$')]
+            };
+            check_tail(level, &input, &tail)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn position_zero_is_the_empty_chain_marker() -> TestResult {
     let budget = test_budget(LimitId::CEILING)?;
     for level in [1, 6, 9] {
