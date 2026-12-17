@@ -680,10 +680,10 @@ fn batch_op_out(op: &BatchOp) -> Result<T::FsOp, MemError> {
 }
 
 #[inline(never)]
-fn fetch_out(r: &fiber::FetchRequest) -> Result<T::HostReq, MemError> {
-    let method = copy_text(&r.method)?;
-    let url = copy_text(&r.url)?;
-    let headers = collect(r.headers().iter(), |(name, value)| {
+fn fetch_out(method: &[u8], url: &[u8], headers: &[(KBytes, KBytes)], r: &fiber::FetchSettings) -> Result<T::HostReq, MemError> {
+    let method = lossy_text(method)?;
+    let url = lossy_text(url)?;
+    let headers = collect(headers.iter(), |(name, value)| {
         Ok(T::Header { name: lossy_text(name)?, value: copy(value)? })
     })?;
     rt::prepare_lowering(&[(headers.len(), 16, 4)])?;
@@ -723,7 +723,7 @@ fn req_out(r: &HostReq) -> Result<T::HostReq, MemError> {
             rt::prepare_lowering(&[(call.args.len(), 8, 4), (call.env.len(), 20, 4)])?;
             T::HostReq::CustomCommand(call)
         }
-        HostReq::FetchCall(r) => return fetch_out(r),
+        HostReq::FetchCall { method, url, headers, settings } => return fetch_out(method, url, headers, settings),
         #[cfg(feature = "test-commands")]
         HostReq::Fetch { .. } => return Err(MemError::Overflow), // normalized by Fiber::host
         HostReq::Sleep(ms) => T::HostReq::Sleep(*ms),

@@ -91,16 +91,20 @@ impl TryClone for ExecResult {
 pub const COVERAGE_BUF_CAP: usize = 4_096;
 pub const TRACE_BUF_CAP: usize = 256;
 
-/// Upload storage moves into the pending fiber. Only its length crosses with the head.
-pub struct FetchRequest {
-    pub(crate) method: KString,
-    pub(crate) url: KString,
-    headers: KVec<(KBytes, KBytes)>,
+/// Only the upload length crosses with the request head.
+pub struct FetchSettings {
     pub follow_redirects: bool,
     pub max_redirects: Option<u32>,
     pub timeout_ms: u32,
     pub max_response_bytes: u64,
     pub(crate) input_len: u64,
+}
+
+pub struct FetchRequest {
+    method: KString,
+    url: KString,
+    headers: KVec<(KBytes, KBytes)>,
+    pub settings: FetchSettings,
     upload: KChunks,
     longest: usize,
     wire_bytes: u64,
@@ -112,9 +116,11 @@ impl FetchRequest {
             longest: method.len().max(url.len()),
             wire_bytes: method.len() as u64 + url.len() as u64,
             headers: KVec::new_in(upload.budget()),
-            method, url, input_len: upload.len(), upload,
-            follow_redirects: true, max_redirects: None, timeout_ms: 30_000,
-            max_response_bytes: 10 << 20,
+            settings: FetchSettings {
+                input_len: upload.len(), follow_redirects: true, max_redirects: None,
+                timeout_ms: 30_000, max_response_bytes: 10 << 20,
+            },
+            method, url, upload,
         }
     }
 
@@ -128,10 +134,22 @@ impl FetchRequest {
         Ok(())
     }
 
-    pub fn headers(&self) -> &[(KBytes, KBytes)] { &self.headers }
-
-    pub fn into_host(self, budget: &Budget) -> MemResult<HostReq> {
-        KBox::try_new_in(self, budget).map(HostReq::FetchCall).map_err(|(_, e)| e)
+    /// Return this request immediately as CmdPoll::Host. The pending fiber owns the upload.
+    pub fn stage(self, f: &mut Fiber) -> Result<HostReq, Fail> {
+        if self.longest as u64 > f.shell.lim.vals[I_STRING_LENGTH] {
+            return Err(Fail::StringLength);
+        }
+        if self.wire_bytes > f.shell.lim.headroom() / 2 {
+            return Err(Fail::Mem(MemError::Limit(LimitId::HEADROOM)));
+        }
+        f.charge_work(self.wire_bytes.saturating_add(self.settings.input_len))?;
+        f.burn_ticks(self.wire_bytes.div_ceil(BYTE_CHUNK as u64));
+        f.fetch = Some(self.upload);
+        f.response_cap = self.settings.max_response_bytes;
+        Ok(HostReq::FetchCall {
+            method: self.method.into_bytes(), url: self.url.into_bytes(),
+            headers: self.headers, settings: self.settings,
+        })
     }
 }
 
@@ -149,7 +167,12 @@ pub enum HostReq {
         env: KVec<(KRc<KBytes>, EnvValue)>,
         input_len: u64,
     },
-    FetchCall(KBox<FetchRequest>),
+    FetchCall {
+        method: KBytes,
+        url: KBytes,
+        headers: KVec<(KBytes, KBytes)>,
+        settings: FetchSettings,
+    },
     // The test-only __fetch command still constructs the original shorthand.
     #[cfg(feature = "test-commands")]
     Fetch {
@@ -1161,8 +1184,14 @@ impl Fiber {
                 return Err(CallError::Denied);
             }
             if self.body.len().saturating_add(chunk.len() as u64) > self.response_cap {
+                // The driver maps oversize responses to net-failed before pushing.
+                // A direct host violating the stream cap gets a terminal limit.
                 self.body.clear();
-                self.failed.get_or_insert(Fail::Input);
+                self.failed.get_or_insert(Fail::CmdLimit {
+                    text: bytes_in(b"maxResponseBytes exceeded", &self.live)
+                        .unwrap_or_else(|_| KBytes::new_in(&self.live)),
+                    limit: "maxResponseBytes",
+                });
             } else if let Err(e) = self.charge_work(chunk.len() as u64) {
                 self.failed.get_or_insert(e);
             }
@@ -1628,37 +1657,23 @@ impl Fiber {
         None
     }
 
-    fn host(&mut self, pending: Pending, mut req: HostReq) -> Step {
+    fn host(&mut self, pending: Pending, req: HostReq) -> Step {
         #[cfg(feature = "test-commands")]
-        if let HostReq::Fetch { url } = req {
-            let make = || {
+        let req = if let HostReq::Fetch { url } = req {
+            let mut make = || {
                 let method = str_in("GET", &self.live)?;
                 let url = str_in(core::str::from_utf8(&url).map_err(|_| MemError::Overflow)?, &self.live)?;
-                FetchRequest::new(method, url, KChunks::new_in(&self.live)).into_host(&self.live)
+                FetchRequest::new(method, url, KChunks::new_in(&self.live)).stage(self)
             };
-            req = match make() {
+            match make() {
                 Ok(r) => r,
-                Err(e) => return self.end_fail(Fail::Mem(e)),
-            };
-        }
-        if let HostReq::FetchCall(r) = &mut req {
-            if !self.shell.granted(crate::shell::G_NETWORK) {
-                self.finish_msg(126, Status::Completed, None, true, &[b"bash: permission denied\n"]);
-                return self.done_step();
+                Err(e) => return self.end_fail(e),
             }
-            if r.longest as u64 > self.shell.lim.vals[I_STRING_LENGTH] {
-                return self.end_fail(Fail::StringLength);
-            }
-            if r.wire_bytes > self.shell.lim.headroom() / 2 {
-                return self.end_fail(Fail::Mem(MemError::Limit(LimitId::HEADROOM)));
-            }
-            if let Err(e) = self.charge_work(r.wire_bytes.saturating_add(r.input_len)) {
-                return self.end_fail(e);
-            }
-            self.burn_ticks(r.wire_bytes.div_ceil(BYTE_CHUNK as u64));
-            let upload = core::mem::replace(&mut r.upload, KChunks::new_in(&self.live));
-            self.fetch = Some(upload);
-            self.response_cap = r.max_response_bytes;
+        } else { req };
+        if matches!(req, HostReq::FetchCall { .. })
+            && (!self.shell.granted(crate::shell::G_NETWORK) || self.fetch.is_none()) {
+            self.finish_msg(126, Status::Completed, None, true, &[b"bash: permission denied\n"]);
+            return self.done_step();
         }
         self.epoch += 1;
         self.state = State::Pending(pending);
@@ -2403,12 +2418,14 @@ mod fetch_tests {
         let mut r = FetchRequest::new(str_in("POST", b)?, str_in("http://x/", b)?, body);
         r.header(str_in("x", b)?, bytes_in(value, b)?)?;
         r.header(str_in("x", b)?, bytes_in(b"second", b)?)?;
-        r.max_response_bytes = 2;
-        r.follow_redirects = false;
-        r.max_redirects = Some(3);
-        r.timeout_ms = 42;
-        let req = r.into_host(b)?;
-        Ok(f.host(Pending::Kernel, req))
+        r.settings.max_response_bytes = 2;
+        r.settings.follow_redirects = false;
+        r.settings.max_redirects = Some(3);
+        r.settings.timeout_ms = 42;
+        Ok(match r.stage(f) {
+            Ok(req) => f.host(Pending::Kernel, req),
+            Err(e) => f.end_fail(e),
+        })
     }
 
     #[test]
@@ -2417,12 +2434,12 @@ mod fetch_tests {
             let mut f = setup(grant).map_err(|_| "spawn")?;
             match start(&mut f, b"hello", &vec![0xff; len]).map_err(|_| "start")? {
                 Step::Done(r) if !allowed && r.exit == 126 && f.fetch.is_none() => {}
-                Step::Host { req: HostReq::FetchCall(r), .. } if allowed &&
-                    r.method.as_str() == "POST" && r.url.as_str() == "http://x/" &&
-                    r.input_len == 5 && r.upload.is_empty() && !r.follow_redirects &&
+                Step::Host { req: HostReq::FetchCall { method, url, headers, settings: r }, .. } if allowed &&
+                    method.as_slice() == b"POST" && url.as_slice() == b"http://x/" &&
+                    r.input_len == 5 && f.fetch.as_ref().is_some_and(|b| b.len() == 5) && !r.follow_redirects &&
                     r.max_redirects == Some(3) && r.timeout_ms == 42 && r.max_response_bytes == 2 &&
-                    r.headers.first().is_some_and(|(_, v)| v.as_slice() == [0xff; 32]) &&
-                    r.headers.last().is_some_and(|(_, v)| v.as_slice() == b"second") => {}
+                    headers.first().is_some_and(|(_, v)| v.as_slice() == [0xff; 32]) &&
+                    headers.last().is_some_and(|(_, v)| v.as_slice() == b"second") => {}
                 _ => return Err("unexpected fetch admission or wire fields"),
             }
         }
