@@ -162,6 +162,9 @@ pub struct Walk {
     prefix: usize,
     current: Option<Candidate>,
     ignores: KVec<Rules>,
+    cwd_pending: u8,
+    cwd_count: usize,
+    cwd_prefix: Option<usize>,
     globs: Rules,
     work: Work,
     entries_left: u64,
@@ -174,6 +177,7 @@ impl Walk {
         Self {
             stage: Stage::Globs(0), pending: None, stack: KVec::new_in(b),
             files: Paths::new(b), visited: KMap::new_in(b), root: 0, prefix: 0, current: None,
+            cwd_pending: 0, cwd_count: 0, cwd_prefix: None,
             ignores: KVec::new_in(b), globs: Rules::new(Source::Glob, b),
             work: Work::new(ctx.limits()),
             entries_left: ctx.limits().vals[I_TRAVERSAL_ENTRIES],
@@ -206,6 +210,15 @@ impl Walk {
         if read.len() > BLOCK { return Err(Fail::Work); }
         let display = if raw == b"." { &b""[..] } else { raw };
         self.prefix = display.len() + usize::from(!display.is_empty() && !display.ends_with(b"/"));
+        // Match cwd rules against the operand spelling before resolving links.
+        let cwd = ctx.cwd().strip_suffix(b"/").unwrap_or(ctx.cwd());
+        self.cwd_prefix = if read.as_slice() == ctx.cwd() {
+            Some(self.prefix)
+        } else if read.strip_prefix(cwd).is_some_and(|p| p.starts_with(b"/")) {
+            Some(if raw.starts_with(b"/") { cwd.len() + 1 } else { usize::from(raw.starts_with(b"./")) * 2 })
+        } else {
+            None
+        };
         // Explicit operands follow links. Only discovered links require -L.
         self.pending = Some((Request::Stat, VfsAccess::stat(ctx, &read, true)?));
         self.current = Some(Candidate {
@@ -316,11 +329,22 @@ impl Walk {
     }
 
     fn load(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
-        let dir = self.stack.last_mut().ok_or(Fail::Work)?;
-        if dir.rules == 0 { return Ok(()); }
-        let name: &[u8] = if dir.rules & 1 != 0 { b".gitignore" } else { b".ignore" };
-        dir.rules &= dir.rules - 1;
-        let path = join(&dir.path.read, name, ctx.live_budget())?;
+        let (base, pending) = match self.stack.last_mut() {
+            Some(dir) => {
+                if self.cwd_count != 0 && dir.path.explicit && dir.path.read.as_slice() == ctx.cwd() {
+                    return Ok(());
+                }
+                (dir.path.read.as_slice(), &mut dir.rules)
+            }
+            None => {
+                self.cwd_count = self.ignores.len();
+                (ctx.cwd(), &mut self.cwd_pending)
+            }
+        };
+        if *pending == 0 { return Ok(()); }
+        let name: &[u8] = if *pending & 1 != 0 { b".gitignore" } else { b".ignore" };
+        *pending &= *pending - 1;
+        let path = join(base, name, ctx.live_budget())?;
         self.pending = Some((Request::Ignore, VfsAccess::read_all_metered(ctx, &path, self.input_left)?));
         Ok(())
     }
@@ -334,7 +358,7 @@ impl Walk {
         let n = data.read_at(pos, &mut buf);
         let part = buf.get(..n).ok_or(Fail::Work)?;
         let line = part.split(|&b| b == b'\n').next().ok_or(Fail::Work)?;
-        let depth = self.stack.len().checked_sub(1).ok_or(Fail::Work)?;
+        let depth = self.stack.len().saturating_sub(1);
         self.work.visit()?;
         ctx.charge_work(n.div_ceil(BYTE_CHUNK) as u64)?;
         self.ignores.last_mut().ok_or(Fail::Work)?.push(line, depth, &mut |n| ctx.charge_work(n).map_err(|_| ()))?;
@@ -387,7 +411,19 @@ impl Walk {
         let path = self.current.as_ref().ok_or(Fail::Work)?;
         let dir = info.filter(|s| s.kind == Kind::Dir);
         if let Some(rules) = self.ignores.get(index) {
-            let relative = path.display.get(self.prefix..).ok_or(Fail::Work)?;
+            // Explicit directory operands start a descent even if the directory
+            // itself is ignored. Cwd rules still apply to the displayed files.
+            if let Some(stat) = dir.filter(|_| path.explicit) { return self.enter(ctx, opts, stat); }
+            let start = if index < self.cwd_count {
+                let Some(offset) = self.cwd_prefix else {
+                    self.stage = Stage::Filter(self.cwd_count, None, info);
+                    return Ok(());
+                };
+                offset
+            } else {
+                self.prefix
+            };
+            let relative = path.display.get(start..).ok_or(Fail::Work)?;
             let mut cursor = cursor.unwrap_or_else(|| rules.start());
             match rules.poll(ctx, &mut cursor, relative, dir.is_some(), &mut self.work)? {
                 Poll::Pending => self.stage = Stage::Filter(index, Some(cursor), info),
@@ -427,6 +463,9 @@ impl Walk {
                     if let Some(&loc) = opts.globs.get(i) {
                         self.globs.push(opts.value(loc), 0, &mut |n| ctx.charge_work(n).map_err(|_| ()))?;
                         self.stage = Stage::Globs(i + 1);
+                    } else if !opts.roots().is_empty() && !opts.flags.no_ignore {
+                        self.cwd_pending = 3;
+                        self.stage = Stage::Load;
                     }
                 }
                 Stage::Next if self.stack.is_empty() => {
@@ -625,8 +664,8 @@ mod tests {
         finish(probe("-L -T ts", &[], tree, false)?, b"nul\nwords\n")?;
         finish(probe("-g !*.ts", &[], tree, false)?, b"nul\nwords\n")?;
         finish(probe("missing - sub/ ./a.js /src/nul", &[], tree, true)?,
-               b"./a.js=/src/a.js\n/src/nul=/src/nul\nsub/t.js=/src/sub/t.js\n")?;
-        finish(probe("-L sub", &[], tree, false)?, b"sub/back/alias.ts\nsub/back/nul\nsub/back/words\nsub/t.js\n")?;
+               b"/src/nul=/src/nul\n")?;
+        finish(probe("-L sub", &[], tree, false)?, b"sub/back/alias.ts\nsub/back/nul\nsub/back/words\n")?;
         Ok(())
     }
 
