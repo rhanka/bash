@@ -1,6 +1,6 @@
 {
   "case": "l15b1-s4/08b-render-regressions",
-  "caseHash": "c591bd86258c9dc6b5d2b25ebf9022c120db0abc5a3248be63ff7b1122756c6e",
+  "caseHash": "cff7177f3413136be0f269633de588a6c033263a6280bd06f2fa2c78a4f769cd",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -55,6 +55,54 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "|-\n  ---foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "k: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n  a a a a a a x\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "kk: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n a a a a a a a x\nkkk: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n a a a a a a a x\nkkkkk: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n a a a a a a a a x\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "kkkkkkk: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n   a a a a a a a a a x\nkkkkkkkkk: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n   a a a a a a a a a a x\nkkkkkkkkkkk: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n   a a a a a a a a a a a x\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "o:\n    k: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n        a a a a a a x\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "- k: a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\n           a a a a a a x\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\n"
     }
   ]
 }

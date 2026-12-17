@@ -34,6 +34,36 @@
       "replaceEnv": true,
       "script": "yq -p json -o yaml -I 9 .",
       "stdin": "\"---foo\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 1 .",
+      "stdin": "{\"kk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"kkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"kkkkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 3 .",
+      "stdin": "{\"kkkkkkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"kkkkkkkkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"kkkkkkkkkkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 4 .",
+      "stdin": "{\"o\":{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\"}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 9 .",
+      "stdin": "[{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\"}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\""
     }
   ]
 }

@@ -63,12 +63,7 @@ struct Scan {
     extra: usize,
 }
 
-enum Style {
-    Plain,
-    Quoted,
-    Single,
-    Literal,
-}
+enum Style { Plain, Quoted, Single, Literal }
 
 impl Scan {
     // Look across piece boundaries for mapping separators and comments.
@@ -212,14 +207,16 @@ impl Payload {
         -> Result<bool, QueryFail>
     {
         let bytes = values.text(self.id);
-        let body = bytes.get(..self.end).unwrap_or_default();
+        // A trimmed suffix can still push the last plain word past the margin.
+        let body = if matches!(self.style, Style::Plain) && self.used.is_some() { bytes }
+            else { bytes.get(..self.end).unwrap_or_default() };
         let tail = body.get(self.at..).unwrap_or_default();
         let piece = tail.get(..BYTE_CHUNK).unwrap_or(tail);
         meter.charge(piece.len() as u64)?;
         if matches!(self.style, Style::Quoted) || self.used.is_some() {
             if let Some(low) = self.low.take() { put(out, meter, &low)?; }
             self.flow(body, piece.len(), pad, out, meter)?;
-            if self.low.is_some() { return Ok(false); }
+            if self.low.is_some() || *pad != 0 { return Ok(false); }
             if self.at == self.end {
                 match self.style {
                     Style::Quoted => put(out, meter, b"\"")?,
@@ -227,7 +224,7 @@ impl Payload {
                     _ => {}
                 }
             }
-            return Ok(self.at == self.end);
+            return Ok(self.at >= self.end);
         }
         let n = piece.iter().position(|&b| b == b'\n');
         let count = n.map_or(piece.len(), |i| i + 1);
@@ -307,18 +304,24 @@ impl Payload {
                     self.at = i + len;
                     if cp >= 0x10000 { 2 } else { 1 }
                 };
-                if b == b' ' && prev != Some(&b' ') && next != Some(&b' ') && next.is_some() {
-                    space = Some(i);
+                if b == b' ' && !matches!(prev, Some(b' ' | b'\t')) && !matches!(next, None | Some(b' ' | b'\t')) {
+                    if i >= self.end { break; }
+                    space = Some((i, out.len() + (i - start) as u64));
                 }
                 let tail = bytes.get(self.at..).unwrap_or_default();
-                // A space or escape at the margin provides its own break point.
-                let boundary = matches!(tail.first(), Some(0..=32 | b'"' | b'\\'))
+                // Plain words may fill the line. A quoted hard break needs room for a backslash.
+                let boundary = matches!(self.style, Style::Plain)
+                    || (tail.first() == Some(&b' ') && !tail.starts_with(b"  "))
+                    || matches!(tail.first(), Some(0..=31 | b'"' | b'\\'))
                     || matches!(tail, [0xed, 0xa0..=0xbf, ..]);
                 let fits = used + units < LINE
                     || (used + units == LINE && (boundary || (first && tail.is_empty())));
-                if !fits && (double || space.is_some()) {
-                    let cut = space.unwrap_or(i);
-                    put(out, meter, bytes.get(start..cut).unwrap_or_default())?;
+                let blanks = double && space.is_none() && b == b' ' && escape.is_empty();
+                if !fits && (double || space.is_some()) && !(blanks && next == Some(&b' ')) {
+                    // An escape may already have flushed text after the last space.
+                    let (cut, mark) = space.unwrap_or((i + usize::from(blanks), out.len()));
+                    if cut < start { out.truncate(mark); }
+                    else { put(out, meter, bytes.get(start..cut).unwrap_or_default())?; }
                     // The oracle can fold between UTF-16 halves. The text
                     // channel carries generated halves with its 0xf5 sentinel.
                     if space.is_none() && b >= 0xf0 && used + 2 == LINE {
@@ -339,10 +342,9 @@ impl Payload {
             if escape.is_empty() { continue; }
             put(out, meter, bytes.get(start..i).unwrap_or_default())?;
             put(out, meter, escape)?;
-            space = None;
             start = self.at;
         }
-        put(out, meter, bytes.get(start..self.at).unwrap_or_default())
+        put(out, meter, bytes.get(start..self.at.min(self.end)).unwrap_or_default())
     }
 }
 
@@ -399,8 +401,14 @@ impl YamlWriter {
             let root = self.walk.is_root();
             if let Some(style) = scan.step(bytes, key, root, meter)? {
                 let last = !key && self.remaining == 0;
-                let end = if last && matches!(style, Style::Plain) { scan.trim_end } else { bytes.len() };
-                if end == 0 && matches!(style, Style::Plain) {
+                let plain = matches!(style, Style::Plain);
+                let length = doc.values.units(*id) + match style {
+                    Style::Plain => 0, Style::Single => 2, _ => scan.extra + 2,
+                };
+                // Test the continuation width before counting the key on the first line.
+                let wrap = !key && length + self.column.min(PREFIX) > LINE + 1;
+                let end = if last && plain { scan.trim_end } else { bytes.len() };
+                if end == 0 && plain {
                     self.scan = None;
                     if root { self.phase = Phase::Done; }
                     return Ok(());
@@ -408,8 +416,7 @@ impl YamlWriter {
                 // Delay the separator until we know it survives document trimming.
                 if scan.separator {
                     scan.separator = false;
-                    if self.key_prefix.is_some_and(|n| n > PREFIX)
-                        && doc.values.units(*id) > (LINE - 1).saturating_sub(self.column) {
+                    if wrap && self.key_prefix.is_some_and(|n| n > PREFIX) {
                         self.key_prefix = None;
                         put(out, meter, b"\n")?;
                         self.pad = self.column;
@@ -427,21 +434,18 @@ impl YamlWriter {
                     _ => {
                         let prefix = self.key_prefix.take().unwrap_or(self.column);
                         if key {
-                            let quotes = if matches!(style, Style::Plain) { 0 } else { 2 };
-                            let span = doc.values.units(*id) + quotes + scan.extra;
-                            if span > SIMPLE_KEY { put(out, meter, b"? ")?; }
-                            self.key_prefix = Some(span + 2);
+                            if length > SIMPLE_KEY { put(out, meter, b"? ")?; }
+                            self.key_prefix = Some(length + 2);
                         }
                         match style {
                             Style::Single => put(out, meter, b"'")?,
                             Style::Quoted => put(out, meter, b"\"")?,
                             _ => {}
                         }
-                        let length = doc.values.units(*id) + scan.extra + 2;
                         let fold = !key && length >= 40;
-                        let wrap = !key && length + self.column > LINE + 1;
+                        let used = wrap.then_some(if plain { prefix } else { prefix.min(PREFIX) + 1 });
                         self.payload = Some(Payload { id: *id, style, at: 0, pad: self.column,
-                            end, fold, low: None, used: wrap.then_some(prefix.min(PREFIX) + 1) });
+                            end, fold, low: None, used });
                     }
                 }
                 self.scan = None;
@@ -458,9 +462,7 @@ impl YamlWriter {
         }
         Ok(())
     }
-}
 
-impl YamlWriter {
     fn open(&mut self, value: Value, doc: &mut Doc<'_>, out: &mut KChunks)
         -> Result<(), QueryFail>
     {
