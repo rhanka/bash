@@ -118,3 +118,85 @@ impl CsvWriter {
         Ok(())
     }
 }
+
+impl CsvWriter {
+    fn next_cell(&mut self, row: Value, doc: &mut Doc<'_>, out: &mut KChunks)
+        -> Result<(), QueryFail>
+    {
+        let value = match row {
+            Value::Object(id) => self.keys.as_slice().get(self.column).map(|&key| {
+                if self.header { Value::Text(key) }
+                else { doc.values.object_get(id, key).unwrap_or(Value::Null) }
+            }),
+            Value::Array(id) => doc.values.array(id).get(self.column).copied(),
+            _ => return Err(unrecognized(doc)),
+        };
+        if let Some(v) = value {
+            if self.column != 0 { put(out, doc.meter, delimiter(doc.options.csv_delimiter))?; }
+            if let Value::Num(n) = v {
+                self.number.clear();
+                crate::num::fmt_f64_js(n, &mut self.number)
+                    .map_err(|e| QueryFail::Fail(Fail::Mem(e.into_mem_error())))?;
+            }
+            self.phase = Phase::Cell(v, Field::default());
+        } else {
+            self.column = 0;
+            if self.header {
+                self.header = false;
+                put(out, doc.meter, b"\r\n")?;
+            } else {
+                self.row += 1;
+                self.phase = Phase::Row;
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep the same document and staged output between polls. Drop both
+    /// on cancellation. The frame supplies its fuel check via should_yield.
+    pub(crate) fn poll(&mut self, doc: &mut Doc<'_>, out: &mut KChunks,
+        mut should_yield: impl FnMut() -> bool) -> Result<bool, QueryFail>
+    {
+        for _ in 0..64 {
+            if matches!(self.phase, Phase::Done) { return Ok(true); }
+            if should_yield() { break; }
+            doc.meter.charge(1)?;
+            let row = match self.root {
+                Value::Array(id) => doc.values.array(id).get(self.row).copied(),
+                v => (self.row == 0).then_some(v),
+            };
+            let Some(row) = row else {
+                if self.row != 0 && !doc.options.flags.join { put(out, doc.meter, b"\n")?; }
+                self.phase = Phase::Done;
+                return Ok(true);
+            };
+            match &mut self.phase {
+                Phase::Row => self.begin(row, doc, out)?,
+                Phase::Column => self.next_cell(row, doc, out)?,
+                Phase::Cell(v, field) => {
+                    let bytes: &[u8] = match *v {
+                        Value::Null => b"",
+                        Value::Bool(true) => b"true",
+                        Value::Bool(false) => b"false",
+                        Value::Text(id) => doc.values.text(id),
+                        Value::Num(_) => self.number.as_str().as_bytes(),
+                        _ => return Err(unrecognized(doc)),
+                    };
+                    if field.step(bytes, delimiter(doc.options.csv_delimiter), doc.meter, out)? {
+                        self.column += 1;
+                        self.phase = Phase::Column;
+                    }
+                }
+                Phase::Done => return Ok(true),
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Y1 document interface for the INI/CSV dispatcher.
+pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
+    let mut writer = CsvWriter::new(root, doc);
+    while !writer.poll(doc, out, || false)? {}
+    Ok(())
+}
