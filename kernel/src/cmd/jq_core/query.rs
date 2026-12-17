@@ -1100,6 +1100,22 @@ impl<'a> Parser<'a> {
                         self.advance_name(values, meter)?;
                         continue;
                     }
+                    // `f()` is a call the argument list leaves empty, unlike the empty group `()` that
+                    // a plain parenthesis opens (§5.5).
+                    Tok::Close
+                        if left == NONE
+                            && pipe == NONE
+                            && self.ops.len() == self.floor
+                            && self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE) =>
+                    {
+                        let Some(frame) = self.frames.pop() else { return Err(self.error(token, values)) };
+                        self.floor = frame.floor as usize;
+                        self.signs = frame.signs;
+                        cur = frame.base;
+                        (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+                        self.advance(values, meter)?;
+                        continue;
+                    }
                     // A sign belongs to the term that follows it, so it is read before that term (§5.4).
                     Tok::Neg => {
                         self.advance(values, meter)?;
