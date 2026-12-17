@@ -110,7 +110,7 @@ impl Head {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Stage { Error, Select, Name, Sort, Verbose, Dump, Include, Body, Format, Url, Done }
+enum Stage { Error, Select, Name, Sort, Dump, Request, Verbose, Include, Body, Format, Url, Done }
 
 pub struct Finish {
     opts: Options,
@@ -213,12 +213,36 @@ impl Finish {
         Ok(())
     }
 
+    fn to_file(&self) -> bool {
+        self.file.is_some() || self.remote.is_some()
+    }
+
+    // The request precedes any redirects. The final URL belongs to write-out.
+    fn request(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let field = match self.line {
+            0 => self.opts.method(),
+            1 => self.opts.url.as_slice(),
+            _ => { self.advance(Stage::Verbose); return ctx.stdout(b"\n>\n"); }
+        };
+        if self.pos == 0 { ctx.stdout(if self.line == 0 { b"> " } else { b" " })?; }
+        let part = chunk(field, self.pos)?;
+        ctx.stdout(part)?;
+        self.pos += part.len();
+        if self.pos == field.len() { self.line += 1; self.pos = 0; }
+        Ok(())
+    }
+
     fn write_out(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let Some(loc) = self.format else { self.stage = Stage::Done; return Ok(()) };
         let text = self.opts.value(loc).get(self.pos..).ok_or(Fail::Work)?;
         let mut digits = [0; 20];
         let (used, bytes) = if text.is_empty() {
-            self.stage = Stage::Done;
+            // Verbose file output also renders the format on its stdout copy.
+            if self.opts.verbose && self.to_file() {
+                self.file = None;
+                self.remote = None;
+                self.pos = 0;
+            } else { self.stage = Stage::Done; }
             return Ok(());
         } else if text.starts_with(b"%{url_effective}") {
             self.stage = Stage::Url;
@@ -262,8 +286,7 @@ impl Finish {
             if !self.append {
                 self.total = if self.stage == Stage::Dump {
                     if self.head.lines.is_empty() { 0 } else { self.head.bytes.len() as u64 + 2 }
-                }
-                    else if self.opts.head { 0 } else { self.body.len() };
+                } else if self.opts.head { 0 } else { self.body.len() };
             }
             self.write = Some(op);
         }
@@ -274,15 +297,15 @@ impl Finish {
         let verbose = self.stage == Stage::Verbose;
         let next = match self.stage {
             Stage::Dump if self.head.exit != 0 => Stage::Error,
-            Stage::Dump => Stage::Verbose,
-            Stage::Verbose => Stage::Include,
+            Stage::Dump if self.opts.verbose => Stage::Request,
+            Stage::Dump => Stage::Include,
+            Stage::Verbose => Stage::Body,
             Stage::Include => Stage::Body,
             _ => Stage::Format,
         };
         let enabled = match self.stage {
-            Stage::Verbose => self.opts.verbose && !self.opts.silent,
             Stage::Dump => self.dump.is_some(),
-            Stage::Include => (self.opts.head || self.opts.include) && self.file.is_none() && self.remote.is_none(),
+            Stage::Include => (self.opts.head || self.opts.include) && !self.to_file(),
             _ => true,
         };
         if enabled {
@@ -294,9 +317,13 @@ impl Finish {
                 (buf.get(..n).ok_or(Fail::Work)?, self.opts.head || self.offset == self.body.len())
             } else {
                 let line = if let Some(&(a, _, end)) = self.head.lines.get(self.line) {
-                    self.head.bytes.get(a..end).ok_or(Fail::Work)?
-                } else if self.head.lines.is_empty() { b"".as_slice() } else { b"\r\n".as_slice() };
-                if verbose && self.pos == 0 { ctx.stderr(b"< ")?; }
+                    let raw = self.head.bytes.get(a..end).ok_or(Fail::Work)?;
+                    if verbose {
+                        if self.pos == 0 { ctx.stdout(b"< ")?; }
+                        raw.strip_suffix(b"\r\n").ok_or(Fail::Work)?
+                    } else { raw }
+                } else if verbose { b"<".as_slice() }
+                else if self.head.lines.is_empty() { b"".as_slice() } else { b"\r\n".as_slice() };
                 let part = chunk(line, self.pos)?;
                 self.pos += part.len();
                 if self.pos == line.len() { self.line += 1; self.pos = 0; }
@@ -306,10 +333,10 @@ impl Finish {
                 op.data.try_extend_from_slice(bytes)?;
                 // Bound each local write and retain the operation across host suspension.
                 if op.data.len() >= 64 * 1024 { self.flush = true; self.append = true; }
-            } else if verbose {
-                ctx.stderr(bytes)?;
-            } else {
+            }
+            if self.write.is_none() || (self.opts.verbose && self.stage == Stage::Body) {
                 ctx.stdout(bytes)?;
+                if verbose && self.pos == 0 { ctx.stdout(b"\n")?; }
             }
             if !done { return Ok(()); }
         }
@@ -347,6 +374,7 @@ impl Finish {
                 Stage::Select => self.select(),
                 Stage::Name => self.name()?,
                 Stage::Sort => self.order()?,
+                Stage::Request => self.request(ctx)?,
                 Stage::Error => {
                     let part = chunk(&self.head.diagnostic, self.pos)?;
                     ctx.stderr(part)?;
@@ -534,6 +562,20 @@ mod tests {
         let fmt = r"A%{http_code}\tB\nC\r%% %{bogus} \\n \x \n%{size_download}";
         check(probe(&["-w", "first", "-w", fmt, OK], b"ok\n", &[])?, 0,
             b"ok\nA200\\tB\nC\\r%% %{bogus} \\\n \\x \n3", b"", &[])
+    }
+
+    #[test]
+    fn verbose_stdout_and_file_routing() -> TRes {
+        let lines = b"\n>\n< HTTP/1.1 200 OK\n< connection: close\n< content-length: 3\n< content-type: text/plain\n<\n";
+        let get = [b"> GET ".as_slice(), OK.as_bytes(), lines, b"ok\n"].concat();
+        for flags in ["-v", "-sv", "-vi"] {
+            check(probe(&[flags, OK], b"ok\n", &[])?, 0, &get, b"", &[])?;
+        }
+        let args = ["-v", "-D", "-", "-o", "f", "-w", "%{http_code}", OK];
+        check(probe(&args, b"ok\n", &[])?, 0, &[HEADER, &get, b"200200"].concat(), b"",
+            &[(b"/home/user/f", b"ok\n")])?;
+        let head = [b"> HEAD ".as_slice(), OK.as_bytes(), lines].concat();
+        check(probe(&["-vI", "-o", "h", OK], b"", &[])?, 0, &head, b"", &[(b"/home/user/h", b"")])
     }
 
     #[test]
