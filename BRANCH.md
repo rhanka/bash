@@ -27,10 +27,12 @@ Decode bounded delimited documents into ordered yq values using the Y1 interface
   - Record BRxx-EXn with reason, impact and rollback in the feedback loop before any exception.
 
 ## Feedback Loop
-- No exceptions requested.
+- PR #265, round 1. Fix CSV reader findings in y_csv.rs with native regression tests.
+- Keep the original case pairs unchanged. No exceptions requested.
 
 ## Plan / Todo (lot-based)
-- [ ] Confirm scope, Y1 contract and main baseline.
-- [ ] Read quoted records, infer delimiters, type cells and enforce CSV limits.
+- [x] Confirm scope, Y1 contract and PR baseline.
+- [x] Read quoted records, infer delimiters, type cells and enforce CSV limits.
+- [ ] Cover record endings, quote recovery, empty records, delimiters and BOMs.
 - [ ] Verify cases 03 and 04, kernel suites and zero shipped growth.
 - [ ] Remove the branch scope file at integration.
