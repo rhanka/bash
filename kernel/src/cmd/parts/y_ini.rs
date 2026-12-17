@@ -388,3 +388,106 @@ impl IniWriter {
         Ok(())
     }
 }
+
+impl IniWriter {
+    fn visit(&mut self, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<()> {
+        let depth = self.stack.len();
+        let group = self.stack.last_mut().ok_or(MemError::Overflow)?;
+        let Some(&key) = group.keys.get(group.at) else {
+            if group.children {
+                self.stack.pop();
+            } else {
+                group.children = true;
+                group.at = 0;
+            }
+            return Ok(());
+        };
+        let value = doc.values.object_get(group.id, key).ok_or(MemError::Overflow)?;
+        if group.children {
+            group.at += 1;
+            if let Value::Object(id) = value { self.push(id, Some(key), doc)?; }
+            return Ok(());
+        }
+        self.pair = Some(match value {
+            Value::Array(id) => {
+                doc.meter.depth(depth as u64 + 1)?;
+                let Some(&item) = doc.values.array(id).get(group.item) else {
+                    group.at += 1;
+                    group.item = 0;
+                    return Ok(());
+                };
+                group.item += 1;
+                (key, true, item)
+            }
+            Value::Object(_) => { group.at += 1; return Ok(()); }
+            _ => { group.at += 1; (key, false, value) }
+        });
+        self.stage = Stage::Key;
+        if !group.started && group.name.is_some() {
+            emit::put(out, doc.meter, if self.wrote { b"\n[" } else { b"[" })?;
+            self.stage = Stage::Header(1);
+        }
+        group.started = true;
+        Ok(())
+    }
+
+    pub(crate) fn poll(&mut self, root: Value, doc: &mut Doc<'_>, out: &mut KChunks,
+        mut should_yield: impl FnMut() -> bool) -> Result<Option<()>> {
+        while !should_yield() {
+            doc.meter.charge(1)?;
+            if let Some(payload) = self.pending.take() {
+                self.pending = payload.step(doc, out, &mut self.json)?;
+                continue;
+            }
+            match self.stage {
+                Stage::Start => {
+                    let Value::Object(id) = root else { return Ok(Some(())) };
+                    self.push(id, None, doc)?;
+                    self.stage = Stage::Visit;
+                }
+                Stage::Visit if self.stack.is_empty() => {
+                    if self.wrote && !doc.options.flags.join { emit::put(out, doc.meter, b"\n")?; }
+                    return Ok(Some(()));
+                }
+                Stage::Visit => self.visit(doc, out)?,
+                Stage::Header(i) => {
+                    if let Some(id) = self.stack.get(i).and_then(|g| g.name) {
+                        if i > 1 { emit::put(out, doc.meter, b".")?; }
+                        self.pending = Some(Payload::Plain(id, 0, true));
+                        self.stage = Stage::Header(i + 1);
+                    } else {
+                        emit::put(out, doc.meter, b"]\n")?;
+                        self.stage = Stage::Key;
+                    }
+                }
+                Stage::Key => {
+                    let (key, ..) = self.pair.ok_or(MemError::Overflow)?;
+                    self.pending = Some(Payload::Inspect(key, 0));
+                    self.stage = Stage::Value;
+                }
+                Stage::Value => {
+                    let (_, array, value) = self.pair.take().ok_or(MemError::Overflow)?;
+                    emit::put(out, doc.meter, if array { b"[]=" } else { b"=" })?;
+                    self.pending = Some(match value {
+                        Value::Text(id) => Payload::Inspect(id, 0),
+                        _ => Payload::Json(value),
+                    });
+                    self.stage = Stage::LineEnd;
+                }
+                Stage::LineEnd => {
+                    emit::put(out, doc.meter, b"\n")?;
+                    self.wrote = true;
+                    self.stage = Stage::Visit;
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<()> {
+    let mut writer = IniWriter::new(doc);
+    loop {
+        if writer.poll(root, doc, out, || false)?.is_some() { return Ok(()); }
+    }
+}
