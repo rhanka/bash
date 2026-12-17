@@ -1,0 +1,68 @@
+{
+  "case": "l9c-s1/18-dash",
+  "caseHash": "18b94dd219af4c9155525439a64fadae47ebc7fcc7ac45de2fba85ddc01abc62",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": " 41 42 41 42\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "od: miss: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0000000  00 01 07 08 09 0a 0b 0c 0d 0f 10 20 31 7e 7f ff\n0000020\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0000000   \\0 001  \\a  \\b  \\t  \\n  \\v  \\f  \\r 017 020       1   ~ 177 377\n0000020\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0000000  00 01 07 08 09 0a 0b 0c 0d 0f 10 20 31 7e 7f ff\n         000 001 007 010 011 012 013 014 015 017 020 040 061 176 177 377\n0000020\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0000000    x\n           x\n0000001\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0000000    x\n0000001\n"
+    }
+  ]
+}
