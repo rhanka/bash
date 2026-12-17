@@ -72,7 +72,8 @@ delete after formatted print. Estimated 850 lines; stop line 0.75 KiB gzip core.
   - [x] `-printf`: decoded format store, field rendering, padding, caps.
   - [x] Register new `cmd:flag:find:*` ids; update l2 counts/tail from registry.
 - [x] **Lot 3 — Final validation**
-  - [x] `cargo test -p sentropic-bash-kernel --lib`: 1,139 passed, 0 failed, 1 ignored.
+  - [x] `cargo test -p sentropic-bash-kernel --lib`: 1,139 passed, 0 failed, 1 ignored;
+    with `--features test-commands`: 1,185 passed, 0 failed, 1 ignored.
   - [x] `node --test` on `test/parity/l9a2*.test.mjs` (103 passed, 3 skipped),
     `l1b-exec`, `l2`, `l2-limits`, `size-gate`, `l5-security` (102 passed, 0 failed).
   - [x] Last state builds (`node tools/build.mjs`) and passes the tests above.
