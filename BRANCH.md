@@ -19,11 +19,15 @@ Resolve PR #260 round 2 B1 for working directory ancestors, explicit roots and n
   - All other implementation paths.
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - Existing oracle fixtures.
+  - `kernel/src/cmd/parts/rg_ignore.rs`
 - **Exception process**:
   - Declare the reason, impact and rollback under Feedback Loop before any exception.
 
 ## Feedback Loop
-- No exceptions requested.
+- BR260-EX2 covers R7 ignore matching for B1. The oracle matches intermediate
+  components even for direct operands. Only the R7 cursor knows rule order and
+  directory-only flags. Restrict the change to ignore rules and keep command
+  globs unchanged. Revert the isolated matcher commit to roll it back.
 
 ## Plan / Todo (lot-based)
 - [ ] Measure the PR base and probe ignore discovery with just-bash 3.6.0.
