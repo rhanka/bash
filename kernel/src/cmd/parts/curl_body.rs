@@ -127,6 +127,7 @@ pub struct Body {
     action: usize,
     output: usize,
     url_pos: usize,
+    split: usize,
     fragment: bool,
     separator: u8,
     fields: bool,
@@ -140,7 +141,7 @@ impl Body {
     pub fn new(ctx: &mut CmdCtx<'_>, opts: &Options) -> Result<Self, Fail> {
         Ok(Self {
             request: Request::new(ctx, opts)?, jar: None, action: 0, output: 0,
-            url_pos: 0, fragment: false, separator: b'?', fields: false,
+            url_pos: 0, split: 0, fragment: false, separator: b'?', fields: false,
             boundary: KBytes::new_in(ctx.live_budget()), read: 0, access: None, transfer: None,
         })
     }
@@ -210,6 +211,22 @@ fn quoted(req: &mut Request, ctx: &CmdCtx<'_>, mut raw: &[u8]) -> Result<(), Fai
 }
 
 impl Body {
+    // The delimiter may be absent, even for a multi-megabyte value.
+    fn scan_field(&mut self, opts: &Options, action: Action) -> Result<bool, Fail> {
+        let (loc, at) = match action {
+            Action::Form(loc) => (loc, false),
+            Action::UrlEncode(loc) => (loc, true),
+            _ => return Ok(true),
+        };
+        let raw = opts.value(loc);
+        let tail = raw.get(self.split..).ok_or(Fail::Arguments)?;
+        for &c in tail.iter().take(BYTE_CHUNK) {
+            if c == b'=' || (at && c == b'@') { return Ok(true); }
+            self.split += 1;
+        }
+        Ok(self.split == raw.len())
+    }
+
     fn start(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, action: Action) -> Result<(), Fail> {
         let loc = match action {
             Action::Header(v) | Action::User(v) | Action::UserAgent(v) | Action::Referer(v) =>
@@ -221,7 +238,8 @@ impl Body {
         let field = matches!(action, Action::Data(_) | Action::Binary(_) | Action::Raw(_) | Action::UrlEncode(_));
         let query = opts.get && field;
         if field {
-            if self.fields || query {
+            let open = self.separator == b'&' && matches!(self.request.url.last(), Some(b'?' | b'&'));
+            if self.fields || (query && !open) {
                 let sep = if self.fields { b'&' } else { self.separator };
                 self.request.emit(ctx, query, &[sep])?;
             }
@@ -240,17 +258,21 @@ impl Body {
                 Mode::Copy
             }
             Action::Form(_) => {
-                account(ctx, raw.len())?;
-                let Some(i) = raw.iter().position(|&c| c == b'=') else { return Ok(()) };
+                let i = self.split;
+                if i == raw.len() { return Ok(()); }
+                account(ctx, i)?;
                 let name = raw.get(..i).ok_or(Fail::Arguments)?;
                 value = raw.get(i + 1..).ok_or(Fail::Arguments)?;
-                self.form(ctx, name, value.strip_prefix(b"@"))?;
+                let path = value.strip_prefix(b"@");
+                if let Some(p) = path { account(ctx, p.len())?; }
+                self.form(ctx, name, path)?;
                 file = matches!(value.first(), Some(b'@' | b'<'));
                 Mode::Form
             }
             Action::UrlEncode(_) => {
-                account(ctx, raw.len())?;
-                if let Some(i) = raw.iter().position(|&c| c == b'=' || c == b'@') {
+                let i = self.split;
+                if i < raw.len() {
+                    account(ctx, i)?;
                     if i > 0 {
                         self.request.emit(ctx, query, raw.get(..i).ok_or(Fail::Arguments)?)?;
                         self.request.emit(ctx, query, b"=")?;
@@ -311,19 +333,21 @@ impl Transfer {
                 let n = encode(part, self.query, &mut scratch)?;
                 req.emit(ctx, self.query, scratch.get(..n).ok_or(Fail::Work)?)?;
             }
-            Mode::Strip => {
+            Mode::Copy if !self.query => req.emit(ctx, false, part)?,
+            Mode::Strip | Mode::Copy => {
                 let mut n = 0;
                 for &c in part {
-                    if !matches!(c, b'\r' | b'\n') {
-                        *scratch.get_mut(n).ok_or(Fail::Work)? = c;
+                    if !matches!(self.mode, Mode::Strip) || !matches!(c, b'\r' | b'\n') {
+                        let byte = if self.query && c == b' ' { b'+' } else { c };
+                        *scratch.get_mut(n).ok_or(Fail::Work)? = byte;
                         n += 1;
                     }
                 }
                 req.emit(ctx, self.query, scratch.get(..n).ok_or(Fail::Work)?)?;
             }
-            Mode::Form | Mode::Copy => {
+            Mode::Form => {
                 req.emit(ctx, self.query, part)?;
-                if done && matches!(self.mode, Mode::Form) { req.emit(ctx, false, b"\r\n")?; }
+                if done { req.emit(ctx, false, b"\r\n")?; }
             }
         }
         Ok(done)
@@ -355,7 +379,14 @@ impl Body {
                 };
                 self.access = None;
                 self.read = self.read.saturating_add(data.len());
-                self.transfer.as_mut().ok_or(Fail::Work)?.file = Some(data);
+                let transfer = self.transfer.as_mut().ok_or(Fail::Work)?;
+                if !transfer.query && matches!(transfer.mode, Mode::Copy) && self.request.data.is_empty() {
+                    // An upload or first binary field already owns the required chunks.
+                    self.request.data = data;
+                    self.transfer = None;
+                } else {
+                    transfer.file = Some(data);
+                }
             }
             if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
             ctx.charge_work(1)?;
@@ -364,8 +395,11 @@ impl Body {
             } else if !self.fragment && self.url_pos < opts.url.len() {
                 self.url_step(ctx, opts)?;
             } else if let Some(&action) = opts.actions.get(self.action) {
-                self.action += 1;
-                self.start(ctx, opts, action)?;
+                if self.scan_field(opts, action)? {
+                    self.start(ctx, opts, action)?;
+                    self.split = 0;
+                    self.action += 1;
+                }
             } else if self.url_pos < opts.url.len() {
                 self.url_step(ctx, opts)?;
             } else if let Some(&out) = opts.outputs.get(self.output) {
@@ -572,6 +606,8 @@ mod tests {
             payload(r, "POST", b"k=%00%FF%0D%0A&a%0Ab%0A"))?;
         ready(&[b"-G", b"--data-urlencode", b"k=a +&", b"-d", b"q=2", b"h/?x=1#end"], |r|
             r.url.as_slice() == b"https://h/?x=1&k=a+%2B%26&q=2#end" && r.data.is_empty())?;
+        ready(&[b"-G", b"-d", b"key=a b", b"h/?"], |r| r.url.as_slice() == b"https://h/?key=a+b")?;
+        ready(&[b"--data-urlencode", &[b'!'; 8192], ECHO], |r| r.data.len() == 3 * 8192)?;
         ready(&[b"-H", b"content-type: test", b"-d", b"x", ECHO], |r|
             r.headers.len() == 1 && header(r, "Content-Type") == Some(b"test"))?;
         ready(&[b"-F", b"k=@binfile", b"-F", b"other=<f", ECHO], |r| {
