@@ -1,0 +1,44 @@
+{
+  "case": "l16a1-s2/12-matches",
+  "caseHash": "48017c4eb48248b4d0f5d9fc1bdbf06fddde56b05f86541b8abf664f6e1ed2ed",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAAAA0tMKkpMTkxJBFKJ5DEBAuL/jUIAAAA=\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAAAA2P4z8DMwgoA/enmbQYAAAA=\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAAAAwMAAAAAAAAAAAA=\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAAAA0tMSk4EIwAYSC1GCQAAAA==\n"
+    }
+  ]
+}
