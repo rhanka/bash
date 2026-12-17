@@ -29,7 +29,7 @@ Match whole arguments anywhere in argv. Repeated flags have the same effect as o
 ## 3. Output format, operands and standard input
 
 Print `<hex><space><space><name><newline>` per input in operand order. Preserve each name
-verbatim, including `./` prefixes and trailing slashes. With no arguments or for each `-`
+verbatim, including `./` prefixes and trailing slashes. With no operands or for each `-`
 operand, hash all of stdin and print `-` as the name.
 
 Unreadable operands, directories and empty names produce `<cmd>: <operand>: No such file or directory`

@@ -57,7 +57,7 @@ Register the three checksum commands `md5sum`, `sha1sum` and `sha256sum` on top 
   - [x] `test/cases/l9c-hash/` cases with snapshots recorded by the oracle adapter.
   - [x] `test/parity/l9c-hash.test.mjs` + native tests.
   - [x] Registry counts and name lists updated.
-- [ ] **Lot 4 — Final validation**
-  - [ ] `cargo test -p sentropic-bash-kernel --lib` with and without `--features test-commands`.
-  - [ ] `node tools/build.mjs`, then the narrow node tests named by the brief.
-  - [ ] Core gzip delta, R4 delta and R10 count reported in `tmp/REPORT-fix.md`.
+- [x] **Lot 4 — Final validation**
+  - [x] `cargo test -p sentropic-bash-kernel --lib` with and without `--features test-commands`.
+  - [x] `node tools/build.mjs`, then the narrow node tests named by the brief.
+  - [x] Core gzip delta, R4 delta and R10 count reported in `tmp/REPORT-fix.md`.
