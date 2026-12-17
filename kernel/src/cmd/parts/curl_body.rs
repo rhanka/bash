@@ -162,7 +162,9 @@ impl Body {
         Ok(())
     }
 
-    fn form(&mut self, ctx: &CmdCtx<'_>, name: &[u8], file: Option<&[u8]>) -> Result<(), Fail> {
+    fn form(&mut self, ctx: &CmdCtx<'_>, name: &[u8], filename: Option<&[u8]>, mime: &[u8])
+        -> Result<(), Fail>
+    {
         if self.boundary.is_empty() {
             self.boundary.try_extend_from_slice(b"----curl-")?;
             self.boundary.try_extend_from_slice(support::fmt_u64(ctx.next_random(), &mut [0; 20]))?;
@@ -172,13 +174,17 @@ impl Body {
         req.emit(ctx, false, &self.boundary)?;
         req.emit(ctx, false, b"\r\nContent-Disposition: form-data; name=\"")?;
         quoted(req, ctx, name)?;
-        if let Some(path) = file {
+        if let Some(file) = filename {
             req.emit(ctx, false, b"\"; filename=\"")?;
-            quoted(req, ctx, path.rsplit(|&c| c == b'/').next().ok_or(Fail::Arguments)?)?;
-            req.emit(ctx, false, b"\"\r\nContent-Type: application/octet-stream\r\n\r\n")
-        } else {
-            req.emit(ctx, false, b"\"\r\n\r\n")
+            quoted(req, ctx, file)?;
         }
+        req.emit(ctx, false, b"\"\r\n")?;
+        if !mime.is_empty() && !mime.contains(&b'\r') && !mime.contains(&b'\n') {
+            req.emit(ctx, false, b"Content-Type: ")?;
+            req.emit(ctx, false, mime)?;
+            req.emit(ctx, false, b"\r\n")?;
+        }
+        req.emit(ctx, false, b"\r\n")
     }
 
     fn finish(&mut self, ctx: &CmdCtx<'_>, opts: &Options) -> Result<(), Fail> {
@@ -258,10 +264,21 @@ impl Body {
                 account(ctx, i)?;
                 let name = raw.get(..i).ok_or(Fail::Arguments)?;
                 value = raw.get(i + 1..).ok_or(Fail::Arguments)?;
-                let path = value.strip_prefix(b"@");
-                if let Some(p) = path { account(ctx, p.len())?; }
-                self.form(ctx, name, path)?;
                 file = matches!(value.first(), Some(b'@' | b'<'));
+                let mut filename = None;
+                let mut mime: &[u8] = b"";
+                if file {
+                    account(ctx, value.len())?;
+                    let mut fields = value.split(|&c| c == b';');
+                    value = fields.next().ok_or(Fail::Arguments)?;
+                    let path = value.get(1..).ok_or(Fail::Arguments)?;
+                    filename = path.rsplit(|&c| c == b'/').next();
+                    for field in fields {
+                        if let Some(v) = field.strip_prefix(b"filename=") { filename = Some(v); }
+                        if let Some(v) = field.strip_prefix(b"type=") { mime = v; }
+                    }
+                }
+                self.form(ctx, name, filename, mime)?;
                 Mode::Form
             }
             Action::UrlEncode(_) => {
@@ -282,6 +299,7 @@ impl Body {
                 if file && matches!(action, Action::Data(_)) { Mode::Strip } else { Mode::Copy }
             }
         };
+        let mut source = loc;
         if file {
             if !matches!(action, Action::Upload(_)) {
                 value = value.get(1..).ok_or(Fail::Arguments)?;
@@ -289,9 +307,10 @@ impl Body {
             account(ctx, value.len())?;
             let remaining = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.read);
             self.access = Some(VfsAccess::read_all_metered(ctx, value, remaining)?);
+        } else {
+            source.1 = loc.1.checked_add(raw.len() - value.len()).ok_or(Fail::Arguments)?;
         }
-        let start = loc.1.checked_add(raw.len() - value.len()).ok_or(Fail::Arguments)?;
-        self.transfer = Some(Transfer { loc: (loc.0, start), file: None, offset: 0, mode, query });
+        self.transfer = Some(Transfer { loc: source, file: None, offset: 0, mode, query });
         Ok(())
     }
 }
@@ -615,11 +634,27 @@ mod tests {
             payload(r, "POST", b"k=%00%ff%0d%0a&a%0ab%0a"))?;
         ready(&[b"--data-urlencode", &[b'!'; 8192], ECHO], |r| r.data.len() == 3 * 8192)?;
         ready(&[b"-H", b"content-type: test", b"-d", b"x", ECHO], |r|
-            r.headers.len() == 1 && header(r, "Content-Type") == Some(b"test"))?;
-        ready(&[b"-F", b"k=@binfile", b"-F", b"other=<f", ECHO], |r| {
-            let data: Vec<_> = r.data.chunks().flatten().copied().collect();
-            [b"filename=\"binfile\"".as_slice(), b"\0\xff\r\n", b"name=\"other\"\r\n\r\na\nb\n"]
-                .iter().all(|s| data.windows(s.len()).any(|w| w == *s))
+            r.headers.len() == 1 && header(r, "Content-Type") == Some(b"test"))
+    }
+
+    #[test]
+    fn multipart_file_metadata() -> TRes {
+        ready(&[
+            b"-F", b"k=@binfile", b"-F", b"other=</f", b"-F", b"typed=@f;type=text/plain",
+            b"-F", b"named=@f;filename=x.txt", b"-F", b"both=<f;filename=y;type=text/html", ECHO,
+        ], |r| {
+            let Some(boundary) = header(r, "Content-Type").and_then(|v|
+                v.strip_prefix(b"multipart/form-data; boundary=")) else { return false };
+            let start = b"\r\nContent-Disposition: form-data; name=";
+            let parts: &[&[u8]] = &[
+                b"--", boundary, start, b"\"k\"; filename=\"binfile\"\r\n\r\n\0\xff\r\n",
+                b"\r\n--", boundary, start, b"\"other\"; filename=\"f\"\r\n\r\na\nb\n",
+                b"\r\n--", boundary, start, b"\"typed\"; filename=\"f\"\r\nContent-Type: text/plain\r\n\r\na\nb\n",
+                b"\r\n--", boundary, start, b"\"named\"; filename=\"x.txt\"\r\n\r\na\nb\n",
+                b"\r\n--", boundary, start, b"\"both\"; filename=\"y\"\r\nContent-Type: text/html\r\n\r\na\nb\n",
+                b"\r\n--", boundary, b"--\r\n",
+            ];
+            !boundary.is_empty() && r.data.chunks().flatten().eq(parts.iter().flat_map(|s| s.iter()))
         })
     }
 
