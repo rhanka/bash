@@ -87,18 +87,17 @@ impl Request {
 }
 
 fn hex(n: u8) -> u8 {
-    if n < 10 { b'0' + n } else { b'A' + (n - 10) }
+    if n < 10 { b'0' + n } else { b'a' + (n - 10) }
 }
 
 // The destination is sized for the worst case of one percent escape per byte.
-fn encode(raw: &[u8], query: bool, buf: &mut [u8]) -> Result<usize, Fail> {
+fn encode(raw: &[u8], buf: &mut [u8]) -> Result<usize, Fail> {
     let mut n = 0;
     for &c in raw {
         let escape = [b'%', hex(c >> 4), hex(c & 15)];
         let bytes: &[u8] = match c {
-            b' ' if query => b"+",
-            b'-' | b'_' | b'.' | b'*' if query => core::slice::from_ref(&c),
-            b'-' | b'_' | b'.' | b'~' if !query => core::slice::from_ref(&c),
+            b' ' => b"+",
+            b'-' | b'_' | b'.' | b'~' => core::slice::from_ref(&c),
             _ if c.is_ascii_alphanumeric() => core::slice::from_ref(&c),
             _ => &escape,
         };
@@ -204,7 +203,7 @@ fn quoted(req: &mut Request, ctx: &CmdCtx<'_>, mut raw: &[u8]) -> Result<(), Fai
         let (left, right) = raw.split_at_checked(i).ok_or(Fail::Work)?;
         req.emit(ctx, false, left)?;
         let (&byte, rest) = right.split_first().ok_or(Fail::Work)?;
-        req.emit(ctx, false, &[b'%', hex(byte >> 4), hex(byte & 15)])?;
+        req.emit(ctx, false, &[b'%', hex(byte >> 4), hex(byte & 15).to_ascii_uppercase()])?;
         raw = rest;
     }
     req.emit(ctx, false, raw)
@@ -330,16 +329,19 @@ impl Transfer {
                 if done && out.ends_with(b"; ") { out.truncate(out.len().saturating_sub(2)); }
             }
             Mode::Encode => {
-                let n = encode(part, self.query, &mut scratch)?;
+                let n = encode(part, &mut scratch)?;
                 req.emit(ctx, self.query, scratch.get(..n).ok_or(Fail::Work)?)?;
             }
             Mode::Copy if !self.query => req.emit(ctx, false, part)?,
             Mode::Strip | Mode::Copy => {
                 let mut n = 0;
                 for &c in part {
-                    if !matches!(self.mode, Mode::Strip) || !matches!(c, b'\r' | b'\n') {
-                        let byte = if self.query && c == b' ' { b'+' } else { c };
-                        *scratch.get_mut(n).ok_or(Fail::Work)? = byte;
+                    if matches!(self.mode, Mode::Strip) && matches!(c, b'\r' | b'\n') { continue; }
+                    if self.query && c == b' ' {
+                        scratch.get_mut(n..n + 3).ok_or(Fail::Work)?.copy_from_slice(b"%20");
+                        n += 3;
+                    } else {
+                        *scratch.get_mut(n).ok_or(Fail::Work)? = c;
                         n += 1;
                     }
                 }
@@ -522,6 +524,7 @@ mod tests {
         let mut f = fiber_with(0, limits, |v| {
             v.op(Op::Mkdir { path: b"/home/user", recursive: true, mode: None })?;
             wf(v, b"/f", b"a\nb\n")?;
+            wf(v, b"/spaced", b"a b\r\n")?;
             wf(v, b"/binfile", b"\0\xff\r\n")?;
             v.op(Op::WriteLazy { path: b"/lazy", mode: 0o644, mtime_ms: None }).map(|_| ())
         })?;
@@ -599,15 +602,28 @@ mod tests {
     }
 
     #[test]
+    fn urlencode_query_and_body() -> TRes {
+        let field = b"k=~*.-_ a+b&c=d";
+        ready(&[b"--data-urlencode", field, ECHO], |r|
+            payload(r, "POST", b"k=~%2a.-_+a%2bb%26c%3dd"))?;
+        ready(&[b"-G", b"--data-urlencode", field, b"-d", b"q=2", b"h/?x=1#end"], |r|
+            r.url.as_slice() == b"https://h/?x=1&k=~%2a.-_+a%2bb%26c%3dd&q=2#end" && r.data.is_empty())
+    }
+
+    #[test]
+    fn raw_query_spaces() -> TRes {
+        ready(&[b"-G", b"-d", b"k=a b", b"h/?"], |r| r.url.as_slice() == b"https://h/?k=a%20b")?;
+        ready(&[b"-G", b"-d", b"@spaced", b"--data-raw", b"c= +", ECHO], |r|
+            r.url.strip_prefix(ECHO) == Some(b"?a%20b&c=%20+") && r.data.is_empty())
+    }
+
+    #[test]
     fn binary_files_fields_and_auth() -> TRes {
         ready(&[b"-u", b"a:b", b"-b", b"@f", b"--data-binary", b"@binfile", ECHO], |r|
             payload(r, "POST", b"\0\xff\r\n") && header(r, "Cookie") == Some(b"a; b")
             && header(r, "Authorization") == Some(b"Basic YTpi"))?;
         ready(&[b"--data-urlencode", b"k@binfile", b"--data-urlencode", b"@f", ECHO], |r|
-            payload(r, "POST", b"k=%00%FF%0D%0A&a%0Ab%0A"))?;
-        ready(&[b"-G", b"--data-urlencode", b"k=a +&", b"-d", b"q=2", b"h/?x=1#end"], |r|
-            r.url.as_slice() == b"https://h/?x=1&k=a+%2B%26&q=2#end" && r.data.is_empty())?;
-        ready(&[b"-G", b"-d", b"key=a b", b"h/?"], |r| r.url.as_slice() == b"https://h/?key=a+b")?;
+            payload(r, "POST", b"k=%00%ff%0d%0a&a%0ab%0a"))?;
         ready(&[b"--data-urlencode", &[b'!'; 8192], ECHO], |r| r.data.len() == 3 * 8192)?;
         ready(&[b"-H", b"content-type: test", b"-d", b"x", ECHO], |r|
             r.headers.len() == 1 && header(r, "Content-Type") == Some(b"test"))?;
@@ -642,7 +658,7 @@ mod tests {
         }
         for (cap, code) in [(12, 0), (11, 126)] {
             finish(&mut probe(&[b"--data-urlencode", b"@binfile", ECHO], &[("maxInputBytes", cap)],
-                |r| payload(r, "POST", b"%00%FF%0D%0A"))?, code)?;
+                |r| payload(r, "POST", b"%00%ff%0d%0a"))?, code)?;
         }
         for (len, code) in [(1012, 0), (1013, 126)] {
             finish(&mut probe(&[b"-G", b"-d", &vec![b'x'; len], b"abc"], &[("maxStringLength", 1024)],
