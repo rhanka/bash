@@ -90,3 +90,100 @@ fn local_date(src: &[u8]) -> bool {
     day.get(4) == Some(&b'-') && day.get(7) == Some(&b'-') && boundary(src.get(10))
         && support::date_parse::parse_date_ms(day, 0).is_some()
 }
+
+#[derive(Clone, Copy)]
+struct Quoted {
+    quote: u8,
+    triple: bool,
+    // A line-ending backslash trims whitespace through at least one newline.
+    folding: bool,
+    newline: bool,
+}
+
+enum Piece {
+    More(usize),
+    Char(char, usize),
+    End(usize),
+}
+
+impl Quoted {
+    fn start(src: &[u8], quote: u8) -> (Self, usize) {
+        let triple = src.starts_with(&[quote; 3]);
+        let n = if !triple { 1 } else {
+            match src.get(3..) {
+                Some([b'\r', b'\n', ..]) => 5,
+                Some([b'\n', ..]) => 4,
+                _ => 3,
+            }
+        };
+        (Self { quote, triple, folding: false, newline: false }, n)
+    }
+
+    fn piece(&mut self, src: &[u8]) -> Option<Piece> {
+        use Piece::*;
+        let &b = src.first()?;
+        let newline = match src {
+            [b'\r', b'\n', ..] => 2,
+            [b'\n', ..] => 1,
+            _ => 0,
+        };
+        if self.folding {
+            if newline > 0 {
+                self.newline = true;
+                return Some(More(newline));
+            }
+            if matches!(b, b' ' | b'\t') { return Some(More(1)); }
+            if !self.newline { return None; }
+            self.folding = false;
+        }
+        if b == self.quote {
+            if !self.triple { return Some(End(1)); }
+            // Four or five closing quotes contribute one or two literal quotes.
+            let run = src.iter().take(6).take_while(|&&c| c == b).count();
+            return match run {
+                3 => Some(End(3)),
+                6 => None,
+                _ => Some(Char(char::from(b), 1)),
+            };
+        }
+        if newline > 0 { return self.triple.then_some(Char('\n', newline)); }
+        if b == b'\\' && self.quote == b'"' {
+            let c = match src.get(1)? {
+                b' ' | b'\t' | b'\n' | b'\r' if self.triple => {
+                    self.folding = true;
+                    self.newline = false;
+                    return Some(More(1));
+                }
+                b'b' => '\u{8}',
+                b't' => '\t',
+                b'n' => '\n',
+                b'f' => '\u{c}',
+                b'r' => '\r',
+                b'"' => '"',
+                b'\\' => '\\',
+                code @ (b'u' | b'U') => {
+                    let end = if *code == b'u' { 6 } else { 10 };
+                    let mut cp = 0;
+                    for &digit in src.get(2..end)? {
+                        cp = (cp << 4) | char::from(digit).to_digit(16)?;
+                    }
+                    return Some(Char(char::from_u32(cp)?, end));
+                }
+                _ => return None,
+            };
+            return Some(Char(c, 2));
+        }
+        if (b < 32 && b != b'\t') || b == 127 { return None; }
+        let n = support::utf8::next_char_len(src);
+        let ch = core::str::from_utf8(src.get(..n)?).ok()?.chars().next()?;
+        Some(Char(ch, n))
+    }
+}
+
+fn append(buf: &mut KBytes, units: &mut u32, ch: char, meter: &Meter) -> Result<(), QueryFail> {
+    let next = units.checked_add(ch.len_utf16() as u32).ok_or(MemError::Overflow)?;
+    meter.string(u64::from(next))?;
+    support::push_cp_utf8(buf, u32::from(ch))?;
+    *units = next;
+    Ok(())
+}
