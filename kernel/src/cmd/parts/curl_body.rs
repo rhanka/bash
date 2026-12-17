@@ -520,6 +520,7 @@ mod tests {
     const ECHO: &[u8] = b"http://127.0.0.1:47301/v1/echo";
     fn probe(args: &[&[u8]], limits: &[(&str, u64)], check: fn(&Request) -> bool) -> Result<Fiber, String> {
         let mut f = fiber_with(0, limits, |v| {
+            v.op(Op::Mkdir { path: b"/home/user", recursive: true, mode: None })?;
             wf(v, b"/f", b"a\nb\n")?;
             wf(v, b"/binfile", b"\0\xff\r\n")?;
             v.op(Op::WriteLazy { path: b"/lazy", mode: 0o644, mtime_ms: None }).map(|_| ())
