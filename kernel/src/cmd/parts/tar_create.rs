@@ -589,4 +589,45 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn suspended_source_and_cancellation() -> TRes {
+        let binary = [0xab; 8192];
+        for cancel in [false, true] {
+            let mut f = fiber_with(0, &[], |v| {
+                v.op(Op::WriteLazy { path: b"/d/x", mode: 0o600, mtime_ms: Some(2000) })?;
+                Ok(())
+            })?;
+            let job = frame(&mut f, &["-cf", "t", "d"])?;
+            f.active = Some(dyn_frame(KBox::try_new_in(job, f.live_budget()).map_err(|_| "frame")?));
+            let mut step = f.run(1);
+            let mut requested = false;
+            loop {
+                step = match step {
+                    Step::Host { epoch, req: HostReq::LazyFile(_) } if !requested => {
+                        requested = true;
+                        f.body.try_append(&binary).map_err(|_| "lazy data")?;
+                        f.resume(epoch, Outcome::Completed).map_err(|_| "resume")?
+                    }
+                    Step::Host { .. } => return Err("unexpected request".into()),
+                    Step::OutOfFuel if requested && cancel => {
+                        chk(f.cancel(CancelReason::Aborted).status == Status::Aborted, "cancel")?;
+                        chk(output(&mut f, false).is_empty(), "published on cancel")?;
+                        break;
+                    }
+                    Step::OutOfFuel => f.run(1),
+                    Step::Done(result) => {
+                        chk(requested && !cancel && result.exit == 0, "lazy read")?;
+                        let data = output(&mut f, false);
+                        inspect(&f, &data, b"d/\nd/x\n", &binary)?;
+                        let h = wire::parse(data.get(BLOCK..2 * BLOCK).ok_or("file")?, f.live_budget())
+                            .map_err(|_| "file header")?.ok_or("empty")?;
+                        chk(h.mode == 0o600 && h.mtime == 2, "metadata")?;
+                        break;
+                    }
+                };
+            }
+        }
+        Ok(())
+    }
 }
