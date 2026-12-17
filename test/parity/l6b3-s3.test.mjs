@@ -12,6 +12,7 @@ const { cases, invalid } = loadCases(dir);
 assert.deepEqual(invalid, []);
 assert.deepEqual(cases.map(c => c.name), [
   "06-state", "07-filter", "90-history-flags", "90-unalias-flags",
+  "91-alias-help",
 ]);
 
 for (const { id, name, hash, obj } of cases) {
