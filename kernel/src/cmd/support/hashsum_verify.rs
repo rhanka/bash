@@ -18,22 +18,12 @@ pub(crate) struct Verify {
     hasher: Hasher,
     chunk: usize,
     off: usize,
-    fails: u64,
+    pub(super) fails: u64,
 }
 
 impl Verify {
     pub(crate) fn new(alg: HashAlg) -> Self {
         Self { src: None, access: None, hasher: Hasher::new(alg), chunk: 0, off: 0, fails: 0 }
-    }
-
-    /// Whether any line failed, which is the exit status of the command.
-    pub(crate) fn failed(&self) -> bool {
-        self.fails != 0
-    }
-
-    /// The number of failed lines, for the end-of-run warning.
-    pub(crate) fn count(&self) -> u64 {
-        self.fails
     }
 
     /// Drives one line to its verdict, resuming it from `src`, `chunk` and `off` across polls.
