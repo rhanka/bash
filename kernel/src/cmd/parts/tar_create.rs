@@ -1,6 +1,7 @@
 //! A18 produces an uncompressed archive. A9 and A13 own splicing, codecs and publication.
 use super::tar_args::{self, List, Options, Selection};
 use super::tar_header::{self as wire, Header, BLOCK, END, NAME_MAX};
+use crate::cmd::support::write_stderr_parts;
 use crate::cmd::{CmdCtx, CmdPoll, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::{Code, Kind, Ok_, Op, Stat};
@@ -128,6 +129,7 @@ impl Lists {
         loop {
             if outcome.is_none() && ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
             ctx.charge_work(1)?;
+            let files = if self.exclude { &opts.exclude_from } else { &opts.files_from };
             if let Some((list, data)) = &mut self.parsing {
                 if !list.poll(data, opts, &mut 1)? { continue; }
                 self.parsing = None;
@@ -135,6 +137,11 @@ impl Lists {
                 let reply = match read.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(p) => return Ok(Some(p)),
                     VfsPoll::Ready(Err(Code::TooLarge)) => return Err(limit(I_INPUT_BYTES)),
+                    VfsPoll::Ready(Err(Code::NotFound)) => {
+                        let path = files.last().ok_or(Code::Io)?;
+                        write_stderr_parts(ctx, &[b"tar: ", path, b": Cannot open: No such file or directory\n"])?;
+                        return Ok(Some(CmdPoll::Done(2)));
+                    }
                     VfsPoll::Ready(r) => r?,
                 };
                 let VfsReply::Bytes(data) = reply else { return Err(Code::Io.into()); };
@@ -143,7 +150,6 @@ impl Lists {
                 self.parsing = Some((List::new(ctx.live_budget(), self.exclude), data));
                 continue;
             } else {
-                let files = if self.exclude { &opts.exclude_from } else { &opts.files_from };
                 if let Some(path) = files.last() {
                     if ctx.cwd().len().saturating_add(path.len()) > NAME_MAX || path.contains(&0) {
                         return Err(Code::Invalid.into());
@@ -364,7 +370,7 @@ impl Create {
                 }
             };
             if verbose && self.access.is_none() {
-                crate::cmd::support::write_stderr_parts(ctx, &[&h.name, b"\n"])?;
+                write_stderr_parts(ctx, &[&h.name, b"\n"])?;
             }
             self.stack.try_push(Directory { name: h.name, id: (st.dev, st.ino), children })?;
         } else {
@@ -444,7 +450,7 @@ impl Create {
                         ctx.fiber.burn_ticks(n);
                         let top = self.stack.last_mut().ok_or(Code::Io)?;
                         if opts.verbose {
-                            crate::cmd::support::write_stderr_parts(ctx, &[&top.name, b"\n"])?;
+                            write_stderr_parts(ctx, &[&top.name, b"\n"])?;
                         }
                         top.children = Children::Mounted { entries, next: 0 };
                     }
@@ -458,7 +464,7 @@ impl Create {
                             }
                             self.archive.pad()?;
                             if opts.verbose {
-                                crate::cmd::support::write_stderr_parts(ctx, &[&self.name, b"\n"])?;
+                                write_stderr_parts(ctx, &[&self.name, b"\n"])?;
                             }
                         } else {
                             self.access = Some((Request::Data, access));
@@ -479,7 +485,7 @@ impl Create {
             if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
             let end = self.diagnostics.len().min(self.sent.saturating_add(BYTE_CHUNK));
             let chunk = self.diagnostics.get(self.sent..end).ok_or(Code::Io)?;
-            crate::cmd::support::write_stderr_parts(ctx, &[chunk])?;
+            write_stderr_parts(ctx, &[chunk])?;
             self.sent = end;
         }
         Ok((self.sent != 0).then_some(CmdPoll::Done(2)))
@@ -490,7 +496,6 @@ impl Create {
     pub(crate) fn poll(
         &mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options, outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Fail> {
-        use crate::cmd::support::write_stderr_parts;
         match self.drive(ctx, opts, outcome) {
             Ok(p) => return Ok(p),
             Err(Error::Limit(e)) => return Err(e),
@@ -659,6 +664,18 @@ mod tests {
         let mut f = fiber_with(0, &[], source)?;
         chk(run(&mut f, &["-cf", "t", "--exclude=d", "d", "missing"], 2)?.is_empty(),
             "no valid entries")
+    }
+
+    #[test]
+    fn missing_lists_stop_before_source_walk() -> TRes {
+        for (option, path) in [("-T", "nope"), ("-X", "nope"), ("-T", "-")] {
+            let mut f = fiber_with(0, &[], source)?;
+            chk(run(&mut f, &["-cf", "t", option, path, "d"], 2)?.is_empty(), "missing list")?;
+            let expected = [b"tar: ".as_slice(), path.as_bytes(),
+                b": Cannot open: No such file or directory\n"].concat();
+            chk(output(&mut f, true) == expected, "list diagnostic")?;
+        }
+        Ok(())
     }
 
     #[test]
