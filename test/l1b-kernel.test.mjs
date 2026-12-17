@@ -170,10 +170,12 @@ test("filesystem return copies near the Wasm ceiling report no-space without tra
     const data = bytes.subarray(offset, offset + 50_000);
     assert.equal(vfs.op({ tag: "write-file", val: { path, data, offset: BigInt(offset), truncate: false } }).tag, "ok");
   }
-  const fill = { path: enc("/fill"), data: new Uint8Array(0), offset: 100_000n, truncate: true };
-  assert.equal(vfs.op({ tag: "write-file", val: fill }).tag, "ok");
+  // Keep two pages for the read, one for the reserve and one for heap overhead.
+  prefillHeap(engine, vfs, 4n);
+  const before = engine.usage().used;
   const full = vfs.op({ tag: "read-file", val: { path, offset: 0n, len: 120_000 } });
   assert.deepEqual(full, { tag: "err", val: { code: "no-space", path } });
+  assert.ok(engine.usage().highWater >= before + 120_000n, "the read fits before the return copy fails");
   const small = vfs.op({ tag: "read-file", val: { path, offset: 0n, len: 64 } });
   assert.deepEqual(small, { tag: "ok", val: { tag: "data", val: bytes.subarray(0, 64) } });
 });
@@ -215,14 +217,15 @@ function fillFile(vfs, path, offset) {
   return vfs.op({ tag: "write-file", val: { path: enc(path), data: new Uint8Array(0), offset, truncate: true } });
 }
 
-function prefillHeap(engine, vfs) {
-  // Shell creation adds two VFS stubs per command. Round the remaining space down to whole
-  // chunks so the file tail cannot round up into the margin. Leave five pages for the body
-  // and its simultaneous ABI copy (or stdout), one for the reserve and one for heap overhead.
+function prefillHeap(engine, vfs, keepPages = 7n, path = "/fill") {
+  // Shell creation adds two VFS stubs per command. Use whole chunks so the file tail
+  // cannot round up into the margin. By default keep five pages for the payload and
+  // its simultaneous ABI copy, one for the reserve and one for heap overhead.
   const { ceiling, used } = engine.usage();
   const page = 65_536n;
-  const offset = ((ceiling - used) / page - 7n) * page;
-  assert.equal(fillFile(vfs, "/fill", offset).tag, "ok");
+  const offset = ((ceiling - used) / page - keepPages) * page;
+  assert.ok(offset > 0n);
+  assert.equal(fillFile(vfs, path, offset).tag, "ok");
 }
 
 // Finish filling only once the payload is live. A 16 KiB refusal forces even the bounded
@@ -283,7 +286,7 @@ test("a limit result includes its name and diagnostic after ordinary heap growth
   const before = engine.usage().used;
   fiber.pushCallData(epoch, "body", new Uint8Array(2 * 65_536 + 32_768));
   assert.equal(engine.usage().used - before, 163_840n + 3n * 4n);
-  assert.equal(fillFile(vfs, "/fill2", 2n * 65_536n).tag, "ok");
+  prefillHeap(engine, vfs, 3n, "/fill2");
   exhaustOrdinaryHeap(engine, vfs);
   // The one-byte input fits, but the 32 KiB tail cannot grow to its next size class.
   fiber.pushCallData(epoch, "body", enc("x"));
@@ -356,9 +359,9 @@ test("shell cwd copies are bounded only when the full ordinary copy is refused",
   c.cwd = enc("/" + "a".repeat(99_999));
   const shell = engine.Shell.create(vfs, c);
   assert.deepEqual(shell.cwd(), c.cwd);
-  const fill = (path, offset) => vfs.op({ tag: "write-file", val: { path: enc(path), data: new Uint8Array(0), offset, truncate: true } });
-  assert.equal(fill("/fill", ceiling - 500_000n).tag, "ok");
-  assert.equal(fill("/fill2", 95_000n).tag, "ok");
+  prefillHeap(engine, vfs);
+  prefillHeap(engine, vfs, 4n, "/fill2");
+  exhaustOrdinaryHeap(engine, vfs);
   assert.deepEqual(shell.cwd(), c.cwd.subarray(0, 4096));
 });
 
