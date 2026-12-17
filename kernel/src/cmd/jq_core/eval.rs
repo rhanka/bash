@@ -692,6 +692,15 @@ impl Eval {
         self.spawn(right, input)
     }
 
+    /// `Unknown function: <name>` (§5.5): a call the library does not carry.
+    fn unknown(&self, name: TextId, values: &Values) -> QueryFail {
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Unknown function: ")?;
+            p.bytes(values.text(name))
+        })
+    }
+
     /// `//` (§5.4): every truthy left result, or the right side run once on the input when there is
     /// none; the left results it discards are never answered.
     fn alternative(&mut self, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
@@ -1288,6 +1297,14 @@ impl Eval {
                             self.binary(op, values, meter)?;
                             self.phase(DONE);
                         }
+                    }
+                }
+                // `not` is the library call of this slice, and every other name is unknown (§5.5).
+                Node::Call { name, .. } => {
+                    if values.text(name) == b"not" {
+                        self.emit(Value::Bool(!truthy(input)))?;
+                    } else {
+                        return Err(self.unknown(name, values));
                     }
                 }
                 Node::Iterate { base } => {

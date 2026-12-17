@@ -694,6 +694,18 @@ fn query_boolean_policy() -> T {
     Ok(())
 }
 
+/// The calls of §5.5 in this slice: `not`, and the diagnostic an unknown name reports.
+#[test]
+fn query_calls_and_unknown() -> T {
+    ok(query_of(b"null", b"not") == Ok(b"true\n".to_vec()), "not negates null")?;
+    ok(query_of(b"0", b"not") == Ok(b"false\n".to_vec()), "not negates a truthy value")?;
+    ok(query_of(b"1", b"true | not") == Ok(b"false\n".to_vec()), "not reads the pipe's value")?;
+    ok(query_of(b"null", b"null // not") == Ok(b"true\n".to_vec()), "not is a term of its level")?;
+    ok(query_of(b"null", b"nosuchfn") == Err(b"Unknown function: nosuchfn".to_vec()), "an unknown call")?;
+    ok(query_of(b"null", b"x | length") == Err(b"Unknown function: x".to_vec()), "the name the source spells")?;
+    Ok(())
+}
+
 /// The diagnostic text of one query over `src`, or the bytes it printed.
 fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
     query_bytes(src, filter, compact()).map_err(|fail| match fail {

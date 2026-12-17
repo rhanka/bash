@@ -30,6 +30,8 @@ pub(crate) enum Node {
     Neg { base: u32 },
     /// Two operand streams, one value per pair (§5.3).
     Binary { op: Op, left: u32, right: u32 },
+    /// The call of `name` on the `len` filters from `first` of `Program::args` (§5.5).
+    Call { name: TextId, first: u32, len: u32 },
 }
 
 /// The binary operators of the ladder (§5.3): `//` binds loosest, then `or`, then `and`, then one
@@ -128,17 +130,18 @@ enum Tok {
     /// The keyword operators of the boolean policy, folded by the lexer (§5.4).
     And,
     Or,
+    Not,
     /// The frame an interpolation opens; never a token of the source.
     Interp,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 31] = [
+        const NAMES: [&[u8]; 32] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
-            b"AND", b"OR", b"INTERP",
+            b"AND", b"OR", b"NOT", b"INTERP",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -148,7 +151,7 @@ impl Tok {
         matches!(
             self,
             Tok::Dot | Tok::Recurse | Tok::Open | Tok::Bracket | Tok::Brace | Tok::Number | Tok::Text
-                | Tok::Ident | Tok::Neg
+                | Tok::Ident | Tok::Neg | Tok::Not
         )
     }
 
@@ -167,6 +170,7 @@ fn keyword(name: &[u8]) -> Tok {
     match name {
         b"and" => Tok::And,
         b"or" => Tok::Or,
+        b"not" => Tok::Not,
         _ => Tok::Ident,
     }
 }
@@ -624,7 +628,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `true`, `false` and `null` are literals; S5 owns every other bare name and `not`.
+    /// `true`, `false` and `null` are the literals; every other bare name is a call (§5.5).
     fn ident_word(&self, values: &Values) -> Option<Value> {
         match values.text(self.cur.text) {
             b"true" => Some(Value::Bool(true)),
@@ -759,7 +763,7 @@ impl<'a> Parser<'a> {
         self.node(Node::Join { inner })
     }
 
-    /// A bare name: the literal key of an object entry, `empty`, or a literal (§5.3, §5.4).
+    /// A bare name: the literal key of an object entry, `empty`, a literal, or a call (§5.3, §5.5).
     fn name_term(&mut self, token: Token, values: &Values) -> Result<u32, QueryFail> {
         if self.key_state() {
             if let Some(frame) = self.frames.as_mut_slice().last_mut() {
@@ -772,7 +776,8 @@ impl<'a> Parser<'a> {
         }
         match self.ident_word(values) {
             Some(value) => self.node(Node::Literal(value)),
-            None => Err(self.error(token, values)),
+            // Any other word is a call: the library resolves it, or the evaluation reports the name.
+            None => self.node(Node::Call { name: token.text, first: NONE, len: 0 }),
         }
     }
 
@@ -943,6 +948,8 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     Tok::Ident => cur = self.name_term(token, values)?,
+                    // `not` is the one nullary keyword call of the library (§5.5).
+                    Tok::Not => cur = self.node(Node::Call { name: token.text, first: NONE, len: 0 })?,
                     Tok::Open => {
                         self.push(Self::frame(Tok::Open, NONE, NONE, (left, pipe, acc)), meter)?;
                         (left, pipe, acc) = (NONE, NONE, NONE);
