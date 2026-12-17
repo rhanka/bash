@@ -876,7 +876,7 @@ direct `limitName` assertions of section 7 gate 4. Case ids are `l9c-s<n>/NN-<sl
    the strict diff, and gate 4's direct assertions are their whole proof, negative control
    included (strict replay with the key removed fails on those steps only).
 
-### 6.1 Slice S1`od`(13 cases)
+### 6.1 Slice S1 `od` (13 cases)
 
 Shared files (a case adds what it names): `a.txt` ("Hello\nWorld\n"), `bin.dat` (bytes 00 01 02 09 0a 0d 20 21 41 5c 7e 7f 80 ff), `all.dat` (bytes 0-255), `rep.dat` (48 times `A`, newline), `e.txt` (empty), `long.txt` (63 characters and newline), `d/k.txt`.
 
@@ -896,7 +896,7 @@ Shared files (a case adds what it names): `a.txt` ("Hello\nWorld\n"), `bin.dat` 
 | 12-od-pipeline | od as a pipeline stage |
 | 13-od-limits | aggregate input limit (sandbox row S-L9c-2) |
 
-### 6.2 Slice S2`strings`(11 cases)
+### 6.2 Slice S2 `strings` (11 cases)
 
 Shared files: `a.txt` (lines with short and long words), `bin.dat` (runs abc / abcd / hello world / xy / longer-string-here / last-no-nul separated by bytes 0-10), `print.dat` (bytes 0-159 then 09 0b 0c 0d 1f 20 21 7e 7f c8 c9), `e.txt` (empty), `d/k.txt`.
 
@@ -914,7 +914,7 @@ Shared files: `a.txt` (lines with short and long words), `bin.dat` (runs abc / a
 | 10-strings-pipeline | strings as a pipeline stage |
 | 11-strings-limits | aggregate input limit (sandbox row S-L9c-2) |
 
-### 6.3 Slice S3`split`(12 cases)
+### 6.3 Slice S3 `split` (12 cases)
 
 Shared files: `lines.txt` (l1..l5), `nonl.txt` (l1, l2, l3 unterminated), `small.dat` (6 bytes), `bin.dat` (bytes 0-19), `big.dat` (3000 times `A`), `many.txt` (30 numbered lines), `e.txt` (empty), `d/k.txt`.
 
@@ -933,7 +933,7 @@ Shared files: `lines.txt` (l1..l5), `nonl.txt` (l1, l2, l3 unterminated), `small
 | 11-split-pipeline | split pieces read back in a pipeline |
 | 12-split-limits | aggregate input limit (sandbox row S-L9c-2) |
 
-### 6.4 Slice S4`tree`(12 cases)
+### 6.4 Slice S4 `tree` (12 cases)
 
 Shared files: `d/a.txt`, `d/sub/b.txt`, `d/sub/deep/c.txt`, `d/.hidden`, `d/.hd/x.txt`, `.dotfile`, and the sort fixtures `Apple.txt banana.txt Cherry.txt B.txt a2.txt C.txt 10.txt 2.txt Z.txt z.txt e.txt` at the cwd.
 
@@ -952,7 +952,7 @@ Shared files: `d/a.txt`, `d/sub/b.txt`, `d/sub/deep/c.txt`, `d/.hidden`, `d/.hd/
 | 11-tree-pipeline | tree as a pipeline stage |
 | 12-tree-limits | traversal entry limit (sandbox row S-L9c-3) |
 
-### 6.5 Slice S5`du`(12 cases)
+### 6.5 Slice S5 `du` (12 cases)
 
 Shared files: `a.txt` (6 bytes), `e.txt` (empty), `d/f.txt` (3), `d/sub/g.txt` (4), `d/sub/deep/h.txt` (5); the human-format case adds `s1023.dat s1024.dat s1025.dat s1280.dat s1536.dat s10484.dat s1048576.dat`.
 
@@ -971,7 +971,7 @@ Shared files: `a.txt` (6 bytes), `e.txt` (empty), `d/f.txt` (3), `d/sub/g.txt` (
 | 11-du-pipeline | du as a pipeline stage |
 | 12-du-limits | traversal entry limit (sandbox row S-L9c-3) |
 
-### 6.6 Slice S6`file`(12 cases)
+### 6.6 Slice S6 `file` (12 cases)
 
 Shared base: `a.txt` ("hello\nworld\n"); each magic case adds only its signature fixtures (byte arrays in the case files).
 
@@ -989,3 +989,54 @@ Shared base: `a.txt` ("hello\nworld\n"); each magic case adds only its signature
 | 10-file-links | symlinks by default, targets with -L |
 | 11-file-scan | option scan errors and bundles |
 | 12-file-pipeline | file as a pipeline stage |
+
+## 7. Exit gates (per slice; all 8 green before merge)
+
+1. **Repo gate.** `make check` at the slice head, run and pasted in the PR (never a claim of a run not
+   made). A failure only on `main` is reproduced on `main` and quoted, but still blocks.
+2. **Strict replay.** `node tools/parity-replay.mjs --adapter <the kernel adapter path of the day> --cases
+   test/cases/l9c-s<n> --filter ''` — the slice's parity test file is the durable form, and this command
+   is run once by hand with the local map **removed**: every case except the slice's one limits case
+   (`S-L9c-1` for S1-S3, `S-L9c-2` for S4-S5) diffs empty against its snapshot, and with the key removed
+   the limits case is the only diff (the negative control, case `22-limits-input` discipline of L9b).
+   S6 has no excluded case. If the replay tool of the day takes other flags, the PR quotes the exact
+   command run.
+3. **§5 rows covered.** Every `ref` row of the slice's section 5 is exercised by its section 6 cases;
+   rows the cases cannot reach are pinned by `test/l9c-s<n>-*.test.mjs` direct tests citing the section
+   and row. Exit status 1/126 rows included.
+4. **Limit rows.** Direct tests assert for S1-S3 the `S-L9c-1` row (aggregate input over the seam aborts
+   at 126 naming `maxInputBytes`, through the real command), for S4-S5 the `S-L9c-2` row (traversal
+   entries and depth, `limitName` asserted, through the real command), and for S6 the `S-L9c-3` row
+   (a file over `maxInputBytes` reads as its cannot-open line). Work-unit failure is propagated, not
+   asserted per command here (L9b-1 section 4.1 rule 4).
+5. **Coverage complete.** The `02-coverage` case in strict replay (its coverage capture joining the
+   diff) proves the exact flag words of section 5.8; the slice's new `cmd:flag` identifiers appear.
+6. **No panic.** `cargo test` green, with the new command's tests inside its own file included (R4 gate;
+   EVOL D4: no new panic site is added — a `panic!`/`unwrap`/`expect` introduced by the slice fails the
+   gate, and the report of section 8 item 5 names the search run).
+7. **Scope.** The diff touches only the slice's section 3 paths; `test/cases/**` shows no change (the
+   cases are evidence, section 1 rule 1); `CARGO_NET_OFFLINE=1 cargo build` and `pnpm build` pass.
+8. **Size.** `cargo build --release -p kernel` then `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c`
+   before adding the slice (on the rebased `main`) and after; the delta is ≤ the gzip cap of section 2.2.
+   Exceeding the cap stops the slice (a `convert` reduction is not attempted inside the lot; the
+   conductor re-plans, L9b section 2.3 item E5).
+
+## 8. Builder reports
+
+The PR body of each slice carries, in this order (the conductor reads all of it; a missing item is a
+request for changes):
+
+1. **Before/after.** `git diff --stat main...HEAD` (or the rebase base of the day) and the gzip delta of
+   gate 8 with both weighings quoted.
+2. **Gates pasted.** The commands of section 7, each with its real output (gate 1 whole, gate 2 minus the
+   excluded case, gate 4 green, gate 8 numbers).
+3. **Unverified pins.** Each `unverified` row of the slice's section 5, the direct test that pins it,
+   and the narrow amendment of section 3 that records the result — or, if the pin contradicts the stated
+   reading, the spec issue raised instead.
+4. **Issues opened.** Spec issues filed for rows the evidence contradicted (section 1 rule 1), with ids.
+5. **Panic search.** The `panic!`/`unwrap`/`expect` counts in the slice's new file before and after, and
+   how each remaining site is reachable (argued unreachable, or the `CommandSpec::start` argument that
+   makes it so).
+6. **Reuse statement.** For each helper of section 4.2 the slice consumes, one line on how the spec's
+   call was honoured unchanged; any local reimplementation is named with its spec row (a silent fork of
+   `support` is a review failure).
