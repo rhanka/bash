@@ -148,7 +148,7 @@ pub(crate) struct IniReader {
     row: Row,
     header: Option<Row>,
     root: Option<ObjectId>,
-    group: Option<ObjectId>,
+    group: Value,
     depth: u64,
     pending: Option<Part>,
     field: Field,
@@ -158,7 +158,7 @@ pub(crate) struct IniReader {
 impl IniReader {
     pub(crate) fn new(doc: &Doc<'_>) -> Self {
         Self {
-            at: 0, row: Row::default(), header: None, root: None, group: None, depth: 1,
+            at: 0, row: Row::default(), header: None, root: None, group: Value::Null, depth: 1,
             pending: None, field: Field::default(), buf: KBytes::new_in(doc.values.budget()),
         }
     }
@@ -182,13 +182,14 @@ impl IniReader {
         if bytes.is_empty() && !self.row.comment && self.row.value.is_none() { return Ok(()); }
         if self.root.is_none() {
             doc.meter.depth(1)?;
-            self.root = Some(doc.values.try_object()?);
-            self.group = self.root;
+            let id = doc.values.try_object()?;
+            self.root = Some(id);
+            self.group = Value::Object(id);
         }
         if bytes.is_empty() { self.row = Row::default(); return Ok(()); }
         self.pending = Some(if let Some(header) = self.header.take().filter(|h| h.closed) {
             key = header.key;
-            self.group = self.root;
+            self.group = Value::Object(self.root.ok_or(MemError::Overflow)?);
             self.depth = 1;
             Part::Section
         } else {
@@ -201,7 +202,23 @@ impl IniReader {
     }
 
     fn assign(&self, doc: &mut Doc<'_>, key: TextId, array: bool, value: Value) -> Result<()> {
-        let group = self.group.ok_or(MemError::Overflow)?;
+        let Value::Object(group) = self.group else {
+            // A header alone leaves a truthy scalar intact. Only a write fails.
+            let name = doc.values.text(key);
+            let (kind, text): (&[u8], &[u8]) = match self.group {
+                Value::Text(id) => (b"string", doc.values.text(id)),
+                Value::Bool(true) => (b"boolean", b"true"),
+                Value::Array(_) => return Ok(()), // Named array properties are invisible in JSON.
+                _ => return Err(MemError::Overflow.into()),
+            };
+            let mut detail = KBytes::new_in(doc.values.budget());
+            for piece in [b"Cannot create property '".as_slice(), name, b"' on ", kind, b" '", text, b"'"] {
+                doc.meter.charge(piece.len() as u64)?;
+                doc.meter.string((detail.len() + piece.len()) as u64)?;
+                detail.try_extend_from_slice(piece)?;
+            }
+            return Err(QueryFail::Parse(detail));
+        };
         let prior = doc.values.object_get(group, key);
         if array || matches!(prior, Some(Value::Array(_))) {
             doc.meter.depth(self.depth + 1)?;
@@ -230,19 +247,21 @@ impl IniReader {
     fn finish(&mut self, part: Part, last: bool, input: &[u8], doc: &mut Doc<'_>) -> Result<()> {
         match part {
             Part::Section => {
-                let group = self.group.ok_or(MemError::Overflow)?;
+                let Value::Object(group) = self.group else { return Err(MemError::Overflow.into()) };
                 self.depth += 1;
                 doc.meter.depth(self.depth)?;
                 let key = self.field.intern(&self.buf, doc)?;
-                self.group = Some(match doc.values.object_get(group, key) {
-                    Some(Value::Object(id)) => id,
+                self.group = match doc.values.object_get(group, key) {
+                    Some(v @ Value::Object(_)) => v,
+                    Some(v @ (Value::Bool(true) | Value::Array(_))) if last => v,
+                    Some(Value::Text(id)) if last && !doc.values.text(id).is_empty() => Value::Text(id),
                     _ => {
                         doc.meter.member(false, doc.values.object_len(group))?;
                         let id = doc.values.try_object()?;
                         doc.values.try_set(group, key, Value::Object(id))?;
-                        id
+                        Value::Object(id)
                     }
-                });
+                };
                 self.field.units = 0;
                 if !last { return Ok(()); }
             }
@@ -718,6 +737,21 @@ mod tests {
             return Err("unmetered comment");
         }
         Ok(())
+    }
+
+    #[test]
+    fn scalar_section_rejects_assignment() -> Test {
+        let b = budget()?;
+        let mut m = meter(&b);
+        let Ok(Scan::Ready(options)) = Scanner::default().poll(&[], &mut m, || false)
+            else { return Err("defaults") };
+        let mut csv = Csv::new(&Resolved::of_profile(0));
+        let mut values = Values::new_in(&b);
+        let mut doc = Doc { options: &options, values: &mut values, meter: &mut m, csv: &mut csv };
+        match read(b"a=5\n[a]\nx=1", &mut doc) {
+            Err(QueryFail::Parse(msg)) if msg.as_slice() == b"Cannot create property 'x' on string '5'" => Ok(()),
+            _ => Err("scalar section diagnostic"),
+        }
     }
 
     #[test]
