@@ -277,3 +277,115 @@ impl Flow {
         Ok(None)
     }
 }
+
+impl Flow {
+    // Skip separation whitespace and comments without consuming the next block line.
+    fn skip(&mut self, src: &[u8]) -> bool {
+        for _ in 0..BYTE_CHUNK {
+            let Some(&b) = src.get(self.at) else { return false };
+            if matches!(b, b'\n' | b'\r') {
+                if self.stack.is_empty() { return false; }
+                self.comment = false;
+            } else if b == b'#' {
+                self.comment = true;
+            } else if !self.comment && !matches!(b, b' ' | b'\t') {
+                return false;
+            }
+            self.at += 1;
+        }
+        true
+    }
+
+    fn token(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Read<Option<Value>> {
+        if self.skip(src) { return Ok(None); }
+        let next = src.get(self.at).copied();
+        if let Some(top) = self.stack.last().copied() {
+            let list = matches!(top, Frame::List(_));
+            let close = if list { b']' } else { b'}' };
+            let Some(b) = next else {
+                let msg: &[u8] = if list { b"Flow sequence must end with a ]" }
+                    else { b"Flow map must end with a }" };
+                self.error(msg, self.at);
+                return Ok(None);
+            };
+            if matches!(top, Frame::Map(_, Some(_))) {
+                if b == b',' || b == close {
+                    return self.accept(Value::Null, doc);
+                }
+                if matches!(self.phase, Phase::Colon) {
+                    if b == b':' {
+                        self.at += 1;
+                        self.phase = Phase::Start;
+                    } else {
+                        self.error(b"Missing : between flow map key and value", self.at);
+                    }
+                    return Ok(None);
+                }
+            }
+            if b == close {
+                self.at += 1;
+                self.stack.pop();
+                let value = match top {
+                    Frame::List(id) => Value::Array(id),
+                    Frame::Map(id, _) => Value::Object(id),
+                };
+                return self.accept(value, doc);
+            }
+            if matches!(self.phase, Phase::Comma) {
+                if b == b',' {
+                    self.at += 1;
+                    self.phase = Phase::Start;
+                } else {
+                    self.error(b"Missing , between flow collection items", self.at);
+                }
+                return Ok(None);
+            }
+            if matches!(b, b',' | b']' | b'}') {
+                self.error(b"Unexpected flow collection indicator", self.at);
+                return Ok(None);
+            }
+        }
+        self.start = self.at;
+        self.units = 0;
+        match next {
+            Some(b'[' | b'{') if self.key() => self.error(b"Expected a scalar key", self.at),
+            Some(b @ (b'[' | b'{')) => {
+                doc.meter.depth(self.depth.saturating_add(self.stack.len() as u64 + 1))?;
+                let frame = if b == b'[' { Frame::List(doc.values.try_array()?) }
+                    else { Frame::Map(doc.values.try_object()?, None) };
+                self.stack.try_push(frame)?;
+                self.force_text = false;
+                self.at += 1;
+            }
+            Some(b @ (b'\'' | b'"')) => {
+                self.decoded.clear();
+                self.phase = Phase::Quote(b);
+                self.at += 1;
+            }
+            Some(b'!') => self.phase = Phase::Tag,
+            _ => {
+                self.phase = Phase::Plain;
+                self.end = self.at;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Poll with the same document bytes and arena until a value and the next byte
+    /// offset are ready. None suspends the cursor without committing another member.
+    pub(crate) fn poll(&mut self, src: &[u8], doc: &mut Doc<'_>,
+        mut should_yield: impl FnMut() -> bool) -> Read<Option<(Value, usize)>> {
+        while !should_yield() {
+            doc.meter.charge(1)?;
+            let value = match self.phase {
+                Phase::Error(ref mut problem) => { problem.step(src, doc)?; None }
+                Phase::Tag => { self.tag(src); None }
+                Phase::Plain => self.plain(src, doc)?,
+                Phase::Quote(q) => self.quoted(src, q, doc)?,
+                _ => self.token(src, doc)?,
+            };
+            if let Some(value) = value { return Ok(Some((value, self.at))); }
+        }
+        Ok(None)
+    }
+}
