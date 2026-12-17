@@ -46,6 +46,7 @@ pub fn next_offset(start: usize, size: u64, entry_cap: u64, archive_cap: u64) ->
         .ok_or(ArchiveLimit)
 }
 
+// Reject embedded NULs with nonzero tails, including in GNU overrides.
 fn field(bytes: &[u8]) -> Result<&[u8], Error> {
     let n = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     let (value, rest) = bytes.split_at(n);
@@ -71,17 +72,25 @@ fn octal(bytes: &[u8]) -> Result<u64, Error> {
     digits.then_some(value).ok_or(Invalid)
 }
 
-fn checksum(block: &[u8; BLOCK]) -> u64 {
+// Both conventions count the checksum field as eight spaces. Legacy
+// writers summed signed bytes. Emit only the standard unsigned sum.
+fn checksums(block: &[u8; BLOCK]) -> (u64, i32) {
     block[..148].iter().chain(&block[156..])
-        .fold(8 * 32, |sum, &b| sum + u64::from(b))
+        .fold((8 * 32, 8 * 32), |(unsigned, signed), &b| {
+            (unsigned + u64::from(b), signed + i32::from(b as i8))
+        })
 }
 
-/// Decode exactly one block. None denotes a zero block. Check both end
-/// blocks in the cursor. Member paths still require destination validation.
+/// Decode exactly one block. None denotes a zero block. The cursor checks
+/// archive magic and both end blocks. Member paths still require destination validation.
 pub fn parse(block: &[u8], budget: &Budget) -> Result<Option<Header>, Error> {
     let b: &[u8; BLOCK] = block.try_into().map_err(|_| Invalid)?;
     if b.iter().all(|&v| v == 0) { return Ok(None); }
-    if checksum(b) != octal(&b[148..156])? { return Err(Invalid); }
+    let stored = octal(&b[148..156])?;
+    let (unsigned, signed) = checksums(b);
+    if stored == 0 || (stored != unsigned && u64::try_from(signed) != Ok(stored)) {
+        return Err(Invalid);
+    }
     let mode = octal(&b[100..108])? as u32;
     let size = octal(&b[124..136])?;
     let mtime = octal(&b[136..148])?;
@@ -133,7 +142,7 @@ fn write_block(h: &Header, prefix: &[u8], name: &[u8], link: &[u8]) -> Result<[u
     b[257..269].copy_from_slice(b"ustar\x0000user");
     b[297..301].copy_from_slice(b"user");
     b[345..500].get_mut(..prefix.len()).ok_or(Invalid)?.copy_from_slice(prefix);
-    let sum = checksum(&b);
+    let (sum, _) = checksums(&b);
     put_octal(sum, &mut b[148..154])?;
     b[155] = b' ';
     Ok(b)
@@ -420,6 +429,33 @@ mod tests {
     }
 
     #[test]
+    fn legacy_signed_checksum() -> Check {
+        let b = budget()?;
+        let name = [0xff; 50];
+        let mut block = emit(&sample(&b, &name, 0)?).map_err(|_| "binary header")?;
+        // Fixed wire values from the oracle probe. Each 0xff contributes 255 or -1.
+        if &block[148..156] != b"040503\0 " || read(&block, &b)?.name.as_slice() != name {
+            return Err("unsigned checksum");
+        }
+        block[148..156].copy_from_slice(b"007503\0 ");
+        if read(&block, &b)?.name.as_slice() != name { return Err("signed checksum"); }
+        for bad in [b"007504\0 ", b"-07503\0 ", b"        ", b"000000\0 "] {
+            block[148..156].copy_from_slice(bad);
+            if !matches!(parse(&block, &b), Err(Invalid)) { return Err("bad checksum"); }
+        }
+        // The rest of the header contributes 3957. Reject zero and the
+        // absolute value of a negative signed sum, even with valid octal.
+        block[..50].fill(0x80);
+        block[148..156].copy_from_slice(b"004613\0 ");
+        if !matches!(parse(&block, &b), Err(Invalid)) { return Err("negated sum"); }
+        block[30] = 0x8b;
+        block[31..50].fill(0);
+        block[148..156].copy_from_slice(b"000000\0 ");
+        if !matches!(parse(&block, &b), Err(Invalid)) { return Err("zero sum"); }
+        Ok(())
+    }
+
+    #[test]
     fn truncation_checksum_and_bad_fields() -> Check {
         let b = budget()?;
         let block = emit(&sample(&b, b"a", 0)?).map_err(|_| "valid block")?;
@@ -432,8 +468,8 @@ mod tests {
         for (at, byte) in [(2, b'b'), (100, b'8'), (124, 0), (130, b'-'), (143, b'9'), (160, b'a'), (350, 1)] {
             let mut bad = block;
             bad[at] = byte;
-            put_octal(checksum(&bad), &mut bad[148..154]).map_err(|_| "checksum")?;
-            if !matches!(parse(&bad, &b), Err(Invalid)) { return Err("invalid signed block"); }
+            put_octal(checksums(&bad).0, &mut bad[148..154]).map_err(|_| "checksum")?;
+            if !matches!(parse(&bad, &b), Err(Invalid)) { return Err("invalid field with valid checksum"); }
         }
         if !matches!(parse(&[0; BLOCK], &b), Ok(None)) || !matches!(parse(&END, &b), Err(Invalid)) {
             return Err("wrong block size or terminator");
