@@ -226,3 +226,81 @@ fn switch_at_fifty_and_fold_unaligned_binary_blocks() -> Check {
     }
     Ok(())
 }
+
+// Overwrite a short MSB field in the single-byte test block.
+fn patch(bytes: &mut [u8], start: usize, width: usize, value: u32) -> Check {
+    for (at, bit) in (start..start + width).zip((0..width).rev()) {
+        let byte = bytes.get_mut(at / 8).ok_or(Invalid)?;
+        let mask = 0x80 >> (at % 8);
+        *byte = (*byte & !mask) | if value >> bit & 1 != 0 { mask } else { 0 };
+    }
+    Ok(())
+}
+
+#[test]
+fn validate_dimensions_unary_selectors_and_delta_boundaries() -> Check {
+    let mut data = stream(&[b"A"])?;
+    for level in b'1'..=b'9' {
+        *data.get_mut(3).ok_or(Invalid)? = level;
+        if decode(&data, 1, 1)?.as_slice() != b"A" {
+            return Err(Invalid);
+        }
+    }
+    for (at, width, value) in [
+        (113, 24, 1), // primary outside the actual last column
+        (169, 3, 1),
+        (169, 3, 7),
+        (172, 15, 0),
+        (172, 15, 18_003),
+        (187, 2, 3), // unary rank reaches group count
+        (188, 5, 0),
+        (188, 5, 21),
+        (188, 7, 1 << 2 | 3),  // decrement below one
+        (188, 7, 20 << 2 | 2), // increment past twenty
+        (188, 5, 1),           // oversubscribed tree
+        (204, 6, 2),           // EOB before any data
+        (204, 6, 3),           // unused code
+    ] {
+        let mut corrupt = data.to_vec();
+        patch(&mut corrupt, at, width, value)?;
+        if !matches!(decode(&corrupt, 1, 1), Err(Invalid)) {
+            return Err(Invalid);
+        }
+    }
+    data.try_push(0)?;
+    if !matches!(decode(&data, 1, 1), Err(Invalid)) {
+        return Err(Invalid);
+    }
+    Ok(())
+}
+
+#[test]
+fn oversized_zero_rank_run_rejected_before_expansion() -> Check {
+    let mut data = stream(&[b"A"])?;
+    // At level one, 16 RUNA digits represent 65535 bytes. The next
+    // RUNA would exceed 100000. No room or time for emitting that run.
+    data.try_resize(40, 0)?;
+    data.get_mut(26..).ok_or(Invalid)?.fill(0);
+    let b = budget(4096)?;
+    let mut d = Decoder::new(&b, 200_000);
+    let mut fuel = 28;
+    if d.poll(&data, &mut fuel) != Err(Invalid) || fuel != 0 || d.finish().is_some() {
+        return Err(Invalid);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_late_checksum_error_withholds_the_first_block() -> Check {
+    let data = stream(&[b"A", b"X"])?;
+    // The first block ends at bit 216. Damage either the next block CRC
+    // after its 48-bit marker or the last bit of the combined checksum.
+    for bit in [216 + 48, data.len() * 8 - 1] {
+        let mut corrupt = data.to_vec();
+        *corrupt.get_mut(bit / 8).ok_or(Invalid)? ^= 0x80 >> (bit % 8);
+        if !matches!(decode(&corrupt, 2, 1), Err(Invalid)) {
+            return Err(Invalid);
+        }
+    }
+    Ok(())
+}
