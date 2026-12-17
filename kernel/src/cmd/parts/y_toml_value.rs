@@ -303,3 +303,124 @@ impl Scanner {
         Ok(Mode::Bad(REDEFINED))
     }
 }
+
+impl Scanner {
+    fn begin(&mut self, src: &[u8], key: bool, doc: &mut Doc<'_>) -> Result<Mode, QueryFail> {
+        self.start = self.pos;
+        self.buf.clear();
+        self.units = 0;
+        match src.first() {
+            Some(&quote @ (b'\'' | b'"')) => {
+                let (q, n) = Quoted::start(src, quote);
+                if key && q.triple { return Ok(Mode::Bad(INVALID)); }
+                self.pos += n;
+                Ok(Mode::String(q, key))
+            }
+            _ if key => Ok(Mode::Bare),
+            Some(b'[' | b'{') => {
+                self.depth += 1;
+                doc.meter.depth(self.depth)?;
+                self.pos += 1;
+                if src.first() == Some(&b'[') {
+                    self.stack.try_push(Frame::Array(doc.values.try_array()?))?;
+                    Ok(Mode::Start)
+                } else {
+                    let root = doc.values.try_object()?;
+                    self.stack.try_push(Frame::Table { root, parent: root, level: self.depth, key: None })?;
+                    Ok(Mode::Key(true))
+                }
+            }
+            _ if local_date(src) => {
+                doc.meter.depth(self.depth + 1)?;
+                self.pos += 10;
+                self.finish(Value::Object(doc.values.try_object()?), doc)
+            }
+            _ => {
+                if let Some((value, n)) = literal(src) {
+                    self.pos += n;
+                    return self.finish(value, doc);
+                }
+                let (number, n) = Number::start(src);
+                self.number = number;
+                self.pos += n;
+                Ok(Mode::Numeric)
+            }
+        }
+    }
+
+    fn text(&mut self, key: bool, doc: &mut Doc<'_>) -> Result<Mode, QueryFail> {
+        doc.meter.charge(self.buf.len() as u64)?;
+        let id = doc.values.try_text(self.buf.as_slice(), self.units)?;
+        if key { return Ok(Mode::Equals(id)); }
+        self.finish(Value::Text(id), doc)
+    }
+
+    fn step(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Result<Mode, QueryFail> {
+        use Mode::*;
+        let b = src.first().copied();
+        match self.mode {
+            Numeric => {
+                if boundary(src.first()) {
+                    match self.number.step(self.buf.as_slice()) {
+                        Some(Some(n)) => return self.finish(Value::Num(n), doc),
+                        None => return Ok(Numeric),
+                        Some(None) => {}
+                    }
+                } else if let Some(c) = b {
+                    if self.number.take(c, src.get(1), &mut self.buf)? {
+                        self.pos += 1;
+                        return Ok(Numeric);
+                    }
+                }
+                self.pos = self.start;
+                return Ok(Bad(INVALID));
+            }
+            String(mut q, key) => {
+                match q.piece(src) {
+                    Some(Piece::End(n)) => {
+                        self.pos += n;
+                        return self.text(key, doc);
+                    }
+                    Some(Piece::More(n)) => self.pos += n,
+                    Some(Piece::Char(c, n)) => {
+                        append(&mut self.buf, &mut self.units, c, doc.meter)?;
+                        self.pos += n;
+                    }
+                    None => return Ok(Bad(INVALID)),
+                }
+                return Ok(String(q, key));
+            }
+            Bare => {
+                if let Some(c) = b.filter(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) {
+                    append(&mut self.buf, &mut self.units, char::from(c), doc.meter)?;
+                    self.pos += 1;
+                    return Ok(Bare);
+                }
+                if self.buf.is_empty() { return Ok(Bad(INVALID)); }
+                return self.text(true, doc);
+            }
+            _ => {}
+        }
+        let Some(c) = b else { return Ok(Bad(INVALID)) };
+        let array = matches!(self.top(), Some(Frame::Array(_)));
+        if array && c == b'#' { self.comment = true; }
+        if c == b'\n' { self.comment = false; }
+        if self.comment || matches!(c, b' ' | b'\t')
+            || (array && (c == b'\n' || src.starts_with(b"\r\n"))) {
+            self.pos += 1;
+            return Ok(self.mode);
+        }
+        match self.mode {
+            Start | After if array && c == b']' => self.close(doc),
+            Key(true) | After if !array && c == b'}' => self.close(doc),
+            Start => self.begin(src, false, doc),
+            Key(_) => self.begin(src, true, doc),
+            Equals(id) => self.bind(id, c, doc),
+            After if c == b',' => {
+                self.pos += 1;
+                Ok(if array { Start } else { Key(false) })
+            }
+            _ => Ok(Bad(INVALID)),
+        }
+    }
+}
