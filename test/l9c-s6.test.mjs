@@ -31,6 +31,7 @@ test("file charges aggregate reads and checks all output before flushing", async
   for (const [name, cap, script, expected] of [
     ["maxInputBytes", 65536, "file big", "big: ASCII text\n"],
     ["maxInputBytes", 65537, "file one big", "one: ASCII text\nbig: ASCII text\n"],
+    ["maxStringLength", 64, "file big big big big", "big: ASCII text\n".repeat(4)],
     ["maxOutputSize", 32, "file big one", "big: ASCII text\none: ASCII text\n"],
   ]) {
     const run = (n) => probe({ files, executionLimits: { [name]: n } });
@@ -98,4 +99,25 @@ test("file requires IHDR in the right position and keeps short prefixes safe", a
   const result = await new Bash({ cwd: "/", files }).exec(script);
   assert.equal(result.stdout, "image/png\ntext/plain; charset=utf-8\ninode/x-empty\n" +
     "text/plain; charset=utf-8\n".repeat(15));
+});
+
+test("file propagates a work limit and leaves the shell reusable", async () => {
+  const files = { "/ok": "ok", "/big": "x".repeat(65536) };
+  const { bash, state } = probe({ files, executionLimits: { maxWorkUnits: 100 } }, true);
+  const limited = await bash.exec("file ok big");
+  assert.deepEqual([limited.exitCode, state.limit, limited.stdout], [126, "maxWorkUnits", ""]);
+  assert.equal((await bash.exec("file ok")).stdout, "ok: ASCII text\n");
+});
+
+test("file reads link text without touching the target and follows only on request", async () => {
+  let calls = 0;
+  const { bash } = probe({ files: { "/lazy": () => { calls++; return "hi"; } } });
+  await bash.fs.symlink("lazy", "/link");
+  await bash.fs.symlink("absent", "/dangling");
+  assert.equal((await bash.exec("file -b link dangling")).stdout,
+    "symbolic link to lazy\nsymbolic link to absent\n");
+  assert.equal(calls, 0);
+  const result = await bash.exec("file -biL dangling link");
+  assert.deepEqual([result.exitCode, result.stdout, result.stderr, calls],
+    [1, "cannot open\ntext/plain\n", "", 1]);
 });

@@ -38,6 +38,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }))
 }
 
+// Release all live budget handles on completion, failure and cancellation.
 impl CmdFrame for ManuallyDrop<Frame> {
     fn release(&mut self) {
         self.paths.release();
@@ -64,16 +65,14 @@ impl Frame {
             } else {
                 if ctx.should_yield() { return Ok(CmdPoll::Yield); }
                 ctx.charge_work(1)?;
-                if !self.brief {
-                    self.out.try_append(path)?;
-                    self.out.try_append(b": ")?;
-                }
                 if !path.is_empty() && !path.contains(&0) {
                     self.access = Some(VfsAccess::stat(ctx, path, self.follow)?);
                     continue;
                 }
                 Err(Code::NotFound)
             };
+            let mut prefix: &[u8] = b"";
+            let mut suffix: &[u8] = b"";
             let text: &[u8] = match &reply {
                 Ok(VfsReply::Info(s)) if s.kind == Kind::Dir => if self.mime { b"inode/directory" } else { b"directory" },
                 Ok(VfsReply::Info(s)) => {
@@ -85,7 +84,7 @@ impl Frame {
                     continue;
                 }
                 Ok(VfsReply::Path(target)) => if self.mime { b"inode/symlink" } else {
-                    self.out.try_append(b"symbolic link to ")?;
+                    prefix = b"symbolic link to ";
                     target
                 },
                 Ok(VfsReply::Chunk(data, eof)) => {
@@ -114,8 +113,8 @@ impl Frame {
                     } else if self.mime {
                         if self.unicode { b"text/plain; charset=utf-8" } else { b"text/plain" }
                     } else {
-                        self.out.try_append(if self.unicode { b"UTF-8 Unicode text" } else { b"ASCII text" })?;
-                        if self.crlf { b", with CRLF line terminators" } else { b"" }
+                        if self.crlf { suffix = b", with CRLF line terminators"; }
+                        if self.unicode { b"UTF-8 Unicode text" } else { b"ASCII text" }
                     }
                 }
                 Err(Code::TooLarge) => return Err(support::limit(ctx, "file", "aggregate input size",
@@ -124,17 +123,19 @@ impl Frame {
                 Err(code) => {
                     self.failed = true;
                     if self.brief { b"cannot open" } else {
-                        self.out.try_append(b"cannot open (")?;
-                        self.out.try_append(support::fs_err::reason(*code).as_bytes())?;
-                        b")"
+                        prefix = b"cannot open (";
+                        suffix = b")";
+                        support::fs_err::reason(*code).as_bytes()
                     }
                 }
                 _ => return Err(Fail::Output),
             };
-            ctx.charge_work((path.len() as u64 + text.len() as u64 + 1).div_ceil(BYTE_CHUNK as u64))?;
-            self.out.try_append(text)?;
-            self.out.try_append(b"\n")?;
-            support::check_out_len(ctx, "file", self.out.len())?;
+            let (label, sep): (&[u8], &[u8]) = if self.brief { (b"", b"") } else { (path, b": ") };
+            let parts = [label, sep, prefix, text, suffix, b"\n"];
+            let bytes = parts.iter().map(|p| p.len() as u64).sum::<u64>();
+            support::check_out_len(ctx, "file", self.out.len().saturating_add(bytes))?;
+            ctx.charge_work(bytes.div_ceil(BYTE_CHUNK as u64))?;
+            for part in parts { self.out.try_append(part)?; }
             self.access = None;
             self.first = true;
             self.index += 1;
@@ -200,8 +201,8 @@ ustar|POSIX tar archive|application/x-tar|\
 .bash|Bourne-Again shell script|text/x-shellscript";
 
 fn interpreter(line: &[u8]) -> &[u8] {
-    let mut words = line.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
-    for word in &mut words {
+    let line = line.split(|&b| b == b'\n').next().unwrap_or_default();
+    for word in line.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty()) {
         let name = super::cmd_basename::compute_basename(word, b"");
         if name != b"env" { return name; }
     }
@@ -227,4 +228,39 @@ fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<&'static [u8]> {
         if found { return Some(if mime { media } else { description }); }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{identify, TYPES};
+
+    #[test]
+    fn paired_fields() -> Result<(), &'static str> {
+        let mut fields = TYPES.split(|&b| b == b'|');
+        while let Some(key) = fields.next() {
+            let label = fields.next().ok_or("missing description")?;
+            let media = fields.next().ok_or("missing MIME type")?;
+            if key.is_empty() || label.is_empty() || !media.contains(&b'/') {
+                return Err("incomplete file record");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn signatures_precede_extensions() -> Result<(), &'static str> {
+        for (bytes, expected) in [
+            (b"\x1f\x8b".as_slice(), b"application/json".as_slice()),
+            (b"\x1f\x8b\x08", b"application/gzip"),
+            (b"#!/usr/bin/env node\n", b"text/javascript"),
+            (b"#!/bin/env\nnode", b"text/plain"),
+            (b"<html>", b"text/html"),
+            (b"<?xml version=\"1.0\"?>", b"application/xml"),
+        ] {
+            if identify(bytes, b"a.json", true) != Some(expected) {
+                return Err("unexpected MIME type");
+            }
+        }
+        Ok(())
+    }
 }
