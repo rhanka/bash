@@ -196,3 +196,117 @@ impl Walk {
         Ok(())
     }
 }
+
+impl Walk {
+    fn enter(&mut self, ctx: &CmdCtx<'_>, opts: &Options, info: Stat) -> Result<(), Fail> {
+        if opts.flags.max_depth.is_some_and(|max| self.stack.len() as u64 >= max) {
+            return Ok(());
+        }
+        if opts.flags.follow {
+            // Reuse the VFS byte-key set. Scope IDs by operand so a repeated
+            // explicit root starts a fresh traversal without clearing the set.
+            let mut id = bytes_in(&self.root.to_le_bytes(), ctx.live_budget())?;
+            id.try_extend_from_slice(&info.dev.to_le_bytes())?;
+            id.try_extend_from_slice(&info.ino.to_le_bytes())?;
+            if self.visited.try_insert(id, ())?.is_some() { return Ok(()); }
+        }
+        let path = self.current.take().ok_or(Fail::Work)?;
+        // Only use the incremental local cursor for a confirmed local directory.
+        // Mounts keep their path and go through the normal VFS routing.
+        if ctx.vfs().resolve_host_mount(&path.read).is_none()
+            && ctx.vfs().stat_normalized(&path.read)
+                .is_ok_and(|s| (s.dev, s.ino) == (info.dev, info.ino))
+        {
+            self.stage = Stage::Local(join(&path.read, b"", ctx.live_budget())?);
+        } else {
+            self.pending = Some((Request::List, VfsAccess::read_dir(ctx, &path.read, false)?));
+        }
+        self.stack.try_push(Directory {
+            path, cutoff: self.ignores.cutoff(), entries: KVec::new_in(ctx.live_budget()),
+            build: 0, sift: None, rules: 0,
+        })?;
+        Ok(())
+    }
+
+    // scan_dir starts inclusively. A NUL after a complete key moves past
+    // that key without skipping siblings that share a prefix. Skip whole
+    // descendant ranges by advancing past the child slash (ASCII 47).
+    fn local(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, key: KBytes) -> Result<(), Fail> {
+        let dir = self.stack.last().ok_or(Fail::Work)?;
+        let path = dir.path.read.as_slice();
+        let offset = path.len() + usize::from(path != b"/");
+        let mut next = None;
+        let mut item = None;
+        let scan = ctx.vfs().scan_dir(path, Some(&key), false, |k, entry| {
+            if k.starts_with(path) && (path == b"/" || k.get(path.len()) == Some(&b'/')) {
+                let tail = k.get(offset..).ok_or(Code::Invalid)?;
+                let end = tail.iter().take(BLOCK).position(|&b| b == b'/')
+                    .map_or(k.len(), |n| offset + n);
+                if end > BLOCK { return Err(Code::TooLarge); }
+                let head = k.get(..end).ok_or(Code::Invalid)?;
+                let after = if end < k.len() { b'/' + 1 } else { 0 };
+                next = Some((bytes_in(head, ctx.live_budget()), after));
+                item = entry.map(|(_, kind)| kind);
+            }
+            Ok::<_, Code>(ControlFlow::Break(()))
+        });
+        match scan {
+            Err(Code::NoSpace) => return Err(MemError::Ceiling.into()),
+            Err(Code::TooLarge) => return Err(Fail::Work),
+            _ => {}
+        }
+        let Some((found, after)) = next else {
+            self.stage = Stage::Load;
+            return Ok(());
+        };
+        let mut found = found?;
+        ctx.charge_work(1 + found.len() as u64)?;
+        if let Some(kind) = item {
+            let name = found.get(offset..).ok_or(Fail::Work)?;
+            self.add(ctx, opts, name, kind)?;
+        } else {
+            self.work.visit()?;
+        }
+        found.try_push(after)?;
+        self.stage = Stage::Local(found);
+        Ok(())
+    }
+
+    fn add(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, name: &[u8], kind: Kind) -> Result<(), Fail> {
+        self.count(ctx)?;
+        let dir = self.stack.last_mut().ok_or(Fail::Work)?;
+        let passes = 1 + u64::from(dir.entries.len().checked_ilog2().unwrap_or(0));
+        ctx.charge_work(passes * (1 + name.len() as u64))?;
+        dir.add(name, kind, opts)
+    }
+
+    fn load(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let dir = self.stack.last_mut().ok_or(Fail::Work)?;
+        if dir.rules == 0 {
+            dir.build = dir.entries.len() / 2;
+            return Ok(());
+        }
+        let name: &[u8] = if dir.rules & 1 != 0 { b".gitignore" } else { b".ignore" };
+        dir.rules &= dir.rules - 1;
+        let path = join(&dir.path.read, name, ctx.live_budget())?;
+        self.pending = Some((Request::Ignore, VfsAccess::read_all_metered(ctx, &path, self.input_left)?));
+        Ok(())
+    }
+
+    fn line(&mut self, ctx: &mut CmdCtx<'_>, data: KChunks, pos: u64) -> Result<(), Fail> {
+        if pos >= data.len() {
+            self.stage = Stage::Load;
+            return Ok(());
+        }
+        let mut buf = [0; BLOCK + 1];
+        let n = data.read_at(pos, &mut buf);
+        let part = buf.get(..n).ok_or(Fail::Work)?;
+        let line = part.split(|&b| b == b'\n').next().ok_or(Fail::Work)?;
+        let depth = self.stack.len().checked_sub(1).ok_or(Fail::Work)?;
+        self.work.visit()?;
+        ctx.charge_work(n.div_ceil(BYTE_CHUNK) as u64)?;
+        self.ignores.push(line, depth, &mut |n| ctx.charge_work(n).map_err(|_| ()))?;
+        self.stage = Stage::Lines(data, pos + line.len() as u64 + 1);
+        Ok(())
+    }
+}
