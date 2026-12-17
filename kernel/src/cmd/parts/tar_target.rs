@@ -1,6 +1,6 @@
 //! Tar extraction on the shell volume. A path is never evidence that a write
 //! is safe: the actual no-follow checks belong in the same turn as the write.
-use crate::cmd::CmdCtx;
+use crate::cmd::{CmdCtx, VfsAccess, VfsPoll};
 use crate::fiber::{Fail, BYTE_CHUNK};
 use crate::fs::{Code, Kind, Ok_, Op, Stat, Vfs};
 use crate::limits::{self, I_FS_BYTES, I_STRING_LENGTH, I_TRAVERSAL_DEPTH};
@@ -172,5 +172,71 @@ impl Target {
             return Ok(true);
         }
         Ok(false)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum Progress {
+    Yield,
+    Written,
+    Kept,
+}
+
+// One fiber fuel unit of data per checked write.
+const BLOCK: usize = 16 * BYTE_CHUNK;
+
+impl Target {
+    /// A8 supplies the same member slice on resume and selects mode and
+    /// mtime according to -p and -m. Only Yield permits another poll.
+    pub(crate) fn poll(
+        &mut self, ctx: &mut CmdCtx<'_>, data: &[u8], mode: Option<u32>, mtime_ms: Option<i64>,
+    ) -> Result<Progress, Error> {
+        if self.directory && !data.is_empty() { return Err(Code::Invalid.into()); }
+        let idx = limits::index_of("maxArchiveEntryBytes").ok_or(Code::Invalid)?;
+        if data.len() as u64 > ctx.limits().vals[idx] {
+            return Err(MemError::Limit(limits::id_of_index(idx)).into());
+        }
+        let mode = mode.map(|m| m & 0o777);
+        loop {
+            if ctx.should_yield() { return Ok(Progress::Yield); }
+            let end = self.offset.saturating_add(BLOCK).min(data.len());
+            let bytes = data.get(self.offset..end).ok_or(Code::Invalid)?;
+            let work = bytes.len().div_ceil(BYTE_CHUNK) as u64 + 1;
+            ctx.charge_work(work).map_err(Error::Limit)?;
+            ctx.fiber.burn_ticks(work);
+            let exists = self.check(ctx)?;
+            if exists && self.keep && self.offset == 0 { return Ok(Progress::Kept); }
+            let path = self.path.as_slice();
+            if self.directory {
+                if !exists {
+                    apply(ctx, VfsAccess::mkdir(ctx, path, true, mode)?)?;
+                } else if let Some(m) = mode {
+                    apply(ctx, VfsAccess::chmod(ctx, path, m)?)?;
+                }
+                if let Some(t) = mtime_ms {
+                    apply(ctx, VfsAccess::utimes(ctx, path, t, t)?)?;
+                }
+                return Ok(Progress::Written);
+            }
+
+            let append = self.offset != 0;
+            let write = VfsAccess::write_all(ctx, path, bytes, append, true, mode, mtime_ms)?;
+            if !append { ctx.vfs().reserve_write(data.len() as u64); }
+            let result = apply(ctx, write);
+            if !append { ctx.vfs().reserve_write(u64::MAX); }
+            result?;
+            if end == data.len() { return Ok(Progress::Written); }
+            // Whole writes and appends assign a fresh identity in this VFS.
+            let s = local_stat(ctx.vfs(), path)?.ok_or(Code::NotFound)?;
+            self.inode = Some(s.ino);
+            self.offset = end;
+        }
+    }
+}
+
+fn apply(ctx: &mut CmdCtx<'_>, mut op: VfsAccess) -> Result<(), Error> {
+    match op.poll(ctx, None).map_err(Error::Limit)? {
+        VfsPoll::Ready(result) => { result?; Ok(()) }
+        VfsPoll::Pending(_) => Err(Code::Unsupported.into()),
     }
 }
