@@ -708,16 +708,24 @@ fn req_out(r: &HostReq) -> Result<T::HostReq, MemError> {
             rt::prepare_lowering(&[(call.args.len(), 8, 4), (call.env.len(), 20, 4)])?;
             T::HostReq::CustomCommand(call)
         }
-        HostReq::Fetch { url } => T::HostReq::Fetch(T::FetchReq {
-            method: copy_text("GET")?,
-            url: lossy_text(url)?,
-            headers: Vec::new(),
-            input_len: 0,
-            follow_redirects: true,
-            max_redirects: None,
-            timeout_ms: 30_000,
-            max_response_bytes: 10 << 20,
-        }),
+        HostReq::FetchCall(r) => {
+            let call = T::FetchReq {
+                method: copy_text(&r.method)?,
+                url: copy_text(&r.url)?,
+                headers: collect(r.headers.iter(), |(name, value)| {
+                    Ok(T::Header { name: copy_text(name)?, value: copy(value)? })
+                })?,
+                input_len: r.input_len,
+                follow_redirects: r.follow_redirects,
+                max_redirects: r.max_redirects,
+                timeout_ms: r.timeout_ms,
+                max_response_bytes: r.max_response_bytes,
+            };
+            rt::prepare_lowering(&[(call.headers.len(), 16, 4)])?;
+            T::HostReq::Fetch(call)
+        }
+        #[cfg(feature = "test-commands")]
+        HostReq::Fetch { .. } => return Err(MemError::Overflow), // normalized by Fiber::host
         HostReq::Sleep(ms) => T::HostReq::Sleep(*ms),
         HostReq::Clock => T::HostReq::Clock,
         HostReq::TraceClock => T::HostReq::TraceClock,
