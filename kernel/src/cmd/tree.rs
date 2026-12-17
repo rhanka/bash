@@ -6,7 +6,6 @@ use super::{
 use crate::fiber::io;
 use crate::fs::{Code, Kind};
 use crate::{limits, mem::MemError};
-use crate::util::bytes_in;
 use core::mem::ManuallyDrop;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -65,11 +64,21 @@ fn check(ctx: &CmdCtx<'_>, index: usize, value: u64) -> Result<(), Fail> {
 }
 
 impl Tree {
+    fn pop_dir(&mut self) {
+        if let Some(mut dir) = self.stack.pop() {
+            dir.path.release();
+            dir.entries.release();
+            dir.order.release();
+        }
+    }
+
     // Keep the listing in its VFS buffer. Only visible indices participate in
     // connector selection, but every examined name consumes the traversal budget.
+    #[inline(never)]
     fn walk(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let depth = self.stack.len();
-        let Some(dir) = self.stack.as_mut_slice().last_mut() else { return Ok(()) };
+        let Some(dir) = self.stack.last_mut() else { return Ok(()) };
+        let dir = &mut **dir;
         let units = dir.entries.get(dir.scan).map_or(1, |(name, _)| 1 + name.len() as u64);
         self.work = self.work.saturating_add(units);
         check(ctx, self.work_index, self.work)?;
@@ -86,9 +95,11 @@ impl Tree {
         if dir.sift_step() { return Ok(()); }
         if dir.order.is_empty() {
             // Drain even a completely filtered listing one entry per tick.
-            if dir.entries.pop().is_none() {
-                self.stack.pop();
+            if dir.entries.is_empty() {
+                self.pop_dir();
                 self.prefix.truncate(self.prefix.len().saturating_sub(4));
+            } else {
+                dir.entries.truncate(dir.entries.len() - 1);
             }
             return Ok(());
         }
@@ -98,14 +109,11 @@ impl Tree {
         let Some((name, kind)) = dir.entries.get(index) else { return Ok(()) };
         let descend = *kind == Kind::Dir && !self.link && (depth as i64) < self.levels;
         if *kind == Kind::Dir { self.dirs += 1; } else { self.files += 1; }
-        let mut path = KBytes::new_in(ctx.live_budget());
-        if self.full || descend {
-            io::charge_path(ctx, dir.path.len() + name.len())?;
-            path.try_extend_from_slice(&dir.path)?;
-            if !path.ends_with(b"/") { path.try_push(b'/')?; }
-            path.try_extend_from_slice(name)?;
-        }
-        let label = if self.full { &path } else { name };
+        io::charge_path(ctx, dir.path.len() + name.len())?;
+        let base = dir.path.len();
+        if !dir.path.ends_with(b"/") { dir.path.try_push(b'/')?; }
+        dir.path.try_extend_from_slice(name)?;
+        let label = if self.full { &dir.path } else { name };
         let bytes = self.prefix.len() as u64 + 5 + label.len() as u64;
         support::check_out_len(ctx, "tree", self.out.len() + bytes)?;
         self.out.try_append(&self.prefix)?;
@@ -114,21 +122,22 @@ impl Tree {
         self.out.try_append(b"\n")?;
         if descend {
             check(ctx, limits::I_TRAVERSAL_DEPTH, depth as u64)?;
-            self.pending = Some(VfsAccess::read_dir(ctx, &path, false)?);
+            self.pending = Some(VfsAccess::read_dir(ctx, &dir.path, false)?);
         }
+        dir.path.truncate(base);
         Ok(())
     }
 }
 
 struct Tree {
-    stack: KVec<Directory>,
+    stack: KVec<ManuallyDrop<Directory>>,
     prefix: KBytes,
     link: bool,
     seen: u64,
     work: u64,
     work_index: usize,
     args: KVec<KBytes>,
-    roots: KVec<usize>,
+    roots: usize,
     next: usize,
     flag: usize,
     literal: bool,
@@ -145,14 +154,13 @@ struct Tree {
     flushing: bool,
 }
 
-fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     let b = ctx.live_budget();
-    args.try_push(bytes_in(b".", b)?)?;
     finish_frame(ctx, ManuallyDrop::new(Tree {
         stack: KVec::new_in(b), prefix: KBytes::new_in(b), link: false, seen: 0, work: 0,
         work_index: limits::index_of("maxTraversalWork").ok_or(MemError::Ceiling)?,
-        args, roots: KVec::new_in(b), next: 0, flag: 0, literal: false,
+        args, roots: 0, next: 0, flag: 1, literal: false,
         all: false, dirs_only: false, full: false, levels: i64::MAX,
         pending: None, dirs: 0, files: 0, status: 0,
         out: KChunks::new_in(b), written: 0, flushing: false,
@@ -186,10 +194,10 @@ impl CmdFrame for ManuallyDrop<Tree> {
     }
 
     fn release(&mut self) {
+        while !self.stack.is_empty() { self.pop_dir(); }
         self.stack.release();
         self.prefix.release();
         self.args.release();
-        self.roots.release();
         self.pending = None;
         self.out.release();
     }
@@ -200,16 +208,18 @@ impl Tree {
         while !self.flushing {
             if outcome.is_none() && ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
-            let end = self.args.len() - 1;
+            let end = self.args.len();
             if self.next < end {
                 let Some(word) = self.args.get(self.next) else { break };
                 if self.literal || word.len() < 2 || !word.starts_with(b"-") {
-                    self.roots.try_push(self.next)?;
+                    // Compact operands into the already scanned part of argv.
+                    self.args.swap(self.roots, self.next);
+                    self.roots += 1;
                 } else if word.as_slice() == b"--" {
                     self.literal = true;
                 } else if word.starts_with(b"--") {
                     return support::unknown_option(ctx, "tree", word);
-                } else if let Some(rest) = word.get(self.flag.max(1)..) {
+                } else if let Some(rest) = word.get(self.flag..) {
                     match rest.split_first() {
                         Some((b'a', _)) => self.all = true,
                         Some((b'd', _)) => self.dirs_only = true,
@@ -229,28 +239,27 @@ impl Tree {
                         Some(_) => return support::invalid_bundle_opt(ctx, "tree", rest),
                         None => {}
                     }
-                    self.flag = self.flag.max(1) + 1;
+                    self.flag += 1;
                     if self.flag < word.len() { continue; }
-                    self.flag = 0;
+                    self.flag = 1;
                 }
                 self.next += 1;
                 continue;
             }
-            if self.roots.is_empty() { self.roots.try_push(end)?; }
             if self.pending.is_none() && !self.stack.is_empty() {
                 self.walk(ctx)?;
                 continue;
             }
-            let root = self.roots.get(self.next - end).and_then(|&i| self.args.get(i));
+            let n = self.next - end;
+            let root = if self.roots == 0 { b".".as_slice() } else { support::slice_loc(&self.args, Some((n, 0))) };
             if let Some(access) = &mut self.pending {
                 let reply = match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(p) => return Ok(p),
                     VfsPoll::Ready(r) => r,
                 };
-                let mut access = self.pending.take().ok_or(MemError::Ceiling)?;
                 let reading = matches!(access.req, super::Req::ReadDir(_));
                 if !reading { self.next += 1; }
-                let root = if reading { &access.a } else { root.ok_or(MemError::Ceiling)? };
+                let root = if reading { access.a.as_slice() } else { root };
                 match reply {
                     Ok(VfsReply::Info(stat)) => {
                         support::check_out_len(ctx, "tree", self.out.len() + root.len() as u64 + 1)?;
@@ -260,8 +269,9 @@ impl Tree {
                         if stat.kind == Kind::File {
                             self.files += 1;
                         } else if self.levels > 0 {
-                            io::charge_path(ctx, root.len())?;
-                            self.pending = Some(VfsAccess::read_dir(ctx, root, false)?);
+                            // Reuse the normalized operand of the completed lstat.
+                            access.req = super::Req::ReadDir(false);
+                            continue;
                         }
                     }
                     Ok(VfsReply::Entries(entries)) => {
@@ -270,10 +280,12 @@ impl Tree {
                         if let Some(parent) = self.stack.last() {
                             self.prefix.try_extend_from_slice(if parent.order.is_empty() { b"    " } else { b"|   " })?;
                         }
-                        self.stack.try_push(Directory {
+                        // Reserve before transferring ownership into the manually released stack.
+                        self.stack.try_reserve(1)?;
+                        self.stack.try_push(ManuallyDrop::new(Directory {
                             path: core::mem::replace(&mut access.a, KBytes::new_in(ctx.live_budget())),
                             entries, scan: 0, build: 0, sift: None, order: KVec::new_in(ctx.live_budget()),
-                        })?;
+                        }))?;
                     }
                     Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
                     other => {
@@ -282,7 +294,8 @@ impl Tree {
                         self.status = 1;
                     }
                 }
-            } else if let Some(root) = root {
+                self.pending = None;
+            } else if n < self.roots.max(1) {
                 io::charge_resolve(ctx, root)?;
                 self.pending = Some(VfsAccess::stat(ctx, root, false)?);
             } else {
