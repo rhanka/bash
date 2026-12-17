@@ -86,7 +86,8 @@ fn fixed_tokens(gzip: &[u8]) -> Option<Vec<Token>> {
 fn run_block(matcher: &mut Matcher, input: &[u8], end: usize, quantum: u64) -> TestResult {
     matcher.start_block(end).map_err(|e| format!("start at {end}: {e:?}"))?;
     // A finite retry limit also detects a state that cannot resume on a single unit.
-    for _ in 0..1_000_000 {
+    // A level-9 chain can compare 4096 candidates of up to 258 bytes.
+    for _ in 0..2_000_000 {
         let mut fuel = quantum;
         if matcher.poll(input, &mut fuel).map_err(|e| format!("poll: {e:?}"))? {
             return Ok(());
@@ -209,6 +210,23 @@ fn lazy_lookahead_stops_at_the_level_cutoff() -> TestResult {
                 [first, last, Literal(b'!')]
             };
             check_tail(level, &input, &tail)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn distant_triples_are_only_useful_at_fast_levels() -> TestResult {
+    for distance in [4096, 4097, 5000] {
+        let mut input = b"_xyzA".to_vec();
+        input.resize(1 + usize::from(distance), 0);
+        input.extend_from_slice(b"xyzB");
+        for level in 1..=9 {
+            if level <= 3 || distance == 4096 {
+                check_tail(level, &input, &[Token::Match { length: 3, distance }, Token::Literal(b'B')])?;
+            } else {
+                check_tail(level, &input, &b"xyzB".map(Token::Literal))?;
+            }
         }
     }
     Ok(())

@@ -275,7 +275,9 @@ impl Matcher {
             }
             self.emit_literal(input, at - 1)?;
         }
-        if best.length == 0 {
+        // Lazy levels discard distant triples after searching for longer matches.
+        let too_far = self.policy.max_lazy != 0 && best.length == 3 && best.distance > 4096;
+        if best.length == 0 || too_far {
             return self.emit_literal(input, at);
         }
         let next_limit = (self.end - self.cursor).min(usize::from(MAX_MATCH));
