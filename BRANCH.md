@@ -33,6 +33,6 @@ Verify case 37 and the five round-one review findings before A13 registers tar.
 ## Plan / Todo (lot-based)
 - [x] Confirm baseline and slice ownership.
 - [x] Import case 37 unchanged and test native source creation.
-- [ ] Preserve source spellings and return completed archives with recoverable source errors.
-- [ ] Check each review finding with a native regression under single-unit fuel.
-- [ ] Verify release suites, build, paired size and rule counts. Leave full CI to integration.
+- [x] Preserve source spellings and return completed archives with recoverable source errors.
+- [x] Check each review finding with a native regression under single-unit fuel.
+- [x] Verify release suites, build, paired size and R4 counts. Leave full CI to integration.
