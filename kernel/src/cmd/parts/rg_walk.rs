@@ -560,4 +560,116 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn rule_scope_types_and_cycles() -> Check {
+        let tree = |v: &Vfs| {
+            fixture(v, false, false)?;
+            write(v, b"/src/.ignore", b"*.js\n")?;
+            write(v, b"/src/sub/.ignore", b"!t.js\nz.ts\n")?;
+            v.op(Op::Symlink { source: b"..", target: b"/src/sub/back" }).map_err(|_| "cycle")?;
+            v.op(Op::Symlink { source: b"sub/t.js", target: b"/src/alias.ts" }).map_err(|_| "alias")?;
+            Ok(())
+        };
+        finish(probe("-L -t ts", &[], tree, true)?, b"alias.ts=/src/sub/t.js\nz.ts=/src/z.ts\n")?;
+        finish(probe("-L -T ts", &[], tree, false)?, b"nul\nsub/t.js\nwords\n")?;
+        finish(probe("-g !*.ts", &[], tree, false)?, b"nul\nsub/t.js\nwords\n")?;
+        finish(probe("missing - sub/ ./a.js /src/nul", &[], tree, true)?,
+               b"sub/t.js=/src/sub/t.js\n./a.js=/src/a.js\n/src/nul=/src/nul\n")?;
+        finish(probe("-L sub", &[], tree, false)?, b"sub/back/alias.ts\nsub/back/nul\nsub/back/words\nsub/t.js\n")?;
+        Ok(())
+    }
+
+    #[test]
+    fn exact_caps_and_one_over() -> Check {
+        let single = |v: &Vfs| write(v, b"/src/a", b"");
+        let rules = |v: &Vfs| { single(v)?; write(v, b"/src/.ignore", b"b\n") };
+        for (name, cap, args) in [
+            ("maxTraversalEntries", 2, ""), ("maxTraversalDepth", 1, ""),
+            ("maxTraversalWork", 2, ""), ("maxGlobOperations", 1, "-g a"),
+            ("maxInputBytes", 2, ""),
+        ] {
+            let setup = |v: &Vfs| if name == "maxInputBytes" { rules(v) } else { single(v) };
+            finish(probe(args, &[(name, cap)], setup, false)?, b"a\n")?;
+            let mut f = probe(args, &[(name, cap - 1)], setup, false)?;
+            let Step::Done(r) = f.run(10000) else { return Err("limit stalled") };
+            if r.exit != 126 || r.status != Status::LimitExceeded || r.limit_name.as_deref() != Some(name) {
+                return Err(name);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lazy_rules_resume_without_opening_candidates() -> Check {
+        let setup = |v: &Vfs| {
+            for path in [b"/src/.ignore".as_slice(), b"/src/keep", b"/src/omit"] {
+                v.op(Op::WriteLazy { path, mode: 0o644, mtime_ms: None }).map_err(|_| "lazy")?;
+            }
+            Ok(())
+        };
+        let mut f = probe("", &[], setup, false)?;
+        let Step::Host { epoch, req: HostReq::LazyFile(_) } = f.run(10) else { return Err("lazy request") };
+        f.body.try_append(&[b'\n'; 600]).map_err(|_| "padding")?;
+        f.body.try_append(b"omit").map_err(|_| "rule")?;
+        if !matches!(f.resume(epoch, Outcome::Completed), Ok(Step::OutOfFuel)) {
+            return Err("lazy resume");
+        }
+        finish(f, b"keep\n")?;
+        let mut cancelled = probe("", &[], setup, false)?;
+        if !matches!(cancelled.run(10), Step::Host { .. })
+            || cancelled.cancel(CancelReason::Aborted).status != Status::Aborted {
+            return Err("cancel");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resume_mount_stat_listing_and_rules() -> Check {
+        use crate::fs::{BatchList, BatchOk, BatchResult, HostKind, HostStat};
+        struct Reply(usize);
+        impl<'a> BatchList<'a, BatchResult<'a>> for Reply {
+            fn len(&self) -> usize { 1 }
+            fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
+                if i != 0 { return None; }
+                Some(Ok(match self.0 {
+                    0 => BatchOk::Info(HostStat {
+                        kind: HostKind::Directory, size: 0, mode: 0, mtime_ms: 0, dev: 2, ino: 3,
+                    }),
+                    1 => BatchOk::Entries(self),
+                    2 => BatchOk::Data(b"b\n"),
+                    _ => return None,
+                }))
+            }
+        }
+        impl<'a> BatchList<'a, (&'a [u8], HostKind)> for Reply {
+            fn len(&self) -> usize { 6 }
+            fn at(&'a self, i: usize) -> Option<(&'a [u8], HostKind)> {
+                let names: &[&[u8]] = &[b"z", b"b", b"a", b".gitignore", b"..", b"../escape"];
+                names.get(i).map(|&name| (name, HostKind::File))
+            }
+        }
+        let mut f = probe("--hidden /mnt", &[], |v| v.mount_host(b"/mnt", 7).map_err(|_| "mount"), true)?;
+        let mut step = f.run(1);
+        let mut calls = 0;
+        for _ in 0..100 {
+            match step {
+                Step::Host { epoch, req: HostReq::FsBatch { mount_id: 7, .. } } if calls < 3 => {
+                    step = f.resume(epoch, Outcome::Fs(&Reply(calls))).map_err(|_| "resume")?;
+                    calls += 1;
+                }
+                Step::OutOfFuel => step = f.run(1),
+                Step::Done(r) if r.exit == 0 && calls == 3 => {
+                    let mut buf = Vec::new();
+                    f.drain_output(false, 4096, |chunk| buf.extend_from_slice(chunk));
+                    if buf != b"/mnt/.gitignore=/mnt/.gitignore\n/mnt/a=/mnt/a\n/mnt/z=/mnt/z\n" {
+                        return Err("mount listing");
+                    }
+                    return Ok(());
+                }
+                _ => return Err("unexpected mount request or status"),
+            }
+        }
+        Err("mount stalled")
+    }
 }
