@@ -13,7 +13,7 @@ const registered = existsSync(new URL("../../kernel/src/cmd/yq.rs", import.meta.
 
 test("Y4 covers rendering, styles and regression cases", () => {
   assert.deepEqual(invalid, []);
-  assert.deepEqual(cases.map(({ name }) => name), ["07-emit", "08-styles", "08b-render-regressions"]);
+  assert.deepEqual(cases.map(({ name }) => name), ["07-emit", "08-styles", "08b-render-regressions", "08c-document-tail"]);
 });
 
 for (const entry of cases) {
