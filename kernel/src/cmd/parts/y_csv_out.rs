@@ -1,6 +1,7 @@
 //! L15b-3 §5.3. Stage one CSV result in the caller's output chunks.
 use super::y_format::Doc;
 use crate::cmd::jq_core::{emit::put, json, value::scalar, Meter, QueryFail, TextId, Value};
+use crate::cmd::jq_core::walk::{Step, Walk};
 use crate::fiber::{Fail, BYTE_CHUNK};
 use crate::mem::{KChunks, KString, KVec};
 
@@ -16,30 +17,78 @@ struct Field {
     at: usize,
     copying: bool,
     quoted: bool,
+    seen: bool,
+    trailing_space: bool,
+    part: Option<Value>,
 }
 
 impl Field {
-    fn step(&mut self, bytes: &[u8], sep: &[u8], meter: &mut Meter, out: &mut KChunks)
+    // Visit array members twice, joining them with literal commas even for TSV.
+    // Only the outer edges of the joined field participate in space quoting.
+    fn step(&mut self, root: Value, walk: &mut Walk, number: &mut KString, doc: &mut Doc<'_>,
+        out: &mut KChunks) -> Result<bool, QueryFail>
+    {
+        let sep = delimiter(doc.options.csv_delimiter);
+        if let Some(v) = self.part {
+            let bytes: &[u8] = match v {
+                Value::Array(id) => {
+                    walk.push_array(id, doc.meter)?;
+                    self.part = None;
+                    return Ok(false);
+                }
+                Value::Null => b"",
+                Value::Bool(true) => b"true",
+                Value::Bool(false) => b"false",
+                Value::Text(id) => doc.values.text(id),
+                Value::Num(n) => {
+                    number.clear();
+                    crate::num::fmt_f64_js(n, number)
+                        .map_err(|e| QueryFail::Fail(Fail::Mem(e.into_mem_error())))?;
+                    number.as_str().as_bytes()
+                }
+                Value::Object(_) => return Err(unrecognized(doc)),
+            };
+            if !self.piece(bytes, sep, doc.meter, out)? { return Ok(false); }
+            self.part = None;
+            if !walk.is_root() { return Ok(false); }
+        } else {
+            match walk.step(doc.values) {
+                Some(Step::Member { first, value, .. }) => {
+                    if !first { self.piece(b",", sep, doc.meter, out)?; }
+                    self.part = Some(value);
+                    return Ok(false);
+                }
+                Some(Step::Close { .. }) if !walk.is_root() => return Ok(false),
+                _ => {}
+            }
+        }
+        self.quoted |= self.trailing_space;
+        if self.quoted { put(out, doc.meter, b"\"")?; }
+        if self.copying { return Ok(true); }
+        self.copying = true;
+        self.part = Some(root);
+        Ok(false)
+    }
+
+    fn piece(&mut self, bytes: &[u8], sep: &[u8], meter: &mut Meter, out: &mut KChunks)
         -> Result<bool, QueryFail>
     {
         let end = self.at.saturating_add(BYTE_CHUNK).min(bytes.len());
         meter.charge(end.saturating_sub(self.at) as u64)?;
         if !self.copying {
-            while self.at < end {
+            if self.at == 0 && !bytes.is_empty() {
+                self.quoted |= !self.seen && bytes.first() == Some(&b' ');
+                self.trailing_space = bytes.last() == Some(&b' ');
+                self.seen = true;
+            }
+            while !self.quoted && self.at < end {
                 let tail = bytes.get(self.at..).unwrap_or_default();
-                let edge_space = tail.first() == Some(&b' ') && (self.at == 0 || tail.len() == 1);
-                if edge_space || matches!(tail.first(), Some(b'"' | b'\r' | b'\n')) || tail.starts_with(sep) {
-                    self.quoted = true;
-                    put(out, meter, b"\"")?;
-                    break;
-                }
+                self.quoted = matches!(tail.first(), Some(b'"' | b'\r' | b'\n')) || tail.starts_with(sep);
                 self.at += 1;
             }
-            if self.quoted || self.at == bytes.len() {
-                self.copying = true;
-                self.at = 0;
-            }
-            return Ok(false);
+            if !self.quoted && self.at < bytes.len() { return Ok(false); }
+            self.at = 0;
+            return Ok(true);
         }
 
         let mut start = self.at;
@@ -60,7 +109,7 @@ impl Field {
         }
         put(out, meter, bytes.get(start..self.at).unwrap_or_default())?;
         if self.at < bytes.len() { return Ok(false); }
-        if self.quoted { put(out, meter, b"\"")?; }
+        self.at = 0;
         Ok(true)
     }
 }
@@ -85,6 +134,7 @@ pub(crate) struct CsvWriter {
     root: Value,
     keys: KVec<TextId>,
     number: KString,
+    walk: Walk,
     phase: Phase,
     row: usize,
     column: usize,
@@ -96,7 +146,7 @@ impl CsvWriter {
     pub(crate) fn new(root: Value, doc: &Doc<'_>) -> Self {
         let budget = doc.values.budget();
         Self { root, keys: KVec::new_in(budget), number: KString::new_in(budget),
-            phase: Phase::Row, row: 0, column: 0, header: false, start: 0 }
+            walk: Walk::new(budget), phase: Phase::Row, row: 0, column: 0, header: false, start: 0 }
     }
 
     // Reserve data cells including projected gaps. Header keys are views
@@ -150,12 +200,7 @@ impl CsvWriter {
                 _ => false,
             };
             if self.column != 0 && !empty { put(out, doc.meter, delimiter(doc.options.csv_delimiter))?; }
-            if let Value::Num(n) = v {
-                self.number.clear();
-                crate::num::fmt_f64_js(n, &mut self.number)
-                    .map_err(|e| QueryFail::Fail(Fail::Mem(e.into_mem_error())))?;
-            }
-            self.phase = Phase::Cell(v, Field::default());
+            self.phase = Phase::Cell(v, Field { part: Some(v), ..Field::default() });
         } else {
             self.column = 0;
             if self.header {
@@ -191,15 +236,7 @@ impl CsvWriter {
                 Phase::Row => self.begin(row, doc, out)?,
                 Phase::Column => self.next_cell(row, doc, out)?,
                 Phase::Cell(v, field) => {
-                    let bytes: &[u8] = match *v {
-                        Value::Null => b"",
-                        Value::Bool(true) => b"true",
-                        Value::Bool(false) => b"false",
-                        Value::Text(id) => doc.values.text(id),
-                        Value::Num(_) => self.number.as_str().as_bytes(),
-                        _ => return Err(unrecognized(doc)),
-                    };
-                    if field.step(bytes, delimiter(doc.options.csv_delimiter), doc.meter, out)? {
+                    if field.step(*v, &mut self.walk, &mut self.number, doc, out)? {
                         self.column += 1;
                         self.phase = Phase::Column;
                     }
@@ -341,6 +378,30 @@ mod tests {
         let (out, result) = render(&b, binary, &[b"--csv-delimiter=\t"], &[], true)?;
         if result.is_err() || out != b"a\0b\t\"c\rd\"\t\xef\xbf\xbd\r\n=1+1\n" {
             return Err("binary, CR or literal formula");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nested_field_limits_and_chunk_boundaries() -> Test {
+        let b = budget()?;
+        let mut src = br#"[[[[1],null,[""#.to_vec();
+        let run = vec![b'x'; BYTE_CHUNK * 2 + 1];
+        src.extend_from_slice(&run);
+        src.extend_from_slice(br#" "]]]]"#);
+        let expected = [b"\"1,,".as_slice(), &run, b" \"\n"].concat();
+        let args = [b"--csv-delimiter=|".as_slice()];
+        let len = expected.len() as u64;
+        for tiny in [false, true] {
+            let limits = [("maxQueryDepth", 2), ("maxCsvCells", 1), ("maxOutputSize", len)];
+            let (out, result) = render(&b, &src, &args, &limits, tiny)?;
+            if result.is_err() || out != expected { return Err("joined field"); }
+            for (name, cap) in [("maxQueryDepth", 1), ("maxOutputSize", len - 1), ("maxWorkUnits", 8)] {
+                let (_, result) = render(&b, &src, &args, &[(name, cap)], tiny)?;
+                if !matches!(result, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name) {
+                    return Err(name);
+                }
+            }
         }
         Ok(())
     }
