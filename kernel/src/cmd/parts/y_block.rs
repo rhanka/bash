@@ -252,3 +252,94 @@ impl Block {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::jq_core::{JsonMode, Next, Reader, Style, Writer};
+    use crate::fiber::Fail;
+    use crate::limits::Resolved;
+    use crate::mem::{KChunks, LimitId};
+
+    type Test<T = ()> = Result<T, &'static str>;
+
+    fn setup() -> Test<(Budget, Caps)> {
+        crate::mem::testing::reset(1 << 30);
+        let budget = Budget::root(LimitId(40), 1 << 40).map_err(|_| "budget")?;
+        Ok((budget, Caps::of_limits(&Resolved::of_profile(0))))
+    }
+
+    fn column(src: &[u8], name: &[u8], v: &mut Values, m: &mut Meter) -> Test<Vec<Vec<u8>>> {
+        let mut reader = Reader::new(src, JsonMode::Single, v.budget()).map_err(|_| "reader")?;
+        let Ok(Next::Item(Value::Object(root))) = reader.next(v, m) else { return Err("root") };
+        let steps = v.try_text(b"steps", 5).map_err(|_| "steps")?;
+        let field = v.try_text(name, name.len() as u32).map_err(|_| "field")?;
+        let Some(Value::Array(id)) = v.object_get(root, steps) else { return Err("steps array") };
+        v.array(id).iter().map(|step| {
+            let Value::Object(obj) = step else { return Err("step") };
+            let Some(Value::Text(t)) = v.object_get(*obj, field) else { return Err("field value") };
+            Ok(v.text(t).to_vec())
+        }).collect()
+    }
+
+    fn scalar(token: &[u8], input: &[u8], v: &mut Values, m: &mut Meter) -> Test<(usize, TextId)> {
+        let mut block = Block::new(token, 0, 0, v.budget(), m).map_err(|_| "header")?.ok_or("token")?;
+        for _ in 0..input.len() * 4 + 8 {
+            if !matches!(block.poll(input, m, || true), Ok(None)) { return Err("zero fuel"); }
+            if let Some((at, bytes, units)) = block.poll(input, m, || false).map_err(|_| "block")? {
+                if u64::from(units) != support::utf8::utf16_len(bytes) { return Err("unit count"); }
+                return Ok((at, v.try_text(bytes, units).map_err(|_| "intern")?));
+            }
+        }
+        Err("stalled block")
+    }
+
+    #[test]
+    fn recorded_block_strings() -> Test {
+        let (b, caps) = setup()?;
+        let mut v = Values::new_in(&b);
+        let mut m = Meter::new(caps, &b);
+        let inputs = column(include_bytes!("../../../../test/cases/l15b1-s8/14-block-strings.case.json"),
+            b"stdin", &mut v, &mut m)?;
+        let outputs = column(include_bytes!("../../../../test/cases/l15b1-s8/14-block-strings.snap.json"),
+            b"stdout", &mut v, &mut m)?;
+        if inputs.len() != 3 || outputs.len() != 3 { return Err("step count"); }
+        for (input, expected) in inputs.iter().zip(outputs) {
+            let obj = v.try_object().map_err(|_| "object")?;
+            let mut anchors = Anchors::new(&b, caps);
+            let mut rest = input.as_slice();
+            while !rest.is_empty() {
+                let lf = rest.iter().position(|&b| b == b'\n').ok_or("line")?;
+                let (line, tail) = rest.split_at_checked(lf).ok_or("header line")?;
+                rest = tail.strip_prefix(b"\n").ok_or("LF")?;
+                let key = v.try_text(line.get(..1).ok_or("key")?, 1).map_err(|_| "key")?;
+                let token = line.get(3..).ok_or("value")?;
+                let value = if let Some(def) = token.strip_prefix(b"&") {
+                    let mut words = def.split(|&b| b == b' ');
+                    let name = words.next().ok_or("name")?;
+                    let text = words.next().ok_or("text")?;
+                    let id = v.try_text(name, name.len() as u32).map_err(|_| "anchor")?;
+                    let binding = anchors.begin(id, &mut m).map_err(|_| "begin")?;
+                    let value = Value::Text(v.try_text(text, text.len() as u32).map_err(|_| "text")?);
+                    anchors.finish(binding, Node::new(value), &mut m).map_err(|_| "finish")?;
+                    value
+                } else if let Some(name) = token.strip_prefix(b"*") {
+                    let id = v.try_text(name, name.len() as u32).map_err(|_| "alias")?;
+                    let mut alias = anchors.alias(id, 1, &v, &mut m).map_err(|_| "lookup")?;
+                    alias.poll(&v, &mut m, || false).map_err(|_| "reuse")?.ok_or("scalar alias")?.value
+                } else {
+                    let (at, id) = scalar(token, rest, &mut v, &mut m)?;
+                    rest = rest.get(at..).ok_or("offset")?;
+                    Value::Text(id)
+                };
+                m.member(false, v.object_len(obj)).map_err(|_| "member")?;
+                v.try_set(obj, key, value).map_err(|_| "set")?;
+            }
+            let mut writer = Writer::new(Style { compact: true, ..Style::default() }, &b);
+            let mut out = KChunks::new_in(&b);
+            if !matches!(writer.poll(Value::Object(obj), &v, &mut m, &mut out), Ok(Next::End))
+                || out.chunks().flatten().copied().ne(expected) { return Err("recorded JSON"); }
+        }
+        Ok(())
+    }
+}
