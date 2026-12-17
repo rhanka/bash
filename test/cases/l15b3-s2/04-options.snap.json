@@ -1,0 +1,36 @@
+{
+  "case": "l15b3-s2/04-options",
+  "caseHash": "5b500d926387d65c77ebd09e8c32d03748c24a94da43a59dc10cdae060aec1da",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\n  {\n    \"a\": 1,\n    \"b\": 2\n  }\n]\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "yq: unrecognized option '--csv-header=false'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\n  {\n    \"a\": 1,\n    \"b\": 2\n  }\n]\n"
+    }
+  ]
+}
