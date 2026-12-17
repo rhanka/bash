@@ -435,4 +435,92 @@ mod tests {
                 && matches!(o.actions.as_slice(), [Action::Data(p)] if o.value(*p) == b"@missing")
         })
     }
+
+    #[test]
+    fn request_actions_preserve_values_and_order() -> TRes {
+        ready(&[b"-X", b"POST", b"-H", b"x: a", b"-da", b"--header=x: b", b"--data", b"b",
+            b"--data-raw", b"@f", b"--data-binary=\x00\xff", b"--data-urlencode", b"k=a b",
+            b"-F", b"name=value", b"--request=PATCH", b"host:8443/v1"], |o| {
+            o.method() == b"PATCH" && o.url.as_slice() == b"https://host:8443/v1"
+                && matches!(o.actions.as_slice(), [
+                    Action::Header(a), Action::Data(b), Action::Header(c), Action::Data(d),
+                    Action::Raw(e), Action::Binary(f), Action::UrlEncode(g), Action::Form(h)
+                ] if o.value(*a) == b"x: a" && o.value(*b) == b"a" && o.value(*c) == b"x: b"
+                    && o.value(*d) == b"b" && o.value(*e) == b"@f" && o.value(*f) == b"\x00\xff"
+                    && o.value(*g) == b"k=a b" && o.value(*h) == b"name=value")
+        })?;
+        ready(&[b"-A", b"demo", b"-e", b"ref", b"-b", b"n=blue", b"-u", b"a:b",
+            b"-T", b"f", b"http://h"], |o| {
+            o.method() == b"PUT" && matches!(o.actions.as_slice(), [
+                Action::UserAgent(a), Action::Referer(e), Action::Cookie(b),
+                Action::User(u), Action::Upload(t)
+            ] if o.value(*a) == b"demo" && o.value(*e) == b"ref" && o.value(*b) == b"n=blue"
+                && o.value(*u) == b"a:b" && o.value(*t) == b"f")
+        })?;
+        ready(&[b"-G", b"--data-urlencode", b"k=a b", b"h"], |o| o.get && o.method() == b"GET")?;
+        ready(&[b"--form", b"k=value", b"h"], |o| o.method() == b"POST")
+    }
+
+    #[test]
+    fn response_actions_and_last_url() -> TRes {
+        ready(&[b"http://first", b"-sSfIivL", b"-D", b"-", b"-o", b"body", b"-O",
+            b"-c", b"cookies", b"-w", b"%{http_code}", b"HTTPS://last"], |o| {
+            o.url.as_slice() == b"HTTPS://last" && o.method() == b"HEAD"
+                && o.silent && o.show_error && o.diagnostics() && o.fail && o.include && o.verbose
+                && matches!(o.outputs.as_slice(), [
+                    Output::DumpHeader(d), Output::File(f), Output::RemoteName,
+                    Output::CookieJar(c), Output::WriteOut(w)
+                ] if o.value(*d) == b"-" && o.value(*f) == b"body"
+                    && o.value(*c) == b"cookies" && o.value(*w) == b"%{http_code}")
+        })?;
+        ready(&[b"--silent", b"ftp://host"], |o| !o.diagnostics() && o.url.as_slice() == b"ftp://host")
+    }
+
+    #[test]
+    fn resume_large_values_and_diagnostics() -> TRes {
+        let num = String::from("--max-time=") + &"0".repeat(4096) + "1.125";
+        let host = vec![b'x'; 8192];
+        ready(&[b"-m2", num.as_bytes(), b"--connect-timeout=.5", b"--max-redirs", b"1", &host], |o| {
+            o.max_time_ms == Some(1125) && o.connect_timeout_ms == Some(500) && o.max_redirects == Some(1)
+                && o.url.strip_prefix(b"https://").is_some_and(|v| v.len() == 8192 && v.iter().all(|&b| b == b'x'))
+        })?;
+        let bad = String::from("--") + &"z".repeat(8192);
+        let err = String::from("curl: unrecognized option '") + &bad + "'\n";
+        verify(probe(&[bad.as_bytes()], &[], |_| false)?, 1, b"", err.as_bytes())?;
+        verify(probe(&[b"-iZ"], &[], |_| false)?, 1, b"", b"curl: invalid option -- 'Z'\n")
+    }
+
+    fn limited(mut f: Fiber) -> TRes {
+        chk(matches!(f.run(50_000), Run::Done(r) if r.exit == 126
+            && r.status == crate::fiber::Status::LimitExceeded), "expected limit")?;
+        let mut empty = true;
+        f.drain_output(false, 1 << 20, |_| empty = false);
+        chk(empty, "partial stdout")
+    }
+
+    #[test]
+    fn exact_caps_and_one_over() -> TRes {
+        let cap = [("maxArrayElements", 2)];
+        verify(probe(&[b"-d1", b"-d2", b"-OO", b"h"], &cap, |_| true)?, READY, b"", b"")?;
+        limited(probe(&[b"-d1", b"-d2", b"-d3", b"h"], &cap, |_| true)?)?;
+        limited(probe(&[b"-OOO", b"h"], &cap, |_| true)?)?;
+        let len = HELP.len() as u64;
+        verify(probe(&[b"--help"], &[("maxOutputSize", len)], |_| false)?, 0, HELP.as_bytes(), b"")?;
+        limited(probe(&[b"--help"], &[("maxOutputSize", len - 1)], |_| false)?)?;
+        let cap = [("maxStringLength", 1024)];
+        verify(probe(&[&[b'a'; 1016]], &cap, |o| o.url.len() == 1024)?, READY, b"", b"")?;
+        limited(probe(&[&[b'a'; 1017]], &cap, |_| true)?)
+    }
+
+    #[test]
+    fn work_and_cancellation_bound_bundles() -> TRes {
+        use crate::fiber::{CancelReason, Status};
+        let bundle = String::from("-") + &"i".repeat(10_000);
+        let mut f = probe(&[bundle.as_bytes(), b"h"], &[], |_| true)?;
+        chk(matches!(f.run(1), Run::OutOfFuel), "yield")?;
+        chk(f.cancel(CancelReason::Aborted).status == Status::Aborted, "cancel")?;
+        drop(f);
+        limited(probe(&[bundle.as_bytes(), b"h"], &[("maxWorkUnits", 100)], |_| true)?)?;
+        ready(&[bundle.as_bytes(), b"h"], |o| o.include)
+    }
 }
