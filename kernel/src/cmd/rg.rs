@@ -1,6 +1,6 @@
 use super::{finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail,
     KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
-use crate::regex::Span;
+use crate::{inflate::{Decoder, Error}, limits, regex::Span};
 use crate::{fiber::BYTE_CHUNK, fs::Code, limits::I_INPUT_BYTES, mem::MemError};
 use super::parts::{
     rg_args::{self, Case, Options, Pattern, PatternScan, Scan, Scanner},
@@ -18,7 +18,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
     start: start_rg,
 }];
 
-enum Stage { Args, Pattern, Read, Copy, Compile, Walk, Project, Match, Map, Select, Replace, Show, Finish, Flush }
+enum Stage { Args, Pattern, Read, Copy, Inflate, Inspect, Compile, Walk, Project, Match, Map, Select, Replace, Show, Finish, Flush }
 
 struct Search {
     opts: Options,
@@ -34,7 +34,11 @@ struct Search {
     saved: Option<Candidate>,
     many: bool,
     stdin: bool,
-    binary: bool,
+    decoder: Option<Decoder>,
+    compressed: u64,
+    expanded: u64,
+    entries: u64,
+    bound: usize,
     path: KBytes,
     project: Projection,
     base: usize,
@@ -64,7 +68,8 @@ fn start_rg(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         opts: Options::new(args), scanner: Scanner::default(), stage: Stage::Args,
         request: 0, scan: PatternScan::default(), matcher: Matcher::new(Policy::default(), b),
         io: None, chunks: KChunks::new_in(b), remaining: ctx.limits().vals[I_INPUT_BYTES],
-        saved: None, many: false, stdin: false, binary: false,
+        saved: None, many: false, stdin: false,
+        decoder: None, compressed: 0, expanded: 0, entries: 0, bound: 0,
         project: Projection::default(), base: 0, end: 0, number: 0,
         whole: KVec::new_in(b), spans: KVec::new_in(b), first: 0, row_len: 0, continued: false,
         replace: Replacement::default(), rendered: KBytes::new_in(b),
@@ -73,6 +78,29 @@ fn start_rg(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         lines: Lines::default(), out: KChunks::new_in(b), written: 0, hit: false,
     };
     finish_frame(ctx, frame)
+}
+
+impl Search {
+    fn skip(&self) -> Stage {
+        if self.stdin { Stage::Flush } else { Stage::Walk }
+    }
+
+    fn gzip(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let left = |name, used| {
+            let i = limits::index_of(name).ok_or(Fail::Input)?;
+            ctx.limits().vals.get(i).and_then(|v| v.checked_sub(used))
+                .map(|n| (n, i)).ok_or(Fail::Mem(MemError::Limit(limits::id_of_index(i))))
+        };
+        self.compressed = self.compressed.saturating_add(self.input.len() as u64);
+        self.entries += 1;
+        left("maxArchiveCompressedBytes", self.compressed)?;
+        left("maxArchiveEntries", self.entries)?;
+        let (cap, id) = left("maxArchiveBytes", self.expanded)?.min(left("maxArchiveEntryBytes", 0)?);
+        self.bound = id;
+        self.decoder = Some(Decoder::new(ctx.live_budget(), cap));
+        self.stage = Stage::Inflate;
+        Ok(())
+    }
 }
 
 impl CmdFrame for Search {
@@ -141,19 +169,49 @@ impl CmdFrame for Search {
                     let n = self.chunks.read_at(0, &mut buf);
                     self.remaining = self.remaining.checked_sub(n as u64).ok_or(Fail::Input)?;
                     let bytes = buf.get(..n).ok_or(Fail::Input)?;
-                    self.binary |= bytes.contains(&0);
                     self.input.try_extend_from_slice(bytes)?;
                     self.chunks.drain_front(n, |_| {});
                     if self.chunks.is_empty() {
-                        self.stage = if self.request < self.opts.patterns.len() { Stage::Compile }
-                            else if self.binary && !self.opts.flags.text {
-                                if self.stdin { Stage::Flush } else { Stage::Walk }
-                            } else if self.opts.flags.multiline {
-                                self.base = 0;
-                                self.end = self.input.len();
-                                self.hits = Matches::new(ctx.live_budget());
-                                Stage::Match
-                            } else { Stage::Project };
+                        self.base = 0;
+                        if self.request < self.opts.patterns.len() { self.stage = Stage::Compile; }
+                        else if self.opts.flags.zip && self.input.starts_with(&[31, 139]) { self.gzip(ctx)?; }
+                        else { self.stage = Stage::Inspect; }
+                    }
+                }
+                Stage::Inflate => {
+                    let decoder = self.decoder.as_mut().ok_or(Fail::Input)?;
+                    let mut fuel = 32;
+                    let result = decoder.poll(&self.input, &mut fuel);
+                    ctx.charge_work(32 - fuel)?;
+                    match result {
+                        Ok(false) => continue,
+                        Err(Error::Memory(e)) => return Err(e.into()),
+                        Err(Error::OutputLimit) => return Err(MemError::Limit(limits::id_of_index(self.bound)).into()),
+                        Err(_) => {
+                            self.decoder = None;
+                            self.stage = self.skip();
+                        }
+                        Ok(true) => {
+                            self.input = self.decoder.take().and_then(Decoder::into_output).ok_or(Fail::Input)?;
+                            self.expanded += self.input.len() as u64;
+                            self.stage = Stage::Inspect;
+                        }
+                    }
+                }
+                Stage::Inspect => {
+                    if !self.opts.flags.text && self.base < self.input.len() {
+                        let end = self.input.len().min(self.base.saturating_add(BYTE_CHUNK));
+                        if self.input.get(self.base..end).ok_or(Fail::Input)?.contains(&0) {
+                            self.stage = self.skip();
+                        }
+                        self.base = end;
+                    } else if self.opts.flags.multiline {
+                        self.base = 0;
+                        self.end = self.input.len();
+                        self.hits = Matches::new(ctx.live_budget());
+                        self.stage = Stage::Match;
+                    } else {
+                        self.stage = Stage::Project;
                     }
                 }
                 Stage::Compile => {
@@ -202,7 +260,6 @@ impl CmdFrame for Search {
                         }
                     };
                     self.input.clear();
-                    self.binary = false;
                     self.path = file.display;
                     self.io = Some(VfsAccess::read_all_metered(ctx, &file.read, self.remaining)?);
                     self.stage = Stage::Read;
@@ -303,7 +360,7 @@ impl CmdFrame for Search {
                     self.first = 0;
                     self.count = 0;
                     self.occurrences = 0;
-                    self.stage = if self.stdin { Stage::Flush } else { Stage::Walk };
+                    self.stage = self.skip();
                 }
                 Stage::Flush => return match support::flush_chunks(ctx, &self.out, &mut self.written)? {
                     CmdPoll::Done(_) => Ok(CmdPoll::Done(i32::from(!self.hit))),
