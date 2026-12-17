@@ -194,7 +194,7 @@ fn dirname(display: &[u8]) -> &[u8] {
 }
 
 /// The field cap of one format (§5.2): the offending kind, or none when every field fits.
-fn fmt_cap(fmt: &[u8]) -> Option<&'static str> {
+fn fmt_cap(fmt: &[u8]) -> Option<&'static [u8]> {
     let mut i = 0usize;
     while i < fmt.len() {
         if fmt.get(i) != Some(&b'%') {
@@ -203,10 +203,10 @@ fn fmt_cap(fmt: &[u8]) -> Option<&'static str> {
         }
         let f = field_at(fmt, i)?;
         if f.width > FMT_CAP {
-            return Some("width");
+            return Some(b"width");
         }
         if f.prec > FMT_CAP as i64 {
-            return Some("precision");
+            return Some(b"precision");
         }
         i = f.end;
     }
@@ -245,6 +245,24 @@ fn fmt_needs_stat(fmt: &[u8]) -> bool {
         i = f.end;
     }
     false
+}
+
+/// The cap failure (§5.2): `bash: format <what> limit exceeded (10485760 bytes)` at status 126,
+/// with everything the run printed dropped.
+fn fmt_limit(ctx: &CmdCtx<'_>, what: &[u8]) -> Fail {
+    let mut text = KBytes::new_in(ctx.live_budget());
+    let mut nb = [0u8; 20];
+    let built = (|| {
+        text.try_extend_from_slice(b"format ")?;
+        text.try_extend_from_slice(what)?;
+        text.try_extend_from_slice(b" limit exceeded (")?;
+        text.try_extend_from_slice(support::fmt_u64(FMT_CAP, &mut nb))?;
+        text.try_extend_from_slice(b" bytes)")
+    })();
+    match built {
+        Ok(()) => Fail::CmdLimit { text, limit: "maxStringLength" },
+        Err(err) => Fail::Mem(err),
+    }
 }
 
 /// Writes one padded field (§5.2): `prec` truncates the joined value, `width` pads with spaces,
@@ -292,6 +310,10 @@ fn spaces(ctx: &mut CmdCtx<'_>, mut n: usize) -> Result<(), Fail> {
 /// Writes an unrecognised directive back as text (§5.2 case 40): the marker, the left flag, the
 /// width, `.`, the precision (absent is `-1`) and the byte itself, with no padding at all.
 fn put_spec(ctx: &mut CmdCtx<'_>, f: &Field) -> Result<(), Fail> {
+    if f.conv == 0 {
+        // The format ended inside the directive: only the marker is written (§5.2 case 40).
+        return ctx.stdout(b"%");
+    }
     let mut buf = [0u8; 56];
     let mut n = 0usize;
     let mut push = |b: u8| {
@@ -318,9 +340,7 @@ fn put_spec(ctx: &mut CmdCtx<'_>, f: &Field) -> Result<(), Fail> {
             push(c);
         }
     }
-    if f.conv != 0 {
-        push(f.conv);
-    }
+    push(f.conv);
     ctx.stdout(buf.get(..n).unwrap_or(b""))
 }
 
@@ -1680,7 +1700,9 @@ impl Find {
                 continue;
             }
             if op == OP_DELETE {
-                // The removal leaves its reply to `del_reply`, which resumes this same phase.
+                // A removal counts as a result even when it fails (§5.3), and it leaves its reply
+                // to `del_reply`, which resumes this same phase.
+                self.stats.results_found = self.stats.results_found.saturating_add(1);
                 let path = self.vpath(display.as_slice(), ctx.live_budget())?;
                 self.pending = Some(display);
                 self.probe = Some(VfsAccess::remove(ctx, path.as_slice(), false, false)?);
@@ -1880,7 +1902,7 @@ impl Find {
         };
         let fmt = fmt.as_slice();
         if let Some(what) = fmt_cap(fmt) {
-            return Err(support::limit(ctx, "format", what, FMT_CAP, true, "maxStringLength"));
+            return Err(fmt_limit(ctx, what));
         }
         let mut i = 0usize;
         let mut lit = 0usize;
