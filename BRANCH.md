@@ -3,6 +3,7 @@
 ## Objective
 Derive a single gzip destination, handle overwrite policy and remove the
 source only after successful output. Leave command registration to S5.
+Round 1 covers quiet overwrite refusals and resuming after a suffix rejection.
 
 ## Scope / Guardrails
 - Work in tmp/plan-a19 on feat/l16a1-s19 and commit via make commit with hooks.
@@ -31,7 +32,8 @@ source only after successful output. Leave command registration to S5.
 - Report blockers and deferred work to the conductor.
 
 ## Plan / Todo (lot-based)
-- [ ] Measure the main build and import the pinned case.
-- [ ] Test S19 file policy, suspension and failure handling.
+- [x] Measure the main build and import the pinned case.
+- [x] Test S19 file policy, suspension and failure handling.
+- [ ] Check quiet diagnostics against the oracle and add native regression tests.
 - [ ] Run release tests with both feature settings and verify the size delta.
 - [ ] Hand off the bundle for integration and scope file removal.
