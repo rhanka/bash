@@ -211,6 +211,35 @@ test("a cold engine rejects a ceiling without room for an ordinary Wasm page", (
   assert.deepEqual(vfs.op({ tag: "exists", val: enc("/") }), { tag: "ok", val: { tag: "flag", val: true } });
 });
 
+function fillFile(vfs, path, offset) {
+  return vfs.op({ tag: "write-file", val: { path: enc(path), data: new Uint8Array(0), offset, truncate: true } });
+}
+
+function prefillHeap(engine, vfs) {
+  // Shell creation adds two VFS stubs per command. Round the remaining space down to whole
+  // chunks so the file tail cannot round up into the margin. Leave five pages for the body
+  // and its simultaneous ABI copy (or stdout), one for the reserve and one for heap overhead.
+  const { ceiling, used } = engine.usage();
+  const page = 65_536n;
+  const offset = ((ceiling - used) / page - 7n) * page;
+  assert.equal(fillFile(vfs, "/fill", offset).tag, "ok");
+}
+
+// Finish filling only once the payload is live. A 16 KiB refusal forces even the bounded
+// stdout copy into the reserve and prevents a 32 KiB body tail from growing to 64 KiB.
+function exhaustOrdinaryHeap(engine, vfs) {
+  const { ceiling, used } = engine.usage();
+  const block = 16n << 10n;
+  for (let i = 0n; i * block < ceiling - used; i++) {
+    const result = fillFile(vfs, `/fill-${i}`, block);
+    if (result.tag === "err") {
+      assert.equal(result.val.code, "no-space");
+      return;
+    }
+  }
+  assert.fail("expected an ordinary 16 KiB allocation to be refused");
+}
+
 test("the ABI reserve keeps pending stdout drainable near the Wasm ceiling", () => {
   const { engine } = new Instance(module, internal());
   const ceiling = 10n << 20n;
@@ -223,9 +252,9 @@ test("the ABI reserve keeps pending stdout drainable near the Wasm ceiling", () 
   };
   const shell = engine.Shell.create(vfs, c);
   const fiber = engine.Fiber.spawn(shell, undefined, opts("__out 200000"));
-  const fill = { path: enc("/fill"), data: new Uint8Array(0), offset: ceiling - 330_000n, truncate: true };
-  assert.equal(vfs.op({ tag: "write-file", val: fill }).tag, "ok");
+  prefillHeap(engine, vfs);
   assert.equal(fiber.run(5n).val.exitCode, 0);
+  exhaustOrdinaryHeap(engine, vfs);
   const first = fiber.takeStdout(1 << 20);
   assert.equal(first.length, 16 << 10, "the first drain needs the bounded reserve copy");
   const chunks = [first];
@@ -250,15 +279,12 @@ test("a limit result includes its name and diagnostic after ordinary heap growth
   const shell = engine.Shell.create(vfs, c);
   const fiber = engine.Fiber.spawn(shell, undefined, opts("foo"));
   const { epoch } = fiber.run(5n).val;
-  const fill = (path, offset) => vfs.op({ tag: "write-file", val: { path: enc(path), data: new Uint8Array(0), offset, truncate: true } });
-  // Pre-fill the heap in the kernel so the transfer account only sees the paths and body chunks.
-  assert.equal(fill("/fill", ceiling - 460_000n).tag, "ok");
+  prefillHeap(engine, vfs);
   const before = engine.usage().used;
   fiber.pushCallData(epoch, "body", new Uint8Array(2 * 65_536 + 32_768));
   assert.equal(engine.usage().used - before, 163_840n + 3n * 4n);
-  // The expanded command layout leaves less space for this fill. This size fits
-  // while still blocking the next tail size class.
-  assert.equal(fill("/fill2", 114_689n).tag, "ok");
+  assert.equal(fillFile(vfs, "/fill2", 2n * 65_536n).tag, "ok");
+  exhaustOrdinaryHeap(engine, vfs);
   // The one-byte input fits, but the 32 KiB tail cannot grow to its next size class.
   fiber.pushCallData(epoch, "body", enc("x"));
   const result = fiber.resume(epoch, { tag: "command-exit", val: 0 });
@@ -282,21 +308,8 @@ test("cancel preserves large stderr and its diagnostic near the Wasm ceiling", (
   const shell = engine.Shell.create(vfs, c);
   const fiber = engine.Fiber.spawn(shell, undefined, opts("__err 50000\n__out 200000\nfoo"));
   assert.equal(fiber.run(5n).tag, "host-call");
-  // Leave room for the initial fill across kernel builds, then exhaust ordinary allocations
-  // below stderr's 64 KiB size class. The reserve page stays available for the diagnostic.
-  const fill = (path, offset) => vfs.op({ tag: "write-file", val: { path: enc(path), data: new Uint8Array(0), offset, truncate: true } });
-  const slack = 512n << 10n;
-  const block = 16n << 10n;
-  assert.equal(fill("/fill", ceiling - slack).tag, "ok");
-  let refused;
-  for (let i = 0; i < Number(slack / block); i++) {
-    const result = fill(`/fill-${i}`, block);
-    if (result.tag === "err") {
-      refused = result.val.code;
-      break;
-    }
-  }
-  assert.equal(refused, "no-space");
+  prefillHeap(engine, vfs);
+  exhaustOrdinaryHeap(engine, vfs);
   assert.equal(fiber.cancel("aborted").status, "aborted");
   const chunks = [];
   for (;;) {
