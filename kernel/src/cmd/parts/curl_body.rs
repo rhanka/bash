@@ -431,3 +431,117 @@ impl CookieJar {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::curl_args::{Scan, Scanner};
+    use crate::cmd::{diff::input::tests::{chk, fiber_with, wf, TRes}, dyn_frame, CmdFrame};
+    use crate::fiber::{CancelReason, Fiber, HostReq, Status, Step};
+    use crate::fs::{Ok_, Op};
+    use crate::mem::KBox;
+
+    struct Headers;
+    impl<'a> BatchList<'a, (&'a str, &'a [u8])> for Headers {
+        fn len(&self) -> usize { 2 }
+        fn at(&self, i: usize) -> Option<(&'a str, &'a [u8])> {
+            match i {
+                0 => Some(("Connection", b"close")),
+                1 => Some(("Set-Cookie", b"demo=green; Path=/")),
+                _ => None,
+            }
+        }
+    }
+
+    struct Probe {
+        scan: Scanner,
+        opts: Options,
+        body: Option<Body>,
+        jar: Option<CookieJar>,
+        check: fn(&Request) -> bool,
+    }
+
+    impl CmdFrame for Probe {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut reply: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            if self.body.is_none() {
+                match self.scan.poll(ctx, &mut self.opts)? {
+                    Scan::Ready => self.body = Some(Body::new(ctx, &self.opts)?),
+                    Scan::Exit(_) => return Ok(CmdPoll::Done(98)),
+                    Scan::Yield => return Ok(CmdPoll::Yield),
+                }
+            }
+            if self.jar.is_none() {
+                let body = self.body.as_mut().ok_or(Fail::Work)?;
+                if let Some(p) = body.poll(ctx, &self.opts, reply.take())? { return Ok(p); }
+                if !(self.check)(&body.request) { return Ok(CmdPoll::Done(99)); }
+                self.jar = CookieJar::capture(ctx, &self.opts, body.jar, &Headers)?;
+            }
+            if let Some(jar) = &mut self.jar {
+                if let Some(p) = jar.poll(ctx, reply)? { return Ok(p); }
+            }
+            Ok(CmdPoll::Done(0))
+        }
+    }
+
+    const ECHO: &[u8] = b"http://127.0.0.1:47301/v1/echo";
+    fn probe(args: &[&[u8]], limits: &[(&str, u64)], check: fn(&Request) -> bool) -> Result<Fiber, String> {
+        let mut f = fiber_with(0, limits, |v| {
+            wf(v, b"/f", b"a\nb\n")?;
+            wf(v, b"/binfile", b"\0\xff\r\n")?;
+            v.op(Op::WriteLazy { path: b"/lazy", mode: 0o644, mtime_ms: None }).map(|_| ())
+        })?;
+        let b = f.live_budget();
+        let mut argv = KVec::new_in(b);
+        for arg in args {
+            argv.try_push(bytes_in(arg, b).map_err(|_| "arg")?).map_err(|_| "argv")?;
+        }
+        let p = Probe { scan: Scanner::default(), opts: Options::new(argv), body: None, jar: None, check };
+        f.active = Some(dyn_frame(KBox::try_new_in(p, b).map_err(|_| "frame")?));
+        Ok(f)
+    }
+
+    fn finish(f: &mut Fiber, code: i32) -> TRes {
+        for _ in 0..20_000 {
+            match f.run(1) {
+                Step::OutOfFuel => continue,
+                Step::Done(r) => return chk(r.exit == code && (code != 126 || r.status == Status::LimitExceeded),
+                    "request, exit or limit mismatch"),
+                Step::Host { .. } => return Err("unexpected host operation".into()),
+            }
+        }
+        Err("stalled".into())
+    }
+
+    fn ready(args: &[&[u8]], check: fn(&Request) -> bool) -> TRes {
+        finish(&mut probe(args, &[], check)?, 0)
+    }
+
+    fn header<'a>(r: &'a Request, key: &str) -> Option<&'a [u8]> {
+        r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_slice())
+    }
+
+    fn payload(r: &Request, method: &str, bytes: &[u8]) -> bool {
+        r.method.as_str() == method && r.url.as_slice() == ECHO &&
+            r.data.chunks().flatten().eq(bytes.iter())
+    }
+
+    #[test]
+    fn data_09() -> TRes {
+        ready(&[b"-X", b"PATCH", b"-H", b"X-Demo: hello", b"-d", b"a", b"-d", b"b", ECHO], |r|
+            payload(r, "PATCH", b"a&b") && header(r, "x-demo") == Some(b"hello"))?;
+        ready(&[b"-d", b"@f", ECHO], |r| payload(r, "POST", b"ab"))?;
+        ready(&[b"--data-raw", b"@f", ECHO], |r| payload(r, "POST", b"@f"))?;
+        ready(&[b"--data-binary", b"@f", ECHO], |r| payload(r, "POST", b"a\nb\n"))?;
+        ready(&[b"-G", b"--data-urlencode", b"k=a b", ECHO], |r| r.method.as_str() == "GET"
+            && r.url.strip_prefix(ECHO) == Some(b"?k=a+b") && r.data.is_empty())?;
+        ready(&[b"-T", b"f", ECHO], |r| payload(r, "PUT", b"a\nb\n"))?;
+        ready(&[b"-F", b"k=value", b"http://127.0.0.1:47301/v1/form"], |r| {
+            let Some(boundary) = header(r, "Content-Type").and_then(|v|
+                v.strip_prefix(b"multipart/form-data; boundary=")) else { return false };
+            let parts: &[&[u8]] = &[b"--", boundary, b"\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\n",
+                b"value\r\n--", boundary, b"--\r\n"];
+            !boundary.is_empty() && r.method.as_str() == "POST" && r.url.ends_with(b"/form")
+                && r.data.chunks().flatten().eq(parts.iter().flat_map(|s| s.iter()))
+        })
+    }
+}
