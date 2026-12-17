@@ -310,3 +310,118 @@ impl Walk {
         Ok(())
     }
 }
+
+impl Walk {
+    fn reply(&mut self, ctx: &CmdCtx<'_>, req: Request, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        match (req, reply) {
+            (_, Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
+            (_, Err(Code::TooLarge)) => return Err(Fail::Input),
+            (Request::Stat, Ok(VfsReply::Info(info))) if info.kind != Kind::Symlink => {
+                let path = &self.current.as_ref().ok_or(Fail::Work)?.read;
+                if ctx.vfs().resolve_host_mount(path).is_none()
+                    && ctx.vfs().stat_normalized(b"/").is_ok_and(|s| s.dev == info.dev)
+                    && !ctx.vfs().stat_normalized(path).is_ok_and(|s| s.ino == info.ino)
+                {
+                    self.pending = Some((Request::Resolve(info), VfsAccess::real_path(ctx, path)?));
+                } else {
+                    self.stage = Stage::Filter(self.ignores.start(), Some(info));
+                }
+            }
+            (Request::Resolve(info), Ok(VfsReply::Path(path))) => {
+                if path.len() > BLOCK { return Err(Fail::Work); }
+                if ctx.vfs().resolve_host_mount(&path).is_none() {
+                    self.current.as_mut().ok_or(Fail::Work)?.read = bytes_in(&path, ctx.live_budget())?;
+                    self.stage = Stage::Filter(self.ignores.start(), Some(info));
+                }
+            }
+            (Request::List, Ok(VfsReply::Entries(list))) => self.stage = Stage::Copy(list),
+            (Request::Ignore, Ok(VfsReply::Bytes(data))) => {
+                self.input_left = self.input_left.checked_sub(data.len()).ok_or(Fail::Input)?;
+                self.stage = Stage::Lines(data, 0);
+            }
+            (Request::Ignore, _) => self.stage = Stage::Load,
+            _ => {} // Missing or inaccessible root, dangling link or unreadable directory.
+        }
+        Ok(())
+    }
+
+    fn filter(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, mut cursor: Cursor,
+              info: Option<Stat>) -> Result<(), Fail> {
+        let path = self.current.as_ref().ok_or(Fail::Work)?;
+        let dir = info.filter(|s| s.kind == Kind::Dir);
+        if !path.explicit {
+            let relative = path.display.get(self.prefix..).ok_or(Fail::Work)?;
+            match self.ignores.poll(ctx, &mut cursor, relative, dir.is_some(), &mut self.work)? {
+                Poll::Pending => {
+                    self.stage = Stage::Filter(cursor, info);
+                    return Ok(());
+                }
+                Poll::Ready(Some(false)) => return Ok(()),
+                _ => {}
+            }
+        }
+        if let Some(stat) = dir {
+            return self.enter(ctx, opts, stat);
+        }
+        let name = path.display.rsplit(|&b| b == b'/').next().ok_or(Fail::Work)?;
+        if opts.types.accepts(name) { self.stage = Stage::Glob(self.globs.start()); }
+        Ok(())
+    }
+
+    /// Pass back the outcome of Pending(Host). Keep the same parsed options
+    /// until End. A File transfers both byte strings to the consumer.
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, mut outcome: Option<Outcome<'_>>)
+        -> Result<Next, Fail>
+    {
+        loop {
+            if let Some((req, mut io)) = self.pending.take() {
+                match io.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => {
+                        self.pending = Some((req, io));
+                        return Ok(Next::Pending(poll));
+                    }
+                    VfsPoll::Ready(reply) => self.reply(ctx, req, reply)?,
+                }
+                continue;
+            }
+            if ctx.should_yield() { return Ok(Next::Pending(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            match core::mem::replace(&mut self.stage, Stage::Next) {
+                Stage::Globs(i) => {
+                    if let Some(&loc) = opts.globs.get(i) {
+                        self.globs.push(opts.value(loc), 0, &mut |n| ctx.charge_work(n).map_err(|_| ()))?;
+                        self.stage = Stage::Globs(i + 1);
+                    }
+                }
+                Stage::Next if self.stack.is_empty() => {
+                    if !self.root(ctx, opts)? { return Ok(Next::End); }
+                }
+                Stage::Next => self.child(ctx, opts)?,
+                Stage::Local(key) => self.local(ctx, opts, key)?,
+                Stage::Copy(mut list) => {
+                    if let Some((name, kind)) = list.pop() {
+                        self.add(ctx, opts, &name, kind)?;
+                        self.stage = Stage::Copy(list);
+                    } else {
+                        self.stage = Stage::Load;
+                    }
+                }
+                Stage::Load => self.load(ctx)?,
+                Stage::Lines(data, pos) => self.line(ctx, data, pos)?,
+                Stage::Filter(cursor, stat) => self.filter(ctx, opts, cursor, stat)?,
+                Stage::Glob(mut cursor) => {
+                    let file = self.current.as_ref().ok_or(Fail::Work)?;
+                    let start = if file.explicit { 0 } else { self.prefix };
+                    let path = file.display.get(start..).ok_or(Fail::Work)?;
+                    match self.globs.poll(ctx, &mut cursor, path, false, &mut self.work)? {
+                        Poll::Pending => self.stage = Stage::Glob(cursor),
+                        Poll::Ready(hit) if hit.unwrap_or(self.globs.default_include()) => {
+                            return Ok(Next::File(self.current.take().ok_or(Fail::Work)?));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
