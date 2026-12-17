@@ -1,14 +1,11 @@
-// `md5sum`, `sha1sum` and `sha256sum` (spec L9c-hash): the L8b digests, registered.
-// Options are whole words recognised anywhere in the argv, `--help` wins over everything, and the two
-// modes are the ones of the reference: data mode prints `<hex>  <name>` per input with the diagnostic
-// of an unreadable operand on standard output, check mode verdicts a checksum list instead and ends on
-// its warning. An unreadable *check* operand aborts the run on standard error before any verdict.
+// Checksum commands over the L8b digests (spec L9c-hash).
 use super::support::{self, hashsum_check::Check, hashsum_data::Data, Dash, Inputs};
 use super::{
     finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, Outcome,
 };
 use crate::hash::HashAlg;
 use crate::mem::TryClone;
+use core::mem::ManuallyDrop;
 
 pub const SPEC: &[CommandSpec] = &[
     CommandSpec { name: "md5sum", kind: CommandKind::Standard, flags: &["-b", "-c", "-t"], start: start_md5 },
@@ -68,59 +65,65 @@ fn start_alg(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, alg: HashAlg) -> Result<C
     if check {
         inputs.set_stop_on_failure();
     }
-    let b = ctx.live_budget().clone();
+    let b = ctx.live_budget();
     let frame = HashFrame {
-        inputs,
+        inputs: ManuallyDrop::new(inputs),
         alg,
         check,
-        phase: Phase::Acquire,
+        acquired: false,
         data: Data::new(alg),
-        sums: Check::new(&b, alg),
-        out: KVec::new_in(&b),
+        sums: ManuallyDrop::new(Check::new(b, alg)),
+        out: ManuallyDrop::new(KVec::new_in(b)),
     };
     finish_frame(ctx, frame)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    Acquire,
-    Data,
-    Check,
-}
-
+// Follow sed's frame lifecycle (R10). All owned buffers use the command release hook.
 struct HashFrame {
-    inputs: Inputs,
+    inputs: ManuallyDrop<Inputs>,
     alg: HashAlg,
     check: bool,
-    phase: Phase,
+    acquired: bool,
     data: Data,
-    sums: Check,
-    out: KVec<u8>,
+    sums: ManuallyDrop<Check>,
+    out: ManuallyDrop<KVec<u8>>,
 }
 
 impl CmdFrame for HashFrame {
+    fn release(&mut self) {
+        self.inputs.release();
+        self.sums.release();
+        self.out.release();
+    }
+
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let result = self.drive(ctx, outcome);
+        if matches!(result, Ok(CmdPoll::Done(_)) | Err(_)) {
+            self.release();
+        }
+        result
+    }
+}
+
+impl HashFrame {
     #[inline(never)]
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if self.phase == Phase::Acquire {
+    fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if !self.acquired {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? {
                 return Ok(poll);
             }
-            // §4.4: an unreadable check operand aborts the whole run before any stdout line.
             if self.check && self.inputs.any_failed() {
                 self.inputs.write_failures(ctx)?;
                 return Ok(CmdPoll::Done(1));
             }
-            self.phase = if self.check { Phase::Check } else { Phase::Data };
+            self.acquired = true;
         }
-        if self.phase == Phase::Data {
-            return match self.data.run(ctx, &self.inputs, self.alg, &mut self.out)? {
-                Some(poll) => Ok(poll),
-                None => Ok(CmdPoll::Done(i32::from(self.inputs.any_failed()))),
-            };
-        }
-        match self.sums.run(ctx, &mut self.inputs, self.alg, &mut self.out, outcome)? {
-            Some(poll) => Ok(poll),
-            None => Ok(CmdPoll::Done(i32::from(self.sums.failed()))),
-        }
+        let poll = if self.check {
+            self.sums.run(ctx, &mut self.inputs, self.alg, &mut self.out, outcome)?
+        } else {
+            self.data.run(ctx, &self.inputs, self.alg, &mut self.out)?
+        };
+        let failed = self.inputs.any_failed() || self.sums.failed();
+        Ok(poll.unwrap_or(CmdPoll::Done(i32::from(failed))))
     }
 }

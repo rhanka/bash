@@ -26,6 +26,11 @@ impl Verify {
         Self { src: None, access: None, hasher: Hasher::new(alg), chunk: 0, off: 0, fails: 0 }
     }
 
+    pub(super) fn release(&mut self) {
+        self.src = None;
+        self.access = None;
+    }
+
     /// Drives one line to its verdict, resuming it from `src`, `chunk` and `off` across polls.
     pub(crate) fn line(
         &mut self,
@@ -86,8 +91,7 @@ impl Verify {
         if tail != b": OK\n" {
             self.fails = self.fails.saturating_add(1);
         }
-        self.src = None;
-        self.access = None;
+        self.release();
         self.chunk = 0;
         self.off = 0;
         ctx.charge_work(1)?;

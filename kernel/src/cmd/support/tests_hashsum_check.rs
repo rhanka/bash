@@ -56,3 +56,36 @@ fn hashsum_resumption_matches_the_fast_run() -> Res {
     }
     Ok(())
 }
+
+#[test]
+fn hashsum_restarts_checked_stdin_after_yields() -> Res {
+    let script = "md5sum -c /ck-stdin";
+    let data = b"0123456789abcdef".repeat(2500);
+    same(script, run(script, &data, 1)?, (0, "-: OK\n-: OK\n", ""))
+}
+
+#[test]
+fn hashsum_suspended_check_releases_its_budget() -> Res {
+    use crate::fiber::{CancelReason, Fiber, Opts, Step};
+    let base = super::tests::setup_fiber(None, 0, &[], |_| {});
+    let opts = Opts { script: b"md5sum -c", ..Opts::default() };
+    for cancel in [false, true] {
+        let mut f = Fiber::spawn(base.shell.clone(), None, &opts).map_err(|e| format!("{e:?}"))?;
+        let live = f.live_budget().clone();
+        let list = b"d41d8cd98f00b204e9800998ecf8427e  -\n".repeat(2000);
+        f.write_stdin(&list, true).map_err(|_| "stdin")?;
+        let mut pauses = 0;
+        for _ in 0..1000 {
+            if !matches!(f.run(1), Step::OutOfFuel) { break; }
+            if f.active.is_some() {
+                pauses += 1;
+                if pauses == 4 { break; }
+            }
+        }
+        if pauses != 4 { return Err("check did not suspend".into()); }
+        if cancel { let _ = f.cancel(CancelReason::Aborted); }
+        drop(f);
+        if live.ref_count() != 1 { return Err("suspended check retained a live budget".into()); }
+    }
+    Ok(())
+}

@@ -20,6 +20,12 @@ impl Check {
         Self { scan: LineScan::new(budget), line: KVec::new_in(budget), verify: Verify::new(alg) }
     }
 
+    pub(crate) fn release(&mut self) {
+        self.scan.release();
+        self.line.release();
+        self.verify.release();
+    }
+
     pub(crate) fn failed(&self) -> bool { self.verify.fails != 0 }
 
     pub(crate) fn run(

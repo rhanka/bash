@@ -28,6 +28,7 @@ fn fixtures(v: &Vfs) -> Res {
     put(v, b"/d/f", b"x\n")?;
     put(v, b"/big", &b"0123456789abcdef".repeat(2_500))?;
     for (path, list) in [
+        ("/ck-stdin", "75a79e1ab731954e9a4c3cca65b7ada0  -\n".repeat(2)),
         ("/ck-ok", format!("{MD5_ABC}  /a.txt\n{MD5_BIN}  /raw.bin\n")),
         ("/ck-bad", format!("{MD5_ABC}  /b.txt\n")),
         ("/ck-many", format!("{MD5_EMPTY}  /a.txt\n00000000000000000000000000000000  /a.txt\n{MD5_ABC}  /nope\n")),
