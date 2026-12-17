@@ -128,15 +128,16 @@ pub struct Scanner {
     word: usize,
     offset: usize,
     last_url: Option<usize>,
-    number: Option<(Value, Number, PrintfFloatScan)>,
+    timeout: Option<(Value, Timeout, PrintfFloatScan)>,
+    redirects: Option<(Value, u64)>,
     copying: bool,
     report: Option<Report>,
 }
 
-enum Argument { Request, Action(Action), Output(Output), Number(Number) }
-enum Number { Redirects, Total, Connect }
+enum Argument { Request, Action(Action), Output(Output), Timeout(Timeout), Redirects }
+enum Timeout { Total, Connect }
 enum Report { Help, Unknown(usize) }
-enum Step { More, End, Invalid(Value) }
+enum Step { More, End, Invalid(Value), BadRedirects }
 
 impl Options {
     fn output(&mut self, action: Output, cap: u64) -> Result<(), Fail> {
@@ -149,6 +150,7 @@ impl Options {
 impl Scanner {
     /// Advance by one flag or operand. Never scan a whole bundle or copy an argument.
     fn step(&mut self, opts: &mut Options, cap: u64) -> Result<Step, Fail> {
+        if let Some((loc, n)) = self.redirects { return self.scan_redirects(opts, loc, n); }
         let i = self.word;
         let Some(word) = opts.args.get(i).map(KBytes::as_slice) else { return Ok(Step::End) };
         if !word.starts_with(b"-") || word == b"-" {
@@ -198,21 +200,23 @@ impl Scanner {
                     b"D" | b"--dump-header" => Argument::Output(Output::DumpHeader(loc)),
                     b"c" | b"--cookie-jar" => Argument::Output(Output::CookieJar(loc)),
                     b"w" | b"--write-out" => Argument::Output(Output::WriteOut(loc)),
-                    b"--max-redirs" => Argument::Number(Number::Redirects),
-                    b"m" | b"--max-time" => Argument::Number(Number::Total),
-                    b"--connect-timeout" => Argument::Number(Number::Connect),
+                    b"--max-redirs" => Argument::Redirects,
+                    b"m" | b"--max-time" => Argument::Timeout(Timeout::Total),
+                    b"--connect-timeout" => Argument::Timeout(Timeout::Connect),
                     _ => return Ok(Step::Invalid((i, start))),
                 };
                 // A trailing -X or -o still reaches the ordinary missing URL check (08).
                 if loc.0 >= opts.args.len() {
+                    if matches!(action, Argument::Redirects) { return Ok(Step::BadRedirects); }
                     self.word = opts.args.len();
                     self.offset = 0;
                     return Ok(Step::End);
                 }
                 match action {
                     Argument::Request => opts.request = Some(loc),
+                    Argument::Redirects => self.redirects = Some((loc, 0)),
                     Argument::Output(out) => opts.output(out, cap)?,
-                    Argument::Number(n) => self.number = Some((loc, n, PrintfFloatScan::default())),
+                    Argument::Timeout(n) => self.timeout = Some((loc, n, PrintfFloatScan::default())),
                     Argument::Action(a) => {
                         if opts.actions.len() as u64 >= cap { return Err(Fail::Elements); }
                         opts.post |= matches!(a, Action::Data(_) | Action::Raw(_) | Action::Binary(_)
@@ -240,19 +244,39 @@ impl Scanner {
 pub enum Scan { Ready, Yield, Exit(i32) }
 
 impl Scanner {
-    fn numeric(&mut self, opts: &mut Options) {
-        let Some((loc, kind, scan)) = &mut self.number else { return };
+    // Check every digit, including leading zeros, before narrowing to the policy field.
+    fn scan_redirects(&mut self, opts: &mut Options, loc: Value, mut n: u64) -> Result<Step, Fail> {
+        let raw = opts.value(loc);
+        let tail = raw.get(self.offset..).ok_or(Fail::Arguments)?;
+        for &b in tail.iter().take(BYTE_CHUNK) {
+            if !b.is_ascii_digit() { return Ok(Step::BadRedirects); }
+            n = n * 10 + u64::from(b - b'0');
+            if n > crate::num::MAX_SAFE_INT { return Ok(Step::BadRedirects); }
+            self.offset += 1;
+        }
+        if self.offset == raw.len() {
+            if raw.is_empty() { return Ok(Step::BadRedirects); }
+            opts.max_redirects = Some(n.min(u64::from(u32::MAX)) as u32);
+            self.redirects = None;
+            self.offset = 0;
+        } else {
+            self.redirects = Some((loc, n));
+        }
+        Ok(Step::More)
+    }
+
+    fn scan_timeout(&mut self, opts: &mut Options) {
+        let Some((loc, kind, scan)) = &mut self.timeout else { return };
         let raw = opts.value(*loc);
         for _ in 0..BYTE_CHUNK {
             let Some(parsed) = scan.step(raw) else { continue };
             if let Some(n) = parsed.filter(|n| n.is_finite() && *n >= 0.0) {
                 match kind {
-                    Number::Redirects => opts.max_redirects = Some(n as u32),
-                    Number::Total => opts.max_time_ms = Some((n * 1000.0) as u32),
-                    Number::Connect => opts.connect_timeout_ms = Some((n * 1000.0) as u32),
+                    Timeout::Total => opts.max_time_ms = Some((n * 1000.0) as u32),
+                    Timeout::Connect => opts.connect_timeout_ms = Some((n * 1000.0) as u32),
                 }
             }
-            self.number = None;
+            self.timeout = None;
             break;
         }
     }
@@ -331,12 +355,14 @@ impl Scanner {
                 }
                 continue;
             }
-            if self.number.is_some() {
-                self.numeric(opts);
+            if self.timeout.is_some() {
+                self.scan_timeout(opts);
                 continue;
             }
             let diagnostic = match self.step(opts, ctx.limits().vals[I_ARRAY_ELEMENTS])? {
                 Step::More => continue,
+                Step::BadRedirects => support::usage_error(ctx, "curl",
+                    b"option --max-redirs: expected a non-negative integer", 2)?,
                 Step::End => {
                     if let Some(i) = self.last_url.filter(|&i| !opts.value((i, 0)).is_empty()) {
                         if self.url(opts, i, ctx.limits().vals[I_STRING_LENGTH])? {
@@ -471,6 +497,29 @@ mod tests {
     fn lone_dash_is_ignored_as_an_operand() -> TRes {
         verify(probe(&[b"-"], &[], |_| false)?, 2, b"", b"curl: no URL specified\n")?;
         ready(&[b"h", b"-"], |o| o.url.as_slice() == b"https://h")
+    }
+
+    #[test]
+    fn redirect_count_requires_a_safe_decimal_integer() -> TRes {
+        let err = b"curl: option --max-redirs: expected a non-negative integer\n";
+        let bad: &[&[&[u8]]] = &[
+            &[b"--max-redirs"], &[b"h", b"--max-redirs"], &[b"--max-redirs=", b"h"],
+            &[b"--max-redirs", b"bad", b"h"], &[b"-s", b"--max-redirs", b"-1", b"h"],
+            &[b"--max-redirs", b"3.7", b"h"], &[b"--max-redirs=+1", b"h"],
+            &[b"--max-redirs", b"1", b"--max-redirs", b"abc", b"h"],
+            &[b"--max-redirs=1.0", b"h"], &[b"--max-redirs=1e2", b"h"],
+            &[b"--max-redirs= 1", b"h"], &[b"--max-redirs=9007199254740992", b"h"],
+        ];
+        for args in bad {
+            verify(probe(args, &[], |_| false)?, 2, b"", err)?;
+        }
+        ready(&[b"--max-redirs=0", b"h"], |o| o.max_redirects == Some(0))?;
+        ready(&[b"--max-redirs=9007199254740991", b"h"], |o| o.max_redirects == Some(u32::MAX))?;
+        ready(&[b"--max-redirs=3", b"--max-redirs", b"02", b"h"], |o| o.max_redirects == Some(2))?;
+        let mut long = "0".repeat(4096) + "12";
+        ready(&[b"--max-redirs", long.as_bytes(), b"h"], |o| o.max_redirects == Some(12))?;
+        long.push('x');
+        verify(probe(&[b"--max-redirs", long.as_bytes(), b"h"], &[], |_| false)?, 2, b"", err)
     }
 
     #[test]
