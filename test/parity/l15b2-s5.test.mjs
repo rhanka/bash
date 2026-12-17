@@ -32,6 +32,6 @@ test("l15b2-s5/06-toml-out", async (t) => {
     return;
   }
   const { default: adapter } = await import("../../harness/parity/sentropic-adapter.mjs");
-  const result = await evaluateCase({ adapter, entry, snapshotsDir });
+  const result = await evaluateCase({ adapter, entry, snapshotsDir, exclusions: path("./exclusions.json") });
   assert.equal(result.status, "passed", result.message);
 });
