@@ -263,6 +263,7 @@ impl Work {
 }
 
 impl Rules {
+    /// Each rule step charges both limits, in addition to the walker's visits.
     pub fn advance(
         &self,
         cursor: &mut Cursor,

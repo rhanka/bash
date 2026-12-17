@@ -219,6 +219,17 @@ fn exact_limits_and_interruption() -> Test {
         }
         limits.set(cap, 100);
     }
+    // A directory visit leaves only one of the two required traversal ticks.
+    limits.set("maxTraversalWork", 2);
+    let mut work = Work::new(&limits);
+    work.visit().map_err(|_| "directory visit")?;
+    let mut cursor = rules.start();
+    let mut tick = || rules.advance(&mut cursor, b"a/b", false, &mut work, &mut |_| Ok(()));
+    if !matches!(tick(), Ok(Poll::Pending))
+        || !matches!(tick(), Err(Fail::Mem(MemError::Limit(id))) if limits::name_of(id) == "maxTraversalWork")
+    {
+        return Err("directory visits and matching must share the traversal limit");
+    }
     let before = b.used();
     let mut work = Work::new(&limits);
     let mut fuel = 1u64;
@@ -263,6 +274,20 @@ fn missing_rules_binary_input_and_cancelled_cursor() -> Test {
         push(&mut rules, b"ab\0cd", 0)?;
         if decision(&rules, b"ab", false)?.is_some() {
             return Err("NUL truncated the rule");
+        }
+        if decision(&rules, &[b'x'; 4096], false)?.is_some() {
+            return Err("unexpected long basename match");
+        }
+        let mut work = Work::new(&limits::Resolved::of_profile(0));
+        let oversized = rules.advance(
+            &mut rules.start(),
+            &[b'x'; 4097],
+            false,
+            &mut work,
+            &mut |_| Ok(()),
+        );
+        if !matches!(oversized, Err(Fail::Work)) {
+            return Err("oversized component");
         }
         push(&mut rules, b"**/file", 0)?;
         let mut work = Work::new(&limits::Resolved::of_profile(0));
