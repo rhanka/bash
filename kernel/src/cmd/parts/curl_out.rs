@@ -1,6 +1,6 @@
 //! L16b S8. Own the borrowed fetch result before yielding to the VFS or VM.
 use super::curl_args::{Options, Output, Value};
-use crate::cmd::{support::{fmt_u64, fs_err}, CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll};
+use crate::cmd::{support::{fmt_u64, fs_err}, CmdCtx, CmdPoll, VfsAccess, VfsPoll};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::{BatchList, Code};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
@@ -327,8 +327,8 @@ impl Finish {
     }
 }
 
-impl CmdFrame for Finish {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+impl Finish {
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             // Consume a borrowed reply before any yield, even with exhausted fuel.
             if self.flush {
@@ -382,7 +382,7 @@ mod tests {
     use super::*;
     use super::super::curl_args::{Scan, Scanner};
     use crate::cmd::diff::input::tests::{chk, fiber_with, TRes};
-    use crate::cmd::dyn_frame;
+    use crate::cmd::{dyn_frame, CmdFrame};
     use crate::fiber::{CancelReason, Fiber, HostReq, Step};
     use crate::fs::{BatchOk, BatchOp, BatchResult, Ok_, Op};
     use crate::mem::KBox;
@@ -430,7 +430,7 @@ mod tests {
                 let body = core::mem::replace(&mut ctx.fiber.body, empty);
                 self.2 = Some(Finish::new(ctx, opts, reply, body)?);
             }
-            self.2.as_mut().ok_or(Fail::Work)?.resume(ctx, outcome)
+            self.2.as_mut().ok_or(Fail::Work)?.poll(ctx, outcome)
         }
     }
 
