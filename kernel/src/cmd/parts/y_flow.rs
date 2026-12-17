@@ -80,6 +80,7 @@ fn escape(src: &[u8]) -> Option<(u32, usize)> {
 enum Frame {
     List(ArrayId),
     Map(ObjectId, Option<TextId>),
+    Pair(ObjectId, Option<TextId>),
 }
 
 #[derive(Clone, Copy)]
@@ -91,6 +92,7 @@ enum Phase {
     Recover(usize),
     Quote(u8),
     Colon,
+    BadKey,
     // Delay sequence insertion until the next token rules out a pair.
     Comma(Value),
     Error(Problem),
@@ -162,6 +164,7 @@ pub(crate) struct Flow {
     force_text: bool,
     comment: bool,
     number: Numeric,
+    // First byte needing recovery while scanning, then the location of a multiline key error.
     special: Option<usize>,
     blanks: usize,
     fold: Fold,
@@ -180,7 +183,7 @@ impl Flow {
     }
 
     fn key(&self) -> bool {
-        matches!(self.stack.last(), Some(Frame::Map(_, None)))
+        matches!(self.stack.last(), Some(Frame::Map(_, None) | Frame::Pair(_, None)))
     }
 }
 
@@ -254,7 +257,7 @@ impl Problem {
 
         doc.meter.charge(3 * BYTE_CHUNK as u64)?;
         let tail = src.get(stop..).unwrap_or_default();
-        let after = tail.iter().take(80).take_while(|&&b| b != b'\n').count();
+        let after = tail.iter().take(80).take_while(|&&b| !matches!(b, b'\n' | b'\r')).count();
         let indent_only = stop.saturating_sub(self.start) <= 80 &&
             src.get(self.start..stop).is_some_and(|s| s.iter().all(u8::is_ascii_whitespace));
         let from = if indent_only { self.previous } else { self.start };
@@ -292,10 +295,11 @@ impl Flow {
     fn accept(&mut self, value: Value, doc: &mut Doc<'_>) -> Read<Option<Value>> {
         self.force_text = false;
         self.phase = Phase::Comma(value);
+        let single = matches!(self.stack.last(), Some(Frame::Pair(..)));
         match self.stack.last_mut() {
             None => return Ok(Some(value)),
             Some(Frame::List(_)) => {}
-            Some(Frame::Map(id, key)) => {
+            Some(Frame::Map(id, key) | Frame::Pair(id, key)) => {
                 if let Some(name) = key.take() {
                     doc.values.try_set(*id, name, value)?;
                 } else {
@@ -313,7 +317,7 @@ impl Flow {
                         self.error(b"Map keys must be unique", self.start);
                     } else {
                         doc.meter.member(false, doc.values.object_len(*id))?;
-                        if !matches!(value, Value::Text(_)) && !self.typed.contains_key(&pair) {
+                        if !single && !matches!(value, Value::Text(_)) && !self.typed.contains_key(&pair) {
                             self.typed.try_insert(pair, present)?;
                         }
                         *key = Some(name);
@@ -352,34 +356,10 @@ impl Flow {
             let br = line_break(rest);
             if (!flow && matches!(b, b'\r' | b'\n'))
                 || (flow && b",]}".contains(&b))
+                || (b == b':' && separated(rest.get(1..).unwrap_or_default(), flow))
                 || (b == b'#' && self.at > self.end)
             {
                 break;
-            }
-            if b == b':' && separated(rest.get(1..).unwrap_or_default(), flow) {
-                if !flow || self.key() { break; }
-                if let Some(pos) = self.special.filter(|&i| matches!(src.get(i), Some(b'\r' | b'\n'))) {
-                    if matches!(self.stack.last(), Some(Frame::List(_))) {
-                        let msg = b"Implicit keys of flow sequence pairs need to be on a single line";
-                        self.error(msg, if pos < self.end { self.start } else { pos });
-                    } else if pos < self.end {
-                        self.error(b"Implicit keys need to be on a single line", self.start);
-                    } else {
-                        self.error(b"Missing , between flow map items", self.at);
-                    }
-                    return Ok(None);
-                }
-                if matches!(self.stack.last(), Some(Frame::Map(_, Some(_)))) {
-                    if self.at == self.start {
-                        self.error(b"Unexpected : in flow map", self.at);
-                    } else {
-                        let msg = b"Block collections are not allowed within flow collections";
-                        self.phase = Phase::Error(Problem {
-                            mark: Mark::Pair(self.at - self.start), ..Problem::new(msg, self.start)
-                        });
-                    }
-                    return Ok(None);
-                }
             }
             if br != 0 {
                 self.special.get_or_insert(self.at);
@@ -396,7 +376,8 @@ impl Flow {
         if self.at >= limit { return Ok(None); }
         let raw = src.get(self.start..self.end).unwrap_or_default();
         self.units = self.units.saturating_sub(self.at.saturating_sub(self.end) as u64);
-        if self.special.take().is_some_and(|pos| pos < self.end) {
+        if self.special.is_some_and(|pos| pos < self.end) {
+            self.special = None;
             self.phase = Phase::Recover(self.at);
             self.at = self.start;
             self.units = 0;
@@ -450,6 +431,7 @@ impl Flow {
             }
             let br = line_break(rest);
             if br != 0 {
+                self.special = Some(self.start);
                 self.blanks = 0;
                 self.at += br;
                 self.fold = match self.fold {
@@ -490,6 +472,7 @@ impl Flow {
                 let tail = rest.get(1..).unwrap_or_default();
                 let br = line_break(tail);
                 if br != 0 {
+                    self.special = Some(self.start);
                     self.at += br + 1;
                     self.fold = Fold::Escaped;
                     continue;
@@ -516,6 +499,7 @@ impl Flow {
             let Some(&b) = src.get(self.at) else { return false };
             if matches!(b, b'\n' | b'\r') {
                 if self.stack.is_empty() { return false; }
+                self.special.get_or_insert(self.at);
                 self.comment = false;
             } else if b == b'#' {
                 if !self.comment && self.at > 0
@@ -533,27 +517,71 @@ impl Flow {
         true
     }
 
+    fn open(&mut self, b: u8, doc: &mut Doc<'_>) -> Read<()> {
+        doc.meter.depth(self.depth.saturating_add(self.stack.len() as u64 + 1))?;
+        self.stack.try_push(match b {
+            b'[' => Frame::List(doc.values.try_array()?),
+            b'{' => Frame::Map(doc.values.try_object()?, None),
+            _ => Frame::Pair(doc.values.try_object()?, None),
+        })?;
+        self.force_text = false;
+        Ok(())
+    }
+
     fn token(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Read<Option<Value>> {
         if self.skip(src) { return Ok(None); }
         let next = src.get(self.at).copied();
         if let Some(top) = self.stack.last().copied() {
             let list = matches!(top, Frame::List(_));
-            let close = if list { b']' } else { b'}' };
+            let pair = matches!(top, Frame::Pair(..));
+            let close = if list || pair { b']' } else { b'}' };
             let Some(b) = next.filter(|&b| !matches!(b, b']' | b'}') || b == close) else {
-                let msg: &[u8] = if list { b"Flow sequence must end with a ]" }
+                let msg: &[u8] = if list || pair { b"Flow sequence must end with a ]" }
                     else { b"Flow map must end with a }" };
                 self.error(msg, self.at);
                 return Ok(None);
             };
             let delimiter = b == b',' || b == close;
+            let missing: &[u8] = if pair { b"Missing , between flow sequence items" }
+                else { b"Missing , between flow map items" };
+            if matches!(self.phase, Phase::BadKey) {
+                self.error(missing, self.at);
+                return Ok(None);
+            }
             if let Phase::Comma(value) = self.phase {
+                let collection = matches!(value, Value::Array(_) | Value::Object(_));
+                if b == b':' && !collection {
+                    if list {
+                        if let Some(pos) = self.special {
+                            self.error(b"Implicit keys of flow sequence pairs need to be on a single line", pos);
+                        } else {
+                            self.open(b, doc)?;
+                            return self.accept(value, doc);
+                        }
+                        return Ok(None);
+                    }
+                    if self.special == Some(self.start) {
+                        self.error(b"Implicit keys need to be on a single line", self.start);
+                        return Ok(None);
+                    }
+                    if self.special.is_none() {
+                        let msg = b"Block collections are not allowed within flow collections";
+                        self.phase = Phase::Error(Problem {
+                            mark: Mark::Pair(self.at - self.start), ..Problem::new(msg, self.start)
+                        });
+                        return Ok(None);
+                    }
+                }
                 if !delimiter {
-                    let collection = matches!(value, Value::Array(_) | Value::Object(_));
                     self.error(if collection && b == b'[' { b"Unexpected flow-seq-start at node end" }
                         else if collection && b == b'{' { b"Unexpected flow-map-start at node end" }
                         else if list { b"Missing , or : between flow sequence items" }
-                        else { b"Missing , between flow map items" }, self.at);
+                        else { missing }, self.at);
                     return Ok(None);
+                }
+                if let Frame::Pair(id, _) = top {
+                    self.stack.pop();
+                    return self.accept(Value::Object(id), doc);
                 }
                 if let Frame::List(id) = top {
                     doc.meter.member(true, doc.values.array(id).len())?;
@@ -564,7 +592,7 @@ impl Flow {
                     self.phase = Phase::Start;
                     return Ok(None);
                 }
-            } else if delimiter && matches!(top, Frame::Map(_, Some(_))) {
+            } else if delimiter && (pair || matches!(top, Frame::Map(_, Some(_)))) {
                 return self.accept(Value::Null, doc);
             } else if matches!(self.phase, Phase::Colon) {
                 if b == b':' {
@@ -580,24 +608,32 @@ impl Flow {
                 self.stack.pop();
                 return self.accept(match top {
                     Frame::List(id) => Value::Array(id),
-                    Frame::Map(id, _) => Value::Object(id),
+                    Frame::Map(id, _) | Frame::Pair(id, _) => Value::Object(id),
                 }, doc);
             }
             if b == b',' {
                 self.error(if list { b"Unexpected , in flow sequence" } else { b"Unexpected , in flow map" }, self.at);
                 return Ok(None);
             }
+            if matches!(b, b'?' | b':') && !self.key() && separated(src.get(self.at + 1..).unwrap_or_default(), true) {
+                if b == b'?' {
+                    if list { self.open(b, doc)?; } else { self.phase = Phase::BadKey; }
+                    self.at += 1;
+                    return Ok(None);
+                }
+                if !list {
+                    self.error(if pair { b"Unexpected : in flow sequence" } else { b"Unexpected : in flow map" }, self.at);
+                    return Ok(None);
+                }
+            }
         }
         self.start = self.at;
         self.units = 0;
+        self.special = None;
         match next {
             Some(b'[' | b'{') if self.key() => self.error(b"Expected a scalar key", self.at),
             Some(b @ (b'[' | b'{')) => {
-                doc.meter.depth(self.depth.saturating_add(self.stack.len() as u64 + 1))?;
-                let frame = if b == b'[' { Frame::List(doc.values.try_array()?) }
-                    else { Frame::Map(doc.values.try_object()?, None) };
-                self.stack.try_push(frame)?;
-                self.force_text = false;
+                self.open(b, doc)?;
                 self.at += 1;
             }
             Some(b @ (b'\'' | b'"')) => {
@@ -766,6 +802,12 @@ mod tests {
     }
 
     #[test]
+    fn recorded_review_pairs() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s2/review-pairs.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s2/review-pairs.snap.json"))
+    }
+
+    #[test]
     fn delimiters_tags_and_cursor() -> Test {
         with_doc(|doc| {
             let src = br#"prefix {url: https://a:b, # ignore ]
@@ -808,6 +850,9 @@ mod tests {
             let base = Caps::of_limits(&Resolved::of_profile(0));
             for (caps, at, over, name) in [
                 (Caps { depth: 3, ..base }, b"[{}]".as_slice(), b"[[{}]]".as_slice(), "maxQueryDepth"),
+                (Caps { depth: 3, ..base }, b"[k: 0]", b"[k: []]", "maxQueryDepth"),
+                (Caps { elements: 2, ..base }, b"[k: 0]", b"[k: 0,1]", "maxQueryElements"),
+                (Caps { array: 1, ..base }, b"[k: 0]", b"[k: 0,k: 1]", "maxArrayElements"),
                 (Caps { elements: 2, ..base }, b"{k: [0]}", b"{k: [0,1]}", "maxQueryElements"),
                 (Caps { array: 2, ..base }, b"[0,1]", b"[0,1,2]", "maxArrayElements"),
                 (Caps { string: 2, ..base }, br#""\U0001F600""#, br#""a\U0001F600""#, "maxStringLength"),
