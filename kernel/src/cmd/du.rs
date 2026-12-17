@@ -76,8 +76,11 @@ impl Du {
     fn fold(&mut self, ctx: &mut CmdCtx<'_>, size: u64, dir: bool) -> Result<(), Fail> {
         let sum = self.stack.last_mut().map_or(&mut self.total, |parent| &mut parent.sum);
         *sum = sum.saturating_add(size);
-        let show = if dir { self.stack.len() as i64 <= self.depth } else { !self.summary };
-        if show && (self.stack.is_empty() || (!self.summary && (dir || self.all))) {
+        let root = self.stack.is_empty();
+        let show = if self.summary { dir && root }
+            else if dir { self.stack.len() as i64 <= self.depth }
+            else { root || self.all };
+        if show {
             Self::emit(ctx, &mut self.out, size, self.human, &self.label)?;
         }
         Ok(())
