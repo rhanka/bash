@@ -101,6 +101,18 @@ test("file recognizes IHDR and IDAT after a PNG length of 13 and rejects partial
     "text/plain; charset=utf-8\n".repeat(15));
 });
 
+test("file samples high bytes through offset 8191 and scans later line endings", async () => {
+  const { bash } = probe({ files: {
+    "/inside": "a".repeat(8191) + "é",
+    "/outside": "a".repeat(8192) + "é\r",
+    "/code.JS": "x".repeat(8703) + "\r\n",
+  } }, true);
+  const result = await bash.exec("file -b inside outside code.JS");
+  assert.deepEqual([result.exitCode, result.stdout, result.stderr], [0,
+    "UTF-8 Unicode text\nASCII text, with CR line terminators\n" +
+    "JavaScript source, with CRLF line terminators\n", ""]);
+});
+
 test("file propagates a work limit and leaves the shell reusable", async () => {
   const files = { "/ok": "ok", "/big": "x".repeat(65536) };
   const { bash, state } = probe({ files, executionLimits: { maxWorkUnits: 100 } }, true);
