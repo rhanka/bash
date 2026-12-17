@@ -11,8 +11,7 @@ const HELP: &str = "file - determine file type\n\nUsage: file [OPTION]... FILE..
 struct Frame {
     paths: KVec<KBytes>, index: usize, access: Option<VfsAccess>, remaining: u64,
     out: KChunks, written: u64, failed: bool, brief: bool, mime: bool, follow: bool,
-    first: bool, kind: Option<(&'static [u8], bool)>, sample: usize,
-    unicode: bool, cr: bool, has_cr: bool, crlf: bool,
+    scan: Scan,
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -38,7 +37,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         paths, index: 0, access: None, remaining: ctx.limits().vals[I_INPUT_BYTES],
         out: KChunks::new_in(ctx.live_budget()), written: 0, failed: false,
         brief: flags & 1 != 0, mime: flags & 2 != 0, follow: flags & 4 != 0,
-        first: true, kind: None, sample: 0, unicode: false, cr: false, has_cr: false, crlf: false,
+        scan: Scan::default(),
     }))
 }
 
@@ -95,43 +94,20 @@ impl Frame {
                     let len = data.len() as u64;
                     ctx.charge_work(2 * len.div_ceil(BYTE_CHUNK as u64))?;
                     self.remaining = self.remaining.saturating_sub(len);
-                    let mut data = data.as_slice();
-                    if self.first {
-                        self.first = false;
-                        self.sample = 8192;
-                        self.kind = if data.is_empty() {
-                            Some((if self.mime { b"inode/x-empty" } else { b"empty" }, false))
-                        } else {
-                            data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-                            identify(data, path, self.mime)
-                        };
-                        self.unicode = false;
-                        self.cr = false;
-                        self.has_cr = false;
-                        self.crlf = false;
-                    }
-                    if !matches!(self.kind, Some((_, false))) {
-                        // Only the high-byte probe is capped. CRLF can straddle any two reads.
-                        if self.sample > 0 {
-                            self.unicode |= !data.get(..self.sample).unwrap_or(data).is_ascii();
-                            self.sample = self.sample.saturating_sub(data.len());
-                        }
-                        for &byte in data {
-                            self.crlf |= self.cr && byte == b'\n';
-                            self.cr = byte == b'\r';
-                            self.has_cr |= self.cr;
-                        }
-                    }
+                    self.scan.push(data);
                     if !eof { continue; }
-                    if self.has_cr && !self.mime {
-                        suffix = if self.crlf { b", with CRLF line terminators" } else { b", with CR line terminators" };
+                    let found = identify(&self.scan, path, self.mime);
+                    if self.scan.has_cr && !self.mime && !matches!(found, Some((_, false))) {
+                        suffix = if self.scan.crlf { b", with CRLF line terminators" } else { b", with CR line terminators" };
                     }
-                    if let Some((kind, _)) = self.kind {
+                    if self.scan.empty {
+                        if self.mime { b"inode/x-empty" } else { b"empty" }
+                    } else if let Some((kind, _)) = found {
                         kind
                     } else if self.mime {
-                        if self.unicode { b"text/plain; charset=utf-8" } else { b"text/plain" }
+                        if self.scan.unicode { b"text/plain; charset=utf-8" } else { b"text/plain" }
                     } else {
-                        if self.unicode { b"UTF-8 Unicode text" } else { b"ASCII text" }
+                        if self.scan.unicode { b"UTF-8 Unicode text" } else { b"ASCII text" }
                     }
                 }
                 Err(Code::TooLarge) => return Err(support::limit(ctx, "file", "aggregate input size",
@@ -152,7 +128,7 @@ impl Frame {
             ctx.charge_work(bytes.div_ceil(BYTE_CHUNK as u64))?;
             for part in parts { self.out.try_append(part)?; }
             self.access = None;
-            self.first = true;
+            self.scan = Scan::default();
             self.index += 1;
         }
         match support::flush_chunks(ctx, &self.out, &mut self.written)? {
@@ -191,13 +167,13 @@ Rar!\x1a\x07|RAR archive data|application/x-rar-compressed|\
 SQLite|SQLite 3.x database|application/x-sqlite3|\
 \xfd7zXZ|XZ compressed data|application/x-xz|\
 ustar|POSIX tar archive|application/x-tar|\
-#python|Python script, ASCII text executable|text/x-python|\
-#node|JavaScript script, ASCII text executable|text/javascript|\
-#bash|Bourne-Again shell script, ASCII text executable|text/x-shellscript|\
-#sh|POSIX shell script, ASCII text executable|text/x-shellscript|\
-#ruby|Ruby script, ASCII text executable|text/x-ruby|\
-#perl|Perl script, ASCII text executable|text/x-perl|\
-#!|script, ASCII text executable|text/plain|\
+#6|Python script, ASCII text executable|text/x-python|\
+#5|JavaScript script, ASCII text executable|text/javascript|\
+#4|Bourne-Again shell script, ASCII text executable|text/x-shellscript|\
+#3|POSIX shell script, ASCII text executable|text/x-shellscript|\
+#2|Ruby script, ASCII text executable|text/x-ruby|\
+#1|Perl script, ASCII text executable|text/x-perl|\
+#0|script, ASCII text executable|text/plain|\
 <html|HTML document|text/html|\
 <!DOCTYPE html|HTML document|text/html|\
 <?xml|XML document|application/xml|\
@@ -217,15 +193,69 @@ ustar|POSIX tar archive|application/x-tar|\
 .sh|Bourne-Again shell script|text/x-shellscript|\
 .bash|Bourne-Again shell script|text/x-shellscript";
 
-#[inline(never)]
-fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<(&'static [u8], bool)> {
-    let shell = data.strip_prefix(b"#!").and_then(|s| s.split(|&b| b == b'\n').next());
-    let mut markup = data;
-    while !markup.is_empty() {
-        let (cp, len) = crate::num::next_utf8_recovery(markup);
-        if cp != 0xfeff && !char::from_u32(cp).is_some_and(char::is_whitespace) { break; }
-        markup = markup.get(len..)?;
+// Save the 16-byte header and the tar check at offset 257 from the first read.
+#[derive(Default)]
+struct Scan {
+    head: [u8; 16], len: usize, tar: bool, empty: bool,
+    rank: u8, tail: [u8; 6], first_line: bool,
+    markup: [u8; 14], used: usize,
+    sample: usize, unicode: bool, cr: bool, has_cr: bool, crlf: bool,
+}
+
+impl Scan {
+    fn push(&mut self, mut data: &[u8]) {
+        if self.sample == 0 {
+            self.empty = data.is_empty();
+            data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+            if data.starts_with(b"#!") { self.rank = b'0'; self.first_line = true; }
+            self.len = data.len().min(self.head.len());
+            for (dst, src) in self.head.iter_mut().zip(data) { *dst = *src; }
+            self.tar = data.get(257..262) == Some(b"ustar") && matches!(data.get(262), None | Some(0 | b' '));
+        }
+        // Only the high-byte probe is capped. CRLF can straddle any two reads.
+        let sample = 8192usize.saturating_sub(self.sample);
+        self.unicode |= !data.get(..sample).unwrap_or(data).is_ascii();
+        self.sample = self.sample.saturating_add(data.len());
+        for &byte in data {
+            self.crlf |= self.cr && byte == b'\n';
+            self.cr = byte == b'\r';
+            self.has_cr |= self.cr;
+        }
+        // The longest interpreter name spans six bytes. Keep the highest
+        // ranked family on the first line, even when a name crosses reads.
+        if self.first_line {
+            for &byte in data {
+                if byte == b'\n' { self.first_line = false; break; }
+                let [_, a, b, c, d, e] = self.tail;
+                self.tail = [a, b, c, d, e, byte];
+                let ends = |word: &[u8]| self.tail.ends_with(word);
+                let rank = if ends(b"python") { b'6' }
+                    else if ends(b"node") || ends(b"deno") || ends(b"bun") { b'5' }
+                    else if ends(b"bash") { b'4' }
+                    else if ends(b"sh") { b'3' }
+                    else if ends(b"ruby") { b'2' }
+                    else if ends(b"perl") { b'1' } else { 0 };
+                self.rank = self.rank.max(rank);
+            }
+        }
+        // Retain at most the longest markup prefix after leading JS whitespace.
+        for &byte in data {
+            let Some(slot) = self.markup.get_mut(self.used) else { break; };
+            *slot = byte;
+            self.used += 1;
+            if self.used <= 3 && self.markup.first() != Some(&b'<') {
+                let (cp, _) = crate::num::next_utf8_recovery(self.markup.get(..self.used).unwrap_or(&self.markup));
+                if cp == 0xfeff || (cp != 0x85 && char::from_u32(cp).is_some_and(char::is_whitespace)) {
+                    self.used = 0;
+                }
+            }
+        }
     }
+}
+
+#[inline(never)]
+fn identify(scan: &Scan, path: &[u8], mime: bool) -> Option<(&'static [u8], bool)> {
+    let (data, markup) = (scan.head.get(..scan.len)?, scan.markup.get(..scan.used)?);
     // MPEG layer bits distinguish layer III from I/II. AAC also requires bit 4.
     let layer = match data {
         [0xff, byte @ 0xe0..=0xff, ..] => byte & 6,
@@ -240,7 +270,7 @@ fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<(&'static [u8], bool
             b"<html" => markup.get(..key.len()).is_some_and(|s| s.eq_ignore_ascii_case(key)),
             [b'<', ..] => markup.starts_with(key),
             [b'@', kind @ ..] => data.starts_with(b"RIFF") && data.get(8..).is_some_and(|s| s.starts_with(kind)),
-            b"ustar" => data.get(257..262) == Some(key) && matches!(data.get(262), None | Some(0 | b' ')),
+            b"ustar" => scan.tar && !data.starts_with(b"<?xml "),
             [0xfd, ..] => data.starts_with(key) && matches!(data.get(5), None | Some(0)),
             [0x89, ..] => data.starts_with(key) && matches!(data.get(12..16), Some(b"IHDR" | b"IDAT")),
             [0xfe] => matches!(data, [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..] | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..]),
@@ -249,12 +279,7 @@ fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<(&'static [u8], bool
             b"MPEG" => layer >= 4,
             b"ID3" => layer == 2 || (data.starts_with(key) && matches!(data.get(6..10),
                 Some([a, b, c, d]) if a | b | c | (d & 0x7f) != 0)),
-            b"#!" => shell.is_some(),
-            // Search the whole first line in family order, including env arguments.
-            [b'#', name @ ..] => shell.is_some_and(|line| {
-                let has = |s| support::fields::find_subslice(line, s).is_some();
-                has(name) || (name == b"node" && (has(b"bun") || has(b"deno")))
-            }),
+            [b'#', rank] => scan.rank == *rank,
             _ => data.starts_with(key),
         };
         if found {
@@ -267,7 +292,7 @@ fn identify(data: &[u8], path: &[u8], mime: bool) -> Option<(&'static [u8], bool
 
 #[cfg(test)]
 mod tests {
-    use super::{identify, TYPES};
+    use super::{identify, Scan, TYPES};
 
     #[test]
     fn paired_fields() -> Result<(), &'static str> {
@@ -292,7 +317,9 @@ mod tests {
             (b"<html>", b"text/html"),
             (b"<?xml version=\"1.0\"?>", b"application/xml"),
         ] {
-            if identify(bytes, b"a.json", true) != Some((expected, false)) {
+            let mut scan = Scan::default();
+            scan.push(bytes);
+            if identify(&scan, b"a.json", true) != Some((expected, false)) {
                 return Err("unexpected MIME type");
             }
         }
