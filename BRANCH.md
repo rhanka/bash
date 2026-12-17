@@ -1,25 +1,29 @@
-# Feat: L14a S6 — AWK user functions, `printf`, output redirection and `close`
+# Feat: L14a S7 — AWK main and file `getline`, file cursor cache and I/O budgets
 
 ## Objective
-Slice S6 of lot L14a (AWK core): user-defined functions with array parameters by reference and
-scalars by value, recursion with the `maxCallDepth` diagnostic, `printf`/`sprintf` argument lists
-through the shared formatter, output redirection `>`, `>>` and `|` as the spec allows, `close`,
-deferred writes through the sandbox VFS, and the `maxFileDescriptors` output-target cap.
+Slice S7 of lot L14a (AWK core): the main-input and file `getline` forms (bare, variable and
+field destinations, restricted `< expr` source), one cached cursor per normalized VFS path with
+the shared metered reader, the seam against the current main source, `maxInputBytes` accounting
+across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getline` coverage
+(spec `spec/lots/L14a.md` §5.7, §5.8, §5.9; rows 53b, 55-63, 69b, 71). Pipe `getline` is S8.
 
 ## Scope / Guardrails
-- Scope limited to slice S6 of `spec/lots/L14a.md` (row S6: groups `04c`, `05d`, `31c`, `42d`,
-  `44–50`, `51b`, `52`, `53a`, `54`, `70`) and the sections it cites (§9 limits, group tables).
-- Branch work in worktree `tmp/l14a-s6` (commits in `tmp/lane-clone`); no AI/agent attribution.
+- Scope limited to slice S7 of `spec/lots/L14a.md` (row S7: main and file `getline`, the file
+  cursor cache and the I/O budgets; seam: file cursor vs current source; groups `53b`, `55-63`,
+  `69b`, `71`) and the sections it cites (§4.2 resumption and I/O, §5.7-5.9, §9 S-L14a-1/3/4).
+- Branch work in worktree `tmp/l14a-s7` (commits in `tmp/lane-clone`); no AI/agent attribution.
 - Zero Python. All new text in English.
-- Stop line: core gzip at most +2,100 B over `feat/l14a-s5`; `size-budget.json` is never edited.
+- Stop line: core gzip at most +1,450 B over `feat/l14a-s6`; `size-budget.json` is never edited.
+- Hard cap 1,000 changed lines outside `test/cases` (tests included); if the slice would exceed
+  950 lines, deliver only the part before the seam (main `getline`) and list the remainder.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/awk.rs`
   - `kernel/src/cmd/awk/**`
-  - `test/l14a-s6.test.mjs`
-  - `test/parity/l14a-s6.test.mjs`
-  - `test/cases/l14a-s6/**`
+  - `test/l14a-s7.test.mjs`
+  - `test/parity/l14a-s7.test.mjs`
+  - `test/cases/l14a-s7/**`
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -29,30 +33,23 @@ deferred writes through the sandbox VFS, and the `maxFileDescriptors` output-tar
   - `LICENSE`
   - `size-budget.json`
   - `tools/size-gate.mjs`
-- **Conditional Paths (declared `BR14a6-EXn` exceptions below)**:
-  - `kernel/src/cmd/mod.rs`
-  - `kernel/src/limits.rs`
+- **Conditional Paths (declared `BR14a7-EXn` exceptions below)**:
+  - none declared at branch open; any need is declared here before editing.
 
 ## Feedback Loop
-- `BR14a6-EX1` (`kernel/src/cmd/mod.rs`): the shared `VfsAccess::write_all` truncating write stops
-  passing an explicit offset, so a whole command write follows the redirection path rules and
-  refuses to replace a directory (S-L14a-5). Affected callers: `sed`, `tee`, `time`, `uniq`,
-  `touch` keep their contract; only a directory target now fails with `Is a directory` instead of
-  being replaced, which matches GNU behaviour. Rollback: revert the `cmd/mod.rs` hunk.
-- `BR14a6-EX2` (`kernel/src/limits.rs`): add the `I_FILE_DESC` index so AWK reads the shared
-  `maxFileDescriptors` ceiling. Affected callers: none (new constant). Rollback: revert the hunk.
+- No conditional path is used by this slice: the metered VFS read (`read_all_metered`) and the
+  `I_FILE_DESC` ceiling already exist from S4/S6, so no `kernel/src/cmd/mod.rs` or
+  `kernel/src/limits.rs` change is planned. Rollback of the slice is the branch itself.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**: confirm `feat/l14a-s6` from `feat/l14a-s5`, scope
-      boundaries, base core gzip 638,499 B (`dist/js/kernel/kernel.core.wasm`).
-- [x] **Lot 1 — Oracle cases**: record `04c`, `05d`, `31c`, `42d`, `44–50`, `51a`, `52`, `53a`,
-      `54`, `70` by running the adapter; `test/parity/l14a-s6.test.mjs` with one exclusion
-      (`54`, S-L14a-5).
-- [x] **Lot 2 — Parser and evaluator**: `function` definitions, call frames with array aliasing,
-      `printf` forms, redirect statements, the write queue and its VFS flush, the descriptor cap.
-- [x] **Lot 3 — Limits and safety**: `maxCallDepth` at user-function depth, `printf`
-      width/precision caps, empty/NUL/root/directory targets rejected with the tree preserved,
-      long-loop reference balance.
-- [x] **Lot 4 — Final validation**: `node tools/build.mjs`, kernel tests with and without
-      `test-commands`, parity and direct suites, `node tools/size-gate.mjs --base-root tmp/base`,
-      `tmp/lane.bundle`, `tmp/REPORT.md`.
+- [x] **Lot 0 — Baseline & constraints**: confirm `feat/l14a-s7` from `feat/l14a-s6` (PR #200),
+      scope boundaries, base core gzip 678,773 B (`dist/js/kernel/kernel.core.wasm`), R4 3,593.
+- [ ] **Lot 1 — Oracle cases**: record `53b`, `55-63`, `69b`, `71` by running the adapter;
+      `test/parity/l14a-s7.test.mjs` modelled on `l14a-s6`.
+- [ ] **Lot 2 — Parser**: `getline` keyword and forms (bare/var/field, `< expr` source), array
+      destination rejection, `getline` coverage kind.
+- [ ] **Lot 3 — Cursors and budgets**: main cursor in `State`, per-path file cursor cache,
+      `maxInputBytes` debit for explicit reads, `maxFileDescriptors` cursor cap, suspend/resume
+      of a first file open through the frame with writes drained first.
+- [ ] **Lot 4 — Final validation**: `node tools/build.mjs`, kernel tests with and without
+      `test-commands`, parity and direct suites, size report, `tmp/lane.bundle`, `tmp/REPORT.md`.
