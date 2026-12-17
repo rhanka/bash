@@ -181,8 +181,17 @@ enum Children {
 
 enum Child { Name(KBytes), Advance, End }
 
-fn checked_path(path: &[u8]) -> Result<(), Error> {
+fn check_path_bytes(path: &[u8]) -> Result<(), Error> {
     if path.len() > NAME_MAX || path.contains(&0) { return Err(Code::Invalid.into()); }
+    Ok(())
+}
+
+fn checked_path(path: &[u8]) -> Result<(), Error> {
+    check_path_bytes(path)?;
+    reject_device(path)
+}
+
+fn reject_device(path: &[u8]) -> Result<(), Error> {
     if matches!(path, b"/dev" | b"/proc") || path.starts_with(b"/dev/") || path.starts_with(b"/proc/") {
         return Err(Code::Permission.into());
     }
@@ -262,7 +271,7 @@ pub(crate) struct Create {
     visited: u64,
     name: KBytes,
     path: KBytes,
-    select: Option<Selection>,
+    select: Option<(Selection, Stat)>,
     access: Option<(Request, VfsAccess)>,
     remaining: u64,
     checkpoint: (usize, u64),
@@ -303,26 +312,22 @@ impl Create {
             return Err(limit(I_TRAVERSAL_ENTRIES));
         }
         self.visited += 1;
-        self.select = Some(Selection::default());
-        Ok(())
-    }
-
-    fn start(&mut self, ctx: &CmdCtx<'_>, opts: &Options) -> Result<(), Error> {
         self.checkpoint = (self.archive.bytes.len(), self.archive.entries);
-        self.archive.claim()?;
         let base = opts.directory.as_deref().unwrap_or_default();
         if ctx.cwd().len().saturating_add(base.len()) > NAME_MAX || base.contains(&0) {
             return Err(Code::Invalid.into());
         }
         let dir = ctx.vfs().resolve(ctx.cwd(), base)?;
         let path = ctx.vfs().resolve(&dir, &self.name)?;
-        checked_path(&path)?;
+        check_path_bytes(&path)?;
         self.path = bytes_in(&path, ctx.live_budget())?;
         self.access = Some((Request::Stat, VfsAccess::stat(ctx, &self.path, true)?));
         Ok(())
     }
 
     fn header(&mut self, ctx: &mut CmdCtx<'_>, st: Stat, verbose: bool) -> Result<(), Error> {
+        reject_device(&self.path)?;
+        self.archive.claim()?;
         let dir = st.kind == Kind::Dir;
         let trailing = dir && self.name.ends_with(b"/");
         if dir {
@@ -440,7 +445,8 @@ impl Create {
                     VfsPoll::Ready(Ok(reply)) => reply,
                 };
                 match (request, reply) {
-                    (Request::Stat, VfsReply::Info(st)) => self.header(ctx, st, opts.verbose)?,
+                    // Exclusions prune successful lookups only. Keep the stat across matcher yields.
+                    (Request::Stat, VfsReply::Info(st)) => self.select = Some((Selection::default(), st)),
                     (Request::Entries, VfsReply::Entries(entries)) => {
                         let n = entries.len() as u64;
                         if n > ctx.limits().vals[I_TRAVERSAL_ENTRIES].saturating_sub(self.visited) {
@@ -472,10 +478,11 @@ impl Create {
                     }
                     _ => return Err(Code::Io.into()),
                 }
-            } else if let Some(select) = &mut self.select {
+            } else if let Some((select, st)) = &mut self.select {
                 if let Some(keep) = select.poll(opts, &self.name, &mut 1) {
+                    let st = *st;
                     self.select = None;
-                    if keep { self.start(ctx, opts)?; }
+                    if keep { self.header(ctx, st, opts.verbose)?; }
                 }
             } else {
                 self.advance(ctx, opts)?;
@@ -629,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn ordered_lists_filter_and_prune_before_stat() -> TRes {
+    fn ordered_lists_filter_and_prune_before_descent() -> TRes {
         let mut f = fiber_with(0, &[], |v| {
             wf(v, b"/names", b"# files\n x \r\nd\n")?;
             wf(v, b"/skip", b"omit\n")?;
@@ -664,6 +671,60 @@ mod tests {
         let mut f = fiber_with(0, &[], source)?;
         chk(run(&mut f, &["-cf", "t", "--exclude=d", "d", "missing"], 2)?.is_empty(),
             "no valid entries")
+    }
+
+    #[test]
+    fn excluded_missing_sources_still_report_stat_errors() -> TRes {
+        for args in [
+            ["-cf", "t", "--exclude=missing", "missing", "x"],
+            ["-cf", "t", "--exclude=missing", "-T", "names"],
+        ] {
+            let mut f = fiber_with(0, &[], |v| {
+                wf(v, b"/names", b"missing\nx\n")?;
+                wf(v, b"/x", b"X")
+            })?;
+            let data = run(&mut f, &args, 2)?;
+            inspect(&f, &data, b"x\n", b"X")?;
+            chk(output(&mut f, true) == b"tar: missing: ENOENT: no such file or directory, stat '/missing'\n",
+                "excluded operand")?;
+        }
+        let mut f = fiber_with(0, &[], source)?;
+        chk(run(&mut f, &["-cf", "t", "--exclude=*", "missing", "d"], 2)?.is_empty(),
+            "no archive after failed stat with no selected entries")
+    }
+
+    #[test]
+    fn excluded_self_link_reports_loop_and_keeps_next_file() -> TRes {
+        let mut f = fiber_with(0, &[], |v| {
+            v.op(Op::Symlink { source: b"self", target: b"/self" })?;
+            wf(v, b"/x", b"X")
+        })?;
+        let data = run(&mut f, &["-cf", "t", "--exclude=self", "self", "x"], 2)?;
+        inspect(&f, &data, b"x\n", b"X")?;
+        chk(output(&mut f, true) == b"tar: self: ELOOP: too many levels of symbolic links, open '/self'\n",
+            "excluded self link")
+    }
+
+    #[test]
+    fn excluded_children_only_fail_on_stat() -> TRes {
+        let mut f = fiber_with(0, &[(COUNT, 2)], |v| {
+            wf(v, b"/skip", b"broken\nomit*\n")?;
+            wf(v, b"/dev/null", b"")?;
+            wf(v, b"/d/a", b"A")?;
+            wf(v, b"/d/omit-dir/f", b"F")?;
+            v.op(Op::Symlink { source: b".", target: b"/d/omit-loop" })?;
+            v.op(Op::Symlink { source: b"/dev/null", target: b"/d/omit-dev" })?;
+            v.op(Op::Symlink { source: b"nowhere", target: b"/d/omit-dir/broken" })?;
+            v.op(Op::Symlink { source: b"nowhere", target: b"/d/broken" })?;
+            Ok(())
+        })?;
+        let data = run(&mut f, &["-cvf", "t", "-X", "skip", "d"], 2)?;
+        inspect(&f, &data, b"d/\nd/a\n", b"A")?;
+        chk(output(&mut f, true) == b"d/\nd/a\n\
+            tar: d/broken: ENOENT: no such file or directory, stat '/d/broken'\n", "excluded child")?;
+        let mut f = fiber_with(0, &[], |v| wf(v, b"/dev/null", b""))?;
+        chk(run(&mut f, &["-cf", "t", "--exclude=/dev/null", "/dev/null"], 0)? == END,
+            "excluded device")
     }
 
     #[test]
