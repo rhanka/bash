@@ -122,3 +122,106 @@ impl Rules {
         Ok(())
     }
 }
+
+#[derive(Default)]
+struct Position {
+    depth: usize,
+    offset: usize,
+    part: usize,
+    retry: Option<(usize, usize)>,
+}
+
+pub struct Cursor {
+    remaining: usize,
+    pos: Position,
+}
+
+fn component(path: &[u8], offset: usize) -> Result<(&[u8], usize), Fail> {
+    let tail = path.get(offset..).ok_or(Fail::Work)?;
+    let len = tail.iter().take(BLOCK + 1).position(|&b| b == b'/');
+    let end = len.unwrap_or(tail.len());
+    if end > BLOCK {
+        return Err(Fail::Work);
+    }
+    let name = tail.get(..end).ok_or(Fail::Work)?;
+    Ok((name, offset + end + usize::from(len.is_some())))
+}
+
+impl Rules {
+    pub fn start(&self) -> Cursor {
+        Cursor {
+            remaining: self.cutoff(),
+            pos: Position::default(),
+        }
+    }
+
+    /// Fallback for an unmatched file. A positive -g creates an allowlist.
+    pub fn default_include(&self) -> bool {
+        self.source == Source::Ignore || self.positives == 0
+    }
+
+    /// Advance at most one component. Scan backwards so the first hit is final.
+    fn step(
+        &self,
+        cursor: &mut Cursor,
+        path: &[u8],
+        directory: bool,
+        charge: &mut dyn FnMut(u64) -> Result<(), ()>,
+    ) -> Result<core::task::Poll<Option<bool>>, Fail> {
+        use core::task::Poll::{Pending, Ready};
+        let Some(index) = cursor.remaining.checked_sub(1) else {
+            return Ok(Ready(None));
+        };
+        let rule = self.entries.get(index).ok_or(Fail::Work)?;
+        let pos = &mut cursor.pos;
+        if (!rule.directory || directory) && pos.offset < path.len() {
+            let (name, next) = component(path, pos.offset)?;
+            if pos.depth < rule.depth || (rule.basename && next < path.len()) {
+                pos.offset = next;
+                pos.depth += 1;
+                return Ok(Pending);
+            }
+            match rule.parts.get(pos.part) {
+                Some(None) => {
+                    pos.part += 1;
+                    if pos.part == rule.parts.len() {
+                        return Ok(Ready(Some(rule.include)));
+                    }
+                    // Try zero directories first, then extend only the latest **.
+                    pos.retry = Some((pos.part, pos.offset));
+                    return Ok(Pending);
+                }
+                Some(Some(glob)) => {
+                    let hit = match glob.is_match(name, self.entries.budget(), charge) {
+                        Ok(hit) => hit,
+                        Err(GlobError::Mem(e)) => return Err(e.into()),
+                        Err(_) => return Err(Fail::Work),
+                    };
+                    if hit {
+                        pos.part += 1;
+                        pos.offset = next;
+                        if next == path.len() && pos.part == rule.parts.len() {
+                            return Ok(Ready(Some(rule.include)));
+                        }
+                        if next < path.len() && pos.part < rule.parts.len() {
+                            return Ok(Pending);
+                        }
+                    }
+                }
+                None => return Err(Fail::Work),
+            }
+            if let Some((part, offset)) = pos.retry {
+                let (_, after) = component(path, offset)?;
+                if after < path.len() {
+                    pos.part = part;
+                    pos.offset = after;
+                    pos.retry = Some((part, after));
+                    return Ok(Pending);
+                }
+            }
+        }
+        cursor.remaining = index;
+        cursor.pos = Position::default();
+        Ok(Pending)
+    }
+}
