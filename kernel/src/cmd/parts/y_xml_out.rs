@@ -123,3 +123,107 @@ impl XmlWriter {
         }
     }
 }
+
+// Compact child keys in place while draining attributes into the opening tag.
+// The second pass visits children in the arena's numeric-then-insertion order.
+struct Fields {
+    id: ObjectId,
+    keys: KVec<TextId>,
+    at: usize,
+    kept: usize,
+    content: Option<Value>,
+    compared: usize,
+    attribute: bool,
+    inline: bool,
+}
+
+enum Field {
+    More,
+    Attribute(TextId, Value),
+    Done,
+}
+
+impl Fields {
+    fn new(id: ObjectId, depth: usize, doc: &mut Doc<'_>) -> Result<Self> {
+        doc.meter.depth(depth as u64)?;
+        let mut keys = KVec::new_in(doc.values.budget());
+        doc.meter.charge(doc.values.object_len(id) as u64)?;
+        doc.values.keys_in_order(id, &mut keys, doc.meter)?;
+        Ok(Self { id, keys, at: 0, kept: 0, content: None, compared: 0, attribute: false, inline: false })
+    }
+
+    fn next(&mut self, doc: &Doc<'_>) -> Option<(TextId, Value)> {
+        let key = *self.keys.as_slice().get(self.at)?;
+        self.at += 1;
+        Some((key, doc.values.object_get(self.id, key)?))
+    }
+
+    fn scan(&mut self, doc: &mut Doc<'_>) -> Result<Field> {
+        let Some(&key) = self.keys.as_slice().get(self.at) else {
+            self.keys.truncate(self.kept);
+            self.at = 0;
+            return Ok(Field::Done);
+        };
+        let bytes = doc.values.text(key);
+        let prefix = doc.options.xml_attribute_prefix;
+        let label = doc.options.xml_content_name;
+        let start = self.compared;
+        if start == 0 {
+            self.attribute = bytes.len() > prefix.len();
+            self.inline = bytes.len() == label.len();
+        }
+        let end = start.saturating_add(BYTE_CHUNK).min(bytes.len());
+        doc.meter.charge((end - start) as u64)?;
+        if self.attribute && start < prefix.len() {
+            let range = start..end.min(prefix.len());
+            self.attribute = bytes.get(range.clone()) == prefix.get(range);
+        }
+        if self.inline {
+            self.inline = bytes.get(start..end) == label.get(start..end);
+        }
+        if (self.attribute && end < prefix.len()) || (self.inline && end < label.len()) {
+            self.compared = end;
+            return Ok(Field::More);
+        }
+        self.compared = 0;
+        self.at += 1;
+        let value = doc.values.object_get(self.id, key).ok_or(MemError::Overflow)?;
+        match value {
+            Value::Array(id) if doc.values.array(id).is_empty() => return Ok(Field::More),
+            Value::Array(_) if self.inline => error(doc, b"t.replace is not a function")?,
+            Value::Array(_) => {}
+            Value::Null if self.attribute => return Ok(Field::More),
+            Value::Null => {}
+            _ if self.attribute => return Ok(Field::Attribute(key, value)),
+            _ if self.inline => {
+                self.content = Some(value);
+                return Ok(Field::More);
+            }
+            _ => {}
+        }
+        *self.keys.as_mut_slice().get_mut(self.kept).ok_or(MemError::Overflow)? = key;
+        self.kept += 1;
+        Ok(Field::More)
+    }
+}
+
+impl XmlWriter {
+    // Tasks execute last-in first-out. Boolean true is a bare attribute.
+    fn attribute(&mut self, key: TextId, value: Value, prefix: usize) -> Result {
+        use Task::*;
+        if value != Value::Bool(true) {
+            self.push(Bytes(b"\""))?;
+            self.push(Scalar(value))?;
+            self.push(Bytes(b"=\""))?;
+        }
+        self.push(Text(key, prefix, false))?;
+        self.push(Bytes(b" "))
+    }
+
+    fn indent(&mut self, level: usize, doc: &Doc<'_>) -> Result {
+        if level != 0 && !doc.options.flags.compact {
+            self.push(Task::Indent(level.saturating_mul(doc.options.indent as usize)))?;
+        }
+        Ok(())
+    }
+}
