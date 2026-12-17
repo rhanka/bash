@@ -311,6 +311,7 @@ impl Scanner {
 mod tests {
     use super::*;
     use crate::cmd::jq_core::{Caps, JsonMode, Next, Reader};
+    use crate::fiber::Fail;
     use crate::mem::{Budget, LimitId};
     use crate::util::bytes_in;
 
@@ -417,5 +418,87 @@ mod tests {
         replay(include_bytes!("../../../../test/cases/l15b1-s1/02-auto.case.json"),
             include_bytes!("../../../../test/cases/l15b1-s1/02-auto.snap.json"),
             &[Json, Csv, Ini, Toml, Xml, Csv, Yaml])
+    }
+
+    #[test]
+    fn switches_labels_and_positionals() -> Test {
+        let b = budget()?;
+        let mut m = meter(&b);
+        for switches in [
+            &[b"-ircensjfP".as_slice()][..],
+            &[b"--inplace".as_slice(), b"--raw-output", b"--compact", b"--exit-status", b"--null-input",
+              b"--slurp", b"--join-output", b"--front-matter", b"--prettyPrint"][..],
+        ] {
+            let mut words = switches.to_vec();
+            words.extend_from_slice(&[b"--input-format=json", b"--output-format=toml", b"--indent=0",
+                b"--xml-attribute-prefix=@", b"--xml-content-name=text", b"--csv-delimiter=|",
+                b"--csv-header", b".x", b"a.csv", b"ignored.xml"]);
+            let args = argv(&words, &b)?;
+            let Scan::Ready(o) = scan(&args, &mut m)? else { return Err("valid switches") };
+            let f = o.flags;
+            if !(f.inplace && f.raw && f.compact && f.exit_status && f.null_input && f.slurp && f.join
+                && f.front_matter && f.pretty) { return Err("switch missing"); }
+            if o.input != Format::Json || o.output != Format::Toml || o.indent != 0
+                || o.xml_attribute_prefix != b"@" || o.xml_content_name != b"text"
+                || o.csv_delimiter != Some(b"|") || !o.csv_header || o.filter != b".x"
+                || o.file != Some(b"a.csv") { return Err("explicit overrides"); }
+        }
+        for (words, status) in [
+            (&[b"-i".as_slice()][..], 1), (&[b"--csv-header=false".as_slice()][..], 1),
+            (&[b"-I".as_slice(), b"33"][..], 2), (&[b"--indent=-1".as_slice()][..], 2),
+            (&[b"-o".as_slice()][..], 1), (&[b"-\xff".as_slice()][..], 1),
+        ] {
+            if !matches!(scan(&argv(words, &b)?, &mut m)?, Scan::Error(n, _) if n == status) {
+                return Err("usage status");
+            }
+        }
+        let dash = argv(&[b".", b"-"], &b)?;
+        if !matches!(scan(&dash, &mut m)?, Scan::Ready(o) if o.file == Some(b"-") && o.input == Format::Yaml) {
+            return Err("stdin");
+        }
+        if !matches!(scan(&argv(&[b"-p", b"-o", b"--help"], &b)?, &mut m)?, Scan::Help) {
+            return Err("help precedence");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_scan_and_typed_limits() -> Test {
+        let b = budget()?;
+        let mut cluster = vec![b'-'];
+        cluster.extend(vec![b'r'; BYTE_CHUNK * 3]);
+        cluster.extend_from_slice(b"jI");
+        let mut digits = vec![b'0'; BYTE_CHUNK * 2];
+        digits.extend_from_slice(b"32");
+        let args = argv(&[&cluster, &digits], &b)?;
+        let mut limits = Resolved::of_profile(0);
+        // One help check, four short-option chunks and three indent chunks.
+        limits.set("maxWorkUnits", 8);
+        let mut m = Meter::new(Caps::of_limits(&limits), &b);
+        let mut scanner = Scanner::default();
+        if !matches!(scanner.poll(&args, &mut m, || true), Ok(Scan::Yield)) { return Err("zero fuel"); }
+        let Scan::Ready(o) = scan(&args, &mut m)? else { return Err("resume") };
+        if o.indent != 32 || !o.flags.join || !o.flags.raw || o.filter != b"." { return Err("lost state"); }
+        if !matches!(scanner.poll(&args, &mut m, || false),
+            Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. }))) { return Err("work cap"); }
+        limits.set("maxCsvRows", 1);
+        limits.set("maxCsvCells", 3);
+        let mut csv = Csv::new(&limits);
+        let mut values = Values::new_in(&b);
+        let mut doc = Doc { options: &o, values: &mut values, meter: &mut m, csv: &mut csv };
+        doc.csv_row().map_err(|_| "row at cap")?;
+        doc.csv_cells(3).map_err(|_| "cells at cap")?;
+        if !matches!(doc.csv_row(), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxCsvRows", .. })))
+            || !matches!(doc.csv_cells(1), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxCsvCells", .. }))) {
+            return Err("CSV limits");
+        }
+        if !matches!(doc.unsupported(), QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. })) {
+            return Err("terminal failure");
+        }
+        *doc.meter = meter(&b);
+        if !matches!(doc.unsupported(), QueryFail::Parse(s) if s.as_slice() == b"unsupported format") {
+            return Err("unprefixed parse detail");
+        }
+        Ok(())
     }
 }
