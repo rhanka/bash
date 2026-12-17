@@ -10,11 +10,11 @@ import { loadCases, validateSnapshot } from "../../harness/parity/validate.mjs";
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const casesDir = path("../cases/l16d-s2");
 
-test("L16d S2 native rg probes use the pinned 03 and 04 recordings", () => {
+test("L16d S2 native rg probes use the pinned recordings and review regressions", () => {
   const { cases, invalid } = loadCases(casesDir);
   assert.deepEqual(invalid, []);
   assert.deepEqual(cases.map(({ name, obj }) => [name, obj.steps.length]),
-    [["03-case", 9], ["04-pattern", 7]]);
+    [["03-case", 9], ["04-pattern", 7], ["14-review", 29]]);
   for (const entry of cases) {
     const file = join(casesDir, entry.snapRel + ".snap.json");
     const snap = validateSnapshot(JSON.parse(readFileSync(file, "utf8")), file);

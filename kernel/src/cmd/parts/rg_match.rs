@@ -502,13 +502,13 @@ mod tests {
         Ok(())
     }
 
-    // Decode the LF-only text fields of these two pinned fixtures. Node validates
+    // Decode the LF-only text fields of the recorded fixtures. Node validates
     // the complete JSON and the hashes, including the ordered script list.
     fn field<'a>(row: &'a str, key: &str) -> Result<&'a str, Fail> {
         row.split_once(key).and_then(|(_, s)| s.split_once('"')).map(|(s, _)| s).ok_or(Fail::Input)
     }
 
-    fn probe(ctx: &mut CmdCtx<'_>, input: &[u8], pat: &[u8], flags: &[u8], row: &str)
+    fn probe(ctx: &mut CmdCtx<'_>, input: &[u8], pat: &[u8], flags: &[u8], tpl: &[u8], row: &str)
         -> Result<(), Fail>
     {
         let policy = Policy {
@@ -541,7 +541,7 @@ mod tests {
                     }
                 } else {
                     if flags.contains(&b'r') {
-                        out.try_extend_from_slice(&replace(ctx, &hits, line, b"x$1")?)?;
+                        out.try_extend_from_slice(&replace(ctx, &hits, line, tpl)?)?;
                     } else {
                         out.try_extend_from_slice(line)?;
                     }
@@ -563,7 +563,7 @@ mod tests {
         let input = field(case, "\"/src/a.js\":\"")?.replace("\\n", "\n");
         let mut rows = snap.split("\"exitCode\": ").skip(1);
         for &(pat, flags) in probes {
-            probe(ctx, input.as_bytes(), pat, flags, rows.next().ok_or(Fail::Input)?)?;
+            probe(ctx, input.as_bytes(), pat, flags, b"x$1", rows.next().ok_or(Fail::Input)?)?;
         }
         if rows.next().is_some() { return Err(Fail::Input); }
         Ok(())
@@ -585,6 +585,48 @@ mod tests {
             (b"(", b""), (b"f.o+", b""), (b"f(o+)", b"o"), (b"f(o+)", b"r"),
             (br"nil\nfoo", b"U"), (b"^", b""), (b"foo", b"eo"),
         ])
+    }
+
+    const BRANCHING: &[&[u8]] = &[
+        b"(a|aa)+b", b"(a|aa|aaa)+b", b"(a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t)+b",
+    ];
+
+    #[test]
+    fn oracle_14_review() -> Result<(), Fail> {
+        let mut f = spawn(&[])?;
+        let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
+        let case = include_str!("../../../../test/cases/l16d-s2/14-review.case.json");
+        let snap = include_str!("../../../../test/cases/l16d-s2/14-review.snap.json");
+        let mut rows = snap.split("\"exitCode\": ").skip(1);
+        let mut check = |file: &str, pat: &[u8], flags: &[u8], tpl: &[u8]| {
+            let (_, src) = case.split_once(file).ok_or(Fail::Input)?;
+            let input = field(src, "\":\"")?.replace("\\n", "\n");
+            let operand = if flags == b"f" { input.trim_end().as_bytes() } else { pat };
+            probe(ctx, input.as_bytes(), operand, flags, tpl, rows.next().ok_or(Fail::Input)?)
+        };
+        check("/src/long", b"a+b", b"o", b"")?;
+        check("/src/long", b"(a+)b", b"o", b"")?;
+        check("/src/pat", b"", b"f", b"")?;
+        for &pat in BRANCHING {
+            check("/src/branch", pat, b"o", b"")?;
+        }
+        check("/src/edge", b".foo", b"wo", b"")?;
+        check("/src/edge", b"foo.", b"wo", b"")?;
+        check("/src/dash", b"-foo", b"wo", b"")?;
+        check("/src/dash", b"-foo", b"Fwo", b"")?;
+        check("/src/alt", b"foo|foobar", b"wo", b"")?;
+        for pat in [b"a**".as_slice(), b"a*+", b"a+*", b"a?*", b"a{2}*", b"a?+"] {
+            check("/src/small", pat, b"", b"")?;
+        }
+        check("/src/small", b"a*?a", b"o", b"")?;
+        check("/src/small", b"(a*)*", b"", b"")?;
+        for tpl in [b"$1234".as_slice(), b"$$", b"$$1", b"$$$1", b"$x", b"a$b", b"$&",
+                    b"$01|$9|${1}|$0", b"<$2>|<$3>"] {
+            check("/src/words", b"f(o+)", b"r", tpl)?;
+        }
+        check("/src/words", b"foo", b"r", b"<$1>")?;
+        if rows.next().is_some() { return Err(Fail::Input); }
+        Ok(())
     }
 
     #[test]
@@ -656,8 +698,7 @@ mod tests {
             }
         }
         let tail = input.get(4000..).ok_or(Fail::Input)?;
-        for pat in [b"(a|aa)+b".as_slice(), b"(a|aa|aaa)+b",
-                    b"(a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t)+b"] {
+        for &pat in BRANCHING {
             let mut m = compile(ctx, &[pat])?;
             let hits = scan(ctx, &mut m, tail)?;
             if hits.span(0) != Some(Span { start: 0, end: 16001 })
@@ -700,8 +741,7 @@ mod tests {
         let mut f = spawn(&[])?;
         let ctx = &mut CmdCtx { fiber: &mut f, xpg_echo: false };
         let mut m = Matcher::new(Policy::default(), ctx.live_budget());
-        for pat in [b"a**".as_slice(), b"a*+", b"a+*", b"a?*", b"a{2}*", b"a?+", b"a*??",
-                    b"a{2}{3}", br"(a)\1", b"a{2,1}"] {
+        for pat in [b"a*??".as_slice(), b"a{2}{3}", br"(a)\1", b"a{2,1}"] {
             if m.push(ctx, pat)? { return Err(Fail::Input); }
         }
         for pat in [b"(a*)*".as_slice(), br"\**", b"[+*]+", b"a??", b"(?:aa)", b"(?<x>a+)",
