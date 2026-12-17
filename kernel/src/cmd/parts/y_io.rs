@@ -26,18 +26,23 @@ fn copy_step(src: &KChunks, dst: &mut KBytes, meter: &mut Meter) -> Result<(), Q
     Ok(())
 }
 
+// ECMAScript trim includes BOM but excludes NEXT LINE.
+fn whitespace(cp: u32) -> bool {
+    cp == 0xfeff || (cp != 0x85 && char::from_u32(cp).is_some_and(char::is_whitespace))
+}
+
 pub(crate) struct Input {
     read: Option<VfsAccess>,
     chunks: Option<KChunks>,
     bytes: KBytes,
     start: usize,
-    line: usize,
+    cursor: usize,
     first: usize,
 }
 
 impl Input {
     pub(crate) fn new(budget: &Budget) -> Self {
-        Self { read: None, chunks: None, bytes: KBytes::new_in(budget), start: 0, line: 0, first: usize::MAX }
+        Self { read: None, chunks: None, bytes: KBytes::new_in(budget), start: 0, cursor: 0, first: usize::MAX }
     }
 
     /// After poll returns None, None here means supply Value::Null directly.
@@ -45,29 +50,30 @@ impl Input {
         if self.first >= self.bytes.len() { None } else { self.bytes.get(self.start..) }
     }
 
-    /// Save line offsets across chunks. A partial fence or a longer line is never a delimiter.
-    fn scan(&mut self, from: usize, eof: bool, front: bool) -> bool {
+    /// Keep four bytes of lookahead for a split LF, three dashes and a final LF.
+    fn scan(&mut self, eof: bool, front: bool) -> bool {
         let src = self.bytes.as_slice();
-        for (i, &byte) in src.iter().enumerate().skip(from) {
-            if front && byte == b'\n' {
-                let line = src.get(self.line..i).unwrap_or_default();
-                if line.strip_suffix(b"\r").unwrap_or(line) == b"---" {
-                    if self.line == 0 {
-                        self.start = i + 1;
-                        self.first = usize::MAX;
-                    } else if self.start != 0 {
-                        self.bytes.truncate(self.line);
-                        return true;
-                    }
-                }
-                self.line = i + 1;
-            } else if !byte.is_ascii_whitespace() {
-                self.first = self.first.min(i);
+        while let Some(rest) = src.get(self.cursor..).filter(|s| !s.is_empty()) {
+            if !eof && rest.len() < 5 { break; }
+            if front && self.start != 0 && (rest == b"\n---" || rest.starts_with(b"\n---\n")) {
+                self.bytes.truncate(self.cursor);
+                return true;
             }
-        }
-        if front && eof && self.start != 0 && src.get(self.line..) == Some(b"---") {
-            self.bytes.truncate(self.line);
-            return true;
+            if self.first == usize::MAX {
+                let (cp, len) = crate::num::next_utf8_recovery(rest);
+                if whitespace(cp) {
+                    self.cursor += len;
+                    continue;
+                }
+                if front && self.start == 0 && rest.starts_with(b"---") {
+                    self.cursor += 3;
+                    self.start = self.cursor;
+                    continue;
+                }
+                self.first = self.cursor;
+            }
+            if !front || self.start == 0 { break; }
+            self.cursor += 1;
         }
         false
     }
@@ -112,7 +118,7 @@ impl Input {
             if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
             copy_step(chunks, &mut self.bytes, meter)?;
             meter.charge((self.bytes.len() - from) as u64)?;
-            if self.scan(from, self.bytes.len() as u64 == len, front) {
+            if self.scan(self.bytes.len() as u64 == len, front) {
                 self.chunks = None;
                 return Ok(None);
             }
@@ -530,7 +536,7 @@ mod tests {
     fn edit_and_parse_failure() -> TRes {
         for (path, src, filter, expected, staged, status) in [
             ("a.yml", "v: 1\n", ".v = 2", "v: 1\n", "v: 2\n", 0),
-            ("md", "---\ntitle: hi\n---\nbody\n", ".title = \"new\"", "title: hi\n", "title: new\n", 0),
+            ("md", "---\ntitle: hi\n---\nbody\n", ".title = \"new\"", "\ntitle: hi", "title: new\n", 0),
             ("a.yml", "v: 2\n", ".v += 1", "v: 2\n", "{\n  \"v\": 3\n}\n", 0),
             ("b.yml", "v: x", ".bad[", "v: x", "discard", 5),
         ] {
@@ -543,6 +549,26 @@ mod tests {
             let frame = Probe::new(&f, &words, Some(expected.as_bytes()), staged.as_bytes())?;
             chk(run_frame(&mut f, frame, 1)?.0 == status && drain(&mut f, false).is_empty(), "edit status")?;
             content(&f, &absolute, (if status == 0 { staged } else { src }).as_bytes())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn front_matter_boundaries() -> TRes {
+        for (src, doc) in [
+            (" \t \n\u{feff}--- \nx: 1\n---\nbody", Some(" \nx: 1")),
+            ("\n\n\t---\t\nx: 1\n---", Some("\t\nx: 1")),
+            ("---x\nx: 1\n---\nbody", Some("x\nx: 1")),
+            ("--- x\n---", Some(" x")),
+            ("---\nx: 1\n---\r\nbody", None),
+            ("---\r\nx: 1\r\n---\r\nbody", None),
+            ("text\n---\nx: 1\n---", None),
+        ] {
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            f.stdin.try_append(src.as_bytes()).map_err(|_| "stdin")?;
+            let frame = Probe::new(&f, &[b"-f", b"."], doc.map(str::as_bytes), b"ok")?;
+            let exit = run_frame(&mut f, frame, 1)?.0;
+            chk(exit == i32::from(doc.is_none()), "front matter")?;
         }
         Ok(())
     }
@@ -596,8 +622,8 @@ mod tests {
     #[test]
     fn byte_limits_blank_and_split_fence() -> TRes {
         let payload = vec![b'x'; BYTE_CHUNK * 20 - 9];
-        let src = [b"---\r\n".as_slice(), &payload, b"\r\n---\r\nbody"].concat();
-        let expected = [&payload[..], b"\r\n"].concat();
+        let src = [b"---\r\n".as_slice(), &payload, b"\r\n---\nbody"].concat();
+        let expected = [b"\r\n".as_slice(), &payload, b"\r"].concat();
         for extra in [0, 1] {
             let mut f = fiber_with(0, &[("maxInputBytes", src.len() as u64 - extra)], |_| Ok(()))?;
             f.stdin.try_append(&src).map_err(|_| "stdin")?;
@@ -609,7 +635,7 @@ mod tests {
                 chk(exit == 126 && limit.as_deref() == Some("maxInputBytes"), "over input cap")?;
             }
         }
-        for (words, src) in [("-n . missing", "ignored"), (". -", "  \n"), ("-f .", "---\n \n---")] {
+        for (words, src) in [("-n . missing", "ignored"), (". -", "  \n"), (". -", "\u{feff}"), ("-f .", "---\n \n---")] {
             let mut f = fiber_with(0, &[], |_| Ok(()))?;
             f.stdin.try_append(src.as_bytes()).map_err(|_| "stdin")?;
             let words: Vec<_> = words.split(' ').map(str::as_bytes).collect();
