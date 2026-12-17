@@ -1,0 +1,36 @@
+{
+  "id": "l9c-s5/08-du-labels",
+  "title": "display paths join the operand as typed",
+  "tags": [
+    "l9c-s5",
+    "du"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "123456",
+    "/home/user/e.txt": "",
+    "/home/user/d/f.txt": "123",
+    "/home/user/d/sub/g.txt": "1234",
+    "/home/user/d/sub/deep/h.txt": "12345"
+  },
+  "steps": [
+    {
+      "script": "du /home/user/d"
+    },
+    {
+      "script": "du ./d"
+    },
+    {
+      "script": "du d/"
+    },
+    {
+      "script": "du d/sub/.."
+    },
+    {
+      "script": "du ../user/d"
+    },
+    {
+      "script": "du d/."
+    }
+  ]
+}
