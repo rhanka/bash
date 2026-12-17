@@ -629,20 +629,49 @@ mod tests {
         write(v, b"/src/.gitignore", if ignore { b"*.tmp\n*.js\n!a.js\n" } else { b"*.tmp\n" })
     }
 
+    fn review_tree(v: &Vfs, links: bool) -> Check {
+        for path in [b"/src/sub".as_slice(), b"/src/.hdir"] {
+            v.op(Op::Mkdir { path, recursive: true, mode: None }).map_err(|_| "directory")?;
+        }
+        for name in ["a.js", "z.ts", "sub/t.js", "sub/u.js", "sub.js", "sub-1", "x.js", "y.js",
+                     "𝄞", "Ｘ", ".hdir/secret"] {
+            let path = String::from("/src/") + name;
+            write(v, path.as_bytes(), b"foo\n")?;
+        }
+        write(v, b"/src/.gitignore", b"x.js\n!y.js\n")?;
+        write(v, b"/src/.ignore", b"!x.js\ny.js\n")?;
+        write(v, b"/src/.hdir/.gitignore", b"secret\n")?;
+        if links {
+            for (source, target) in [("sub", "/src/linkd"), ("a.js", "/src/linkf"), ("missing", "/src/bad")] {
+                v.op(Op::Symlink { source: source.as_bytes(), target: target.as_bytes() }).map_err(|_| "link")?;
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn recorded_files_and_ignores() -> Check {
-        // The shell expands *.js before dispatch. The last probe creates its link first.
+        // Supply expanded operands and persist each script's links for subsequent probes.
         let files = include_str!("../../../../test/cases/l16d-s3/05-files.snap.json");
         let ignore = include_str!("../../../../test/cases/l16d-s3/06-ignore.snap.json");
-        for (snap, scripts, second) in [
-            (files, &["", "--hidden", "-u", "-uu", "-uuu", "-d 1", "--sort path", "-0 sub", "a.js", "miss"][..], false),
-            (ignore, &["", "-g *.js", "--no-ignore", "--hidden --no-ignore", "-g sub/**", "-L"][..], true),
+        let review = include_str!("../../../../test/cases/l16d-s3/16-review.snap.json");
+        for (snap, scripts) in [
+            (files, &["", "--hidden", "-u", "-uu", "-uuu", "-d 1", "--sort path", "-0 sub", "a.js", "miss"][..]),
+            (ignore, &["", "-g *.js", "--no-ignore", "--hidden --no-ignore", "-g sub/**", "-L"][..]),
+            (review, &["z.ts a.js", "sub sub", "sub .", "", "--sort path", "--sort none",
+                "--sort none z.ts a.js", "x.js y.js", "--hidden -u", "--hidden -uu",
+                "--hidden --unrestricted", "--hidden -s -u", "-u --hidden", "--hidden --no-ignore",
+                "linkd", "linkf", "bad", "-L linkd linkf", "-L"][..]),
         ] {
             let mut outputs = snap.lines().filter_map(|s| s.trim().strip_prefix("\"stdout\": \""));
+            let mut links = false;
             for &args in scripts {
                 let raw = outputs.next().and_then(|s| s.strip_suffix('"')).ok_or("snapshot")?;
                 let expected = raw.replace("\\n", "\n").replace("\\u0000", "\0");
-                let f = probe(args, &[], |v| fixture(v, second, args == "-L"), false)?;
+                links |= matches!(args, "linkd" | "-L");
+                let f = probe(args, &[], |v| {
+                    if snap == review { review_tree(v, links) } else { fixture(v, snap == ignore, links) }
+                }, false)?;
                 finish(f, expected.as_bytes())?;
             }
             if outputs.next().is_some() { return Err("missing probe"); }

@@ -10,10 +10,10 @@ import { loadCases, validateSnapshot } from "../../harness/parity/validate.mjs";
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const casesDir = path("../cases/l16d-s3");
 
-test("L16d S3 pins all 16 native walk probes and their file changes", () => {
+test("L16d S3 pins all 35 native walk probes and their file changes", () => {
   const { cases, invalid } = loadCases(casesDir);
   assert.deepEqual(invalid, []);
-  assert.deepEqual(cases.map(({ id }) => id), ["l16d-s3/05-files", "l16d-s3/06-ignore"]);
+  assert.deepEqual(cases.map(({ id }) => id), ["l16d-s3/05-files", "l16d-s3/06-ignore", "l16d-s3/16-review"]);
   for (const entry of cases) {
     const file = join(casesDir, entry.snapRel + ".snap.json");
     const snap = validateSnapshot(JSON.parse(readFileSync(file, "utf8")), file);
@@ -21,10 +21,15 @@ test("L16d S3 pins all 16 native walk probes and their file changes", () => {
     assert.equal(snap.caseHash, entry.hash);
     assert.deepEqual(snap.engine, { name: "just-bash", version: "3.6.0" });
     assert.equal(snap.status, "recorded");
-    const files = entry.name === "05-files";
-    assert.equal(snap.steps.length, files ? 10 : 6);
+    const counts = { "05-files": 10, "06-ignore": 6, "16-review": 19 };
+    assert.equal(snap.steps.length, counts[entry.name]);
     assert.equal(snap.steps.length, entry.obj.steps.length);
-    assert.deepEqual(snap.fs, files ? {} : { "/src/link": { kind: "symlink", target: "sub" } });
+    const link = (target) => ({ kind: "symlink", target });
+    assert.deepEqual(snap.fs, {
+      "05-files": {},
+      "06-ignore": { "/src/link": link("sub") },
+      "16-review": { "/src/bad": link("missing"), "/src/linkd": link("sub"), "/src/linkf": link("a.js") },
+    }[entry.name]);
     for (const { stdout, ...step } of snap.steps) {
       const exitCode = stdout.length ? 0 : 1;
       assert.deepEqual(step, { exitCode, stderr: "", env: { "?": String(exitCode) } });
