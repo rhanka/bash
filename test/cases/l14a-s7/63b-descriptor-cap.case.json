@@ -1,0 +1,17 @@
+{
+  "cwd": "/w",
+  "engine": { "executionLimits": { "maxFileDescriptors": 2 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": {
+    "/w/b": "x,y\nend",
+    "/w/c": "c1\nc2\n",
+    "/w/d": "d1\nd2\n"
+  },
+  "id": "l14a-s7/63b-descriptor-cap",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print (getline v < \"b\"), v; print (getline v < \"c\"), v; print (getline v < \"d\"), v; print (getline v < \"b\"), v }'; echo follow"
+    }
+  ],
+  "title": "repeated file getline against the descriptor cap"
+}
