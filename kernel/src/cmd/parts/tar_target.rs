@@ -73,9 +73,11 @@ impl Target {
         let mut depth = 0u64;
         for part in name.split(|&b| b == b'/') {
             match part {
-                b"" | b"." => continue,
+                b"" => continue,
                 b".." => return Err(Code::Invalid.into()),
+                // Count dots for --strip before normalizing the remaining path.
                 _ if strip > 0 => { strip -= 1; continue; }
+                b"." => continue,
                 _ => {}
             }
             depth += 1;
@@ -172,6 +174,7 @@ impl Target {
                 (false, Kind::File) => {}
                 (false, _) => return Err(Code::IsDirectory.into()),
             }
+            // Identity and length cannot detect same-size in-place edits between blocks.
             if let Some(ino) = self.inode {
                 if s.ino != ino || s.size != self.offset as u64 {
                     return Err(Code::Busy.into());
@@ -332,8 +335,34 @@ mod tests {
             chk(Target::new(&mut ctx, b"/", name, 0, 0, false).is_err(), "virtual namespace")?;
         }
         chk(matches!(Target::new(&mut ctx, b"/", b"d/", 1, b'5', false), Ok(None)), "strip all")?;
-        let t = Target::new(&mut ctx, b"/", b"./d//./n/i", 1, 0, false);
-        chk(matches!(t, Ok(Some(p)) if p.relative() == b"n/i" && p.path.as_slice() == b"/n/i"), "strip one")
+        chk(matches!(Target::new(&mut ctx, b"/", b"./x", 2, 0, false), Ok(None)), "strip dot and file")?;
+        chk(matches!(Target::new(&mut ctx, b"/", b"./../x", 2, 0, false),
+            Err(Error::Refused(Code::Invalid))), "stripped parent")?;
+        chk(matches!(Target::new(&mut ctx, b"/", b"./dev/null", 1, 0, false),
+            Err(Error::Refused(Code::Permission))), "virtual path after strip")
+    }
+
+    #[test]
+    fn strip_counts_dots_but_not_empty_components() -> TRes {
+        for (name, strip, expected) in [
+            ("./x", 1, "/o/x"),
+            ("./d/n/i", 1, "/o/d/n/i"),
+            ("d/./f", 2, "/o/f"),
+            ("./d//./n/i", 1, "/o/d/n/i"),
+            ("./d//./n/i", 2, "/o/n/i"),
+            ("d//n/i", 2, "/o/i"),
+            ("./d//./n/i", 0, "/o/d/n/i"),
+        ] {
+            let mut f = fiber_with(0, &[], setup)?;
+            let mut ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+            let t = Target::new(&mut ctx, b"/o", name.as_bytes(), strip, 0, false)
+                .map_err(|_| "member refused")?.ok_or(name)?;
+            chk(expected.as_bytes().strip_prefix(b"/o/") == Some(t.relative()), name)?;
+            let (exit, ..) = run_frame(&mut f, Write(t, b"X", None, None), 1)?;
+            chk(exit == 0, "extraction status")?;
+            contents(&f.shell.root, expected.as_bytes(), b"X")?;
+        }
+        Ok(())
     }
 
     #[test]
