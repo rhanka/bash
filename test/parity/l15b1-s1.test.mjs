@@ -15,9 +15,9 @@ const registered = existsSync(path("../../kernel/src/cmd/yq.rs"));
 const mixed = ["y_xt", "y_ic"].every((group) =>
   existsSync(path(`../../kernel/src/cmd/parts/${group}.rs`)));
 
-test("Y1 has both recorded case groups", () => {
+test("Y1 has all recorded case groups", () => {
   assert.deepEqual(invalid, []);
-  assert.deepEqual(cases.map((entry) => entry.name), ["01-formats", "02-auto"]);
+  assert.deepEqual(cases.map((entry) => entry.name), ["01-formats", "02-auto", "03-options"]);
 });
 
 for (const entry of cases) {

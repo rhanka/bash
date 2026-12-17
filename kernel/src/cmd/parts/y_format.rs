@@ -133,7 +133,6 @@ pub(crate) struct Scanner {
     help_at: usize,
     arg: usize,
     short: usize,
-    positional: bool,
     filter: Option<Loc>,
     file: Option<Loc>,
     input: Option<Format>,
@@ -194,28 +193,43 @@ impl Scanner {
         true
     }
 
-    fn value<'a>(&mut self, word: &'a [u8], key: &[u8], loc: Loc, args: &'a [KBytes]) -> Option<Scan<'a>> {
-        let raw = args.get(loc.0).and_then(|arg| arg.get(loc.1..)).unwrap_or(b"undefined");
+    fn unrecognized(word: &[u8]) -> Scan<'_> {
+        Scan::Error(1, [b"yq: unrecognized option '", word, b"'\n"])
+    }
+
+    fn value<'a>(&mut self, index: usize, word: &'a [u8], args: &'a [KBytes]) -> Option<Scan<'a>> {
+        // Bound the search by the longest key. Only formats and indent can consume another word.
+        let eq = word.iter().take(b"--xml-attribute-prefix=".len()).position(|&b| b == b'=');
+        let key = eq.and_then(|n| word.get(..n)).unwrap_or(word);
+        let loc = eq.map_or((self.arg, 0), |n| (index, n + 1));
         match key {
-            b"p" | b"--input-format" => match Format::parse(raw) {
-                Some(format) => self.input = Some(format),
-                None => return Some(Scan::Error(1, [b"yq: invalid option -- 'p ", raw, b"'\n"])),
-            },
-            b"o" | b"--output-format" => match Format::parse(raw) {
-                Some(format) => self.output = format,
-                None => return Some(Scan::Error(1, [b"yq: invalid option -- 'o ", raw, b"'\n"])),
-            },
-            b"I" | b"--indent" => self.digits = Some((loc, 0)),
-            b"--xml-attribute-prefix" => self.prefix = Some(loc),
-            b"--xml-content-name" => self.content = Some(loc),
-            b"--csv-delimiter" => self.delimiter = Some(loc),
-            _ => return Some(Scan::Error(1, [b"yq: unrecognized option '", word, b"'\n"])),
+            b"-p" | b"--input-format" | b"-o" | b"--output-format" => {
+                let raw = args.get(loc.0).and_then(|arg| arg.get(loc.1..)).unwrap_or(b"undefined");
+                let Some(format) = Format::parse(raw) else {
+                    let prefix: &[u8] = match word {
+                        b"-p" => b"yq: invalid option -- 'p ",
+                        b"-o" => b"yq: invalid option -- 'o ",
+                        b"--input-format" => b"yq: unrecognized option '--input-format ",
+                        b"--output-format" => b"yq: unrecognized option '--output-format ",
+                        _ => return Some(Self::unrecognized(word)),
+                    };
+                    return Some(Scan::Error(1, [prefix, raw, b"'\n"]));
+                };
+                if matches!(key, b"-p" | b"--input-format") { self.input = Some(format); }
+                else { self.output = format; }
+            }
+            b"-I" | b"--indent" => self.digits = Some((loc, 0)),
+            b"--xml-attribute-prefix" if eq.is_some() => self.prefix = Some(loc),
+            b"--xml-content-name" if eq.is_some() => self.content = Some(loc),
+            b"--csv-delimiter" if eq.is_some() => self.delimiter = Some(loc),
+            _ => return Some(Self::unrecognized(word)),
         }
+        if eq.is_none() { self.arg += 1; }
         None
     }
 
     fn indent_step<'a>(&mut self, args: &'a [KBytes], loc: Loc, pos: usize) -> Option<Scan<'a>> {
-        let raw = args.get(loc.0).and_then(|arg| arg.get(loc.1..)).unwrap_or(b"undefined");
+        let raw = support::slice_loc(args, Some(loc));
         let invalid = || Scan::Error(2, [b"yq: invalid indent '", raw, b"' (expected integer 0..32)\n"]);
         let tail = raw.get(pos..).unwrap_or_default();
         // Only two significant digits can fit. Leave those for the final chunk.
@@ -255,46 +269,30 @@ impl Scanner {
             let index = self.arg;
             let Some(word) = args.get(index).map(KBytes::as_slice) else { break };
             self.arg += 1;
-            if self.positional || word == b"-" || !word.starts_with(b"-") {
+            if word == b"-" || !word.starts_with(b"-") {
                 if self.filter.is_none() {
                     self.filter = Some((index, 0));
                 } else if self.file.is_none() {
                     self.file = Some((index, 0));
                 }
-            } else if word == b"--" {
-                self.positional = true;
-            } else if word.starts_with(b"--") {
+            } else if word.starts_with(b"--") || matches!(word, b"-p" | b"-o" | b"-I") {
                 if self.switch(word) { continue; }
-                // Bound the search by the longest key, including the two dashes.
-                let eq = word.iter().take(b"--xml-attribute-prefix=".len()).position(|&b| b == b'=');
-                let key = eq.and_then(|n| word.get(..n)).unwrap_or(word);
-                let loc = self.value_loc(index, eq.map(|n| n + 1));
-                if let Some(error) = self.value(word, key, loc, args) { return Ok(error); }
-            } else if let Some(error) = self.bundle(index, word, args) {
+                if let Some(error) = self.value(index, word, args) { return Ok(error); }
+            } else if let Some(error) = self.bundle(index, word) {
                 return Ok(error);
             }
         }
         Ok(self.finish(args))
     }
 
-    fn value_loc(&mut self, index: usize, attached: Option<usize>) -> Loc {
-        if let Some(offset) = attached { return (index, offset); }
-        let loc = (self.arg, 0);
-        self.arg = self.arg.saturating_add(1);
-        loc
-    }
-
-    fn bundle<'a>(&mut self, index: usize, word: &'a [u8], args: &'a [KBytes]) -> Option<Scan<'a>> {
+    fn bundle<'a>(&mut self, index: usize, word: &'a [u8]) -> Option<Scan<'a>> {
         let start = self.short.max(1);
         self.short = 0;
         let end = start.saturating_add(BYTE_CHUNK).min(word.len());
         for i in start..end {
             let key = word.get(i..i + 1)?;
             if self.switch(key) { continue; }
-            if matches!(key, b"p" | b"o" | b"I") {
-                let loc = self.value_loc(index, (i + 1 < word.len()).then_some(i + 1));
-                return self.value(word, key, loc, args);
-            }
+            if key == b"-" { return Some(Self::unrecognized(b"--")); }
             let rest = word.get(i..i.saturating_add(4).min(word.len()))?;
             let opt = rest.get(..support::utf8::next_char_len(rest))?;
             return Some(Scan::Error(1, [b"yq: invalid option -- '", opt, b"'\n"]));
@@ -369,9 +367,9 @@ mod tests {
         let mut meter = meter(&budget);
         let inputs = steps(case, &mut values, &mut meter)?;
         let expected = steps(snapshot, &mut values, &mut meter)?;
-        if inputs.len() != formats.len() || inputs.len() != expected.len() { return Err("step count"); }
-        for (i, ((step, snap), &format)) in inputs.into_iter().zip(expected).zip(formats).enumerate() {
-            // The only quoted word in these two cases is '[1,2]'.
+        if inputs.len() != expected.len() || (!formats.is_empty() && inputs.len() != formats.len()) { return Err("step count"); }
+        for (i, (step, snap)) in inputs.into_iter().zip(expected).enumerate() {
+            // Quoted fixture arguments contain no spaces.
             let script = text(&mut values, step, b"script")?.strip_prefix(b"yq ").ok_or("command")?;
             let words: Vec<_> = script.split(|&b| b == b' ').map(|w| {
                 w.strip_prefix(b"'").and_then(|s| s.strip_suffix(b"'")).unwrap_or(w)
@@ -384,9 +382,9 @@ mod tests {
                         return Err("usage diagnostic");
                     }
                 }
-                Scan::Help if i == 0 && text(&mut values, snap, b"stdout")?.starts_with(b"yq - ") => {}
+                Scan::Help if formats.len() == 9 && i == 0 && text(&mut values, snap, b"stdout")?.starts_with(b"yq - ") => {}
                 Scan::Ready(o) => {
-                    if o.input != format || o.indent != 2 || o.xml_attribute_prefix != b"+@"
+                    if formats.get(i) != Some(&o.input) || o.indent != 2 || o.xml_attribute_prefix != b"+@"
                         || o.xml_content_name != b"+content" || !o.csv_header || o.csv_delimiter.is_some() {
                         return Err("inference or defaults");
                     }
@@ -418,6 +416,12 @@ mod tests {
         replay(include_bytes!("../../../../test/cases/l15b1-s1/02-auto.case.json"),
             include_bytes!("../../../../test/cases/l15b1-s1/02-auto.snap.json"),
             &[Json, Csv, Ini, Toml, Xml, Csv, Yaml])
+    }
+
+    #[test]
+    fn recorded_usage_errors() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s1/03-options.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s1/03-options.snap.json"), &[])
     }
 
     #[test]
@@ -467,13 +471,13 @@ mod tests {
         let b = budget()?;
         let mut cluster = vec![b'-'];
         cluster.extend(vec![b'r'; BYTE_CHUNK * 3]);
-        cluster.extend_from_slice(b"jI");
+        cluster.push(b'j');
         let mut digits = vec![b'0'; BYTE_CHUNK * 2];
         digits.extend_from_slice(b"32");
-        let args = argv(&[&cluster, &digits], &b)?;
+        let args = argv(&[&cluster, b"-I", &digits], &b)?;
         let mut limits = Resolved::of_profile(0);
-        // One help check, four short-option chunks and three indent chunks.
-        limits.set("maxWorkUnits", 8);
+        // One help check, four switch chunks, standalone -I and three indent chunks.
+        limits.set("maxWorkUnits", 9);
         let mut m = Meter::new(Caps::of_limits(&limits), &b);
         let mut scanner = Scanner::default();
         if !matches!(scanner.poll(&args, &mut m, || true), Ok(Scan::Yield)) { return Err("zero fuel"); }
