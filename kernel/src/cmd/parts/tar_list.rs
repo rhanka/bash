@@ -233,3 +233,114 @@ impl Member {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::LimitId;
+    use crate::util::bytes_in;
+
+    type Check<T = ()> = Result<T, &'static str>;
+
+    fn budget() -> Check<Budget> {
+        Budget::root(LimitId(42), 65536).map_err(|_| "budget")
+    }
+
+    fn add(a: &mut KBytes, kind: u8, name: &[u8], data: &[u8]) -> Check {
+        let b = a.budget();
+        let h = Header {
+            name: bytes_in(name, b).map_err(|_| "name")?, kind, size: data.len() as u64,
+            mode: 0o751, mtime: 946684800, link: KBytes::new_in(b),
+        };
+        let block = wire::emit(&h).map_err(|_| "header")?;
+        a.try_extend_from_slice(&block).map_err(|_| "block")?;
+        a.try_extend_from_slice(data).map_err(|_| "body")?;
+        a.try_resize(a.len() + wire::padding(h.size), 0).map_err(|_| "pad")
+    }
+
+    fn finish(a: &mut KBytes) -> Check {
+        a.try_extend_from_slice(&END).map_err(|_| "end")
+    }
+
+    fn read(a: &KBytes, opts: &Options, extract: bool, out: &mut KBytes) -> Check {
+        let mut reader = Reader::new(Cursor::new(a.budget(), a.len() as u64, 4096, 16));
+        for _ in 0..16384 {
+            let mut fuel = 1;
+            let step = reader.next(a, opts, &mut fuel).map_err(|_| "read")?;
+            if fuel != 0 { return Err("uncharged poll"); }
+            match step {
+                Step::Yield => continue,
+                Step::End(n) => return if n + END.len() == a.len() { Ok(()) } else { Err("end offset") },
+                Step::Member(m) if extract => {
+                    let data = a.get(m.data).ok_or("range")?;
+                    out.try_extend_from_slice(data).map_err(|_| "extract")?;
+                }
+                Step::Member(m) => {
+                    let line = m.listing(opts.verbose, 8192).map_err(|_| "format")?;
+                    out.try_extend_from_slice(&line).map_err(|_| "list")?;
+                }
+            }
+        }
+        Err("no progress")
+    }
+
+    #[test]
+    fn oracle_39_tar_read() -> Check {
+        let b = budget()?;
+        let mut a = KBytes::new_in(&b);
+        add(&mut a, b'5', b"d/", b"")?;
+        add(&mut a, b'0', b"d/f", b"read")?;
+        finish(&mut a)?;
+        let mut selected = Options::new(&b, 2);
+        selected.names.try_push(bytes_in(b"d/f", &b).map_err(|_| "path")?).map_err(|_| "select")?;
+        let mut out = KBytes::new_in(&b);
+        let snap = include_str!("../../../../test/cases/l16a1-s20/39-tar-read.snap.json");
+        let mut steps = snap.split("\"stdout\": \"").skip(1);
+        for first in [true, false] {
+            out.clear();
+            if first {
+                read(&a, &selected, true, &mut out)?;
+                read(&a, &Options::new(&b, 2), false, &mut out)?;
+            } else {
+                read(&a, &selected, false, &mut out)?;
+            }
+            let expected = steps.next().and_then(|s| s.split_once('"')).ok_or("stdout")?.0;
+            if !out.split(|&c| c == b'\n').eq(expected.split("\\n").map(str::as_bytes)) {
+                return Err("39-tar-read stdout");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stripped_selection_and_verbose_listing() -> Check {
+        let b = budget()?;
+        let mut a = KBytes::new_in(&b);
+        add(&mut a, b'5', b"d/", b"")?;
+        add(&mut a, b'5', b"d/n/", b"")?;
+        add(&mut a, b'0', b"d//n//f", b"read")?;
+        add(&mut a, b'0', b"d/n/g", b"g")?;
+        finish(&mut a)?;
+        let mut opts = Options::new(&b, 8);
+        opts.strip = 1;
+        opts.verbose = true;
+        opts.names.try_push(bytes_in(b"n", &b).map_err(|_| "name")?).map_err(|_| "include")?;
+        opts.excludes.try_push(bytes_in(b"g", &b).map_err(|_| "g")?).map_err(|_| "exclude")?;
+        let mut out = KBytes::new_in(&b);
+        read(&a, &opts, false, &mut out)?;
+        if out.as_slice() != b"drwxr-x--x 0/0               0 Jan  1 00:00 n\n-rwxr-x--x 0/0               4 Jan  1 00:00 n/f\n" {
+            return Err("verbose lines");
+        }
+        opts.names.clear();
+        opts.wildcards = true;
+        opts.names.try_push(bytes_in(b"*f", &b).map_err(|_| "pattern")?).map_err(|_| "glob")?;
+        out.clear();
+        read(&a, &opts, true, &mut out)?;
+        if out.as_slice() != b"read" { return Err("wildcard"); }
+        opts.strip = u64::MAX;
+        out.clear();
+        read(&a, &opts, false, &mut out)?;
+        if !out.is_empty() { return Err("overstrip"); }
+        Ok(())
+    }
+}
