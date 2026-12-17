@@ -176,3 +176,136 @@ impl FileOutput {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::gz_options::Dialect;
+    use crate::base64::{decode, Base64DecodeMode, Base64Limits};
+    use crate::cmd::diff::input::tests::{chk, fiber_with, run_frame, wf, TRes};
+    use crate::cmd::{dyn_frame, CmdFrame};
+    use crate::fiber::{CancelReason, Fiber, HostReq, Opts, Status, Step};
+    use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, Ok_, Op};
+    use crate::mem::{KBox, KVec};
+    use crate::shell::G_HOST_FS;
+    use crate::util::bytes_in;
+
+    // Supply already coded bytes at the boundary where A5 will hand off.
+    struct Probe {
+        opts: Options,
+        args: KVec<KBytes>,
+        file: FileOutput,
+        data: KBytes,
+    }
+
+    impl CmdFrame for Probe {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            if let Some(poll) = self.opts.poll(ctx, &self.args)? { return Ok(poll); }
+            let src = self.opts.operands.first().and_then(|&i| self.args.get(i)).ok_or(Fail::Output)?;
+            if let Some(poll) = self.file.prepare(ctx, &self.opts, &self.args, src)? { return Ok(poll); }
+            if self.opts.list {
+                let name = FileOutput::list_name(src, self.opts.suffix(&self.args));
+                let n = self.data.len();
+                let last = self.data.get(n.saturating_sub(4)..).ok_or(Fail::Input)?;
+                let size = u32::from_le_bytes(last.try_into().map_err(|_| Fail::Input)?);
+                let done = self.file.report.list(ctx, true, name, n as u64, u64::from(size))?;
+                return Ok(if done { CmdPoll::Done(0) } else { CmdPoll::Yield });
+            }
+            self.file.commit(ctx, &self.opts, src, &self.data, outcome)
+        }
+    }
+
+    fn probe(f: &Fiber, command: &str, result: &[u8]) -> Result<Probe, String> {
+        let mut words = command.split_ascii_whitespace();
+        let dialect = match words.next() {
+            Some("gzip") => Dialect::Gzip,
+            Some("gunzip") => Dialect::Gunzip,
+            Some("zcat") => Dialect::Zcat,
+            _ => return Err("command".into()),
+        };
+        let budget = f.live_budget();
+        let mut args = KVec::new_in(budget);
+        for arg in words {
+            args.try_push(bytes_in(arg.as_bytes(), budget).map_err(|_| "arg")?).map_err(|_| "argv")?;
+        }
+        Ok(Probe {
+            opts: Options::new(dialect, budget), args, file: FileOutput::new(budget),
+            data: bytes_in(result, budget).map_err(|_| "data")?,
+        })
+    }
+
+    fn run(f: &Fiber, command: &str, result: &[u8], status: i32, stderr: &[u8]) -> TRes {
+        let mut child = Fiber::spawn(f.shell.clone(), None, &Opts { script: b"exit $?", ..Opts::default() })
+            .map_err(|_| "spawn")?;
+        let frame = probe(&child, command, result)?;
+        let (exit, state, _, _) = run_frame(&mut child, frame, 1)?;
+        let mut err = Vec::new();
+        child.drain_output(true, 65536, |p| err.extend_from_slice(p));
+        chk(exit == status && state == Status::Completed && err == stderr, command)
+    }
+
+    fn file(f: &Fiber, path: &[u8], want: Option<&[u8]>) -> TRes {
+        let root = &f.shell.root;
+        match (root.op(Op::ReadFile { path, offset: 0, len: 65536 }), want) {
+            (Ok(Ok_::Data(got)), Some(bytes)) if got.as_slice() == bytes => Ok(()),
+            (Err(Code::NotFound), None) => Ok(()),
+            _ => Err(String::from_utf8_lossy(path).into_owned()),
+        }
+    }
+
+    #[test]
+    fn case_38_files() -> TRes {
+        const SNAP: &str = include_str!("../../../../test/cases/l16a1-s19/38-files.snap.json");
+        const ABC: &str = include_str!("../../../../test/cases/l16a1-s2/11-lengths.snap.json");
+        let f = fiber_with(0, &[], |v| { wf(v, b"/a", b"abc")?; wf(v, b"/b", b"bbb") })?;
+        let member = |text: &str, marker: &str| -> Result<KBytes, String> {
+            let encoded = text.split_once(marker).ok_or("marker")?.1
+                .split(['"', '\\']).next().ok_or("base64")?;
+            let limits = Base64Limits { max_string_length: 64, max_output_size: 64, max_array_elements: 64 };
+            decode(encoded.as_bytes(), Base64DecodeMode::Strict, limits, f.live_budget(), &mut |_| Ok(()))
+                .map_err(|_| "member".into())
+        };
+        let stdout = |i| -> Result<String, String> {
+            SNAP.split("\"stdout\": \"").nth(i).and_then(|t| t.split_once('"'))
+                .map(|(s, _)| s.replace("\\n", "\n")).ok_or_else(|| "stdout".into())
+        };
+        let mut listing = Vec::new();
+        let mut ls = || -> TRes {
+            let mut child = Fiber::spawn(f.shell.clone(), None, &Opts { script: b"ls", ..Opts::default() })
+                .map_err(|_| "spawn")?;
+            loop {
+                match child.run(1) {
+                    Step::OutOfFuel => continue,
+                    Step::Done(r) if r.exit == 0 => break,
+                    _ => return Err("ls".into()),
+                }
+            }
+            child.drain_output(false, 1024, |p| listing.extend_from_slice(p));
+            Ok(())
+        };
+        let a = member(ABC, "\"stdout\": \"")?;
+        let b = member(SNAP, "\"base64\": \"")?;
+        run(&f, "gzip a", &a, 0, b"")?;
+        file(&f, b"/a", None)?;
+        file(&f, b"/a.gz", Some(&a))?;
+        ls()?;
+        run(&f, "gunzip a.gz", b"abc", 0, b"")?;
+        file(&f, b"/a", Some(b"abc"))?;
+        file(&f, b"/a.gz", None)?;
+        ls()?;
+        chk(listing == stdout(1)?.as_bytes(), "ls after each replacement")?;
+        run(&f, "gzip -k b", &b, 0, b"")?;
+        file(&f, b"/b.gz", Some(&b))?;
+        run(&f, "gzip -fk b", &b, 0, b"")?;
+        let mut child = Fiber::spawn(f.shell.clone(), None, &Opts { script: b"exit $?", ..Opts::default() })
+            .map_err(|_| "spawn")?;
+        let frame = probe(&child, "gzip -l b.gz", &b)?;
+        chk(run_frame(&mut child, frame, 1)?.0 == 0, "gzip -l")?;
+        let mut list = Vec::new();
+        child.drain_output(false, 1024, |p| list.extend_from_slice(p));
+        chk(list == stdout(2)?.as_bytes(), "list report")?;
+        file(&f, b"/b", Some(b"bbb"))?;
+        file(&f, b"/b.gz", Some(&b))?;
+        chk(matches!(f.shell.root.op(Op::Stat(b"/b.gz")), Ok(Ok_::Info(s)) if s.mode == 0o644), "mode")
+    }
+}
