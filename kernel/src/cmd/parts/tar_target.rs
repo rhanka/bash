@@ -324,7 +324,7 @@ mod tests {
         {
             for strip in [0, 1, 9] {
                 chk(matches!(Target::new(&mut ctx, b"/", name, strip, 0, false),
-                    Err(Error::Refused(Code::Invalid))), "unsafe member")?;
+                    Err(Error::Refused(Code::Invalid))), "escaping member")?;
             }
         }
         for flag in b"123467x" {
