@@ -53,25 +53,35 @@ shipped core must stay byte-identical (0 B raw and gzip-9).
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Worktree `tmp/l15a1-s5b`, branch `feat/l15a1-s5b`, shared cargo target symlinked, lane clone.
   - [x] Baseline core raw and gzip-9 measured, R4 counted (3,593 sites).
-- [ ] **Lot 1 — Comparison tokens and the comparison level**
-  - [ ] Split `Tok::Op` into the six comparison tokens; lex `==`, `!=`, `<`, `<=`, `>`, `>=`.
-  - [ ] Parse one comparison per level (nonassoc), so `1<2<3` reports `Unexpected token LT at
+- [x] **Lot 1 — Comparison tokens and the comparison level**
+  - [x] Split `Tok::Op` into the six comparison tokens; lex `==`, `!=`, `<`, `<=`, `>`, `>=`.
+  - [x] Parse one comparison per level (nonassoc), so `1<2<3` reports `Unexpected token LT at
         position 3` as the reference does.
-  - [ ] Evaluate `==`/`!=` through the metered structural equality and the ordering with the
+  - [x] Evaluate `==`/`!=` through the metered structural equality and the ordering with the
         reference rules (numbers by binary64, strings by UTF-16, other pairs equal).
-- [ ] **Lot 2 — Boolean policy and conditionals**
-  - [ ] `//` keeps the truthy left results and runs the fallback only when there are none.
-  - [ ] `and`/`or` short-circuit per left result and emit booleans; `not` negates truthiness.
-  - [ ] `if`/`elif`/`else`/`end` with the omitted-else input rule and one branch run per condition
+- [x] **Lot 2 — Boolean policy and conditionals**
+  - [x] `//` keeps the truthy left results and runs the fallback only when there are none.
+  - [x] `and`/`or` short-circuit per left result and emit booleans; `not` negates truthiness.
+  - [x] `if`/`elif`/`else`/`end` with the omitted-else input rule and one branch run per condition
         result.
-- [ ] **Lot 3 — Errors and optional evaluation**
-  - [ ] `error` (arity 0 and 1) with the first-result argument and the empty-stream payload.
-  - [ ] Unknown calls raise `Unknown function: <name>` at evaluation.
-  - [ ] `try F catch C` and `F?` roll back every result of `F`, keep fatal limits uncatchable, and
+- [x] **Lot 3 — Errors and optional evaluation**
+  - [x] `error` (arity 0 and 1) with the first-result argument and the empty-stream payload.
+  - [x] Unknown calls raise `Unknown function: <name>` at evaluation.
+  - [x] `try F catch C` and `F?` roll back every result of `F`, keep fatal limits uncatchable, and
         run the catch on the payload.
-- [ ] **Lot 4 — Proof and gates**
-  - [ ] Replay cases 16a–18b natively against the recorded snapshots plus direct tests.
-  - [ ] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
+- [x] **Lot 4 — Proof and gates**
+  - [x] Replay cases 16a–18b natively against the recorded snapshots plus direct tests.
+  - [x] Lot gate: `cargo test -p sentropic-bash-kernel --lib` (with and without `test-commands`),
         `node tools/build.mjs`, `node --test` on the five named files; core delta 0 B.
-- [ ] **Lot N — Final validation**
-  - [ ] `tmp/REPORT.md`, bundle `tmp/lane.bundle`, lane clone removed.
+- [x] **Lot 5 — Review round r1 (CHANGES-REQUIRED, B1–B9)**
+  - [x] B1/B2: `try` and `catch` each take one prefix term, so a nested body binds its own catch.
+  - [x] B3: `not` is a bare term and refuses an argument list (`not(...)`).
+  - [x] B4: `f()` is a call with no argument, and `()` stays an empty group.
+  - [x] B5: core `empty` ignores its arguments and answers nothing.
+  - [x] B6: ordered comparison of non-finite numbers follows the sign of their difference.
+  - [x] B7: `error(empty)` raises a null payload with an empty diagnostic detail.
+  - [x] B8: an `if` section and a chained comparison name the keyword or closer they want.
+  - [x] B9: a sign before an `if` group negates the term the group answers.
+  - [x] Cases `20a`–`20i` recorded by running the oracle adapter and replayed natively.
+- [x] **Lot N — Final validation**
+  - [x] `tmp/REPORT.md`, bundle `tmp/lane.bundle`, lane clone removed.
