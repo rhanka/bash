@@ -11,9 +11,9 @@ const snapshotsDir = fileURLToPath(new URL("../cases/l15b1-s4", import.meta.url)
 const { cases, invalid } = loadCases(snapshotsDir);
 const registered = existsSync(new URL("../../kernel/src/cmd/yq.rs", import.meta.url));
 
-test("Y4 covers both rendering cases", () => {
+test("Y4 covers rendering, styles and regression cases", () => {
   assert.deepEqual(invalid, []);
-  assert.deepEqual(cases.map(({ name }) => name), ["07-emit", "08-styles"]);
+  assert.deepEqual(cases.map(({ name }) => name), ["07-emit", "08-styles", "08b-render-regressions"]);
 });
 
 for (const entry of cases) {

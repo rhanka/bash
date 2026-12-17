@@ -543,6 +543,12 @@ mod tests {
             include_bytes!("../../../../test/cases/l15b1-s4/08-styles.snap.json"))
     }
 
+    #[test]
+    fn render_regressions_08b() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b1-s4/08b-render-regressions.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s4/08b-render-regressions.snap.json"))
+    }
+
     fn check(src: &[u8], expected: &[u8]) -> Test {
         check_at(2, src, expected)
     }

@@ -1,0 +1,39 @@
+{
+  "id": "l15b1-s4/08b-render-regressions",
+  "title": "YAML scalar contexts, escapes and block indentation",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"a\\tb\":\"a\\t\\tb\",\"tabs\":[\"\\t\",\"\\ta\",\"a\\t\",\"a\\t \",\"\\tx\\ny\\n\",\"a\\nb\\tc\\nd\\n\",\"\\t\\n\",\" \\t x\\n\"],\"end\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 4 .",
+      "stdin": "[{\"x\":1,\"y\":2},[1,2],{\"b\":[1,{\"c\":\"x\\ny\\n\",\"d\":\" x\\ny\\n\"}]}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 1 .",
+      "stdin": "{\"x\":[\"\\n\",\"\\na\\n\",\"\\n\\n x\\n\",\"\\nx\\n\\n\",\"a\\n\\nb\\n\"],\"y\":\" x\\ny\\n\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "[\"\\u0000\\u0007\\u000b\\u001b\",\"\\u0001\\u0006\\u000e\\u0019\\u001a\\u001c\\u001f\",\"\\b\\t\\r\\f\\n\",\"\",\"\",\"a\\nb\\n\",\"\",\" \",\"\\ud800\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\u0001\\nx\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"---\":\"...\",\"...foo\":[\"---\",\"---foo\",\"...\",\"...foo\"],\"\\\"foo\":[\"\\\"\",\"\\\"hi\\\"\",\"\\\"a:b\",\"\\\"a \",\" \\\"a\",\"\\\"x\\\"y\",\"\\\"a'b\",\"\\\"a\\nb\"]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 9 .",
+      "stdin": "\"---foo\""
+    }
+  ]
+}
