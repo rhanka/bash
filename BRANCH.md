@@ -45,19 +45,9 @@ Register the three checksum commands `md5sum`, `sha1sum` and `sha256sum` on top 
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Black-box probe of the oracle adapter for the three commands.
-  - [x] Read the L9b leaf-command conventions and the existing support helpers.
-- [x] **Lot 1 — Spec from observed behaviour**
-  - [x] `spec/lots/L9c-hash.md`: options, output format, diagnostics, check mode.
-- [x] **Lot 2 — Command implementation**
-  - [x] `kernel/src/cmd/hashsum.rs` with three `CommandSpec` entries.
-  - [x] Data mode, check mode, `--help`, diagnostics and statuses.
-- [x] **Lot 3 — Proof**
-  - [x] `test/cases/l9c-hash/` cases with snapshots recorded by the oracle adapter.
-  - [x] `test/parity/l9c-hash.test.mjs` + native tests.
-  - [x] Registry counts and name lists updated.
-- [x] **Lot 4 — Final validation**
-  - [x] `cargo test -p sentropic-bash-kernel --lib` with and without `--features test-commands`.
-  - [x] `node tools/build.mjs`, then the narrow node tests named by the brief.
-  - [x] Core gzip delta, R4 delta and R10 count reported in `tmp/REPORT-fix.md`.
+- [x] Lot 0 — Probe the three commands with the oracle and review shared L9b helpers.
+- [x] Lot 1 — Document options, diagnostics and both modes in `spec/lots/L9c-hash.md`.
+- [x] Lot 2 — Register the commands, implement both modes and update registry tests.
+- [x] Lot 3 — Run native tests and replay the recorded cases through the parity suite.
+- [x] Lot 4 — Build the kernel and record validation and size measurements.
+- [ ] R2-B1 — Handle one leading BOM per check input and verify that data bytes stay intact.
