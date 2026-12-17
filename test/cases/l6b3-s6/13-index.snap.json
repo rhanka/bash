@@ -1,0 +1,60 @@
+{
+  "case": "l6b3-s6/13-index",
+  "caseHash": "5828fa92fb7f3b1370231d726a9123eea0b770a1483d8f250e6787f706d19b45",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "echo: echo [-neE] [arg ...]\nenable: enable [-a] [-dnps] [-f filename] [name ...]\neval: eval [arg ...]\nexec: exec [-cl] [-a name] [command [arguments ...]] [redirection ...]\nexit: exit [n]\nexport: export [-fn] [name[=value] ...] or export -p\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "false: false\ntrue: true\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "bash: help: no help topics match `missing'.  Try `help help' or `man -k missing' or `info missing'.\n",
+      "stdout": "true: true\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias: alias [-p] [name[=value] ... ]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "cd: cd [-L|-P] [dir]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "history: history [-c] [-d offset] [n] or history -anrw [filename] or history -ps arg [arg...]\n"
+    }
+  ]
+}

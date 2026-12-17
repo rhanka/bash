@@ -1,0 +1,36 @@
+{
+  "case": "l15b1-s8/14-block-strings",
+  "caseHash": "afa7d2f8933b4bd3796b492be0d99089e27b7e6db52591bb0ad2b9a720d84376",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"k\":\"x\\ny\"}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"k\":\"a b\\n\"}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":\"hi\",\"b\":\"hi\"}\n"
+    }
+  ]
+}

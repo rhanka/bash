@@ -1,0 +1,44 @@
+{
+  "case": "l6b3-s5/10-inventory",
+  "caseHash": "d1d9bf7a01b3de5e663be70aa00acb9952cb1bbd9281fa5c37dd99da19ecbd9a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias\nawk\nbase64\nbasename\nbash\ncat\nchmod\nclear\ncolumn\ncomm\ncp\ncut\ndate\ndiff\ndirname\ndu\necho\negrep\nenv\nexpand\nexpr\nfalse\nfgrep\nfile\nfind\nfold\ngrep\ngunzip\ngzip\nhead\nhelp\nhistory\nhostname\nhtml-to-markdown\njoin\njq\nln\nls\nmd5sum\nmkdir\nmktemp\nmv\nnl\nod\npaste\nprintenv\nprintf\npwd\nreadlink\nrev\nrg\nrm\nrmdir\nsed\nseq\nsh\nsha1sum\nsha256sum\nsleep\nsort\nsplit\nsqlite3\nstat\nstrings\ntac\ntail\ntar\ntee\ntime\ntimeout\ntouch\ntr\ntree\ntrue\nunalias\nunexpand\nuniq\nwc\nwhich\nwhoami\nxan\nxargs\nyes\nyq\nzcat\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias\nawk\nbase64\nbasename\nbash\ncat\nchmod\nclear\ncolumn\ncomm\ncp\ncut\ndate\ndiff\ndirname\ndu\necho\negrep\nenv\nexpand\nexpr\nfalse\nfgrep\nfile\nfind\nfold\ngrep\ngunzip\ngzip\nhead\nhelp\nhistory\nhostname\nhtml-to-markdown\njoin\njq\nln\nls\nmd5sum\nmkdir\nmktemp\nmv\nnl\nod\npaste\nprintenv\nprintf\npwd\nreadlink\nrev\nrg\nrm\nrmdir\nsed\nseq\nsh\nsha1sum\nsha256sum\nsleep\nsort\nsplit\nsqlite3\nstat\nstrings\ntac\ntail\ntar\ntee\ntime\ntimeout\ntouch\ntr\ntree\ntrue\nunalias\nunexpand\nuniq\nwc\nwhich\nwhoami\nxan\nxargs\nyes\nyq\nzcat\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "bash: type: curl: not found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "127"
+      },
+      "exitCode": 127,
+      "stderr": "bash: curl: command not found\n",
+      "stdout": ""
+    }
+  ]
+}

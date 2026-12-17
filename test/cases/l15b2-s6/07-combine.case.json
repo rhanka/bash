@@ -1,0 +1,1 @@
+{"id":"l15b2-s6/07-combine","title":"07 combine","env":{"TZ":"UTC"},"files":{"/x.xml":"<root><x>3</x></root>","/x.toml":"[root]\nx=3\n"},"steps":[{"replaceEnv":true,"script":"yq -o toml . x.xml"},{"replaceEnv":true,"script":"yq -o xml . x.toml"},{"replaceEnv":true,"script":"yq -i '.root.x = 4' x.toml"},{"replaceEnv":true,"script":"yq -p xml -o json -c '.root.x' x.xml"}]}

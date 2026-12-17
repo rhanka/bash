@@ -1,0 +1,44 @@
+{
+  "case": "l15b3-s1/02-ini-out",
+  "caseHash": "4b3f0b82f9450b80d79ac80f859a753c5219a60f228aebdd24ec5afe33200e0a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a=1\n\n[s]\nx=true\nb[]=1\nb[]=2\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x=a\\;b\ny=null\n\n[deep.t]\nv=1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

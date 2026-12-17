@@ -1,0 +1,1 @@
+{"id":"l16a1-s5/19-recursive","title":"19 recursive","env":{"TZ":"UTC"},"files":{"/d/a":"a","/d/z/b":"b","/x":"x"},"steps":[{"replaceEnv":true,"script":"gzip d"},{"replaceEnv":true,"script":"gzip -rk d"},{"replaceEnv":true,"script":"ls -R d"},{"replaceEnv":true,"script":"gunzip -rf d"},{"replaceEnv":true,"script":"gunzip x"},{"replaceEnv":true,"script":"gzip -c x x | zcat"}]}

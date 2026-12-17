@@ -1,0 +1,1 @@
+{"id":"l6b3-s5/12-granted","title":"12 granted","env":{"TZ":"UTC"},"engine":{"network":{"allowedUrlPrefixes":["http://127.0.0.1:47301/"]}},"steps":[{"replaceEnv":true,"script":"ls -1 /bin"},{"replaceEnv":true,"script":"ls -1 /usr/bin"},{"replaceEnv":true,"script":"command -v curl"}]}

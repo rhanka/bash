@@ -1,0 +1,44 @@
+{
+  "case": "l6b3-s4/09-layout",
+  "caseHash": "4a387efc461762f683e5d995dcf0e844b8deb375187b2e707727e54dab6bd0e6",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias\ncat\nfalse\nhelp\nhistory\nls\ntrue\nunalias\nwhich\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias\ncat\nfalse\nhelp\nhistory\nls\ntrue\nunalias\nwhich\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/usr/bin/true\n/usr/bin/false\n/usr/bin/history\n/usr/bin/alias\n/usr/bin/unalias\n/usr/bin/help\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "#!/bin/bash\n# Built-in command: true\n"
+    }
+  ]
+}

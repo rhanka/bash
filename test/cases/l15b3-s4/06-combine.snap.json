@@ -1,0 +1,52 @@
+{
+  "case": "l15b3-s4/06-combine",
+  "caseHash": "626501ba762701125614b42654c9e22791f4c48dfbdff91442d2f0295215f8fd",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/f.ini": {
+      "content": {
+        "base64": "YTogMwo="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a\r\n1\r\n2\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a=x\nb=y\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\n  {\n    \"a\": 1,\n    \"b\": 2\n  }\n]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

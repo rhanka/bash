@@ -1,0 +1,1 @@
+{"id":"l9c-s2/90-strings-flags","title":"90 strings flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"strings -n -t -a -e -f -o --help | head -c 0"}]}

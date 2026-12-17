@@ -1,0 +1,81 @@
+{
+  "case": "l16b-s8/12-output",
+  "caseHash": "137e8ee9009125f19a90f1a42bd17a1875418baf17440a51ea8af8138f0801a4",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/home/user/body": {
+      "content": {
+        "base64": "YWJzZW50Cg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/headers": {
+      "content": {
+        "base64": "SFRUUC8xLjEgNDA0IE5vdCBGb3VuZA0KY29ubmVjdGlvbjogY2xvc2UNCmNvbnRlbnQtbGVuZ3RoOiA3DQpjb250ZW50LXR5cGU6IHRleHQvcGxhaW4NCg0K"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/ok": {
+      "content": {
+        "base64": "b2sK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/result": {
+      "content": {
+        "base64": "b2sK"
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "22"
+      },
+      "exitCode": 22,
+      "stderr": "curl: (22) The requested URL returned error: 404\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\nhttp://127.0.0.1:47301/v1/ok 200 3"
+    }
+  ]
+}

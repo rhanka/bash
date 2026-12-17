@@ -1,0 +1,52 @@
+{
+  "case": "l15b2-s5/06-toml-out",
+  "caseHash": "d8db6aa44a7f5db235a2db35b4aa554a6c3f34dbadda0fd3191329567df6e40f",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "n = 3\ns = \"a\\nb\"\nv = [ true, false ]\n\n[a]\nx = 1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\"not key\" = \"x\"\n\n[[p]]\nn = 1\n\n[[p]]\nn = 2\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "arr = []\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

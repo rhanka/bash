@@ -1,0 +1,1 @@
+{"id":"l6b3-s5/10-inventory","title":"10 inventory","env":{"TZ":"UTC"},"steps":[{"replaceEnv":true,"script":"ls -1 /bin"},{"replaceEnv":true,"script":"ls -1 /usr/bin"},{"replaceEnv":true,"script":"type curl"},{"replaceEnv":true,"script":"curl --help"}]}

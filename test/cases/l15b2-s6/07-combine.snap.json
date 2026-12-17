@@ -1,0 +1,52 @@
+{
+  "case": "l15b2-s6/07-combine",
+  "caseHash": "b52dead66e591216de980fb72b3d4b615462e27963069bfb0b2e9b2b5ea43fe2",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/x.toml": {
+      "content": {
+        "base64": "cm9vdDoKICB4OiA0Cg=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[root]\nx = \"3\"\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<root>\n  <x>3</x>\n</root>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\"3\"\n"
+    }
+  ]
+}
