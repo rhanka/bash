@@ -364,6 +364,11 @@ impl Flow {
                 if self.stack.is_empty() { return false; }
                 self.comment = false;
             } else if b == b'#' {
+                if !self.comment && self.at > 0
+                    && !src.get(self.at - 1).is_some_and(u8::is_ascii_whitespace) {
+                    self.error(b"Comments must be separated from other tokens by white space characters", self.at);
+                    return true;
+                }
                 self.comment = true;
             } else if !self.comment && !matches!(b, b' ' | b'\t') {
                 return false;
@@ -505,9 +510,8 @@ mod tests {
     // The two composite probes have one scalar per field. Supply only the block
     // boundaries here until Y3 takes over indentation and Y7 replays the scripts.
     fn decode(input: &[u8], doc: &mut Doc<'_>) -> Read<Value> {
-        if !input.starts_with(b"a: ") && !input.starts_with(b"x: ") {
-            return one(input, 0, 0, doc).map(|pair| pair.0);
-        }
+        let (root, end) = one(input, 0, 0, doc)?;
+        if input.get(end) != Some(&b':') { return Ok(root); }
         let id = doc.values.try_object()?;
         for line in input.split(|&b| b == b'\n') {
             let (Value::Text(key), colon) = one(line, 0, 1, doc)? else { return Err(MemError::Overflow.into()) };
@@ -597,9 +601,23 @@ mod tests {
             if render(v, doc)? != b"[{},[],\"one\",null,false,true,15,-25]\n" { return Err("resolution"); }
             let (v, _) = one(b"\"\\0\\n\xff\"", 0, 0, doc).map_err(|_| "binary")?;
             if render(v, doc)? != "\"\\u0000\\nÿ\"\n".as_bytes() { return Err("recovery"); }
-            for bad in [b"{z: 1, 'z': 2}".as_slice(), b"{x: [1,", b"{x: 2", b"[}", b"'a", br#""\u1""#] {
+            for bad in [b"{z: 1, 'z': 2}".as_slice(), b"{x: [1,", b"{x: 2", b"[}", b"'a", br#""\u1""#,
+                b"['a'#no space\n]"] {
                 if !matches!(one(bad, 0, 0, doc), Err(QueryFail::Parse(_))) { return Err("invalid YAML"); }
             }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn diagnostic_resumes_and_counts_utf16_columns() -> Test {
+        with_doc(|doc| {
+            let mut input = vec![b' '; BYTE_CHUNK * 3];
+            input.extend_from_slice("\n{😀: 0, 😀: 1}".as_bytes());
+            let Err(QueryFail::Parse(detail)) = one(&input, BYTE_CHUNK * 3 + 1, 0, doc)
+                else { return Err("expected duplicate key"); };
+            let want = "Map keys must be unique at line 2, column 9:\n\n{😀: 0, 😀: 1}\n        ^\n";
+            if detail.as_slice() != want.as_bytes() { return Err("line or column"); }
             Ok(())
         })
     }
@@ -640,6 +658,11 @@ mod tests {
             let paused = flow.poll(&src, doc, || { ticks -= 1; ticks == 0 });
             if !matches!(paused, Ok(None)) || flow.stack.len() != 11 { return Err("pause"); }
             drop(flow);
+            // The micro profile stops at 256 levels. Normal permits 1,000.
+            if !matches!(one(&src, 0, 0, doc), Err(QueryFail::Fail(crate::fiber::Fail::CmdLimit {
+                limit: "maxQueryDepth", ..
+            }))) { return Err("micro depth"); }
+            *doc.meter = Meter::new(Caps::of_limits(&Resolved::of_profile(3)), doc.values.budget());
             let (_, end) = one(&src, 0, 0, doc).map_err(|_| "deep flow")?;
             if end != src.len() { return Err("closing brackets"); }
             let mut long = vec![b'#'];
