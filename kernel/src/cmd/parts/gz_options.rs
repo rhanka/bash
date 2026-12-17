@@ -81,3 +81,104 @@ impl Dialect {
         Ok(CmdPoll::Done(0))
     }
 }
+
+/// Keep one cursor per message and pass the same fields after a yield.
+#[derive(Default)]
+pub struct Report {
+    part: usize,
+    offset: usize,
+}
+
+impl Report {
+    fn write(&mut self, ctx: &mut CmdCtx<'_>, stderr: bool, parts: &[&[u8]]) -> Result<bool, Fail> {
+        if self.part == 0 && self.offset == 0 {
+            let n = parts.iter().try_fold(0u64, |n, s| n.checked_add(s.len() as u64))
+                .ok_or(Fail::Output)?;
+            if !ctx.fiber.out_len_ok(n) { return Err(Fail::Output); }
+        }
+        while let Some(part) = parts.get(self.part) {
+            let rest = part.get(self.offset..).ok_or(Fail::Output)?;
+            if rest.is_empty() {
+                self.part += 1;
+                self.offset = 0;
+                continue;
+            }
+            if ctx.should_yield() { return Ok(false); }
+            ctx.charge_work(1)?;
+            let chunk = rest.get(..BYTE_CHUNK).unwrap_or(rest);
+            if stderr { ctx.stderr(chunk)?; } else { ctx.stdout(chunk)?; }
+            self.offset += chunk.len();
+        }
+        Ok(true)
+    }
+}
+
+pub struct Options {
+    pub dialect: Dialect,
+    pub decompress: bool,
+    pub stdout: bool,
+    pub force: bool,
+    pub keep: bool,
+    pub list: bool,
+    pub test: bool,
+    pub name: Option<bool>,
+    pub quiet: bool,
+    pub recursive: bool,
+    pub verbose: bool,
+    pub level: u8,
+    /// Indices into the original argv (excluding the command word).
+    pub operands: KVec<usize>,
+    suffix: Option<(usize, usize)>,
+    arg: usize,
+    pos: usize,
+    literal: bool,
+    unknown: Report,
+}
+
+impl Options {
+    pub fn new(dialect: Dialect, budget: &Budget) -> Self {
+        Self {
+            dialect, decompress: dialect != Dialect::Gzip, stdout: dialect == Dialect::Zcat,
+            force: false, keep: false, list: false, test: false, name: None,
+            quiet: false, recursive: false, verbose: false, level: 6,
+            operands: KVec::new_in(budget), suffix: None, arg: 0, pos: 1,
+            literal: false, unknown: Report::default(),
+        }
+    }
+
+    pub fn suffix<'a>(&self, args: &'a [KBytes]) -> &'a [u8] {
+        if self.suffix.is_some() { support::slice_loc(args, self.suffix) } else { b".gz" }
+    }
+
+    /// Test and list decode without making a destination file or streaming data.
+    pub fn writes_data(&self) -> bool {
+        !self.test && !self.list
+    }
+
+    pub fn to_stdout(&self, stdin: bool) -> bool {
+        self.writes_data() && (stdin || self.stdout)
+    }
+
+    /// A19 supplies the suffix match after checking that the file exists.
+    pub fn rejects_suffix(&self, matches: bool) -> bool {
+        self.decompress && self.writes_data() && !matches
+    }
+
+    fn set(&mut self, flag: u8) {
+        match flag {
+            b'c' => self.stdout = true,
+            b'd' => self.decompress = true,
+            b'f' => self.force = true,
+            b'k' => self.keep = true,
+            b'l' => self.list = true,
+            b'n' | b'N' => self.name = Some(flag == b'N'),
+            b'q' => self.quiet = true,
+            b'r' => self.recursive = true,
+            b't' => self.test = true,
+            b'v' => self.verbose = true,
+            b'1'..=b'9' => self.level = flag - b'0',
+            _ => {}
+        }
+        self.decompress |= self.list || self.test;
+    }
+}
