@@ -182,3 +182,71 @@ impl Options {
         self.decompress |= self.list || self.test;
     }
 }
+
+impl Options {
+    /// None means parsing succeeded. Return any poll to the VM before opening input.
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Option<CmdPoll>, Fail> {
+        let cmd = self.dialect.name();
+        while let Some(word) = args.get(self.arg).map(KBytes::as_slice) {
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            if self.literal || word == b"-" || !word.starts_with(b"-") {
+                self.operands.try_push(self.arg)?;
+            } else if word == b"--" {
+                self.literal = true;
+            } else if word == b"--help" {
+                return self.dialect.help(ctx).map(Some);
+            } else if word.starts_with(b"--suffix=") {
+                self.suffix = Some((self.arg, b"--suffix=".len()));
+            } else {
+                let long = word.starts_with(b"--");
+                let flag = if long {
+                    let Some(row) = self.dialect.rows().find(|row| row.2 == word) else {
+                        if word.len() <= BYTE_CHUNK {
+                            return support::unknown_option(ctx, cmd, word).map(Some);
+                        }
+                        let parts = [cmd.as_bytes(), b": unrecognized option '", word, b"'\n"];
+                        return Ok(Some(if self.unknown.write(ctx, true, &parts)? {
+                            CmdPoll::Done(1)
+                        } else {
+                            CmdPoll::Yield
+                        }));
+                    };
+                    row.1
+                } else {
+                    let rest = word.get(self.pos..).ok_or(Fail::Output)?;
+                    let flag = *rest.first().ok_or(Fail::Output)?;
+                    let level = self.dialect == Dialect::Gzip && matches!(flag, b'1'..=b'9');
+                    if !level && !self.dialect.rows().any(|row| row.1 == flag) {
+                        return support::invalid_bundle_opt(ctx, cmd, rest).map(Some);
+                    }
+                    self.pos += 1;
+                    flag
+                };
+                if flag == b'S' {
+                    if !long && self.pos < word.len() {
+                        self.suffix = Some((self.arg, self.pos));
+                    } else {
+                        self.arg += 1;
+                        if self.arg == args.len() {
+                            let why: &[u8] = if long {
+                                b"option '--suffix' requires an argument"
+                            } else {
+                                b"option requires an argument -- 'S'"
+                            };
+                            return support::usage_error(ctx, cmd, why, 1).map(Some);
+                        }
+                        self.suffix = Some((self.arg, 0));
+                    }
+                } else {
+                    self.set(flag);
+                    if !long && self.pos < word.len() { continue; }
+                }
+            }
+            self.arg += 1;
+            self.pos = 1;
+        }
+        if self.operands.is_empty() { self.stdout = true; }
+        Ok(None)
+    }
+}
