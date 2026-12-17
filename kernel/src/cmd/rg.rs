@@ -184,13 +184,8 @@ impl CmdFrame for Search {
                             }
                             f.column |= f.vimgrep;
                             f.vimgrep = false;
-                            if f.column { f.line_number = Some(true); }
-                            if f.only_matching {
-                                f.line_number.get_or_insert(false);
-                                // -c and -v select rows even with -o.
-                                f.only_matching = !f.count && !f.invert;
-                            }
                         }
+                        if f.column || f.vimgrep { f.line_number = Some(true); }
                         self.matcher = Matcher::new(Policy {
                             fixed: f.fixed, whole_word: f.word, whole_line: f.line, multiline: f.multiline,
                             ignore_case: (f.case != Case::Smart).then_some(f.case == Case::Ignore),
@@ -207,17 +202,26 @@ impl CmdFrame for Search {
                 Stage::Pattern => {
                     self.scan = PatternScan::default();
                     match self.opts.patterns.get(self.request) {
-                        None if self.opts.roots().is_empty() && !ctx.stdin().is_empty() => {
-                            self.stdin = true;
-                            self.opts.flags.no_filename = true;
-                            self.opts.flags.text = true;
-                            self.opts.flags.stats = false;
-                            self.opts.flags.json = false;
+                        None => {
+                            self.stdin = self.opts.roots().is_empty() && !ctx.stdin().is_empty();
+                            let f = &mut self.opts.flags;
+                            if f.only_matching {
+                                f.line_number.get_or_insert(self.stdin);
+                                // -U -c and -U -v select rows even with -o.
+                                if f.multiline { f.only_matching = !f.count && !f.invert; }
+                            }
+                            if !self.stdin {
+                                self.stage = Stage::Walk;
+                                continue;
+                            }
+                            f.no_filename = true;
+                            f.text = true;
+                            f.stats = false;
+                            f.json = false;
                             self.path.try_extend_from_slice(b"(standard input)")?;
                             self.chunks = core::mem::replace(ctx.stdin(), KChunks::new_in(self.input.budget()));
                             self.stage = Stage::Copy;
                         }
-                        None => self.stage = Stage::Walk,
                         Some(Pattern::Text(_)) => self.stage = Stage::Compile,
                         Some(&Pattern::File(loc)) => {
                             let path = self.opts.value(loc);

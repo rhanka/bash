@@ -1,6 +1,6 @@
 {
   "case": "l16d-s5/20-filenames",
-  "caseHash": "4272063cd4d450d6a4567265e3f54a733f9a963bcc0668a8e7c7f1cde9694c23",
+  "caseHash": "f0e8fd2e209afae048f43ce5cb1dd83b0d9072173b39af6f68574d8d8dd05fc0",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -158,6 +158,54 @@
       },
       "exitCode": 1,
       "stderr": "rg: unrecognized option '--with-filename=yes'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "f:foo\nf3:foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "f:1:foo\nf3:2:foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "f:1:1:foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1:foo\nbar\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
       "stdout": ""
     }
   ]
