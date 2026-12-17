@@ -849,3 +849,143 @@ Options:
   -L, --dereference    follow symlinks
       --help           display this help and exit
 ```
+
+## 6. Oracle cases
+
+The cases below are committed with this spec, recorded against `just-bash@3.6.0` by the adapter
+command of Annex A (three runs per case, unstable cases rejected by the recorder). Group A is
+strict (empty diff, no local key); the limits cases of section 5.7 rows 1-2 record the unbounded
+reference answer, are keyed in the slice's local map by `S-L9c-<n>`, and are proved by the
+direct `limitName` assertions of section 7 gate 4. Case ids are `l9c-s<n>/NN-<slug>`.
+
+### 6.0 Case-design rules (binding on every list below)
+
+1. A case never compares a reference "now", a minted name, an inode number or a host effect
+   against a literal: every byte count in `du` and `tree` cases comes from fixture files, and
+   `split` piece lists are read back in-step (`ls`, `cat`, `wc`) and in the final `fs` diff.
+2. Scripts use only what is on `main` (`cat head tail wc ls ln mkdir` and the shell builtins)
+   plus the slice's own command. No case uses another slice's command, so every slice builds
+   and replays from `main` alone (section 2.3 item 3).
+3. Binary fixtures are `{"base64": …}` values and text fixtures plain strings (section 6 of
+   L10a's case format): non-ASCII text in `file` cases is base64, never a JSON string, so the
+   oracle VFS receives the exact bytes the spec rows quantify over.
+4. Each slice opens with `01-help` and a `02-coverage` case with `"capture": { "coverage": true }`
+   whose steps use each flag of section 5.8 once as that exact word.
+5. The limits cases (`l9c-s1/13`, `l9c-s2/11`, `l9c-s3/12` keyed `S-L9c-1`; `l9c-s4/12`,
+   `l9c-s5/12` keyed `S-L9c-2`) are the only excluded cases: the local map entry suppresses only
+   the strict diff, and gate 4's direct assertions are their whole proof, negative control
+   included (strict replay with the key removed fails on those steps only).
+
+### 6.1 Slice S1`od`(13 cases)
+
+Shared files (a case adds what it names): `a.txt` ("Hello\nWorld\n"), `bin.dat` (bytes 00 01 02 09 0a 0d 20 21 41 5c 7e 7f 80 ff), `all.dat` (bytes 0-255), `rep.dat` (48 times `A`, newline), `e.txt` (empty), `long.txt` (63 characters and newline), `d/k.txt`.
+
+| Id | What (steps in order) |
+|---|---|
+| 01-help | od has no help text; --help is a dropped word |
+| 02-coverage | exact flag words of section 5.33 for S1 |
+| 03-od-default | default octal dump, empty input, stdin, 16-byte lines |
+| 04-od-char | character formats -c and -t c over text and all byte values |
+| 05-od-hex | hex format -t x1 alone and with -An |
+| 06-od-formats-multi | several formats print one line each per block, in order |
+| 07-od-shorthand-drops | shorthand words -a -b -d -o -s -v add no format; -c dominates shorthand |
+| 08-od-address | address column: -An and -A n suppress it and the final line; other -A words dropped |
+| 09-od-operands | files concatenate as one stream; dash is stdin in place, repeated dash repeats stdin |
+| 10-od-missing | first unreadable operand cancels all output with one diagnostic |
+| 11-od-scan-drops | unknown dash words are silently dropped; -t consumes the next word; width and skip words take no value |
+| 12-od-pipeline | od as a pipeline stage |
+| 13-od-limits | aggregate input limit (sandbox row S-L9c-2) |
+
+### 6.2 Slice S2`strings`(11 cases)
+
+Shared files: `a.txt` (lines with short and long words), `bin.dat` (runs abc / abcd / hello world / xy / longer-string-here / last-no-nul separated by bytes 0-10), `print.dat` (bytes 0-159 then 09 0b 0c 0d 1f 20 21 7e 7f c8 c9), `e.txt` (empty), `d/k.txt`.
+
+| Id | What (steps in order) |
+|---|---|
+| 01-help | strings help text and the -h rejection |
+| 02-coverage | exact flag words of section 5.33 for S2 |
+| 03-strings-basic | runs of at least 4 printable bytes from files and stdin |
+| 04-strings-min | minimum length -n in separate, attached and numeric forms |
+| 05-strings-radix | offset radices -t o d x, attached and separate; offsets restart per file |
+| 06-strings-operands | operands in order; the first unreadable one stops the scan after earlier output |
+| 07-strings-scan | option scan errors: invalid option, invalid radix, encoding and minimum forms |
+| 08-strings-encoding | encodings s and S and the -a/--all no-op words |
+| 09-strings-printable | printable bytes are tab and 0x20-0x7e |
+| 10-strings-pipeline | strings as a pipeline stage |
+| 11-strings-limits | aggregate input limit (sandbox row S-L9c-2) |
+
+### 6.3 Slice S3`split`(12 cases)
+
+Shared files: `lines.txt` (l1..l5), `nonl.txt` (l1, l2, l3 unterminated), `small.dat` (6 bytes), `bin.dat` (bytes 0-19), `big.dat` (3000 times `A`), `many.txt` (30 numbered lines), `e.txt` (empty), `d/k.txt`.
+
+| Id | What (steps in order) |
+|---|---|
+| 01-help | split help text and the -h rejection |
+| 02-coverage | exact flag words of section 5.33 for S3 |
+| 03-split-default | default 1000 lines with prefix x; unterminated last line; empty input creates nothing |
+| 04-split-lines | line mode -l separate and attached |
+| 05-split-bytes | byte mode -b with plain and suffixed sizes |
+| 06-split-chunks | chunk mode -n partitions the byte count as evenly as ceil allows |
+| 07-split-suffixes | alphabetic and numeric suffixes, widths, additional suffix, exhaustion |
+| 08-split-operands | stdin by default and by dash, positional prefix, paths in the prefix, operand errors |
+| 09-split-scan | option and value errors write nothing |
+| 10-split-mode-last | the last of -l -b -n wins |
+| 11-split-pipeline | split pieces read back in a pipeline |
+| 12-split-limits | aggregate input limit (sandbox row S-L9c-2) |
+
+### 6.4 Slice S4`tree`(12 cases)
+
+Shared files: `d/a.txt`, `d/sub/b.txt`, `d/sub/deep/c.txt`, `d/.hidden`, `d/.hd/x.txt`, `.dotfile`, and the sort fixtures `Apple.txt banana.txt Cherry.txt B.txt a2.txt C.txt 10.txt 2.txt Z.txt z.txt e.txt` at the cwd.
+
+| Id | What (steps in order) |
+|---|---|
+| 01-help | tree help text and rejections |
+| 02-coverage | exact flag words of section 5.33 for S4 |
+| 03-tree-basic | bare, dot, directory and nested operands print roots as typed |
+| 04-tree-operands | file operands count as files; failures diagnose and still print the summary |
+| 05-tree-depth-hidden | depth limit -L, hidden entries -a, directories only -d |
+| 06-tree-fullpath | -f prints resolved absolute entry paths under the typed root |
+| 07-tree-sort | entry order is the folded case-insensitive name order |
+| 08-tree-links | symlink operands are followed; links inside are counted as files and not descended |
+| 09-tree-scan | option scan errors, bundles, options after operands, -- |
+| 10-tree-multi | several roots print in order with one combined summary |
+| 11-tree-pipeline | tree as a pipeline stage |
+| 12-tree-limits | traversal entry limit (sandbox row S-L9c-3) |
+
+### 6.5 Slice S5`du`(12 cases)
+
+Shared files: `a.txt` (6 bytes), `e.txt` (empty), `d/f.txt` (3), `d/sub/g.txt` (4), `d/sub/deep/h.txt` (5); the human-format case adds `s1023.dat s1024.dat s1025.dat s1280.dat s1536.dat s10484.dat s1048576.dat`.
+
+| Id | What (steps in order) |
+|---|---|
+| 01-help | du help text and the -k rejection |
+| 02-coverage | exact flag words of section 5.33 for S5 |
+| 03-du-basic | directory totals post-order, file and empty operands, dot and empty operand |
+| 04-du-operands | missing operands diagnose and the rest still run |
+| 05-du-summarize-total | -s totals, silent file operands under -s, -c grand total |
+| 06-du-all-depth | -a files at every depth; --max-depth filters directory lines only |
+| 07-du-human | KiB rounding without -h and human format with -h |
+| 08-du-labels | display paths join the operand as typed |
+| 09-du-links | symlinks count their own target length and are never descended; hard links count twice |
+| 10-du-scan | option scan errors and the --max-depth argument row |
+| 11-du-pipeline | du as a pipeline stage |
+| 12-du-limits | traversal entry limit (sandbox row S-L9c-3) |
+
+### 6.6 Slice S6`file`(12 cases)
+
+Shared base: `a.txt` ("hello\nworld\n"); each magic case adds only its signature fixtures (byte arrays in the case files).
+
+| Id | What (steps in order) |
+|---|---|
+| 01-help | file help text, rejections and the no-operand usage line |
+| 02-coverage | exact flag words of section 5.33 for S6 |
+| 03-file-text | text classification: ASCII, UTF-8, CR and CRLF terminators, whole content |
+| 04-file-magic-a | ELF, gzip, PDF and Zip signatures with their minimum lengths |
+| 05-file-magic-b | image and binary signatures: JPEG, PNG, GIF, BMP, wasm, Mach-O, Java, tar, compressors, PE |
+| 06-file-magic-c | audio, RIFF, document and database signatures |
+| 07-file-scripts | shebang interpreter names |
+| 08-file-mime | MIME strings for text, magic, script and special kinds |
+| 09-file-operands | operands continue after failures; cannot-open lines are on stdout |
+| 10-file-links | symlinks by default, targets with -L |
+| 11-file-scan | option scan errors and bundles |
+| 12-file-pipeline | file as a pipeline stage |
