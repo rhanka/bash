@@ -16,7 +16,7 @@ pub struct File<'a> {
 impl File<'_> {
     fn prefix(&self) -> &[u8] {
         let f = &self.opts.flags;
-        if self.names && !f.no_filename && !f.heading { self.path } else { b"" }
+        if (self.names || f.with_filename) && !f.no_filename && !f.heading { self.path } else { b"" }
     }
 
     fn heading(&self, first: bool) -> &[u8] {

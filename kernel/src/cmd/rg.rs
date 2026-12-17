@@ -207,6 +207,7 @@ impl CmdFrame for Search {
                     match self.opts.patterns.get(self.request) {
                         None if self.opts.roots().is_empty() && !ctx.stdin().is_empty() => {
                             self.stdin = true;
+                            self.opts.flags.no_filename = true;
                             self.opts.flags.text = true;
                             self.opts.flags.stats = false;
                             self.opts.flags.json = false;
