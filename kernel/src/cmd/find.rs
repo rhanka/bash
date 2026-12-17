@@ -17,7 +17,9 @@ use core::ops::{Deref, DerefMut};
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "find",
     kind: CommandKind::Standard,
-    flags: &["-name", "-iname", "-type", "-empty", "-maxdepth", "-mindepth", "-print", "-print0"],
+    flags: &[
+        "-name", "-iname", "-type", "-empty", "-maxdepth", "-mindepth", "-print", "-print0", "-delete",
+    ],
     start,
 }];
 
@@ -42,6 +44,7 @@ const OP_PERM: u32 = 14;
 const OP_MTIME: u32 = 15;
 const OP_NEWER: u32 = 16;
 const OP_PRUNE: u32 = 17;
+const OP_DELETE: u32 = 19;
 
 /// Pre-check outcomes of §5.4 for one entry.
 const PRE_DESCEND: u8 = 0;
@@ -92,6 +95,7 @@ const PT_STAT: u8 = 1;
 const PT_READ: u8 = 2;
 const PT_REF: u8 = 3;
 const PT_FOLLOW: u8 = 4;
+const PT_DEL: u8 = 5;
 
 /// A walk entry's tag: depth, entry kind, known emptiness and the post-order marker.
 const TAG_DEPTH: u32 = 0xFFFF;
@@ -273,6 +277,19 @@ fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bo
     Ok(true)
 }
 
+/// The node-style words of a refused removal (§5.3): the adapter reports the errno name, the
+/// message and the `rm` call against the VFS path.
+fn del_words(code: Code) -> &'static [u8] {
+    match code {
+        Code::NotEmpty => b"ENOTEMPTY: directory not empty, rm '",
+        Code::NotFound => b"ENOENT: no such file or directory, rm '",
+        Code::Permission => b"EACCES: permission denied, rm '",
+        Code::ReadOnly => b"EROFS: read-only file system, rm '",
+        Code::IsDirectory => b"EISDIR: illegal operation on a directory, rm '",
+        _ => b"EIO: i/o error, rm '",
+    }
+}
+
 /// The largest numeric bound the oracle accepts for `-size`/`-mtime`: 2^53-1 (§5.2 cases 36-37).
 const NUM_MAX: u128 = 9_007_199_254_740_991;
 
@@ -410,6 +427,7 @@ const WORDS: &[(&[u8], u32, u8)] = &[
     (b"-mtime", OP_MTIME, 1),
     (b"-newer", OP_NEWER, 1),
     (b"-prune", OP_PRUNE, 0),
+    (b"-delete", OP_DELETE, 0),
     (b"-print", OP_PRINT, 0),
     (b"-print0", OP_PRINT0, 0),
 ];
@@ -949,6 +967,12 @@ impl Find {
                 self.has_empty = true;
                 (OP_EMPTY, NO_AUX)
             }
+            OP_DELETE => {
+                // `-delete` is an action, and it forces the post-order walk of §5.1.
+                self.has_action = true;
+                self.post = true;
+                (OP_DELETE, NO_AUX)
+            }
             OP_PRINT => {
                 self.has_action = true;
                 (OP_PRINT, NO_AUX)
@@ -1409,20 +1433,32 @@ impl Find {
     /// the action cursor, so a slow action resumes where it stopped.
     #[inline(never)]
     fn step_action(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
-        let Some(display) = self.pending.take() else {
-            self.phase = PH_WALK;
-            return Ok(None);
-        };
         loop {
             if ctx.should_yield() {
-                self.pending = Some(display);
                 return Ok(Some(CmdPoll::Yield));
             }
             let Some(&node) = self.eval_actions.get(self.act_at as usize) else {
+                let Some(display) = self.pending.take() else {
+                    self.phase = PH_WALK;
+                    return Ok(None);
+                };
                 return self.queue_kids(display);
             };
-            let zero = op_of(node) == OP_PRINT0;
-            self.print(ctx, display.as_slice(), zero)?;
+            let Some(display) = self.pending.take() else {
+                self.phase = PH_WALK;
+                return Ok(None);
+            };
+            let op = op_of(node);
+            if op == OP_DELETE {
+                // The removal leaves its reply to `del_reply`, which resumes this same phase.
+                let path = self.vpath(display.as_slice(), ctx.live_budget())?;
+                self.pending = Some(display);
+                self.probe = Some(VfsAccess::remove(ctx, path.as_slice(), false, false)?);
+                self.probe_tag = PT_DEL;
+                return Ok(None);
+            }
+            self.print(ctx, display.as_slice(), op == OP_PRINT0)?;
+            self.pending = Some(display);
             self.act_at = self.act_at.saturating_add(1);
         }
     }
@@ -1680,6 +1716,33 @@ impl Find {
         }
         self.phase = PH_NODE;
         Ok(())
+    }
+
+    /// Ends one `-delete` (§5.3): the walk continues either way, and a refused removal reports the
+    /// node-style words of the underlying `rm` against the display and the VFS paths.
+    fn del_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        self.act_at = self.act_at.saturating_add(1);
+        self.phase = PH_ACTION;
+        let Err(code) = reply else {
+            return Ok(());
+        };
+        if code == Code::NoSpace {
+            return Err(fs_err::fail_of(code));
+        }
+        self.status = 1;
+        let Some(display) = self.pending.as_ref() else {
+            return Ok(());
+        };
+        let path = self.vpath(display.as_slice(), ctx.live_budget())?;
+        let parts: [&[u8]; 5] = [
+            b"find: cannot delete '",
+            display.as_slice(),
+            b"': ",
+            del_words(code),
+            path.as_slice(),
+        ];
+        support::write_stderr_parts(ctx, &parts)?;
+        ctx.stderr(b"'\n")
     }
 
     /// Stores one sampled `-newer` reference time (§5.4): the reference stat is sampled once
@@ -2058,6 +2121,7 @@ impl Find {
                     PT_STAT => self.stat_reply(ctx, reply)?,
                     PT_REF => self.ref_reply(reply)?,
                     PT_FOLLOW => self.follow_reply(ctx, reply)?,
+                    PT_DEL => self.del_reply(ctx, reply)?,
                     _ => self.read_reply(ctx, reply)?,
                 }
                 continue;
