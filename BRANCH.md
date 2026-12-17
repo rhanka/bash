@@ -27,4 +27,4 @@ No exceptions. The conductor handles owner decisions and removes this file befor
 ## Plan / Todo
 - [x] Establish baseline and policy.
 - [x] Record and verify cases, check graph and line caps.
-- [ ] Hand off the plan and bundle for review.
+- [x] Verify 146 snapshot pairs, the 66-row dependency graph and both branch histories for handoff.
