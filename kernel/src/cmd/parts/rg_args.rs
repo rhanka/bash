@@ -447,3 +447,93 @@ impl Scanner {
         Ok(Step::More)
     }
 }
+
+/// R5 keeps the scanner in its frame on Yield. For Listing, flush the static text once
+/// through the command output path. Diagnostics have already been emitted on Exit.
+pub enum Scan {
+    Ready,
+    Yield,
+    Listing(&'static str),
+    Exit(i32),
+}
+
+impl Scanner {
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options) -> Result<Scan, Fail> {
+        let cap = ctx.limits().vals[I_ARRAY_ELEMENTS];
+        while !ctx.should_yield() {
+            ctx.charge_work(1)?;
+            let diagnostic = match self.step(opts, cap)? {
+                Step::More => continue,
+                Step::Ready => return Ok(Scan::Ready),
+                Step::List(text) => return Ok(Scan::Listing(text)),
+                Step::Missing => support::usage_error(ctx, "rg", b"no pattern given", 2)?,
+                Step::Invalid(loc) => {
+                    let tail = opts.value(loc);
+                    if loc.1 != 0 {
+                        support::invalid_bundle_opt(ctx, "rg", tail)?
+                    } else if tail.len() <= BYTE_CHUNK {
+                        support::unknown_option(ctx, "rg", tail)?
+                    } else {
+                        // A long unknown option can itself occupy the entire argument budget.
+                        if self.offset == 0 {
+                            ctx.stderr(b"rg: unrecognized option '")?;
+                        }
+                        let end = (self.offset + BYTE_CHUNK).min(tail.len());
+                        ctx.stderr(tail.get(self.offset..end).ok_or(Fail::Arguments)?)?;
+                        self.offset = end;
+                        if end < tail.len() { continue; }
+                        ctx.stderr(b"'\n")?;
+                        return Ok(Scan::Exit(1));
+                    }
+                }
+            };
+            if let CmdPoll::Done(code) = diagnostic { return Ok(Scan::Exit(code)); }
+            return Ok(Scan::Yield);
+        }
+        Ok(Scan::Yield)
+    }
+}
+
+/// One cursor per Text or File request. R5 supplies a stable argv slice or VFS buffer.
+#[derive(Default)]
+pub struct PatternScan {
+    start: usize,
+    pos: usize,
+    upper: bool,
+    count: u64,
+}
+
+pub enum Next<'a> {
+    Yield,
+    End,
+    Pattern { bytes: &'a [u8], ignore_case: bool },
+}
+
+impl PatternScan {
+    pub fn poll<'a>(
+        &mut self, ctx: &mut CmdCtx<'_>, data: &'a [u8], file: bool, case: Case,
+    ) -> Result<Next<'a>, Fail> {
+        while !ctx.should_yield() {
+            ctx.charge_work(1)?;
+            if self.start > data.len() || (file && self.start == data.len()) {
+                return Ok(Next::End);
+            }
+            let end = (self.pos + BYTE_CHUNK).min(data.len());
+            let chunk = data.get(self.pos..end).ok_or(Fail::Arguments)?;
+            let lf = file.then(|| chunk.iter().position(|&c| c == b'\n')).flatten();
+            let prefix = chunk.get(..lf.unwrap_or(chunk.len())).ok_or(Fail::Arguments)?;
+            self.upper |= prefix.iter().any(u8::is_ascii_uppercase);
+            self.pos += prefix.len();
+            if lf.is_none() && self.pos < data.len() { continue; }
+            if self.count >= ctx.limits().vals[I_ARRAY_ELEMENTS] { return Err(Fail::Elements); }
+            self.count += 1;
+            let bytes = data.get(self.start..self.pos).ok_or(Fail::Arguments)?;
+            let ignore_case = case == Case::Ignore || (case == Case::Smart && !self.upper);
+            self.upper = false;
+            self.pos += 1;
+            self.start = self.pos;
+            return Ok(Next::Pattern { bytes, ignore_case });
+        }
+        Ok(Next::Yield)
+    }
+}
