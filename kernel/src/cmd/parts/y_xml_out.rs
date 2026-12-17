@@ -433,32 +433,60 @@ mod tests {
         values.object_get(id, key).ok_or("field")
     }
 
-    fn steps(input: &[u8], key: &[u8], doc: &mut Doc<'_>) -> Test<Vec<TextId>> {
+    fn steps(input: &[u8], doc: &mut Doc<'_>) -> Test<Vec<Value>> {
         let Value::Array(id) = field(decode(input, doc)?, b"steps", doc.values)? else { return Err("steps") };
-        let rows = doc.values.array(id).to_vec();
-        if rows.len() != 5 { return Err("probe count"); }
-        rows.into_iter().map(|row| match field(row, key, doc.values)? {
-            Value::Text(s) => Ok(s),
-            _ => Err("step text"),
-        }).collect()
+        Ok(doc.values.array(id).to_vec())
+    }
+
+    fn text(row: Value, key: &[u8], values: &mut Values) -> Test<TextId> {
+        let Value::Text(id) = field(row, key, values)? else { return Err("step text") };
+        Ok(id)
+    }
+
+    fn replay(case: &[u8], snap: &[u8]) -> Test {
+        setup(|doc, _| {
+            let inputs = steps(case, doc)?;
+            let expected = steps(snap, doc)?;
+            if inputs.is_empty() || inputs.len() != expected.len() { return Err("probe count"); }
+            let encode: Write = write;
+            for (step, result) in inputs.into_iter().zip(expected) {
+                let input = text(step, b"stdin", doc.values)?;
+                let output = text(result, b"stdout", doc.values)?;
+                let stderr = text(result, b"stderr", doc.values)?;
+                let script = text(step, b"script", doc.values)?;
+                // These fixtures use space-separated, unquoted arguments.
+                let words = doc.values.text(script).strip_prefix(b"yq ").ok_or("command")?;
+                let args = words.split(|&b| b == b' ').map(|w| {
+                    crate::util::bytes_in(w, doc.values.budget()).map_err(|_| "argument")
+                }).collect::<Test<Vec<_>>>()?;
+                let Ok(Scan::Ready(options)) = Scanner::default().poll(&args, doc.meter, || false)
+                    else { return Err("options") };
+                let root = decode(&doc.values.text(input).to_vec(), doc)?;
+                let mut out = KChunks::new_in(doc.values.budget());
+                let mut record = Doc { options: &options, values: doc.values, meter: doc.meter, csv: doc.csv };
+                let written = encode(root, &mut record, &mut out);
+                let err = doc.values.text(stderr);
+                match written {
+                    Ok(()) if err.is_empty() && out.chunks().flatten().eq(doc.values.text(output)) => {}
+                    Err(QueryFail::Parse(detail)) if err.strip_prefix(b"yq: parse error: ")
+                        .and_then(|s| s.strip_suffix(b"\n")) == Some(detail.as_slice()) => {}
+                    _ => return Err("XML replay"),
+                }
+            }
+            Ok(())
+        })
     }
 
     #[test]
     fn recorded_xml_output() -> Test {
-        setup(|doc, _| {
-            let case = include_bytes!("../../../../test/cases/l15b2-s2/03-xml-out.case.json");
-            let snap = include_bytes!("../../../../test/cases/l15b2-s2/03-xml-out.snap.json");
-            let inputs = steps(case, b"stdin", doc)?;
-            let expected = steps(snap, b"stdout", doc)?;
-            let encode: Write = write;
-            for (input, output) in inputs.into_iter().zip(expected) {
-                let root = decode(&doc.values.text(input).to_vec(), doc)?;
-                let mut out = KChunks::new_in(doc.values.budget());
-                encode(root, doc, &mut out).map_err(|_| "XML writer")?;
-                if !out.chunks().flatten().eq(doc.values.text(output)) { return Err("XML bytes"); }
-            }
-            Ok(())
-        })
+        replay(include_bytes!("../../../../test/cases/l15b2-s2/03-xml-out.case.json"),
+            include_bytes!("../../../../test/cases/l15b2-s2/03-xml-out.snap.json"))
+    }
+
+    #[test]
+    fn recorded_mixed_content() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b2-s2/90-mixed-content.case.json"),
+            include_bytes!("../../../../test/cases/l15b2-s2/90-mixed-content.snap.json"))
     }
 
     #[test]
