@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "",
+    "/w/b.txt": "",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1-s6/complete-scope-edges",
+  "steps": [
+    {
+      "script": "complete -W w fc; f(){ complete -r fc; }; f; complete -p fc; echo rc:$?; (complete -D -W innerd; complete -p -D; echo inrc:$?); echo rc:$?; complete -p -D; echo rc:$?; complete -p; echo rc:$?; complete -W w pc | cat; complete -p pc; echo rc:$?; (complete -W w sc) >redir.txt; complete -p sc; echo rc:$?; cat redir.txt; echo done"
+    }
+  ],
+  "tags": [
+    "l6b1-s6",
+    "complete"
+  ],
+  "title": "complete registry scope edges: function removal, subshell default isolation, pipeline leak, redirected subshell"
+}

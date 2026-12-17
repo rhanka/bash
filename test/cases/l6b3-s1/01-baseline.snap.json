@@ -1,0 +1,36 @@
+{
+  "case": "l6b3-s1/01-baseline",
+  "caseHash": "4cdec8f34839f0d831a57363aaf735ebcedd43e8386ce39d3e3fbb0987ef293a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "true is a shell builtin\nfalse is a shell builtin\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "awk\negrep\ngrep\nls\nsh\nxargs\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "awk\negrep\ngrep\nls\nsh\nxargs\n"
+    }
+  ]
+}
