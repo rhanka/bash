@@ -1,0 +1,39 @@
+# Feature: L16b S5 (N5) curl argument parsing
+
+## Objective
+Parse curl requests into owned options for N6, N8 and N9. Keep network access
+and command registration unchanged. Pin the 08-parse case from the lot design.
+
+## Scope / Guardrails
+- Work in tmp/plan-n5 and commit in its tmp/lane-clone via make commit with hooks.
+- English text, zero Python, no attribution trailers or new dependencies.
+- Target 740 changed lines outside cases, split before 950, hard limit 1000.
+- No growth in shipped gzip-9 core bytes. No host requests or VFS access.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `kernel/src/cmd/parts/curl_args.rs`
+  - `kernel/tests/l16b-s5.rs`
+  - `test/l16b-s5.test.mjs`
+  - `test/parity/l16b-s5.test.mjs`
+  - `test/registry/l16b-s5.json`
+  - `test/cases/l16b-s5/08-parse.case.json` (unchanged import)
+  - `test/cases/l16b-s5/08-parse.snap.json` (unchanged import)
+- **Forbidden Paths (must not change in this branch)**:
+  - All other paths including other slices, registry, host, WIT, generated files,
+    budgets, exclusions, manifests, Makefile, LICENSE, Dockerfile*, docker-compose*.yml,
+    .github/workflows/** and .githooks/**.
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - None planned.
+- **Exception process**:
+  - Record BR16b-EXn with reason, impact and rollback before any exception.
+
+## Feedback Loop
+No exceptions requested. Refer ambiguities to the conductor.
+
+## Plan / Todo (lot-based)
+- [ ] Measure origin/main and import the unchanged oracle pair.
+- [ ] Implement bounded option parsing, ordered actions, help and errors.
+- [ ] Check native limits, snapshots, both library feature sets and release size.
+- [ ] Verify the lane bundle. CI and scope file removal belong to integration.
