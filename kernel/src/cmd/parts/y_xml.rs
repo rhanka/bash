@@ -341,3 +341,42 @@ impl XmlReader {
         Ok(())
     }
 }
+
+impl XmlReader {
+    /// Run up to one scan chunk or one structural action per fuel check.
+    /// None retains the current frame for the caller's next poll.
+    pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
+        mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>> {
+        use State::*;
+        while !should_yield() {
+            doc.meter.charge(1)?;
+            for _ in 0..BYTE_CHUNK / 4 {
+                let src = input.get(self.pos..).ok_or(MemError::Overflow)?;
+                match self.state {
+                    Body if src.is_empty() => {
+                        if self.stack.is_empty() {
+                            let root = self.root.map_or(Value::Null, Value::Object);
+                            return Ok(Some(root));
+                        }
+                        // EOF also closes incomplete elements, one at a time.
+                        self.state = Close;
+                    }
+                    Body | EndTag | Comment | Cdata => self.body(src, doc)?,
+                    Close => self.close(doc)?,
+                    Content(at) => self.content(at, doc)?,
+                    Attributes(at) => self.drain(at, doc)?,
+                    _ => self.tag(src, doc)?,
+                }
+                if matches!(self.state, Close | Tag | Attributes(_)) { break; }
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// L15b-1 Read entry point for the XML/TOML dispatcher. Frames with
+/// cooperative fuel can keep XmlReader and call poll directly.
+pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value> {
+    XmlReader::new(doc.values.budget()).poll(input, doc, || false)?
+        .ok_or_else(|| MemError::Overflow.into())
+}
