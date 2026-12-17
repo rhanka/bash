@@ -1,0 +1,1 @@
+{"id":"l16a1-s11/40-bzip-vector","title":"40 bzip vector","env":{"TZ":"UTC"},"files":{"/f":"fixture\n"},"steps":[{"replaceEnv":true,"script":"touch -d '2000-01-01T00:00:00Z' f; tar -cjf - f | base64"}]}

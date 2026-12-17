@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { Bash, INTERNAL, internal, module } from "./kt.mjs";
 import { Instance } from "../host/core/instance.js";
 import { getCommandNames } from "@sentropic/bash";
+import { BASE_HIT_COUNT, flagTail, standardNames } from "./registry/index.mjs";
 
 function probed(executionLimits, extra = {}) {
   const last = {};
@@ -107,11 +108,11 @@ test("limits: seq iteration and output, yes caps", async () => {
 });
 
 test("registry: new names, coverage tail and restricted shells", async () => {
-  assert.deepEqual(getCommandNames(), ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "find", "fold", "grep", "head", "hostname", "join", "ln", "ls", "md5sum", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sha1sum", "sha256sum", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"]);
+  assert.deepEqual(getCommandNames(), standardNames);
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.equal(names.length, 391);
+  assert.equal(names.length, BASE_HIT_COUNT + flagTail.length);
   for (const id of [
     "cmd:flag:bash:-c",
     "cmd:flag:sh:-c",

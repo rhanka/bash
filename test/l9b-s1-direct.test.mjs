@@ -8,6 +8,7 @@ import { evaluateCase } from "../harness/parity/replay.mjs";
 import sentropic from "../harness/parity/sentropic-adapter.mjs";
 import { loadCases } from "../harness/parity/validate.mjs";
 import { internal, module } from "./kt.mjs";
+import { BASE_HIT_COUNT, flagTail, standardNames } from "./registry/index.mjs";
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 async function runCaseSteps(file) {
@@ -150,7 +151,7 @@ test("l9b-s1 direct edges: bundles, double slash, directory candidate, arrays", 
   assert.ok(!listing[0].includes("arr="));
 });
 test("l9b-s1 registry: command names and coverage features", async () => {
-  const expected = ["awk", "base64", "basename", "bash", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "diff", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "find", "fold", "grep", "head", "hostname", "join", "ln", "ls", "md5sum", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "sed", "seq", "sh", "sha1sum", "sha256sum", "sleep", "sort", "stat", "tac", "tail", "tee", "time", "timeout", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "xargs", "yes"];
+  const expected = standardNames;
   assert.deepEqual(getCommandNames(), expected);
   assert.deepEqual(new Bash().getCommandNames(), expected);
   assert.deepEqual(new Bash({ commands: ["which"] }).getCommandNames(), ["which"]);
@@ -158,6 +159,8 @@ test("l9b-s1 registry: command names and coverage features", async () => {
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [391, 391]);
-  assert.deepEqual(names.slice(-9, -7), ["cmd:flag:which:-a", "cmd:flag:which:-s"]);
+  const total = BASE_HIT_COUNT + flagTail.length;
+  assert.deepEqual([names.length, new Set(names).size], [total, total]);
+  assert.deepEqual(names.slice(BASE_HIT_COUNT), flagTail);
+  for (const id of ["cmd:flag:which:-a", "cmd:flag:which:-s"]) assert.ok(names.includes(id), id);
 });
