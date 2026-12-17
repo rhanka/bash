@@ -285,3 +285,106 @@ pub fn emit_extended(h: &Header, entry_cap: u64, remaining: u64) -> Result<KByte
     out.try_extend_from_slice(&member)?;
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base64::{encode, Base64Limits};
+    use crate::mem::LimitId;
+
+    const HEADER: &str = include_str!("../../../../test/cases/l16a1-s6/20-header.snap.json");
+    const WALK: &str = include_str!("../../../../test/cases/l16a1-s6/21-walk.snap.json");
+    type Check<T = ()> = Result<T, &'static str>;
+
+    fn stdout(snapshot: &str, index: usize) -> Check<&str> {
+        let tail = snapshot.split("\"stdout\": \"").nth(index + 1).ok_or("missing observation")?;
+        Ok(tail.split_once('"').ok_or("stdout")?.0)
+    }
+
+    fn budget() -> Check<Budget> {
+        Budget::root(LimitId(42), 65536).map_err(|_| "budget")
+    }
+
+    fn sample(b: &Budget, name: &[u8], size: u64) -> Check<Header> {
+        Ok(Header {
+            name: bytes_in(name, b).map_err(|_| "name")?,
+            kind: if name.ends_with(b"/") { b'5' } else { b'0' },
+            mode: 0o644, size, mtime: 946684800, link: KBytes::new_in(b),
+        })
+    }
+
+    fn read(block: &[u8], b: &Budget) -> Check<Header> {
+        parse(block, b).map_err(|_| "invalid block")?.ok_or("zero block")
+    }
+
+    #[test]
+    fn header_oracle() -> Check {
+        let b = budget()?;
+        let h = sample(&b, b"x", 1)?;
+        let block = emit(&h).map_err(|_| "emit x")?;
+        let end = next_offset(BLOCK, h.size, 1, 1024).map_err(|_| "offset")?;
+        let (count, prefix) = stdout(HEADER, 1)?.split_once(" t\\n").ok_or("count")?;
+        if crate::util::parse_u64(count.as_bytes()) != Some((end + END.len()) as u64) {
+            return Err("one-byte archive length");
+        }
+        let limits = Base64Limits { max_output_size: 256, max_string_length: 256, max_array_elements: 2 };
+        let encoded = encode(&block[..100], 76, limits, &b, &mut |_| Ok(())).map_err(|_| "base64")?;
+        if !encoded.split(|&c| c == b'\n').eq(prefix.split("\\n").map(str::as_bytes))
+            || !matches!(parse(b"X", &b), Err(Invalid))
+        {
+            return Err("20-header name field or invalid archive");
+        }
+        // Independent fixed-mtime wire observation from the lot's bzip vector.
+        let fixed = emit(&sample(&b, b"f", 8)?).map_err(|_| "emit f")?;
+        if &fixed[136..157] != b"07033241600\x00007734\0 0" {
+            return Err("fixed timestamp, checksum or type");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn walk_oracle() -> Check {
+        let b = budget()?;
+        let mut archive = KBytes::new_in(&b);
+        for (name, body) in [("d/", ""), ("d/a", "A"), ("d/b.txt", "beta"), ("d/n/", ""), ("d/n/i", "I"), ("x", "X")] {
+            let h = sample(&b, name.as_bytes(), body.len() as u64)?;
+            let block = emit(&h).map_err(|_| "emit walk")?;
+            archive.try_extend_from_slice(&block).map_err(|_| "header")?;
+            let next = next_offset(archive.len(), h.size, 4, 5120).map_err(|_| "write offset")?;
+            archive.try_extend_from_slice(body.as_bytes()).map_err(|_| "body")?;
+            archive.try_resize(next, 0).map_err(|_| "padding")?;
+        }
+        archive.try_extend_from_slice(&END).map_err(|_| "terminator")?;
+        let mut off = 0;
+        let mut names = core::array::from_fn::<_, 4, _>(|_| KBytes::new_in(&b));
+        let mut count = 0;
+        while off < archive.len() {
+            let block = archive.get(off..off + BLOCK).ok_or("short block")?;
+            let Some(h) = parse(block, &b).map_err(|_| "walk")? else { break };
+            let name = core::str::from_utf8(&h.name).map_err(|_| "name")?;
+            let text = name.ends_with(".txt");
+            for (out, selected) in names.iter_mut().zip([name.starts_with("d/"), name == "nope", text, !text]) {
+                if selected {
+                    out.try_extend_from_slice(&h.name).map_err(|_| "listing")?;
+                    out.try_extend_from_slice(b"\\n").map_err(|_| "newline")?;
+                }
+            }
+            let start = off + BLOCK;
+            let body = archive.get(start..start + h.size as usize).ok_or("data")?;
+            if (name == "d/a" && body != stdout(HEADER, 4)?.as_bytes()) || (h.kind == b'5') != name.ends_with('/') {
+                return Err("member contents or directory type");
+            }
+            count += 1;
+            off = next_offset(start, h.size, 4, 5120).map_err(|_| "read offset")?;
+        }
+        for (i, name) in names.iter().enumerate() {
+            if name.as_slice() != stdout(WALK, i)?.as_bytes() { return Err("21-walk order"); }
+        }
+        if names[0].as_slice() != stdout(HEADER, 0)?.as_bytes() || archive.get(off..) != Some(END.as_slice())
+            || stdout(WALK, 4)?.strip_suffix("\\n").and_then(|n| n.parse().ok()) != Some(count)
+        {
+            return Err("listing, count or terminator");
+        }
+        Ok(())
+    }
+}
