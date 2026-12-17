@@ -35,4 +35,6 @@ Roll back the matcher and encoder changes together to restore byte slicing.
 - [x] Confirm scope, prerequisites and oracle IDs.
 - [x] Integrate matching, tree costing, block emission, CRC and framing.
 - [x] Check native parity, caps and resumptions, both library configurations and paired sizes.
-- [ ] Verify B1 with byte fixtures and both library configurations.
+- [x] Verify B1 with six gzip fixtures and both library configurations.
+- [x] Compare 538 deterministic inputs at levels 1–9 against Node gzipSync.
+- [x] Check the six reconstructed ASCII cases against just-bash 3.6.0.
