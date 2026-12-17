@@ -20,11 +20,11 @@ enum Phase { Begin, Open, Records, End, Flush }
 
 struct Owned {
     args: KVec<KBytes>, v_ixs: KVec<u32>, opt_buf: KBytes, line_buf: KBytes,
-    cur_src: KChunks, read: Option<VfsAccess>, wfile: Option<VfsAccess>, prog: Program, st: State,
+    read: Option<VfsAccess>, wfile: Option<VfsAccess>, prog: Program, st: State,
 }
 
 struct Frame {
-    owned: ManuallyDrop<Owned>, phase: Phase, op_ix: usize, chunk_ix: usize, chunk_off: usize,
+    owned: ManuallyDrop<Owned>, phase: Phase, op_ix: usize,
     rem_input: u64, max_input: u64, max_str: u64, written: usize, wq_ix: usize, code: i32, err_sent: bool, pend_err: Option<Fail>,
 }
 
@@ -34,7 +34,7 @@ impl Frame {
         let o = &mut *self.owned;
         o.args.clear(); o.args.shrink_to_fit(); o.v_ixs.clear(); o.v_ixs.shrink_to_fit();
         for b in [&mut o.opt_buf, &mut o.line_buf] { rel_bytes(b); }
-        o.cur_src.clear(); o.read = None; o.wfile = None; o.prog.release(); o.st.release();
+        o.read = None; o.wfile = None; o.prog.release(); o.st.release();
     }
 }
 
@@ -90,11 +90,6 @@ fn err_done(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<CmdPoll, Fail> {
     Ok(CmdPoll::Done(1))
 }
 
-fn strip_bom(c: &mut KChunks) {
-    let mut bom = [0u8; 3];
-    if c.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { c.drain_front(3, |_| {}); }
-}
-
 #[inline(never)]
 fn parse_cli(
     ctx: &mut CmdCtx<'_>, args: &[KBytes], v_ixs: &mut KVec<u32>,
@@ -148,9 +143,9 @@ pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll,
     let mut frame = Frame {
         owned: ManuallyDrop::new(Owned {
             args, v_ixs, opt_buf: KBytes::new_in(&b), line_buf: KBytes::new_in(&b),
-            cur_src: KChunks::new_in(&b), read: None, wfile: None, prog: Program::empty(&b), st: State::idle(&b),
+            read: None, wfile: None, prog: Program::empty(&b), st: State::idle(&b),
         }),
-        phase: Phase::Begin, op_ix: pix + 1, chunk_ix: 0, chunk_off: 0,
+        phase: Phase::Begin, op_ix: pix + 1,
         rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, wq_ix: 0, code: 0, err_sent: false, pend_err: None,
     };
     match parse_and_init(ctx, &b, &mut frame, pix, fs_arg) {
@@ -180,13 +175,6 @@ fn init_vars(ctx: &mut CmdCtx<'_>, b: &Budget, o: &mut Owned, pix: usize, fs_arg
     Ok(())
 }
 
-fn push_line(buf: &mut KBytes, s: &[u8], max_s: u64, b: &Budget) -> Result<(), Fail> {
-    if (buf.len().saturating_add(s.len()) as u64) > max_s {
-        return Err(raw_limit(b, b"awk: string length", max_s, true, "maxStringLength"));
-    }
-    buf.try_extend_from_slice(s).map_err(Fail::Mem)
-}
-
 impl Frame {
     #[inline(never)]
     fn input_limit(&self, b: &Budget) -> Fail {
@@ -208,12 +196,11 @@ impl Frame {
             VfsPoll::Ready(res) => {
                 o.read = None;
                 match res {
-                    Ok(VfsReply::Bytes(mut chunks)) => {
+                    Ok(VfsReply::Bytes(chunks)) => {
                         self.rem_input = self.rem_input.saturating_sub(chunks.len());
-                        strip_bom(&mut chunks);
-                        o.cur_src = chunks;
+                        o.st.set_main_source(chunks);
                         o.st.set_filename(o.args[self.op_ix].as_slice())?;
-                        self.op_ix += 1; self.chunk_ix = 0; self.chunk_off = 0; self.phase = Phase::Records;
+                        self.op_ix += 1; self.phase = Phase::Records;
                         Ok(None)
                     }
                     Err(Code::TooLarge) => Err(self.input_limit(&ctx.live_budget())),
@@ -234,55 +221,35 @@ impl Frame {
     fn records_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
         let (b, max_s, cov_on) = (ctx.live_budget().clone(), self.max_str, ctx.coverage_enabled());
         let o = &mut *self.owned;
-        let cur = replace(&mut o.cur_src, KChunks::new_in(&b));
         let res = (|| -> Result<bool, Fail> {
             if o.st.mid_record {
                 if matches!(o.st.resume_record(&o.prog, ctx, cov_on)?, RunOut::Yield) { return Ok(false); }
                 if o.st.err_code != 0 || o.st.exiting { return Ok(true); }
                 if o.st.next_file { o.st.next_file = false; return Ok(true); }
             }
-            for chunk in cur.chunks().skip(self.chunk_ix) {
-                while self.chunk_off < chunk.len() {
-                    if ctx.should_yield() { return Ok(false); }
-                    let tail = &chunk[self.chunk_off..];
-                    if let Some(nl) = tail.iter().position(|&c| c == b'\n') {
-                        let part = &tail[..nl];
-                        self.chunk_off += nl + 1;
-                        let rec = if o.line_buf.is_empty() { part } else {
-                            push_line(&mut o.line_buf, part, max_s, &b)?;
-                            o.line_buf.as_slice()
-                        };
-                        let out = o.st.step_record(&o.prog, rec, ctx, cov_on)?;
-                        o.line_buf.clear();
-                        if matches!(out, RunOut::Yield) { return Ok(false); }
-                        if o.st.err_code != 0 || o.st.exiting { return Ok(true); }
-                        if o.st.next_file { o.st.next_file = false; return Ok(true); }
-                    } else {
-                        push_line(&mut o.line_buf, tail, max_s, &b)?;
-                        self.chunk_off = chunk.len();
-                    }
+            loop {
+                if ctx.should_yield() { return Ok(false); }
+                if !o.st.main_next(&mut o.line_buf, ctx)? { return Ok(true); }
+                if (o.line_buf.len() as u64) > max_s {
+                    return Err(raw_limit(&b, b"awk: string length", max_s, true, "maxStringLength"));
                 }
-                self.chunk_ix += 1; self.chunk_off = 0;
-            }
-            if !o.line_buf.is_empty() {
                 let out = o.st.step_record(&o.prog, o.line_buf.as_slice(), ctx, cov_on)?;
                 o.line_buf.clear();
                 if matches!(out, RunOut::Yield) { return Ok(false); }
-                o.st.next_file = false;
+                if o.st.err_code != 0 || o.st.exiting { return Ok(true); }
+                if o.st.next_file { o.st.next_file = false; return Ok(true); }
             }
-            Ok(true)
         })();
         match res {
-            Ok(false) => { o.cur_src = cur; Ok(false) }
+            Ok(false) => Ok(false),
             Ok(true) => {
-                drop(cur);
                 if o.st.err_code != 0 { self.code = o.st.err_code; self.phase = Phase::Flush; }
                 else if o.st.exiting { self.code = o.st.exit_code; o.st.exiting = false; o.st.blk_ix = 0; self.phase = Phase::End; }
                 else if self.op_ix <= o.args.len() { self.phase = Phase::Open; }
                 else { o.st.blk_ix = 0; self.phase = Phase::End; }
                 Ok(true)
             }
-            Err(e) => { drop(cur); Err(e) }
+            Err(e) => Err(e),
         }
     }
     /// Applies the queued redirect writes, one `VfsAccess` at a time. A write that the
@@ -329,7 +296,7 @@ impl Frame {
                     else {
                         let mut cur = replace(ctx.stdin(), KChunks::new_in(&b));
                         if cur.len() > self.rem_input { drop(cur); return Err(self.input_limit(&b)); }
-                        self.rem_input -= cur.len(); strip_bom(&mut cur); o.cur_src = cur; self.phase = Phase::Records;
+                        self.rem_input -= cur.len(); o.st.set_main_source(cur); self.phase = Phase::Records;
                     }
                 }
                 Phase::Open => {
