@@ -789,11 +789,13 @@ impl State {
         if !self.main_on { return Ok(false); }
         next_line(&self.main_src, &mut self.main_pos, out, runner)
     }
+    #[inline(never)]
     fn do_main_getline(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>) -> Res<f64> {
         if !self.main_on { return Ok(-1.0); }
         if !next_line(&self.main_src, &mut self.main_pos, &mut self.gl_raw, runner)? { return Ok(0.0); }
         self.apply_getline_record(dest, prog, runner, vals, true)
     }
+    #[inline(never)]
     fn clear_cursors(&mut self) {
         while let Some(mut c) = self.cursors.pop() { rel_bytes(&mut c.norm); c.chunks.release(); core::mem::forget(c); }
     }
@@ -801,6 +803,7 @@ impl State {
         self.cursors.iter().position(|c| c.norm.as_slice() == norm)
     }
     /// Caches one opened file under its normalized path, stripping a leading BOM.
+    #[inline(never)]
     pub(crate) fn install_cursor(&mut self, norm: &[u8], mut chunks: KChunks) -> Res<()> {
         let mut bom = [0u8; 3];
         if chunks.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { chunks.drain_front(3, |_| {}); }
@@ -809,6 +812,7 @@ impl State {
         self.cursors.try_push(Cursor { norm: key, chunks, pos: 0 }).map_err(Fail::Mem)
     }
     /// Drops a suspended file-open evaluation without resuming it (the statement replays).
+    #[inline(never)]
     fn abandon_suspended(&mut self) {
         self.eval_suspended = false;
         self.pend_print = None;
@@ -820,12 +824,14 @@ impl State {
         for &v in saved.as_slice() { self.drop_val(v); }
         drop(saved);
     }
+    #[inline(never)]
     fn cursor_next(&mut self, ix: usize, runner: &mut dyn Runner) -> Res<bool> {
         let c = &mut self.cursors[ix];
         next_line(&c.chunks, &mut c.pos, &mut self.gl_raw, runner)
     }
     /// Delivers the record in `gl_raw`: `$0` plus fields for a bare getline, else the variable.
     /// Only a main-input read advances NR; explicit files leave the counters unchanged.
+    #[inline(never)]
     fn apply_getline_record(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>, bump_nr: bool) -> Res<f64> {
         if dest == u32::MAX {
             self.pin_recs(vals)?;
@@ -1731,16 +1737,14 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
 
 /// Serves one file `getline` for the normalized path in `gl_norm`: a cached cursor first,
 /// then the failed-open marker, then a first open charged to the shared input budget.
+#[inline(never)]
 fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, dest: u32) -> ERes<f64> {
     if let Some(ix) = st.st.cursor_ix(st.st.gl_norm.as_slice()) {
-        let r = st.st.cursor_next(ix, &mut *st.runner);
-        if !st.res(r)? { return Ok(0.0); }
-        let r = st.st.apply_getline_record(dest, st.prog, &mut *st.runner, vals, false);
-        return st.res(r);
+        return deliver_cursor(st, vals, dest, ix);
     }
     if st.st.open_failed { st.st.open_failed = false; return Ok(-1.0); }
     if st.st.cursors.len() as u64 >= st.st.limits.max_fd {
-        return Err(st.set_fail(super::cmd_limit(st.budget, b"file cursor", st.st.limits.max_fd, "maxFileDescriptors")));
+        return Err(st.set_fail(raw_limit(st.budget, b"awk: file cursor", st.st.limits.max_fd, false, "maxFileDescriptors")));
     }
     if st.st.depth == 0 {
         // First open at top level: park the evaluator stacks and let the frame poll
@@ -1761,12 +1765,18 @@ fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, 
             st.st.gl_norm = norm;
             st.res(r)?;
             let ix = st.st.cursors.len() - 1;
-            let r = st.st.cursor_next(ix, &mut *st.runner);
-            if !st.res(r)? { return Ok(0.0); }
-            let r = st.st.apply_getline_record(dest, st.prog, &mut *st.runner, vals, false);
-            st.res(r)
+            deliver_cursor(st, vals, dest, ix)
         }
     }
+}
+
+/// Extracts the next record of one cached cursor and delivers it to the destination.
+#[inline(never)]
+fn deliver_cursor(st: &mut Ctx<'_>, vals: &mut KVec<Val>, dest: u32, ix: usize) -> ERes<f64> {
+    let r = st.st.cursor_next(ix, &mut *st.runner);
+    if !st.res(r)? { return Ok(0.0); }
+    let r = st.st.apply_getline_record(dest, st.prog, &mut *st.runner, vals, false);
+    st.res(r)
 }
 
 #[inline(never)]
@@ -1887,6 +1897,7 @@ fn eval_loop_cont(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>
 
 /// Extracts one raw LF record from `chunks` at `pos` into `out` (LF excluded, CR kept).
 /// Charges one work unit per 256-byte window scanned.
+#[inline(never)]
 fn next_line(chunks: &KChunks, pos: &mut u64, out: &mut KBytes, runner: &mut dyn Runner) -> Res<bool> {
     out.clear();
     loop {

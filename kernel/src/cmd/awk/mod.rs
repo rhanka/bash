@@ -1017,6 +1017,15 @@ mod tests {
     }
 
     #[test]
+    fn s7_getline_forms() -> Result<(), String> {
+        eq_src("BEGIN { print (getline v < \"b\"), v; print (getline), NR } { print NR, $0 }", &[(b"a", b"one\ntwo\n"), (b"b", b"x\ny")], (0, "1 x\n-1 0\n1 one\n2 two\n1 x\n2 y\n", ""))?;
+        eq_src("{ n++; while ((getline) > 0) n++ } END { print n }", &[(b"", b"a\nb\nc\n")], (0, "3\n", ""))?;
+        eq_src("BEGIN { while ((getline v < \"b\") > 0) c++; print c, (getline v < \"nope\") }", &[(b"b", b"x\ny")], (0, "2 -1\n", ""))?;
+        eq_src("BEGIN { print (getline < \"b\"), $0, NR }", &[(b"b", b"x\ny")], (0, "1 x 0\n", ""))?;
+        Ok(())
+    }
+
+    #[test]
     fn review_r1_zero_width_fs() -> Result<(), String> {
         check_in(&[
             ("BEGIN { FS=\"\\\\b\" } { print NF }", " a \n", (0, "3\n", "")),
