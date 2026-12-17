@@ -1352,13 +1352,11 @@ impl Eval {
                         }
                     }
                 }
-                // `not` negates its input and `error` raises its argument, or the input without one;
-                // every other name is a call the library does not carry (§5.5).
+                // Core `empty` ignores its argument and answers nothing (§5.5).
+                Node::Call { name, .. } if values.text(name) == b"empty" => self.phase(DONE),
+                // `error` raises its argument, or the input without one; every other name is a call
+                // the library does not carry (§5.5).
                 Node::Call { name, arg } => {
-                    if values.text(name) == b"not" {
-                        self.emit(Value::Bool(!truthy(input)))?;
-                        continue;
-                    }
                     if values.text(name) != b"error" {
                         return Err(self.unknown(name, values));
                     }
@@ -1373,6 +1371,8 @@ impl Eval {
                     let value = self.get(0, 0).unwrap_or(Value::Null);
                     return Err(self.raise(values, value, meter)?);
                 }
+                // `not` negates the truth of its input (§5.4).
+                Node::Not => self.emit(Value::Bool(!truthy(input)))?,
                 // One branch per condition result, and a group without `else` answers the input for a
                 // falsey condition, so `if empty …` answers nothing at all (§5.4).
                 Node::If { cond, then, alt } => {

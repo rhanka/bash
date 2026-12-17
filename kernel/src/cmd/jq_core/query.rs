@@ -32,6 +32,8 @@ pub(crate) enum Node {
     Binary { op: Op, left: u32, right: u32 },
     /// The call of `name` on `arg`, or without an argument when `arg` is `NONE` (§5.5).
     Call { name: TextId, arg: u32 },
+    /// `not`, the negation of the truth of its input: a bare term that takes no argument (§5.4).
+    Not,
     /// One branch per condition result; `NONE` as `alt` answers the input itself (§5.4).
     If { cond: u32, then: u32, alt: u32 },
     /// A body and the handler its failure runs; `NONE` as `handler` swallows the failure (§5.5).
@@ -862,16 +864,14 @@ impl<'a> Parser<'a> {
         self.node(Node::Join { inner })
     }
 
-    /// A bare name: the literal key of an object entry, `empty`, a literal, or a call (§5.3, §5.5).
+    /// A bare name: the literal key of an object entry, a literal, or a call, which `empty` is too
+    /// (§5.3, §5.5).
     fn name_term(&mut self, token: Token, values: &Values) -> Result<u32, QueryFail> {
         if self.key_state() {
             if let Some(frame) = self.frames.as_mut_slice().last_mut() {
                 frame.base = token.text.0;
             }
             return self.node(Node::Literal(Value::Text(token.text)));
-        }
-        if values.text(token.text) == b"empty" {
-            return self.node(Node::Empty);
         }
         match self.ident_word(values) {
             Some(value) => self.node(Node::Literal(value)),
@@ -1064,8 +1064,8 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     Tok::Ident => cur = self.name_term(token, values)?,
-                    // `not` is the one nullary keyword call of the library (§5.5).
-                    Tok::Not => cur = self.node(Node::Call { name: token.text, arg: NONE })?,
+                    // `not` is a bare term of the language, not a call: it takes no argument (§5.3).
+                    Tok::Not => cur = self.node(Node::Not)?,
                     // `try` opens a group that only `catch` or the level around it ends (§5.5).
                     Tok::Try => {
                         self.push(Self::frame(Tok::Try, NONE, NONE, (left, pipe, acc)), meter)?;
