@@ -1,0 +1,1 @@
+{"id":"l16a1-s10/29-bwt","title":"29 bwt","env":{"TZ":"UTC"},"files":{"/d/a":"A","/d/b.txt":"beta","/d/n/i":"I","/x":"X"},"capture":{"fs":false},"steps":[{"replaceEnv":true,"script":"tar -cjf t.bz2 d; head -c 4 t.bz2; tar -tjf t.bz2"},{"replaceEnv":true,"script":"tar -caf t.tar.bz2 x; head -c 4 t.tar.bz2; tar -tf t.tar.bz2"}]}

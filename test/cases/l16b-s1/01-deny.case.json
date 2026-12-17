@@ -1,0 +1,1 @@
+{"id":"l16b-s1/01-deny","title":"01 deny","env":{"TZ":"UTC"},"steps":[{"replaceEnv":true,"script":"command -v curl"},{"replaceEnv":true,"script":"type curl"},{"replaceEnv":true,"script":"curl --help"},{"replaceEnv":true,"script":"curl http://127.0.0.1:47301/v1/ok"},{"replaceEnv":true,"script":"ls /bin/curl"}]}
