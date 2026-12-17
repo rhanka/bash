@@ -249,53 +249,54 @@ impl Options {
     }
 }
 
-/// Numeric options use the common decimal parser. Skip arbitrarily long whitespace and
-/// zero prefixes in chunks, since only the first 20 significant digits can affect saturation.
+/// Depth and attached context require complete digit strings. For prefix parses, only
+/// the first 20 significant digits can affect saturation, even after many leading zeros.
+#[derive(Default)]
 struct Number {
     key: u8,
     loc: Value,
+    pos: usize,
     started: bool,
-    zero: bool,
+    n: Option<u64>,
 }
 
 impl Number {
-    fn step(&mut self, opts: &mut Options) -> bool {
-        let tail = opts.value(self.loc);
-        let chunk = tail.get(..BYTE_CHUNK).unwrap_or(tail);
-        for &byte in chunk {
-            if !self.started && (byte.is_ascii_whitespace() || byte == 11) {
-                self.loc.1 += 1;
-                continue;
-            }
-            if !self.started && byte == b'+' {
+    fn step(&mut self, opts: &mut Options) -> Result<bool, Step> {
+        let strict = self.key == b'd' || (self.key != b'm' && self.loc.1 != 0);
+        let value = opts.value(self.loc);
+        let end = (self.pos + BYTE_CHUNK).min(value.len());
+        while let Some(&byte) = value.get(self.pos) {
+            if self.pos == end { return Ok(false); }
+            self.pos += 1;
+            if !strict && !self.started {
+                if byte.is_ascii_whitespace() || byte == 11 { continue; }
                 self.started = true;
-                self.loc.1 += 1;
-                continue;
+                if byte == b'+' { continue; }
             }
-            if byte != b'0' { break; }
-            self.started = true;
-            self.zero = true;
-            self.loc.1 += 1;
+            if !byte.is_ascii_digit() {
+                if !strict { break; }
+                if self.key == b'd' { return Err(Step::Depth(self.loc)); }
+                return Err(Step::Invalid((self.loc.0, self.loc.1 - 1)));
+            }
+            if self.n.unwrap_or(0) == 0 {
+                if byte == b'0' { self.n = Some(0); continue; }
+                let tail = value.get(self.pos - 1..).unwrap_or_default();
+                self.n = support::parse_js_int(tail.get(..20).unwrap_or(tail)).map(|n| n as u64);
+                if !strict { break; }
+            }
         }
-        let rest = opts.value(self.loc);
-        if tail.len() > chunk.len() && tail.len() - rest.len() == chunk.len() {
-            return false;
-        }
-        let n = if rest.first().is_some_and(u8::is_ascii_digit) {
-            support::parse_js_int(rest.get(..20).unwrap_or(rest)).map(|n| n as u64)
-        } else {
-            self.zero.then_some(0)
-        };
+        let n = self.n;
         let f = &mut opts.flags;
         match self.key {
             b'm' => f.max_count = n,
+            b'd' if n.is_none_or(|d| d > crate::num::MAX_SAFE_INT) => return Err(Step::Depth(self.loc)),
             b'd' => f.max_depth = n,
             key => {
                 if key != b'A' { f.before = n.unwrap_or(0); }
                 if key != b'B' { f.after = n.unwrap_or(0); }
             }
         }
-        true
+        Ok(true)
     }
 }
 
@@ -307,6 +308,7 @@ pub struct Scanner {
     offset: usize,
     unrestricted: u8,
     number: Option<Number>,
+    diagnostic: Option<(Value, &'static [u8])>,
 }
 
 enum Step {
@@ -315,6 +317,7 @@ enum Step {
     List(&'static str),
     Missing,
     Invalid(Value),
+    Depth(Value),
 }
 
 // Internal keys for the two value options without a short spelling.
@@ -337,7 +340,7 @@ impl Scanner {
             b't' | b'T' => opts.types.add(support::slice_loc(&opts.args, Some(loc)), key == b'T'),
             SEPARATOR => f.separator = Some(loc),
             SORT => f.sort = Some(loc),
-            _ => self.number = Some(Number { key, loc, started: false, zero: false }),
+            _ => self.number = Some(Number { key, loc, ..Number::default() }),
         }
         Ok(())
     }
@@ -354,7 +357,11 @@ impl Scanner {
         }
         if self.type_list { return Ok(Step::List(TYPE_LIST)); }
         if let Some(number) = &mut self.number {
-            if number.step(opts) { self.number = None; }
+            match number.step(opts) {
+                Ok(true) => self.number = None,
+                Ok(false) => (),
+                Err(error) => return Ok(error),
+            }
             return Ok(Step::More);
         }
         let i = self.word;
@@ -477,29 +484,34 @@ impl Scanner {
         let cap = ctx.limits().vals[I_ARRAY_ELEMENTS];
         while !ctx.should_yield() {
             ctx.charge_work(1)?;
+            if let Some((loc, suffix)) = self.diagnostic {
+                let tail = opts.value(loc);
+                let end = (self.offset + BYTE_CHUNK).min(tail.len());
+                ctx.stderr(tail.get(self.offset..end).ok_or(Fail::Arguments)?)?;
+                self.offset = end;
+                if end < tail.len() { continue; }
+                ctx.stderr(suffix)?;
+                return Ok(Scan::Exit(1));
+            }
             let diagnostic = match self.step(opts, cap)? {
                 Step::More => continue,
                 Step::Ready => return Ok(Scan::Ready),
                 Step::List(text) => return Ok(Scan::Listing(text)),
                 Step::Missing => support::usage_error(ctx, "rg", b"no pattern given", 2)?,
+                Step::Invalid(loc) if loc.1 != 0 => support::invalid_bundle_opt(ctx, "rg", opts.value(loc))?,
+                Step::Invalid(loc) if opts.value(loc).len() <= BYTE_CHUNK =>
+                    support::unknown_option(ctx, "rg", opts.value(loc))?,
                 Step::Invalid(loc) => {
-                    let tail = opts.value(loc);
-                    if loc.1 != 0 {
-                        support::invalid_bundle_opt(ctx, "rg", tail)?
-                    } else if tail.len() <= BYTE_CHUNK {
-                        support::unknown_option(ctx, "rg", tail)?
-                    } else {
-                        // A long unknown option can itself occupy the entire argument budget.
-                        if self.offset == 0 {
-                            ctx.stderr(b"rg: unrecognized option '")?;
-                        }
-                        let end = (self.offset + BYTE_CHUNK).min(tail.len());
-                        ctx.stderr(tail.get(self.offset..end).ok_or(Fail::Arguments)?)?;
-                        self.offset = end;
-                        if end < tail.len() { continue; }
-                        ctx.stderr(b"'\n")?;
-                        return Ok(Scan::Exit(1));
-                    }
+                    ctx.stderr(b"rg: unrecognized option '")?;
+                    self.diagnostic = Some((loc, b"'\n"));
+                    self.offset = 0;
+                    continue;
+                }
+                Step::Depth(loc) => {
+                    ctx.stderr(b"rg: invalid --max-depth value: ")?;
+                    self.diagnostic = Some((loc, b"\n"));
+                    self.offset = 0;
+                    continue;
                 }
             };
             if let CmdPoll::Done(code) = diagnostic { return Ok(Scan::Exit(code)); }
@@ -787,6 +799,28 @@ mod tests {
             || !matches!(opts.roots(), [a] if opts.value(*a) == b"sub") {
             return Err("mixed filters");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_forms() -> Check {
+        let bad = "0".repeat(4096) + "1x";
+        for value in ["", "x", "-1", "2.5", "1e2", "+1", " 1", "9007199254740992", &bad] {
+            let err = String::from("rg: invalid --max-depth value: ") + value + "\n";
+            let attached = String::from("--max-depth=") + value;
+            verify(probe(&["-d1", "-d", value, "--files"], None, &[])?, 1, b"", err.as_bytes())?;
+            verify(probe(&[&attached], None, &[])?, 1, b"", err.as_bytes())?;
+        }
+        for (arg, key) in [("-A2x", "A"), ("-B+2", "B"), ("-C2.5", "C"), ("-B 2", "B")] {
+            let err = String::from("rg: invalid option -- '") + key + "'\n";
+            verify(probe(&[arg, "foo"], None, &[])?, 1, b"", err.as_bytes())?;
+        }
+        let big = String::from("-C") + &"9".repeat(4096);
+        let a = parse(&["-d9007199254740991", &big, "-m2x", "foo"])?;
+        let b = parse(&["-C", "x", "-A", "2.5", "-B", "-1", "--max-count=1e2", "foo"])?;
+        if a.flags.max_depth != Some(crate::num::MAX_SAFE_INT) || a.flags.after != i64::MAX as u64
+            || a.flags.max_count != Some(2) || b.flags.before != 0 || b.flags.after != 2
+            || b.flags.max_count != Some(1) { return Err("numeric forms"); }
         Ok(())
     }
 
