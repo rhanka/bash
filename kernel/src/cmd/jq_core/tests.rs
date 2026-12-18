@@ -1443,3 +1443,16 @@ fn path_budgets() -> T {
     ok(matches!(run(2001), Ok(v) if v == b"\"x\"\n"), "deep iterative path")?;
     ok(matches!(run(2000), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "path depth")
 }
+
+#[test]
+fn path_descent_limits() -> T {
+    let f = br#"{"a":[[1],[],[2,3]]} | path(.a | ..,.[0]) | .[1]"#;
+    check_continuations(f, &[Value::Null, Value::Num(0.0), Value::Num(0.0), Value::Num(1.0),
+        Value::Num(2.0), Value::Num(2.0), Value::Num(2.0), Value::Num(0.0)])?;
+    let run = |name, n| query_limited(b"[[[1]]]", b"try path(..) catch 0", caps(&[(name, n)]));
+    for (name, cap) in [("maxArrayElements", 3), ("maxQueryElements", 6), ("maxQueryDepth", 4)] {
+        ok(matches!(run(name, cap), Ok(v) if v == b"[]\n[0]\n[0,0]\n[0,0,0]\n"), name)?;
+        ok(matches!(run(name, cap - 1), Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    Ok(())
+}
