@@ -230,8 +230,8 @@ pub(crate) enum RunOut { Done, Yield }
 enum Ctrl {
     Apply(u32),
     Slice { start: u32, idx: u16, count: u16 },
-    Rules { ri: u32 },
-    Loop { body: u32, cond: u32, step: u32, kind: u8, await_body: bool, iters: u64 },
+    Rules { ri: u32, phase: u8 },
+    Loop { body: u32, cond: u32, step: u32, kind: u8, phase: u8, iters: u64 },
     ForIn { var: u32, arr: u32, body: u32, start: u32, len: u32, pos: u32, phase: u8 },
     Delete { vid: u32, single: bool, bucket: u32, idx: u32, prev: u32 },
 }
@@ -789,7 +789,7 @@ impl State {
         self.split_fields(prog, &mut |u| runner.work(u))?;
         if self.err_code != 0 { return Ok(RunOut::Done); }
         self.next_rec = false; self.next_file = false;
-        self.ctrl.try_push(Ctrl::Rules { ri: 0 }).map_err(Fail::Mem)?;
+        self.ctrl.try_push(Ctrl::Rules { ri: 0, phase: 0 }).map_err(Fail::Mem)?;
         self.mid_record = true;
         self.pump_record(prog, runner, cov_on)
     }
@@ -966,26 +966,33 @@ impl<'a> Ctx<'a> {
     }
     #[inline(never)]
     fn step_loop(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
-        let Ctrl::Loop { body, cond, step, kind, await_body, iters } = frame else { return Ok(None) };
-        if await_body {
+        let Ctrl::Loop { body, cond, step, kind, phase, iters } = frame else { return Ok(None) };
+        if phase == 2 {
             let Some(sig) = child else { return Ok(Some(Sig::None)) };
             match self.loop_signal(sig) {
                 Sig::Break => return Ok(Some(Sig::None)),
                 Sig::Return => return Ok(Some(Sig::Return)),
                 Sig::None | Sig::Continue => {
                     if self.stop_loop() { return Ok(Some(Sig::None)); }
-                    if step != u32::MAX { let v = eval_expr(self, step)?; self.st.drop_val(v); }
-                    self.set_top(Ctrl::Loop { body, cond, step, kind: kind & 0x7f, await_body: false, iters });
+                    self.set_top(Ctrl::Loop { body, cond, step, kind, phase: if step == u32::MAX { 0 } else { 3 }, iters });
+                    if step != u32::MAX { self.operand(step)?; }
                     return Ok(None);
                 }
             }
         }
-        if kind & 0x80 == 0 && cond != u32::MAX && !self.eval_cond(cond)? { return Ok(Some(Sig::None)); }
+        if phase == 3 { let v = self.result()?; self.st.drop_val(v); }
+        if phase == 1 {
+            if !self.condition()? { return Ok(Some(Sig::None)); }
+        } else if kind & 0x80 == 0 && cond != u32::MAX {
+            self.set_top(Ctrl::Loop { body, cond, step, kind, phase: 1, iters });
+            self.operand(cond)?;
+            return Ok(None);
+        }
         if iters >= self.limits.max_iters {
             let name = [b"while".as_slice(), b"do-while".as_slice(), b"for".as_slice()][(kind & 0x7f) as usize];
             return Err(self.set_fail(loop_limit(self.budget, name, self.limits.max_iters)));
         }
-        self.set_top(Ctrl::Loop { body, cond, step, kind: kind & 0x7f, await_body: true, iters: iters + 1 });
+        self.set_top(Ctrl::Loop { body, cond, step, kind: kind & 0x7f, phase: 2, iters: iters + 1 });
         self.loop_body(body)?;
         Ok(None)
     }
@@ -993,25 +1000,38 @@ impl<'a> Ctx<'a> {
     /// child slice (or prints directly) and the next rule follows its completion.
     #[inline(never)]
     fn step_rules(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
-        let Ctrl::Rules { ri } = frame else { return Ok(None) };
-        if child.is_some() { return Ok(None); }
-        self.loop_sig = Sig::None;
-        if self.stop_flags() || ri as usize >= self.prog.rules.len() { return Ok(Some(Sig::None)); }
+        let Ctrl::Rules { ri, phase } = frame else { return Ok(None) };
+        if phase == 0 {
+            if child.is_some() { return Ok(None); }
+            self.loop_sig = Sig::None;
+            if self.stop_flags() || ri as usize >= self.prog.rules.len() { return Ok(Some(Sig::None)); }
+        }
         let rule = self.prog.rules[ri as usize];
-        let matched = match rule.pat {
-            Pat::All => true,
-            Pat::Expr(eid) => self.eval_cond(eid)?,
-            Pat::Range(s_eid, e_eid) => if self.range_on[ri as usize] == 0 {
-                let hit = self.eval_cond(s_eid)?;
-                if hit { self.range_on[ri as usize] = u8::from(!self.eval_cond(e_eid)?); }
-                hit
-            } else {
-                if self.eval_cond(e_eid)? { self.range_on[ri as usize] = 0; }
-                true
-            },
+        let matched = if phase == 2 {
+            let end = self.condition()?;
+            self.st.range_on[ri as usize] = u8::from(!end);
+            true
+        } else {
+            let active = self.range_on[ri as usize] != 0;
+            if phase == 0 && !active {
+                if let Pat::Expr(e) | Pat::Range(e, _) = rule.pat {
+                    self.set_top(Ctrl::Rules { ri, phase: 1 });
+                    self.operand(e)?;
+                    return Ok(None);
+                }
+            }
+            let hit = phase == 0 || self.condition()?;
+            if hit {
+                if let Pat::Range(_, end) = rule.pat {
+                    self.set_top(Ctrl::Rules { ri, phase: 2 });
+                    self.operand(end)?;
+                    return Ok(None);
+                }
+            }
+            hit
         };
         if self.stop_flags() { return Ok(Some(Sig::None)); }
-        self.set_top(Ctrl::Rules { ri: ri + 1 });
+        self.set_top(Ctrl::Rules { ri: ri + 1, phase: 0 });
         if matched {
             match rule.action {
                 Some((s, c)) => self.push_ctrl(Ctrl::Slice { start: s, idx: 0, count: c })?,
@@ -1193,8 +1213,8 @@ impl<'a> Ctx<'a> {
             Stmt::Printf(ps, pc, tg, ap) => { self.hit(Cov::Prtf as u8)?; self.run_out(true, ps, pc, tg, ap)?; Some(Sig::None) }
             Stmt::Block(bs, bc) => { self.hit(Cov::Block as u8)?; self.push_ctrl(Ctrl::Slice { start: bs, idx: 0, count: bc })?; None }
             Stmt::If(c, ..) => { self.hit(Cov::If as u8)?; return self.prepare(idx, c); }
-            Stmt::While(c, b) => { self.hit(Cov::While as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0, await_body: false, iters: 0 })?; None }
-            Stmt::DoWhile(b, c) => { self.hit(Cov::DoWhile as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0x81, await_body: false, iters: 0 })?; None }
+            Stmt::While(c, b) => { self.hit(Cov::While as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0, phase: 0, iters: 0 })?; None }
+            Stmt::DoWhile(b, c) => { self.hit(Cov::DoWhile as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0x81, phase: 0, iters: 0 })?; None }
             Stmt::For(fidx, _) => {
                 self.hit(Cov::For as u8)?;
                 return self.prepare(idx, self.prog.print_args[fidx as usize]);
@@ -1225,7 +1245,7 @@ impl<'a> Ctx<'a> {
                 let pa = self.prog.print_args.as_slice();
                 let (init, cond, step) = (pa[fidx as usize], pa[fidx as usize + 1], pa[fidx as usize + 2]);
                 if init != u32::MAX { let v = self.result()?; self.st.drop_val(v); }
-                self.set_top(Ctrl::Loop { body, cond, step, kind: 2, await_body: false, iters: 0 });
+                self.set_top(Ctrl::Loop { body, cond, step, kind: 2, phase: 0, iters: 0 });
                 None
             }
             Stmt::Delete(vid, idx_e) => {
@@ -1325,9 +1345,6 @@ impl<'a> Ctx<'a> {
             }
             Some(sig) => Ok(Some(sig)),
         }
-    }
-    fn eval_cond(&mut self, e: u32) -> ERes<bool> {
-        let v = eval_expr(self, e)?; let b = is_truthy(&self.st, self.prog, v); self.st.drop_val(v); Ok(b)
     }
 
 }
