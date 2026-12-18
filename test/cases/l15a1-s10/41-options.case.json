@@ -1,0 +1,135 @@
+{
+  "id": "l15a1-s10/41-options",
+  "title": "Closed option grammar",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -- .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --indent .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --version .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -V .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -h .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --run-tests .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --debug-dump-disasm .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --arg=x .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -f .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --from-file .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -L .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --library-path .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --ascii-output .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --monochrome-output .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --color-output .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --unbuffered .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --binary .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -b .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --raw-output0 .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --raw-output-zero .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --seq .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --stream .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --stream-errors .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --argfile .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -nc😀z .",
+      "stdin": ""
+    }
+  ]
+}
