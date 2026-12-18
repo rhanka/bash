@@ -595,7 +595,8 @@ impl<'a> Parser<'a> {
                 self.pipe_end = false;
                 self.need(Colon)?;
                 self.skip_newlines()?;
-                let e = self.parse_expr(3, in_print)?;
+                // The else arm may assign (oracle: `c ? a : v = b`).
+                let e = self.parse_expr(2, in_print)?;
                 lhs = self.push_expr(Expr::Ternary(lhs, t, e))?;
                 continue;
             }
