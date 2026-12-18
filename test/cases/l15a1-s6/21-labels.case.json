@@ -1,0 +1,80 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s6/21-labels",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | 1,break $x,2'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '0,(label $x | 1,break $x,2),3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,(label $y | 2,break $x),3)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | 1,(label $x | 2,break $x),3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | 1,(try break $x catch .),3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (break $x)?,4'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try break $x catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'break $lost'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | break $y'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | error(\"break $x\")'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try (label $x | error(\"break $x\")) catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2) as $i | if $i==2 then break $x else $i end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as $x | (label $b | 2 as $x | break $b),$x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $a | 1,2'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Label rollback, inner scopes and distinguishable breaks"
+}

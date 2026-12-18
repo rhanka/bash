@@ -1,0 +1,80 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s6/19e-pattern-grammar",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label | .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'break 3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. as {if} | $if'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. as {a b} | .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. as [1] | .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. as {(1:$x} | .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{\"null\":1} as {(null):$x} | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{\"false\":2} as {(false):$x} | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{\"[object Object]\":3} as {({}):$x} | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{\"1,2\":4} as {([1,2]):$x} | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:[3]} as {$x:[$y]} | [$x,$y]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:3} as {x:$y} | [$x,$y]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as $a | {a:$a,b:$a}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as $x | $x+2 as $y | [$x,$y]'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Reserved words, malformed labels and computed slot coercion"
+}
