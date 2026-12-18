@@ -165,3 +165,18 @@ for (const phase of ["BEGIN", "", "END"]) {
     });
   }
 }
+
+test("S6 returning from nested calls releases local arrays and preserves forwarded ones", async () => {
+  const p = probed({ maxArrayElements: 1201 });
+  const r = await p.bash.exec(`awk '
+    function inner(a, b, i) {
+      for(i=0;i<600;i++) { a[i]=i; b[i]=2*i }
+      return b[599]
+    }
+    function outer(a, local) {
+      a[0]=inner(local)
+      return local[599]+a[0]
+    }
+    BEGIN { print outer(global), outer(global), global[0] }'`);
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "1797 1797 1198\n", ""]);
+});
