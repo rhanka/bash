@@ -37,4 +37,6 @@ Read and write ordered INI documents in the shared yq arena. Keep activation in 
 - [x] Replay 01 and 02 natively and validate recorded hashes.
 - [x] Check both kernel test configurations, paired release builds and size rules.
 - [x] Resolve all eight I1 review findings and run the paired checks again.
+- [ ] Check empty INI section paths and separators against the oracle in both polling modes.
+- [ ] Verify literal bracket keys and array suffixes alongside empty section names.
 - [ ] Hand off the bundle for integration and removal of this scope file before merge.
