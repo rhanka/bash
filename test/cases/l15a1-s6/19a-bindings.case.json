@@ -1,0 +1,85 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s6/19a-bindings",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1,2 as $x | [$x,.]'",
+      "stdin": "9"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1+2 as $x | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(1,2) as $x | $x, $x+10'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] as $x | [$x,.]'",
+      "stdin": "[4,5]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as $x | [(2 as $x | $x),$x,$z]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'empty as $x | 99'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[($missing),$1,$]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as $ | $'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '2 as $1 | $1'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as $x | [(try (2 as $x | error(4)) catch $x),$x]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as $ARGS | $ARGS'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as $ENV | ($ENV == 1)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as $x | $x as $y | [$x,$y]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 | 2 as $x | .,$x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:(1 as $x | $x),b:$x}'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Binding precedence, original input and scope boundaries"
+}

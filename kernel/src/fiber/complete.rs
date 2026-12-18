@@ -29,13 +29,15 @@ fn opt_valid(name: &[u8]) -> bool {
 }
 
 /// Renders the stored suffix of a `-p` line in print order (`-o` options,
-/// then `-A`, `-W`, `-F`, `-C`) so printing is a plain concatenation.
-/// Validated `-o` names are bare words and need no quoting.
+/// then every `-A` action in scan order, `-W`, `-F`, `-C`) so printing is a
+/// plain concatenation. Validated `-o` names are bare words and need no
+/// quoting. Repeated `-A` values accumulate (oracle-pinned; `-W`/`-F`/`-C`
+/// keep only their last value).
 fn render_spec(
     out: &mut KBytes,
     args: &[KBytes],
     options: &[usize],
-    action: Option<&[u8]>,
+    actions: &[usize],
     wordlist: Option<&[u8]>,
     function: Option<&[u8]>,
     command: Option<&[u8]>,
@@ -44,7 +46,14 @@ fn render_spec(
         out.try_extend_from_slice(b" -o ")?;
         out.try_extend_from_slice(args.get(idx).map(KBytes::as_slice).unwrap_or(b""))?;
     }
-    for (flag, v) in [(b" -A " as &[u8], action), (b" -W ", wordlist), (b" -F ", function), (b" -C ", command)] {
+    for &idx in actions {
+        out.try_extend_from_slice(b" -A ")?;
+        match args.get(idx) {
+            Some(v) => quote_shell_word(v, out)?,
+            None => quote_shell_word(b"", out)?,
+        }
+    }
+    for (flag, v) in [(b" -W " as &[u8], wordlist), (b" -F ", function), (b" -C ", command)] {
         if let Some(v) = v {
             out.try_extend_from_slice(flag)?;
             quote_shell_word(v, out)?;
@@ -173,6 +182,11 @@ impl Fiber {
         line.try_extend_from_slice(b"complete")?;
         line.try_extend_from_slice(blob)?;
         line.try_push(b' ')?;
+        // Oracle-pinned: a dash-led target name prints after a `--`
+        // separator (`complete -- -p`, `complete -- '-a b'`).
+        if name.as_slice().first() == Some(&b'-') {
+            line.try_extend_from_slice(b"-- ")?;
+        }
         quote_shell_word(name, line)?;
         line.try_push(b'\n')?;
         self.write_out(Chan::Stdout, line)
@@ -255,6 +269,49 @@ impl Fiber {
                 self.register_empty(name)?;
             }
             let Some(at) = self.comp_find(name)? else { continue };
+            // Oracle-pinned: any compopt touch rebuilds the `-o` prefix as
+            // an ordered set (first occurrence wins), even with no edits.
+            let mut pos = 0usize;
+            loop {
+                let seg = {
+                    let Some(blob) = self.vm.comps.get(2 * at + 1) else { break };
+                    let Some(rest) = blob.get(pos..) else { break };
+                    if !rest.starts_with(b" -o ") {
+                        break;
+                    }
+                    let start = pos + 4;
+                    let end = blob
+                        .get(start..)
+                        .and_then(|r| r.iter().position(|&c| c == b' '))
+                        .map_or(blob.len(), |e| start + e);
+                    let mut dup = false;
+                    let mut q = 0usize;
+                    while q < pos {
+                        let qs = q + 4;
+                        let qe = blob
+                            .get(qs..)
+                            .and_then(|r| r.iter().position(|&c| c == b' '))
+                            .map_or(blob.len(), |e| qs + e);
+                        if blob.get(qs..qe) == blob.get(start..end) {
+                            dup = true;
+                            break;
+                        }
+                        q = qe;
+                    }
+                    (start, end, dup, blob.len())
+                };
+                let (start, end, dup, blen) = seg;
+                self.charge_work(1)?;
+                if dup {
+                    self.charge_work(1 + (blen - end) as u64 / BYTE_CHUNK as u64)?;
+                    let Some(blob) = self.vm.comps.get_mut(2 * at + 1) else { break };
+                    let len = blob.len();
+                    blob.copy_within(end..len, start - 4);
+                    blob.truncate(len - (end - (start - 4)));
+                } else {
+                    pos = end;
+                }
+            }
             for &(add, v_idx) in ops.iter() {
                 let Some(v) = args.get(v_idx).map(KBytes::as_slice) else { continue };
                 self.ch(v)?;
@@ -315,8 +372,8 @@ impl Fiber {
         if compopt {
             return self.exec_compopt(args);
         }
-        let (mut wordlist, mut function, mut command, mut action): (Option<usize>, Option<usize>, Option<usize>, Option<usize>) =
-            (None, None, None, None);
+        let (mut wordlist, mut function, mut command): (Option<usize>, Option<usize>, Option<usize>) = (None, None, None);
+        let mut actions: KVec<usize> = KVec::new_in(&self.scratch);
         let mut options: KVec<usize> = KVec::new_in(&self.scratch);
         let mut names: KVec<usize> = KVec::new_in(&self.scratch);
         let (mut print, mut remove, mut default, mut end_of_opts) = (false, false, false, false);
@@ -345,7 +402,7 @@ impl Fiber {
                             b'W' => wordlist = Some(i),
                             b'F' => function = Some(i),
                             b'C' => command = Some(i),
-                            b'A' => action = Some(i),
+                            b'A' => actions.try_push(i)?,
                             b'o' => {
                                 if !opt_valid(v) {
                                     return self.comp_diag(&[b"complete: ", v, b": invalid option name"], 2);
@@ -383,7 +440,7 @@ impl Fiber {
         if default {
             self.vm.comp_default.clear();
             self.vm.comp_default.try_push(1)?;
-            render_spec(&mut self.vm.comp_default, args, &options, arg_at(args, action), arg_at(args, wordlist), arg_at(args, function), arg_at(args, command))?;
+            render_spec(&mut self.vm.comp_default, args, &options, &actions, arg_at(args, wordlist), arg_at(args, function), arg_at(args, command))?;
             self.last_exit = 0;
             return Ok(());
         }
@@ -395,7 +452,7 @@ impl Fiber {
             return Ok(());
         }
         let mut blob = KBytes::new_in(&self.live);
-        render_spec(&mut blob, args, &options, arg_at(args, action), arg_at(args, wordlist), arg_at(args, function), arg_at(args, command))?;
+        render_spec(&mut blob, args, &options, &actions, arg_at(args, wordlist), arg_at(args, function), arg_at(args, command))?;
         for &idx in &names {
             let Some(name) = args.get(idx) else { continue };
             self.ch(name)?;

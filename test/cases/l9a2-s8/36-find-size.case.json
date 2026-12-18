@@ -1,0 +1,44 @@
+{
+  "capture": {
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s8/36-find-size",
+  "steps": [
+    {
+      "script": "ln -s dir link; printf '' > s0; printf 'x' > s1; printf '%511s' '' | tr ' ' x > s511; printf '%512s' '' | tr ' ' x > s512; printf '%513s' '' | tr ' ' x > s513; printf '%1024s' '' | tr ' ' x > s1024; printf '%1025s' '' | tr ' ' x > s1025; printf '%2048s' '' | tr ' ' x > s2048"
+    },
+    {
+      "script": "echo tree:; find . -size 0c; echo ---; find . -size 3c; echo ---; find . -size +2c; echo ---; find . -size -1k; echo ---; find . -size 1; echo ---; find . -size 1b; echo ---; find . -size +0k -maxdepth 1"
+    },
+    {
+      "script": "for f in s0 s1 s511 s512 s513 s1024 s1025 s2048 link; do for s in 0c 1c +0c -1c 0 1 -1 +0 1b -1b +0b +1b 2b 1k 2k -1k +1k 511c 512c; do r=$(find $f -size $s); if [ -n \"$r\" ]; then echo \"$f size $s HIT\"; fi; done; done; echo done"
+    },
+    {
+      "script": "echo units:; find s2048 -size 1M; echo rc=$?; find s2048 -size -1M; echo ---; find s2048 -size +0M; echo ---; find s2048 -size 2k; echo ---; find s2048 -size 1G; echo ---; find s1 -size -0c; echo rc=$?; find s0 -size -0c; echo rc=$?"
+    },
+    {
+      "script": "echo errors:; find . -size x; echo rc=$?; find . -size 1x; echo rc=$?; find . -size 1K; echo rc=$?; find . -size 1T; echo rc=$?; find . -size 1m; echo rc=$?; find . -size; echo rc=$?; find . -size +; echo rc=$?; find . -size '1kb'; echo rc=$?"
+    },
+    {
+      "script": "echo bounds:; find . -size 99999999999999999999c; echo rc=$?; find . -size 9007199254740992c; echo rc=$?; find . -size 9007199254740991c -maxdepth 0; echo rc=$?; find . -size 9999999999c -maxdepth 0; echo rc=$?"
+    }
+  ],
+  "tags": [
+    "s8",
+    "find"
+  ],
+  "title": "find -size suffixes, signs, boundaries, directory and symlink sizes, metadata trace and errors"
+}

@@ -1,0 +1,119 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/19a-interpolation-diagnostics",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1+)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1,)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"abc\\(1+)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1+ )\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1+2\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\((1+))\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\([1)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1 2)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1+2 3)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\({a)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1|)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1)-\\(2+)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:\"\\(1+)\"}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\()\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1+\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1,\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1|\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"a\\(\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1,2+\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1|2,\"'",
+      "stdin": "null"
+    }
+  ],
+  "tags": [
+    "s5",
+    "jq",
+    "grammar"
+  ],
+  "title": "Interpolation diagnostics: content-relative positions and the EOF a `)` names"
+}

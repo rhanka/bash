@@ -33,6 +33,20 @@ const OP_PRINT0: u32 = 5;
 const OP_NOT: u32 = 6;
 const OP_AND: u32 = 7;
 const OP_OR: u32 = 8;
+const OP_PATH: u32 = 9;
+const OP_IPATH: u32 = 10;
+const OP_REGEX: u32 = 11;
+const OP_IREGEX: u32 = 12;
+const OP_SIZE: u32 = 13;
+const OP_PERM: u32 = 14;
+const OP_MTIME: u32 = 15;
+const OP_NEWER: u32 = 16;
+const OP_PRUNE: u32 = 17;
+
+/// Pre-check outcomes of §5.4 for one entry.
+const PRE_DESCEND: u8 = 0;
+const PRE_EARLY: u8 = 1;
+const PRE_INCONCLUSIVE: u8 = 2;
 
 /// Operator stack codes and their precedence (higher binds tighter); `OPS_OPEN` is a group barrier.
 /// The implicit adjacency AND reduces like `OPS_AND` but never counts as a pending operator for
@@ -50,7 +64,7 @@ const W_NOT: u32 = 1;
 const W_AND: u32 = 2;
 const W_OR: u32 = 3;
 
-const OP_BITS: u32 = 4;
+const OP_BITS: u32 = 5;
 const OP_MASK: u32 = (1 << OP_BITS) - 1;
 const AUX_MAX: u32 = (1 << (32 - OP_BITS)) - 1;
 /// A `-name` pattern the glob compiler rejected: the predicate never matches (case 34 owns the words).
@@ -67,6 +81,7 @@ const PH_WALK: u8 = 5;
 const PH_END: u8 = 6;
 const PH_END_WAIT: u8 = 7;
 const PH_COPY: u8 = 8;
+const PH_REF: u8 = 9;
 const PH_PUSH: u8 = 10;
 const PH_EVAL: u8 = 11;
 
@@ -74,7 +89,8 @@ const PH_EVAL: u8 = 11;
 const PT_ROOT: u8 = 0;
 const PT_STAT: u8 = 1;
 const PT_READ: u8 = 2;
-const PT_ROOTCHK: u8 = 3;
+const PT_REF: u8 = 3;
+const PT_FOLLOW: u8 = 4;
 
 /// A walk entry's tag: depth, entry kind, known emptiness and the post-order marker.
 const TAG_DEPTH: u32 = 0xFFFF;
@@ -256,6 +272,91 @@ fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bo
     Ok(true)
 }
 
+/// The largest numeric bound the oracle accepts for `-size`/`-mtime`: 2^53-1 (§5.2 cases 36-37).
+const NUM_MAX: u128 = 9_007_199_254_740_991;
+
+/// Parses `[+-]digits` within `NUM_MAX` into (relation, value): relation -1/0/1 for `-`/none/`+`.
+fn signed_num(v: &[u8]) -> Option<(i8, u64)> {
+    let (rel, digits) = match v.first() {
+        Some(b'-') => (-1, v.get(1..).unwrap_or(b"")),
+        Some(b'+') => (1, v.get(1..).unwrap_or(b"")),
+        _ => (0, v),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut n: u128 = 0;
+    for &c in digits {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        n = n * 10 + u128::from(c - b'0');
+        if n > NUM_MAX {
+            return None;
+        }
+    }
+    Some((rel, n as u64))
+}
+
+/// Parses a `-size` operand `[+-]N[c|k|M|G|b]` of §5.2; the unit class drives the exact form.
+fn size_spec(v: &[u8]) -> Option<SizeSpec> {
+    let (rel, rest) = match v.first() {
+        Some(b'-') => (-1, v.get(1..).unwrap_or(b"")),
+        Some(b'+') => (1, v.get(1..).unwrap_or(b"")),
+        _ => (0, v),
+    };
+    let split = rest.iter().position(|c| !c.is_ascii_digit()).unwrap_or(rest.len());
+    let digits = rest.get(..split).unwrap_or(b"");
+    let (unit, cls) = match rest.get(split..) {
+        None | Some([]) => (512, 1),
+        Some(suf) if suf.len() == 1 => match suf[0] {
+            b'c' => (1, 0),
+            b'b' => (512, 1),
+            b'k' => (1024, 2),
+            b'M' => (1 << 20, 2),
+            b'G' => (1 << 30, 2),
+            _ => return None,
+        },
+        Some(_) => return None,
+    };
+    let (_, n) = signed_num(digits)?;
+    Some(SizeSpec { n, unit, rel, cls })
+}
+
+/// Parses a `-mtime` operand `[+-]N` of §5.2.
+fn mtime_spec(v: &[u8]) -> Option<MtimeSpec> {
+    let (rel, n) = signed_num(v)?;
+    Some(MtimeSpec { n, rel })
+}
+
+/// Parses a `-perm` operand `[MODE|-MODE|/MODE]` of §5.2 into its packed aux word: the kind
+/// (0 exact, 1 all, 2 any) above the mode, which is one to four octal digits (up to `07777`).
+fn perm_spec(v: &[u8]) -> Option<u32> {
+    let (kind, mode) = match v.first() {
+        Some(b'-') => (1, v.get(1..).unwrap_or(b"")),
+        Some(b'/') => (2, v.get(1..).unwrap_or(b"")),
+        _ => (0, v),
+    };
+    if mode.is_empty() || mode.len() > 4 {
+        return None;
+    }
+    let mut m = 0u32;
+    for &c in mode {
+        if !(b'0'..=b'7').contains(&c) {
+            return None;
+        }
+        m = m * 8 + u32::from(c - b'0');
+    }
+    Some((kind << 12) | m)
+}
+
+/// Writes the `invalid argument` diagnostic of §5.1 and reports that the scan stopped.
+fn invalid_arg(ctx: &mut CmdCtx<'_>, val: &[u8], word: &[u8]) -> Result<bool, Fail> {
+    let parts = [b"find: invalid argument `".as_slice(), val, b"' to `".as_slice(), word, b"'\n".as_slice()];
+    support::write_stderr_parts(ctx, &parts)?;
+    Ok(true)
+}
+
 /// The `expected an expression after` diagnostic for one pending operator.
 fn diag_expected(ctx: &mut CmdCtx<'_>, op: u32) -> Result<bool, Fail> {
     diag1(ctx, b"expected an expression after `", op_word(op), b"'")
@@ -273,14 +374,14 @@ fn has_open(ops: &KVec<u32>) -> bool {
 
 /// Expression token codes of §5.1 beyond the predicate opcodes: groups, negation, the two binary
 /// operators and the three depth globals.
-const T_OPEN: u32 = 9;
-const T_CLOSE: u32 = 10;
-const T_NOT: u32 = 11;
-const T_AND: u32 = 12;
-const T_OR: u32 = 13;
-const G_MAX: u32 = 14;
-const G_MIN: u32 = 15;
-const G_DEPTH: u32 = 16;
+const T_OPEN: u32 = 32;
+const T_CLOSE: u32 = 33;
+const T_NOT: u32 = 34;
+const T_AND: u32 = 35;
+const T_OR: u32 = 36;
+const G_MAX: u32 = 37;
+const G_MIN: u32 = 38;
+const G_DEPTH: u32 = 39;
 
 /// Every expression word of §5.1: its token and the number of words it consumes.
 const WORDS: &[(&[u8], u32, u8)] = &[
@@ -299,6 +400,15 @@ const WORDS: &[(&[u8], u32, u8)] = &[
     (b"-iname", OP_INAME, 1),
     (b"-type", OP_TYPE, 1),
     (b"-empty", OP_EMPTY, 0),
+    (b"-path", OP_PATH, 1),
+    (b"-ipath", OP_IPATH, 1),
+    (b"-regex", OP_REGEX, 1),
+    (b"-iregex", OP_IREGEX, 1),
+    (b"-size", OP_SIZE, 1),
+    (b"-perm", OP_PERM, 1),
+    (b"-mtime", OP_MTIME, 1),
+    (b"-newer", OP_NEWER, 1),
+    (b"-prune", OP_PRUNE, 0),
     (b"-print", OP_PRINT, 0),
     (b"-print0", OP_PRINT0, 0),
 ];
@@ -409,6 +519,31 @@ fn op_word(op: u32) -> &'static [u8] {
     }
 }
 
+/// One `-size` operand: the bound `n`, its unit in bytes, the relation of §5.2 (`-1` less,
+/// `0` exact, `1` greater) and the unit class (`0` = `c`, `1` = `b`/bare, `2` = `k`/`M`/`G`).
+#[derive(Clone, Copy)]
+struct SizeSpec {
+    n: u64,
+    unit: u32,
+    rel: i8,
+    cls: u8,
+}
+
+/// One `-mtime` operand: the day bound and its relation (`-1`/`0`/`1`, §5.2).
+#[derive(Clone, Copy)]
+struct MtimeSpec {
+    n: u64,
+    rel: i8,
+}
+
+/// Sampled entry metadata of §5.4, carried on the walk stack across a post-order marker.
+#[derive(Clone, Copy)]
+struct Meta {
+    size: u64,
+    mode: u32,
+    mtime: i64,
+}
+
 /// The buffers one `find` run owns. The frame keeps them in `ManuallyDrop` and gives them back in
 /// `Find::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds only
 /// scalars of its own and releases these by hand.
@@ -418,12 +553,21 @@ struct Owned {
     roots: KVec<KBytes>,
     stack: KVec<KBytes>,
     stack_tags: KVec<u32>,
+    stack_meta: KVec<Meta>,
     levels: KVec<u32>,
     entries: KVec<(KBytes, Kind)>,
     list: KVec<(KBytes, Kind)>,
     eval_work: KVec<u32>,
     eval_vals: KVec<u8>,
     eval_actions: KVec<u32>,
+    glob_pats: KVec<KBytes>,
+    regexes: KVec<crate::regex::CompiledRegex>,
+    sizes: KVec<SizeSpec>,
+    mtimes: KVec<MtimeSpec>,
+    newers: KVec<KBytes>,
+    newer_times: KVec<(bool, i64)>,
+    spans: KVec<u32>,
+    alts: KVec<u32>,
     probe: Option<VfsAccess>,
     pending: Option<KBytes>,
     root_raw: KBytes,
@@ -442,7 +586,6 @@ struct Find {
     phase: u8,
     status: i32,
     start_ns: u64,
-    root_size: u64,
     sort: Sort,
     sorting: bool,
     push_marked: bool,
@@ -450,6 +593,18 @@ struct Find {
     read_done: bool,
     post: bool,
     has_empty: bool,
+    needs_stat: bool,
+    has_prune: bool,
+    pre_done: bool,
+    cur_pre: u8,
+    fallback_prune: bool,
+    refs_done: bool,
+    ref_idx: u32,
+    eval_collect: bool,
+    eval_pruned: bool,
+    meta_size: u64,
+    meta_mode: u32,
+    meta_mtime: i64,
     has_action: bool,
     stats: FindTraceStats,
     final_stats: FindTraceStats,
@@ -478,12 +633,21 @@ impl Find {
                 roots: KVec::new_in(b),
                 stack: KVec::new_in(b),
                 stack_tags: KVec::new_in(b),
+                stack_meta: KVec::new_in(b),
                 levels: KVec::new_in(b),
                 entries: KVec::new_in(b),
                 list: KVec::new_in(b),
                 eval_work: KVec::new_in(b),
                 eval_vals: KVec::new_in(b),
                 eval_actions: KVec::new_in(b),
+                glob_pats: KVec::new_in(b),
+                regexes: KVec::new_in(b),
+                sizes: KVec::new_in(b),
+                mtimes: KVec::new_in(b),
+                newers: KVec::new_in(b),
+                newer_times: KVec::new_in(b),
+                spans: KVec::new_in(b),
+                alts: KVec::new_in(b),
                 probe: None,
                 pending: None,
                 root_raw: KBytes::new_in(b),
@@ -498,7 +662,6 @@ impl Find {
             phase: PH_ROOT,
             status: 0,
             start_ns: 0,
-            root_size: 0,
             sort: Sort::new(0),
             sorting: false,
             push_marked: false,
@@ -506,6 +669,18 @@ impl Find {
             read_done: false,
             post: false,
             has_empty: false,
+            needs_stat: false,
+            has_prune: false,
+            pre_done: false,
+            cur_pre: PRE_DESCEND,
+            fallback_prune: false,
+            refs_done: false,
+            ref_idx: 0,
+            eval_collect: true,
+            eval_pruned: false,
+            meta_size: 0,
+            meta_mode: 0,
+            meta_mtime: 0,
             has_action: false,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
@@ -523,12 +698,21 @@ impl Find {
         owned.roots.release();
         owned.stack.release();
         owned.stack_tags.release();
+        owned.stack_meta.release();
         owned.levels.release();
         owned.entries.release();
         owned.list.release();
         owned.eval_work.release();
         owned.eval_vals.release();
         owned.eval_actions.release();
+        owned.glob_pats.release();
+        owned.regexes.release();
+        owned.sizes.release();
+        owned.mtimes.release();
+        owned.newers.release();
+        owned.newer_times.release();
+        owned.spans.release();
+        owned.alts.release();
         owned.pending = None;
         owned.root_raw.release();
         owned.root_disp.release();
@@ -630,7 +814,50 @@ impl Find {
             }
         }
         reduce_down(&mut ops, &mut parts, &mut self.prog, OPS_OR)?;
+        self.analyze(ctx)?;
         Ok(false)
+    }
+
+    /// Derives the expression-wide facts of §5.4: whether metadata sampling and the prune
+    /// pre-check apply, the subtree spans, and the top-level OR alternatives in source order.
+    fn analyze(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let b = ctx.live_budget().clone();
+        self.spans.clear();
+        self.alts.clear();
+        for idx in 0..self.prog.len() {
+            let node = *self.prog.as_slice().get(idx).unwrap_or(&0);
+            match op_of(node) {
+                OP_EMPTY | OP_SIZE | OP_PERM | OP_MTIME | OP_NEWER => self.needs_stat = true,
+                OP_PRUNE => self.has_prune = true,
+                _ => {}
+            }
+            let extra = match op_of(node) {
+                OP_NOT => *self.spans.as_slice().get(aux_of(node) as usize).unwrap_or(&0),
+                OP_AND | OP_OR => self
+                    .spans
+                    .as_slice()
+                    .get(aux_of(node) as usize)
+                    .unwrap_or(&0)
+                    .saturating_add(*self.spans.as_slice().get(idx - 1).unwrap_or(&0)),
+                _ => 0,
+            };
+            self.spans.try_push(extra.saturating_add(1))?;
+        }
+        if !self.prog.is_empty() {
+            let mut stack = KVec::<u32>::new_in(&b);
+            stack.try_push((self.prog.len() - 1) as u32)?;
+            while let Some(at) = stack.pop() {
+                match self.prog.as_slice().get(at as usize) {
+                    Some(&node) if op_of(node) == OP_OR => {
+                        stack.try_push(at - 1)?;
+                        stack.try_push(aux_of(node))?;
+                    }
+                    Some(_) => self.alts.try_push(at)?,
+                    None => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Parses one predicate or action of `code` into `(opcode, argument)`; `None` is a written
@@ -639,23 +866,82 @@ impl Find {
     fn leaf(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], i: usize, code: u32) -> Result<Option<(u32, u32)>, Fail> {
         let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
         let leaf = match code {
-            OP_NAME | OP_INAME | OP_TYPE => {
+            OP_NAME | OP_INAME | OP_PATH | OP_IPATH => {
                 let Some(v) = args.get(i + 1) else {
                     diag1(ctx, b"missing argument to `", w, b"'")?;
                     return Ok(None);
                 };
-                match code {
-                    OP_TYPE => match v.as_slice() {
-                        b"f" => (OP_TYPE, 0),
-                        b"d" => (OP_TYPE, 1),
-                        other => {
-                            diag1(ctx, b"Unknown argument to -type: ", other, b"")?;
+                if glob_diag(ctx, v.as_slice())? {
+                    return Ok(None);
+                }
+                let nocase = code == OP_INAME || code == OP_IPATH;
+                (code, self.push_glob(ctx, v.as_slice(), nocase)?)
+            }
+            OP_REGEX | OP_IREGEX => {
+                let Some(v) = args.get(i + 1) else {
+                    diag1(ctx, b"missing argument to `", w, b"'")?;
+                    return Ok(None);
+                };
+                (code, self.push_regex(ctx, v.as_slice(), code == OP_IREGEX)?)
+            }
+            OP_TYPE => {
+                let Some(v) = args.get(i + 1) else {
+                    diag1(ctx, b"missing argument to `", w, b"'")?;
+                    return Ok(None);
+                };
+                match v.as_slice() {
+                    b"f" => (OP_TYPE, 0),
+                    b"d" => (OP_TYPE, 1),
+                    other => {
+                        diag1(ctx, b"Unknown argument to -type: ", other, b"")?;
+                        return Ok(None);
+                    }
+                }
+            }
+            OP_SIZE | OP_PERM | OP_MTIME | OP_NEWER => {
+                let Some(v) = args.get(i + 1) else {
+                    diag1(ctx, b"missing argument to `", w, b"'")?;
+                    return Ok(None);
+                };
+                let aux = match code {
+                    OP_SIZE => match size_spec(v.as_slice()) {
+                        Some(spec) => {
+                            let index = self.sizes.len() as u32;
+                            self.sizes.try_push(spec)?;
+                            index
+                        }
+                        None => {
+                            invalid_arg(ctx, v.as_slice(), w)?;
                             return Ok(None);
                         }
                     },
-                    _ => (code, self.push_glob(ctx, v.as_slice(), code == OP_INAME)?),
-                }
+                    OP_PERM => match perm_spec(v.as_slice()) {
+                        Some(aux) => aux,
+                        None => {
+                            invalid_arg(ctx, v.as_slice(), w)?;
+                            return Ok(None);
+                        }
+                    },
+                    OP_MTIME => match mtime_spec(v.as_slice()) {
+                        Some(spec) => {
+                            let index = self.mtimes.len() as u32;
+                            self.mtimes.try_push(spec)?;
+                            index
+                        }
+                        None => {
+                            invalid_arg(ctx, v.as_slice(), w)?;
+                            return Ok(None);
+                        }
+                    },
+                    _ => {
+                        let index = self.newers.len() as u32;
+                        self.newers.try_push(bytes_in(v.as_slice(), ctx.live_budget())?)?;
+                        index
+                    }
+                };
+                (code, aux)
             }
+            OP_PRUNE => (OP_PRUNE, NO_AUX),
             OP_EMPTY => {
                 self.has_empty = true;
                 (OP_EMPTY, NO_AUX)
@@ -672,18 +958,71 @@ impl Find {
         Ok(Some(leaf))
     }
 
-    /// Compiles one `-name`/`-iname` pattern; an invalid pattern keeps `NO_GLOB` and never matches.
+    /// Doubles every backslash outside a character class: the oracle's glob conversion keeps a
+    /// backslash literal, so `a\*` is a backslash followed by a wildcard (§5.2 case 34).
+    fn glob_escape(pattern: &[u8], b: &Budget) -> Result<KBytes, Fail> {
+        let mut out = KBytes::new_in(b);
+        let mut in_class = false;
+        let mut fresh = false;
+        for &c in pattern {
+            if in_class {
+                out.try_push(c)?;
+                if c == b']' && !fresh {
+                    in_class = false;
+                } else if c != b'^' {
+                    fresh = false;
+                }
+                continue;
+            }
+            match c {
+                b'\\' => {
+                    out.try_push(b'\\')?;
+                    out.try_push(b'\\')?;
+                }
+                b'[' => {
+                    in_class = true;
+                    fresh = true;
+                    out.try_push(c)?;
+                }
+                _ => out.try_push(c)?,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Compiles one `-name`/`-iname`/`-path`/`-ipath` pattern; an invalid pattern keeps `NO_GLOB`
+    /// and never matches. The source pattern is kept for the `-path` root quirk of §5.2.
     fn push_glob(&mut self, ctx: &CmdCtx<'_>, pattern: &[u8], nocase: bool) -> Result<u32, Fail> {
         let b = ctx.live_budget().clone();
         let depth = ctx.limits().vals[I_CALL_DEPTH].min(u64::from(u32::MAX)) as u32;
         let opts = GlobOptions { extglob: false, nocase, pathname: false, dotglob: true, max_extglob_depth: depth };
-        match CompiledGlob::compile(pattern, opts, &b) {
+        let escaped = Self::glob_escape(pattern, &b)?;
+        match CompiledGlob::compile(escaped.as_slice(), opts, &b) {
             Ok(glob) => {
                 let index = self.globs.len() as u32;
                 self.globs.try_push(glob)?;
+                self.glob_pats.try_push(bytes_in(pattern, &b)?)?;
                 Ok(index)
             }
             Err(GlobError::Mem(err)) => Err(err.into()),
+            Err(_) => Ok(NO_GLOB),
+        }
+    }
+
+    /// Compiles one `-regex`/`-iregex` pattern on the shared extended engine; a syntax error
+    /// keeps `NO_GLOB` and never matches, while an engine cap fails loudly (§5.2).
+    fn push_regex(&mut self, ctx: &CmdCtx<'_>, pattern: &[u8], nocase: bool) -> Result<u32, Fail> {
+        use crate::regex::{CompileLimits, CompiledRegex, RegexError, RegexFlags, RegexMode};
+        let b = ctx.live_budget().clone();
+        let flags = RegexFlags { ignore_case: nocase, ..RegexFlags::default() };
+        match CompiledRegex::compile(pattern, RegexMode::Extended, flags, CompileLimits::default(), &b) {
+            Ok(re) => {
+                let index = self.regexes.len() as u32;
+                self.regexes.try_push(re)?;
+                Ok(index)
+            }
+            Err(RegexError::Mem(e)) => Err(e.into()),
+            Err(RegexError::CompileCap(_)) => Err(Fail::Work),
             Err(_) => Ok(NO_GLOB),
         }
     }
@@ -706,11 +1045,18 @@ impl Find {
         self.root_disp.try_extend_from_slice(display_of(raw))?;
         self.stack.clear();
         self.stack_tags.clear();
+        self.stack_meta.clear();
         self.entries.clear();
         self.list.clear();
         self.sorting = false;
         self.levels.clear();
         self.pending = None;
+        self.meta_size = 0;
+        self.meta_mode = 0;
+        self.meta_mtime = 0;
+        self.pre_done = false;
+        self.cur_pre = PRE_DESCEND;
+        self.fallback_prune = false;
         self.start_ns = 0;
         self.stats = FindTraceStats::default();
         self.phase = PH_CLOCK;
@@ -774,12 +1120,16 @@ impl Find {
     }
 
     /// Handles one popped entry: counts it, then asks the VFS for what the expression needs.
-    fn pop_node(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, tag: u32) -> Result<(), Fail> {
+    fn pop_node(&mut self, ctx: &mut CmdCtx<'_>, display: KBytes, tag: u32, meta: Meta) -> Result<(), Fail> {
         if tag_post(tag) {
             self.pending = Some(display);
             self.pending_tag = tag;
             self.stat_done = true;
             self.read_done = true;
+            self.meta_size = meta.size;
+            self.meta_mode = meta.mode;
+            self.meta_mtime = meta.mtime;
+            self.pre_done = true;
             self.phase = PH_NODE;
             return Ok(());
         }
@@ -788,6 +1138,12 @@ impl Find {
         self.pending_tag = tag;
         self.stat_done = false;
         self.read_done = false;
+        self.meta_size = 0;
+        self.meta_mode = 0;
+        self.meta_mtime = 0;
+        self.pre_done = false;
+        self.cur_pre = PRE_DESCEND;
+        self.fallback_prune = false;
         self.phase = PH_NODE;
         Ok(())
     }
@@ -795,13 +1151,18 @@ impl Find {
     /// Advances the pending entry through its metadata and listing phases, then evaluates it.
     #[inline(never)]
     fn step_node(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        // The prune pre-check runs before any listing, so an early prune skips it (§5.4).
+        if !self.pre_done && !self.post && self.has_prune && self.pending.is_some() && !tag_post(self.pending_tag) {
+            self.cur_pre = self.precheck(ctx)?;
+            self.pre_done = true;
+        }
         let Some(display) = self.pending.as_ref() else {
             self.phase = PH_WALK;
             return Ok(());
         };
         let tag = self.pending_tag;
         let (kind, depth) = (tag_kind(tag), tag_depth(tag));
-        if self.has_empty && !self.stat_done {
+        if self.needs_stat && !self.stat_done {
             let path = self.vpath(display.as_slice(), ctx.live_budget())?;
             let access = VfsAccess::stat(ctx, path.as_slice(), false)?;
             self.probe = Some(access);
@@ -809,12 +1170,19 @@ impl Find {
             return Ok(());
         }
         let descend = kind == Kind::Dir && depth < self.maxdepth;
-        if kind == Kind::Dir && (descend || self.has_empty) && !self.read_done {
+        let early = self.cur_pre == PRE_EARLY && kind == Kind::Dir;
+        if kind == Kind::Dir && (descend || self.has_empty) && !self.read_done && !early {
             let path = self.vpath(display.as_slice(), ctx.live_budget())?;
             let access = VfsAccess::read_dir(ctx, path.as_slice(), false)?;
             self.probe = Some(access);
             self.probe_tag = PT_READ;
             return Ok(());
+        }
+        if self.cur_pre == PRE_INCONCLUSIVE && kind == Kind::Dir && descend && !self.prog.is_empty() {
+            // The fallback descent decision: the full expression without its actions (§5.4).
+            let root = (self.prog.len() - 1) as u32;
+            let (_, pruned) = self.eval_sync(ctx, root)?;
+            self.fallback_prune = pruned;
         }
         self.finish_node(ctx)
     }
@@ -832,16 +1200,35 @@ impl Find {
         let descend = kind == Kind::Dir && depth < self.maxdepth;
         // `-depth` evaluates a descended directory once, at its post marker (§5.1).
         let late = self.post && !post && descend;
+        // The §5.4 evaluation accounting of this entry, charged at its result visit.
+        if !self.prog.is_empty() {
+            let add = if late {
+                0
+            } else if self.post || !self.has_prune {
+                u64::from(depth >= self.mindepth)
+            } else if self.cur_pre == PRE_EARLY && kind == Kind::Dir {
+                u64::from(depth >= self.mindepth)
+            } else if depth >= self.mindepth {
+                2
+            } else {
+                1
+            };
+            self.stats.eval_calls = self.stats.eval_calls.saturating_add(add);
+            if !self.post && self.cur_pre == PRE_EARLY && kind == Kind::Dir && !post {
+                self.stats.early_prunes = self.stats.early_prunes.saturating_add(1);
+            }
+        }
         if !late && depth >= self.mindepth {
             if self.prog.is_empty() {
                 if !self.has_action {
                     self.print(ctx, display.as_slice(), false)?;
                 }
             } else {
-                self.stats.eval_calls = self.stats.eval_calls.saturating_add(1);
                 self.eval_work.clear();
                 self.eval_vals.clear();
                 self.eval_actions.clear();
+                self.eval_collect = true;
+                self.eval_pruned = false;
                 let root = (self.prog.len() as u32).saturating_sub(1);
                 self.eval_work.try_push(word(W_EVAL, root))?;
                 self.pending = Some(display);
@@ -869,6 +1256,13 @@ impl Find {
             if ctx.should_yield() {
                 return Ok(Some(CmdPoll::Yield));
             }
+            if self.fallback_prune {
+                // A pruned subtree drops its children without queueing them (§5.4).
+                self.entries.clear();
+                self.pending = None;
+                self.phase = PH_WALK;
+                return Ok(None);
+            }
             if self.post && !self.push_marked {
                 // `-depth` marks a descended directory for its post visit before its children.
                 self.push_marked = true;
@@ -884,6 +1278,8 @@ impl Find {
                 }
                 self.stack.try_push(slot)?;
                 self.stack_tags.try_push(mark)?;
+                let meta = Meta { size: self.meta_size, mode: self.meta_mode, mtime: self.meta_mtime };
+                self.stack_meta.try_push(meta)?;
                 ctx.charge_work(1)?;
                 continue;
             }
@@ -903,7 +1299,75 @@ impl Find {
             let tag = self.pending_tag;
             self.stack.try_push(child)?;
             self.stack_tags.try_push(node_tag(tag_depth(tag) + 1, kind, false, false))?;
+            self.stack_meta.try_push(Meta { size: 0, mode: 0, mtime: 0 })?;
             ctx.charge_work(1)?;
+        }
+    }
+
+    /// Whether one top-level OR alternative of §5.4 is eligible for the prune pre-check: its
+    /// whole subtree holds only boolean operators, name/path/regex tests, `-type` and `-prune`.
+    fn alt_eligible(&self, alt: u32) -> bool {
+        let span = *self.spans.as_slice().get(alt as usize).unwrap_or(&0);
+        let start = (alt + 1).saturating_sub(span);
+        for at in start..=alt {
+            match self.prog.as_slice().get(at as usize) {
+                Some(&node)
+                    if matches!(
+                        op_of(node),
+                        OP_NOT
+                            | OP_AND
+                            | OP_OR
+                            | OP_NAME
+                            | OP_INAME
+                            | OP_PATH
+                            | OP_IPATH
+                            | OP_REGEX
+                            | OP_IREGEX
+                            | OP_TYPE
+                            | OP_PRUNE
+                    ) => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// The §5.4 prune pre-check of one entry: follow the top-level OR alternatives in source
+    /// order, stopping at the first true alternative, reached `-prune` or ineligible one.
+    fn precheck(&mut self, ctx: &mut CmdCtx<'_>) -> Result<u8, Fail> {
+        for idx in 0..self.alts.len() {
+            let alt = *self.alts.as_slice().get(idx).unwrap_or(&0);
+            if !self.alt_eligible(alt) {
+                return Ok(PRE_INCONCLUSIVE);
+            }
+            let (val, pruned) = self.eval_sync(ctx, alt)?;
+            if pruned {
+                return Ok(PRE_EARLY);
+            }
+            if val {
+                return Ok(PRE_DESCEND);
+            }
+        }
+        Ok(PRE_DESCEND)
+    }
+
+    /// One bounded, charged evaluation of the subtree at `root` against the pending entry: the
+    /// §5.4 pre-check and fallback passes never record actions and charge one work unit per item,
+    /// so a wide expression still feeds the fuel meter.
+    fn eval_sync(&mut self, ctx: &mut CmdCtx<'_>, root: u32) -> Result<(bool, bool), Fail> {
+        self.eval_work.clear();
+        self.eval_vals.clear();
+        self.eval_actions.clear();
+        self.eval_collect = false;
+        self.eval_pruned = false;
+        self.eval_work.try_push(word(W_EVAL, root))?;
+        loop {
+            ctx.charge_work(1)?;
+            if let Some(matched) = self.eval_step(ctx)? {
+                let pruned = self.eval_pruned;
+                self.eval_collect = true;
+                return Ok((matched, pruned));
+            }
         }
     }
 
@@ -978,21 +1442,39 @@ impl Find {
                         let hit = match op {
                             OP_NAME | OP_INAME => {
                                 let index = aux_of(node);
+                                let name =
+                                    self.pending.as_ref().map_or(b"".as_slice(), |d| basename(d.as_slice()));
                                 match self.globs.get(index as usize) {
-                                    Some(glob) if index != NO_GLOB => {
-                                        let name = self
-                                            .pending
-                                            .as_ref()
-                                            .map_or(b"".as_slice(), |d| basename(d.as_slice()));
-                                        let b = ctx.live_budget().clone();
-                                        let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
-                                        match glob.is_match(name, &b, &mut charge) {
-                                            Ok(hit) => hit,
-                                            Err(GlobError::Mem(err)) => return Err(err.into()),
-                                            Err(GlobError::FuelExhausted) => return Err(Fail::Work),
-                                            Err(_) => false,
-                                        }
-                                    }
+                                    Some(glob) if index != NO_GLOB => glob_hit(ctx, glob, name)?,
+                                    _ => false,
+                                }
+                            }
+                            OP_PATH | OP_IPATH => {
+                                let index = aux_of(node);
+                                let pat = self
+                                    .glob_pats
+                                    .as_slice()
+                                    .get(index as usize)
+                                    .map(KBytes::as_slice)
+                                    .unwrap_or(b"");
+                                let blocked = index == NO_GLOB
+                                    || path_anomaly(self.root_disp.as_slice(), pat, op == OP_IPATH);
+                                let subject =
+                                    self.pending.as_ref().map_or(b"".as_slice(), |d| d.as_slice());
+                                match self.globs.get(index as usize) {
+                                    Some(glob) if !blocked => glob_hit(ctx, glob, subject)?,
+                                    _ => false,
+                                }
+                            }
+                            OP_REGEX | OP_IREGEX => {
+                                let index = aux_of(node);
+                                // The display and the pattern set are disjoint fields of the
+                                // owned bag, so the search reads one while the engine
+                                // state of the other is taken mutably.
+                                let owned = &mut *self.owned;
+                                let subject = owned.pending.as_ref().map_or(b"".as_slice(), |d| d.as_slice());
+                                match owned.regexes.as_mut_slice().get_mut(index as usize) {
+                                    Some(re) if index != NO_GLOB => regex_hit(ctx, re, subject)?,
                                     _ => false,
                                 }
                             }
@@ -1001,8 +1483,36 @@ impl Find {
                                 u32::from(kind_code(kind)) == want && kind != Kind::Symlink
                             }
                             OP_EMPTY => empty,
+                            OP_PRUNE => {
+                                self.eval_pruned = true;
+                                true
+                            }
+                            OP_SIZE => match self.sizes.as_slice().get(aux_of(node) as usize) {
+                                Some(spec) => size_hit(spec, self.meta_size),
+                                None => false,
+                            },
+                            OP_PERM => {
+                                let aux = aux_of(node);
+                                let (kind, mask) = (aux >> 12, aux & 0xFFF);
+                                let bits = self.meta_mode & mask;
+                                match kind {
+                                    1 => bits == mask,
+                                    2 => bits != 0,
+                                    _ => (self.meta_mode & 0o7777) == mask,
+                                }
+                            }
+                            OP_MTIME => match self.mtimes.as_slice().get(aux_of(node) as usize) {
+                                Some(spec) => mtime_hit(spec, ctx.virt_ms(), self.meta_mtime),
+                                None => false,
+                            },
+                            OP_NEWER => match self.newer_times.as_slice().get(aux_of(node) as usize) {
+                                Some(&(true, t)) => self.meta_mtime > t,
+                                _ => false,
+                            },
                             _ => {
-                                self.eval_actions.try_push(node)?;
+                                if self.eval_collect {
+                                    self.eval_actions.try_push(node)?;
+                                }
                                 true
                             }
                         };
@@ -1038,6 +1548,18 @@ impl Find {
     fn root_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match reply {
             Ok(VfsReply::Info(stat)) => {
+                if stat.kind == Kind::Symlink {
+                    // A link root is visited with its own no-follow metadata, but only when the
+                    // followed target exists; a dangling link reports missing (§5.4). The
+                    // existence stat is not counted in `statCalls`.
+                    self.meta_size = stat.size;
+                    self.meta_mode = stat.mode;
+                    self.meta_mtime = stat.mtime_ms;
+                    let access = VfsAccess::stat(ctx, self.root_res.as_slice(), true)?;
+                    self.probe = Some(access);
+                    self.probe_tag = PT_FOLLOW;
+                    return Ok(());
+                }
                 self.stats.stat_calls = self.stats.stat_calls.saturating_add(1);
                 let b = ctx.live_budget().clone();
                 let display = bytes_in(self.root_disp.as_slice(), &b)?;
@@ -1050,15 +1572,9 @@ impl Find {
                 self.stats.readdir_calls = 0;
                 self.stats.eval_calls = 0;
                 self.stats.results_found = 0;
-                self.root_size = stat.size;
-                if stat.kind == Kind::Symlink {
-                    // A dangling explicit symlink root is a missing operand, not a node: check
-                    // followed existence here, keep the no-follow kind for the walk itself.
-                    let access = VfsAccess::exists(ctx, self.root_res.as_slice())?;
-                    self.probe = Some(access);
-                    self.probe_tag = PT_ROOTCHK;
-                    return Ok(());
-                }
+                self.meta_size = stat.size;
+                self.meta_mode = stat.mode;
+                self.meta_mtime = stat.mtime_ms;
                 self.root_ready(ctx)
             }
             Ok(_) => {
@@ -1077,27 +1593,44 @@ impl Find {
     /// Counts the root node and applies the stat-gated `-empty` shortcut once its kind is settled.
     fn root_ready(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         self.count_node(ctx, 0)?;
-        if self.has_empty {
+        if self.needs_stat {
             self.stat_done = true;
             let kind = tag_kind(self.pending_tag);
-            let empty = kind != Kind::Dir && self.root_size == 0;
+            let empty = kind != Kind::Dir && self.meta_size == 0;
             self.pending_tag = node_tag(0, kind, empty, false);
         }
         self.phase = PH_NODE;
         Ok(())
     }
 
-    /// The followed-existence answer for a symlink root: a missing target ends this root (§5.1).
-    fn root_check_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+    /// Accepts a link root whose followed target exists (its no-follow metadata is already
+    /// sampled); a dangling link root reports missing without a trace (§5.4).
+    fn follow_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match reply {
-            Ok(VfsReply::Flag(true)) => self.root_ready(ctx),
-            Ok(_) | Err(_) => {
-                let code = match reply {
-                    Err(code) => code,
-                    _ => Code::NotFound,
-                };
+            Ok(VfsReply::Info(_)) => {
+                self.stats.stat_calls = self.stats.stat_calls.saturating_add(1);
+                let b = ctx.live_budget().clone();
+                let display = bytes_in(self.root_disp.as_slice(), &b)?;
+                let empty = self.needs_stat && self.meta_size == 0;
+                self.pending = Some(display);
+                self.pending_tag = node_tag(0, Kind::Symlink, empty, false);
+                self.stat_done = self.needs_stat;
+                self.read_done = false;
+                self.stats.node_count = 0;
+                self.stats.readdir_calls = 0;
+                self.stats.eval_calls = 0;
+                self.stats.results_found = 0;
+                self.count_node(ctx, 0)?;
+                self.phase = PH_NODE;
+                Ok(())
+            }
+            Ok(_) => {
+                self.root_diag(ctx, Code::Io)?;
+                self.phase = PH_ROOT;
+                Ok(())
+            }
+            Err(code) => {
                 self.root_diag(ctx, code)?;
-                self.pending = None;
                 self.phase = PH_ROOT;
                 Ok(())
             }
@@ -1108,11 +1641,27 @@ impl Find {
         self.stats.stat_calls = self.stats.stat_calls.saturating_add(1);
         self.stat_done = true;
         if let (Ok(VfsReply::Info(stat)), true) = (reply, self.pending.is_some()) {
+            self.meta_size = stat.size;
+            self.meta_mode = stat.mode;
+            self.meta_mtime = stat.mtime_ms;
             let empty = stat.kind != Kind::Dir && stat.size == 0;
             let depth = tag_depth(self.pending_tag);
             self.pending_tag = node_tag(depth, stat.kind, empty, false);
         }
         self.phase = PH_NODE;
+        Ok(())
+    }
+
+    /// Stores one sampled `-newer` reference time (§5.4): the reference stat is sampled once
+    /// before the walk and is not counted in `statCalls`; a missing reference never matches.
+    fn ref_reply(&mut self, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        let sampled = match reply {
+            Ok(VfsReply::Info(stat)) => (true, stat.mtime_ms),
+            _ => (false, 0),
+        };
+        self.newer_times.try_push(sampled)?;
+        self.ref_idx = self.ref_idx.saturating_add(1);
+        self.phase = PH_REF;
         Ok(())
     }
 
@@ -1177,6 +1726,226 @@ fn push_and(
 ) -> Result<(), Fail> {
     reduce_down(ops, parts, prog, OPS_AND)?;
     Ok(ops.try_push(OPS_AND_IMPLICIT)?)
+}
+
+/// The anchored regex source the oracle builds for one glob pattern (§5.2 case 34): `*` and
+/// `?` become `.*` and `.`, a character class is copied verbatim, the metacharacters
+/// `\.+()|^${}` are escaped and a backslash stays a literal backslash.
+fn glob_regex(pattern: &[u8], b: &Budget) -> Result<KBytes, Fail> {
+    let mut out = KBytes::new_in(b);
+    out.try_push(b'^')?;
+    let mut i = 0usize;
+    while i < pattern.len() {
+        match pattern[i] {
+            b'*' => {
+                out.try_extend_from_slice(b".*")?;
+                i += 1;
+            }
+            b'?' => {
+                out.try_push(b'.')?;
+                i += 1;
+            }
+            b'[' => {
+                out.try_push(b'[')?;
+                i += 1;
+                let mut fresh = true;
+                while i < pattern.len() {
+                    let c = pattern[i];
+                    out.try_push(c)?;
+                    i += 1;
+                    if c == b'\\' && i < pattern.len() {
+                        out.try_push(pattern[i])?;
+                        i += 1;
+                        fresh = false;
+                    } else if c == b']' && !fresh {
+                        break;
+                    } else if c != b'^' {
+                        fresh = false;
+                    }
+                }
+            }
+            b'.' | b'+' | b'(' | b')' | b'|' | b'^' | b'$' | b'{' | b'}' => {
+                out.try_push(b'\\')?;
+                out.try_push(pattern[i])?;
+                i += 1;
+            }
+            b'\\' => {
+                out.try_extend_from_slice(b"\\\\")?;
+                i += 1;
+            }
+            c => {
+                out.try_push(c)?;
+                i += 1;
+            }
+        }
+    }
+    out.try_push(b'$')?;
+    Ok(out)
+}
+
+/// One character of a converted character class at `at`: its byte value and raw length.
+fn class_char(conv: &[u8], at: usize) -> (u8, usize) {
+    match (conv.get(at), conv.get(at + 1)) {
+        (Some(b'\\'), Some(&escaped)) => (escaped, 2),
+        (Some(&c), _) => (c, 1),
+        _ => (0, 1),
+    }
+}
+
+/// The first character-class defect of a converted regex, in Go syntax terms: the message and
+/// the fragment span (the trailing `$` anchor belongs to the text, so `[a-` reads range `a-$`).
+fn glob_class_error(conv: &[u8]) -> Option<(&'static [u8], usize, usize)> {
+    const MISSING: &[u8] = b"missing closing ]";
+    const RANGE: &[u8] = b"invalid character class range";
+    let mut i = 1usize;
+    while i < conv.len() {
+        if conv[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if conv[i] != b'[' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        if conv.get(i) == Some(&b'^') {
+            i += 1;
+        }
+        let mut first = true;
+        loop {
+            if i >= conv.len() {
+                return Some((MISSING, start, conv.len()));
+            }
+            let (lo, raw) = class_char(conv, i);
+            if !first && lo == b']' && raw == 1 {
+                i += raw;
+                break;
+            }
+            let first_close = first && lo == b']' && raw == 1;
+            first = false;
+            let after = i + raw;
+            if conv.get(after) == Some(&b'-') {
+                let hi_at = after + 1;
+                if hi_at < conv.len() && conv[hi_at] != b']' {
+                    let (hi, hraw) = class_char(conv, hi_at);
+                    if lo > hi {
+                        return Some((RANGE, i, hi_at + hraw));
+                    }
+                    i = hi_at + hraw;
+                    if conv.get(i) == Some(&b']') {
+                        i += 1;
+                        break;
+                    }
+                    continue;
+                }
+            }
+            i = after;
+            if !first_close && conv.get(i) == Some(&b']') {
+                i += 1;
+                break;
+            }
+            if i >= conv.len() {
+                return Some((MISSING, start, conv.len()));
+            }
+        }
+    }
+    None
+}
+
+/// Writes the oracle's invalid-glob diagnostic for `pattern` when its converted regex has a
+/// class defect (§5.2 case 34); `Ok(true)` when a diagnostic was written.
+fn glob_diag(ctx: &mut CmdCtx<'_>, pattern: &[u8]) -> Result<bool, Fail> {
+    let b = ctx.live_budget().clone();
+    let conv = glob_regex(pattern, &b)?;
+    let Some((msg, lo, hi)) = glob_class_error(conv.as_slice()) else {
+        return Ok(false);
+    };
+    let parts = [
+        b"find: Invalid regular expression: /".as_slice(),
+        conv.as_slice(),
+        b"/: error parsing regexp: ".as_slice(),
+        msg,
+        b": `".as_slice(),
+        conv.get(lo..hi).unwrap_or(b""),
+        b"`\n".as_slice(),
+    ];
+    support::write_stderr_parts(ctx, &parts)?;
+    Ok(true)
+}
+
+/// One `-name`/`-iname`/`-path`/`-ipath` match against the budgeted glob engine, charging its
+/// work units.
+fn glob_hit(ctx: &mut CmdCtx<'_>, glob: &CompiledGlob, subject: &[u8]) -> Result<bool, Fail> {
+    let b = ctx.live_budget().clone();
+    let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
+    match glob.is_match(subject, &b, &mut charge) {
+        Ok(hit) => Ok(hit),
+        Err(GlobError::Mem(err)) => Err(err.into()),
+        Err(GlobError::FuelExhausted) => Err(Fail::Work),
+        Err(_) => Ok(false),
+    }
+}
+
+/// One `-regex`/`-iregex` match against the shared extended engine, searching anywhere in
+/// the display path and charging its work units; engine limits fail loudly (§5.2).
+fn regex_hit(ctx: &mut CmdCtx<'_>, re: &mut crate::regex::CompiledRegex, subject: &[u8]) -> Result<bool, Fail> {
+    let b = ctx.live_budget().clone();
+    let mut charge = |units| ctx.charge_work(units).map_err(|_| ());
+    match re.is_match(subject, &b, &mut charge) {
+        Ok(hit) => Ok(hit),
+        Err(crate::regex::MatchError::Mem(e)) => Err(e.into()),
+        Err(_) => Err(Fail::Work),
+    }
+}
+
+/// One `-size` comparison (§5.2 case 36): less/greater compare the raw byte count against
+/// `n * unit`; exact is byte equality for `c`/`k`/`M`/`G` and a 512-byte ceiling for `b`/bare.
+fn size_hit(spec: &SizeSpec, bytes: u64) -> bool {
+    let b = u128::from(bytes);
+    let t = u128::from(spec.n) * u128::from(spec.unit);
+    match spec.rel {
+        -1 => b < t,
+        1 => b > t,
+        _ => {
+            if spec.cls == 1 && bytes > 0 {
+                (bytes - 1) / u64::from(spec.unit) + 1 == spec.n
+            } else if spec.cls == 1 {
+                spec.n == 0
+            } else {
+                b == t
+            }
+        }
+    }
+}
+
+/// One `-mtime` comparison (§5.2 case 37): the floored day age against the bound, where
+/// `+n` admits age `n` itself and `-n` is a strict bound.
+fn mtime_hit(spec: &MtimeSpec, now_ms: u64, mtime_ms: i64) -> bool {
+    let age = (i128::from(now_ms) - i128::from(mtime_ms)).div_euclid(86_400_000);
+    let n = i128::from(spec.n);
+    match spec.rel {
+        -1 => age < n,
+        1 => age >= n,
+        _ => age == n,
+    }
+}
+
+/// The bare-root literal-prefix quirk of `-path`/`-ipath` (case 34): under a root that does not
+/// start with `.` or `/`, a pattern beginning with the display root itself never matches.
+fn path_anomaly(root_disp: &[u8], pattern: &[u8], nocase: bool) -> bool {
+    if root_disp.is_empty() || matches!(root_disp.first(), Some(b'.') | Some(b'/')) {
+        return false;
+    }
+    let Some(head) = pattern.get(..root_disp.len()) else {
+        return false;
+    };
+    let same = if nocase {
+        head.eq_ignore_ascii_case(root_disp)
+    } else {
+        head == root_disp
+    };
+    same && (root_disp.ends_with(b"/") || pattern.get(root_disp.len()) == Some(&b'/'))
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -1257,17 +2026,40 @@ impl Find {
                 match tag {
                     PT_ROOT => self.root_reply(ctx, reply)?,
                     PT_STAT => self.stat_reply(ctx, reply)?,
-                    PT_ROOTCHK => self.root_check_reply(ctx, reply)?,
+                    PT_REF => self.ref_reply(reply)?,
+                    PT_FOLLOW => self.follow_reply(ctx, reply)?,
                     _ => self.read_reply(ctx, reply)?,
                 }
                 continue;
             }
             match self.phase {
                 PH_ROOT => {
+                    if !self.refs_done && !self.newers.is_empty() {
+                        self.phase = PH_REF;
+                        continue;
+                    }
                     let Some(raw) = self.roots.pop() else {
                         return Ok(CmdPoll::Done(self.status));
                     };
                     self.begin_root(raw.as_slice())?;
+                }
+                PH_REF => {
+                    if (self.ref_idx as usize) >= self.newers.len() {
+                        self.refs_done = true;
+                        self.phase = PH_ROOT;
+                    } else if let Some(raw) = self.newers.as_slice().get(self.ref_idx as usize) {
+                        match ctx.vfs().resolve(ctx.cwd(), raw.as_slice()) {
+                            Ok(path) => {
+                                let access = VfsAccess::stat(ctx, path.as_slice(), true)?;
+                                self.probe = Some(access);
+                                self.probe_tag = PT_REF;
+                            }
+                            Err(_) => {
+                                self.newer_times.try_push((false, 0))?;
+                                self.ref_idx = self.ref_idx.saturating_add(1);
+                            }
+                        }
+                    }
                 }
                 PH_STAT => {
                     let key = if self.root_disp.is_empty() { b".".as_slice() } else { self.root_disp.as_slice() };
@@ -1324,7 +2116,8 @@ impl Find {
                     }
                     if let Some(display) = self.stack.pop() {
                         let tag = self.stack_tags.pop().unwrap_or(0);
-                        self.pop_node(ctx, display, tag)?;
+                        let meta = self.stack_meta.pop().unwrap_or(Meta { size: 0, mode: 0, mtime: 0 });
+                        self.pop_node(ctx, display, tag, meta)?;
                     }
                 }
                 _ => self.end_root(ctx, outcome.take())?,
@@ -1336,8 +2129,9 @@ impl Find {
 #[cfg(test)]
 mod tests {
     use super::{
-        aux_of, basename, child_display, name_cmp, depth_value, display_of, node_tag, op_of, sort_step, Sort, tag_depth,
-        tag_empty, tag_kind, tag_post, word, word_of, OP_NAME, T_OR,
+        aux_of, basename, child_display, name_cmp, depth_value, display_of, glob_class_error, mtime_hit, mtime_spec,
+        node_tag, op_of, perm_spec, size_hit, size_spec, sort_step, tag_depth, tag_empty, tag_kind, tag_post, word,
+        word_of, MtimeSpec, SizeSpec, OP_NAME, Sort, T_OR,
     };
     use core::cmp::Ordering;
     use crate::util::bytes_in;
@@ -1504,12 +2298,21 @@ mod tests {
             roots: KVec::new_in(b),
             stack: KVec::new_in(b),
             stack_tags: KVec::new_in(b),
+            stack_meta: KVec::new_in(b),
             levels: KVec::new_in(b),
             entries: KVec::new_in(b),
             list: KVec::new_in(b),
             eval_work: KVec::new_in(b),
             eval_vals: KVec::new_in(b),
             eval_actions: KVec::new_in(b),
+            glob_pats: KVec::new_in(b),
+            regexes: KVec::new_in(b),
+            sizes: KVec::new_in(b),
+            mtimes: KVec::new_in(b),
+            newers: KVec::new_in(b),
+            newer_times: KVec::new_in(b),
+            spans: KVec::new_in(b),
+            alts: KVec::new_in(b),
             probe: None,
             pending: None,
             root_raw: KBytes::new_in(b),
@@ -1525,7 +2328,6 @@ mod tests {
             phase: 0,
             status: 0,
             start_ns: 0,
-            root_size: 0,
             sort: Sort::new(0),
             sorting: false,
             push_marked: false,
@@ -1533,6 +2335,18 @@ mod tests {
             read_done: false,
             post: false,
             has_empty: false,
+            needs_stat: false,
+            has_prune: false,
+            pre_done: false,
+            cur_pre: 0,
+            fallback_prune: false,
+            refs_done: false,
+            ref_idx: 0,
+            eval_collect: true,
+            eval_pruned: false,
+            meta_size: 0,
+            meta_mode: 0,
+            meta_mtime: 0,
             has_action: false,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
@@ -1574,5 +2388,71 @@ mod tests {
         let (code, out, dangling) = run("ln -s missing broken; find broken a; echo \"s=$?\"")?;
         eq((code, out), (0, Vec::from(&b"a\ns=1\n"[..])), "dangling symlink root keeps walking")?;
         eq(dangling, Vec::from(&b"find: broken: No such file or directory\n"[..]), "dangling root diagnostic")
+    }
+
+    #[test]
+    fn find_size_perm_mtime_values() -> Res {
+        eq(size_spec(b"0c").map(|s| (s.n, s.unit, s.rel, s.cls)), Some((0, 1, 0, 0)), "size 0c")?;
+        eq(size_spec(b"-1k").map(|s| (s.n, s.unit, s.rel, s.cls)), Some((1, 1024, -1, 2)), "size -1k")?;
+        eq(size_spec(b"+2").map(|s| (s.n, s.unit, s.rel, s.cls)), Some((2, 512, 1, 1)), "bare size is 512")?;
+        eq(size_spec(b"1").map(|s| s.n), Some(1), "bare number without a suffix")?;
+        eq(size_spec(b"1M").map(|s| s.unit), Some(1 << 20), "size M")?;
+        eq(size_spec(b"1K").map(|s| s.n), None, "uppercase k invalid")?;
+        eq(size_spec(b"1T").map(|s| s.n), None, "suffix T invalid")?;
+        eq(size_spec(b"9007199254740991c").map(|s| s.n), Some(9007199254740991), "bound at 2^53-1")?;
+        eq(size_spec(b"9007199254740992c").map(|s| s.n), None, "bound above 2^53-1")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: 0, cls: 1 }, 511), true, "1b accepts 511")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: 0, cls: 1 }, 512), true, "1b accepts 512")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: 0, cls: 1 }, 513), false, "1b rejects 513")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: 0, cls: 1 }, 0), false, "1b rejects empty")?;
+        eq(size_hit(&SizeSpec { n: 0, unit: 512, rel: 0, cls: 1 }, 0), true, "0b accepts empty")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 1024, rel: 0, cls: 2 }, 513), false, "1k is exact multiples")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 1024, rel: 0, cls: 2 }, 1024), true, "1k accepts 1024")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: -1, cls: 1 }, 511), true, "-1b raw threshold")?;
+        eq(size_hit(&SizeSpec { n: 1, unit: 512, rel: -1, cls: 1 }, 512), false, "-1b excludes 512")?;
+        eq(size_hit(&SizeSpec { n: 0, unit: 1, rel: 1, cls: 0 }, 0), false, "+0c excludes empty")?;
+        eq(perm_spec(b"640"), Some(0o640), "perm exact")?;
+        eq(perm_spec(b"-0640"), Some((1 << 12) | 0o640), "perm all")?;
+        eq(perm_spec(b"/777"), Some((2 << 12) | 0o777), "perm any")?;
+        eq(perm_spec(b"07777"), None, "perm five digits invalid")?;
+        eq(perm_spec(b"888"), None, "perm non-octal")?;
+        eq(perm_spec(b"-0"), Some(1 << 12), "perm minus zero")?;
+        eq(mtime_spec(b"+2").map(|s| (s.n, s.rel)), Some((2, 1)), "mtime plus")?;
+        eq(mtime_spec(b"x").map(|s| s.n), None, "mtime invalid")?;
+        eq(mtime_hit(&MtimeSpec { n: 1, rel: 0 }, 86_400_000, 0), true, "age one day exact")?;
+        eq(mtime_hit(&MtimeSpec { n: 1, rel: 1 }, 86_400_000, 0), true, "plus one admits one day")?;
+        eq(mtime_hit(&MtimeSpec { n: 0, rel: 1 }, 0, 1), false, "plus zero excludes the future")?;
+        eq(mtime_hit(&MtimeSpec { n: 0, rel: -1 }, 0, 1), true, "minus zero admits the future")?;
+        eq(glob_class_error(b"^[$"), Some((b"missing closing ]".as_slice(), 1, 3)), "unterminated class")?;
+        eq(glob_class_error(b"^[z-a]x$"), Some((b"invalid character class range".as_slice(), 2, 5)), "bad range")?;
+        eq(glob_class_error(b"^[]a]$"), None, "leading close is a member")?;
+        eq(glob_class_error(b"^[]]$"), None, "sole close member closes")?;
+        eq(glob_class_error(b"^[^]]$"), None, "negated sole close member")?;
+        eq(glob_class_error(b"^[!]]$"), None, "bang sole close member")?;
+        eq(glob_class_error(b"^[]]]$"), None, "sole close member plus literal")?;
+        eq(glob_class_error(b"^[]$"), Some((b"missing closing ]".as_slice(), 1, 4)), "empty class still missing")?;
+        eq(glob_class_error(b"^[a-]$"), None, "trailing dash is a member")
+    }
+
+    #[test]
+    fn find_metadata_path_regex_prune_walk() -> Res {
+        let (_, sized, _) = run("find . -size 0c")?;
+        eq(sized, Vec::from(&b".\n./dir\n./dir/sub\n./dir/sub/z\n"[..]), "size zero includes dirs")?;
+        let (_, blocks, _) = run("find . -size 1b")?;
+        eq(blocks, Vec::from(&b"./a\n./dir/c.txt\n"[..]), "one block files")?;
+        let (_, pathed, _) = run("find . -path './dir/*'")?;
+        eq(pathed, Vec::from(&b"./dir/c.txt\n./dir/sub\n./dir/sub/z\n"[..]), "path glob crosses slashes")?;
+        let (_, re, _) = run("find . -regex 'c\\.txt'")?;
+        eq(re, Vec::from(&b"./dir/c.txt\n"[..]), "regex searches anywhere")?;
+        let (_, fresh, _) = run("find . -mtime 0")?;
+        eq(fresh, Vec::from(&b".\n./a\n./dir\n./dir/c.txt\n./dir/sub\n./dir/sub/z\n"[..]), "fixture files are fresh")?;
+        let (_, perms, _) = run("find . -perm -600 -type f")?;
+        eq(perms, Vec::from(&b"./a\n./dir/c.txt\n./dir/sub/z\n"[..]), "perm all bits")?;
+        let (_, pruned, _) = run("find . -name dir -prune -o -print")?;
+        eq(pruned, Vec::from(&b".\n./a\n"[..]), "prune skips the subtree and its print")?;
+        let (code, _, err) = run("find . -name '['")?;
+        eq((code, err), (1, Vec::from(&b"find: Invalid regular expression: /^[$/: error parsing regexp: missing closing ]: `[$`\n"[..])), "invalid glob diagnostic")?;
+        let (code, closer, err) = run("printf x > ']'; find . -maxdepth 1 -name '[]]'; find . -maxdepth 1 -name '[^]]'")?;
+        eq((code, closer, err), (0, Vec::from(&b"./]\n.\n./a\n"[..]), Vec::new()), "sole close member classes")
     }
 }

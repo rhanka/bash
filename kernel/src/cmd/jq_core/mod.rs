@@ -36,6 +36,8 @@ pub(crate) enum Next<T> {
 /// `jq: parse error: <detail>`, or a terminal failure the command layer reports unchanged.
 pub(crate) enum QueryFail {
     Parse(KBytes),
+    /// A raised value: the text its diagnostic spells, and the value a `catch` receives (§5.5).
+    Raise(KBytes, Value),
     Fail(Fail),
 }
 

@@ -1,0 +1,89 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/15b-multiply-divide-merge",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. * 2'",
+      "stdin": "3"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. * 0'",
+      "stdin": "\"ab\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. * 3'",
+      "stdin": "\"ab\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. * -1'",
+      "stdin": "\"ab\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. * 1.9'",
+      "stdin": "\"ab\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. * {\"a\":{\"y\":2}}'",
+      "stdin": "{\"a\":{\"x\":1},\"b\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. * {\"a\":2}'",
+      "stdin": "{\"a\":{\"x\":1}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. * {\"a\":{\"y\":{\"z\":3}}}'",
+      "stdin": "{\"a\":{\"x\":1,\"y\":{\"w\":0}}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. * 2'",
+      "stdin": "\"ab\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. / 2'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. % 3'",
+      "stdin": "-7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. % 2'",
+      "stdin": "7.5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1e400 % 2'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '2 % 1e400'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. / 0'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. % 0'",
+      "stdin": "1"
+    }
+  ],
+  "title": "Repeat, recursive merge, division remainder and string split"
+}

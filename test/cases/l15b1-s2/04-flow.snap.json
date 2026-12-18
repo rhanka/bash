@@ -1,0 +1,52 @@
+{
+  "case": "l15b1-s2/04-flow",
+  "caseHash": "649d7fcbe99aad42278ff4ccf5d8bfcdeea0265fda67055286645c7b2f14caac",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Map keys must be unique at line 1, column 8:\n\n{a: 1, a: 2}\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[1,2]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence must end with a ] at line 1, column 6:\n\n[1, 2\n     ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":\"val\"}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\",{\"k\":[1,2]},null]\n"
+    }
+  ]
+}

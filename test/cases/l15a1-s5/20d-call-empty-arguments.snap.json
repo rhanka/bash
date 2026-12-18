@@ -1,0 +1,116 @@
+{
+  "case": "l15a1-s5/20d-call-empty-arguments",
+  "caseHash": "edd3eb38bc7812003d7ba2e9bf9d1454fa30912c3c8386606dbfbe97a6c74a57",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: in\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: in\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: in\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: in\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: in\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: in\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "3"
+      },
+      "exitCode": 3,
+      "stderr": "jq: error: Unknown function: nosuchfn\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "3"
+      },
+      "exitCode": 3,
+      "stderr": "jq: error: Unknown function: nosuchfn\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected token RPAREN at position 8\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected token RPAREN at position 7\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected token RPAREN at position 1\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected token RPAREN at position 2\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected token RPAREN at position 13\n",
+      "stdout": ""
+    }
+  ]
+}

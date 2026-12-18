@@ -1,0 +1,129 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/20a-try-prefix-terms",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch 2 + 3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch 2 + 3 | .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch 2 == 2'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch 2 and false'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch 2 < 3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch 2 and 3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try . catch . + 1'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch 2 | . + 10'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1, 2'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[try 1 catch 2, 3]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error? catch 9'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 + error catch .'",
+      "stdin": "\"in\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 and error catch .'",
+      "stdin": "\"in\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error // 1 catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try false // 1 catch 9'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error(\"pay\") catch 2 + error'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a: try 1 + error catch 9}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[try 1 + error catch 9]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try .a | .b catch .'",
+      "stdin": "{\"a\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch + 2'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try -1 catch 9'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch -2'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch 2 3'",
+      "stdin": "null"
+    }
+  ],
+  "title": "A try body and its handler each take one prefix term, and the level around the group takes the operators"
+}

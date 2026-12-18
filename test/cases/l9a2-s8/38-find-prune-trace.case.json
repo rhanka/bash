@@ -1,0 +1,89 @@
+{
+  "capture": {
+    "trace": true
+  },
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "id": "l9a2-s8/38-find-prune-trace",
+  "steps": [
+    {
+      "script": "ln -s dir link"
+    },
+    {
+      "script": "find . -name a -prune -o -print"
+    },
+    {
+      "script": "find . -name dir -prune -o -print"
+    },
+    {
+      "script": "find . -depth -name dir -prune -o -print"
+    },
+    {
+      "script": "find . -mindepth 1 -prune -o -print; echo rc=$?"
+    },
+    {
+      "script": "find . -size 0c"
+    },
+    {
+      "script": "find . -type f"
+    },
+    {
+      "script": "find missing .; echo rc=$?"
+    },
+    {
+      "script": "find dir/; echo ---; find dir//"
+    },
+    {
+      "script": "find . -maxdepth 1"
+    },
+    {
+      "script": "find . -mindepth 2 -name dir -prune -o -print"
+    },
+    {
+      "script": "find . -not -prune -o -print"
+    },
+    {
+      "script": "find . -prune; echo rc=$?"
+    },
+    {
+      "script": "find . -name dir -a -size 0c -prune -o -print"
+    },
+    {
+      "script": "find . -name dir -prune -o -empty"
+    },
+    {
+      "script": "find . -type d -a -name dir -prune -o -print"
+    },
+    {
+      "script": "find . -maxdepth 1 -name dir -prune -o -print"
+    },
+    {
+      "script": "mkdir emptyd; find emptyd ! -prune -o -empty; echo rc=$?"
+    },
+    {
+      "script": "find . -depth -name dir -prune -o -size 0c"
+    },
+    {
+      "script": "find . -name dir -prune -o -print -a -size 0c"
+    },
+    {
+      "script": "find . -name z -a -empty; echo ---; find . -regex z -a -size 0c; echo ---; find . -mindepth 1 -empty"
+    }
+  ],
+  "tags": [
+    "s8",
+    "find"
+  ],
+  "title": "find -prune pre-check, fallback descent, depth and mindepth skips, complete trace counters"
+}

@@ -1,0 +1,64 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/19d-equality-rules",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1e400] - [null]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-0] - [0]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[{\"a\":1,\"b\":2}] - [{\"b\":2,\"a\":1}]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[{\"1\":1,\"2\":2}] - [{\"2\":2,\"1\":1}]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[{\"a\":1}] - [{\"a\":1.0}]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[[1,[2,{\"a\":null}]]] - [[1,[2,{\"a\":null}]]]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[true] - [1]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1e400] - [1e400]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1e400] - [-1e400]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[{\"a\":1,\"b\":2}] - [{\"a\":1}]'",
+      "stdin": "null"
+    }
+  ],
+  "tags": [
+    "s5",
+    "jq",
+    "operators"
+  ],
+  "title": "Structural equality: nonfinite as null, -0, index-key order and depth"
+}

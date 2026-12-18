@@ -1,0 +1,75 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s6/19b-patterns",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[[1],{x:2,y:[3]}] as [[$a,$b],{x,y:[$c],z}] | [$a,$b,$x,$c,$z]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:1,y:2} as {$x,y} | [$x,$y]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{} as {x:$a,y} | [$a,$y]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1,2] as [$x,$x] | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as [$x] | 8'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'null as {x} | 9'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[] as {x} | 0'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1] as [[$x]] | [$x]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{} as {x:{y}} | $y'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1,2] as [] | 1'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{} as {} | 2'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{\"a-b\":2} as {\"a-b\":$x} | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:3} as {$x:$y} | [$x,$y]'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Destructuring, absent entries and wrong containers"
+}

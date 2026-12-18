@@ -1,0 +1,21 @@
+{
+  "id": "l6b3-s3/93-history-help",
+  "title": "history help precedence and option boundaries",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; history --help" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; history -c --help; history" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; history --help -c; history" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; command history -- --help" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; builtin history 1 --help; history" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; /bin/history -c --help; history" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; /usr/bin/history --help -c; history" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; history -h" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; history --help=word" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; history -d 1; history 01" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; history -- -c; history 0" },
+    { "replaceEnv": true, "script": "BASH_HISTORY='[\"one\",\"two\"]'; history -c 1; history" }
+  ]
+}
