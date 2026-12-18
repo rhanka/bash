@@ -1242,3 +1242,83 @@ fn call_and_fold_elements() -> T {
     }
     Ok(())
 }
+
+const S8: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s8");
+
+#[test]
+fn update_results() -> T {
+    replay_query(S8, "26-results")?;
+    replay_query(S8, "26b-more")
+}
+
+#[test]
+fn update_paths() -> T {
+    replay_query(S8, "27-paths")?;
+    replay_query(S8, "27b-creation")?;
+    replay_query(S8, "27c-bounds")
+}
+
+#[test]
+fn update_compounds() -> T {
+    replay_query(S8, "28-compounds")?;
+    replay_query(S8, "28b-types")?;
+    replay_query(S8, "28c-false")?;
+    replay_query(S8, "28d-missing")
+}
+
+#[test]
+fn update_precedence() -> T {
+    replay_query(S8, "29-shapes")?;
+    replay_query(S8, "29b-fallback")?;
+    replay_query(S8, "29c-syntax")
+}
+
+#[test]
+fn update_selectors() -> T {
+    replay_query(S8, "30-selectors")?;
+    replay_query(S8, "30b-order")
+}
+
+#[test]
+fn update_continuations() -> T {
+    let filter = br#"{"i":1,"a":[[0,2],[1,3]]} | .a[][.i] *= 4 | .a[][1]"#;
+    check_continuations(filter, &[Value::Num(8.0), Value::Num(12.0)])?;
+    let filter = br#"{"x":{"3":4,"a":2},"y":{"b":1}} | .[] += {"b":9} | .[].b"#;
+    check_continuations(filter, &[Value::Num(9.0), Value::Num(9.0)])?;
+    let filter = br#"[1,2,3] | try (.[] |= if .==2 then error(6) else 4 end) catch (.,. + 1)"#;
+    check_continuations(filter, &[Value::Num(6.0), Value::Num(7.0)])?;
+    let filter = br#"{"a":[1,2],"i":0} | .a += [.i] | .a[40] = 7 | .a[40]"#;
+    check_continuations(filter, &[Value::Num(7.0)])
+}
+
+#[test]
+fn update_limits() -> T {
+    let sparse = b"try (.[3] = 7) catch 0";
+    for name in ["maxArrayElements", "maxQueryElements"] {
+        let exact = query_limited(b"[]", sparse, caps(&[(name, 4)]));
+        ok(matches!(exact, Ok(v) if v == b"[null,null,null,7]\n"), "exact sparse cap")?;
+        let over = query_limited(b"[]", sparse, caps(&[(name, 3)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    for (name, cap) in [("maxJqIterations", 10), ("maxWorkUnits", 40), ("maxArrayElements", 1000)] {
+        let over = query_limited(b"null", b"try (.[1000] = 2) catch 0", caps(&[(name, cap)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    let over = query_limited(b"{}", b"try (.x = (1,2,3)) catch 0", caps(&[("maxQueryElements", 2)]));
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), "whole rhs")?;
+    let over = query_limited(b"{}", b"try (.[1,2,3] = 4) catch 0", caps(&[("maxQueryElements", 2)]));
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), "whole key")
+}
+
+#[test]
+fn update_depth() -> T {
+    let filter = ".x".repeat(2000) + " = 1";
+    let exact = caps(&[("maxQueryDepth", 2000), ("maxQueryTokens", 8000)]);
+    let result = query_limited(b"{}", filter.as_bytes(), exact);
+    ok(matches!(result, Ok(v) if v == b"{\"x\":null}\n"), "walk depth")?;
+    let over = query_limited(b"{}", filter.as_bytes(), caps(&[("maxQueryDepth", 1999), ("maxQueryTokens", 8000)]));
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "selector depth")?;
+    let filter = ". = ".repeat(2000) + "3";
+    let result = query_limited(b"null", filter.as_bytes(), exact);
+    ok(matches!(result, Ok(v) if v == b"3\n"), "right-associated updates")
+}
