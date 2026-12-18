@@ -30,6 +30,8 @@ pub(crate) enum Node {
     Neg { base: u32 },
     /// Two operand streams, one value per pair (§5.3).
     Binary { op: Op, left: u32, right: u32 },
+    Group(u32),
+    Update { op: Update, left: u32, right: u32 },
     Call { name: TextId, args: Option<Args> },
     Def { name: TextId, params: Args, body: u32, rest: u32 },
     /// `not`, the negation of the truth of its input: a bare term that takes no argument (§5.4).
@@ -47,6 +49,13 @@ pub(crate) enum Node {
     Try { body: u32, handler: u32 },
     /// One `then` or `elif` section while its `if` is still open; the parser folds the chain (§5.4).
     Branch { cond: u32, then: u32, prior: u32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Update {
+    Assign,
+    Modify,
+    Compound(Op),
 }
 
 /// A fold runs the binding body on its accumulator. A missing extract
@@ -184,17 +193,41 @@ enum Tok {
     Def,
     Reduce,
     Foreach,
+    Assign,
+    UpdatePipe,
+    UpdateAdd,
+    UpdateSub,
+    UpdateMul,
+    UpdateDiv,
+    UpdateMod,
+    UpdateAlt,
 }
 
 impl Tok {
+    fn update(self) -> Option<Update> {
+        Some(match self {
+            Tok::Assign => Update::Assign,
+            Tok::UpdatePipe => Update::Modify,
+            Tok::UpdateAdd => Update::Compound(Op::Add),
+            Tok::UpdateSub => Update::Compound(Op::Sub),
+            Tok::UpdateMul => Update::Compound(Op::Mul),
+            Tok::UpdateDiv => Update::Compound(Op::Div),
+            Tok::UpdateMod => Update::Compound(Op::Rem),
+            Tok::UpdateAlt => Update::Compound(Op::Alt),
+            _ => return None,
+        })
+    }
+
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 48] = [
+        const NAMES: [&[u8]; 56] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
             b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"DESTRUCT_ALT", b"SEMICOLON", b"DEF",
             b"REDUCE", b"FOREACH",
+            b"ASSIGN", b"UPDATE_PIPE", b"UPDATE_ADD", b"UPDATE_SUB",
+            b"UPDATE_MUL", b"UPDATE_DIV", b"UPDATE_MOD", b"UPDATE_ALT",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -405,7 +438,7 @@ impl<'a> Lexer<'a> {
                     (b'>', true) => Tok::Ge,
                     (b'<', false) => Tok::Lt,
                     (b'>', false) => Tok::Gt,
-                    // A lone `=` is an update and a lone `!` an operator of a later slice (§5.7).
+                    (b'=', false) => Tok::Assign,
                     _ => Tok::Op,
                 }
             }
@@ -419,6 +452,20 @@ impl<'a> Lexer<'a> {
             _ => return None,
         };
         self.step();
+        if self.peek_at(0) == Some(b'=') {
+            let update = match kind {
+                Tok::Pipe => Tok::UpdatePipe,
+                Tok::Plus => Tok::UpdateAdd,
+                Tok::Neg => Tok::UpdateSub,
+                Tok::Star => Tok::UpdateMul,
+                Tok::Slash => Tok::UpdateDiv,
+                Tok::Percent => Tok::UpdateMod,
+                Tok::Alt => Tok::UpdateAlt,
+                _ => return Some(kind),
+            };
+            self.step();
+            return Some(update);
+        }
         Some(kind)
     }
 
@@ -1234,6 +1281,25 @@ impl<'a> Parser<'a> {
                     cur = self.node(Node::Neg { base: cur })?;
                 }
             }
+            // Each assignment owns its RHS until comma, pipe or an enclosing delimiter.
+            // Close one per turn so even a long right-associated chain can yield.
+            if ready && matches!(token.kind, Tok::Comma | Tok::Pipe | Tok::Eof | Tok::Close
+                | Tok::BracketEnd | Tok::BraceEnd | Tok::Semi | Tok::Colon | Tok::Then
+                | Tok::Elif | Tok::Else | Tok::End | Tok::Catch) {
+                if let Some(op) = self.top().and_then(|f| f.open.update()) {
+                    let (frame, right) = self.pop(values, cur)?;
+                    cur = self.node(Node::Update { op, left: frame.base, right })?;
+                    (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+                    continue;
+                }
+            }
+            if ready && token.kind.update().is_some() && !self.key_state() {
+                let lhs = self.reduce(0, cur)?;
+                self.push(Self::frame(token.kind, lhs, NONE, (left, pipe, acc)), meter)?;
+                (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
+                self.advance(values, meter)?;
+                continue;
+            }
             if let Some(mut f) = self.top().filter(|f| ready && matches!(f.open, Tok::Reduce | Tok::Foreach)) {
                 let each = f.open == Tok::Foreach;
                 let boundary = matches!(token.kind, Tok::Semi | Tok::Close | Tok::Eof | Tok::BracketEnd | Tok::BraceEnd);
@@ -1594,7 +1660,14 @@ impl<'a> Parser<'a> {
                     if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(frame.base as usize) {
                         *args = Some(frame.args);
                     }
-                    cur = if frame.base == NONE { folded } else { frame.base };
+                    cur = if frame.base != NONE {
+                        frame.base
+                    } else if matches!(self.nodes.as_slice().get(folded as usize),
+                        Some(Node::Field { .. } | Node::Index { .. } | Node::Iterate { .. })) {
+                        self.node(Node::Group(folded))?
+                    } else {
+                        folded
+                    };
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }
@@ -1663,7 +1736,7 @@ impl<'a> Parser<'a> {
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }
-                // A lone `=` or `!` is an update or an invalid operator of a later slice (§5.7): read
+                // A lone `!` or `&` is an invalid operator (§5.7). Read
                 // what follows so the diagnostic points where the reference points, then refuse it.
                 Tok::Op => {
                     self.advance(values, meter)?;
