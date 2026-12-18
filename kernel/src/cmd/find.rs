@@ -47,6 +47,7 @@ const OP_NEWER: u32 = 16;
 const OP_PRUNE: u32 = 17;
 const OP_PRINTF: u32 = 18;
 const OP_DELETE: u32 = 19;
+const OP_EXEC: u32 = 20;
 // Internal markers for replay after all roots have been sampled (§5.4).
 const ROOT: u32 = 30;
 const VISIT: u32 = 31;
@@ -667,6 +668,7 @@ const WORDS: &[(&[u8], u32, u8)] = &[
     (b"-prune", OP_PRUNE, 0),
     (b"-printf", OP_PRINTF, 1),
     (b"-delete", OP_DELETE, 0),
+    (b"-exec", OP_EXEC, 0),
     (b"-print", OP_PRINT, 0),
     (b"-print0", OP_PRINT0, 0),
 ];
@@ -794,6 +796,7 @@ struct Owned {
     eval_work: KVec<u32>,
     eval_vals: KVec<u8>,
     eval_actions: KVec<u32>,
+    argv: KVec<KBytes>,
     args: KVec<KBytes>,
     samples: KVec<Meta>,
     paths: KVec<KBytes>,
@@ -845,6 +848,8 @@ struct Find {
     meta_mtime: i64,
     has_action: bool,
     act_at: u32,
+    copy_at: usize,
+    argv_bytes: u64,
     holes: usize,
     operand: bool,
     cmd_from: usize,
@@ -886,6 +891,7 @@ impl Find {
                 eval_work: KVec::new_in(b),
                 eval_vals: KVec::new_in(b),
                 eval_actions: KVec::new_in(b),
+                argv: KVec::new_in(b),
                 args: KVec::new_in(b),
                 samples: KVec::new_in(b),
                 paths: KVec::new_in(b),
@@ -933,6 +939,8 @@ impl Find {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            copy_at: 0,
+            argv_bytes: 0,
             holes: 0,
             operand: false,
             cmd_from: 0,
@@ -963,6 +971,7 @@ impl Find {
         owned.eval_work.release();
         owned.eval_vals.release();
         owned.eval_actions.release();
+        owned.argv.release();
         owned.args.release();
         owned.samples.release();
         owned.paths.release();
@@ -990,6 +999,7 @@ impl Find {
         let mut ops = KVec::<u32>::new_in(&b);
         let mut parts = KVec::<u32>::new_in(&b);
         let mut expect = true;
+        let mut command = 0;
         let mut i = from;
         while let Some(w) = args.get(i).map(KBytes::as_slice) {
             let Some((code, step)) = word_of(w) else {
@@ -1051,7 +1061,20 @@ impl Find {
                     if !expect {
                         push_and(&mut ops, &mut parts, &mut self.prog)?;
                     }
-                    let Some((opcode, aux)) = self.leaf(ctx, args, i, code)? else { return Ok(true) };
+                    let (opcode, aux) = if code == OP_EXEC {
+                        let from = i + 1;
+                        i = *self.eval_work.get(command).ok_or(Fail::Arguments)? as usize;
+                        if args.get(i).is_some_and(|arg| arg.as_slice() == b"+") {
+                            return invalid_arg(ctx, b"+", b"-exec");
+                        }
+                        command += 1;
+                        self.has_action = true;
+                        self.defer = true;
+                        (OP_EXEC, from as u32)
+                    } else {
+                        let Some(leaf) = self.leaf(ctx, args, i, code)? else { return Ok(true) };
+                        leaf
+                    };
                     push_node(&mut self.prog, opcode, aux)?;
                     parts.try_push(self.prog.len() as u32 - 1)?;
                     expect = false;
@@ -1699,6 +1722,47 @@ impl Find {
         Ok(core::mem::replace(path, KBytes::new_in(ctx.live_budget())))
     }
 
+    // Copy at most one window per tick. The source is always a complete
+    // argv word or the original display path, never parsed shell input.
+    #[inline(never)]
+    fn copy_arg(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        ctx.charge_work(1)?;
+        let owned = &mut *self.owned;
+        let word = owned.args.get(self.cmd_from).ok_or(Fail::Arguments)?.as_slice();
+        if matches!(word, b";" | b"+") {
+            self.cmd_from = 0;
+            self.argv_bytes = 0;
+            let argv = core::mem::replace(&mut owned.argv, KVec::new_in(ctx.live_budget()));
+            return Ok(Some(CmdPoll::Request { argv, stdin: super::NestedStdin::Empty }));
+        }
+        let source = if word == b"{}" {
+            owned.pending.as_ref().ok_or(Fail::Arguments)?.as_slice()
+        } else {
+            word
+        };
+        if self.copy_at == 0 {
+            let cap = ctx.limits().vals[limits::I_ARRAY_ELEMENTS];
+            if owned.argv.len() as u64 >= cap {
+                return Err(support::limit(ctx, "find", "array elements", cap, false, "maxArrayElements"));
+            }
+            let bytes = ctx.limits().vals[I_STRING_LENGTH];
+            self.argv_bytes = self.argv_bytes.saturating_add(source.len() as u64);
+            if self.argv_bytes > bytes {
+                return Err(support::limit(ctx, "find", "string length", bytes, true, "maxStringLength"));
+            }
+            owned.argv.try_push(KBytes::new_in(ctx.live_budget()))?;
+        }
+        let end = self.copy_at.saturating_add(crate::fiber::BYTE_CHUNK).min(source.len());
+        let dest = owned.argv.as_mut_slice().last_mut().ok_or(Fail::Arguments)?;
+        dest.try_extend_from_slice(source.get(self.copy_at..end).ok_or(Fail::Arguments)?)?;
+        self.copy_at = end;
+        if end == source.len() {
+            self.copy_at = 0;
+            self.cmd_from += 1;
+        }
+        Ok(None)
+    }
+
     /// Runs the recorded actions of the pending entry one per yield check (§5.4): the frame keeps
     /// the action cursor, so a slow action resumes where it stopped.
     #[inline(never)]
@@ -1706,6 +1770,12 @@ impl Find {
         loop {
             if ctx.should_yield() {
                 return Ok(Some(CmdPoll::Yield));
+            }
+            if self.cmd_from != 0 {
+                if let Some(poll) = self.copy_arg(ctx)? {
+                    return Ok(Some(poll));
+                }
+                continue;
             }
             let Some(&node) = self.eval_actions.get(self.act_at as usize) else {
                 if self.defer {
@@ -1718,6 +1788,11 @@ impl Find {
                 return self.queue_kids(display);
             };
             ctx.charge_work(1)?;
+            if op_of(node) == OP_EXEC {
+                self.cmd_from = aux_of(node) as usize;
+                self.act_at += 1;
+                continue;
+            }
             if op_of(node) == ROOT {
                 self.root_disp = self.saved_path(ctx)?;
                 self.root_res = self.saved_path(ctx)?;
@@ -2170,7 +2245,9 @@ impl Find {
         if code == Code::NoSpace {
             return Err(fs_err::fail_of(code));
         }
-        self.status = 1;
+        if self.status == 0 {
+            self.status = 1;
+        }
         let Some(display) = self.pending.as_ref() else {
             return Ok(());
         };
@@ -2581,6 +2658,11 @@ impl Find {
 
 impl CmdFrame for Find {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if let Some(Outcome::CommandExit(code)) = &outcome {
+            if *code != 0 {
+                self.status = *code;
+            }
+        }
         let poll = self.drive(ctx, outcome);
         match &poll {
             Ok(CmdPoll::Done(_)) => self.release(),
@@ -2906,6 +2988,7 @@ mod tests {
             eval_work: KVec::new_in(b),
             eval_vals: KVec::new_in(b),
             eval_actions: KVec::new_in(b),
+            argv: KVec::new_in(b),
             args: KVec::new_in(b),
             samples: KVec::new_in(b),
             paths: KVec::new_in(b),
@@ -2954,6 +3037,8 @@ mod tests {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            copy_at: 0,
+            argv_bytes: 0,
             holes: 0,
             operand: false,
             cmd_from: 0,
