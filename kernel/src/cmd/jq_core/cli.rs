@@ -105,3 +105,86 @@ fn append(values: &mut Values, meter: &mut Meter, id: ArrayId, value: Value) -> 
 }
 
 const HELP: &str = "jq - command-line JSON processor\n\nUsage: jq [OPTIONS] FILTER [FILE...]\n\nOptions:\n  -R, --raw-input   read each line as string instead of JSON\n  -r, --raw-output  output strings without quotes\n  -c, --compact-output  compact instead of pretty-printed output\n  -e, --exit-status set exit status based on output\n  -s, --slurp       read entire input into array\n  -n, --null-input  don't read any input\n  -j, --join-output don't print newlines after each output\n  -a, --ascii       force ASCII output\n  -S, --sort-keys   sort object keys\n  -C, --color       colorize output (ignored)\n  -M, --monochrome  monochrome output (ignored)\n      --tab         use tabs for indentation\n      --arg NAME VALUE      bind $NAME to the string VALUE\n      --argjson NAME JSON   bind $NAME to the JSON-decoded value JSON\n      --rawfile NAME FILE   bind $NAME to the raw contents of FILE\n      --slurpfile NAME FILE bind $NAME to the array of JSON values in FILE\n      --args        remaining arguments are string positional args ($ARGS.positional)\n      --jsonargs    remaining arguments are JSON positional args ($ARGS.positional)\n      --help        display this help and exit\n";
+
+impl Job {
+    // One word or one short option per turn. A consumed parameter never enters the scanner.
+    #[inline(never)]
+    fn option(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
+        let i = self.index;
+        let Some(arg) = self.argv.get(i) else {
+            if self.files.is_empty() && !self.null { self.files.try_push(self.argv.len())?; }
+            self.index = 0;
+            self.phase = Phase::Acquire;
+            return Ok(None);
+        };
+        let word = arg.as_slice();
+        let mut opt = word;
+        self.index += 1;
+        if word.starts_with(b"-") && word != b"-" && !word.starts_with(b"--") {
+            let at = self.bundle.max(1);
+            opt = word.get(at..=at).unwrap_or_default();
+            if at + 1 < word.len() {
+                self.bundle = at + 1;
+                self.index = i;
+            } else {
+                self.bundle = 0;
+            }
+            if !matches!(opt, b"R"|b"r"|b"c"|b"e"|b"s"|b"n"|b"j"|b"a"|b"S"|b"C"|b"M") {
+                return Ok(Some(support::invalid_bundle_opt(ctx, "jq", word.get(at..).unwrap_or_default())?));
+            }
+        } else if !word.starts_with(b"--") {
+            if word == b"-" {
+                if self.positionals.is_none() { self.files.try_push(i)?; }
+            } else if self.filter.is_none() {
+                self.filter = Some(i);
+            } else if let Some(json) = self.positionals {
+                return Self::inline(&mut self.values, &mut self.meter, self.named, self.positional, ctx, None, word, json);
+            } else {
+                self.files.try_push(i)?;
+            }
+            return Ok(None);
+        }
+        match opt {
+            b"R" | b"--raw-input" => self.raw = true,
+            b"r" | b"--raw-output" => self.style.raw = true,
+            b"c" | b"--compact-output" => self.style.compact = true,
+            b"e" | b"--exit-status" => self.exit = true,
+            b"s" | b"--slurp" => self.slurp = true,
+            b"n" | b"--null-input" => self.null = true,
+            b"j" | b"--join-output" => self.style.join = true,
+            b"S" | b"--sort-keys" => self.style.sort = true,
+            b"a" | b"--ascii" | b"C" | b"--color" | b"M" | b"--monochrome" => {}
+            b"--tab" => self.style.tab = true,
+            b"--args" | b"--jsonargs" => self.positionals = Some(opt == b"--jsonargs"),
+            b"--arg" | b"--argjson" | b"--rawfile" | b"--slurpfile" => {
+                let (Some(key), Some(val)) = (self.argv.get(i + 1), self.argv.get(i + 2)) else {
+                    let kind: &[u8] = match opt {
+                        b"--arg" => b"value", b"--argjson" => b"text", _ => b"filename",
+                    };
+                    return error(ctx, &[b"jq: ", opt, b" takes two parameters (e.g. ", opt,
+                        b" varname ", kind, b")\n"]);
+                };
+                self.index += 2;
+                if opt.ends_with(b"file") { self.bindings.try_push(i + 2)?; }
+                else { return Self::inline(&mut self.values, &mut self.meter, self.named, self.positional, ctx, Some(key), val, opt == b"--argjson"); }
+            }
+            _ => return Ok(Some(support::unknown_option(ctx, "jq", word)?)),
+        }
+        Ok(None)
+    }
+
+    fn inline(v: &mut Values, m: &mut Meter, named: ObjectId, positional: ArrayId, ctx: &mut CmdCtx<'_>, key: Option<&[u8]>, bytes: &[u8], json: bool) -> Step {
+        let value = if json {
+            m.charge(bytes.len() as u64)?;
+            let mut r = Reader::new(bytes, JsonMode::Single, v.budget())?;
+            match r.next(v, m) {
+                Ok(Next::Item(item)) => item,
+                Err(e @ QueryFail::Fail(_)) => return Err(e),
+                _ => return invalid_json(ctx, if key.is_some() { b"--argjson" } else { b"--jsonargs" }),
+            }
+        } else { Value::Text(text(v, m, bytes)?) };
+        if let Some(k) = key { put(v, m, named, k, value)?; }
+        else { append(v, m, positional, value)?; }
+        Ok(None)
+    }
+}
