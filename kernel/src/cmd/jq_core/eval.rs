@@ -727,6 +727,90 @@ impl Eval {
         Ok(())
     }
 
+    // The stack itself owns each closure. A Def links to its enclosing scope,
+    // a Call links to the Def it resolved (mark), skipping later definitions.
+    fn user_call(&mut self, name: TextId, args: super::query::Args, prog: &Program,
+        values: &Values, meter: &Meter) -> Result<(), QueryFail> {
+        let definition = |index| {
+            let frame: &Frame = self.stack.as_slice().get(index)?;
+            prog.nodes.as_slice().get(frame.node as usize).copied()
+        };
+        let at = self.current.mark;
+        match self.current.phase {
+            0 => {
+                self.current.mark = self.current.scope;
+                self.phase(1);
+            }
+            1 => {
+                let Some(frame) = self.stack.as_slice().get(at) else {
+                    return Err(self.unknown(name, values));
+                };
+                match definition(at) {
+                    Some(Node::Def { name: key, params, .. }) if key == name && params.len == args.len => {
+                        self.current.j = args.first as usize;
+                        self.phase(4);
+                    }
+                    Some(Node::Call { .. }) if args.len == 0 => {
+                        if let Some(Node::Def { params, .. }) = definition(frame.mark) {
+                            self.current.j = params.first as usize;
+                            self.phase(2);
+                        } else {
+                            return Err(self.unknown(name, values));
+                        }
+                    }
+                    Some(Node::Call { .. }) => self.current.mark = frame.mark,
+                    _ => self.current.mark = frame.scope,
+                }
+            }
+            2 => {
+                if let Some(param) = prog.entries.as_slice().get(self.current.j) {
+                    if param.key == name.0 {
+                        self.current.j = param.value as usize;
+                        self.phase(3);
+                    } else {
+                        self.current.j = param.link as usize;
+                    }
+                } else if let Some(frame) = self.stack.as_slice().get(at) {
+                    self.current.mark = frame.mark;
+                    self.phase(1);
+                }
+            }
+            3 => {
+                let value = self.stack.as_slice().get(at)
+                    .and_then(|call| call.lists.as_slice().get(self.current.j))
+                    .and_then(|list| list.as_slice().get(self.current.i)).copied();
+                if let Some(value) = value {
+                    self.acc(value)?;
+                    self.current.i = self.current.i.saturating_add(1);
+                } else {
+                    self.phase(DONE);
+                }
+            }
+            4 | 5 => {
+                // Eager evaluation uses caller scope. Retain each complete
+                // stream in this frame for parameter reads on other inputs.
+                meter.over(self.last_len() as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+                if let Some(arg) = prog.entries.as_slice().get(self.current.j) {
+                    self.current.j = arg.link as usize;
+                    self.phase(4);
+                    self.spawn(arg.value, self.current.input)?;
+                } else if let Some(Node::Def { body, .. }) = definition(at) {
+                    let calls = self.current.calls.saturating_add(1);
+                    meter.over(calls, meter.caps.calls, b"query call depth", false, "maxCallDepth")?;
+                    let scope = if args.len == 0 { at } else { self.stack.len() };
+                    self.phase(5);
+                    self.spawn(body, self.current.input)?;
+                    self.current.scope = scope;
+                    self.current.calls = calls;
+                } else {
+                    return Err(self.unknown(name, values));
+                }
+            }
+            _ => self.return_stream(meter)?,
+        }
+        Ok(())
+    }
+
     // A builtin may request a filter on any input via spawn, then inspect its
     // whole stream or first result on the next turn. Keep node IDs for replay.
     fn resume_builtin(&mut self, name: TextId, args: super::query::Args, prog: &Program,
@@ -1704,7 +1788,13 @@ impl Eval {
                     self.current.scope = scope;
                 }
                 Node::Def { .. } => self.return_stream(meter)?,
-                Node::Call { name, args } => self.resume_builtin(name, args, prog, values, meter)?,
+                Node::Call { name, args } => {
+                    if matches!(values.text(name), b"empty" | b"error" | b"env" | b"select") {
+                        self.resume_builtin(name, args, prog, values, meter)?;
+                    } else {
+                        self.user_call(name, args, prog, values, meter)?;
+                    }
+                }
                 // `not` negates the truth of its input (§5.4).
                 Node::Not => self.emit(Value::Bool(!truthy(input)))?,
                 // One branch per condition result, and a group without `else` answers the input for a

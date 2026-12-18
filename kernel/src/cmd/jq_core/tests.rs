@@ -1150,3 +1150,51 @@ fn binding_limits_escape_try() -> T {
     let over = query_limited(b"null", deep.as_bytes(), caps(&[("maxQueryDepth", 1999)]));
     ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "parse depth")
 }
+
+const S7: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s7");
+
+#[test]
+fn recorded_calls() -> T {
+    for case in ["22a-definitions", "22b-syntax", "23-arguments", "25a-core"] {
+        replay_query(S7, case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn environment_roots() -> T {
+    let mut cases = Doc::load(&format!("{S7}/25b-environment.case.json"))?;
+    let mut snaps = Doc::load(&format!("{S7}/25b-environment.snap.json"))?;
+    let recorded = snaps.list("steps")?;
+    // Supply the effective environment at the CLI boundary until S10.
+    let environments: &[&[u8]] = &[br#"{"private":"local"}"#, br#"{"SCOPED":"command"}"#, b"{}"];
+    let steps = cases.list("steps")?;
+    ok(steps.len() == environments.len() && recorded.len() == steps.len(), "environment fixtures")?;
+    for ((step, snap), env) in steps.into_iter().zip(recorded).zip(environments) {
+        let script = cases.field(step, "script").and_then(|v| cases.text(v)).ok_or_else(|| bad("script"))?;
+        let filter = script.split(|b| *b == b'\'').nth(1).ok_or_else(|| bad("filter"))?;
+        let want = snaps.field(snap, "stdout").and_then(|v| snaps.text(v)).ok_or_else(|| bad("stdout"))?;
+        let (mut values, roots) = decode(env)?;
+        let Some(Value::Object(id)) = roots.first() else { return Err(bad("env")) };
+        let mut meter = Meter::new(caps(&[]), values.budget());
+        let program = parse(filter, &mut values, &mut meter).map_err(|_| bad("environment filter"))?;
+        let mut eval = Eval::new(values.budget());
+        eval.env = Some(*id);
+        let stream = eval.run(&program, program.root, Value::Null, &mut values, &mut meter)
+            .map_err(|_| bad("environment read"))?;
+        let bytes = render(&values, stream.as_slice(), compact(), caps(&[])).map_err(|_| bad("render env"))?.0;
+        ok(bytes == want, "effective environment")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn call_limits() -> T {
+    let filter = b"def f: if .>0 then .-1 | f else . end; try f catch 8";
+    let two = caps(&[("maxCallDepth", 2)]);
+    ok(matches!(query_limited(b"1", filter, two), Ok(v) if v == b"0\n"), "exact call depth")?;
+    let result = query_limited(b"2", filter, two);
+    ok(matches!(result, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxCallDepth", .. }))), "call depth")?;
+    let set = caps(&[("maxCallDepth", 2048), ("maxQueryDepth", 10000), ("maxJqIterations", 100000)]);
+    ok(matches!(query_limited(b"2047", filter, set), Ok(v) if v == b"0\n"), "iterative recursion")
+}
