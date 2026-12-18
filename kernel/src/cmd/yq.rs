@@ -185,6 +185,11 @@ impl Job {
         if options.flags.null_input {
             options.flags.inplace = false;
         }
+        // Front matter is one YAML document, even with -s, -p or a format suffix.
+        if options.flags.front_matter {
+            options.input = Format::Yaml;
+            options.flags.slurp = false;
+        }
         let caps = Caps::of_limits(ctx.limits());
         let mut doc = Doc { options: &options, values: &mut self.values, meter: &mut self.meter, csv: &mut self.csv };
         let pause = || ctx.should_yield();
