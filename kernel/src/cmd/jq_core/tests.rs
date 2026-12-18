@@ -1095,6 +1095,18 @@ fn query_division_and_remainder() -> T {
 #[test]
 fn binding_continuations_resume_once() -> T {
     let filter = br#"7 as $k | (label $b | 9 as $k | break $b),([1],{"x":2}) as [$a] ?// {("x"):$a} | $k+$a"#;
+    check_continuations(filter, &[Value::Num(8.0), Value::Num(9.0)])
+}
+
+#[test]
+fn call_and_fold_continuations() -> T {
+    let filter = b"def f(x;y): foreach x as $v (y; .+$v; .); f((1,2,3);4)";
+    check_continuations(filter, &[Value::Num(5.0), Value::Num(7.0), Value::Num(10.0)])?;
+    let filter = b"def f(x): reduce x as $v (0; .+$v); try f((1,error(2))) catch f((.,3))";
+    check_continuations(filter, &[Value::Num(5.0)])
+}
+
+fn check_continuations(filter: &[u8], expected: &[Value]) -> T {
     let budget = budget()?;
     let mut values = Values::new_in(&budget);
     let mut meter = Meter::new(caps(&[]), &budget);
@@ -1121,7 +1133,7 @@ fn binding_continuations_resume_once() -> T {
         if let Some(result) = piece.map_err(|_| bad("pattern eval"))? { break result }
     };
     ok(turns > 20, "yield during evaluation")?;
-    ok(result.as_slice() == [Value::Num(8.0), Value::Num(9.0)], "restore scope across break")?;
+    ok(result.as_slice() == expected, "stream after resume")?;
     let work = (meter.work, meter.tokens, meter.iterations);
     let mut meter = Meter::new(caps(&[]), &budget);
     let program = parse(filter, &mut values, &mut meter).map_err(|_| bad("uninterrupted parse"))?;
@@ -1161,4 +1173,84 @@ fn binding_limits_escape_try() -> T {
     ok(matches!(query_limited(b"null", deep.as_bytes(), set), Ok(bytes) if bytes.is_empty()), "deep label")?;
     let over = query_limited(b"null", deep.as_bytes(), caps(&[("maxQueryDepth", 1999)]));
     ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "parse depth")
+}
+
+const S7: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s7");
+
+#[test]
+fn recorded_calls() -> T {
+    for case in ["22a-definitions", "22b-syntax", "22c-calls", "23-arguments", "25a-core"] {
+        replay_query(S7, case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn environment_roots() -> T {
+    let mut cases = Doc::load(&format!("{S7}/25b-environment.case.json"))?;
+    let mut snaps = Doc::load(&format!("{S7}/25b-environment.snap.json"))?;
+    let recorded = snaps.list("steps")?;
+    // Supply the effective environment at the CLI boundary until S10.
+    let environments: &[&[u8]] = &[br#"{"private":"local"}"#, br#"{"SCOPED":"command"}"#, b"{}"];
+    let steps = cases.list("steps")?;
+    ok(steps.len() == environments.len() && recorded.len() == steps.len(), "environment fixtures")?;
+    for ((step, snap), env) in steps.into_iter().zip(recorded).zip(environments) {
+        let script = cases.field(step, "script").and_then(|v| cases.text(v)).ok_or_else(|| bad("script"))?;
+        let filter = script.split(|b| *b == b'\'').nth(1).ok_or_else(|| bad("filter"))?;
+        let want = snaps.field(snap, "stdout").and_then(|v| snaps.text(v)).ok_or_else(|| bad("stdout"))?;
+        let (mut values, roots) = decode(env)?;
+        let Some(Value::Object(id)) = roots.first() else { return Err(bad("env")) };
+        let mut meter = Meter::new(caps(&[]), values.budget());
+        let program = parse(filter, &mut values, &mut meter).map_err(|_| bad("environment filter"))?;
+        let mut eval = Eval::new(values.budget());
+        eval.env = Some(*id);
+        let stream = eval.run(&program, program.root, Value::Null, &mut values, &mut meter)
+            .map_err(|_| bad("environment read"))?;
+        let bytes = render(&values, stream.as_slice(), compact(), caps(&[])).map_err(|_| bad("render env"))?.0;
+        ok(bytes == want, "effective environment")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn call_limits() -> T {
+    let filter = b"def f: if .>0 then .-1 | f else . end; try f catch 8";
+    let two = caps(&[("maxCallDepth", 2)]);
+    ok(matches!(query_limited(b"1", filter, two), Ok(v) if v == b"0\n"), "exact call depth")?;
+    let result = query_limited(b"2", filter, two);
+    ok(matches!(result, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxCallDepth", .. }))), "call depth")?;
+    let set = caps(&[("maxCallDepth", 2048), ("maxQueryDepth", 10000), ("maxJqIterations", 100000)]);
+    ok(matches!(query_limited(b"2047", filter, set), Ok(v) if v == b"0\n"), "iterative recursion")
+}
+
+#[test]
+fn recorded_folds() -> T {
+    for case in ["24a-reduce", "24b-foreach", "24c-grammar", "24d-scopes", "24e-empty"] {
+        replay_query(S7, case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn call_and_fold_elements() -> T {
+    for filter in [
+        "def f(x): x; try f((1,2)) catch 0",
+        "def f(x;y): x,y; f(1;2)",
+        "try (foreach (1,2) as $x (0; $x)) catch 0",
+        "try (foreach 1 as $x (0; $x; .,2)) catch 0",
+    ] {
+        let run = |cap| query_limited(b"null", filter.as_bytes(), caps(&[("maxQueryElements", cap)]));
+        ok(matches!(run(2), Ok(v) if v == b"1\n2\n"), filter)?;
+        ok(matches!(run(1), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), filter)?;
+    }
+    for (filter, cap) in [
+        ("try select((false,true)) catch 0", 1),
+        ("try error((1,2)) catch 0", 1),
+        ("try (reduce 1 as $x (0; (1,2))) catch 0", 1),
+        ("def f(x;y): 1; try f((1,2);3) catch 0", 2),
+    ] {
+        let over = query_limited(b"null", filter.as_bytes(), caps(&[("maxQueryElements", cap)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), filter)?;
+    }
+    Ok(())
 }

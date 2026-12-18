@@ -19,9 +19,11 @@ id!(TextId);
 id!(ArrayId);
 id!(ObjectId);
 
-/// One jq value: six kinds, scalars inline and containers by ID.
+/// Six JSON kinds plus an internal marker for a fold with no result.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Value {
+    // Never decoded from JSON. Case 24e observes this before rendering.
+    Missing,
     Null,
     Bool(bool),
     Num(f64),

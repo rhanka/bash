@@ -18,6 +18,7 @@ use crate::limits::Resolved;
 use crate::mem::{Budget, KBytes, MemError};
 
 // `limits.rs` owns the rows; the indices stay local until S10 lands the command.
+const I_CALLS: usize = 2;
 const I_ITERATIONS: usize = 9;
 const I_WORK: usize = 10;
 const I_TOKENS: usize = 11;
@@ -57,6 +58,7 @@ pub(crate) struct Caps {
     pub string: u64,
     pub output: u64,
     pub tokens: u64,
+    pub calls: u64,
     pub iterations: u64,
 }
 
@@ -71,6 +73,7 @@ impl Caps {
             string: v[I_STRING],
             output: v[I_OUTPUT],
             tokens: v[I_TOKENS],
+            calls: v[I_CALLS],
             iterations: v[I_ITERATIONS],
         }
     }

@@ -14,6 +14,9 @@ const DONE: u8 = 255;
 /// One node being evaluated: its input, the child streams it collected, and the value it builds.
 struct Frame {
     node: u32,
+    // Nearest visible definition or parameter frame on the continuation stack.
+    scope: usize,
+    calls: u64,
     input: Value,
     phase: u8,
     cur: Value,
@@ -29,7 +32,7 @@ struct Frame {
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
         let lists = KVec::new_in(budget);
-        Frame { node, input, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget) }
+        Frame { node, input, scope: usize::MAX, calls: 0, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget) }
     }
 }
 
@@ -130,6 +133,7 @@ fn truthy(value: Value) -> bool {
 /// The jq kind name a diagnostic spells.
 fn kind(value: Value) -> &'static [u8] {
     match value {
+        Value::Missing => b"undefined",
         Value::Null => b"null",
         Value::Bool(_) => b"boolean",
         Value::Num(_) => b"number",
@@ -351,6 +355,8 @@ impl Eval {
         }
         self.current.phase = self.current.phase.saturating_add(1);
         let parent = core::mem::replace(&mut self.current, Frame::new(node, input, &self.budget));
+        self.current.scope = parent.scope;
+        self.current.calls = parent.calls;
         self.stack.try_push(parent)?;
         Ok(())
     }
@@ -715,6 +721,140 @@ impl Eval {
         self.spawn(right, input)
     }
 
+    fn return_stream(&mut self, meter: &Meter) -> Result<(), QueryFail> {
+        meter.over(self.last_len() as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+        if let Some(stream) = self.current.lists.pop() { self.current.acc = stream }
+        self.phase(if self.current.lists.len() == 0 { DONE } else { 7 });
+        Ok(())
+    }
+
+    // The stack itself owns each closure. A Def links to its enclosing scope,
+    // a Call links to the Def it resolved (mark), skipping later definitions.
+    fn user_call(&mut self, name: TextId, args: super::query::Args, prog: &Program,
+        values: &Values, meter: &Meter) -> Result<(), QueryFail> {
+        let definition = |index| {
+            let frame: &Frame = self.stack.as_slice().get(index)?;
+            prog.nodes.as_slice().get(frame.node as usize).copied()
+        };
+        let at = self.current.mark;
+        match self.current.phase {
+            0 => {
+                self.current.mark = self.current.scope;
+                self.phase(1);
+            }
+            1 => {
+                let Some(frame) = self.stack.as_slice().get(at) else {
+                    return Err(self.unknown(name, values));
+                };
+                match definition(at) {
+                    Some(Node::Def { name: key, params, .. }) if key == name && params.len == args.len => {
+                        self.current.j = args.first as usize;
+                        self.phase(4);
+                    }
+                    Some(Node::Call { .. }) if args.len == 0 => {
+                        if let Some(Node::Def { params, .. }) = definition(frame.mark) {
+                            self.current.j = params.first as usize;
+                            self.phase(2);
+                        } else {
+                            return Err(self.unknown(name, values));
+                        }
+                    }
+                    Some(Node::Call { .. }) => self.current.mark = frame.mark,
+                    _ => self.current.mark = frame.scope,
+                }
+            }
+            2 => {
+                if let Some(param) = prog.entries.as_slice().get(self.current.j) {
+                    if param.key == name.0 {
+                        self.current.j = param.value as usize;
+                        self.phase(3);
+                    } else {
+                        self.current.j = param.link as usize;
+                    }
+                } else if let Some(frame) = self.stack.as_slice().get(at) {
+                    self.current.mark = frame.mark;
+                    self.phase(1);
+                }
+            }
+            3 => {
+                let value = self.stack.as_slice().get(at)
+                    .and_then(|call| call.lists.as_slice().get(self.current.j))
+                    .and_then(|list| list.as_slice().get(self.current.i)).copied();
+                if let Some(value) = value {
+                    self.acc(value)?;
+                    self.current.i = self.current.i.saturating_add(1);
+                } else {
+                    self.phase(DONE);
+                }
+            }
+            4 | 5 => {
+                // Eager evaluation uses caller scope. Retain each complete
+                // stream in this frame for parameter reads on other inputs.
+                self.current.out = self.current.out.saturating_add(self.last_len());
+                meter.over(self.current.out as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+                if let Some(arg) = prog.entries.as_slice().get(self.current.j) {
+                    self.current.j = arg.link as usize;
+                    self.phase(4);
+                    self.spawn(arg.value, self.current.input)?;
+                } else if let Some(Node::Def { body, .. }) = definition(at) {
+                    let calls = self.current.calls.saturating_add(1);
+                    meter.over(calls, meter.caps.calls, b"query call depth", false, "maxCallDepth")?;
+                    let scope = if args.len == 0 { at } else { self.stack.len() };
+                    self.phase(5);
+                    self.spawn(body, self.current.input)?;
+                    self.current.scope = scope;
+                    self.current.calls = calls;
+                } else {
+                    return Err(self.unknown(name, values));
+                }
+            }
+            6 => self.return_stream(meter)?,
+            _ => {
+                // Release one argument per turn, including empty streams.
+                self.current.lists.pop();
+                if self.current.lists.len() == 0 { self.phase(DONE) }
+            }
+        }
+        Ok(())
+    }
+
+    // A builtin may request a filter on any input via spawn, then inspect its
+    // whole stream or first result on the next turn. Keep node IDs for replay.
+    fn resume_builtin(&mut self, name: TextId, args: super::query::Args, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let input = self.current.input;
+        if self.current.phase == 1 {
+            meter.over(self.last_len() as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+        }
+        let first = prog.entries.as_slice().get(args.first as usize).map(|e| e.value);
+        match values.text(name) {
+            b"empty" => self.phase(DONE),
+            b"env" => {
+                let id = match self.env {
+                    Some(id) => id,
+                    None => { let id = values.try_object()?; self.env = Some(id); id }
+                };
+                self.emit(Value::Object(id))?;
+            }
+            b"select" | b"error" if self.current.phase == 0 && first.is_some() => {
+                if let Some(node) = first { self.spawn(node, input)? }
+            }
+            b"error" => {
+                if first.is_none() { return Err(self.raise(values, input, meter)?) }
+                let Some(value) = self.last(0) else { return Err(self.raise_empty()) };
+                return Err(self.raise(values, value, meter)?);
+            }
+            b"select" => match self.last(self.current.i) {
+                _ if first.is_none() => self.emit(input)?,
+                Some(value) if truthy(value) => self.emit(input)?,
+                Some(_) => self.current.i = self.current.i.saturating_add(1),
+                None => self.phase(DONE),
+            },
+            _ => return self.user_call(name, args, prog, values, meter),
+        }
+        Ok(())
+    }
+
     /// `Unknown function: <name>` (§5.5): a call the library does not carry.
     fn unknown(&self, name: TextId, values: &Values) -> QueryFail {
         let budget = values.budget().clone();
@@ -749,7 +889,7 @@ impl Eval {
         let mut any = false;
         for at in 0..self.len(0) {
             let Some(value) = self.get(0, at) else { break };
-            if truthy(value) {
+            if value != Value::Missing && truthy(value) {
                 meter.iteration()?;
                 any = true;
                 self.acc(value)?;
@@ -928,7 +1068,7 @@ impl Eval {
         while let Some((a, b)) = self.pairs.pop() {
             meter.charge(1)?;
             match (comparable(a), comparable(b)) {
-                (Value::Null, Value::Null) => {}
+                (Value::Null, Value::Null) | (Value::Missing, Value::Missing) => {}
                 (Value::Bool(x), Value::Bool(y)) if x == y => {}
                 (Value::Num(x), Value::Num(y)) if x == y => {}
                 (Value::Text(x), Value::Text(y)) => {
@@ -1328,20 +1468,40 @@ impl Eval {
         meter.over(len as u64 + 1, meter.caps.elements, b"query result element", false, "maxQueryElements")
     }
 
-    // Evaluate the source once. Each successful match gets a fresh scope on the original input.
-    fn bind(&mut self, source: u32, pattern: u32, body: u32, meter: &Meter) -> Result<(), QueryFail> {
+    // Normal bindings and folds share the generator, pattern staging and
+    // scope rollback. Only a fold runs the body on a changing accumulator.
+    fn bind(&mut self, source: u32, pattern: u32, body: u32, fold: Option<super::query::Fold>,
+        meter: &Meter) -> Result<(), QueryFail> {
         let (input, at, mark) = (self.current.input, self.current.i, self.current.mark);
+        if fold.is_some() {
+            meter.over(self.last_len() as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+        }
         match self.current.phase {
             0 => {
                 self.current.j = self.locals.len();
                 self.current.mark = self.staged.len();
                 self.spawn(source, input)?;
             }
-            1 => {
-                if at == 0 {
+            1 | 5 => {
+                if self.current.phase == 5 {
+                    self.current.cur = self.last(0).unwrap_or(Value::Missing);
+                    self.cut(1);
+                    self.phase(1);
+                } else if at == 0 {
+                    if let Some(f) = fold {
+                        self.phase(4);
+                        return self.spawn(f.init, input);
+                    }
                     meter.over(self.len(0) as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
                 }
-                let Some(item) = self.get(0, at) else { self.phase(DONE); return Ok(()) };
+                let Some(item) = self.get(0, at) else {
+                    if fold.is_some_and(|f| !f.each) {
+                        self.check_slot(0, meter)?;
+                        self.acc(self.current.cur)?;
+                    }
+                    self.phase(DONE);
+                    return Ok(());
+                };
                 self.current.i = at.saturating_add(1);
                 self.spawn(pattern, item)?;
             }
@@ -1358,8 +1518,21 @@ impl Eval {
                 } else {
                     self.staged.truncate(mark);
                     self.cut(1);
-                    self.spawn(body, input)?;
+                    self.spawn(body, if fold.is_some() { self.current.cur } else { input })?;
                 }
+            }
+            3 if fold.is_some() => {
+                self.current.cur = self.last(0).unwrap_or(Value::Missing);
+                self.cut(1);
+                if let Some(f) = fold.filter(|f| f.each) {
+                    if f.extract != NONE {
+                        return self.spawn(f.extract, self.current.cur);
+                    }
+                    self.check_slot(self.current.acc.len(), meter)?;
+                    self.acc(self.current.cur)?;
+                }
+                self.locals.truncate(self.current.j);
+                self.phase(1);
             }
             _ => {
                 self.locals.truncate(self.current.j);
@@ -1442,6 +1615,13 @@ impl Eval {
     }
 
     fn unwind_one(&mut self, prog: &Program) -> Result<(), QueryFail> {
+        // A failed body can leave many memoized arguments in its call frame.
+        if let Some(frame) = self.stack.as_mut_slice().last_mut() {
+            if frame.lists.len() > 1 && matches!(prog.nodes.as_slice().get(frame.node as usize), Some(Node::Call { .. })) {
+                frame.lists.pop();
+                return Ok(());
+            }
+        }
         let Some((fail, payload, target)) = self.unwind.take() else { return Ok(()) };
         if let Some(mut frame) = self.stack.pop() {
             let node = prog.nodes.as_slice().get(frame.node as usize).copied();
@@ -1561,7 +1741,7 @@ impl Eval {
                         self.phase(DONE);
                     }
                 }
-                Node::Bind { source, pattern, body } => self.bind(source, pattern, body, meter)?,
+                Node::Bind { source, pattern, body, fold } => self.bind(source, pattern, body, fold, meter)?,
                 Node::Identity => self.emit(input)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
@@ -1652,25 +1832,14 @@ impl Eval {
                         }
                     }
                 }
-                // Core `empty` ignores its argument and answers nothing (§5.5).
-                Node::Call { name, .. } if values.text(name) == b"empty" => self.phase(DONE),
-                // `error` raises its argument, or the input without one; every other name is a call
-                // the library does not carry (§5.5).
-                Node::Call { name, arg } => {
-                    if values.text(name) != b"error" {
-                        return Err(self.unknown(name, values));
-                    }
-                    if arg == NONE {
-                        return Err(self.raise(values, input, meter)?);
-                    }
-                    if phase == 0 {
-                        self.spawn(arg, input)?;
-                        continue;
-                    }
-                    // A call with no argument result raises null without a diagnostic detail, which is
-                    // what `error(empty)` means (§5.5).
-                    let Some(value) = self.get(0, 0) else { return Err(self.raise_empty()) };
-                    return Err(self.raise(values, value, meter)?);
+                Node::Def { rest, .. } if phase == 0 => {
+                    let scope = self.stack.len();
+                    self.spawn(rest, input)?;
+                    self.current.scope = scope;
+                }
+                Node::Def { .. } => self.return_stream(meter)?,
+                Node::Call { name, args } => {
+                    self.resume_builtin(name, args.unwrap_or(super::query::NO_ARGS), prog, values, meter)?;
                 }
                 // `not` negates the truth of its input (§5.4).
                 Node::Not => self.emit(Value::Bool(!truthy(input)))?,

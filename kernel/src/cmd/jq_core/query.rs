@@ -30,8 +30,8 @@ pub(crate) enum Node {
     Neg { base: u32 },
     /// Two operand streams, one value per pair (§5.3).
     Binary { op: Op, left: u32, right: u32 },
-    /// The call of `name` on `arg`, or without an argument when `arg` is `NONE` (§5.5).
-    Call { name: TextId, arg: u32 },
+    Call { name: TextId, args: Option<Args> },
+    Def { name: TextId, params: Args, body: u32, rest: u32 },
     /// `not`, the negation of the truth of its input: a bare term that takes no argument (§5.4).
     Not,
     Label { name: TextId, body: u32 },
@@ -40,13 +40,22 @@ pub(crate) enum Node {
     Pattern { object: bool, first: u32 },
     Choice { left: u32, right: u32 },
     Capture { name: TextId, nested: u32 },
-    Bind { source: u32, pattern: u32, body: u32 },
+    Bind { source: u32, pattern: u32, body: u32, fold: Option<Fold> },
     /// One branch per condition result; `NONE` as `alt` answers the input itself (§5.4).
     If { cond: u32, then: u32, alt: u32 },
     /// A body and the handler its failure runs; `NONE` as `handler` swallows the failure (§5.5).
     Try { body: u32, handler: u32 },
     /// One `then` or `elif` section while its `if` is still open; the parser folds the chain (§5.4).
     Branch { cond: u32, then: u32, prior: u32 },
+}
+
+/// A fold runs the binding body on its accumulator. A missing extract
+/// emits that accumulator for foreach and only the final value for reduce.
+#[derive(Clone, Copy)]
+pub(crate) struct Fold {
+    pub init: u32,
+    pub each: bool,
+    pub extract: u32,
 }
 
 /// The binary operators of the ladder (§5.3): `//` binds loosest, then `or`, then `and`, then one
@@ -98,6 +107,15 @@ pub(crate) struct Entry {
     /// Previous builder entry or next pattern slot, NONE at the end of the chain.
     pub(crate) link: u32,
 }
+
+/// Indices into the entry arena. Actual arguments run forwards in source order.
+#[derive(Clone, Copy)]
+pub(crate) struct Args {
+    pub first: u32,
+    pub len: u32,
+}
+
+pub(crate) const NO_ARGS: Args = Args { first: NONE, len: 0 };
 
 /// A parsed filter: the node arena, the object entries and the root, node 0 being the implicit input.
 pub(crate) struct Program {
@@ -161,16 +179,21 @@ enum Tok {
     Label,
     Break,
     As,
+    Semi,
+    Def,
+    Reduce,
+    Foreach,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 43] = [
+        const NAMES: [&[u8]; 47] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
-            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS",
+            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"SEMICOLON", b"DEF",
+            b"REDUCE", b"FOREACH",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -180,7 +203,7 @@ impl Tok {
         matches!(
             self,
             Tok::Dot | Tok::Recurse | Tok::Open | Tok::Bracket | Tok::Brace | Tok::Number | Tok::Text
-                | Tok::Ident | Tok::Neg | Tok::Not | Tok::Try | Tok::If | Tok::Label | Tok::Break
+                | Tok::Ident | Tok::Neg | Tok::Not | Tok::Try | Tok::If | Tok::Label | Tok::Break | Tok::Def | Tok::Reduce | Tok::Foreach
         )
     }
 
@@ -215,6 +238,9 @@ fn keyword(name: &[u8]) -> Tok {
         b"try" => Tok::Try,
         b"catch" => Tok::Catch,
         b"as" => Tok::As,
+        b"def" => Tok::Def,
+        b"reduce" => Tok::Reduce,
+        b"foreach" => Tok::Foreach,
         b"label" => Tok::Label,
         b"break" => Tok::Break,
         _ => Tok::Ident,
@@ -352,6 +378,7 @@ impl<'a> Lexer<'a> {
             b'{' => Tok::Brace,
             b'}' => Tok::BraceEnd,
             b':' => Tok::Colon,
+            b';' => Tok::Semi,
             b',' => Tok::Comma,
             b'|' => Tok::Pipe,
             b'-' => Tok::Neg,
@@ -394,7 +421,7 @@ impl<'a> Lexer<'a> {
     fn ident(&mut self, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
         let start = self.at;
         let mut units = 0;
-        if self.peek() == Some(b'$') {
+        if matches!(self.peek(), Some(b'$' | b'@')) {
             self.step();
             units += 1;
         }
@@ -519,7 +546,7 @@ impl<'a> Lexer<'a> {
                 token.num = self.number();
                 Tok::Number
             }
-            _ if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
+            _ if b.is_ascii_alphabetic() || matches!(b, b'_' | b'$' | b'@') => {
                 token.text = self.ident(values, meter)?;
                 // A keyword is a keyword unless the word is a bare key or the field an adjacent word
                 // spells after a `.` (§5.3).
@@ -566,6 +593,9 @@ struct Frame {
     /// `elif` tells the condition an `elif` opened, whose missing keyword is worded differently (§5.4).
     phase: u8,
     elif: bool,
+    args: Args,
+    init: u32,
+    update: u32,
 }
 
 /// The parser state: one token of lookahead, the arena, the frame stack, the pending operators of the
@@ -715,19 +745,24 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Whether the node a `(` follows is a call that still waits for its one argument (§5.5).
     fn call_waiting(&self, cur: u32) -> bool {
-        matches!(self.nodes.as_slice().get(cur as usize), Some(Node::Call { arg: NONE, .. }))
+        matches!(self.nodes.as_slice().get(cur as usize), Some(Node::Call { args: None, .. }))
     }
 
-    /// Fills in the one argument of a call and hands the call back as the group's value (§5.5).
-    fn argument(&mut self, call: u32, arg: u32) -> u32 {
-        if let Some(node) = self.nodes.as_mut_slice().get_mut(call as usize) {
-            if let Node::Call { arg: slot, .. } = node {
-                *slot = arg;
-            }
+    // Keep the tail in the open frame so a nested call can interleave its own entries.
+    fn argument(&mut self, mut f: Frame, arg: u32, meter: &mut Meter) -> Result<(), QueryFail> {
+        meter.charge(1)?;
+        f.args.len = f.args.len.saturating_add(1);
+        meter.over(f.args.len.into(), meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+        let index = self.entry(NONE, arg, NONE)?;
+        if let Some(tail) = self.entries.as_mut_slice().get_mut(f.start as usize) {
+            tail.link = index;
+        } else {
+            f.args.first = index;
         }
-        call
+        f.start = index;
+        if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+        Ok(())
     }
 
     /// The node an index frame closes with: iteration, one index, or a slice whose omitted bound is a
@@ -830,6 +865,13 @@ impl<'a> Parser<'a> {
         let Some(frame) = self.top().filter(|frame| frame.open != Tok::Interp) else {
             return self.error(token, values);
         };
+        if frame.open == Tok::Def {
+            return if frame.phase == 3 {
+                self.diagnostic(values, b"Expected ';' after function body", true)
+            } else {
+                self.error(token, values)
+            };
+        }
         if frame.open == Tok::Open && frame.phase == 1 {
             return self.diagnostic(values, b"Expected ')' after computed key", true);
         }
@@ -853,7 +895,7 @@ impl<'a> Parser<'a> {
     /// One group frame: the level it interrupts is saved to be restored on close (§5.3).
     fn frame(open: Tok, base: u32, start: u32, level: (u32, u32, u32)) -> Frame {
         let (left, pipe, acc) = level;
-        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0, phase: 0, elif: false }
+        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0, phase: 0, elif: false, args: NO_ARGS, init: NONE, update: NONE }
     }
 
     /// Whether the innermost frame is an object entry that still wants its key (§5.4).
@@ -913,7 +955,7 @@ impl<'a> Parser<'a> {
         match self.ident_word(values) {
             Some(value) => self.node(Node::Literal(value)),
             // Any other word is a call: the library resolves it, or the evaluation reports the name.
-            None => self.node(Node::Call { name: token.text, arg: NONE }),
+            None => self.node(Node::Call { name: token.text, args: None }),
         }
     }
 
@@ -981,6 +1023,40 @@ impl<'a> Parser<'a> {
         Ok(self.cur.text)
     }
 
+    // Read at most one parameter per parser turn. Link the most recent
+    // parameter first so duplicate names resolve to the last argument.
+    fn header(&mut self, mut f: Frame, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        meter.charge(1)?;
+        if f.phase == 0 && self.cur.kind == Tok::Open {
+            self.advance(values, meter)?;
+            f.phase = 1;
+        }
+        if f.phase == 1 {
+            if f.args.len != 0 || self.cur.kind != Tok::Close {
+                if self.cur.kind != Tok::Ident {
+                    return Err(self.diagnostic(values, b"Expected parameter name", true));
+                }
+                let n = f.args.len;
+                meter.over(u64::from(n) + 1, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+                f.args.first = self.entry(self.cur.text.0, n, f.args.first)?;
+                f.args.len = n.saturating_add(1);
+                self.advance(values, meter)?;
+            }
+            match self.cur.kind {
+                Tok::Semi => {}
+                Tok::Close => f.phase = 2,
+                _ => return Err(self.diagnostic(values, b"Expected ')' after parameters", true)),
+            }
+        } else {
+            if self.cur.kind != Tok::Colon {
+                return Err(self.diagnostic(values, b"Expected ':' after function name", true));
+            }
+            f.phase = 3;
+        }
+        if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+        self.advance(values, meter)
+    }
+
     // Advance one pattern frame. Containers share the object builder's entry arena.
     fn pattern(&mut self, mut f: Frame, mut cur: u32, values: &mut Values, meter: &mut Meter) -> Result<u32, QueryFail> {
         meter.charge(1)?;
@@ -995,6 +1071,15 @@ impl<'a> Parser<'a> {
             (f.base, f.phase) = (cur, FIELD);
             self.advance(values, meter)?;
             cur = NONE;
+        }
+        if matches!(f.open, Tok::Reduce | Tok::Foreach) && cur != NONE {
+            if self.cur.kind != Tok::Open {
+                return Err(self.diagnostic(values, b"Expected '(' after variable", true));
+            }
+            (f.start, f.phase) = (cur, 1);
+            if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+            self.advance(values, meter)?;
+            return Ok(NONE);
         }
         if f.open == Tok::As && cur != NONE {
             f.start = if f.start == NONE { cur } else { self.node(Node::Choice { left: f.start, right: cur })? };
@@ -1035,7 +1120,7 @@ impl<'a> Parser<'a> {
                 return Err(self.diagnostic(values, msg, true));
             }
         }
-        if f.open != Tok::As && self.cur.kind == close && (cur != NONE || f.phase == PATTERN) {
+        if matches!(f.open, Tok::Bracket | Tok::Brace) && self.cur.kind == close && (cur != NONE || f.phase == PATTERN) {
             self.frames.pop();
             self.floor = f.floor as usize;
             self.signs = f.signs;
@@ -1109,6 +1194,10 @@ impl<'a> Parser<'a> {
             // that EOF from the real one, which resumes nothing.
             let end = self.cur.end;
             let token = if end { Token { kind: Tok::Eof, ..self.cur } } else { self.cur };
+            if let Some(frame) = self.top().filter(|f| f.open == Tok::Def && f.phase < 3) {
+                self.header(frame, values, meter)?;
+                continue;
+            }
             if let Some(frame) = self.top().filter(|f| f.phase >= PATTERN) {
                 cur = self.pattern(frame, cur, values, meter)?;
                 continue;
@@ -1135,17 +1224,76 @@ impl<'a> Parser<'a> {
                     cur = self.node(Node::Neg { base: cur })?;
                 }
             }
+            if let Some(mut f) = self.top().filter(|f| ready && matches!(f.open, Tok::Reduce | Tok::Foreach)) {
+                let each = f.open == Tok::Foreach;
+                let boundary = matches!(token.kind, Tok::Semi | Tok::Close | Tok::Eof | Tok::BracketEnd | Tok::BraceEnd);
+                let continues = Self::op_of(token.kind).is_some() || extends_term(token.kind);
+                if f.phase == 0 && !continues {
+                    if token.kind != Tok::As {
+                        let message: &[u8] = if each { b"Expected 'as' after foreach expression" }
+                            else { b"Expected 'as' after reduce expression" };
+                        return Err(self.diagnostic(values, message, true));
+                    }
+                    f.base = self.reduce(0, cur)?;
+                    f.phase = PATTERN;
+                    if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+                    cur = NONE;
+                    self.advance(values, meter)?;
+                    continue;
+                }
+                if f.phase != 0 && boundary {
+                    let done = self.reduce(0, cur)?;
+                    let part = self.fold(pipe, left, done)?;
+                    (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
+                    if f.phase == 1 || (each && f.phase == 2 && token.kind == Tok::Semi) {
+                        if token.kind != Tok::Semi {
+                            return Err(self.diagnostic(values, b"Expected ';' after init expression", true));
+                        }
+                        if f.phase == 1 { f.init = part } else { f.update = part }
+                        f.phase += 1;
+                        if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+                    } else {
+                        if token.kind != Tok::Close {
+                            let message: &[u8] = if each { b"Expected ')' after expressions" }
+                                else { b"Expected ')' after update expression" };
+                            return Err(self.diagnostic(values, message, true));
+                        }
+                        self.pop(values, part)?;
+                        let (body, extract) = if f.phase == 2 { (part, NONE) } else { (f.update, part) };
+                        let fold = Some(Fold { init: f.init, each, extract });
+                        cur = self.node(Node::Bind { source: f.base, pattern: f.start, body, fold })?;
+                        (left, pipe, acc) = (f.left, f.pipe, f.acc);
+                    }
+                    self.advance(values, meter)?;
+                    continue;
+                }
+            }
             // Bindings and labels own a full expression up to the enclosing delimiter.
-            if ready && self.top().is_some_and(|f| matches!(f.open, Tok::Label | Tok::As))
+            if ready && self.top().is_some_and(|f| matches!(f.open, Tok::Label | Tok::As | Tok::Def))
                 && matches!(token.kind, Tok::Eof | Tok::Close | Tok::BracketEnd | Tok::BraceEnd
-                    | Tok::Colon | Tok::Then | Tok::Elif | Tok::Else | Tok::End | Tok::Catch)
+                    | Tok::Semi | Tok::Colon | Tok::Then | Tok::Elif | Tok::Else | Tok::End | Tok::Catch)
             {
+                if self.top().is_some_and(|f| f.open == Tok::Def && f.phase == 3) {
+                    if token.kind != Tok::Semi {
+                        return Err(self.diagnostic(values, b"Expected ';' after function body", true));
+                    }
+                    let done = self.reduce(0, cur)?;
+                    let body = self.fold(pipe, left, done)?;
+                    if let Some(f) = self.frames.as_mut_slice().last_mut() {
+                        (f.start, f.phase) = (body, 4);
+                    }
+                    (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                    continue;
+                }
                 let (frame, inner) = self.pop(values, cur)?;
                 let body = self.fold(pipe, left, inner)?;
-                cur = self.node(if frame.open == Tok::Label {
+                cur = self.node(if frame.open == Tok::Def {
+                    Node::Def { name: TextId(frame.base), params: frame.args, body: frame.start, rest: body }
+                } else if frame.open == Tok::Label {
                     Node::Label { name: TextId(frame.base), body }
                 } else {
-                    Node::Bind { source: frame.base, pattern: frame.start, body }
+                    Node::Bind { source: frame.base, pattern: frame.start, body, fold: None }
                 })?;
                 (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                 continue;
@@ -1243,6 +1391,18 @@ impl<'a> Parser<'a> {
                         };
                         continue;
                     }
+                    Tok::Reduce | Tok::Foreach => {
+                        self.push(Self::frame(token.kind, NONE, NONE, (left, pipe, acc)), meter)?;
+                        (left, pipe, acc) = (NONE, NONE, NONE);
+                    }
+                    Tok::Def => {
+                        self.advance(values, meter)?;
+                        if self.cur.kind != Tok::Ident {
+                            return Err(self.diagnostic(values, b"Expected function name after def", true));
+                        }
+                        self.push(Self::frame(Tok::Def, self.cur.text.0, NONE, (left, pipe, acc)), meter)?;
+                        (left, pipe, acc) = (NONE, NONE, NONE);
+                    }
                     Tok::Break => {
                         self.advance(values, meter)?;
                         let name = self.variable(values, b"Expected label name to break to", b"Break label must start with $")?;
@@ -1281,6 +1441,9 @@ impl<'a> Parser<'a> {
                         // frame before a sign or a surrounding `try` can wrap the call (§5.5).
                         if self.cur.kind != Tok::Open || !self.call_waiting(cur) {
                             continue;
+                        }
+                        if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(cur as usize) {
+                            *args = Some(NO_ARGS);
                         }
                         self.push(Self::frame(Tok::Open, cur, NONE, (left, pipe, acc)), meter)?;
                         (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
@@ -1325,7 +1488,7 @@ impl<'a> Parser<'a> {
                         if left == NONE
                             && pipe == NONE
                             && self.ops.len() == self.floor
-                            && self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE) =>
+                            && self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE && f.args.len == 0) =>
                     {
                         let Some(frame) = self.frames.pop() else { return Err(self.error(token, values)) };
                         self.floor = frame.floor as usize;
@@ -1406,14 +1569,26 @@ impl<'a> Parser<'a> {
                     (cur, left, pipe) = (NONE, NONE, NONE);
                     self.advance(values, meter)?;
                 }
+                Tok::Semi if self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE) => {
+                    if let Some(frame) = self.top() {
+                        let done = self.reduce(0, cur)?;
+                        let arg = self.fold(pipe, left, done)?;
+                        self.argument(frame, arg, meter)?;
+                    }
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
                 Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
-                    let (frame, done) = self.pop(values, cur)?;
+                    let done = self.reduce(0, cur)?;
                     let folded = self.fold(pipe, left, done)?;
-                    cur = if frame.base == NONE {
-                        folded
-                    } else {
-                        self.argument(frame.base, folded)
-                    };
+                    if let Some(frame) = self.top().filter(|f| f.base != NONE) {
+                        self.argument(frame, folded, meter)?;
+                    }
+                    let (frame, _) = self.pop(values, folded)?;
+                    if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(frame.base as usize) {
+                        *args = Some(frame.args);
+                    }
+                    cur = if frame.base == NONE { folded } else { frame.base };
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }
