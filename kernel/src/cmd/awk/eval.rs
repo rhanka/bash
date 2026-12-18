@@ -229,6 +229,8 @@ pub(crate) enum RunOut { Done, Yield }
 #[derive(Clone, Copy)]
 enum Ctrl {
     Apply(u32),
+    Print { idx: u32, pos: u16 },
+    Redirect { slot: u32, append: bool },
     Slice { start: u32, idx: u16, count: u16 },
     Rules { ri: u32, phase: u8 },
     Loop { body: u32, cond: u32, step: u32, kind: u8, phase: u8, iters: u64 },
@@ -876,32 +878,67 @@ impl<'a> Ctx<'a> {
         if ri < u32::MAX - 1 { let r = regex::is_match(&mut self.st.lit_re[ri as usize], target, self.budget, &mut |u| self.runner.work(u)); self.res(r) } else { Ok(false) }
     }
     fn write_field_val(&mut self, idx: f64, val: Val) -> ERes<()> { let r = self.st.write_field(self.prog, idx, val, &mut |u| self.runner.work(u)); self.res(r) }
-    /// `print`/`printf`: arguments evaluate first (inner prints reach stdout), the result
-    /// formats into stdout or a redirect buffer, then the target evaluates and queues.
+    // Each nested print owns its suffix of print_vals. Format before evaluating
+    // the destination, which may itself print or change the output separators.
     #[inline(never)]
-    fn run_out(&mut self, printf: bool, pstart: u32, pcount: u16, target: u32, append: bool) -> ERes<()> {
-        let redirect = target != u32::MAX;
+    fn step_print(&mut self, idx: u32, pos: u16) -> ERes<Option<Sig>> {
+        let stmt = self.prog.stmts[idx as usize];
+        let (start, count, target, append) = match stmt {
+            Stmt::Print(s, n, t, a) | Stmt::Printf(s, n, t, a) => (s, n, t, a),
+            _ => return Ok(Some(Sig::None)),
+        };
+        if pos > 0 {
+            let v = self.result()?;
+            let r = self.st.pin_one(v); let v = self.res(r)?;
+            let r = self.st.print_vals.try_push(v); self.mem(r)?;
+        }
+        if pos < count && self.err_code == 0 {
+            self.set_top(Ctrl::Print { idx, pos: pos + 1 });
+            self.operand(self.prog.print_args[start as usize + pos as usize])?;
+            return Ok(None);
+        }
         let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
-        evaluated.clear();
-        let mut path: Option<KBytes> = None;
-        let mut data = KBytes::new_in(self.budget);
-        let r = (|| -> ERes<()> {
-            for j in 0..pcount as usize {
-                let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
-                if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
-                let r = self.st.pin_one(v); let v = self.res(r)?;
-                let r = evaluated.try_push(v); self.mem(r)?;
-            }
+        let base = evaluated.len() - pos as usize;
+        let saved = if target != u32::MAX { Some(core::mem::replace(&mut self.st.out, KBytes::new_in(self.budget))) } else { None };
+        let fr = if self.err_code == 0 { self.format_output(matches!(stmt, Stmt::Printf(..)), &evaluated.as_slice()[base..]) } else { Ok(()) };
+        for &v in &evaluated.as_slice()[base..] { self.st.drop_val(v); }
+        evaluated.truncate(base);
+        self.st.print_vals = evaluated;
+        if let Some(stdout) = saved {
+            let data = core::mem::replace(&mut self.st.out, stdout);
+            fr?;
             if self.err_code == 0 {
-                let saved = if redirect { Some(core::mem::replace(&mut self.st.out, KBytes::new_in(self.budget))) } else { None };
-                let fr = (|| -> ERes<()> {
+                let r = self.st.alloc_slot(b""); let slot = self.res(r)?;
+                self.st.str_pool[slot as usize] = data;
+                self.set_top(Ctrl::Redirect { slot, append });
+                self.operand(target)?;
+                return Ok(None);
+            }
+        } else { fr?; }
+        Ok(Some(Sig::None))
+    }
+    fn redirect(&mut self, slot: u32, append: bool) -> ERes<Option<Sig>> {
+        let v = self.result()?;
+        let r = path_bytes(self.st, self.prog, v);
+        self.st.drop_val(v);
+        let path = self.res(r)?;
+        let data = core::mem::replace(&mut self.st.str_pool[slot as usize], KBytes::new_in(self.budget));
+        self.st.free_slot(slot);
+        if self.err_code == 0 {
+            let r = queue_write(self.st, self.runner, path.as_slice(), data.as_slice(), append);
+            self.res(r)?;
+        }
+        Ok(Some(Sig::None))
+    }
+    #[inline(never)]
+    fn format_output(&mut self, printf: bool, evaluated: &[Val]) -> ERes<()> {
             if printf {
                 let (prog, runner) = (self.prog, &mut *self.runner);
-                let r = fmt_printf(&mut self.st, prog, runner, evaluated.as_slice());
+                let r = fmt_printf(&mut self.st, prog, runner, evaluated);
                 let out = self.res(r)?;
                 let r = push_out(&mut self.st.out, out.as_slice(), self.st.limits.max_out);
                 self.res(r)
-            } else if pcount == 0 { let r = self.st.print_rec0(self.prog); self.res(r) } else {
+            } else if evaluated.is_empty() { let r = self.st.print_rec0(self.prog); self.res(r) } else {
             let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
             let ofmt = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFMT], &mut s.tmp_b);
             let ofmt = match ofmt { Ok(x) => x, Err(f) => { *self.fail = f; return Err(()); } };
@@ -919,31 +956,6 @@ impl<'a> Ctx<'a> {
             if let Err(f) = r { *self.fail = f; return Err(()); }
             Ok(())
             }
-                })();
-                if let Some(sv) = saved { data = core::mem::replace(&mut self.st.out, sv); }
-                if fr.is_ok() && self.err_code == 0 && redirect {
-                    let v = eval_expr(self, target)?;
-                    let r = path_bytes(&mut self.st, self.prog, v);
-                    self.st.drop_val(v);
-                    path = Some(self.res(r)?);
-                }
-                return fr;
-            }
-            Ok(())
-        })();
-        for &v in evaluated.iter() { self.st.drop_val(v); }
-        evaluated.clear();
-        // The displaced buffer is dropped, not forgotten: a print inside a call argument
-        // swaps a deeper one in, and forgetting it would leak its block on every call.
-        drop(core::mem::replace(&mut self.st.print_vals, evaluated));
-        r?;
-        if self.err_code == 0 {
-            if let Some(p) = path {
-                let r = queue_write(&mut self.st, self.runner, p.as_slice(), data.as_slice(), append);
-                return self.res(r);
-            }
-        }
-        Ok(())
     }
     fn push_ctrl(&mut self, c: Ctrl) -> ERes<()> { let r = self.st.ctrl.try_push(c); self.mem(r) }
     fn set_top(&mut self, c: Ctrl) { if let Some(top) = self.st.ctrl.last_mut() { *top = c; } }
@@ -1209,8 +1221,11 @@ impl<'a> Ctx<'a> {
         Ok(match self.prog.stmts[idx as usize] {
             Stmt::Nop => Some(Sig::None),
             Stmt::Expr(eid) => { self.hit(Cov::ExprStmt as u8)?; return self.prepare(idx, eid); }
-            Stmt::Print(ps, pc, tg, ap) => { self.hit(Cov::Print as u8)?; self.run_out(false, ps, pc, tg, ap)?; Some(Sig::None) }
-            Stmt::Printf(ps, pc, tg, ap) => { self.hit(Cov::Prtf as u8)?; self.run_out(true, ps, pc, tg, ap)?; Some(Sig::None) }
+            Stmt::Print(..) | Stmt::Printf(..) => {
+                self.hit(if matches!(self.prog.stmts[idx as usize], Stmt::Printf(..)) { Cov::Prtf } else { Cov::Print } as u8)?;
+                self.push_ctrl(Ctrl::Print { idx, pos: 0 })?;
+                None
+            }
             Stmt::Block(bs, bc) => { self.hit(Cov::Block as u8)?; self.push_ctrl(Ctrl::Slice { start: bs, idx: 0, count: bc })?; None }
             Stmt::If(c, ..) => { self.hit(Cov::If as u8)?; return self.prepare(idx, c); }
             Stmt::While(c, b) => { self.hit(Cov::While as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0, phase: 0, iters: 0 })?; None }
@@ -1313,6 +1328,8 @@ impl<'a> Ctx<'a> {
             let Some(frame) = self.st.ctrl.last().copied() else { return Ok(Some(Sig::None)) };
             if base == 0 && child.is_none() && self.runner.poll_yield() { return Ok(None); }
             let done = match frame {
+                Ctrl::Print { idx, pos } => self.step_print(idx, pos)?,
+                Ctrl::Redirect { slot, append } => self.redirect(slot, append)?,
                 Ctrl::Apply(idx) => self.apply_stmt(idx)?,
                 Ctrl::Slice { .. } => self.step_slice(frame, child)?,
                 Ctrl::Rules { .. } => self.step_rules(frame, child)?,
