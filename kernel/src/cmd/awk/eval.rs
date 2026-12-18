@@ -329,8 +329,7 @@ pub(crate) struct State {
     eval_suspended: bool,
     cov_skip_stmt: bool,
     pump_child: Option<Sig>,
-    pend_print: Option<(u32, u16, u32, bool, u16)>,
-    pend_print_vals: KVec<Val>,
+    redirect_data: Option<KBytes>,
 }
 
 fn cached_regex<'a>(
@@ -439,7 +438,7 @@ impl State {
             main_src: KChunks::new_in(budget), main_pos: 0, main_on: false, gl_raw: KBytes::new_in(budget),
             cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), open_failed: false, rem_input: u64::MAX,
             pend_open: false, eval_suspended: false, cov_skip_stmt: false, pump_child: None,
-            pend_print: None, pend_print_vals: KVec::new_in(budget),
+            redirect_data: None,
         }
     }
     pub(crate) fn release(&mut self) {
@@ -453,8 +452,7 @@ impl State {
         self.vals.clear(); self.vals.shrink_to_fit(); self.tasks.clear(); self.tasks.shrink_to_fit();
         self.ctrl.clear(); self.ctrl.shrink_to_fit(); self.mid_record = false;
         self.print_vals.clear(); self.print_vals.shrink_to_fit();
-        self.pend_print_vals.clear(); self.pend_print_vals.shrink_to_fit();
-        self.pend_open = false; self.eval_suspended = false; self.pump_child = None; self.pend_print = None;
+        self.pend_open = false; self.eval_suspended = false; self.pump_child = None; self.redirect_data = None;
         while let Some(mut s) = self.str_pool.pop() { rel_bytes(&mut s); core::mem::forget(s); }
         self.str_pool.shrink_to_fit();
         self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit();
@@ -500,7 +498,7 @@ impl State {
         self.main_src.clear(); self.main_pos = 0; self.main_on = false; self.gl_raw.clear();
         self.clear_cursors(); self.gl_norm.clear(); self.open_failed = false; self.rem_input = limits.max_input;
         self.pend_open = false; self.eval_suspended = false; self.cov_skip_stmt = false; self.pump_child = None;
-        self.pend_print = None; self.pend_print_vals.clear();
+        self.redirect_data = None;
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
         let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
         for i in 0..prog.var_count as usize {
@@ -809,19 +807,6 @@ impl State {
         key.try_extend_from_slice(norm).map_err(Fail::Mem)?;
         self.cursors.try_push(Cursor { norm: key, chunks, pos: 0 }).map_err(Fail::Mem)
     }
-    /// Drops a suspended file-open evaluation without resuming it (the statement replays).
-    #[inline(never)]
-    fn abandon_suspended(&mut self) {
-        self.eval_suspended = false;
-        self.pend_print = None;
-        let mut vals = core::mem::replace(&mut self.vals, KVec::new_in(&self.budget));
-        while let Some(v) = vals.pop() { self.drop_val(v); }
-        vals.shrink_to_fit(); core::mem::forget(vals);
-        drop(core::mem::replace(&mut self.tasks, KVec::new_in(&self.budget)));
-        let mut saved = core::mem::replace(&mut self.pend_print_vals, KVec::new_in(&self.budget));
-        while let Some(v) = saved.pop() { self.drop_val(v); }
-        saved.shrink_to_fit(); core::mem::forget(saved);
-    }
     #[inline(never)]
     fn cursor_next(&mut self, ix: usize, runner: &mut dyn Runner) -> Res<bool> {
         let c = &mut self.cursors[ix];
@@ -996,34 +981,20 @@ impl<'a> Ctx<'a> {
     fn run_out(&mut self, printf: bool, pstart: u32, pcount: u16, target: u32, append: bool) -> ERes<()> {
         let redirect = target != u32::MAX;
         let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
-        let mut arg0 = 0usize;
-        if let Some((ps, pc, tg, ap, j)) = self.st.pend_print {
-            if ps == pstart && pc == pcount && tg == target && ap == append {
-                evaluated.clear(); evaluated.shrink_to_fit(); core::mem::forget(evaluated);
-                evaluated = core::mem::replace(&mut self.st.pend_print_vals, KVec::new_in(self.budget));
-                arg0 = j as usize;
-            } else {
-                self.st.abandon_suspended();
-            }
-            self.st.pend_print = None;
-        }
-        if arg0 == 0 { evaluated.clear(); }
         let mut path: Option<KBytes> = None;
         let mut data = KBytes::new_in(self.budget);
         let r = (|| -> ERes<()> {
-            for j in arg0..pcount as usize {
-                let v = match eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j]) {
-                    Ok(v) => v,
-                    Err(()) => {
-                        if self.st.pend_open { self.st.pend_print = Some((pstart, pcount, target, append, j as u16)); }
-                        return Err(());
-                    }
-                };
+            for j in evaluated.len()..pcount as usize {
+                let v = eval_expr(self, self.prog.print_args.as_slice()[pstart as usize + j])?;
                 if self.err_code != 0 { self.st.drop_val(v); return Ok(()); }
                 let r = self.st.pin_one(v); let v = self.res(r)?;
                 let r = evaluated.try_push(v); self.mem(r)?;
             }
             if self.err_code == 0 {
+                let fr = if let Some(buf) = self.st.redirect_data.take() {
+                    data = buf;
+                    Ok(())
+                } else {
                 let saved = if redirect { Some(core::mem::replace(&mut self.st.out, KBytes::new_in(self.budget))) } else { None };
                 let fr = (|| -> ERes<()> {
             if printf {
@@ -1052,8 +1023,16 @@ impl<'a> Ctx<'a> {
             }
                 })();
                 if let Some(sv) = saved { data = core::mem::replace(&mut self.st.out, sv); }
+                fr
+                };
                 if fr.is_ok() && self.err_code == 0 && redirect {
-                    let v = eval_expr(self, target)?;
+                    let v = match eval_expr(self, target) {
+                        Ok(v) => v,
+                        Err(()) => {
+                            if self.st.pend_open { self.st.redirect_data = Some(core::mem::replace(&mut data, KBytes::new_in(self.budget))); }
+                            return Err(());
+                        }
+                    };
                     let r = path_bytes(&mut self.st, self.prog, v);
                     self.st.drop_val(v);
                     path = Some(self.res(r)?);
@@ -1062,15 +1041,12 @@ impl<'a> Ctx<'a> {
             }
             Ok(())
         })();
-        if self.st.pend_open && self.st.pend_print.is_some() {
-            // Suspended mid-arguments: park the evaluated prefix for the resume.
-            let mut old = core::mem::replace(&mut self.st.pend_print_vals, evaluated);
-            old.clear(); old.shrink_to_fit(); core::mem::forget(old);
-            return r;
+        // On suspension, the prefix length is the next argument index. A parked
+        // redirect also retains the bytes formatted before its target ran.
+        if !self.st.pend_open {
+            for &v in evaluated.iter() { self.st.drop_val(v); }
+            evaluated.clear();
         }
-        if self.st.pend_open { self.st.abandon_suspended(); }
-        for &v in evaluated.iter() { self.st.drop_val(v); }
-        evaluated.clear();
         // The displaced buffer is dropped, not forgotten: a print inside a call argument
         // swaps a deeper one in, and forgetting it would leak its block on every call.
         drop(core::mem::replace(&mut self.st.print_vals, evaluated));
@@ -1141,7 +1117,10 @@ impl<'a> Ctx<'a> {
             Pat::Expr(eid) => self.eval_cond(eid)?,
             Pat::Range(s_eid, e_eid) => if self.range_on[ri as usize] == 0 {
                 let hit = self.eval_cond(s_eid)?;
-                if hit { self.range_on[ri as usize] = u8::from(!self.eval_cond(e_eid)?); }
+                if hit {
+                    self.range_on[ri as usize] = 1;
+                    if self.eval_cond(e_eid)? { self.range_on[ri as usize] = 0; }
+                }
                 hit
             } else {
                 if self.eval_cond(e_eid)? { self.range_on[ri as usize] = 0; }
