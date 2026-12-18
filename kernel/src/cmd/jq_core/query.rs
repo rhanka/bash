@@ -169,7 +169,6 @@ enum Tok {
     Ge,
     /// `//`, the alternative operator (§5.4).
     Alt,
-    Op,
     /// The keyword operators of the boolean policy, folded by the lexer (§5.4).
     And,
     Or,
@@ -220,10 +219,10 @@ impl Tok {
     }
 
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 56] = [
+        const NAMES: [&[u8]; 55] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
-            b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
+            b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
             b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"DESTRUCT_ALT", b"SEMICOLON", b"DEF",
             b"REDUCE", b"FOREACH",
@@ -446,7 +445,6 @@ impl<'a> Lexer<'a> {
                 Tok::PatternAlt
             }
             b'?' => Tok::Question,
-            b'&' => Tok::Op,
             _ => return None,
         };
         self.step();
@@ -1599,11 +1597,6 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn operator(&mut self, token: Token, cur: u32, values: &mut Values, meter: &mut Meter)
         -> Result<(), QueryFail> {
-        if token.kind == Tok::Op {
-            self.advance(values, meter)?;
-            let bad = if self.cur.kind.starts_term() { token } else { self.cur };
-            return Err(self.error(bad, values));
-        }
         let Some(op) = Self::op_of(token.kind) else { return Err(self.expected(token, values)) };
         if self.key_state() {
             let bare = self.top().is_some_and(|f| f.base != NONE);
