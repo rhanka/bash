@@ -1015,9 +1015,6 @@ impl Fiber {
                         if abort {
                             return Ok(None);
                         }
-                        // The consumer reads a byte stream: a generated lone surrogate takes its byte
-                        // form here. A capture pipe is text and keeps the half (see `encode_surrogates`).
-                        let input = self.encode_surrogates_stream(input)?;
                         self.last_exit = previous_exit;
                         self.vm.frames.try_push(Frame::PipelineStage {
                             pipeline_idx,
