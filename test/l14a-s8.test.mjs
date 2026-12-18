@@ -40,6 +40,7 @@ test("S8 ordered AWK coverage survives single-unit slices and browser flag filte
   for (const name of [
     "4/28-flag-coverage", "5/43b-for-in-and-coverage", "6/49-printf-width", "6/70-statement-coverage",
     "7/71-getline-coverage", "7/82-concat-coverage", "7/87-field-order", "8/65-child-effects", "8/72-pipe-coverage",
+    "8/74-guarded-pipe",
   ]) {
     const load = suffix => JSON.parse(readFileSync(new URL(
       `cases/l14a-s${name}.${suffix}.json`, import.meta.url), "utf8"));

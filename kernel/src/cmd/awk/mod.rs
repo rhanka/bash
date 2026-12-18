@@ -562,7 +562,8 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.cur.is(Pipe) && !in_print {
-                if min_bp > 1 { break; }
+                // Allow a pipe inside either ternary arm, below logical OR.
+                if min_bp > 3 { break; }
                 self.advance()?;
                 if !self.cur.is(Getline) {
                     return self.static_diag(b"awk: Expected 'getline' after '|' in expression context");
