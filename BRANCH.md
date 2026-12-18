@@ -34,6 +34,13 @@ Resolve the five blocking findings on PR #288 after merging the S9 fixes.
   for deterministic update order. Re-record against the oracle and preserve
   every expected output. Restore the fixture pair to roll back.
 
+- BR13-EX4 — The integrated named build measures R6 23 and R10 300.
+  Outline hot stages in kernel/src/cmd/parts/{bz_*,deflate*}.rs as well as
+  tar parts and consolidate container cleanup in kernel/src/mem/vec.rs.
+  The impact is generated code size across the kernel. Preserve allocation
+  and release semantics and rerun both kernel suites. Revert these size
+  commits to restore the original code generation.
+
 ## Plan / Todo (lot-based)
 - [x] Measure the updated S9 base and review the integration boundaries.
 - [ ] Merge S9 and add regressions for the five A13 findings.
