@@ -100,10 +100,12 @@ Keep the S10 execution work and the existing oracle snapshots unchanged.
 - [x] N6. Normalize unknown directives with signed zero and distinguish flagged percent conversions.
 - [x] Both release suites passed (1,466 and 1,512). The full build and 142 Node tests passed, including 88 replay steps. R1 48, R4 3,593, R6 21 and R10 230 are unchanged.
 - [ ] N4 follow-up. Of 360 additional probes, 358 matched. A nonempty first root and missing second root reverse two diagnostics for an allowed deletion. Controls without negation show the same ordering.
-- [ ] **Owner review of the S9 stop line**. The core is 774,785 B gzip, up 409 B from the incoming PR and 4,670 B from main. This exceeds the 768 B slice threshold by 3,902 B. No budget changes.
+- [ ] **Owner review of the S9 stop line**. Round 2 ended at 774,785 B gzip. See Lot 6 for the current delta.
 
 ### Lot 6 — Round 3
 
-- [ ] B1. Meter directives, literals, padding and other per-entry actions. Resume inside long formats.
-- [ ] Pin work exhaustion, deadline, cancellation and effect ordering across yields.
-- [ ] Run both release suites, the full build, focused Node tests and size checks against main and the incoming PR.
+- [x] B1. Meter directives, literals, padding and other per-entry actions. Resume inside long formats.
+- [x] Pin work exhaustion, deadline, cancellation and effect ordering across yields.
+- [x] Run both release suites, the full build, focused Node tests and size checks against main and the incoming PR.
+- [x] Both release configurations passed (1,467 and 1,513 tests, one ignored each). All 148 focused Node tests passed, including S9's five cases and 88 steps. The 300 ms deadline and abort replay stopped at 302 and 310 ms.
+- [x] Core gzip is 775,178 B, up 393 B from the incoming PR and 5,063 B from main. The 768 B threshold is exceeded by 4,295 B. No budget changes. R1 48, R4 3,593, R6 21 and R10 230 are unchanged.
