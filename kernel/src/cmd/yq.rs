@@ -42,8 +42,10 @@ fn start(ctx: &mut CmdCtx<'_>, argv: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 // Keep each resumable adapter out of the frame dispatch loop.
 #[inline(never)]
 fn scan<'a>(scanner: &mut Scanner, args: &'a [KBytes], meter: &mut Meter,
-    ctx: &CmdCtx<'_>) -> Result<Scan<'a>, QueryFail> {
-    scanner.poll(args, meter, || ctx.should_yield())
+    ctx: &CmdCtx<'_>, ready: bool) -> Result<Scan<'a>, QueryFail> {
+    // Once acquisition completes, only rebuild the borrowed option views.
+    if ready { scanner.poll(args, meter, || false) }
+    else { scanner.poll(args, meter, || ctx.should_yield()) }
 }
 
 #[inline(never)]
@@ -83,7 +85,16 @@ fn evaluate(run: &mut Run, doc: &mut Doc<'_>, ctx: &CmdCtx<'_>,
         None => return Ok(None),
         Some(Next::End) => Phase::Publish,
         Some(Next::Item(v)) => match doc.options.output {
-            Format::Yaml => Phase::EmitYaml(YamlWriter::new(v, doc)),
+            Format::Yaml => {
+                // Open the result before moving its cursor into the suspended frame.
+                let mut writer = YamlWriter::new(v, doc);
+                let mut spent = false;
+                if writer.poll(doc, _out, || core::mem::replace(&mut spent, true) || ctx.should_yield())? {
+                    Phase::Evaluate
+                } else {
+                    Phase::EmitYaml(writer)
+                }
+            }
             Format::Json => Phase::EmitJson(v, JsonWriter::new(v, doc)),
             #[cfg(y_xt)]
             f @ (Format::Xml | Format::Toml) => {
@@ -103,6 +114,7 @@ fn evaluate(run: &mut Run, doc: &mut Doc<'_>, ctx: &CmdCtx<'_>,
 
 // YAML collects documents in its reader. Other formats supply one root, even
 // when that root is already an array. -n bypasses the document stream.
+#[inline(never)]
 fn single(value: Value, doc: &mut Doc<'_>) -> Result<Phase, QueryFail> {
     if !doc.options.flags.slurp || doc.options.flags.null_input {
         return Ok(Phase::Compile(value));
@@ -114,6 +126,27 @@ fn single(value: Value, doc: &mut Doc<'_>) -> Result<Phase, QueryFail> {
         doc.values.try_push(id, value)?;
     }
     Ok(Phase::Compile(Value::Array(id)))
+}
+
+#[inline(never)]
+fn compile(root: Value, doc: &mut Doc<'_>, ctx: &CmdCtx<'_>, at: &mut usize,
+    units: &mut u64) -> Result<Option<Run>, QueryFail> {
+    // Like JsonReader, prepay the borrowed source in fuel-sized chunks.
+    while *at < doc.options.filter.len() {
+        if ctx.should_yield() { return Ok(None); }
+        let rest = doc.options.filter.get(*at..).ok_or(Fail::Input)?;
+        let mut n = rest.len().min(BYTE_CHUNK);
+        doc.meter.charge(n as u64)?;
+        while rest.get(n).is_some_and(|b| b & 0xc0 == 0x80) && n > BYTE_CHUNK - 3 {
+            n -= 1;
+        }
+        *units += support::utf8::utf16_len(rest.get(..n).ok_or(Fail::Input)?);
+        doc.meter.string(*units)?;
+        *at += n;
+    }
+    if ctx.should_yield() { return Ok(None); }
+    let program = jq_core::parse(doc.options.filter, doc.values, doc.meter)?;
+    Ok(Some(Run::new(program, root, doc, Caps::of_limits(ctx.limits()))))
 }
 
 impl Job {
@@ -128,7 +161,8 @@ impl Job {
             support::write_stderr_parts(ctx, &parts)?;
             return Ok(Some(CmdPoll::Done(code)));
         }
-        let options = match scan(&mut self.scanner, &self.argv, &mut self.meter, ctx)? {
+        let ready = !matches!(self.phase, Phase::Acquire);
+        let options = match scan(&mut self.scanner, &self.argv, &mut self.meter, ctx, ready)? {
             Scan::Ready(options) => options,
             Scan::Help => {
                 jq_core::emit::put(&mut self.staged, &mut self.meter, HELP.as_bytes())?;
@@ -177,22 +211,9 @@ impl Job {
                 single(v, &mut doc)?
             }
             Phase::Compile(root) => {
-                // Like JsonReader, prepay the borrowed source in fuel-sized chunks.
-                while self.filter_at < options.filter.len() {
-                    if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
-                    let rest = options.filter.get(self.filter_at..).ok_or(Fail::Input)?;
-                    let mut n = rest.len().min(BYTE_CHUNK);
-                    doc.meter.charge(n as u64)?;
-                    while rest.get(n).is_some_and(|b| b & 0xc0 == 0x80) && n > BYTE_CHUNK - 3 {
-                        n -= 1;
-                    }
-                    self.filter_units += support::utf8::utf16_len(rest.get(..n).ok_or(Fail::Input)?);
-                    doc.meter.string(self.filter_units)?;
-                    self.filter_at += n;
-                }
-                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
-                let program = jq_core::parse(options.filter, doc.values, doc.meter)?;
-                self.run = Some(Run::new(program, *root, &doc, caps));
+                let Some(run) = compile(*root, &mut doc, ctx, &mut self.filter_at, &mut self.filter_units)?
+                    else { return Ok(Some(CmdPoll::Yield)) };
+                self.run = Some(run);
                 Phase::Evaluate
             }
             Phase::Evaluate => {
