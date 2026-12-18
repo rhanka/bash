@@ -10,6 +10,10 @@ forced post-order walk, the node-style `ENOENT`/`ENOTEMPTY` diagnostics and the
 result accounting. Registering the new `cmd:flag:find:*` coverage ids. Seam:
 delete after formatted print. Estimated 850 lines; stop line 0.75 KiB gzip core.
 
+Round 2 of PR #217 starts at `cdae9887e5`. Limit this follow-up to
+`kernel/src/cmd/find.rs`, S9 cases 40 and 42 and their snapshots, and
+`BRANCH.md`. Leave the S10 execution work to its own lane.
+
 ## Scope / Guardrails
 - Scope limited to the allowed paths below; extend S7/S8, do not duplicate them.
 - Bounded work on large trees: charge per entry and per format field,
@@ -92,3 +96,9 @@ delete after formatted print. Estimated 850 lines; stop line 0.75 KiB gzip core.
   with gzip -9, up 4,261 B from main (770,115 B) and 20 B
   above the merged branch before fixes (774,356 B). The increase over
   main exceeds the 768 B slice threshold. The core budget remains unchanged.
+
+### Lot 5 — Round 2
+
+- [ ] B2. Refuse a deletion under odd negation after syntax validation and before traversal. Check nested groups, ordering and VFS effects.
+- [ ] B1. Apply UTF-16 padding and truncation to path fields and literal time suffixes. Check bytes at split pairs.
+- [ ] Sweep both classes against the oracle, rerun release and replay tests, and measure size against main and the incoming PR.
