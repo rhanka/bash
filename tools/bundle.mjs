@@ -583,7 +583,7 @@ function hasWord(decls, word) {
   return decls.has(word);
 }
 
-function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewritesByModule = null) {
+function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewritesByModule = null, externalName = (_, name) => name) {
   const order = [...sharedIds];
   const set = new Set(sharedIds);
   const used = new Set();
@@ -608,10 +608,11 @@ function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewr
         let specMap = externalBySpec.get(spec);
         if (!specMap) externalBySpec.set(spec, specMap = new Map());
         for (const { imported, local } of imp.names) {
-          if (specMap.has(local) && specMap.get(local) !== imported) {
+          const name = externalName(imp.target, imported);
+          if (specMap.has(local) && specMap.get(local) !== name) {
             throw new Error(rec.file + ": external import conflict on " + local);
           }
-          specMap.set(local, imported);
+          specMap.set(local, name);
         }
       }
       if (!imp.namespace && !externals.has(imp.target) && !set.has(imp.target)) {
@@ -703,7 +704,7 @@ function stripStrings(src) {
 // Rewrites one entry file: shared imports point at the shared chunk, namespace imports expand,
 // core URLs point at the shipped layout. Returns { code, needed } where needed maps each shared
 // public name to its flattened reference (for the final export statement).
-function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mapping, root, urls) {
+function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mapping, root, urls, sharedName) {
   const ref = (target, name) => {
     const flat = mapping.get(target + "::" + name);
     if (!flat) throw new Error(entryFile + ": no flattened export " + name);
@@ -741,7 +742,7 @@ function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mappi
         if (!targetExports.includes(name)) throw new Error(entryFile + ": no export " + name);
         needed.set(name, ref(target, name));
       }
-      lines.push("import { " + names.join(", ") + " } from " + specOut + ";");
+      lines.push("import { " + names.map(name => sharedName(target, name) + " as " + name).join(", ") + " } from " + specOut + ";");
       continue;
     }
     const rewritten = [];
@@ -753,7 +754,7 @@ function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mappi
       const [imported, local] = alias ? [alias[1], alias[2]] : [item, item];
       if (!targetExports.includes(imported)) throw new Error(entryFile + ": no export " + imported);
       needed.set(imported, ref(target, imported));
-      rewritten.push(imported === local ? local : imported + " as " + local);
+      rewritten.push(sharedName(target, imported) + " as " + local);
     }
     lines.push("import { " + rewritten.join(", ") + " } from " + specOut + ";");
   }
@@ -771,6 +772,12 @@ function relativeTo(target, from) {
   let rel = relative(dirname(from), target);
   if (!rel.startsWith(".")) rel = "./" + rel;
   return rel.split("\\").join("/");
+}
+
+function shortName(index) {
+  const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ$_";
+  const n = chars.length;
+  return chars[index % n] + (index < n ? "" : shortName(Math.floor(index / n) - 1));
 }
 
 let minifyImpl = null;
@@ -986,6 +993,14 @@ export async function bundlePackage({
     rels.add(runtimeRel);
   }
   const { code, mapping, header } = flattenShared(modules, ordered, root, externals, rewritesByOut.get(outShared));
+  // The shared module is private. Give each export a stable short spelling
+  // across the entry points and deferred chunks. Keep public re-exports intact.
+  const aliases = new Map();
+  const sharedName = (target, name) => {
+    if (!sharedIds.has(target)) return name;
+    if (!aliases.has(name)) aliases.set(name, shortName(aliases.size));
+    return aliases.get(name);
+  };
   const rewritten = new Map();
   const needed = new Map();
   const mergeNeeded = (r) => {
@@ -998,7 +1013,7 @@ export async function bundlePackage({
     [indexEntry, outIndex, urls.index ?? []], [browserEntry, outBrowser, urls.browser ?? []],
     [loadEntry, outLoad, urls.load ?? []], ...extraEntries.map(([source, output]) => [source, output, []]),
   ]) {
-    const r = rewriteEntry(entry, out, outShared, modules, sharedIds, mapping, root, entryUrls);
+    const r = rewriteEntry(entry, out, outShared, modules, sharedIds, mapping, root, entryUrls, sharedName);
     rewritten.set(entry, r);
     mergeNeeded(r);
   }
@@ -1020,7 +1035,7 @@ export async function bundlePackage({
       }
     }
     const { code: chunkCode, mapping: chunkMap, header: chunkHeader } =
-      flattenShared(modules, order, root, chunkExternals, rewritesByOut.get(outFile));
+      flattenShared(modules, order, root, chunkExternals, rewritesByOut.get(outFile), sharedName);
     const exportList = exportSpecs.map(([id, name]) => {
       const ref = chunkMap.get(id + "::" + name);
       if (!ref) throw new Error(relative(root, id) + ": no flattened export " + name);
@@ -1047,6 +1062,7 @@ export async function bundlePackage({
     const adaptersSpec = relativeTo(outAdapters, outIndex);
     if (deferNodeAdapters) {
       const deferred = [];
+      let hasBinding = false;
       const kept = [];
       for (const line of joinStatements(indexRec.code)) {
         const m = line.match(REEXPORT);
@@ -1059,6 +1075,7 @@ export async function bundlePackage({
         }
         const binding = line.match(IMPORT);
         if (binding && binding[2].startsWith(".") && nodeSet.has(resolveSpec(indexEntry, binding[2]))) {
+          hasBinding = true;
           const imp = modules.get(indexEntry).imports.find(i => i.spec === binding[2]);
           for (const { imported, local } of imp.names) {
             kept.push(`const ${local} = __lazyAdapter(${JSON.stringify(imported)});`);
@@ -1067,7 +1084,7 @@ export async function bundlePackage({
         }
         kept.push(line);
       }
-      if (deferred.length) {
+      if (hasBinding || deferred.length) {
         const loadSpec = JSON.stringify(relativeTo(outLoad, outIndex));
         kept.unshift(`import { lazyAdapter as __lazyAdapter } from ${loadSpec};`);
         for (const [impName, expName] of deferred) {
@@ -1096,7 +1113,7 @@ export async function bundlePackage({
     flatOuts.push([chunkOut, chunkCode]);
   }
   const exported = "export { " + [...needed].map(([name, ref]) =>
-    ref === name ? name : ref + " as " + name).join(", ") + " };";
+    ref + " as " + aliases.get(name)).join(", ") + " };";
   const sharedCode = header.join("\n") + (header.length ? "\n" : "") +
     code + "\n\n" + exported + "\n";
   const minifiedShared = restoreLazyQuotes(
