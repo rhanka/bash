@@ -437,7 +437,7 @@ impl<'a> Lexer<'a> {
                     (b'<', false) => Tok::Lt,
                     (b'>', false) => Tok::Gt,
                     (b'=', false) => Tok::Assign,
-                    _ => Tok::Op,
+                    _ => return None, // A lone exclamation mark is an unexpected character.
                 }
             }
             b'?' if self.peek_at(1) == Some(b'/') && self.peek_at(2) == Some(b'/') => {
