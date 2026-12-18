@@ -4,7 +4,9 @@ import { bash } from "./kt.mjs";
 
 test("prospective printf width/precision limits fail in < 10 ms without OOM and shell remains usable", async () => {
   const sh = bash({ executionLimitProfile: "contain" });
-  await sh.exec("echo warm");
+  // Exercise the formatter before timing the prospective limit checks.
+  const warm = await sh.exec("__printf '%3s %.2d' hi 1");
+  assert.equal(warm.exitCode, 0);
 
   for (const [script, wantErr] of [
     ["__printf '%2147483647s' 'hi'", "bash: format width limit exceeded (16777216 bytes)\n"],
@@ -39,7 +41,8 @@ test("printf precision > 100 returns exit 1 with RangeError stderr", async () =>
 
 test("negative dynamic .* precision omits precision in < 10 ms under micro (upstream-defect divergence)", async () => {
   const sh = bash({ executionLimitProfile: "micro" });
-  await sh.exec("echo warm");
+  const warm = await sh.exec("__printf '%.*d' -1 7");
+  assert.equal(warm.exitCode, 0);
   const t0 = performance.now();
   const r = await sh.exec("__printf '%.*d' -100000000 7");
   const dt = performance.now() - t0;
