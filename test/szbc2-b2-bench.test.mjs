@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repoRoot, scratch } from "./helpers.mjs";
 import { probeEngine, verifyEngines } from "../bench/run.mjs";
-import { ADDITIONAL, m4Program, measureAdditional } from "../bench/b2.mjs";
+import { ADDITIONAL, CAPS, REQUIRED, baselineProposal, judgeRequired, m4Program, measureAdditional, runAttempts } from "../bench/b2.mjs";
 import { test } from "node:test";
 import { Bash } from "../dist/js/index.js";
 import { fixture10k, M4, prepareM4 } from "../bench/m4.mjs";
@@ -79,4 +79,63 @@ test("swapping distinct staged URLs or loading a different release fails before 
   const quoted = path => JSON.stringify(pathToFileURL(path));
   assert.throws(() => verifyEngines([["ours", quoted(entry)]], opts), /packed core differs/);
   assert.throws(() => verifyEngines([["ours", quoted(import.meta.filename)], ["base", quoted(entry)]], opts), /escapes/);
+});
+
+function readings() {
+  return Object.fromEntries(REQUIRED.map(id => {
+    const { absolute, recorded, ratioCap } = CAPS[id];
+    const ref = recorded ?? absolute / ratioCap;
+    const ours = Math.min(absolute, ref * ratioCap) / 2;
+    return [id, { ours, ref, base: ours, baseP95: 2 * ours }];
+  }));
+}
+
+test("every Node row requires three medians and a finite base p95", () => {
+  assert.deepEqual(REQUIRED, ["M1", "M2", "M3a", "M3bF", "M3bW", "M4_grep", "M4_sed", "M4_awk", "M4_sort", "M5", "M1c"]);
+  for (const id of REQUIRED) {
+    const rows = readings();
+    delete rows[id];
+    assert.throws(() => judgeRequired(rows), new RegExp(id));
+    for (const [key, value] of Object.entries({ ours: null, base: NaN, ref: 0, baseP95: Infinity })) {
+      const bad = readings();
+      bad[id][key] = value;
+      assert.throws(() => judgeRequired(bad), new RegExp(id + "\\." + key));
+    }
+  }
+});
+
+test("record missing bands once and distinguish a new breach from a pinned one", () => {
+  const rows = readings();
+  const first = judgeRequired(rows);
+  assert.equal(first.verdict, "pass");
+  assert.equal(first.releaseReady, false);
+  const { recorded } = baselineProposal(rows, first);
+  assert.deepEqual(Object.keys(recorded).sort(), Object.keys(ADDITIONAL).sort());
+  const frozen = { ...CAPS };
+  for (const [id, ref] of Object.entries(recorded)) frozen[id] = { ...CAPS[id], recorded: ref };
+  assert.equal(judgeRequired(rows, frozen).releaseReady, true);
+  rows.M4_sort = { ours: 4.1, base: 4, baseP95: 6, ref: 10 };
+  assert.equal(judgeRequired(rows, frozen).verdict, "fail");
+  rows.M4_sort.base = 4.1;
+  const open = judgeRequired(rows, frozen);
+  assert.equal(open.metrics.M4_sort.verdict, "open breach");
+  assert.equal(open.releaseReady, false);
+  const { breachCeilings } = baselineProposal(rows, open, frozen);
+  assert.deepEqual(breachCeilings, { M4_sort: 4.1 });
+  Object.assign(rows.M4_sort, { ours: 4.61, base: 4.6 });
+  assert.equal(judgeRequired(rows, frozen, breachCeilings).verdict, "fail");
+  rows.M4_sort.ref = 13;
+  assert.equal(judgeRequired(rows, frozen).verdict, "void");
+});
+
+test("void retries stop at the first valid table or after three retries without recording", () => {
+  const rows = readings();
+  const bad = { ...rows, M1: { ...rows.M1, ref: 500 } };
+  const failed = runAttempts(() => ({ rows: bad }));
+  assert.equal(failed.attempt, 4);
+  assert.equal(failed.decision.verdict, "void");
+  assert.equal(baselineProposal(bad, failed.decision), null);
+  const recovered = runAttempts(n => ({ rows: n === 1 ? bad : rows }));
+  assert.equal(recovered.attempt, 2);
+  assert.equal(recovered.decision.verdict, "pass");
 });
