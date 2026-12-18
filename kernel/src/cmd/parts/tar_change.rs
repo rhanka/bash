@@ -2,7 +2,9 @@
 use super::tar_args::{Compression, Operation, Options};
 use super::tar_header as wire;
 use super::tar_list::{self, Cursor, Step};
-use crate::mem::MemError;
+use crate::fiber::BYTE_CHUNK;
+use crate::mem::{Budget, KBytes, KMap, KVec, MemError};
+use core::ops::Range;
 
 #[derive(PartialEq, Eq)]
 pub enum Error {
@@ -68,4 +70,80 @@ pub fn select(opts: &Options, input: Option<&[u8]>, compressed_cap: u64) -> Resu
     }
     if let Some(message) = codec.create_error() { return Err(Error::Usage(message)); }
     Ok(codec)
+}
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub archive: u64,
+    pub entry: u64,
+    pub entries: u64,
+}
+
+impl Limits {
+    fn cursor(self, budget: &Budget) -> Cursor {
+        Cursor::new(budget, self.archive, self.entry, self.entries)
+    }
+}
+
+/// Plan the output from two validated streams. Coalesce contiguous retained
+/// records so an append needs only one range regardless of archive length.
+struct Plan {
+    cursor: Cursor,
+    limits: Limits,
+    replace: Option<KMap<KBytes, ()>>,
+    kept: KVec<Range<usize>>,
+    added_end: Option<usize>,
+    bytes: usize,
+    count: u64,
+    extensions: bool,
+}
+
+impl Plan {
+    fn new(budget: &Budget, limits: Limits, update: bool) -> Self {
+        Self {
+            cursor: limits.cursor(budget), limits,
+            replace: update.then(|| KMap::new_in(budget)),
+            kept: KVec::new_in(budget), added_end: None,
+            bytes: wire::END.len(), count: 0, extensions: false,
+        }
+    }
+
+    fn include(&mut self, member: tar_list::Member) -> Result<(), Error> {
+        let old = self.added_end.is_some();
+        if old && self.replace.as_ref().is_some_and(|set| set.contains_key(&member.header.name)) {
+            return Ok(());
+        }
+        if self.count >= self.limits.entries { return Err(tar_list::Error::Entries.into()); }
+        self.count += 1;
+        let record = member.record;
+        self.bytes = self.bytes.checked_add(record.len()).ok_or(SIZE)?;
+        if self.bytes as u64 > self.limits.archive { return Err(SIZE); }
+        // Cursor counts physical headers on both inputs. If the merged
+        // stream has extensions, check its physical count too before release.
+        self.extensions |= member.data.start - record.start > wire::BLOCK;
+        if !old {
+            if let Some(set) = &mut self.replace { set.try_insert(member.header.name, ())?; }
+        } else if let Some(last) = self.kept.last_mut().filter(|r| r.end == record.start) {
+            last.end = record.end;
+        } else {
+            self.kept.try_push(record)?;
+        }
+        Ok(())
+    }
+
+    fn scan(&mut self, old: &[u8], added: &[u8], fuel: &mut u64) -> Result<bool, Error> {
+        while *fuel != 0 {
+            let source = if self.added_end.is_none() { added } else { old };
+            match self.cursor.next(source, fuel)? {
+                Step::Yield => break,
+                Step::Member(m) => self.include(m)?,
+                Step::End(n) if self.added_end.is_none() => {
+                    self.added_end = Some(n);
+                    self.cursor = self.limits.cursor(self.kept.budget());
+                }
+                Step::End(_) => return Ok(true),
+            }
+        }
+        Ok(false)
+    }
 }
