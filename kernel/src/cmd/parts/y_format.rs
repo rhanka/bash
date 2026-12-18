@@ -125,7 +125,7 @@ impl Doc<'_> {
             .and_then(|_| self.meter.string(detail.len() as u64)) {
             return fail;
         }
-        json::build(self.values.budget(), |parts| parts.bytes(detail))
+        json::message(self.values.budget(), &[detail])
     }
 }
 

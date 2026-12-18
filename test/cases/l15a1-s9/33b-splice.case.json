@@ -1,0 +1,18 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/33b-splice","title":"Query paths and splice",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[0],[2]])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[1],[1]])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[-1]])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[-8]])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[9]])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[1.5]])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[\"1\"]])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[]])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths(null)'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([1])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths(empty)'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'del(.[-1])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'del(.[0],.[2])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'del(.[9])'","stdin":"[1,2,3,4]"}
+ ]}

@@ -33,11 +33,11 @@ test("S11 native inputs match both recorded bzip2 snapshots", () => {
   assert.deepEqual(vector.fs, {});
 });
 
-// S13 registers tar and enables full shell replay without exclusions.
+// V106 covers only the encoder byte comparison. S13 checks both streams.
 if (existsSync(path("../../kernel/src/cmd/tar.rs"))) {
   defineParityTests({
     adapter: path("../../harness/parity/sentropic-adapter.mjs"),
-    casesDir, snapshotsDir: casesDir, exclusions: {},
+    casesDir, snapshotsDir: casesDir, exclusions: path("./exclusions.json"),
     reportPath: path("../../tmp/parity-report-l16a1-s11.json"),
   });
 }

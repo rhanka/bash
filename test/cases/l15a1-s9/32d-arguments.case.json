@@ -1,0 +1,14 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/32d-arguments","title":"Query paths and arguments",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'path'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'getpath'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([0])'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'getpath(([\"a\"],[\"b\"]))'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'getpath([\"a\"];1)'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"a\"];3;error(\"x\"))'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath(2;error(\"x\"))'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"a\"];.)'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c '[setpath([\"a\"];9),.]'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'getpath(\"😀a\")'","stdin":"{\"😀\":{\"a\":4}}"}
+ ]}

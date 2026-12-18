@@ -1,6 +1,5 @@
 {
   "cases": {
-    "l14a-s6/47d-raised-depth": "V106",
     "l5/06-fn-attrs-global-quirk": "not-covered: the script pipes through env and sort, which land in a later lot",
     "l5/28-redir-order-and-dup": "V21",
     "l5/29-redir-append-clobber-noclobber": "V22",
@@ -33,7 +32,9 @@
     "l6b1/getopts-basic-loop": "pending-l6b2: shift coverage ids",
     "l6b1/let-quote-adjacency": "V53",
     "l6b1/compgen-f-compopt": "pending-s5-s6: compopt not-executing diagnostic differs after the S6 merge; integration item",
-    "l6b1-r5/raw-sentinel-pattern": "V105"
+    "l6b1-r5/raw-sentinel-pattern": "V105",
+    "l14a-s6/47d-raised-depth": "V107",
+    "l16a1-s11/40-bzip-vector": "V106"
   },
   "divergences": {
     "V11": "sandbox",
@@ -100,6 +101,7 @@
     "V102": "sandbox",
     "V103": "sandbox",
     "V105": "kernel-divergence",
-    "V106": "sandbox"
+    "V106": "kernel-divergence",
+    "V107": "sandbox"
   }
 }

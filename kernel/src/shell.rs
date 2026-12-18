@@ -70,6 +70,8 @@ pub struct Shell {
     pub lim: Resolved,
     pub grants: u8,
     pub commands: KVec<&'static CommandSpec>,
+    /// An explicit allowlist is independent of capability filtering.
+    pub(crate) commands_filtered: bool,
     pub paths: RefCell<KMap<KBytes, KBytes>>,
     pub process_info: ProcessInfo,
     pub trace: bool,
@@ -111,6 +113,9 @@ impl Shell {
             custom.try_push(str_in(c, &meta)?)?;
         }
         let mut commands = KVec::new_in(&meta);
+        if cfg.commands.is_none() {
+            commands.try_reserve_exact(ALL_COMMANDS.len())?;
+        }
         for &spec in ALL_COMMANDS {
             if cfg.commands.is_none_or(|names| names.contains(&spec.name))
                 && (spec.kind == CommandKind::Standard || cfg.grants & G_NETWORK != 0)
@@ -120,6 +125,7 @@ impl Shell {
         }
         let shell = Shell {
             root, lim, grants: cfg.grants, commands, paths: RefCell::new(KMap::new_in(&meta)),
+            commands_filtered: cfg.commands.is_some(),
             process_info: cfg.process_info.unwrap_or_default(), trace: cfg.trace, coverage: cfg.coverage,
             custom: RefCell::new(custom), env, cwd, live, meta,
             virt_ms: Cell::new(0), rng: Cell::new(0x9E37_79B9_7F4A_7C15),
@@ -139,20 +145,30 @@ impl Shell {
             return Ok(());
         }
         c.try_push(str_in(name, &self.meta)?)?;
-        self.stub(name);
+        self.custom_stub(name);
         Ok(())
     }
 
-    fn stub(&self, name: &str) {
+    // A custom name can be arbitrarily long. Release its scratch space immediately.
+    fn custom_stub(&self, name: &str) {
+        self.stub(name, &mut KBytes::new_in(&self.meta), &mut KBytes::new_in(&self.meta));
+    }
+
+    fn stub(&self, name: &str, path: &mut KBytes, data: &mut KBytes) {
         if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
             return;
         }
-        if let Ok(data) = fmt_in(&self.meta, |s| write!(s, "#!/bin/bash\n# Built-in command: {name}\n")) {
-            for dir in ["/bin", "/usr/bin"] {
-                if let Ok(path) = fmt_in(&self.meta, |s| write!(s, "{dir}/{name}")) {
-                    let _ = self.file(path.as_str().as_bytes(), data.as_str().as_bytes());
-                }
-            }
+        data.clear();
+        if data.try_extend_from_slice(b"#!/bin/bash\n# Built-in command: ").is_err()
+            || data.try_extend_from_slice(name.as_bytes()).is_err() || data.try_push(b'\n').is_err()
+        {
+            return;
+        }
+        path.clear();
+        if path.try_extend_from_slice(b"/usr/bin/").is_ok() && path.try_extend_from_slice(name.as_bytes()).is_ok() {
+            // Both names share the /bin/ suffix. Preserve the original inode order.
+            let _ = self.file(&path[4..], data);
+            let _ = self.file(path, data);
         }
     }
 
@@ -166,7 +182,7 @@ impl Shell {
     }
 
     fn mkdir(&self, path: &[u8]) -> Result<Ok_, Code> {
-        self.root.op(Op::Mkdir { path, recursive: true, mode: Some(0o755) })
+        self.root.layout_dir(path)
     }
 
     fn layout(&self, default_layout: bool) -> Result<(), CreateError> {
@@ -213,10 +229,13 @@ impl Shell {
         }
         // A growing default registry must not crowd out explicitly registered commands.
         for name in self.custom.borrow().iter() {
-            self.stub(name.as_str());
+            self.custom_stub(name.as_str());
         }
+        // The VFS copies both slices. Reuse the scratch space across the registry.
+        let mut path = KBytes::new_in(&self.meta);
+        let mut data = KBytes::new_in(&self.meta);
         for command in self.commands.iter() {
-            self.stub(command.name);
+            self.stub(command.name, &mut path, &mut data);
         }
         Ok(())
     }

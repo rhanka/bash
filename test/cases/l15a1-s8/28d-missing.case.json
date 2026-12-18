@@ -1,0 +1,85 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/28d-missing",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x //= 9'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x //= 9'",
+      "stdin": "{\"x\":null}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x //= 9'",
+      "stdin": "{\"x\":false}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[2] //= 9'",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1] //= 9'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x //= error(\"x\")'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x |= .+2'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x |= . // 5'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x |= (. == null)'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x *= 4'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1] |= .+2'",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1] += 4'",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x |= .a'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x |= .'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x -= 4'",
+      "stdin": "{}"
+    }
+  ],
+  "title": "Missing values and fallback inputs"
+}

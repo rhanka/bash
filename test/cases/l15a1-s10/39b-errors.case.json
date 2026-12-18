@@ -1,0 +1,60 @@
+{
+  "id": "l15a1-s10/39b-errors",
+  "title": "Binding arity and single root validation",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq --arg",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --argjson x",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --rawfile x",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --slurpfile",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --argjson x '1 2' .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --argjson x '{}[]' .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --argjson x '' .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --argjson x '[' . --bad",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --jsonargs . 'false true'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --jsonargs . '{}[]'",
+      "stdin": ""
+    }
+  ]
+}

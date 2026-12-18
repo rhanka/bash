@@ -1,0 +1,68 @@
+{
+  "case": "l15a1-s10/34-defaults",
+  "caseHash": "ab58b4da74afd1121f2b89f7796e044289ff39a43c98cc3f46d9ac0d553caf00",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\n  \"a\": 1\n}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Unexpected token EOF at position 0\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "jq - command-line JSON processor\n\nUsage: jq [OPTIONS] FILTER [FILE...]\n\nOptions:\n  -R, --raw-input   read each line as string instead of JSON\n  -r, --raw-output  output strings without quotes\n  -c, --compact-output  compact instead of pretty-printed output\n  -e, --exit-status set exit status based on output\n  -s, --slurp       read entire input into array\n  -n, --null-input  don't read any input\n  -j, --join-output don't print newlines after each output\n  -a, --ascii       force ASCII output\n  -S, --sort-keys   sort object keys\n  -C, --color       colorize output (ignored)\n  -M, --monochrome  monochrome output (ignored)\n      --tab         use tabs for indentation\n      --arg NAME VALUE      bind $NAME to the string VALUE\n      --argjson NAME JSON   bind $NAME to the JSON-decoded value JSON\n      --rawfile NAME FILE   bind $NAME to the raw contents of FILE\n      --slurpfile NAME FILE bind $NAME to the array of JSON values in FILE\n      --args        remaining arguments are string positional args ($ARGS.positional)\n      --jsonargs    remaining arguments are JSON positional args ($ARGS.positional)\n      --help        display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "jq - command-line JSON processor\n\nUsage: jq [OPTIONS] FILTER [FILE...]\n\nOptions:\n  -R, --raw-input   read each line as string instead of JSON\n  -r, --raw-output  output strings without quotes\n  -c, --compact-output  compact instead of pretty-printed output\n  -e, --exit-status set exit status based on output\n  -s, --slurp       read entire input into array\n  -n, --null-input  don't read any input\n  -j, --join-output don't print newlines after each output\n  -a, --ascii       force ASCII output\n  -S, --sort-keys   sort object keys\n  -C, --color       colorize output (ignored)\n  -M, --monochrome  monochrome output (ignored)\n      --tab         use tabs for indentation\n      --arg NAME VALUE      bind $NAME to the string VALUE\n      --argjson NAME JSON   bind $NAME to the JSON-decoded value JSON\n      --rawfile NAME FILE   bind $NAME to the raw contents of FILE\n      --slurpfile NAME FILE bind $NAME to the array of JSON values in FILE\n      --args        remaining arguments are string positional args ($ARGS.positional)\n      --jsonargs    remaining arguments are JSON positional args ($ARGS.positional)\n      --help        display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "jq - command-line JSON processor\n\nUsage: jq [OPTIONS] FILTER [FILE...]\n\nOptions:\n  -R, --raw-input   read each line as string instead of JSON\n  -r, --raw-output  output strings without quotes\n  -c, --compact-output  compact instead of pretty-printed output\n  -e, --exit-status set exit status based on output\n  -s, --slurp       read entire input into array\n  -n, --null-input  don't read any input\n  -j, --join-output don't print newlines after each output\n  -a, --ascii       force ASCII output\n  -S, --sort-keys   sort object keys\n  -C, --color       colorize output (ignored)\n  -M, --monochrome  monochrome output (ignored)\n      --tab         use tabs for indentation\n      --arg NAME VALUE      bind $NAME to the string VALUE\n      --argjson NAME JSON   bind $NAME to the JSON-decoded value JSON\n      --rawfile NAME FILE   bind $NAME to the raw contents of FILE\n      --slurpfile NAME FILE bind $NAME to the array of JSON values in FILE\n      --args        remaining arguments are string positional args ($ARGS.positional)\n      --jsonargs    remaining arguments are JSON positional args ($ARGS.positional)\n      --help        display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "jq - command-line JSON processor\n\nUsage: jq [OPTIONS] FILTER [FILE...]\n\nOptions:\n  -R, --raw-input   read each line as string instead of JSON\n  -r, --raw-output  output strings without quotes\n  -c, --compact-output  compact instead of pretty-printed output\n  -e, --exit-status set exit status based on output\n  -s, --slurp       read entire input into array\n  -n, --null-input  don't read any input\n  -j, --join-output don't print newlines after each output\n  -a, --ascii       force ASCII output\n  -S, --sort-keys   sort object keys\n  -C, --color       colorize output (ignored)\n  -M, --monochrome  monochrome output (ignored)\n      --tab         use tabs for indentation\n      --arg NAME VALUE      bind $NAME to the string VALUE\n      --argjson NAME JSON   bind $NAME to the JSON-decoded value JSON\n      --rawfile NAME FILE   bind $NAME to the raw contents of FILE\n      --slurpfile NAME FILE bind $NAME to the array of JSON values in FILE\n      --args        remaining arguments are string positional args ($ARGS.positional)\n      --jsonargs    remaining arguments are JSON positional args ($ARGS.positional)\n      --help        display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "jq - command-line JSON processor\n\nUsage: jq [OPTIONS] FILTER [FILE...]\n\nOptions:\n  -R, --raw-input   read each line as string instead of JSON\n  -r, --raw-output  output strings without quotes\n  -c, --compact-output  compact instead of pretty-printed output\n  -e, --exit-status set exit status based on output\n  -s, --slurp       read entire input into array\n  -n, --null-input  don't read any input\n  -j, --join-output don't print newlines after each output\n  -a, --ascii       force ASCII output\n  -S, --sort-keys   sort object keys\n  -C, --color       colorize output (ignored)\n  -M, --monochrome  monochrome output (ignored)\n      --tab         use tabs for indentation\n      --arg NAME VALUE      bind $NAME to the string VALUE\n      --argjson NAME JSON   bind $NAME to the JSON-decoded value JSON\n      --rawfile NAME FILE   bind $NAME to the raw contents of FILE\n      --slurpfile NAME FILE bind $NAME to the array of JSON values in FILE\n      --args        remaining arguments are string positional args ($ARGS.positional)\n      --jsonargs    remaining arguments are JSON positional args ($ARGS.positional)\n      --help        display this help and exit\n"
+    }
+  ]
+}

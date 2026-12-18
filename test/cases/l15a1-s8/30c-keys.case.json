@@ -1,0 +1,80 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/30c-keys",
+  "title": "Explicit and iterative writes to special object keys",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.__proto__ = 9'",
+      "stdin": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.constructor = 9'",
+      "stdin": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.prototype = 9'",
+      "stdin": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.toString = 9'",
+      "stdin": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.other = 9'",
+      "stdin": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] += 1'",
+      "stdin": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.__proto__ = error(\"rhs\")'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.constructor = error(\"rhs\")'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.prototype = error(\"rhs\")'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.prototype=3'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += {x:1}'",
+      "stdin": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[\"__proto__\"] = 4'",
+      "stdin": "{\"x\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[] |= .+4'",
+      "stdin": "{\"a\":{\"constructor\":1,\"x\":2}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] |= error(\"rhs\")'",
+      "stdin": "{\"prototype\":8}"
+    }
+  ]
+}

@@ -10,7 +10,7 @@ use core::ptr::{self, NonNull};
 /// (nothing for a zero-sized value). Not `Send`.
 pub struct KBox<T: ?Sized> {
     ptr: NonNull<T>,
-    budget: Budget,
+    budget: ManuallyDrop<Budget>,
 }
 
 impl<T> KBox<T> {
@@ -22,7 +22,7 @@ impl<T> KBox<T> {
             let ptr = NonNull::<T>::dangling();
             // SAFETY: a zero-sized value is "written" through a dangling, aligned pointer: no memory is touched.
             unsafe { ptr.as_ptr().write(value) };
-            return Ok(KBox { ptr, budget: budget.clone() });
+            return Ok(KBox { ptr, budget: ManuallyDrop::new(budget.clone()) });
         }
         match alloc_charged(size, align_of::<T>(), budget) {
             Ok(raw) => {
@@ -31,7 +31,7 @@ impl<T> KBox<T> {
                 unsafe { raw.write(value) };
                 // SAFETY: `alloc_charged` returns only a checked non-null block.
                 let ptr = unsafe { NonNull::new_unchecked(raw) };
-                Ok(KBox { ptr, budget: budget.clone() })
+                Ok(KBox { ptr, budget: ManuallyDrop::new(budget.clone()) })
             }
             Err(e) => Err((value, e)),
         }
@@ -39,13 +39,12 @@ impl<T> KBox<T> {
 
     /// Moves the value out and frees the allocation.
     pub fn into_inner(self) -> T {
-        let this = ManuallyDrop::new(self);
-        // SAFETY: `this` is never dropped, so the value is read exactly once; the budget handle is read
-        // exactly once and dropped below.
-        let (value, budget) = unsafe { (this.ptr.as_ptr().read(), ptr::read(&this.budget)) };
+        let (ptr, budget) = self.into_raw();
+        // SAFETY: into_raw transferred the live pointee. Read it once before freeing the block.
+        let value = unsafe { ptr.read() };
         // The block was allocated in `try_new_in` with the layout of `T`; `free_charged` is a no-op
         // for a zero-sized `T`, whose pointer is dangling.
-        free_charged(this.ptr.as_ptr() as *mut u8, size_of::<T>(), align_of::<T>(), &budget);
+        free_charged(ptr.cast(), size_of::<T>(), align_of::<T>(), &budget);
         value
     }
 }
@@ -58,9 +57,9 @@ impl<T: ?Sized> KBox<T> {
 
     /// Gives up ownership: the caller must give both parts back to `from_raw` (or free them by hand).
     pub fn into_raw(self) -> (*mut T, Budget) {
-        let this = ManuallyDrop::new(self);
+        let mut this = ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so the budget handle is moved out exactly once.
-        (this.ptr.as_ptr(), unsafe { ptr::read(&this.budget) })
+        (this.ptr.as_ptr(), unsafe { ManuallyDrop::take(&mut this.budget) })
     }
 
     /// Rebuilds a box from the parts of `into_raw`.
@@ -69,11 +68,12 @@ impl<T: ?Sized> KBox<T> {
     /// `ptr` and `budget` come from `into_raw` of a `KBox` whose pointee layout is unchanged.
     pub unsafe fn from_raw(ptr: *mut T, budget: Budget) -> KBox<T> {
         // SAFETY: the caller guarantees `ptr` is the non-null pointer of a live `KBox`.
-        KBox { ptr: unsafe { NonNull::new_unchecked(ptr) }, budget }
+        KBox { ptr: unsafe { NonNull::new_unchecked(ptr) }, budget: ManuallyDrop::new(budget) }
     }
 }
 
 impl<T: ?Sized> Drop for KBox<T> {
+    #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: the pointee is live and owned by this box; its size and layout are read before it is dropped.
         let layout = unsafe { Layout::for_value(self.ptr.as_ref()) };
@@ -82,6 +82,9 @@ impl<T: ?Sized> Drop for KBox<T> {
         // SAFETY: the block was allocated with this layout (the layout of the original sized type);
         // `free_charged` is a no-op when that layout has size zero.
         free_charged(self.ptr.as_ptr() as *mut u8, layout.size(), layout.align(), &self.budget);
+        // SAFETY: into_raw consumes the box without calling drop. Here the
+        // handle is still live and its last use was freeing the block.
+        unsafe { ManuallyDrop::drop(&mut self.budget) };
     }
 }
 
@@ -111,6 +114,29 @@ impl<T: super::TryClone> super::TryClone for KBox<T> {
         let value = (**self).try_clone()?;
         KBox::try_new_in(value, &self.budget).map_err(|(_, e)| e)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn boxed_values_release_their_account_once() -> Result<(), &'static str> {
+    let b = Budget::root(super::LimitId(44), 4096).map_err(|_| "budget")?;
+    let empty = KBox::try_new_in((), &b).map_err(|_| "empty")?;
+    if b.ref_count() != 2 || b.used() != 0 { return Err("empty box"); }
+    drop(empty);
+
+    let mut map = super::KMap::new_in(&b);
+    let bytes = KBox::try_new_in([7u8; 3], &b).map_err(|_| "array")?;
+    let slice: KBox<[u8]> = crate::kbox_unsize!(bytes, [u8]);
+    map.try_insert(1u8, slice).map_err(|_| "insert")?;
+    if b.ref_count() != 3 || b.used() <= 3 { return Err("tree and slice"); }
+    let boxed = KBox::try_new_in(map, &b).map_err(|_| "tree")?;
+    let map = boxed.into_inner();
+    if b.ref_count() != 3 || map.get(&1).map(|v| &**v) != Some(&[7u8; 3][..]) {
+        return Err("unboxed tree");
+    }
+    drop(map);
+    if b.ref_count() != 1 || b.used() != 0 { return Err("retained storage or handle"); }
+    Ok(())
 }
 
 /// Converts a `KBox<Concrete>` into a `KBox<dyn Trait>` (or `KBox<[T]>` from an array).

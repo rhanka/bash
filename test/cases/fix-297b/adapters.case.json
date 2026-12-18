@@ -1,0 +1,150 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "fix-297b/adapters",
+  "title": "Absent yq results and raised diagnostics",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv 'reduce .[] as $x (0; empty)'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv 'empty'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv '{keep:1,skip:(reduce .[] as $x (0; empty))}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv '[[1,(reduce .[] as $x (0; empty)),3]]'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv '{a:[1,(reduce .[] as $x (0; empty)),3]}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml 'reduce .[] as $x (0; empty)'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml 'empty'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml '{keep:1,skip:(reduce .[] as $x (0; empty))}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml '[[1,(reduce .[] as $x (0; empty)),3]]'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml '{a:[1,(reduce .[] as $x (0; empty)),3]}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o toml 'reduce .[] as $x (0; empty)'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o toml 'empty'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o toml '{keep:1,skip:(reduce .[] as $x (0; empty))}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o toml '[[1,(reduce .[] as $x (0; empty)),3]]'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o toml '{a:[1,(reduce .[] as $x (0; empty)),3]}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json 'error(\"boom\")'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json 'error({\"id\":7})'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json 'error(empty)'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml '{skip:(reduce .[] as $x (0; empty))}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml '{nested:{skip:(reduce .[] as $x (0; empty))}}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml '{skip:(reduce .[] as $x (0; empty)),keep:1}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml '{a:[(reduce .[] as $x (0; empty))]}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml '{a:[{x:1},(reduce .[] as $x (0; empty))]}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o toml '{skip:(reduce .[] as $x (0; empty))}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o toml '{nested:{skip:(reduce .[] as $x (0; empty))}}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o toml '{skip:(reduce .[] as $x (0; empty)),keep:1}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o toml '{a:[(reduce .[] as $x (0; empty))]}'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o toml '{a:[{x:1},(reduce .[] as $x (0; empty))]}'",
+      "stdin": "[1]"
+    }
+  ]
+}

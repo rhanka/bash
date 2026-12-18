@@ -1,0 +1,65 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/27c-bounds",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1e999] = 2 | 1'",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[-1e999] = 2 | 1'",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1e+] = 8'",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1e+] = 8'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a /= 0 | .a == null'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a /= 0 | .a > 1'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += \"abc\"'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += 3'",
+      "stdin": "\"s\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += \"y\"'",
+      "stdin": "\"s\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += null'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a //= empty'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    }
+  ],
+  "title": "Extreme index bounds and invalid arithmetic"
+}

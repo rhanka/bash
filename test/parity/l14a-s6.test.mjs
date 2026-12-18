@@ -13,7 +13,7 @@ const DEPTH = "l14a-s6/47d-raised-depth";
 const EXCLUSIONS = {
   divergences: { "S-L14a-5": "empty and directory redirect targets are rejected, preserving VFS topology" },
   cases: {
-    [DEPTH]: "V106: typed recursion limit halts before publishing the shell status",
+    [DEPTH]: "V107: typed recursion limit halts before publishing the shell status",
     "l14a-s6/54-parents-and-ignored": "S-L14a-5: empty path and directory target replacement stays inside the VFS path rules",
   },
 };
