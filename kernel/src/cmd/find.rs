@@ -10,6 +10,7 @@ use crate::fs::{Code, Kind};
 use crate::glob::{CompiledGlob, GlobError, GlobOptions};
 use crate::limits::{self, I_CALL_DEPTH, I_STRING_LENGTH, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
 use crate::mem::{Budget, MemError};
+use crate::num::next_utf8_recovery;
 use crate::util::bytes_in;
 use core::cmp::Ordering;
 use core::mem::ManuallyDrop;
@@ -268,27 +269,42 @@ fn fmt_limit(ctx: &CmdCtx<'_>, what: &[u8]) -> Fail {
     }
 }
 
-/// Writes one padded field (§5.2): `prec` truncates the joined value, `width` pads with spaces,
-/// and `-` pads on the right. The value arrives in parts, so no joined copy is built.
-fn put_field(ctx: &mut CmdCtx<'_>, f: &Field, parts: &[&[u8]]) -> Result<(), Fail> {
-    let mut len = 0usize;
-    for p in parts {
-        len = len.saturating_add(p.len());
+const REPLACEMENT: &[u8] = "\u{fffd}".as_bytes();
+
+/// Width and precision count UTF-16 units across the parts, as in printf. Stream complete
+/// UTF-8 scalars and replace a lone high surrogate at the precision boundary.
+fn put_field(ctx: &mut CmdCtx<'_>, f: &Field<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
+    let mut left = if f.prec < 0 { usize::MAX } else { f.prec as usize };
+    let mut pad = 0;
+    if f.width != 0 {
+        let len: usize = parts.iter().map(|p| support::utf8::utf16_len(p) as usize).sum();
+        pad = (f.width as usize).saturating_sub(len.min(left));
     }
-    let total = if f.prec >= 0 { len.min(f.prec as usize) } else { len };
-    let pad = (f.width as usize).saturating_sub(total);
     if !f.left {
         spaces(ctx, pad)?;
     }
-    let mut left = total;
-    for p in parts {
-        if left == 0 {
+    for &part in parts {
+        if f.prec < 0 {
+            ctx.stdout(part)?;
+            continue;
+        }
+        let mut tail = part;
+        while left > 0 && !tail.is_empty() {
+            let (cp, n) = next_utf8_recovery(tail);
+            let units = if cp > 0xffff { 2 } else { 1 };
+            if units > left {
+                break;
+            }
+            left -= units;
+            tail = tail.get(n..).unwrap_or_default();
+        }
+        ctx.stdout(part.get(..part.len() - tail.len()).unwrap_or_default())?;
+        if !tail.is_empty() {
+            if left != 0 {
+                ctx.stdout(REPLACEMENT)?;
+            }
             break;
         }
-        if let Some(take) = p.get(..left.min(p.len())) {
-            ctx.stdout(take)?;
-        }
-        left = left.saturating_sub(p.len());
     }
     if f.left {
         spaces(ctx, pad)?;
@@ -312,7 +328,7 @@ fn spaces(ctx: &mut CmdCtx<'_>, mut n: usize) -> Result<(), Fail> {
 
 /// Writes an unrecognised directive back as text (§5.2 case 40): the marker, the left flag, the
 /// width, `.`, the precision (absent is `-1`) and the byte itself, with no padding at all.
-fn put_spec(ctx: &mut CmdCtx<'_>, f: &Field) -> Result<(), Fail> {
+fn put_spec(ctx: &mut CmdCtx<'_>, f: &Field<'_>) -> Result<(), Fail> {
     if f.conv == 0 {
         // The format ended inside the directive: only the marker is written (§5.2 case 40).
         return ctx.stdout(b"%");
@@ -364,19 +380,19 @@ fn digits(buf: &mut [u8], mut v: u64, base: u64) -> &[u8] {
 }
 
 /// The `%` directive of one `-printf` format (§5.2): `at` is the index of the marker, `end` the
-/// index just past the conversion byte, and `suffix` the `%T` letter (0 when none follows).
-struct Field {
+/// index just past the conversion byte, and `suffix` the full `%T` suffix scalar, if present.
+struct Field<'a> {
     left: bool,
     digits: bool,
     width: u64,
     prec: i64,
     conv: u8,
-    suffix: u8,
+    suffix: &'a [u8],
     end: usize,
 }
 
 /// Parses the directive at `at`, tolerating a format that ends inside it (§5.2 case 40).
-fn field_at(fmt: &[u8], at: usize) -> Option<Field> {
+fn field_at(fmt: &[u8], at: usize) -> Option<Field<'_>> {
     let mut i = at.checked_add(1)?;
     let left = fmt.get(i) == Some(&b'-');
     if left {
@@ -408,8 +424,13 @@ fn field_at(fmt: &[u8], at: usize) -> Option<Field> {
     if conv != 0 {
         i = i.saturating_add(1);
     }
-    let suffix = if conv == b'T' { fmt.get(i).copied().unwrap_or(0) } else { 0 };
-    let end = if suffix == 0 { i } else { i.saturating_add(1) };
+    let suffix = if conv == b'T' && i < fmt.len() {
+        let tail = fmt.get(i..)?;
+        tail.get(..next_utf8_recovery(tail).1)?
+    } else {
+        b""
+    };
+    let end = i + suffix.len();
     Some(Field { left, digits, width, prec, conv, suffix, end })
 }
 
@@ -1949,7 +1970,7 @@ impl Find {
 
     /// Writes one parsed directive (§5.2): a conversion takes its padded value from the entry, a
     /// lone `%%` is the marker itself and anything else keeps its own text.
-    fn field(&self, ctx: &mut CmdCtx<'_>, f: &Field, display: &[u8]) -> Result<(), Fail> {
+    fn field(&self, ctx: &mut CmdCtx<'_>, f: &Field<'_>, display: &[u8]) -> Result<(), Fail> {
         let mut nb = [0u8; 24];
         let mut mode = [0u8; 10];
         let value: &[u8] = match f.conv {
@@ -1967,15 +1988,22 @@ impl Find {
                 &mode
             }
             b't' => return self.strf(ctx, b"%a %b %e %H:%M:%S %Y", f),
-            b'T' if f.suffix == b'@' => return self.epoch_at(ctx, f),
-            b'T' => match t_suffix(f.suffix) {
+            b'T' if f.suffix == b"@" => return self.epoch_at(ctx, f),
+            b'T' => match t_suffix(f.suffix.first().copied().unwrap_or(0)) {
                 Some(sfx) => return self.strf(ctx, sfx, f),
                 None => {
-                    // A letter the reference does not know stays text, but still a field: the
-                    // width pads it and the precision truncates it (§5.2 case 40).
-                    let txt = [b'%', b'T', f.suffix];
-                    let n = if f.suffix == 0 { 2 } else { 3 };
-                    return put_field(ctx, f, &[txt.get(..n).unwrap_or(b"%T")]);
+                    // %T takes one UTF-16 unit. The low surrogate follows the field as
+                    // literal text. Keep the pair intact unless padding or a cut separates it.
+                    if f.suffix.len() == 4 {
+                        if (0..3).contains(&f.prec) || (f.left && f.width > 3) {
+                            put_field(ctx, f, &[b"%T", REPLACEMENT])?;
+                            return ctx.stdout(REPLACEMENT);
+                        }
+                        spaces(ctx, (f.width as usize).saturating_sub(3))?;
+                        ctx.stdout(b"%T")?;
+                        return ctx.stdout(f.suffix);
+                    }
+                    return put_field(ctx, f, &[b"%T", f.suffix]);
                 }
             },
             b'%' if !f.digits && f.prec < 0 => return ctx.stdout(b"%"),
@@ -1986,7 +2014,7 @@ impl Find {
 
     /// Writes one strftime-backed field (§5.2): `%t` and the `%T` letters share the renderer of
     /// `date`, and the padding of a field applies to the bytes it returns.
-    fn strf(&self, ctx: &mut CmdCtx<'_>, fmt: &[u8], f: &Field) -> Result<(), Fail> {
+    fn strf(&self, ctx: &mut CmdCtx<'_>, fmt: &[u8], f: &Field<'_>) -> Result<(), Fail> {
         let mut noop = |_: u64| Ok(());
         let text = format_strftime(fmt, self.meta_mtime.div_euclid(1000), None, 1024, 4096, ctx.live_budget(), &mut noop)
             .map_err(|e| match e {
@@ -1998,7 +2026,7 @@ impl Find {
 
     /// Writes `%T@` (§5.2): the epoch seconds, then the milliseconds behind a dot with their
     /// trailing zeros dropped, and no dot at all for a whole second.
-    fn epoch_at(&self, ctx: &mut CmdCtx<'_>, f: &Field) -> Result<(), Fail> {
+    fn epoch_at(&self, ctx: &mut CmdCtx<'_>, f: &Field<'_>) -> Result<(), Fail> {
         let magnitude = self.meta_mtime.unsigned_abs();
         let sign: &[u8] = if self.meta_mtime < 0 { b"-" } else { b"" };
         let mut buf = [0u8; 20];

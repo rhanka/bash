@@ -1,6 +1,6 @@
 {
   "case": "l9a2-s9/40-find-printf-tokens",
-  "caseHash": "175d93f2e4a87ff789dc31b87e46518550ddfeecfa2f12a7933b8739bc6868c4",
+  "caseHash": "2dc02cafb6e8b1fa802a47f882016f4e7b752e6d09c8ad68794ba508cebfee47",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -9,6 +9,31 @@
     "/work/ln": {
       "kind": "symlink",
       "target": "a.txt"
+    },
+    "/work/日本": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/work/日本/emoji😀": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/日本/é.txt": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/日本/日本.md": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
     }
   },
   "status": "recorded",
@@ -495,6 +520,132 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "[][]\n[/a.txt][a.txt]\n[/ln][ln]\n[/sub][sub]\n[/sub/b][sub/b]\n[/sub/deep][sub/deep]\n[/sub/deep/c][sub/deep/c]\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[emoji😀   ][   日本/emoji😀][  日本][emoji😀  ]\n[é.txt     ][     日本/é.txt][  日本][é.txt    ]\n[日本.md     ][     日本/日本.md][  日本][日本.md    ]\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": " 133 040 040 040 145 135 133 346 227 245 346 234 254 040 040 040\n 135 133 346 227 245 135 133 040 040 145 135 012 133 040 040 040\n 303 251 135 133 346 227 245 346 234 254 040 040 040 135 133 346\n 227 245 135 133 040 040 303 251 135 012 133 040 040 040 346 227\n 245 135 133 346 227 245 346 234 254 040 040 040 135 133 346 227\n 245 135 133 040 040 346 227 245 135 012\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": " 133 040 040 040 145 155 157 152 151 357 277 275 135 133 145 155\n 157 152 151 360 237 230 200 040 040 135 133 145 155 157 152 151\n 135\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[%T][%T日   ][  %Té]\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": " 133 040 040 040 045 124 360 237 230 200 135 133 045 124 357 277\n 275 040 040 040 357 277 275 135 133 045 124 357 277 275 135 133\n 045 124 360 237 230 200 135\n"
     }
   ]
 }
