@@ -9,7 +9,7 @@ deferred writes through the sandbox VFS, and the `maxFileDescriptors` output-tar
 ## Scope / Guardrails
 - Scope limited to slice S6 of `spec/lots/L14a.md` (row S6: groups `04c`, `05d`, `31c`, `42d`,
   `44–50`, `51b`, `52`, `53a`, `54`, `70`) and the sections it cites (§9 limits, group tables).
-- Branch work in worktree `tmp/l14a-s6` (commits in `tmp/lane-clone`); no AI/agent attribution.
+- Branch work in worktree `tmp/fix-200` (commits in `tmp/lane-clone`); no AI/agent attribution.
 - Zero Python. All new text in English.
 - Stop line: core gzip at most +2,100 B over `feat/l14a-s5`; `size-budget.json` is never edited.
 
@@ -41,6 +41,12 @@ deferred writes through the sandbox VFS, and the `maxFileDescriptors` output-tar
   being replaced, which matches GNU behaviour. Rollback: revert the `cmd/mod.rs` hunk.
 - `BR14a6-EX2` (`kernel/src/limits.rs`): add the `I_FILE_DESC` index so AWK reads the shared
   `maxFileDescriptors` ceiling. Affected callers: none (new constant). Rollback: revert the hunk.
+
+## Round 2 — PR #200
+- Merge origin/main and keep the S6 scope. Record cases 47b and 47c in the existing S6 suite.
+- Propagate loop control through calls and check pending signals at statement boundaries.
+- Bound recursive evaluation before the Wasm stack runs out. Verify typed failure and reuse.
+- Compare named core rules and gzip with origin/main. Leave size decisions to the conductor.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**: confirm `feat/l14a-s6` from `feat/l14a-s5`, scope
