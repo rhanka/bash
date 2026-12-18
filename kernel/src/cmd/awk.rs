@@ -103,7 +103,9 @@ impl Runner for CmdCtx<'_> {
         out.try_extend_from_slice(&p).map_err(Fail::Mem)
     }
     fn write(&mut self, path: &[u8], data: &[u8], append: bool) -> Result<Option<VfsAccess>, Fail> {
-        VfsAccess::write_all(self, path, data, append, true, None, None).map(Some).map_err(Fail::Mem)
+        let mut write = VfsAccess::write_all(self, path, data, append, true, None, None)?;
+        write.mode = super::AccessMode::Redirect;
+        Ok(Some(write))
     }
     fn poll_yield(&mut self) -> bool { CmdCtx::should_yield(self) }
 }
