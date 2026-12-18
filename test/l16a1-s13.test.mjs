@@ -81,7 +81,10 @@ test("case 40 interoperates with the recorded BZh9 stream", async () => {
   assert.deepEqual([result.exitCode, result.stderr], [0, ""]);
   const encoded = Buffer.from(result.stdout, "base64");
   // Section 4.3 pins the framing and member, allowing different Huffman groups.
-  // The separate S11 replay compares every byte, including the code lengths.
+  // V106 excludes only byte equality. Compare the verbose metadata as well.
+  const expected = await shell({ "/a": reference }).exec("tar -tvf a");
+  assert.equal(expected.exitCode, 0);
+  ok(await shell({ "/a": encoded }).exec("tar -tvf a"), expected.stdout);
   assert.deepEqual(encoded.subarray(0, 14), reference.subarray(0, 14));
   for (const a of [reference, encoded]) {
     ok(await shell({ "/a": a }).exec("tar -tf a && tar -xOf a f"), "f\n" + files["/f"]);
