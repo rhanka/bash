@@ -14,6 +14,8 @@ pub(super) struct Machine {
     run: dispatch::Run,
     end: u64,
     fs_len: usize,
+    fs_tag: u8,
+    fs_cap: u32,
     writing: Option<Emitter>,
     checking: Option<Check>,
     chunk: Option<Chunk>,
@@ -23,9 +25,23 @@ impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             source: KBytes::new_in(live), front: compile::Front::new(live),
-            run: dispatch::Run::new(live), end: 0, fs_len: 0,
+            run: dispatch::Run::new(live), end: 0, fs_len: 0, fs_tag: 0, fs_cap: 0,
             writing: Some(Emitter::new(live)), checking: None, chunk: None,
         }
+    }
+}
+
+fn batch_tag(op: &crate::fs::BatchOp) -> (u8, u32) {
+    use crate::fs::BatchOp::*;
+    match op {
+        Stat(_) | Lstat(_) => (1, 0),
+        Exists(_) => (2, 0),
+        ReadLink(_) | RealPath(_) => (3, 0),
+        ReadDir(_) => (4, 0),
+        ReadDirPlus(_) => (5, 0),
+        Walk { .. } | AllPaths => (6, 0),
+        ReadFile { len, .. } => (7, *len),
+        _ => (0, 0),
     }
 }
 
@@ -58,7 +74,10 @@ impl Fiber {
     pub(super) fn arm_request(&mut self, request: &HostReq) -> Result<(), Fail> {
         if self.epoch == u64::MAX { return Err(Fail::Work); }
         self.charge_work(1)?;
-        if let HostReq::FsBatch { ops, .. } = request { self.vm.bc.fs_len = ops.len(); }
+        if let HostReq::FsBatch { ops, .. } = request {
+            self.vm.bc.fs_len = ops.len();
+            (self.vm.bc.fs_tag, self.vm.bc.fs_cap) = ops.last().map_or((0, 0), batch_tag);
+        }
         Ok(())
     }
 
@@ -81,7 +100,16 @@ impl Fiber {
                     let slot = list.len().checked_sub(1).ok_or(CallError::BadState)?;
                     match (pending, list.at(slot)) {
                         (_, Some(Err(_))) | (Pending::ResolveStat, Some(Ok(BatchOk::Info(_)))) => {}
-                        (Pending::Kernel, Some(Ok(BatchOk::Data(bytes)))) if bytes.len() <= BYTE_CHUNK => {}
+                        (Pending::Kernel, Some(Ok(ok))) => {
+                            let valid = match (self.vm.bc.fs_tag, ok) {
+                                (0, BatchOk::None) | (1, BatchOk::Info(_)) | (2, BatchOk::Flag(_))
+                                | (3, BatchOk::Path(_)) | (4, BatchOk::Entries(_))
+                                | (5, BatchOk::EntriesPlus(_)) | (6, BatchOk::Paths(_)) => true,
+                                (7, BatchOk::Data(bytes)) => bytes.len() <= self.vm.bc.fs_cap as usize,
+                                _ => false,
+                            };
+                            if !valid { return Err(CallError::BadState); }
+                        }
                         _ => return Err(CallError::BadState),
                     }
                 }
