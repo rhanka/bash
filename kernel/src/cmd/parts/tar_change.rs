@@ -54,16 +54,21 @@ fn magic(input: &[u8]) -> Compression {
 pub fn select(opts: &Options, input: Option<&[u8]>, compressed_cap: u64) -> Result<Compression, Error> {
     use Compression::Plain;
     let mut codec = opts.compression;
-    if opts.auto && opts.writing() && codec == Plain {
-        if let Some(path) = &opts.archive { codec = suffix(path); }
-    }
-    if opts.operation != Some(Operation::Create) {
-        let source = input.ok_or(Error::Missing)?;
-        let detected = magic(source);
-        if opts.writing() && (codec != Plain || detected != Plain) {
-            return Err(Error::Usage(COMPRESSED));
+    if opts.operation == Some(Operation::Create) {
+        if opts.auto && codec == Plain {
+            if let Some(path) = &opts.archive { codec = suffix(path); }
         }
-        if codec == Plain { codec = detected; }
+    } else if opts.writing() {
+        // Changes always scan raw tar records, even under a compressed suffix.
+        if codec != Plain { return Err(Error::Usage(COMPRESSED)); }
+        input.ok_or(Error::Missing)?;
+    } else {
+        let source = input.ok_or(Error::Missing)?;
+        // Only explicit gzip forces its decoder over recognised magic.
+        if codec != Compression::Gzip {
+            let detected = magic(source);
+            if detected != Plain { codec = detected; }
+        }
         if codec != Plain && source.len() as u64 > compressed_cap {
             return Err(Error::CompressedLimit);
         }
@@ -187,7 +192,6 @@ impl Splice {
             Some(Operation::Append) => false,
             _ => return Err(INVALID),
         };
-        // A compressed change is rejected before any decode or size check.
         select(opts, old.as_deref(), 0)?;
         let old = old.ok_or(Error::Missing)?;
         let budget = added.budget();
@@ -385,7 +389,7 @@ mod tests {
                 || select(&opts, Some(&gz), cap - 1) != Err(Error::CompressedLimit)
             { return Err("decode preflight"); }
             if path == "t.gz" {
-                for change in [b"-rzf".as_slice(), b"-uf"] {
+                for change in [b"-rzf".as_slice(), b"-uzf"] {
                     let reject = options(&b, change, b"t.gz")?;
                     if select(&reject, Some(&gz), cap) != Err(Error::Usage(
                         "tar: Cannot append/update compressed archives - decompress first\n",
@@ -400,6 +404,57 @@ mod tests {
             if out != *plain || observe(&out, opts.stdout)?.as_slice() != want {
                 return Err("read after creation or refusal");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changes_ignore_suffix_and_scan_unflagged_compressed_bytes_as_tar() -> Check {
+        let b = budget()?;
+        let plain = || archive(&b, &[(b"x", b"X")]);
+        let add = || archive(&b, &[(b"y", b"Y")]);
+        for flag in ["-raf", "-uaf"] {
+            let opts = options(&b, flag.as_bytes(), b"t.gz")?;
+            let state = Splice::new(&opts, Some(plain()?), add()?, CAPS).map_err(|_| "auto")?;
+            let out = run(state).map_err(|_| "splice")?;
+            if observe(&out, false)?.as_slice() != b"x\ny\n" { return Err("suffix"); }
+        }
+        for flag in ["-rf", "-uf"] {
+            let opts = options(&b, flag.as_bytes(), b"t")?;
+            for prefix in [b"\x1f\x8b".as_slice(), b"BZh9"] {
+                let mut input = bytes_in(prefix, &b).map_err(|_| "magic")?;
+                input.try_resize(wire::BLOCK, 0).map_err(|_| "block")?;
+                let state = Splice::new(&opts, Some(input), add()?, CAPS).map_err(|_| "raw")?;
+                if run(state).err() != Some(INVALID) { return Err("format"); }
+            }
+        }
+        for flag in ["-rzf", "-ujf", "-rJf"] {
+            let opts = options(&b, flag.as_bytes(), b"t")?;
+            for input in [Some(plain()?), None] {
+                if !matches!(Splice::new(&opts, input, add()?, CAPS), Err(Error::Usage(COMPRESSED))) {
+                    return Err("explicit change");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn read_magic_overrides_all_but_explicit_gzip() -> Check {
+        use Compression::*;
+        let b = budget()?;
+        for (flag, bytes, codec) in [
+            ("-tjf", b"\x1f\x8b".as_slice(), Gzip),
+            ("-tJf", b"\x1f\x8b", Gzip),
+            ("-xJf", b"BZh9", Bzip2),
+            ("-tzf", b"BZh9", Gzip),
+            ("-tjf", b"plain", Bzip2),
+            ("-tzf", b"plain", Gzip),
+        ] {
+            let opts = options(&b, flag.as_bytes(), b"t")?;
+            if select(&opts, Some(bytes), 16) != Ok(codec)
+                || select(&opts, Some(bytes), 1) != Err(Error::CompressedLimit)
+            { return Err("read precedence"); }
         }
         Ok(())
     }
