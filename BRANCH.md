@@ -9,9 +9,9 @@ immediate writes through the sandbox VFS, and the `maxFileDescriptors` output-ta
 ## Scope / Guardrails
 - Scope limited to slice S6 of `spec/lots/L14a.md` (row S6: groups `04c`, `05d`, `31c`, `42d`,
   `44–50`, `51b`, `52`, `53a`, `54`, `70`) and the sections it cites (§9 limits, group tables).
-- Branch work in worktree `tmp/fix-200` (commits in `tmp/lane-clone`); no AI/agent attribution.
+- Branch work in worktree `tmp/fix-200` (commits in `tmp/lane-clone`).
 - Zero Python. All new text in English.
-- Stop line: core gzip at most +2,100 B over `feat/l14a-s5`; `size-budget.json` is never edited.
+- Report core gzip against the PR base. Leave budget changes to the conductor.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -27,6 +27,7 @@ immediate writes through the sandbox VFS, and the `maxFileDescriptors` output-ta
   - `.github/workflows/**`
   - `.githooks/**`
   - `LICENSE`
+  - `.track/**`
   - `size-budget.json`
   - `tools/size-gate.mjs`
 - **Conditional Paths (declared `BR14a6-EXn` exceptions below)**:
@@ -76,3 +77,12 @@ immediate writes through the sandbox VFS, and the `maxFileDescriptors` output-ta
   call sites in all phases and fuel-sliced execution with nested side effects.
 - Measure the shipped core against both the reviewed head and origin/main. Report
   remaining divergences and any budget decision to the conductor.
+
+## Round 4 — PR #200
+- Keep the L14a S6 path boundaries above. Limit implementation changes to the AWK evaluator.
+- B1. Bound cleanup by the local arrays' entries. Check work with a large unrelated
+  array, nested aliases, deletion, reused slots and suspended calls.
+- B2. Separate redirected print records from stdout accounting. Check both file modes,
+  default records, field lists, separators and the existing formatter limits.
+- Verify release tests in both feature configurations, the full build, S6 regressions,
+  parity and size rules against origin/main. Report outstanding differences.
