@@ -27,6 +27,7 @@ impl KeyText {
             quote: 0, escape: false, space: false, comment: false }
     }
 
+    #[inline(never)]
     fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>) -> Read<Option<TextId>> {
         let end = self.at.saturating_add(BYTE_CHUNK);
         while self.at < end {
@@ -254,6 +255,7 @@ impl YamlReader {
         Ok(())
     }
 
+    #[inline(never)]
     fn line(&mut self, rest: &[u8], doc: &mut Doc<'_>) -> Read<bool> {
         let indent = self.at.saturating_sub(self.line);
         let end = indent == 0 && separated(rest, b"...");
@@ -304,6 +306,7 @@ impl YamlReader {
     }
 
     // Skip comments only between tokens. A plain scalar owns unseparated '#'.
+    #[inline(never)]
     fn skip(&mut self, input: &[u8], mut gap: Gap) -> Option<Gap> {
         for _ in 0..BYTE_CHUNK {
             match input.get(self.at) {
@@ -333,6 +336,7 @@ impl YamlReader {
         None
     }
 
+    #[inline(never)]
     fn key(&mut self, value: Value, colon: bool, doc: &mut Doc<'_>) -> Read<()> {
         // A property on the key line belongs to the scalar. An anchor on
         // the preceding line belongs to the collection opened below.
@@ -402,6 +406,7 @@ impl YamlReader {
         } else { Phase::Parsed(node) };
     }
 
+    #[inline(never)]
     fn layout(&mut self, node: Node, mut pos: usize, mut leading: bool, input: &[u8], doc: &mut Doc<'_>) -> Read<()> {
         let indent = self.frames.last().ok_or(MemError::Overflow)?.indent;
         for _ in 0..BYTE_CHUNK {
@@ -439,6 +444,7 @@ impl YamlReader {
         Ok(())
     }
 
+    #[inline(never)]
     fn parsed(&mut self, node: Node, input: &[u8], doc: &mut Doc<'_>) -> Read<()> {
         let flow = self.frames.last().is_some_and(|f| f.flow);
         for _ in 0..BYTE_CHUNK {
@@ -482,6 +488,7 @@ impl YamlReader {
         Ok(())
     }
 
+    #[inline(never)]
     fn name(&mut self, input: &[u8], alias: bool, mut units: u64, doc: &mut Doc<'_>) -> Read<()> {
         let limit = self.at.saturating_add(BYTE_CHUNK);
         while self.at < limit {
@@ -513,6 +520,7 @@ impl YamlReader {
     // Y2 returns a bare Value. In documents with references we need each
     // edge for Y8's expanded weight, so keep the brackets on our own stack
     // and let Y2 decode each scalar. Other documents go straight to Flow.
+    #[inline(never)]
     fn probe(&mut self, input: &[u8], doc: &mut Doc<'_>) -> Read<()> {
         let end = self.at.saturating_add(BYTE_CHUNK).min(input.len());
         let chunk = input.get(self.at..end).ok_or(MemError::Overflow)?;
@@ -532,6 +540,7 @@ impl YamlReader {
 
     // A tag may precede an anchored collection. Keep such brackets visible
     // to the frame stack and leave scalar tag resolution to Y2.
+    #[inline(never)]
     fn tag(&mut self, input: &[u8], mut space: bool, doc: &Doc<'_>) {
         for _ in 0..BYTE_CHUNK {
             let next = input.get(self.at);
@@ -556,6 +565,7 @@ impl YamlReader {
         self.phase = Phase::Tag(space);
     }
 
+    #[inline(never)]
     fn delimit(&mut self, input: &[u8], doc: &Doc<'_>) {
         for _ in 0..BYTE_CHUNK {
             match input.get(self.at) {
@@ -569,6 +579,7 @@ impl YamlReader {
         }
     }
 
+    #[inline(never)]
     fn punctuation(&mut self, b: Option<u8>, gap: Gap, doc: &mut Doc<'_>) -> Read<bool> {
         let top = self.frames.last().ok_or(MemError::Overflow)?;
         let list = top.list();
@@ -592,6 +603,7 @@ impl YamlReader {
         Ok(true)
     }
 
+    #[inline(never)]
     fn gap(&mut self, input: &[u8], gap: Gap, doc: &mut Doc<'_>) -> Read<()> {
         let Some(gap) = self.skip(input, gap) else { return Ok(()) };
         // Only an implicit block colon starts a compact value. Keep its first
@@ -659,6 +671,7 @@ impl YamlReader {
         Ok(())
     }
 
+    #[inline(never)]
     fn header(&mut self, input: &[u8], end: usize, doc: &mut Doc<'_>) -> Read<()> {
         for _ in 0..BYTE_CHUNK {
             match input.get(self.at) {
@@ -688,8 +701,32 @@ impl YamlReader {
         Ok(())
     }
 
+    #[inline(never)]
+    fn block(&mut self, input: &[u8], doc: &mut Doc<'_>, tick: impl FnMut() -> bool) -> Read<()> {
+        let Phase::Block(ref mut block) = self.phase else { return Err(MemError::Overflow.into()) };
+        if let Some((at, bytes, units)) = block.poll(input, doc.meter, tick)? {
+            doc.meter.charge(bytes.len() as u64 * 2)?;
+            let id = doc.values.try_text(bytes, units)?;
+            if self.frames.last().is_some_and(|f| f.explicit && !f.pending) {
+                self.key(Value::Text(id), false, doc)?;
+                if matches!(self.phase, Phase::Error(..)) { return Ok(()); }
+            } else { self.attach(Node::new(Value::Text(id)), doc)?; }
+            self.line = at;
+            self.at = at;
+            self.phase = Phase::Gap(Gap::Line);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn flow(token: &mut Flow, input: &[u8], end: usize, doc: &mut Doc<'_>,
+        tick: impl FnMut() -> bool) -> Read<Option<(Value, usize)>> {
+        token.poll(input.get(..end).ok_or(MemError::Overflow)?, doc, tick)
+    }
+
     /// Poll against the same input and invocation arena. One fuel tick admits
     /// one cursor step, even when the delegate checks fuel before starting.
+    #[inline(never)]
     pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
         mut should_yield: impl FnMut() -> bool) -> Read<Option<Value>> {
         for _ in 0..BYTE_CHUNK {
@@ -714,24 +751,11 @@ impl YamlReader {
                     }
                 }
                 Phase::Header(end) => self.header(input, end, doc)?,
-                Phase::Block(ref mut block) => {
-                    if let Some((at, bytes, units)) = block.poll(input, doc.meter, tick)? {
-                        doc.meter.charge(bytes.len() as u64 * 2)?;
-                        let id = doc.values.try_text(bytes, units)?;
-                        if self.frames.last().is_some_and(|f| f.explicit && !f.pending) {
-                            self.key(Value::Text(id), false, doc)?;
-                            if matches!(self.phase, Phase::Error(..)) { continue; }
-                        } else { self.attach(Node::new(Value::Text(id)), doc)?; }
-                        self.line = at;
-                        self.at = at;
-                        self.phase = Phase::Gap(Gap::Line);
-                    }
-                }
+                Phase::Block(_) => self.block(input, doc, tick)?,
                 Phase::Tag(space) => self.tag(input, space, doc),
                 Phase::Delimit => self.delimit(input, doc),
                 Phase::Token(ref mut token, end) => {
-                    let src = input.get(..end).ok_or(MemError::Overflow)?;
-                    if let Some((value, at)) = token.poll(src, doc, tick)? {
+                    if let Some((value, at)) = Self::flow(token, input, end, doc, tick)? {
                         self.at = at;
                         self.complete(Node::new(value));
                     }
