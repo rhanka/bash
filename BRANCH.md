@@ -32,6 +32,10 @@ Preserve the recorded duplicate diagnostic and leave format activation to X6.
 - No scope exceptions requested.
 
 ## Plan / Todo (lot-based)
-- [ ] Measure the base and import the pinned case and snapshot.
-- [ ] Bind names, tables and table arrays with metered and resumable traversal.
-- [ ] Validate fixture bytes, limits, both kernel test modes and paired build sizes.
+- [x] Measure the base and import the pinned case and snapshot.
+- [x] Bind names, tables and table arrays with metered and resumable traversal.
+- [x] Validate fixture bytes, limits, both kernel test modes and paired build sizes.
+
+## Round 1 review
+- [ ] Match the multiline key diagnostic for both quote styles and verify the opening caret.
+- [ ] Recheck both release suites, shell fixtures and size limits against the PR base.
