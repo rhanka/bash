@@ -221,6 +221,13 @@ impl Tar {
                         self.stage = Stage::Help(0);
                     }
                     Ok(Parsed::Ready) => {
+                        if self.opts.stdio() {
+                            match self.opts.operation {
+                                Some(Operation::Append) => return Err(Error::Usage("tar: Cannot append to stdin/stdout\n")),
+                                Some(Operation::Update) => return Err(Error::Usage("tar: Cannot update stdin/stdout\n")),
+                                _ => {}
+                            }
+                        }
                         if !self.opts.stdio() && ctx.cwd().len().saturating_add(self.path().len()) > NAME_MAX {
                             return Err(Code::Invalid.into());
                         }

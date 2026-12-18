@@ -161,3 +161,13 @@ test("tar validates names and entry types before stripping or writing", async ()
     assert.equal(await bash.fs.readFile("/f"), "old");
   }
 });
+
+test("tar refuses stdio changes before reading even a valid archive", async () => {
+  const bash = shell({ "/x": "X" });
+  ok(await bash.exec("tar -cf t x"));
+  for (const [op, verb] of [["r", "append to"], ["u", "update"]]) {
+    const r = await bash.exec(`tar -${op}f - x < t > out`);
+    assert.deepEqual([r.exitCode, r.stderr, r.stdout], [2, `tar: Cannot ${verb} stdin/stdout\n`, ""]);
+    assert.equal((await bash.fs.readFileBuffer("/out")).length, 0);
+  }
+});
