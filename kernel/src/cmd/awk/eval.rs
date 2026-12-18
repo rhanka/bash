@@ -1512,8 +1512,13 @@ const SYNTH_AID: u32 = 0x4000_0000;
 #[inline(never)]
 fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u16, base: usize) -> ERes<Val> {
     let depth = st.st.depth;
-    if u64::from(depth) >= st.st.limits.max_depth {
-        return Err(st.set_fail(recursion_limit(st.budget, st.st.limits.max_depth)));
+    // Expression evaluation still nests a native frame for each user call.
+    // Reserve stack for the heavier printf path and typed error unwinding
+    // even if the host raises maxCallDepth above the shipped profiles.
+    const STACK_CALL_LIMIT: u64 = 256;
+    let limit = st.st.limits.max_depth.min(STACK_CALL_LIMIT);
+    if u64::from(depth) >= limit {
+        return Err(st.set_fail(recursion_limit(st.budget, limit)));
     }
     let synth0 = st.st.synth_next;
     let r = (|| -> Res<()> {
