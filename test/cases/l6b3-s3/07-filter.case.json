@@ -1,0 +1,1 @@
+{"id":"l6b3-s3/07-filter","title":"07 filter","env":{"TZ":"UTC"},"engine":{"commands":["ls"]},"steps":[{"replaceEnv":true,"script":"ls -1 /bin"},{"replaceEnv":true,"script":"alias"},{"replaceEnv":true,"script":"unalias x"},{"replaceEnv":true,"script":"history"},{"replaceEnv":true,"script":"true"},{"replaceEnv":true,"script":"false"},{"replaceEnv":true,"script":"help -s cd"}]}

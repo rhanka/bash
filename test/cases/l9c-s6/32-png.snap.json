@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/32-png",
+  "caseHash": "0a31a0b0d8ce070472da7b177b020de4d924313d97f52aa7329dd27ee8b22d68",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "animation: APNG image data\nanimationBad: UTF-8 Unicode text, with CRLF line terminators\napple: PNG image data\nappleBad: UTF-8 Unicode text, with CRLF line terminators\nappleZero: PNG image data\ndata.html: PNG image data\ninvalid: UTF-8 Unicode text, with CRLF line terminators\nlarge: PNG image data\nnegative: UTF-8 Unicode text, with CRLF line terminators\nother: UTF-8 Unicode text, with CRLF line terminators\nshort: UTF-8 Unicode text, with CRLF line terminators\nvalid: PNG image data\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "animation: image/apng\nanimationBad: text/plain; charset=utf-8\napple: image/png\nappleBad: text/plain; charset=utf-8\nappleZero: image/png\ndata.html: image/png\ninvalid: text/plain; charset=utf-8\nlarge: image/png\nnegative: text/plain; charset=utf-8\nother: text/plain; charset=utf-8\nshort: text/plain; charset=utf-8\nvalid: image/png\n"
+    }
+  ]
+}

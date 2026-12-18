@@ -142,6 +142,7 @@ pub struct Projection {
 }
 
 impl Projection {
+    #[inline(never)]
     pub fn poll<'a>(&mut self, ctx: &mut CmdCtx<'_>, input: &'a [u8], spans: &'a [Span])
         -> Result<Next<'a>, Fail>
     {
