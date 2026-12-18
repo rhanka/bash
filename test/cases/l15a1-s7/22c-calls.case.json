@@ -1,0 +1,70 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s7/22c-calls",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): x; def g(y): f(y); g(42)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): x; 4 as $x | f($x)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): x; f(1)(2)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f: 1; f()()'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def $f: 1; $f'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f($x): x; f(1)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): x; -f(3)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try @nosuch(1;2) catch .'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): x; f(1 | .+2)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): x; f((def g(y): y; g(5)))'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f: .; def f(x): f+x; 3 | f(1)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): x; try f(error(3)) catch .'",
+      "stdin": "[1,2]"
+    }
+  ],
+  "title": "Nested calls, parameter scope and syntax"
+}

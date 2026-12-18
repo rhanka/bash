@@ -1352,6 +1352,16 @@ impl Vfs {
         self.insert(&mut inner, &p, Content::Link(stored), 0o777, 0)
     }
 
+    /// Default setup only needs mkdir. Keep the full operation dispatcher off
+    /// this path unless a mounted volume needs routing and link accounting.
+    pub(crate) fn layout_dir(&self, path: &[u8]) -> Result<Ok_, Code> {
+        if self.vmounts.borrow().is_empty() {
+            self.mkdir(path, true, 0o755)
+        } else {
+            self.op(Op::Mkdir { path, recursive: true, mode: Some(0o755) })
+        }
+    }
+
     /// Literal path. An existing parent entry of any kind suffices; `recursive` supplies missing ones.
     fn mkdir(&self, path: &[u8], recursive: bool, mode: u32) -> Result<Ok_, Code> {
         let p = self.local_path(path)?;

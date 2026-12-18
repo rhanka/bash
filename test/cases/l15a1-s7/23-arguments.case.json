@@ -1,0 +1,70 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s7/23-arguments",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): [x,.+1|x]; f(.+10)'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f($x): $x; f(2)'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): 1; f(error(\"unused\"))'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as $x | def f: $x; 2 as $x | f'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x;y): [x,y,x]; f((1,2);(3,4))'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x;y): y; f(error(\"first\");error(\"second\"))'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): [x,x]; f(empty)'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): def g: x; 42 | g; f(.)'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): x; def g(x): f(x); g(7)'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): [x,x]; f(1,error(\"late\"))'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): x; def x: 4; f(x)'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x;x): x; f(1;2)'",
+      "stdin": "5"
+    }
+  ],
+  "title": "Eager streams, lexical function scope and caller variables"
+}

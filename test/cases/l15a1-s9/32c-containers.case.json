@@ -1,0 +1,14 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/32c-containers","title":"Query paths and containers",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'setpath([0];1)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"a\",\"b\"];1)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"i\",\"b\"];1)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"i\",2];1)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"b\",2];1)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"a\",6];8)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"a\",1,\"b\"];1)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"i\"];empty)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"b\",\"c\"];.a)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([null];8)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"a\",\"0\"];8)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"}
+ ]}

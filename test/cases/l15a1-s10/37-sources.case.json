@@ -1,0 +1,71 @@
+{
+  "id": "l15a1-s10/37-sources",
+  "title": "Acquisition order and stdin reuse",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/one": "1",
+    "/two": "2",
+    "/dir/x": "3",
+    "/bad": "[}"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq . two one",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq - . two - one",
+      "stdin": "4"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq - -",
+      "stdin": "4"
+    },
+    {
+      "replaceEnv": true,
+      "script": "ln -s one link; jq . link",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq . one missing",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq . dir",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq . ''",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq '(' missing",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq '(' bad",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq . one bad",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq . bad gone",
+      "stdin": ""
+    }
+  ]
+}

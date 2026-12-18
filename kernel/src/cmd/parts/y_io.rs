@@ -186,6 +186,16 @@ pub(crate) struct JsonReader {
     diagnostic: Option<Diagnostic>,
 }
 
+// Only syntax errors and raw controls need the JSON location scan.
+fn json_item(next: Result<Next<Value>, QueryFail>, control: bool) -> Result<Option<Value>, QueryFail> {
+    match next {
+        Ok(Next::Item(value)) if !control => Ok(Some(value)),
+        Ok(Next::End) => Ok(Some(Value::Null)),
+        Err(QueryFail::Parse(_)) | Ok(Next::Item(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 impl JsonReader {
     pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
         mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>, QueryFail> {
@@ -215,11 +225,8 @@ impl JsonReader {
         if self.diagnostic.is_none() {
             if should_yield() { return Ok(None); }
             let mut reader = Reader::new(src, JsonMode::Single, doc.values.budget())?;
-            match reader.next(doc.values, doc.meter) {
-                Ok(Next::Item(value)) if !self.control => return Ok(Some(value)),
-                Ok(Next::End) => return Ok(Some(Value::Null)),
-                Err(e @ (QueryFail::Fail(_) | QueryFail::Raise(..))) => return Err(e),
-                Err(QueryFail::Parse(_)) | Ok(Next::Item(_)) => {}
+            if let Some(value) = json_item(reader.next(doc.values, doc.meter), self.control)? {
+                return Ok(Some(value));
             }
             self.diagnostic = Some(Diagnostic { close: KBytes::new_in(doc.values.budget()),
                 want: Want::Item, loc: Location::default() });
@@ -255,17 +262,8 @@ impl Location {
     }
 
     fn error(&self, doc: &Doc<'_>, message: &[u8]) -> QueryFail {
-        json::build(doc.values.budget(), |p| {
-            p.bytes(message)?;
-            if !message.ends_with(b"JSON") { p.bytes(b" in JSON")?; }
-            p.bytes(b" at position ")?;
-            p.number(self.units)?;
-            p.bytes(b" (line ")?;
-            p.number(self.line + 1)?;
-            p.bytes(b" column ")?;
-            p.number(self.units - self.line_start + 1)?;
-            p.bytes(b")")
-        })
+        let column = self.units - self.line_start + 1;
+        json::message_at(doc.values.budget(), message, (self.units, self.line + 1, column))
     }
 }
 
@@ -287,7 +285,7 @@ impl Diagnostic {
         let loc = &mut self.loc;
         let rest = src.get(loc.at..).unwrap_or_default();
         let byte = rest.first().copied();
-        let eof = || json::build(doc.values.budget(), |p| p.bytes(b"Unexpected end of JSON input"));
+        let eof = || json::message(doc.values.budget(), &[b"Unexpected end of JSON input"]);
         if let String(key) = self.want {
             match byte {
                 None => return Err(loc.error(doc, b"Unterminated string")),
@@ -396,12 +394,21 @@ impl Diagnostic {
 
 // V8 quotes short inputs whole. Long inputs show ten UTF-16 units on either
 // side of the failure. A cut through an astral scalar leaves one surrogate.
-fn surrogate(p: &mut json::Parts, unit: u32) -> crate::mem::MemResult<()> {
-    p.bytes(&[0xed, 0x80 | ((unit >> 6) & 63) as u8, 0x80 | (unit & 63) as u8])
-}
-
 fn invalid_token(src: &[u8], at: usize, doc: &Doc<'_>) -> QueryFail {
-    let short = src.len() <= 60 && support::utf8::utf16_len(src) <= 20;
+    let budget = doc.values.budget();
+    let suffix = b" is not valid JSON";
+    if matches!(src, b"NaN" | b"Infinity" | b"undefined" | b"[object Object]") {
+        return json::message(budget, &[b"\"", src, b"\"", suffix]);
+    }
+    let (cp, n) = crate::cmd::jq_core::value::scalar(src, at);
+    let unit;
+    let token = if cp >= 0x10000 {
+        unit = json::surrogate(0xd800 + ((cp - 0x10000) >> 10));
+        unit.as_slice()
+    } else { src.get(at..at + n).unwrap_or_default() };
+    if src.len() <= 60 && support::utf8::utf16_len(src) <= 20 {
+        return json::message(budget, &[b"Unexpected token '", token, b"', ", b"\"", src, b"\"", suffix]);
+    }
     let (mut start, mut left, mut low) = (at, 10, None);
     while start > 0 && left > 0 {
         let end = start;
@@ -426,26 +433,13 @@ fn invalid_token(src: &[u8], at: usize, doc: &Doc<'_>) -> QueryFail {
         end += n;
         right -= if n == 4 { 2 } else { 1 };
     }
-    json::build(doc.values.budget(), |p| {
-        if !matches!(src, b"NaN" | b"Infinity" | b"undefined" | b"[object Object]") {
-            p.bytes(b"Unexpected token '")?;
-            let (cp, n) = crate::cmd::jq_core::value::scalar(src, at);
-            if cp >= 0x10000 { surrogate(p, 0xd800 + ((cp - 0x10000) >> 10))?; }
-            else { p.bytes(src.get(at..at + n).unwrap_or_default())?; }
-            p.bytes(b"', ")?;
-        }
-        if short { p.bytes(b"\"")?; p.bytes(src)?; p.bytes(b"\"")?; }
-        else {
-            if left == 0 { p.bytes(b"...")?; }
-            p.bytes(b"\"")?;
-            if let Some(unit) = low { surrogate(p, unit)?; }
-            p.bytes(src.get(start..end).unwrap_or_default())?;
-            if let Some(unit) = high { surrogate(p, unit)?; }
-            p.bytes(b"\"")?;
-            if end < src.len() { p.bytes(b"...")?; }
-        }
-        p.bytes(b" is not valid JSON")
-    })
+    json::message(budget, &[
+        b"Unexpected token '", token, b"', ", if left == 0 { b"..." } else { b"" }, b"\"",
+        low.map(json::surrogate).as_slice().as_flattened(),
+        src.get(start..end).unwrap_or_default(),
+        high.map(json::surrogate).as_slice().as_flattened(),
+        b"\"", if end < src.len() { b"..." } else { b"" }, suffix,
+    ])
 }
 
 pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value, QueryFail> {
@@ -605,6 +599,15 @@ mod tests {
             let Err(QueryFail::Parse(msg)) = read(src, &mut doc) else { return Err("invalid JSON".into()) };
             if msg.as_slice() != detail.as_bytes() { return Err(String::from_utf8_lossy(&msg).into_owned()); }
         }
+        // UTF-16 diagnostic boundaries can split either end of an astral scalar.
+        for (src, detail) in [
+            ("😀", b"Unexpected token '\xed\xa0\xbd', \"\xf0\x9f\x98\x80\" is not valid JSON".as_slice()),
+            ("x12345678😀abcdefghij", b"Unexpected token 'x', \"x12345678\xed\xa0\xbd\"... is not valid JSON"),
+            ("[\"😀1234567\",xabcdefghij]", b"Unexpected token 'x', ...\"\xed\xb8\x801234567\",xabcdefghi\"... is not valid JSON"),
+        ] {
+            let Err(QueryFail::Parse(msg)) = read(src.as_bytes(), &mut doc) else { return Err("invalid token".into()) };
+            chk(msg.as_slice() == detail, "split surrogate")?;
+        }
         let Value::Object(id) = read(br#"{"x":"ok"}"#, &mut doc).map_err(|_| "object")?
             else { return Err("object root".into()) };
         let key = values.try_text(b"x", 1).map_err(|_| "key")?;
@@ -749,7 +752,17 @@ mod tests {
                     let mut values = Values::new_in(ctx.live_budget());
                     let mut csv = Csv::new(ctx.limits());
                     let mut doc = Doc { options: &opt, values: &mut values, meter: &mut self.meter, csv: &mut csv };
-                    read(input.document().unwrap_or_default(), &mut doc)?;
+                    let root = read(input.document().unwrap_or_default(), &mut doc)?;
+                    let program = crate::cmd::jq_core::parse(opt.filter, doc.values, doc.meter)?;
+                    let results = crate::cmd::jq_core::Eval::new(ctx.live_budget())
+                        .run(&program, program.root, root, doc.values, doc.meter)?;
+                    let write: super::super::y_format::Write = match opt.output {
+                        Format::Csv => super::super::y_csv_out::write,
+                        Format::Yaml => super::super::y_emit::write,
+                        Format::Toml => super::super::y_toml_out::write,
+                        _ => return Err(QueryFail::Fail(Fail::Input)),
+                    };
+                    for &value in results.as_slice() { write(value, &mut doc, &mut self.staged)?; }
                 }
                 if opt.filter == b".bad[" {
                     crate::cmd::jq_core::parse(opt.filter, &mut Values::new_in(ctx.live_budget()), &mut self.meter)?;
@@ -764,7 +777,10 @@ mod tests {
         fn resume(&mut self, ctx: &mut CmdCtx<'_>, reply: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
             match self.poll(ctx, reply) {
                 Err(QueryFail::Fail(fail)) => Err(fail),
-                Err(QueryFail::Parse(_) | QueryFail::Raise(..)) => Ok(CmdPoll::Done(5)),
+                Err(QueryFail::Parse(detail) | QueryFail::Raise(detail, _)) => {
+                    support::write_stderr_parts(ctx, &[b"yq: parse error: ", &detail, b"\n"])?;
+                    Ok(CmdPoll::Done(5))
+                }
                 Ok(p) => Ok(p),
             }
         }
@@ -780,6 +796,47 @@ mod tests {
         let mut data = Vec::new();
         f.drain_output(stderr, 65536, |s| data.extend_from_slice(s));
         data
+    }
+
+    #[test]
+    fn raised_reader_error_bypasses_json_diagnostics() -> TRes {
+        let f = fiber_with(0, &[], |_| Ok(()))?;
+        let detail = bytes_in(b"boom", f.live_budget()).map_err(|_| "detail")?;
+        let raised = QueryFail::Raise(detail, Value::Bool(false));
+        chk(matches!(json_item(Err(raised), true), Err(QueryFail::Raise(msg, Value::Bool(false)))
+            if msg.as_slice() == b"boom"), "raised payload and diagnostic")
+    }
+
+    #[test]
+    fn absent_results_and_raised_diagnostics() -> TRes {
+        use super::super::y_emit::tests::{field, steps, text};
+        let mut cases = Vec::new();
+        {
+            let f = fiber_with(0, &[], |_| Ok(()))?;
+            let mut v = Values::new_in(f.live_budget());
+            let mut m = Meter::new(Caps::of_limits(&f.shell.lim), f.live_budget());
+            let inputs = steps(include_bytes!("../../../../test/cases/fix-297b/adapters.case.json"), &mut v, &mut m)?;
+            let snaps = steps(include_bytes!("../../../../test/cases/fix-297b/adapters.snap.json"), &mut v, &mut m)?;
+            chk(!inputs.is_empty() && inputs.len() == snaps.len(), "steps")?;
+            for (input, snap) in inputs.into_iter().zip(snaps) {
+                cases.push((text(input, b"script", &mut v)?, text(input, b"stdin", &mut v)?,
+                    text(snap, b"stdout", &mut v)?, text(snap, b"stderr", &mut v)?,
+                    field(snap, b"exitCode", &mut v)?));
+            }
+        }
+        for (script, stdin, stdout, stderr, code) in cases {
+            let line = std::str::from_utf8(&script).map_err(|_| "script")?;
+            let (flags, quoted) = line.split_once('\'').ok_or("filter")?;
+            let mut words: Vec<_> = flags.split_whitespace().skip(1).map(str::as_bytes).collect();
+            words.push(quoted.strip_suffix('\'').ok_or("quote")?.as_bytes());
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            f.stdin.try_append(&stdin).map_err(|_| "stdin")?;
+            let frame = Probe::new(&f, &words, Some(&stdin), b"")?;
+            let exit = run_frame(&mut f, frame, 1)?.0;
+            chk(code == Value::Num(exit as f64) && drain(&mut f, false) == stdout
+                && drain(&mut f, true) == stderr, line)?;
+        }
+        Ok(())
     }
 
     #[test]

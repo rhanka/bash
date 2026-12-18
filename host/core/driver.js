@@ -164,11 +164,7 @@ export function* execLoop(B, script, o) {
         // Extension scope loads only on a host-backed cwd lookup (never on the
         // cold path). A static relative `import()` keeps the specifier G2-clean.
         const { ext } = yield { promise: loadExt() };
-        const resolved = yield* ext.serveExtension(x, async (scope) => {
-          const fs = scope.wrap(B.userFs, ext.FS_METHODS);
-          if (fs.realpath) return fs.realpath(cwd);
-          if (fs.stat && candidate !== cwd && await fs.stat(candidate)) return candidate;
-        }, undefined);
+        const resolved = yield* ext.resolveHostCwd(x, cwd, candidate);
         reason = resolved.cancel;
         const path = resolved.outcome;
         if (typeof path === "string" && path.startsWith("/") &&

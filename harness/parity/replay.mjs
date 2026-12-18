@@ -34,7 +34,7 @@ function ownMap(o) {
  *                    reason?: string, message?: string}>}
  */
 export async function evaluateCase({ adapter, entry, snapshotsDir, exclusions: rawExclusions }) {
-  const exclusions = rawExclusions.cases instanceof Map ? rawExclusions : resolveExclusions(rawExclusions);
+  const exclusions = rawExclusions?.cases instanceof Map ? rawExclusions : resolveExclusions(rawExclusions);
   const { id, obj } = entry;
   const base = { id, lot: entry.lot ?? id.split("/")[0], tags: obj.tags ?? [] };
   const exclReason = exclusions.cases.get(id) ?? (obj.divergence ? exclusions.divergences.get(obj.divergence) : undefined);

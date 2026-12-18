@@ -1,0 +1,44 @@
+{
+  "case": "l15b1-s3/06-anchors",
+  "caseHash": "9f6a699f18d433930db3d1cda3a5511f6c84f178ca9231e720988d2b6dc4f28d",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[\"one\",\"two\"],\"b\":[\"one\",\"two\"]}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":{\"x\":2},\"b\":{\"<<\":{\"x\":2},\"y\":3}}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unresolved alias (the anchor must be set before the alias): missing\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"key\":\"42\"}\n"
+    }
+  ]
+}
