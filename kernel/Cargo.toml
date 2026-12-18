@@ -11,6 +11,8 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = []
 test-commands = []
+# Private SZ-BC2 build, never enabled by the package.
+bc2 = []
 # Exports plain integer functions that run allocator workloads inside the wasm module (lot L1a-2 tests).
 mem-test-exports = []
 # Lot SZ-BC (spec/lots/SZ-BC.md §4.2): the sh2 interpreter and its cumulative stages, off by default.
