@@ -74,3 +74,93 @@ impl Eval {
         Ok(())
     }
 }
+
+impl Eval {
+    pub(in super::super) fn extract(&mut self, first: Option<u32>, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let node = |id: usize| prog.nodes.as_slice().get(id).copied();
+        let at = self.current.j;
+        match phase {
+            0 => {
+                self.current.cur = self.current.input;
+                self.current.j = first.unwrap_or(0) as usize;
+                self.current.lists.try_push(KVec::new_in(&self.budget))?;
+                self.phase(BRANCH);
+            }
+            BRANCH => {
+                self.current.start = -1.0;
+                self.current.mark = at;
+                self.current.out = NONE as usize;
+                match node(at) {
+                    Some(Node::Comma { left, right }) => {
+                        self.queue_branch(right, meter)?;
+                        self.current.j = left as usize;
+                    }
+                    Some(Node::Pipe { left, .. }) => {
+                        self.current.j = left as usize;
+                        self.phase(PREFIX);
+                    }
+                    Some(Node::Iterate { .. }) => {
+                        self.current.start = 0.0;
+                        self.phase(PRODUCE);
+                    }
+                    _ => self.phase(SUFFIX),
+                }
+            }
+            PREFIX | SUFFIX => {
+                let selector = match node(at) {
+                    Some(Node::Field { base, name }) => Some((base, Value::Text(name))),
+                    Some(Node::Index { base, index }) => match node(index as usize) {
+                        Some(Node::Literal(v @ (Value::Num(_) | Value::Text(_)))) => Some((base, v)),
+                        _ => None,
+                    },
+                    Some(Node::Pipe { left, right }) if phase == PREFIX => {
+                        self.current.out = left as usize;
+                        self.current.j = right as usize;
+                        return Ok(());
+                    }
+                    Some(Node::Identity) => {
+                        if self.current.out != NONE as usize {
+                            self.current.j = self.current.out;
+                            self.current.out = NONE as usize;
+                        } else {
+                            self.phase(if phase == PREFIX { EXTEND } else { PRODUCE });
+                        }
+                        return Ok(());
+                    }
+                    _ => None,
+                };
+                if let Some((base, key)) = selector {
+                    self.selector(Some(key), base, meter)?;
+                    self.phase(phase);
+                } else {
+                    // Evaluate the entire unsupported branch once for errors.
+                    self.current.path.clear();
+                    self.phase(FALLBACK - 1);
+                    return self.spawn(self.current.mark as u32, self.current.cur);
+                }
+            }
+            EXTEND => {
+                if let Some(key) = self.current.path.pop().and_then(|s| s.key) {
+                    self.current.cur = get(values, self.current.cur, key);
+                    self.current.lists.as_mut_slice().first_mut().ok_or(Overflow)?.try_push(key)?;
+                } else {
+                    let Some(Node::Pipe { right, .. }) = node(self.current.mark) else {
+                        return Err(Overflow.into());
+                    };
+                    self.current.j = right as usize;
+                    self.phase(BRANCH);
+                }
+            }
+            FALLBACK => {
+                meter.over(self.last_len() as u64, meter.caps.elements,
+                    b"query result element", false, "maxQueryElements")?;
+                self.phase(if self.last_len() == 0 { NEXT } else { PRODUCE });
+                self.cut(1);
+            }
+            _ => return self.path_result(values, meter),
+        }
+        Ok(())
+    }
+}
