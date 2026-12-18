@@ -10,9 +10,9 @@ forced post-order walk, the node-style `ENOENT`/`ENOTEMPTY` diagnostics and the
 result accounting. Registering the new `cmd:flag:find:*` coverage ids. Seam:
 delete after formatted print. Estimated 850 lines; stop line 0.75 KiB gzip core.
 
-Round 2 of PR #217 starts at `cdae9887e5`. Limit this follow-up to
-`kernel/src/cmd/find.rs`, S9 cases 40 and 42 and their snapshots, and
-`BRANCH.md`. Leave the S10 execution work to its own lane.
+Round 3 of PR #217 starts at `76104a6249d`. Only `kernel/src/cmd/find.rs`,
+`test/parity/l9a2-s9.test.mjs` and `BRANCH.md` are in scope for this fix.
+Keep the S10 execution work and the existing oracle snapshots unchanged.
 
 ## Scope / Guardrails
 - Scope limited to the allowed paths below; extend S7/S8, do not duplicate them.
@@ -101,3 +101,9 @@ Round 2 of PR #217 starts at `cdae9887e5`. Limit this follow-up to
 - [x] Both release suites passed (1,466 and 1,512). The full build and 142 Node tests passed, including 88 replay steps. R1 48, R4 3,593, R6 21 and R10 230 are unchanged.
 - [ ] N4 follow-up. Of 360 additional probes, 358 matched. A nonempty first root and missing second root reverse two diagnostics for an allowed deletion. Controls without negation show the same ordering.
 - [ ] **Owner review of the S9 stop line**. The core is 774,785 B gzip, up 409 B from the incoming PR and 4,670 B from main. This exceeds the 768 B slice threshold by 3,902 B. No budget changes.
+
+### Lot 6 — Round 3
+
+- [ ] B1. Meter directives, literals, padding and other per-entry actions. Resume inside long formats.
+- [ ] Pin work exhaustion, deadline, cancellation and effect ordering across yields.
+- [ ] Run both release suites, the full build, focused Node tests and size checks against main and the incoming PR.
