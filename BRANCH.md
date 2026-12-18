@@ -57,7 +57,9 @@ pipe input, including nested script capture and separate per-command cursors.
   group and script inputs retain their offsets. Preserve the distinction through redirection
   setup, forwarding and restoration. A timeout reads an explicit descriptor once and lends
   the buffered contents to the timed command. Preserve the group cursor when a command
-  reads directly through the same descriptor. Shell read advances both offsets.
+  reads directly through the same descriptor. In a group, shell read advances both offsets.
+  A function redirect or script has a local cursor. Mapfile takes the remaining group
+  input without charging fd 3. The row limit affects only the rows it stores.
   Revert the descriptor and AWK changes together to roll back.
 - **BR14a-EX5**. Extend EX3 to the stage and substitution save points in `kernel/src/fiber/vm.rs`
   and `kernel/src/fiber/subst.rs`. A pipeline or command substitution shares the surrounding
@@ -66,8 +68,8 @@ pipe input, including nested script capture and separate per-command cursors.
   Revert the cursor changes together to restore the previous scope behavior.
 
 ## Plan / Todo (lot-based)
-- [ ] Replay the group, loop and function regressions and cross four readers with eight contexts.
-- [ ] Measure the core against the merged S6 base on main and verify the complete Node suite.
+- [x] Replay the group, loop and function regressions and cross four readers with eight contexts.
+- [x] Measure the core against the merged S6 base on main and verify the complete Node suite.
 - [x] Merge current S6 and main. Preserve the S7 scope and one S6 recursion exclusion.
 - [x] Return borrowed input on every suspension and exit. Consume explicit descriptor reads.
 - [x] Replay timeout, abort, error, normal completion and single-unit fuel cases.
@@ -75,12 +77,13 @@ pipe input, including nested script capture and separate per-command cursors.
 
 ## Validation
 
-- All 33 S7 snapshots were confirmed. The 31 replay cases passed at default fuel and
-  fuel 1, including the 48 new steps. Cases 63 and 63b retain their direct limit tests.
-- The complete parity suite passed 2,221 tests with 278 existing skips. All 39 direct L14a
-  tests passed. Both release kernel suites passed (1,526 and 1,572, one ignored each).
-- The final core measured 891,108 bytes with gzip -9, up 3,327 over S6 and 9,048 over main.
-  The size judge measured 890,462 bytes. R1 was 49, R6 was 20, R10 was 264 and R4 stayed at 3,593.
-- Two exploratory mixed redirects differ when persistent fd 0 competes with a file or
-  pipeline feeding a group. The kernel selects the group input and the oracle selects
-  persistent fd 0 for AWK. The S7 exclusions are unchanged.
+- Confirmed all 39 S7 snapshots against just-bash 3.6.0. Strict replay passed 36 cases
+  and 333 steps. The 121 new matching steps also passed with fuel 1. Cases 63 and 63b
+  retain their typed-limit tests. V108 pins the 17 competing input differences in case 95
+  and compares the remaining fields directly. No shared cursor regression is excluded.
+- Both release kernel suites passed with 1,526 and 1,572 successes and one ignored each.
+  Full parity passed 2,228 tests with 279 skips. The complete Node run passed 3,645 tests
+  with 281 skips, nine pending and no failures.
+- Against main at 196be87a73, the core grew by 3,156 bytes to 891,068 with gzip -9.
+  The size judge measured 890,616 bytes, up 3,238 within the 3,328-byte allowance.
+  R1 was 49, R6 was 20, R10 was 264 and R4 stayed at 3,593.
