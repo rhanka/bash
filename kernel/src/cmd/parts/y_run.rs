@@ -94,3 +94,48 @@ impl Run {
     /// With -e, one truthy result anywhere in the stream suffices.
     pub(crate) fn status(&self) -> i32 { self.status }
 }
+
+use crate::cmd::jq_core::Meter;
+use crate::fiber::{Fail, BYTE_CHUNK};
+use crate::mem::KBytes;
+
+/// QueryFail holds unprefixed details from the filter or a document adapter.
+/// Keep the owned detail intact for the frame's stderr write, including any
+/// trailing LF in a YAML excerpt. Terminal failures bypass text classification.
+pub(crate) struct Diagnostic {
+    detail: KBytes,
+    at: usize,
+}
+
+impl Diagnostic {
+    pub(crate) fn new(error: QueryFail) -> Result<Self, Fail> {
+        let detail = match error {
+            QueryFail::Fail(fail) => return Err(fail),
+            QueryFail::Parse(text) | QueryFail::Raise(text, _) => text,
+        };
+        Ok(Self { detail, at: 0 })
+    }
+
+    /// Raised text can also contain the unknown-function marker. Check a
+    /// bounded set of start positions with lookahead across chunk boundaries.
+    pub(crate) fn poll(&mut self, meter: &mut Meter, mut should_yield: impl FnMut() -> bool)
+        -> Result<Option<(i32, [&[u8]; 3])>, QueryFail>
+    {
+        if should_yield() { return Ok(None); }
+        const UNKNOWN: &[u8] = b"Unknown function";
+        let bytes = self.detail.as_slice();
+        let rest = bytes.get(self.at..).unwrap_or_default();
+        let scan = rest.get(..BYTE_CHUNK + UNKNOWN.len() - 1).unwrap_or(rest);
+        meter.charge(scan.len() as u64)?;
+        let (status, prefix): (i32, &[u8]) = if scan.windows(UNKNOWN.len()).any(|w| w == UNKNOWN) {
+            (3, b"yq: error: ")
+        } else if scan.len() == rest.len() {
+            (5, b"yq: parse error: ")
+        } else {
+            self.at += BYTE_CHUNK;
+            return Ok(None);
+        };
+        meter.output(bytes.len() as u64 + prefix.len() as u64 + 1)?;
+        Ok(Some((status, [prefix, bytes, b"\n"])))
+    }
+}
