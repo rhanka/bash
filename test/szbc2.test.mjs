@@ -257,3 +257,76 @@ if (candidate) test("SZ-BC2 S1b polls native commands with long and short stdin 
     }
   }
 });
+
+if (candidate) test("SZ-BC2 S2a-1 review rows and differential fuzz agree or return unsupported", () => {
+  const exec = (mod, script, fuel = fuels.at(-1)) => {
+    const { fiber, vfs } = spawn(mod, script);
+    let calls = 0, step = fiber.run(fuel);
+    for (let i = 0; i < 20000 && step.tag !== "done"; i++) {
+      if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
+      calls++;
+      step = fiber.resume(step.val.epoch, { tag: "command-exit", val: 0 });
+    }
+    assert.equal(step.tag, "done");
+    const r = {
+      exit: step.val.exitCode, status: step.val.status, calls, dirty: vfs.takeDirty().length,
+      out: dec(fiber.takeStdout(65536)), err: dec(fiber.takeStderr(65536)),
+    };
+    fiber[Symbol.dispose]?.();
+    vfs[Symbol.dispose]?.();
+    return r;
+  };
+  const checkDiff = (script, fuel) => {
+    const old = exec(shipped, script, fuel);
+    const cur = exec(candidate, script, fuel);
+    if (cur.err === "sh2: unsupported\n") {
+      assert.equal(cur.exit, 2, script);
+      assert.equal(cur.status, "completed", script);
+      assert.equal(cur.out, "", script);
+      assert.equal(cur.calls, 0, script);
+      assert.equal(cur.dirty, 0, script);
+      return { old, cur, unsup: true };
+    }
+    assert.deepEqual(cur, old, script);
+    return { old, cur, unsup: false };
+  };
+  for (const script of [
+    "f() { echo a; }; f", "foo() { echo a; }; foo",
+    "cat <<EOF\n it's\nEOF", "echo a\ncat <<EOF\n'\nEOF",
+    "{> { do", "]] && $x\n time time \tdo", "foo=(a b)", "echo $'a\\''",
+  ]) {
+    for (const fuel of [1n, fuels.at(-1)]) {
+      const { old, unsup } = checkDiff(script, fuel);
+      assert.notEqual(old.exit, 2, script);
+      assert.equal(unsup, true, script);
+    }
+  }
+  for (const script of [
+    "echo `x", "echo $(echo", "echo $((1", "echo <(x", "echo ${abc",
+    "if true; then echo a", "for i in a; do echo $i", "for", "foo ( )",
+    "<<<\"`` `", "echo a\u3000# it's\n echo b", "echo a )", "echo a ;; echo b",
+    "|| echo a", "& echo a", "echo a; ; 'x", "echo a; ; echo b",
+    "echo " + "${a:-".repeat(201),
+    "echo " + "a ".repeat(100000), "echo a\n".repeat(33334), "echo a; ".repeat(10001),
+  ]) {
+    const { old } = checkDiff(script);
+    assert.equal(old.exit, 2, script);
+  }
+  const toks = [
+    "echo", "cat", "foo", "a", "'hi'", "''", "'", "-n", "a=1", ";", ";;", "\n",
+    "|", "||", "&", "&&", "(", ")", "{", "}", "[[", "]]", "<", ">",
+    "f() { echo a; }", "<<EOF\n it's\nEOF", "<<<\"`", "`x", "$(x", "$((1", "${a", "<(x", "\"x",
+    "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done",
+    "case", "in", "esac", "function", "time", "coproc", "!", "# cmt", "\u3000", "\\\n",
+  ];
+  let seed = 0x52a1c0de;
+  const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < 600; i++) {
+    let s = "";
+    for (let j = 0, n = 1 + Math.floor(rng() * 7); j < n; j++) {
+      if (j) s += rng() < 0.7 ? " " : (rng() < 0.5 ? "\n" : "");
+      s += toks[Math.floor(rng() * toks.length)];
+    }
+    checkDiff(s, i < 60 ? 1n : fuels.at(-1));
+  }
+});
