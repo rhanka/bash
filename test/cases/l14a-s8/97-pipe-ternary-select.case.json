@@ -1,0 +1,121 @@
+{
+  "id": "l14a-s8/97-pipe-ternary-select",
+  "title": "A ternary after cmd | getline selects on the getline result and never runs an unselected arm",
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/f": "l1\nl2\n"
+  },
+  "capture": {
+    "fs": true
+  },
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print (1 ? 0 : \"true\" | getline v ? \"a\" : \"echo ran > side\" | getline w) }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { if (1 ? 0 : \"true\" | getline v ? 1 : \"echo ran > side\" | getline w) print \"T\"; else print \"F\" }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print (1 ? \"first\" : \"echo x\" | getline y ? y : \"dflt\") }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print (1 ? \"keep\" : \"true\" | getline v ? \"a\" : \"echo ran > side2\" | getline w) }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { u = \"alice\"; name = u != \"\" ? u : \"echo bob\" | getline w ? w : \"unknown\"; print \"[\" name \"]\" }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { u = \"\"; name = u != \"\" ? u : \"echo bob\" | getline w ? w : \"unknown\"; print \"[\" name \"]\" }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { cached = \"hit\"; v = cached ? cached : \"echo touch > ran; echo computed\" | getline r ? r : \"none\"; print \"[\" v \"]\" }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? \"A\" : \"echo z > side\" | getline y ? \"B\" : \"C\"; print x }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { r = 0 ? 1 : \"echo a\" | getline v ? \"y\" : \"n\"; print r }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print (1 ? NR : \"echo a b\" | getline ? \"echo q; exit 3\" | getline : \"cat f\" | getline); print $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { user = \"echo alice\" | getline u ? u : \"unknown\"; print \"[\" user \"]\" }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { user = \"true\" | getline u ? u : \"unknown\"; print \"[\" user \"]\" }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { ok = \"echo x\" | getline ? \"got \" $0 : \"none\"; print ok }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk '{ v = \"echo hi\" | getline w ? w : \"-\"; print NR, v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? 0 : \"true\" | getline v ? \"a\" : \"echo ran > side\" | getline w; print \"[\" x \"]\" }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'function rd(c,  v) { return c | getline v ? v : \"EOF\" } BEGIN { print rd(\"echo a\"), rd(\"echo a\"), rd(\"true\") }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { if (\"echo a\" | getline v ? 1 : 0) print \"T\", v; else print \"F\" }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { while (\"echo a\" | getline v ? n++ < 2 : 0) print \"L\", v; print \"end\" }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print (\"echo a\" | getline v ? \"y\" : \"n\") }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? \"echo t\" | getline v ? \"yes\" : \"no\" : \"else\"; print x, v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { \"echo x\" | getline v ? n = 1 : n = 2; print n, v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { r = \"cat f\" | getline line > 0; print r, line }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { ok = \"cat f\" | getline line && line == \"l1\"; print ok, line }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : y = \"echo s\" | getline v; print x, y, v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : \"echo w3\" | getline + 1; print x, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { r = \"cat f\" | getline line ? \"y\" : \"n\"; print r, line }'",
+      "stdin": "row\n"
+    }
+  ]
+}
