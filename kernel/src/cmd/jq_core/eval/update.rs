@@ -35,7 +35,7 @@ impl Step {
             _ => return Ok(false),
         };
         if let Some(Value::Num(n)) = self.key {
-            let error = |s: &[u8]| build(values.budget(), |p| p.bytes(s));
+            let error = |s: &[u8]| message(values.budget(), &[s]);
             if n.is_nan() { return Err(error(b"Cannot set array element at NaN index")) }
             if !n.is_finite() { return Err(error(b"array index must be finite")) }
             let n = crate::num::f64_trunc(n);

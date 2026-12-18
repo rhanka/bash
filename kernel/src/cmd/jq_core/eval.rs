@@ -1,7 +1,7 @@
 //! Query evaluation (L15a-1 §5.4): one continuation stack over the node arena. A selector materialises
 //! the child streams it needs in its own frame, so no filter or value depth reaches the Rust stack and
 //! every result stays a value ID of the one pool.
-use super::json::build;
+use super::json::message;
 use super::query::{Node, Op, Program, NONE};
 use super::render::{Style, Writer};
 use super::value::{scalar, text_cmp, ArrayId, ObjectId, TextId, Value, Values};
@@ -440,13 +440,7 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Cannot index ")?;
-            p.bytes(kind(base))?;
-            p.bytes(b" with string ")?;
-            p.bytes(shown.as_slice())
-        })
+        message(values.budget(), &[b"Cannot index ", kind(base), b" with string ", shown.as_slice()])
     }
 
     /// `BASE[START:END]` on arrays and text (§5.4): unit offsets, clamping and the scalar failure.
@@ -510,14 +504,7 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Cannot slice ")?;
-            p.bytes(kind(base))?;
-            p.bytes(b" (")?;
-            p.bytes(shown.as_slice())?;
-            p.bytes(b")")
-        })
+        message(values.budget(), &[b"Cannot slice ", kind(base), b" (", shown.as_slice(), b")"])
     }
 
     /// `string ("a") cannot be negated` (§5.4): a sign refuses a string operand and no other kind.
@@ -526,12 +513,7 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        build(values.budget(), |p| {
-            p.bytes(kind(value))?;
-            p.bytes(b" (")?;
-            p.bytes(shown.as_slice())?;
-            p.bytes(b") cannot be negated")
-        })
+        message(values.budget(), &[kind(value), b" (", shown.as_slice(), b") cannot be negated"])
     }
 
     /// The compact rendering of a value, through the one writer, into a diagnostic part.
@@ -631,14 +613,7 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Cannot use ")?;
-            p.bytes(kind(key))?;
-            p.bytes(b" (")?;
-            p.bytes(shown.as_slice())?;
-            p.bytes(b") as object key")
-        })
+        message(values.budget(), &[b"Cannot use ", kind(key), b" (", shown.as_slice(), b") as object key"])
     }
 
     /// One interpolation contribution: raw string content or compact JSON for the other kinds (§5.3).
@@ -885,11 +860,7 @@ impl Eval {
 
     /// `Unknown function: <name>` (§5.5): a call the library does not carry.
     fn unknown(&self, name: TextId, values: &Values) -> QueryFail {
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Unknown function: ")?;
-            p.bytes(values.text(name))
-        })
+        message(values.budget(), &[b"Unknown function: ", values.text(name)])
     }
 
     /// The failure a raised value reports: the text its diagnostic spells, which is a text's own bytes
@@ -1155,16 +1126,10 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        build(values.budget(), |p| {
-            p.bytes(kind(left))?;
-            p.bytes(b" (")?;
-            p.bytes(a.as_slice())?;
-            p.bytes(b") and ")?;
-            p.bytes(kind(right))?;
-            p.bytes(b" (")?;
-            p.bytes(b.as_slice())?;
-            p.bytes(b") cannot be subtracted")
-        })
+        message(values.budget(), &[
+            kind(left), b" (", a.as_slice(), b") and ", kind(right), b" (", b.as_slice(),
+            b") cannot be subtracted",
+        ])
     }
 
     /// `*`: numbers multiply, text repeats by a truncated count, objects merge all the way down.
@@ -1291,10 +1256,7 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        build(values.budget(), |p| {
-            p.bytes(b"invalid string repetition count: ")?;
-            p.bytes(shown.as_slice())
-        })
+        message(values.budget(), &[b"invalid string repetition count: ", shown.as_slice()])
     }
 
     /// `number (1) and number (0) cannot be divided [ (remainder)] because the divisor is zero` (§5.4).
@@ -1307,17 +1269,10 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        build(values.budget(), |p| {
-            p.bytes(b"number (")?;
-            p.bytes(a.as_slice())?;
-            p.bytes(b") and number (")?;
-            p.bytes(b.as_slice())?;
-            p.bytes(b") cannot be divided")?;
-            if remainder {
-                p.bytes(b" (remainder)")?;
-            }
-            p.bytes(b" because the divisor is zero")
-        })
+        message(values.budget(), &[
+            b"number (", a.as_slice(), b") and number (", b.as_slice(), b") cannot be divided",
+            if remainder { b" (remainder)" } else { b"" }, b" because the divisor is zero",
+        ])
     }
 
     /// A number as a diagnostic spells it: the compact rendering, or the name a nonfinite one takes.
@@ -1471,7 +1426,7 @@ impl Eval {
             self.phase(3);
         }
         match self.current.cur {
-            Value::Object(_) => return Err(build(values.budget(), |p| p.bytes(b"Cannot convert object to primitive value"))),
+            Value::Object(_) => return Err(message(values.budget(), &[b"Cannot convert object to primitive value"])),
             Value::Array(id) => {
                 meter.depth(self.key_arrays.len() as u64 + 1)?;
                 self.key_arrays.try_push((id, 0))?;
@@ -2097,10 +2052,7 @@ impl Eval {
                 Node::Break(name) => {
                     meter.string((values.units(name) as u64).saturating_add(6))?;
                     meter.charge(values.text(name).len() as u64)?;
-                    return Err(build(values.budget(), |p| {
-                        p.bytes(b"break ")?;
-                        p.bytes(values.text(name))
-                    }));
+                    return Err(message(values.budget(), &[b"break ", values.text(name)]));
                 }
                 Node::Label { body, .. } => {
                     if phase == 0 {

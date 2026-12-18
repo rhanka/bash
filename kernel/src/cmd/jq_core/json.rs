@@ -8,6 +8,16 @@ use super::{Meter, Next, QueryFail};
 use crate::fiber::Fail;
 use crate::mem::{Budget, KBytes, KVec, MemError, MemResult};
 
+/// Keep individual growth requests in source order so allocation failures stay reproducible.
+#[inline(never)]
+pub(super) fn message(budget: &Budget, parts: &[&[u8]]) -> QueryFail {
+    let mut out = KBytes::new_in(budget);
+    for part in parts {
+        if let Err(e) = out.try_extend_from_slice(part) { return QueryFail::from(e) }
+    }
+    QueryFail::Parse(out)
+}
+
 /// Builds a diagnostic from fixed parts and decimal numbers; no `core::fmt` in the core.
 pub(crate) struct Parts {
     out: KBytes,
