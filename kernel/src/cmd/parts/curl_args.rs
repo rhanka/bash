@@ -149,6 +149,7 @@ impl Options {
 
 impl Scanner {
     /// Advance by one flag or operand. Never scan a whole bundle or copy an argument.
+    #[inline(never)]
     fn step(&mut self, opts: &mut Options, cap: u64) -> Result<Step, Fail> {
         if let Some((loc, n)) = self.redirects { return self.scan_redirects(opts, loc, n); }
         let i = self.word;
@@ -316,6 +317,7 @@ impl Scanner {
         Ok(self.offset == arg.len())
     }
 
+    #[inline(never)]
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options) -> Result<Scan, Fail> {
         while !ctx.should_yield() {
             ctx.charge_work(1)?;
