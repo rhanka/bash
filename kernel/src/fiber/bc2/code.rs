@@ -271,3 +271,6 @@ impl Check {
         self.join(i.next, out)
     }
 }
+
+#[cfg(test)]
+mod tests;
