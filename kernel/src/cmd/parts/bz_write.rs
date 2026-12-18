@@ -51,6 +51,7 @@ impl Ranks {
         Ok(())
     }
 
+    #[inline(never)]
     fn poll(&mut self, fuel: &mut u64) -> Result<bool> {
         while *fuel != 0 {
             *fuel -= 1;
@@ -101,6 +102,7 @@ struct Groups {
 }
 
 impl Groups {
+    #[inline(never)]
     fn start(bits: &mut BitWriter, ranks: Ranks, primary: usize, crc: u32) -> Result<Self> {
         bits.put(0x3141_5926, 32)?;
         bits.put(0x5359, 16)?;
@@ -123,6 +125,7 @@ impl Groups {
         })
     }
 
+    #[inline(never)]
     fn poll(&mut self, bits: &mut BitWriter, fuel: &mut u64) -> Result<bool> {
         while *fuel != 0 {
             *fuel -= 1;
@@ -195,6 +198,7 @@ impl Encoder {
 
     /// Charge spent fuel on every path and check should_yield between polls.
     /// Drop on cancellation. Errors are terminal and cannot expose a prefix.
+    #[inline(never)]
     pub(crate) fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool> {
         if input.len() != self.len || matches!(self.stage, Stage::Failed) {
             self.stage = Stage::Failed;

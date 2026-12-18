@@ -1,0 +1,40 @@
+{
+  "id": "l15b1-s7/17-front-slurp",
+  "title": "Front matter is one YAML root regardless of slurp or input format",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/md": "---\nt: 1\n---\nbody\n",
+    "/post.json": "---\nt: 1\n---\nbody\n"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -f -s -o json -c . md"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -sf -o json -c .",
+      "stdin": "---\n[1, 2]\n---\nbody\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq --slurp --front-matter -o json -c .",
+      "stdin": "---\n\n---\nbody\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -fs -p json -o json -c .",
+      "stdin": "---\nt: 1\n---\nbody\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -f .t post.json"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -ifs '.t = 2' md"
+    }
+  ]
+}

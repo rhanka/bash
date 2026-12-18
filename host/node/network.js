@@ -1,6 +1,8 @@
 import { latin1FromBytes, utf8 } from "../core/bytes.js";
 import { RedirectNotAllowedError, ResponseTooLargeError, TooManyRedirectsError } from "../core/net-errors.js";
-import { decide } from "../core/net-policy.js";
+import { exchange } from "./net-request.js";
+import { resolveTarget } from "./net-address.js";
+import { decide, validate } from "../core/net-policy.js";
 
 // Always start from caller fields, never the previous hop's transformed list.
 function applyHeaders(fields, rules) {
@@ -59,11 +61,9 @@ async function follow(policy, req, signal, deadline, lookup, remaining) {
       // and body metadata, including on a later return to the first origin.
       headers = headers.filter(h => /^(accept(-encoding|-language)?|user-agent|content-(type|language|encoding))$/i.test(h.name));
     }
-    const { resolveTarget } = await import("./net-address.js");
     timeLeft();
     const target = await resolveTarget(current, policy.denyPrivateRanges, lookup);
     timeLeft();
-    const { exchange } = await import("./net-request.js");
     const outgoing = applyHeaders(headers, rule.transform);
     const reply = await exchange(target, {
       url: current.href, method, headers: outgoing, body, timeoutMs: timeLeft(),
@@ -91,7 +91,8 @@ async function follow(policy, req, signal, deadline, lookup, remaining) {
 /** One deadline includes imports and DNS. A late resolver cannot start an exchange.
  * Reject with explicit WIT detail only for public policy and transport failures. */
 export async function request(policy, req, signal, lookup) {
-  const ms = Math.min(policy.timeoutMs, req.timeoutMs ?? policy.timeoutMs);
+  const timeout = req.timeoutMs ?? policy.timeoutMs;
+  const ms = Math.min(policy.timeoutMs, timeout || 30000);
   const cap = Math.min(policy.maxResponseSize, Number(req.maxResponseBytes ?? policy.maxResponseSize));
   const deadline = performance.now() + ms;
   const controller = new AbortController();
@@ -121,4 +122,9 @@ export async function request(policy, req, signal, lookup) {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
   }
+}
+
+export function networkHandler(config) {
+  const policy = validate(config);
+  return (req, signal) => request(policy, req, signal);
 }

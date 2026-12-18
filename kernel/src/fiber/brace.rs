@@ -42,6 +42,7 @@ fn clone_parts(src: &KVec<WordPart>, extra: usize, b: &Budget) -> MemResult<KVec
 
 /// Expands all unquoted `WordPart::BraceExpand` nodes in `word` iteratively (zero Rust recursion),
 /// preserving non-brace `WordPart`s unevaluated so side effects (`$((++i))`) run once per branch.
+#[inline(never)]
 pub(crate) fn expand_brace_word(
     ast: &Ast,
     word: WordId,

@@ -1,0 +1,33 @@
+{
+  "id": "l15b1-s7/16-null-inplace",
+  "title": "Null input validates the in-place operand but leaves files untouched",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/a.yml": "v: 1\n",
+    "/md": "---\nt: 1\n---\nbody\n"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -in . a.yml"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -i -n . missing.yml"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq --null-input --inplace -f -s -o json -c '42' md"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -ni . -"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -i -n ."
+    }
+  ]
+}

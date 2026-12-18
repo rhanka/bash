@@ -1,0 +1,18 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/31b-fallback","title":"Query paths and fallback",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.b | .c.x)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[1] | .x)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[1])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .x | .y)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path((.b).c)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.b?.c)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[.i].d)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(empty)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(error(\"x\"))'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a,.a[.i],.b)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[true])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.[null])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[0].x)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[] | .x)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"}
+ ]}

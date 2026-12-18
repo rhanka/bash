@@ -1,0 +1,70 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s7/24d-scopes",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce 1+2 as $x (0; $x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] (0; .)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (0; .'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (0; .+$x) | .+1'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): reduce x as $v (0; .+$v); f(.[])'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '9 as $x | [(foreach .[] as $x ($x; .+$x; [$x,.])),$x]'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (0; reduce (1,2) as $y (.; .+$x*$y))'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '9 as $x | try (reduce .[] as $x (0; error($x))) catch [$x,.]'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (0; if $x==2 then empty else .+$x end; [.,$x])'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (0; .+$x), (foreach .[] as $x (0; .+$x))'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce (.[] | .+1) as $x (0; .+$x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (0; .+$x; .,$x)'",
+      "stdin": "[1,2,3]"
+    }
+  ],
+  "title": "Nested folds, shadowing and unwind boundaries"
+}
