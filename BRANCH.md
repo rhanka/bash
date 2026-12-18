@@ -1,18 +1,18 @@
 # Feature — L15a-1 S10 jq command
 
 ## Objective
-Register jq over S9 and run the query core with shell arguments and sandbox input.
-Follow L15a-1 §§4.3, 5.1–2, 6–9 on feat/l15a1-s10.
+Integrate the S9 path and Y adapter fixes and update the CLI branch to main.
+L15a-1 S10a on feat/l15a1-s10a.
 
 ## Scope / Guardrails
 - Work in tmp/plan-j10 and commit in its local clone with make commit and the message hook.
 - English text, zero Python, no new dependencies or attribution.
-- Split after CLI binding reads if the change exceeds 950 lines outside cases.
+- Preserve the approved stack through merges. Register jq only on S10.
 - Report registration against +32,000 raw and +11,300 gzip bytes. Leave budgets unchanged.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`, `kernel/src/cmd/jq.rs`, CLI integration under `kernel/src/cmd/jq_core/**`
+  - `BRANCH.md`, `kernel/src/cmd/jq.rs`, all jq production code under `kernel/src/cmd/jq_core/**`
   - `test/registry/jq.json`, `test/cases/l15a1-s10/**`
   - `test/parity/l15a1-s10.test.mjs`, `test/l15a1-s10.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
@@ -25,10 +25,9 @@ Follow L15a-1 §§4.3, 5.1–2, 6–9 on feat/l15a1-s10.
   - Record BR15a-EXn below with rationale, impact and rollback before any exception.
 
 ## Feedback Loop
-No S10 case directory exists in either reference. Record groups 34–41 via the oracle.
+Keep the main budget and existing recordings. Report registration size to the conductor.
 
 ## Plan / Todo (lot-based)
-- [ ] Compare main and S9, record missing groups and verify hashes.
-- [ ] Scan options and bindings, acquire input and stage results before flush.
-- [ ] Run both release suites, build, strict replay, registry and size checks.
-- [ ] Hand off the bundle and report for CI and review.
+- [ ] Merge the updated base and resolve conflicts in scope.
+- [ ] Check release library tests with both feature sets and build WASM.
+- [ ] Verify shell and parity tests and compare the shipped core with the base.
