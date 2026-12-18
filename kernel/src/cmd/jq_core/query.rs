@@ -161,17 +161,16 @@ enum Tok {
     Label,
     Break,
     As,
-    PatternAlt,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 44] = [
+        const NAMES: [&[u8]; 43] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
-            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"DESTRUCT_ALT",
+            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -381,11 +380,6 @@ impl<'a> Lexer<'a> {
                     // A lone `=` is an update and a lone `!` an operator of a later slice (§5.7).
                     _ => Tok::Op,
                 }
-            }
-            b'?' if self.peek_at(1) == Some(b'/') && self.peek_at(2) == Some(b'/') => {
-                self.step();
-                self.step();
-                Tok::PatternAlt
             }
             b'?' => Tok::Question,
             b'&' => Tok::Op,
@@ -1005,7 +999,8 @@ impl<'a> Parser<'a> {
         if f.open == Tok::As && cur != NONE {
             f.start = if f.start == NONE { cur } else { self.node(Node::Choice { left: f.start, right: cur })? };
             match self.cur.kind {
-                Tok::PatternAlt => {}
+                // Only a binding pairs these tokens. Keep '?' current for a malformed separator.
+                Tok::Question if self.lex.next(values, meter)?.kind == Tok::Alt => {}
                 Tok::Pipe => f.phase = 0,
                 _ => return Err(self.diagnostic(values, b"Expected '|' after variable binding", true)),
             }
