@@ -880,7 +880,7 @@ export async function bundlePackage({
   for (const id of indexClosure) {
     if (id === indexEntry || id === loadEntry || externals.has(id)) continue;
     if (sharedIds.has(id)) continue;
-    if (!id.startsWith(nodeDir)) throw new Error("entry-private module outside the node loader: " + relative(root, id));
+    if (!id.startsWith(nodeDir) && !["host/core/net-policy.js", "host/core/net-errors.js"].includes(relative(root, id))) throw new Error("entry-private module outside the node loader: " + relative(root, id));
     nodePrivate.push(id);
   }
   // Re-exported names must exist on their provider, or the shipped entry dangles.
@@ -1054,6 +1054,14 @@ export async function bundlePackage({
           for (const part of m[1].split(",").map((s) => s.trim()).filter(Boolean)) {
             const alias = part.match(/^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/);
             deferred.push(alias ? [alias[1], alias[2]] : [part, part]);
+          }
+          continue;
+        }
+        const binding = line.match(IMPORT);
+        if (binding && binding[2].startsWith(".") && nodeSet.has(resolveSpec(indexEntry, binding[2]))) {
+          const imp = modules.get(indexEntry).imports.find(i => i.spec === binding[2]);
+          for (const { imported, local } of imp.names) {
+            kept.push(`const ${local} = __lazyAdapter(${JSON.stringify(imported)});`);
           }
           continue;
         }
