@@ -12,6 +12,7 @@ const PRODUCE: u8 = 6;
 const MEMBER: u8 = 7;
 const NEXT: u8 = 8;
 const VISIT: u8 = 9;
+const TAIL: u8 = 10;
 
 impl Eval {
     pub(super) fn queue_branch(&mut self, node: u32, meter: &Meter) -> Result<(), QueryFail> {
@@ -120,9 +121,12 @@ impl Eval {
                         self.queue_branch(right, meter)?;
                         self.current.j = left as usize;
                     }
-                    Some(Node::Pipe { left, .. }) => {
-                        self.current.j = left as usize;
-                        self.phase(PREFIX);
+                    Some(Node::Pipe { left, right }) => {
+                        // A static tail joins the path without reading any values.
+                        // Other tails need the value produced by the left side.
+                        self.current.out = left as usize;
+                        self.current.j = right as usize;
+                        self.phase(TAIL);
                     }
                     Some(Node::Recurse) => {
                         self.current.start = 0.0;
@@ -135,14 +139,14 @@ impl Eval {
                     _ => self.phase(SUFFIX),
                 }
             }
-            PREFIX | SUFFIX => {
+            PREFIX | SUFFIX | TAIL => {
                 let selector = match node(at) {
                     Some(Node::Field { base, name }) => Some((base, Value::Text(name))),
                     Some(Node::Index { base, index }) => match node(index as usize) {
                         Some(Node::Literal(v @ (Value::Num(_) | Value::Text(_)))) => Some((base, v)),
                         _ => None,
                     },
-                    Some(Node::Pipe { left, right }) if phase == PREFIX => {
+                    Some(Node::Pipe { left, right }) => {
                         self.current.out = left as usize;
                         self.current.j = right as usize;
                         return Ok(());
@@ -151,6 +155,7 @@ impl Eval {
                         if self.current.out != NONE as usize {
                             self.current.j = self.current.out;
                             self.current.out = NONE as usize;
+                            if phase == TAIL { self.phase(SUFFIX) }
                         } else {
                             self.phase(if phase == PREFIX { EXTEND } else { PRODUCE });
                         }
@@ -160,7 +165,17 @@ impl Eval {
                 };
                 if let Some((base, key)) = selector {
                     self.selector(Some(key), base, meter)?;
+                    if phase == PREFIX {
+                        if let Some(Node::Field { name, .. }) = node(at) {
+                            self.current.path.as_mut_slice().last_mut().ok_or(Overflow)?.slot = Some(name);
+                        }
+                    }
                     self.phase(phase);
+                } else if phase == TAIL {
+                    self.current.path.clear();
+                    self.current.j = self.current.out;
+                    self.current.out = NONE as usize;
+                    self.phase(PREFIX);
                 } else {
                     // Evaluate the entire unsupported branch once for errors.
                     self.current.path.clear();
@@ -169,8 +184,12 @@ impl Eval {
                 }
             }
             EXTEND => {
-                if let Some(key) = self.current.path.pop().and_then(|s| s.key) {
-                    self.current.cur = get(values, self.current.cur, key);
+                if let Some(step) = self.current.path.pop() {
+                    let key = step.key.ok_or(Overflow)?;
+                    self.current.cur = match step.slot {
+                        Some(name) => self.field_of(values, self.current.cur, name, meter)?,
+                        None => get(values, self.current.cur, key),
+                    };
                     self.current.lists.as_mut_slice().first_mut().ok_or(Overflow)?.try_push(key)?;
                 } else {
                     let Some(Node::Pipe { right, .. }) = node(self.current.mark) else {
