@@ -1,0 +1,31 @@
+{
+  "case": "l6b3-s3/90-unalias-flags",
+  "caseHash": "e23060f072c7b740b0788c7a6527169469a64de2287c720f1da3d5aeb5262517",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:builtin:unalias",
+    "cmd:flag:unalias:-a",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:head:-c"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

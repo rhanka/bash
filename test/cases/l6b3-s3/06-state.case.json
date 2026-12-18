@@ -1,0 +1,1 @@
+{"id":"l6b3-s3/06-state","title":"06 state","env":{"TZ":"UTC"},"steps":[{"replaceEnv":true,"script":"alias a=foo; alias a; unalias a; alias a"},{"replaceEnv":true,"script":"history"},{"replaceEnv":true,"script":"/usr/bin/alias"},{"replaceEnv":true,"script":"/bin/history"},{"replaceEnv":true,"script":"unalias -a"},{"replaceEnv":true,"script":"type alias history unalias"}]}

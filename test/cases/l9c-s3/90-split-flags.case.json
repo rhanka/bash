@@ -1,0 +1,1 @@
+{"id":"l9c-s3/90-split-flags","title":"90 split flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"split -l -b -a -d -n --additional-suffix --help | head -c 0"}]}

@@ -1663,7 +1663,9 @@ impl<'a> Parser<'a> {
                     cur = if frame.base != NONE {
                         frame.base
                     } else if matches!(self.nodes.as_slice().get(folded as usize),
-                        Some(Node::Field { .. } | Node::Index { .. } | Node::Iterate { .. })) {
+                        Some(Node::Field { .. } | Node::Index { .. } | Node::Iterate { .. }
+                            | Node::Pipe { .. } | Node::Comma { .. } | Node::Recurse
+                            | Node::Identity | Node::Literal(_))) {
                         self.node(Node::Group(folded))?
                     } else {
                         folded

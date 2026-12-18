@@ -1,0 +1,81 @@
+{
+  "id": "l16a1-s5/94-recursion",
+  "title": "Absolute names for recursive children only",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/d/sub/bad.gz": "bad",
+    "/w/d/good.gz": {
+      "base64": "H4sIAAAAAAAAA0tMSgYAwkEkNQMAAAA="
+    },
+    "/w/src/a": "hello",
+    "/w/src/z/b": "abc"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "gunzip -rf w/d"
+    },
+    {
+      "replaceEnv": true,
+      "script": "cd w && gunzip -rf ./d/"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -rvk w/src"
+    },
+    {
+      "replaceEnv": true,
+      "script": "cd w && gzip -rtv src"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -rl w/src"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -rfv ./w/src/"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -rvk w/src/a"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -rf w/d/sub/bad.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -rv missing"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -rvk ./w/src"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -rl w/d"
+    },
+    {
+      "replaceEnv": true,
+      "script": "cd w && gunzip -rvfk /w/src"
+    },
+    {
+      "replaceEnv": true,
+      "script": "cd w/src && gunzip -rf ../d"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -rvk w/src/a.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -rvkS.z w/src/z"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -rvfkS.z w/src/z"
+    }
+  ]
+}

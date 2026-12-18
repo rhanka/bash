@@ -130,8 +130,8 @@ impl Fiber {
         if next_stage {
             let i = self.vm.pipes.len();
             self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-            self.fds.std[1] = FdEntry::Pipe(i);
-            if pipe_both { self.fds.std[2] = FdEntry::Pipe(i); }
+            self.fds.std[1] = FdEntry::Pipeline(i);
+            if pipe_both { self.fds.std[2] = FdEntry::Pipeline(i); }
         }
         Ok(())
     }

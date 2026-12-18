@@ -1,0 +1,140 @@
+{
+  "case": "l15b2-s2/90-mixed-content",
+  "caseHash": "c96547dd77e4188ad3d7f57176fa80ab91b812e692d4b92e47201cd1e8b54f5a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r>\ntext  <a>1</a>\n</r>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r>\n  <a>1</a>\nt  <b>2</b>\n</r>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r>\n  <s id=\"x\">\n&lt;&amp;&gt;    <a>1</a>\n    <a>2</a>\n  </s>\n</r>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r>t<+content2>u</+content2><a>1</a></r>\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r id=\"1\">\nt  <a>1</a>\n</r>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r>null</r>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r>\n  <+content/>\n  <a>1</a>\n</r>\n<r>\n  <a>1</a>\n  <+content/>\n</r>\n<r id=\"1\">\n  <+content/>\n</r>\n<r>\n  <+content/>\n</r>\n<r>null</r>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r>null</r>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "root<r>\n  <2>n</2>\nfalse  <a>1</a>\n</r>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r>\n0  <a>1</a>\n</r>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r>\n  <+content/>\n  <+content>1</+content>\n  <a>1</a>\n</r>\n<s x>\n  <+content>\n    <b>2</b>\n  </+content>\n</s>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<+content/>\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<r a=\"1\">false</r>\n\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: t.replace is not a function\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Cannot convert object to primitive value\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Cannot convert object to primitive value\n",
+      "stdout": ""
+    }
+  ]
+}

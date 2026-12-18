@@ -1,0 +1,166 @@
+{
+  "case": "l9c-s3/27-file-count",
+  "caseHash": "97e6c30ae10c39d51e1e321c31e92ec4a2e6a843a82d9fd9544952a474fdf3b6",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/p/aaa": {
+      "content": {
+        "base64": "YWI="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/aab": {
+      "content": {
+        "base64": "Y2Q="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/baa": {
+      "content": {
+        "base64": "YWJjZA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/okaa": {
+      "content": {
+        "base64": "YQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/okab": {
+      "content": {
+        "base64": "Yg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/okac": {
+      "content": {
+        "base64": "Yw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/okad": {
+      "content": {
+        "base64": "ZA=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: too many output files (100001), limit is 100000\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: too many output files (100001), limit is 100000\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: too many output files (100001), limit is 100000\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: too many output files (4294967296), limit is 100000\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: too many output files (9007199254740991), limit is 100000\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: miss: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: extra operand 'extra'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: too many output files (100001), limit is 100000\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

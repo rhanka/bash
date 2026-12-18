@@ -1,0 +1,32 @@
+{
+  "case": "l6b3-s2/90-help-flags",
+  "caseHash": "dd50317a2a77965f90902bafce00f300d963c317a0a0c3893ed1df6b1d6a1c0a",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:builtin:help",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:head:-c"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "bash: help: -d: invalid option\n",
+      "stdout": ""
+    }
+  ]
+}

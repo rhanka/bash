@@ -1,0 +1,16 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/33e-groups","title":"Grouped delete filters and chained pipe heads",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'del((.a|.b))'","stdin":"{\"a\":{\"b\":1,\"c\":2}}"},
+  {"replaceEnv":true,"script":"jq -c 'del((.a,.b))'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a|(.b|.))'","stdin":"{\"a\":{\"b\":1,\"c\":2}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a|(.b,.c))'","stdin":"{\"a\":{\"b\":1,\"c\":2}}"},
+  {"replaceEnv":true,"script":"jq -c 'del((.a|.b)|.)'","stdin":"{\"a\":{\"b\":1}}"},
+  {"replaceEnv":true,"script":"jq -c 'del((.a|error(\"stop\")))'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'del((.))'","stdin":"{\"a\":{\"b\":1,\"c\":2}}"},
+  {"replaceEnv":true,"script":"jq -c 'del((.).a)'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a.b | (.))'","stdin":"{\"a\":{\"b\":1}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a.b | (.x,.y))'","stdin":"{\"a\":{\"b\":1}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a.b | ..)'","stdin":"{\"a\":{\"b\":1}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(..)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'del((..))'","stdin":"{\"a\":[1,{\"b\":2}]}"}
+ ]}

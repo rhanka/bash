@@ -1,0 +1,99 @@
+{
+  "case": "l6b3-s3/92-unalias-help",
+  "caseHash": "f6a0cb314ac4be3f191d11d3bf814007f4bbbb3c06f0d65afa21adf985d9c5ab",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "unalias - remove alias definitions\n\nUsage: unalias name [name ...]\n\nOptions:\n  -a      remove all aliases\n      --help display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_ALIAS_x": "keep"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "unalias - remove alias definitions\n\nUsage: unalias name [name ...]\n\nOptions:\n  -a      remove all aliases\n      --help display this help and exit\nalias x='keep'\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_ALIAS_x": "keep"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "unalias - remove alias definitions\n\nUsage: unalias name [name ...]\n\nOptions:\n  -a      remove all aliases\n      --help display this help and exit\nalias x='keep'\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_ALIAS_x": "keep"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "unalias - remove alias definitions\n\nUsage: unalias name [name ...]\n\nOptions:\n  -a      remove all aliases\n      --help display this help and exit\nalias x='keep'\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_ALIAS_x": "keep"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "unalias - remove alias definitions\n\nUsage: unalias name [name ...]\n\nOptions:\n  -a      remove all aliases\n      --help display this help and exit\nalias x='keep'\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_ALIAS_x": "keep"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "unalias - remove alias definitions\n\nUsage: unalias name [name ...]\n\nOptions:\n  -a      remove all aliases\n      --help display this help and exit\nalias x='keep'\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "unalias: -h: not found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_ALIAS_x": "keep"
+      },
+      "exitCode": 0,
+      "stderr": "unalias: -a: not found\n",
+      "stdout": "alias x='keep'\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_ALIAS_x": "keep"
+      },
+      "exitCode": 0,
+      "stderr": "unalias: -aa: not found\n",
+      "stdout": "alias x='keep'\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

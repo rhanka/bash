@@ -1,0 +1,117 @@
+{
+  "id": "l16a1-s5/92-list",
+  "title": "List headers, input labels and operand order",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/a": "hello",
+    "/d/b.gz": {
+      "base64": "H4sIAAAAAAAAA0tMSgYAwkEkNQMAAAA="
+    },
+    "/file": {
+      "base64": "H4sIAAAAAAAAA0tMSgYAwkEkNQMAAAA="
+    },
+    "/bad.gz": "bad",
+    "/custom.Z": {
+      "base64": "H4sIAAAAAAAAA0tMSgYAwkEkNQMAAAA="
+    },
+    "/crc.gz": {
+      "base64": "H4sIAAAAAAAAA0tMSgYAw0EkNQMAAAA="
+    },
+    "/dup.gz": {
+      "base64": "H4sIAAAAAAAAA0tMSgYAwkEkNQMAAAAfiwgAAAAAAAADS0xKBgDCQSQ1AwAAAA=="
+    },
+    "/magic.gz": {
+      "base64": "H4s="
+    }
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "gzip -l a"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -l nope.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -l -",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -l",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "zcat -l bad.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -lq a"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -lq nope.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -c a | gzip -l"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -c a | gunzip -lv -"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -c a | zcat -l -"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -l a ./d/b.gz nope.gz file"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -lv /d/b.gz d/b.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -ltv d/b.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -ltd bad.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -l -Z"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -l d"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -l -S .Z d/b.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -l -S .Z custom.Z d/b.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -l crc.gz dup.gz magic.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -lc a 2>&1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -c a | gzip -l - d/b.gz"
+    }
+  ]
+}

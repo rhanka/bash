@@ -1,0 +1,52 @@
+{
+  "case": "l15b3-s3/05-csv-out",
+  "caseHash": "3bfdde8d31ac9736d133c65d440cc3fab85ce13338e3c6fffe63b65d5e92b783",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a,b\r\n\"a,b\",\"x\"\"y\"\r\n\"x\ny\",\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1,2\r\n3,\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a\r\n1\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unable to serialize unrecognized input\n",
+      "stdout": ""
+    }
+  ]
+}
