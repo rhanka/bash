@@ -254,3 +254,116 @@ The same 15 functions lead both builds, shown in named size order.
 | `step_conditional` | 9,236 | 8,433 |
 | `SliceFrame::resume` | 8,861 | 7,944 |
 | `cmd_tr::resume` | 8,249 | 7,438 |
+
+## Frozen raise ledger and B0 repayment
+
+B's `size-budget.json` is blob `42c351d0bcded61874646fff8e7d4b2304330ff3`.
+All 68 decisions are distinct, consumed and in `raiseHistory` order.
+Both arrays stay intact. For each leaf, C0 is the original cap, H sums
+consumed raises and G0 is the measured CI gzip size and new cap. Retire
+`min(H, C0 − cap)` from the last entry back on that leaf, carrying partial
+balances. The target C0 − H is a repayment threshold.
+
+| Leaf | Entries | C0 | H | G0 | Retired | Outstanding | C0 − H |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| core | 42 | 921,303 | 499,456 | 880,181 | 41,122 | 458,334 | 421,847 |
+| eager | 24 | 30,157 | 7,680 | 23,637 | 6,520 | 1,160 | 22,477 |
+| lazy | 2 | 10,042 | 512 | 9,585 | 457 | 55 | 9,530 |
+
+B0 retires 48,099 of 507,648 bytes. Outstanding debt is 459,549.
+File savings `G0 − current gzip` are zero on each leaf. Derived caps earn
+no credit. JS graph = eager + lazy = 33,222. Cold = eager + core = 903,818.
+Total = JS graph + core + 74,500 + 5,000 = 992,903. At full repayment
+these caps would be 32,007, 444,324 and 533,354. Raw caps remain unchanged.
+
+Reproduce from B0 with the original budget read from B and the current caps
+read from the checkout. The table follows the original array order.
+
+```sh
+git show d81c9bf5d32a09cb46e7d600703f6adaf8181ca9:size-budget.json > tmp/b0.json
+node - <<'NODE'
+const b = require('./tmp/b0.json'), now = require('./size-budget.json')
+const ids = b.raise.map(r => r.decision)
+if (new Set(ids).size !== ids.length || JSON.stringify(ids) !== JSON.stringify(b.raiseHistory))
+  throw Error('history mismatch')
+const left = b.nodes.map(({id,cap}) => [id,cap-now.nodes.find(n=>n.id===id).cap])
+const credit = Object.fromEntries(left)
+const rows = b.raise.slice().reverse().map(({decision,node,bytes}) => {
+  const paid = Math.min(bytes, credit[node])
+  credit[node] -= paid
+  return [decision,node,bytes,bytes-paid]
+})
+for (const row of rows.reverse()) console.log(...row)
+NODE
+```
+
+| Decision id | Leaf | Raised B | Remaining B |
+|---|---|---:|---:|
+| 01M9HVTNWMRWCJFN9V2MMRQQM7 | core | 45568 | 45568 |
+| 01M9HNFDAFR35VQNE9D594S929 | eager | 256 | 256 |
+| 01M9KD2MS17XNW329JZ8MVF1NW | core | 64000 | 64000 |
+| 01M9KD2N1A105625JZ43PWDXK2 | eager | 512 | 512 |
+| 01M9M25K8Z1GM62EEJR9K5RVJM | core | 8192 | 8192 |
+| 01M9M7EXDETWV5R62G8W4QAJMF | core | 6144 | 6144 |
+| 01M9N67Q3ABRD4BGSQZ0ZV0SB1 | core | 2560 | 2560 |
+| 01M9NE8XJY571XEWHP890EFKFH | core | 4096 | 4096 |
+| 01M9PSPNN7ZDWMSJD7R5QDP2VV | core | 14336 | 14336 |
+| 01M9PSPP2HTKYZRJFPGWAWD28Z | eager | 256 | 256 |
+| 01M9NE8ZMEMYXJ4A9C142PR4E5 | core | 4096 | 4096 |
+| 01M9RJMDDT33G3WWD9TJ5GGYQC | core | 6144 | 6144 |
+| 01M9RGDQN6FS2K9WMNK13NAPAB | core | 12288 | 12288 |
+| 01M9RJMER8ZSST9N2TS265FPG3 | core | 4096 | 4096 |
+| 01M9RJMJB1BGZ0SSDN2G04MGHM | core | 4096 | 4096 |
+| 01M9RJMJPFGQ7725RTV8H1WMZD | eager | 256 | 136 |
+| 01M9TTQG3TC2Z5HASRZQBY14P8 | core | 256 | 256 |
+| 01M9TE3ZEYW8J3XMGM7JB8P7RM | core | 8192 | 8192 |
+| 01M9VHJRHTWYMJ5PQ613DXM8JF | core | 8192 | 8192 |
+| 01M9VPF6RGP02ZN93Y3J6HXCPF | core | 12288 | 12288 |
+| 01M9VPF67XEGMFG89EH6H979HX | core | 12288 | 12288 |
+| 01M9VPF6GJK2M65EF5WJ198V26 | eager | 256 | 0 |
+| 01M9VPF7033WWBQFBGB4GAJZXV | core | 30720 | 30720 |
+| 01M9VPF77S2C8M6G9WZ3R28JCH | eager | 256 | 0 |
+| 01M9WD2Q7BRVJ0NT6J62AEJ9SB | core | 1024 | 1024 |
+| 01M9WN8TAZEWED5Y37R3S2JV2Y | core | 5120 | 5120 |
+| 01M9WN8TK3FFFNQ12RNXART0BP | eager | 256 | 0 |
+| 01M9XNHHHE5CC5HE0CTF65SQ49 | core | 3072 | 3072 |
+| 01M9XNHHVK9N2MXM0WV5GMWYN8 | eager | 256 | 0 |
+| 01M9Y6FY7KXS87G7P3YA6G1FEZ | core | 3072 | 3072 |
+| 01M9Y6FYFSR66S3XT2BRDGH0FG | eager | 256 | 0 |
+| 01M9Y6FYRYSN4K2R83B6Z2YDN0 | core | 4608 | 4608 |
+| 01M9ZC60E67VYX8XQDTVXMKH5E | core | 18432 | 18432 |
+| 01M9ZC60M3VGD0SATW16SRZX8Z | eager | 256 | 0 |
+| 01M9ZC60T8CZ2K5Y6WDYCNJY03 | lazy | 256 | 55 |
+| 01M9Z9AV4P15X6EC58P6BW5T9E | core | 11264 | 11264 |
+| 01M9Z9AV9R4CNNEHDHTCZDWE8X | eager | 256 | 0 |
+| 01M9Z9AVF4H9Y3VZDYAQBZ4CV3 | core | 9728 | 9728 |
+| 01MA0D80A81P370QN3KR5RWZ0W | core | 5120 | 5120 |
+| 01MA08RENT2MTJ1PCZXFZ892PB | core | 512 | 512 |
+| 01MA1YKS4RXHERQH8DMH7GW36Z | core | 512 | 512 |
+| 01MA21WZM3BD2P7D3XP0B54GAC | core | 2560 | 2560 |
+| 01MA21WZYYDJMNARZEYVN2DH2D | eager | 256 | 0 |
+| 01MA21X08SW9NYS70KCAKA1Y87 | core | 2560 | 2560 |
+| 01MA21X0K66JHGZFGKARW98K60 | eager | 256 | 0 |
+| 01MA21X0XGCPM6P96F58QVVWGZ | core | 4096 | 4096 |
+| 01MA21X1538Z3CYHWHEAR4SCWM | eager | 256 | 0 |
+| 01MA2483S1NADTDMVSRXKEBQYV | core | 3584 | 3584 |
+| 01MA2484AE782Y49CKKQ3VY3CJ | eager | 256 | 0 |
+| 01MA2484RZHE1F3ENXK53TFY05 | core | 3584 | 3584 |
+| 01MA2489ENBRYXFD6XVHD9E25C | eager | 256 | 0 |
+| 01MA281HDD7XJDCNWKXCY7DFW2 | core | 7936 | 7936 |
+| 01MA2835SQF4CPXBMN3Z5682D6 | eager | 256 | 0 |
+| 01MA2837A9TXAE6SXEQX9RR19W | core | 1024 | 1024 |
+| 01MA2839RAFF0Z4R1Y58HS3HRH | eager | 256 | 0 |
+| 01MA21WYVRCXJN33NTMEMAVQ3N | core | 7680 | 7680 |
+| 01MA21WZ9CGG30G90HRHBBHFMY | eager | 256 | 0 |
+| 01MA2EGYZMW7BKM6DW9AS4HTVQ | core | 1280 | 1280 |
+| 01MA2EH11PDD1PGHX7FWRVHZ2D | eager | 1024 | 0 |
+| 01MA3E3PCRNG7HEW52R52BY3QZ | core | 11264 | 11264 |
+| 01MA3E3QEP7DJY8TMBHJQ6VQ0P | eager | 512 | 0 |
+| 01MA35DT2GDS4SGF48N7FK12Z5 | core | 20736 | 20736 |
+| 01MA35DT7GNKRXTT725CFT00X0 | eager | 256 | 0 |
+| 01MA3E3TAY29TG4HZV9PKA8V20 | core | 256 | 256 |
+| 01MA3E3V541FYHNQSMV70X174N | eager | 256 | 0 |
+| 01MA4PK8XQRCG4Q06RQ5VD1P4V | core | 122880 | 81758 |
+| 01MA4GVGWST2T2DTZC2FGQJKWV | eager | 512 | 0 |
+| 01MA4GVH1KETX1X3J537S1YFZX | lazy | 256 | 0 |
