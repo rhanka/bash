@@ -1239,6 +1239,56 @@ impl<'a> Parser<'a> {
         self.node(Node::Capture { name, nested: NONE })
     }
 
+    #[inline(never)]
+    fn fold_part(&mut self, mut f: Frame, token: Token, level: Level, values: &mut Values, meter: &mut Meter)
+        -> Result<Option<Level>, QueryFail> {
+        let (mut cur, mut left, mut pipe, mut acc) = level;
+        let each = f.open == Tok::Foreach;
+        let boundary = matches!(token.kind, Tok::Semi | Tok::Close | Tok::Eof | Tok::BracketEnd | Tok::BraceEnd);
+        let continues = Self::op_of(token.kind).is_some() || extends_term(token.kind)
+            || (token.kind == Tok::Open && self.call_waiting(cur));
+        if f.phase == 0 && !continues {
+            if token.kind != Tok::As {
+                let message: &[u8] = if each { b"Expected 'as' after foreach expression" }
+                    else { b"Expected 'as' after reduce expression" };
+                return Err(self.diagnostic(values, message, true));
+            }
+            f.base = self.reduce(0, cur)?;
+            f.phase = PATTERN;
+            if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+            cur = NONE;
+            self.advance(values, meter)?;
+            return Ok(Some((cur, left, pipe, acc)));
+        }
+        if f.phase != 0 && boundary {
+            let done = self.reduce(0, cur)?;
+            let part = self.fold(pipe, left, done)?;
+            (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
+            if f.phase == 1 || (each && f.phase == 2 && token.kind == Tok::Semi) {
+                if token.kind != Tok::Semi {
+                    return Err(self.diagnostic(values, b"Expected ';' after init expression", true));
+                }
+                if f.phase == 1 { f.init = part } else { f.update = part }
+                f.phase += 1;
+                if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+            } else {
+                if token.kind != Tok::Close {
+                    let message: &[u8] = if each { b"Expected ')' after expressions" }
+                        else { b"Expected ')' after update expression" };
+                    return Err(self.diagnostic(values, message, true));
+                }
+                self.pop(values, part)?;
+                let (body, extract) = if f.phase == 2 { (part, NONE) } else { (f.update, part) };
+                let fold = Some(Fold { init: f.init, each, extract });
+                cur = self.node(Node::Bind { source: f.base, pattern: f.start, body, fold })?;
+                (left, pipe, acc) = (f.left, f.pipe, f.acc);
+            }
+            self.advance(values, meter)?;
+            return Ok(Some((cur, left, pipe, acc)));
+        }
+        Ok(None)
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
         should_yield: &mut dyn FnMut() -> bool) -> Result<Option<Program>, QueryFail> {
@@ -1311,48 +1361,9 @@ impl<'a> Parser<'a> {
                 self.advance(values, meter)?;
                 continue;
             }
-            if let Some(mut f) = self.top().filter(|f| ready && matches!(f.open, Tok::Reduce | Tok::Foreach)) {
-                let each = f.open == Tok::Foreach;
-                let boundary = matches!(token.kind, Tok::Semi | Tok::Close | Tok::Eof | Tok::BracketEnd | Tok::BraceEnd);
-                let continues = Self::op_of(token.kind).is_some() || extends_term(token.kind)
-                    || (token.kind == Tok::Open && self.call_waiting(cur));
-                if f.phase == 0 && !continues {
-                    if token.kind != Tok::As {
-                        let message: &[u8] = if each { b"Expected 'as' after foreach expression" }
-                            else { b"Expected 'as' after reduce expression" };
-                        return Err(self.diagnostic(values, message, true));
-                    }
-                    f.base = self.reduce(0, cur)?;
-                    f.phase = PATTERN;
-                    if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
-                    cur = NONE;
-                    self.advance(values, meter)?;
-                    continue;
-                }
-                if f.phase != 0 && boundary {
-                    let done = self.reduce(0, cur)?;
-                    let part = self.fold(pipe, left, done)?;
-                    (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
-                    if f.phase == 1 || (each && f.phase == 2 && token.kind == Tok::Semi) {
-                        if token.kind != Tok::Semi {
-                            return Err(self.diagnostic(values, b"Expected ';' after init expression", true));
-                        }
-                        if f.phase == 1 { f.init = part } else { f.update = part }
-                        f.phase += 1;
-                        if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
-                    } else {
-                        if token.kind != Tok::Close {
-                            let message: &[u8] = if each { b"Expected ')' after expressions" }
-                                else { b"Expected ')' after update expression" };
-                            return Err(self.diagnostic(values, message, true));
-                        }
-                        self.pop(values, part)?;
-                        let (body, extract) = if f.phase == 2 { (part, NONE) } else { (f.update, part) };
-                        let fold = Some(Fold { init: f.init, each, extract });
-                        cur = self.node(Node::Bind { source: f.base, pattern: f.start, body, fold })?;
-                        (left, pipe, acc) = (f.left, f.pipe, f.acc);
-                    }
-                    self.advance(values, meter)?;
+            if let Some(f) = self.top().filter(|f| ready && matches!(f.open, Tok::Reduce | Tok::Foreach)) {
+                if let Some(level) = self.fold_part(f, token, (cur, left, pipe, acc), values, meter)? {
+                    (cur, left, pipe, acc) = level;
                     continue;
                 }
             }
