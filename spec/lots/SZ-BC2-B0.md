@@ -153,32 +153,22 @@ NODE
 
 ## Release inventory in bytes
 
-Use Linux x86-64, Node 22.24.0 (zlib 1.4-02826db), Rust 1.96.0,
-`wasm32-wasip2`, wasm-tools 1.263.0, wit-bindgen 0.63.0, Binaryen 132,
-jco-transpile 0.24.0 and TypeScript 7.0.2. B pins `rust-toolchain.toml`,
-`tools/{pins,components}.json` and `tools/package-lock.json`. The default
-kernel uses `--no-inline=* -Oz` with the component feature flags.
+Linux x86-64, Node 22.24.0 (zlib 1.4-02826db), Rust 1.96.0, `wasm32-wasip2`,
+wasm-tools 1.263.0, wit-bindgen 0.63.0, Binaryen 132 (`--no-inline=* -Oz`),
+jco-transpile 0.24.0 and TypeScript 7.0.2. All gzip columns use this Node
+version. CI tracks Node 22 (`git grep node-version .github/workflows`).
+A zlib update could change the results. GNU gzip 1.14 gives 877,160 B on B.
 
-Both [#309](https://github.com/rhanka/bash/actions/runs/50330638429/job/155257050044)
-and [B](https://github.com/rhanka/bash/actions/runs/50337570236/job/155281270634)
-report the same gzip values. Local Node 22.24.0 reproduces them. On identical
-files Node 22.22.1 (zlib 1.3.1) gives eager 23,479, lazy 9,563 and core 875,998.
-GNU gzip 1.14 gives 877,160 for the loader. Only CI Node gzip-9 per file sets G0.
-
-Run in the clone with the shared target links from §1.2 and `LANE` set to
-the worktree. Use B's budget for C0. Compare separate builds with B's judges
-and `--base-root` pointing to the saved base for the change check.
+Run the pinned §1.2 build below in Bash on B, M and the merged branch with shared targets
+and `LANE` set to the worktree. Run the registry and body checks on B.
 
 ```sh
-export SENTROPIC_TOOLS_DIR=/home/antoinefa/src/bash/tmp/tools
-export TMPDIR="$LANE/tmp" npm_config_cache="$LANE/tmp/npmcache"
-export CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-while pgrep -x cargo >/dev/null || pgrep -x rustc >/dev/null; do sleep 20; done
-nice -n 19 node tools/build.mjs
-gzip -9c dist/js/kernel/kernel.core.wasm | wc -c
-node --input-type=module -e 'import {COMMAND_NAMES as c} from "./dist/js/kernel/commands.js"; console.log(c.length,c)'
-while pgrep -x cargo >/dev/null || pgrep -x rustc >/dev/null; do sleep 20; done
-nice -n 19 node tools/size-gate.mjs --base-root . --pr-root .
+git show c9c73fa195ef6ed0f5893732fc801ba0279885af:spec/lots/SZ-BC2.md > tmp/lot.md
+sed -n '/^### 1\.2 /,/^## 2\./p' tmp/lot.md > tmp/inventory.md
+sed -n '/^export SENTROPIC_TOOLS_DIR=/,/^NODE$/p' tmp/inventory.md | bash -e
+node -p '[process.platform,process.arch,process.version,process.versions.zlib]'; gzip --version
+cat rust-toolchain.toml tools/{pins,components,package,package-lock}.json spec/lots/SZ.md
+sha256sum dist/js/{browser.js,shared.js,core/ext.js,kernel/{commands.js,kernel.core.wasm}} dist/kernel.core.wasm tmp/{size-named/kernel.core,twin}.wasm
 ```
 
 | Browser graph | Raw | G0 | C0 | SZ goal |
@@ -191,14 +181,12 @@ nice -n 19 node tools/size-gate.mjs --base-root . --pr-root .
 | P_cold | 2,215,702 | 903,818 | 951,460 | 87,500 |
 | P_total | 2,238,298 | 992,903 | 1,041,002 | 176,000 |
 
-Eager sums browser.js (768) and shared.js (22,869). P_total includes 74,500
-for 13 unbuilt families and 5,000 reserve. The projection fails at 2.81×
-353,000 (report-only before G2). Total and cold exceed target by 816,903
-and 816,318. The shipped graph alone exceeds 176,000 by 737,403.
-Counts against ceilings are R1 49/49, R3 40/61, R4 3,593/3,599 including tests,
+Shipped = JS graph + core. P_total adds 74,500 for 13 unbuilt families
+and 5,000 reserve. The projection exceeds the SZ goal on both builds.
+B counts are R1 49/49, R3 40/61, R4 3,593/3,599 including tests,
 R5 0/6, R6 20/21 and R10 262/266.
 
-| File | SHA-256 |
+| File on B | SHA-256 |
 |---|---|
 | dist/js/browser.js | `48e1c14e5cbc5ef57cd3d86826d988e964e59d5e0d1563344d64e5627d076d4c` |
 | dist/js/shared.js | `ecb8c6a22bcf543e49b800ac0f0bc71bab4651dc885f5742e7b47cde57043264` |
@@ -211,12 +199,12 @@ R5 0/6, R6 20/21 and R10 262/266.
 
 ### Body attribution
 
-Run the linked §1.2 strip, `-g` twin and `parseWasm` snippets on B. Group by
-outer path. All 4,419 named twin bodies match loader index and length. The
-61 anonymous lengths differ individually and stay in Other. The named build
-has 4,547 bodies in 3,692,248 bytes. The loader has 4,480 bodies and 183,840
-other bytes including 166,468 of data with header. Isolated gzip concatenates
-loader bodies in file order and excludes framing and data. It is nonadditive.
+At B, all 4,419 named twin bodies match the loader by index and length.
+The 61 anonymous bodies stay in Other. The named file is 3,692,248 bytes
+including custom sections. Its 4,547 bodies sum to 2,253,239 bytes.
+The loader has 4,480 bodies and 183,840 other bytes including 166,468 of
+data with header. Isolated gzip concatenates loader bodies in file order
+by outer path and excludes framing and data. It is nonadditive.
 
 | Module | Named | Optimized | Isolated gzip-9 |
 |---|---:|---:|---:|
@@ -238,8 +226,22 @@ loader bodies in file order and excludes framing and data. It is nonadditive.
 | limits | 701 | 557 | 398 |
 | **Bodies** | **2,253,239** | **1,975,064** | — |
 
-Use the §1.2 path filter with the following additional command prefixes.
-A suffix `*` matches the rest of a module name. Nested rows overlap.
+Keep the twin in index order for every call to `show`. Sort a copy for the
+top functions. Nested areas overlap. Sum the two disjoint mem rows.
+
+```sh
+sed -n '/^import {readFileSync as read}/,/^for (const w of \[N,T\])/p' tmp/inventory.md |
+  sed 's/w\.functions\.sort/[...w.functions].sort/' > tmp/areas.js
+cat >> tmp/areas.js <<'NODE'
+for (const path of ['cmd_jq','cmd_jq::jq_core::eval','cmd_jq::jq_core::query',
+  '(?:cmd_yq|parts::y_\\w+)','(?:cmd_tar|parts::tar_\\w+)','(?:cmd_curl|parts::curl_\\w+)']) {
+  const re = new RegExp('^<?sentropic_bash_kernel::cmd::'+path+'::')
+  show(path,f=>re.test(f.name))
+}
+NODE
+node --input-type=module < tmp/areas.js
+node -p '[72637+34331,59341+21989,2158904-1975064,54235-36285]'
+```
 
 | Area | Named | Optimized |
 |---|---:|---:|
@@ -249,12 +251,12 @@ A suffix `*` matches the rest of a module name. Nested rows overlap.
 | `fiber::syntax` | 107,224 | 95,080 |
 | `fiber::sh2` | 0 | 0 |
 | `mem::{map,vec}` | 106,968 | 81,330 |
-| `cmd::cmd_jq` | 130,546 | 99,495 |
-| `cmd::cmd_jq::jq_core::eval` | 59,945 | 38,080 |
-| `cmd::cmd_jq::jq_core::query` | 35,124 | 28,738 |
-| `cmd::{cmd_yq,parts::y_*}` | 79,142 | 48,433 |
-| `cmd::{cmd_tar,parts::tar_*}` | 64,469 | 18,587 |
-| `cmd::{cmd_curl,parts::curl_*}` | 39,068 | 9,249 |
+| `cmd::cmd_jq` | 130,546 | 116,965 |
+| `cmd::cmd_jq::jq_core::eval` | 59,945 | 54,235 |
+| `cmd::cmd_jq::jq_core::query` | 35,124 | 31,624 |
+| `cmd::{cmd_yq,parts::y_*}` | 79,142 | 70,598 |
+| `cmd::{cmd_tar,parts::tar_*}` | 64,469 | 58,207 |
+| `cmd::{cmd_curl,parts::curl_*}` | 39,068 | 35,491 |
 | `cmd::{cmd_rg,parts::rg_*}` | 72,236 | 65,979 |
 | `cmd::cmd_awk` | 71,255 | 62,127 |
 | `cmd::cmd_awk::core::eval` | 41,200 | 36,285 |
@@ -265,7 +267,7 @@ A suffix `*` matches the rest of a module name. Nested rows overlap.
 | `cmd::cmd_grep` | 25,269 | 22,697 |
 
 The jq CLI and `parts::y_run` use one `jq_core::Eval`. Count it once.
-Its optimized eval path exceeds awk by 1,795 bytes. Shared codecs and
+Its optimized eval path exceeds awk by 17,950 bytes. Shared codecs and
 inlining prevent interpreting these rows as removable costs. At B the
 `y_xt` and `y_ic` dispatchers are absent. XML, TOML, INI and CSV have
 partial native coverage without full yq shell replay.
