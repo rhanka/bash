@@ -21,10 +21,11 @@
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**
   - Other lot specifications under `spec/lots/**`
 - **Exception process**
-  - [ ] Declare any BR307-EXn in Feedback Loop before changing scope, with reason, impact and rollback.
+  - Declare any BR307-EXn in Feedback Loop before changing scope, with reason, impact and rollback. None used.
 
 ## Feedback Loop
-- [ ] Record blocked, deferred, cancelled or attention items and any owner clarification, acknowledgement or refusal.
+- [x] Record the 18 December order of work. Complete command parity before production bytecode changes.
+- [x] Record open evidence. The base registers 79 defaults. The local retention control cannot establish a CI verdict. The projection remains above target.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline and constraints**
@@ -37,5 +38,6 @@
   - [x] Define differential cases, per-slice byte and speed gates and repayment of recorded raises.
   - [x] Order feasibility checks and the shell migration up to removal of the old interpreter.
   - [x] Plan evaluator trials, residual cuts and rollback.
-- [ ] **Lot 4 — Final validation**
-  - [ ] Recheck build, gzip, R4, document arithmetic, scope, attribution, commit sizes and bundle ref. Record results in `tmp/REPORT.md`.
+- [x] **Lot 4 — Final validation**
+  - [x] Recheck release and named builds, gzip, R4, document arithmetic, scope, attribution and commit sizes.
+  - [x] Run the focused gate, parity, epoch, limit and slicing tests. Delivery evidence goes in `tmp/REPORT.md` with the verified bundle ref.

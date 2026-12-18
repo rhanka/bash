@@ -15,7 +15,10 @@ compiler, operations and adapters add. The half-size target remains **unproven**
 Local release (L), `a3c745b509e9`, Node 22.22.1, Rust 1.96.0, Binaryen 132. The generated
 registry has **79** standard names. `jq`, `yq` and `tar` are absent and `curl` has no registered
 entry. `cmd/mod.rs` gates `jq_core` on tests and `kernel/build.rs` gates `y_*` until registration.
-Repeat this inventory on the first parity-complete main, denoted **B**. Measure all four once linked.
+The size decisions in `git show --stat fcc2e4115f` cover curl and jq. They change
+only Track files. Check registration separately with
+`git grep -nE 'name: "(jq|yq|tar|curl)"|kind: CommandKind::Network' -- kernel/src/cmd`.
+Repeat the inventory on the first parity-complete main, denoted **B**. Measure all four once linked.
 
 | Browser accounting, bytes | Raw | Node gzip-9 | Current cap | SZ §2 goal |
 |---|---:|---:|---:|---:|
@@ -89,10 +92,12 @@ survive the switch. A new opcode removes bytes only when the old path leaves the
 ### 1.2 Reproduce the inventory
 
 Run at the clone root with the shared `dist/target` and `tmp/size-target` links installed.
-This local size run uses one tree for a snapshot. CI compares separate base and PR builds.
+Set `LANE` to the worktree path. This local size run uses one tree for a snapshot.
+CI compares separate base and PR builds.
 
 ```sh
 export SENTROPIC_TOOLS_DIR=/home/antoinefa/src/bash/tmp/tools
+export TMPDIR="$LANE/tmp" npm_config_cache="$LANE/tmp/npmcache"
 export CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 while pgrep -x cargo >/dev/null || pgrep -x rustc >/dev/null; do sleep 20; done
 nice -n 19 node tools/build.mjs
@@ -235,6 +240,20 @@ partial builds. Apply the same compiler to `eval`, `source`, traps and child scr
   Restore it with one `CommandExit`. Keep lookup, custom overrides, PATH, timeouts,
   grants, VFS and opt-in networking on their existing paths. Never reparse expanded argv.
 
+Use these transitions as the first emitter and decoder tests. The names describe
+operations, with numeric assignments private to the build.
+
+| Operation | Inputs and result | Cursor on suspension |
+|---|---|---|
+| Literal or variable | Source span or name id, append to current field retaining quote mode | Byte offset within fragment |
+| End word | Split eligible spans, glob as configured, append zero or more argv entries | Field and match indexes |
+| Branch on status | Checked instruction target, preserve last status | Same PC until the test is charged |
+| Iterate | List slot and exit target, assign next element or jump | Next unconsumed element |
+| Redirect | FD and target slot, push undo record before mutation | Resolution, open or install phase |
+| Invoke | Argv base and count, return one status | Started command id and reply slot |
+| Evaluate child | Chunk id and destination, save parent and enter child | Child frame and output position |
+| Return | Deliver status or captured value after bounded cleanup | Remaining cleanup marks |
+
 ### 3.2 Bounded progress and restart
 
 Use SZ-BC §4.5 for the experiment. Keep fuel distinct from cumulative work on the fiber.
@@ -243,20 +262,24 @@ bounds bulk work. Compilation advances at most eight tokens and 2 KiB per quantu
 Keep quote, UTF-16 position, pending here-doc, patch and lexer cursors on explicit stacks.
 Preflight, normalization, validation, long tokens and unwind also yield. Check syntax
 caps in `fiber/syntax.rs` and profile limits in `limits.rs`, including nested depths.
-Discard C0's fixed 1 MiB source and work caps.
+Replace C0's fixed source and work caps. Preserve `prepare` checks for source bytes,
+UTF-16 units, normalization and the 1,000,000-unit parser ceiling on L.
 
 1. Before work check remaining hard budget and slice credit. For the study reserve
    16 ticks per quantum, commit actual work once and set the slice end to entry work
    plus `16 × fuel` with saturation. Overflow of a hard counter is a limit. Zero credit
    yields without effects. `more` saves progress at the same PC, `next` advances it.
 2. A host quantum saves phase, destination and fresh epoch, charges one tick, leaves
-   the PC in place and applies no counted effect. A pending run returns the same request.
-   Check epoch and reply kind before mutation. A new quantum consumes the reply once.
-   Park chained requests on exhaustion. Never redo a write, command start or completed prefix.
+   the PC in place and applies no counted effect. The study repeats the pending request
+   per SZ-BC §4.5. Production preserves `Fiber::advance_slice` on B. On L another `run`
+   while pending returns `OutOfFuel` and leaves the epoch valid. Check epoch and reply
+   kind before mutation. A new quantum consumes the reply once. Resume cannot refresh
+   fuel. Park chained requests on exhaustion. Never redo a write or command start.
 3. Test output, string, allocation, command and iteration limits before effects. On refusal
    use `end_fail`, preserving prior output, limit name, status and exit 126 for hard limits.
-   Cancellation, drop and every error release pending `CmdFrame` buffers once, unwind
-   scope and descriptors, sweep process FDs and invalidate replies.
+   Follow `Fiber::finish` for early termination versus normal scope unwind, including
+   the initial environment overlay and final coverage ordering. Release `CmdFrame`
+   buffers once, sweep process FDs and invalidate replies on cancellation, error or drop.
 4. Existing Rust polls enter only with credit, precheck each `charge_work` and stop at
    the first positive `should_yield`. Instrument the one crossing step `s_last` per run.
    Bound study work by `16 × fuel + s_last`, with zero extra for new handlers. Verify native
@@ -300,6 +323,9 @@ gives SHAs, tool pins, case ids, feature set, module hashes, deltas, CI links an
   and justification. A new unexplained mismatch blocks progress. Partial studies must
   reject out-of-stage statements before effects with status 2 and `sh2: unsupported`.
   Require full parity CI, fuzz and adversarial replay before each default switch.
+  Include `node --test --test-concurrency=1 test/l1b-kernel.test.mjs test/l2-limits.test.mjs test/l2-slices.test.mjs`.
+  Extend the direct epoch test with `run → host-call → run → out-of-fuel → resume → done`
+  on one custom command. Test the same boundary at a chained request and on cancel.
 
 ### 4.2 Speed
 
@@ -380,9 +406,10 @@ NODE
    32,007, 444,324 and 533,354 B. Keep raw identities, family allowances and
    reserve intact. Never transfer debt between leaves or reuse a consumed id.
 4. No planned raise. A real exception requires a new base owner decision for
-   that node and exact bytes, measured growth and matching cap, `raise` and
+   that node and exact bytes recorded in Track, measured growth and matching cap, `raise` and
    `raiseHistory` updates together under `checkRaise`. Add the liability to
-   the ledger. Any new base requires remeasurement before resuming.
+   the ledger. An approved raise also increases the reference cap for that leaf by
+   the same bytes, keeping its repayment target fixed. Remeasure on a new base.
 
 ## 6. Shell migration
 
