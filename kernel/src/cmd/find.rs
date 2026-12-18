@@ -48,6 +48,7 @@ const OP_PRUNE: u32 = 17;
 const OP_PRINTF: u32 = 18;
 const OP_DELETE: u32 = 19;
 const OP_EXEC: u32 = 20;
+const OP_PLUS: u32 = 21;
 // Internal markers for replay after all roots have been sampled (§5.4).
 const ROOT: u32 = 30;
 const VISIT: u32 = 31;
@@ -780,6 +781,14 @@ struct Meta {
     mtime: i64,
 }
 
+// A plus action owns one accumulated argv across roots and traversal waves.
+struct Queue {
+    argv: KVec<KBytes>,
+    bytes: u64,
+    from: usize,
+    hole: usize,
+}
+
 /// The buffers one `find` run owns. The frame keeps them in `ManuallyDrop` and gives them back in
 /// `Find::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds only
 /// scalars of its own and releases these by hand.
@@ -796,6 +805,8 @@ struct Owned {
     eval_work: KVec<u32>,
     eval_vals: KVec<u8>,
     eval_actions: KVec<u32>,
+    drain: KVec<u32>,
+    queues: KVec<Queue>,
     argv: KVec<KBytes>,
     args: KVec<KBytes>,
     samples: KVec<Meta>,
@@ -848,6 +859,8 @@ struct Find {
     meta_mtime: i64,
     has_action: bool,
     act_at: u32,
+    queue: usize,
+    drain_at: usize,
     copy_at: usize,
     argv_bytes: u64,
     holes: usize,
@@ -891,6 +904,8 @@ impl Find {
                 eval_work: KVec::new_in(b),
                 eval_vals: KVec::new_in(b),
                 eval_actions: KVec::new_in(b),
+                drain: KVec::new_in(b),
+                queues: KVec::new_in(b),
                 argv: KVec::new_in(b),
                 args: KVec::new_in(b),
                 samples: KVec::new_in(b),
@@ -939,6 +954,8 @@ impl Find {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            queue: 0,
+            drain_at: 0,
             copy_at: 0,
             argv_bytes: 0,
             holes: 0,
@@ -971,6 +988,8 @@ impl Find {
         owned.eval_work.release();
         owned.eval_vals.release();
         owned.eval_actions.release();
+        owned.drain.release();
+        owned.queues.release();
         owned.argv.release();
         owned.args.release();
         owned.samples.release();
@@ -1064,13 +1083,18 @@ impl Find {
                     let (opcode, aux) = if code == OP_EXEC {
                         let from = i + 1;
                         i = *self.eval_work.get(command).ok_or(Fail::Arguments)? as usize;
-                        if args.get(i).is_some_and(|arg| arg.as_slice() == b"+") {
-                            return invalid_arg(ctx, b"+", b"-exec");
-                        }
                         command += 1;
                         self.has_action = true;
                         self.defer = true;
-                        (OP_EXEC, from as u32)
+                        if args.get(i).is_some_and(|a| a.as_slice() == b"+") {
+                            let id = self.queues.len() as u32;
+                            self.queues.try_push(Queue {
+                                argv: KVec::new_in(&b), bytes: 0, from, hole: i - 1,
+                            })?;
+                            (OP_PLUS, id)
+                        } else {
+                            (OP_EXEC, from as u32)
+                        }
                     } else {
                         let Some(leaf) = self.leaf(ctx, args, i, code)? else { return Ok(true) };
                         leaf
@@ -1729,7 +1753,14 @@ impl Find {
         ctx.charge_work(1)?;
         let owned = &mut *self.owned;
         let word = owned.args.get(self.cmd_from).ok_or(Fail::Arguments)?.as_slice();
-        if matches!(word, b";" | b"+") {
+        if word == b"+" {
+            let queue = owned.queues.get_mut(self.queue).ok_or(Fail::Arguments)?;
+            core::mem::swap(&mut owned.argv, &mut queue.argv);
+            core::mem::swap(&mut self.argv_bytes, &mut queue.bytes);
+            self.cmd_from = 0;
+            return Ok(None);
+        }
+        if word == b";" {
             self.cmd_from = 0;
             self.argv_bytes = 0;
             let argv = core::mem::replace(&mut owned.argv, KVec::new_in(ctx.live_budget()));
@@ -1779,6 +1810,13 @@ impl Find {
             }
             let Some(&node) = self.eval_actions.get(self.act_at as usize) else {
                 if self.defer {
+                    if let Some(&id) = self.drain.get(self.drain_at) {
+                        ctx.charge_work(1)?;
+                        self.drain_at += 1;
+                        let q = self.queues.get_mut(id as usize).ok_or(Fail::Arguments)?;
+                        let argv = core::mem::replace(&mut q.argv, KVec::new_in(ctx.live_budget()));
+                        return Ok(Some(CmdPoll::Request { argv, stdin: super::NestedStdin::Empty }));
+                    }
                     return Ok(Some(CmdPoll::Done(self.status)));
                 }
                 let Some(display) = self.pending.take() else {
@@ -1788,6 +1826,23 @@ impl Find {
                 return self.queue_kids(display);
             };
             ctx.charge_work(1)?;
+            if op_of(node) == OP_PLUS {
+                self.queue = aux_of(node) as usize;
+                let owned = &mut *self.owned;
+                let q = owned.queues.get_mut(self.queue).ok_or(Fail::Arguments)?;
+                // Case 45: independent alternatives can reach the second
+                // queue first. Record each queue once, on first use.
+                self.cmd_from = if q.argv.is_empty() {
+                    owned.drain.try_push(aux_of(node))?;
+                    q.from
+                } else {
+                    q.hole
+                };
+                core::mem::swap(&mut owned.argv, &mut q.argv);
+                core::mem::swap(&mut self.argv_bytes, &mut q.bytes);
+                self.act_at += 1;
+                continue;
+            }
             if op_of(node) == OP_EXEC {
                 self.cmd_from = aux_of(node) as usize;
                 self.act_at += 1;
@@ -2988,6 +3043,8 @@ mod tests {
             eval_work: KVec::new_in(b),
             eval_vals: KVec::new_in(b),
             eval_actions: KVec::new_in(b),
+            drain: KVec::new_in(b),
+            queues: KVec::new_in(b),
             argv: KVec::new_in(b),
             args: KVec::new_in(b),
             samples: KVec::new_in(b),
@@ -3037,6 +3094,8 @@ mod tests {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            queue: 0,
+            drain_at: 0,
             copy_at: 0,
             argv_bytes: 0,
             holes: 0,
