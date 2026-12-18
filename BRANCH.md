@@ -2,8 +2,8 @@
 
 ## Objective
 Splice validated tar records for append and update. Select compression for A13
-and reproduce the observed errors before changing an archive. Address the four A9 review findings with native
-regressions in the existing module.
+and reproduce the observed errors before changing an archive. Address the four
+A9 review findings with native regressions in the existing module.
 
 ## Scope / Guardrails
 - Work in tmp/plan-a9 on feat/l16a1-s9, with commits via make commit in tmp/lane-clone.
@@ -33,7 +33,7 @@ Report blockers and differences to the conductor for owner review.
 
 ## Plan / Todo (lot-based)
 - [x] Import 27-append and 28-gzip unchanged and establish the PR baseline.
-- [ ] Separate compression selection for creation, mutation and reading.
-- [ ] Retain directory history on update and reject partial trailing blocks.
-- [ ] Verify both release test configurations, build, parity and size gates.
+- [x] Separate compression selection for creation, mutation and reading.
+- [x] Retain directory history on update and reject partial trailing blocks.
+- [x] Verify both release test configurations, build, parity and size gates.
       Leave shell replay and command registration to S13.
