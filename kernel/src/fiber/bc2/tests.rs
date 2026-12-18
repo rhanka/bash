@@ -192,3 +192,87 @@ fn late_errors_and_exact_work_limits_precede_effects() -> Test {
     }
     Ok(())
 }
+
+fn output(f: &Fiber) -> std::vec::Vec<u8> {
+    f.stdout.chunks().flatten().copied().collect()
+}
+
+// Each script must give the same streams, ticks and command starts at every
+// fuel, with no slice above its 16-tick credit, including 4 KiB split values.
+#[test]
+fn words_lists_branches_and_loops_agree_at_every_slice() -> Test {
+    let mut long = std::vec::Vec::from(&b"x="[..]);
+    long.extend(core::iter::repeat_n(b'y', 4000));
+    long.extend_from_slice(b"' z'; echo $x \"$x\"");
+    let mut want = std::vec::Vec::new();
+    for _ in 0..2 { want.extend(core::iter::repeat_n(b'y', 4000)); want.extend_from_slice(b" z "); }
+    want.pop();
+    want.push(b'\n');
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 12] = [
+        (b"x='a  b'; echo $x \"$x\" ${x}c", 0, b"a b a  b a bc\n", &[]),
+        (b"x=; echo \"\" $x \"$x\" a$x", 0, b"  a\n", &[]),
+        (b"IFS=:; x=a::b; for i in $x; do echo \"[$i]\"; done; echo $?", 0, b"[a]\n[]\n[b]\n0\n", &[]),
+        (b"false && echo a || echo b; true || echo c; echo $?", 0, b"b\n0\n", &[]),
+        (b"if false; then echo a; elif cat /none; then echo b; else echo c; fi; if false; then echo d; fi; echo $?", 0, b"c\n0\n", &[]),
+        (b"i=; for n in 1 2 3; do i=$i$n; done; echo $i; while false; do echo; done; echo $?", 0, b"123\n0\n", &[]),
+        (b"until true; do echo; done; echo \"$#\" \"$@\"", 0, b"0\n", &[]),
+        (&long, 0, &want, &[]),
+        (b"while true; do echo; done", 126, b"\n\n\n", &[("maxLoopIterations", 3)]),
+        (b"for i in a b c d; do echo $i; done", 126, b"a\nb\nc\n", &[("maxLoopIterations", 3)]),
+        (b"for i in 1 2 3; do echo $i; done", 126, b"1\n2\n", &[("maxCommandCount", 3)]),
+        (b"for i in 1 2 3; do echo $i; done", 0, b"1\n2\n3\n", &[("maxCommandCount", 4)]),
+    ];
+    for (script, exit, stdout, overrides) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, overrides)?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout { return Err("result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("slice parity"); }
+            first = Some(seen);
+        }
+    }
+    Ok(())
+}
+
+// Quoted positional lists keep one field per parameter, joined only at their edges.
+#[test]
+fn positional_lists_keep_empty_fields_and_edges() -> Test {
+    let script = b"echo \"$#\" \"$@\" \"x$@y\" \"$*\" $1 \"$2\"; for p in \"$@\"; do echo \"[$p]\"; done; for p in \"$@\"x; do echo \"<$p>\"; done; IFS=:; x=\"$*\"; echo \"$x\"";
+    for fuel in FUELS {
+        let mut f = spawn(script, &[])?;
+        for p in [b"a b".as_slice(), b"", b"c"] {
+            let v = bytes_in(p, &f.live).map_err(|_| "param")?;
+            f.params.try_push(v).map_err(|_| "params")?;
+        }
+        let r = finish(&mut f, fuel)?;
+        if r.exit != 0 || output(&f) != b"3 a b  c xa b  cy a b  c a b \n[a b]\n[]\n[c]\n<a b>\n<>\n<cx>\na b::c\n" { return Err("positional"); }
+    }
+    Ok(())
+}
+
+// Rejected or malformed control flow leaves no command start or output.
+#[test]
+fn control_flow_errors_and_rejections_precede_effects() -> Test {
+    for (script, err) in [
+        (b"echo a; if true; then fi".as_slice(), b"near unexpected token `fi'".as_slice()),
+        (b"echo a; for x in a; do done", b"near unexpected token `done'"),
+        (b"echo a; if true; then echo; else echo; else echo; fi", b"Expected FI, got ELSE"),
+        (b"echo a; while true; do echo", b"Expected DONE, got EOF"),
+        (b"echo a; for", b"Expected NAME, got EOF"),
+        (b"echo a; x=1 echo $x", b"sh2: unsupported"),
+        (b"echo a; echo $x && ", b"sh2: unsupported"),
+        (b"echo a; for x in; do echo; done", b"sh2: unsupported"),
+        (b"echo a; echo $@", b"sh2: unsupported"),
+    ] {
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let text = &f.stderr_tail;
+            if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty() || !f.stderr.is_empty()
+                || !text.windows(err.len()).any(|w| w == err) { return Err("rejection"); }
+        }
+    }
+    Ok(())
+}
