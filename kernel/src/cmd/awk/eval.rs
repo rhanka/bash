@@ -788,21 +788,21 @@ impl State {
     /// Only a main-input read advances NR; explicit files leave the counters unchanged.
     #[inline(never)]
     fn apply_getline_record(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>, bump_nr: bool) -> Res<f64> {
+        if dest == u32::MAX || dest as usize == VAR_NF { self.pin_recs(vals)?; }
+        let buf = if dest == u32::MAX { &mut self.rec0 } else { &mut self.tmp_rec };
+        decode_into(buf, self.gl_raw.as_slice())?;
+        check_str(buf.len(), self.limits.max_str, &self.budget)?;
         if dest == u32::MAX {
-            self.pin_recs(vals)?;
-            decode_into(&mut self.rec0, self.gl_raw.as_slice())?;
-            check_str(self.rec0.len(), self.limits.max_str, &self.budget)?;
+            self.split_fields(prog, &mut |u| runner.work(u))?;
+        } else if matches!(dest as usize, VAR_NR | VAR_FNR | VAR_NF) {
+            let n = parse_f64_prefix(buf.as_slice()).unwrap_or(0.0);
+            self.write_var(prog, dest as usize, Val::Num(crate::num::f64_floor(n)))?;
         } else {
-            decode_into(&mut self.tmp_rec, self.gl_raw.as_slice())?;
-            check_str(self.tmp_rec.len(), self.limits.max_str, &self.budget)?;
             let key = core::mem::replace(&mut self.tmp_rec, KBytes::new_in(&self.budget));
-            let v = match self.alloc_slot(key.as_slice()) { Ok(id) => Val::Str(id), Err(e) => { self.tmp_rec = key; return Err(e); } };
+            let r = self.set_var_bytes(dest as usize, key.as_slice());
             self.tmp_rec = key;
-            let r = self.write_var(prog, dest as usize, v);
-            self.drop_val(v);
             r?;
         }
-        if dest == u32::MAX { self.split_fields(prog, &mut |u| runner.work(u))?; }
         if bump_nr {
             let old = self.vars[VAR_NR]; self.vars[VAR_NR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
         }
