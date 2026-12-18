@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/48-printf-conversions",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { printf \"%s|%d|%i|%o|%x|%X|%c|%%\\n\", \"s\", 42, -7, 8, 255, 255, \"A\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"[%s][%d][%f]\\n\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%u|%q|%a|%A|%b|%F|%n|\\n\", 1 }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"x %\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%s-\", \"a\", \"b\", \"c\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%d %d %d\\n\", \"12abc\", \" 7 \", \"0x10\" }' "
+    }
+  ],
+  "title": "conversion matrix, missing values, unsupported directives, no reuse"
+}

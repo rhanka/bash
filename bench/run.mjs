@@ -241,6 +241,7 @@ export function assertEntryInside(installedRoot, entry, { exists = existsSync, r
 const childEnv = (workspace = repoRoot) => ({ ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: join(workspace, "tmp", "bench-tmp") });
 const run = (src, flags = [], workspace = repoRoot) => execFileSync(process.execPath, [...flags, "--input-type=module", "--eval", src],
   { cwd: workspace, env: childEnv(workspace), encoding: "utf8", maxBuffer: 64 << 20 });
+export { run as runChild };
 
 // 3 seeds x 30 shuffled interleaved rounds per attempt (Annex H). Sample
 // arrays are preallocated (90 slots per label) so the timed loop never resizes.

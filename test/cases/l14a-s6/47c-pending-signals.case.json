@@ -1,0 +1,67 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/47c-pending-signals",
+  "steps": [
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){x=5;return 5} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){x=5;print \"G\";return 1} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){print \"G\";print \"H\";return 1} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){for(i=0;i<2;i++)x=i;return 5} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){while(0)x=1;return 5} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){delete a[1];return 5} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){if(1)return 5} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){if(1){x=1;return 5}} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){if(0)return 1;return 5} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){exit 2} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){exit 0} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){do{x++;print \"G\"}while(++i<2);return 5} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){for(k in a){x++;print \"G\"};return 5} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 3} function h(){print \"H\";return 8} function g(){return h()+1} BEGIN{a[1]=1;print \"[\" f()+g() \"]\"} END{print x,i,a[1]}'"
+    },
+    {
+      "script": "awk 'function f(){exit 1} function g(){print \"G\";exit 2} BEGIN{print f()+g()} END{print \"E\"}'"
+    },
+    {
+      "script": "awk 'function f(){next} function g(){x=5;return 1} {print \"[\" f()+g() \"]\";print \"after\"} END{print x}'",
+      "stdin": "x\ny\n"
+    },
+    {
+      "script": "awk 'function f(){nextfile} function g(){x=5;return 1} {print \"[\" f()+g() \"]\";print \"after\"} END{print x}'",
+      "stdin": "x\ny\n"
+    },
+    {
+      "script": "awk 'function f(){exit 3} BEGIN{if(f())print \"then\";else print \"else\";print \"after\"} END{exit 9}'"
+    }
+  ],
+  "title": "A pending signal takes effect between statements even inside later operands"
+}

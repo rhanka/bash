@@ -1,4 +1,4 @@
-.PHONY: hooks check-attribution check-no-python check-no-deps build test bench size check check-quick commit
+.PHONY: hooks check-attribution check-no-python check-no-deps build test bench size size-prebuilt check check-quick commit
 
 ATTRIBUTION_RANGE ?= --all
 
@@ -35,6 +35,8 @@ SIZE_BOOTSTRAP ?=
 # named core from PR sources at the base budget's path and judges the PR tree
 # as data. Ambient RUSTFLAGS are appended by the gate, never discarded.
 size: build
+# CI already built both trees on this runner. The named build still runs.
+size size-prebuilt:
 	@if [ -f "$(SIZE_BASE_ROOT)/tools/size-gate.mjs" ]; then \
 		node "$(SIZE_BASE_ROOT)/tools/size-gate.mjs" --base-root "$(SIZE_BASE_ROOT)" --pr-root "$(CURDIR)" $(SIZE_BOOTSTRAP); \
 	elif [ "$(SIZE_BOOTSTRAP)" = "--allow-g0-bootstrap" ]; then \

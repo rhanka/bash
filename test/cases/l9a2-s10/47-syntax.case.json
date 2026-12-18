@@ -1,0 +1,71 @@
+{
+  "id": "l9a2-s10/47-syntax",
+  "title": "Invalid forms, mixed failures, nested dispatch and lookup",
+  "tags": [
+    "s10",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "capture": {
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "find missing -exec"
+    },
+    {
+      "script": "find a -exec echo '{}'"
+    },
+    {
+      "script": "find a -exec \\;"
+    },
+    {
+      "script": "find a -exec +"
+    },
+    {
+      "script": "find a -exec echo +"
+    },
+    {
+      "script": "find a -exec echo '{}' tail +"
+    },
+    {
+      "script": "find a -exec echo '{}' '{}' +"
+    },
+    {
+      "script": "find a -exec echo NO \\; -exec echo tail +"
+    },
+    {
+      "script": "find missing a -exec sh -c 'exit 6' \\;"
+    },
+    {
+      "script": "find a missing -exec sh -c 'exit 5' \\;"
+    },
+    {
+      "script": "find a missing -exec sh -c 'exit 3' _ '{}' +"
+    },
+    {
+      "script": "find a -exec missing_cmd '{}' \\; -print"
+    },
+    {
+      "script": "find a -exec find '{}' -maxdepth 0 \\;"
+    },
+    {
+      "script": "find dir -type f -exec sh -c 'echo \"$1\" | xargs echo child' _ '{}' \\;"
+    },
+    {
+      "script": "echo() { printf 'function\\n'; }; find a -exec echo '{}' \\;"
+    }
+  ]
+}

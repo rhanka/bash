@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/46-dispatch-boundary",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"before\"; system(\"true\") }' "
+    },
+    {
+      "script": "awk 'BEGIN { print \"before\"; print systime() }' "
+    },
+    {
+      "script": "awk 'BEGIN { print \"before\"; print strftime(\"%Y\") }' "
+    },
+    {
+      "script": "awk 'BEGIN { print \"before\"; print mktime(\"2020 01 01 00 00 00\") }' "
+    },
+    {
+      "script": "awk 'function system(x) { return \"mine\" } BEGIN { print \"[\" system(1) \"]\" }' "
+    },
+    {
+      "script": "awk 'function length() { return \"mine\" } BEGIN { print \"[\" length \"]\" }' "
+    }
+  ],
+  "title": "unsupported-function diagnostics and reserved names ahead of user definitions"
+}

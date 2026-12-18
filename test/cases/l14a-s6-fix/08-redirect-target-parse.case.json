@@ -1,0 +1,51 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6-fix/08-redirect-target-parse",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"x\" > \"a\" \"b\" }' "
+    },
+    {
+      "script": "cat a"
+    },
+    {
+      "script": "awk 'BEGIN { a = \"x\"; b = \"y\"; print \"v\" > a b }' "
+    },
+    {
+      "script": "cat x"
+    },
+    {
+      "script": "awk 'BEGIN { print \"v\" > \"a\" + \"b\" }' "
+    },
+    {
+      "script": "cat a"
+    },
+    {
+      "script": "ls -1 /w"
+    },
+    {
+      "script": "awk 'BEGIN { print \"v\" > \"a\" == \"a\" }' "
+    },
+    {
+      "script": "ls -1 /w"
+    },
+    {
+      "script": "awk 'BEGIN { print \"v\" >> \"c\" \"d\" }' "
+    },
+    {
+      "script": "cat c"
+    },
+    {
+      "script": "awk '{ print \"v\" > $1 }' ",
+      "stdin": "fn\n"
+    },
+    {
+      "script": "cat fn"
+    }
+  ],
+  "title": "the redirect target ends before a concatenation"
+}

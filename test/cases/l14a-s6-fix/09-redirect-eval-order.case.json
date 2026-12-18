@@ -1,0 +1,48 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6-fix/09-redirect-eval-order",
+  "steps": [
+    {
+      "script": "awk 'function f() { print \"IN\"; return \"x\" } BEGIN { print f() > \"out\" }' "
+    },
+    {
+      "script": "cat out"
+    },
+    {
+      "script": "awk 'BEGIN { n = 0; print n++ > (\"f\" n) }' "
+    },
+    {
+      "script": "cat f1"
+    },
+    {
+      "script": "awk 'BEGIN { n = 0; printf \"%d\", n++ > (\"g\" n) }' "
+    },
+    {
+      "script": "cat g1"
+    },
+    {
+      "script": "awk 'function f() { OFS = \";\"; return \"out2\" } BEGIN { OFS = \":\"; print \"a\", \"b\" > f() }' "
+    },
+    {
+      "script": "cat out2"
+    },
+    {
+      "script": "awk 'function f() { $0 = \"z\"; return \"out3\" } { print > f() }' ",
+      "stdin": "rec\n"
+    },
+    {
+      "script": "cat out3"
+    },
+    {
+      "script": "awk 'function f() { print \"IN\"; return \"out4\" } BEGIN { print \"x\" > f() }' "
+    },
+    {
+      "script": "cat out4"
+    }
+  ],
+  "title": "print arguments evaluate before the redirect target, inner prints stay on stdout"
+}

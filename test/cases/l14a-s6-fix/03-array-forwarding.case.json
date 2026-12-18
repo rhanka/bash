@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6-fix/03-array-forwarding",
+  "steps": [
+    {
+      "script": "awk 'function g(a) { f(a) } function f(b) { b[1] = \"X\" } BEGIN { g(z); print z[1] }' "
+    },
+    {
+      "script": "awk 'function h(p) { p[1] = \"H\" } function g(q) { h(q) } function f(r) { g(r) } BEGIN { f(z); print z[1] }' "
+    },
+    {
+      "script": "awk 'function f(a, b) { a[1] = \"A\"; print \"[\" b[1] \"]\" } BEGIN { f(1, 2) }' "
+    },
+    {
+      "script": "awk 'function f(a, b) { a[1] = \"A\"; print \"[\" b[1] \"]\" } BEGIN { f(1) }' "
+    },
+    {
+      "script": "awk 'function g(x) { x[1] = \"G\" } function f(a, b) { g(1); a[1] = \"A\"; print \"[\" b[1] \"]\", a[1] } BEGIN { f(1, 2) }' "
+    }
+  ],
+  "title": "array actuals alias through formals, each expression actual gets its own temporary"
+}

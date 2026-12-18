@@ -1,0 +1,20 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/42d-switch-diagnostic",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { switch (1) { case 1: print 1 } }' "
+    },
+    {
+      "script": "awk 'function f() { switch (2) { case 1: return 1 } } BEGIN { f() }' "
+    },
+    {
+      "script": "awk 'BEGIN { if (1) { switch (1) { case 1 } } }' "
+    }
+  ],
+  "title": "exact switch diagnostic after call and block parsing"
+}

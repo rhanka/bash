@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6-fix/02-close-fflush-no-eval",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { n = 0; print close(n++), n, fflush(), fflush(n++), n }' "
+    },
+    {
+      "script": "awk 'function close(x) { return 99 } BEGIN { print close(\"f\") }' "
+    },
+    {
+      "script": "awk 'function fflush(x) { return 99 } BEGIN { print fflush(\"f\") }' "
+    },
+    {
+      "script": "awk 'function close(x) { return 99 } function fflush(x) { return 99 } BEGIN { n = 0; print close(n++), fflush(n++), n }' "
+    }
+  ],
+  "title": "close and fflush return 0 without evaluating operands, user definitions shadowed"
+}
