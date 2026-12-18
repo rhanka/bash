@@ -1,0 +1,116 @@
+{
+  "case": "l15a1-s9/31c-iteration",
+  "caseHash": "9e207243c615b9627848ea2edf68b9008bacde038ac568c99b23ecaade943384",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\",0]\n[\"a\",1]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\",1]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\",0]\n[\"a\",1]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\",1,\"x\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"z\",\"x\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\",\"x\"]\n[\"a\",\"b\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[0]\n[1]\n[2]\n[3]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[]\n"
+    }
+  ]
+}

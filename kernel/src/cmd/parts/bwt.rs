@@ -144,6 +144,7 @@ impl Forward {
         })
     }
 
+    #[inline(never)]
     pub(crate) fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool> {
         let n = input.len();
         if n != self.last.capacity() {

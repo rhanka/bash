@@ -1,0 +1,132 @@
+{
+  "case": "l15a1-s10/40-bindings",
+  "caseHash": "60686fa8fba26085b9c811e4c33263bc39f530511093bf51f673e064c37159ac",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"1\",[1,2],{\"positional\":[],\"named\":{\"x\":\"1\",\"y\":[1,2]}}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"3\\n4\",[3,4],3]\n[\"3\\n4\",[3,4],4]\n[\"3\\n4\",[3,4],3]\n[\"3\\n4\",[3,4],4]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\"2\"\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[1,2]\n"
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: invalid JSON text passed to --slurpfile\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: missing: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: missing: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "jq: unrecognized option '--bad'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: invalid JSON text passed to --argjson\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: missing: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: missing: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: missing: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: missing: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: invalid JSON text passed to --slurpfile\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: invalid JSON text passed to --slurpfile\n",
+      "stdout": ""
+    }
+  ]
+}

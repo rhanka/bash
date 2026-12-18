@@ -583,7 +583,7 @@ function hasWord(decls, word) {
   return decls.has(word);
 }
 
-function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewritesByModule = null) {
+function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewritesByModule = null, externalName = (_, name) => name) {
   const order = [...sharedIds];
   const set = new Set(sharedIds);
   const used = new Set();
@@ -608,10 +608,11 @@ function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewr
         let specMap = externalBySpec.get(spec);
         if (!specMap) externalBySpec.set(spec, specMap = new Map());
         for (const { imported, local } of imp.names) {
-          if (specMap.has(local) && specMap.get(local) !== imported) {
+          const name = externalName(imp.target, imported);
+          if (specMap.has(local) && specMap.get(local) !== name) {
             throw new Error(rec.file + ": external import conflict on " + local);
           }
-          specMap.set(local, imported);
+          specMap.set(local, name);
         }
       }
       if (!imp.namespace && !externals.has(imp.target) && !set.has(imp.target)) {
@@ -703,7 +704,7 @@ function stripStrings(src) {
 // Rewrites one entry file: shared imports point at the shared chunk, namespace imports expand,
 // core URLs point at the shipped layout. Returns { code, needed } where needed maps each shared
 // public name to its flattened reference (for the final export statement).
-function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mapping, root, urls) {
+function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mapping, root, urls, sharedName) {
   const ref = (target, name) => {
     const flat = mapping.get(target + "::" + name);
     if (!flat) throw new Error(entryFile + ": no flattened export " + name);
@@ -741,7 +742,7 @@ function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mappi
         if (!targetExports.includes(name)) throw new Error(entryFile + ": no export " + name);
         needed.set(name, ref(target, name));
       }
-      lines.push("import { " + names.join(", ") + " } from " + specOut + ";");
+      lines.push("import { " + names.map(name => sharedName(target, name) + " as " + name).join(", ") + " } from " + specOut + ";");
       continue;
     }
     const rewritten = [];
@@ -753,7 +754,7 @@ function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mappi
       const [imported, local] = alias ? [alias[1], alias[2]] : [item, item];
       if (!targetExports.includes(imported)) throw new Error(entryFile + ": no export " + imported);
       needed.set(imported, ref(target, imported));
-      rewritten.push(imported === local ? local : imported + " as " + local);
+      rewritten.push(sharedName(target, imported) + " as " + local);
     }
     lines.push("import { " + rewritten.join(", ") + " } from " + specOut + ";");
   }
@@ -771,6 +772,66 @@ function relativeTo(target, from) {
   let rel = relative(dirname(from), target);
   if (!rel.startsWith(".")) rel = "./" + rel;
   return rel.split("\\").join("/");
+}
+
+function shortName(index) {
+  const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ$_";
+  const n = chars.length;
+  return chars[index % n] + (index < n ? "" : shortName(Math.floor(index / n) - 1));
+}
+
+// Pool repeated keys and plain string values after oxc has assigned local names.
+// Bracket access retains the original property (including the method receiver).
+// Use only identifiers absent throughout the module, including nested scopes.
+export function poolStrings(src) {
+  const segments = splitCode(src);
+  const taken = new Set(src.match(/[A-Za-z_$][\w$]*/g));
+  const uses = new Map();
+  function reference(key, saved) {
+    if (!uses.has(key)) uses.set(key, { saving: -key.length - 6 });
+    const record = uses.get(key);
+    record.saving += saved;
+    return record.name;
+  }
+
+  function render() {
+    return segments.map(({ code, text }, i) => {
+      if (code) {
+        // Exclude spread, private fields, import.meta and direct global lookups.
+        return text.replace(/(?<!\.)\.([A-Za-z_$][\w$]{3,})/g, (match, key, offset) => {
+          const before = text.slice(0, offset);
+          if (/\b(?:globalThis|global|window|self|process|import)\??$/.test(before)) return match;
+          const optional = before.endsWith("?");
+          const name = reference(key, match.length - (optional ? 5 : 4));
+          return name ? (optional ? "." : "") + "[" + name + "]" : match;
+        });
+      }
+      // Only unescaped, untagged values. Keep import specifiers literal for G2.
+      if (!/^`[\w :/-]+`$/.test(text)) return text;
+      const before = segments[i - 1]?.text ?? "";
+      const keyword = /(?<![.\w$])(?:case|return|throw)$/.test(before);
+      if (!keyword && !/[=(,:\[?!&|]$/.test(before)) return text;
+      if (/\bimport\($/.test(before)) return text;
+      const name = reference(text.slice(1, -1), text.length - (keyword ? 3 : 2));
+      return name ? (keyword ? " " : "") + name : text;
+    }).join("");
+  }
+
+  render();
+  const declarations = [];
+  let index = 0;
+  for (const [key, record] of uses) {
+    // Leave marginal wins inline to limit dictionary overhead after gzip.
+    if (record.saving <= 8) continue;
+    let name;
+    do name = shortName(index++); while (taken.has(name) || /^(do|if|in)$/.test(name));
+    if (name.length > 2) break;
+    record.name = name;
+    declarations.push(name + "=" + JSON.stringify(key));
+  }
+  if (!declarations.length) return src;
+  const packed = "const " + declarations.join(",") + ";" + render();
+  return packed.length < src.length ? packed : src;
 }
 
 let minifyImpl = null;
@@ -880,7 +941,7 @@ export async function bundlePackage({
   for (const id of indexClosure) {
     if (id === indexEntry || id === loadEntry || externals.has(id)) continue;
     if (sharedIds.has(id)) continue;
-    if (!id.startsWith(nodeDir)) throw new Error("entry-private module outside the node loader: " + relative(root, id));
+    if (!id.startsWith(nodeDir) && !["host/core/net-policy.js", "host/core/net-errors.js"].includes(relative(root, id))) throw new Error("entry-private module outside the node loader: " + relative(root, id));
     nodePrivate.push(id);
   }
   // Re-exported names must exist on their provider, or the shipped entry dangles.
@@ -986,6 +1047,14 @@ export async function bundlePackage({
     rels.add(runtimeRel);
   }
   const { code, mapping, header } = flattenShared(modules, ordered, root, externals, rewritesByOut.get(outShared));
+  // The shared module is private. Give each export a stable short spelling
+  // across the entry points and deferred chunks. Keep public re-exports intact.
+  const aliases = new Map();
+  const sharedName = (target, name) => {
+    if (!sharedIds.has(target)) return name;
+    if (!aliases.has(name)) aliases.set(name, shortName(aliases.size));
+    return aliases.get(name);
+  };
   const rewritten = new Map();
   const needed = new Map();
   const mergeNeeded = (r) => {
@@ -998,7 +1067,7 @@ export async function bundlePackage({
     [indexEntry, outIndex, urls.index ?? []], [browserEntry, outBrowser, urls.browser ?? []],
     [loadEntry, outLoad, urls.load ?? []], ...extraEntries.map(([source, output]) => [source, output, []]),
   ]) {
-    const r = rewriteEntry(entry, out, outShared, modules, sharedIds, mapping, root, entryUrls);
+    const r = rewriteEntry(entry, out, outShared, modules, sharedIds, mapping, root, entryUrls, sharedName);
     rewritten.set(entry, r);
     mergeNeeded(r);
   }
@@ -1020,7 +1089,7 @@ export async function bundlePackage({
       }
     }
     const { code: chunkCode, mapping: chunkMap, header: chunkHeader } =
-      flattenShared(modules, order, root, chunkExternals, rewritesByOut.get(outFile));
+      flattenShared(modules, order, root, chunkExternals, rewritesByOut.get(outFile), sharedName);
     const exportList = exportSpecs.map(([id, name]) => {
       const ref = chunkMap.get(id + "::" + name);
       if (!ref) throw new Error(relative(root, id) + ": no flattened export " + name);
@@ -1047,6 +1116,7 @@ export async function bundlePackage({
     const adaptersSpec = relativeTo(outAdapters, outIndex);
     if (deferNodeAdapters) {
       const deferred = [];
+      let hasBinding = false;
       const kept = [];
       for (const line of joinStatements(indexRec.code)) {
         const m = line.match(REEXPORT);
@@ -1057,9 +1127,18 @@ export async function bundlePackage({
           }
           continue;
         }
+        const binding = line.match(IMPORT);
+        if (binding && binding[2].startsWith(".") && nodeSet.has(resolveSpec(indexEntry, binding[2]))) {
+          hasBinding = true;
+          const imp = modules.get(indexEntry).imports.find(i => i.spec === binding[2]);
+          for (const { imported, local } of imp.names) {
+            kept.push(`const ${local} = __lazyAdapter(${JSON.stringify(imported)});`);
+          }
+          continue;
+        }
         kept.push(line);
       }
-      if (deferred.length) {
+      if (hasBinding || deferred.length) {
         const loadSpec = JSON.stringify(relativeTo(outLoad, outIndex));
         kept.unshift(`import { lazyAdapter as __lazyAdapter } from ${loadSpec};`);
         for (const [impName, expName] of deferred) {
@@ -1088,7 +1167,7 @@ export async function bundlePackage({
     flatOuts.push([chunkOut, chunkCode]);
   }
   const exported = "export { " + [...needed].map(([name, ref]) =>
-    ref === name ? name : ref + " as " + name).join(", ") + " };";
+    ref + " as " + aliases.get(name)).join(", ") + " };";
   const sharedCode = header.join("\n") + (header.length ? "\n" : "") +
     code + "\n\n" + exported + "\n";
   const minifiedShared = restoreLazyQuotes(
@@ -1096,7 +1175,7 @@ export async function bundlePackage({
     relPathsByOut.get(outShared) ?? [],
   );
   mkdirSync(dirname(outShared), { recursive: true });
-  writeFileSync(outShared, minifiedShared);
+  writeFileSync(outShared, poolStrings(minifiedShared));
   for (const [entry, out] of [[indexEntry, outIndex], [browserEntry, outBrowser], [loadEntry, outLoad], ...extraEntries]) {
     const entryCode = rewritten.get(entry).code;
     mkdirSync(dirname(out), { recursive: true });
@@ -1108,7 +1187,7 @@ export async function bundlePackage({
       await minifyFile(relative(root, out), flatCode),
       relPathsByOut.get(out) ?? [],
     );
-    writeFileSync(out, minified);
+    writeFileSync(out, poolStrings(minified));
   }
   return { shared: outShared, modules: ordered.length + nodePrivate.length + lazyChunks.length + extraEntries.length };
 }

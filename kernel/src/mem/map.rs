@@ -18,7 +18,7 @@ use super::error::MemResult;
 use core::borrow::Borrow;
 use core::cmp::Ordering;
 use core::marker::PhantomData;
-use core::mem::MaybeUninit;
+use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::{self, NonNull};
 
 const CAP: usize = 16;
@@ -48,7 +48,7 @@ pub struct KMap<K: Ord, V> {
     height: usize,
     len: usize,
     nodes: usize,
-    budget: Budget,
+    budget: ManuallyDrop<Budget>,
     _own: PhantomData<(K, V)>,
 }
 
@@ -436,7 +436,7 @@ impl<K: Ord, V> KMap<K, V> {
             height: 0,
             len: 0,
             nodes: 0,
-            budget: budget.clone(),
+            budget: ManuallyDrop::new(budget.clone()),
             _own: PhantomData,
         }
     }
@@ -783,8 +783,12 @@ impl<K, V> RawIter<K, V> {
 }
 
 impl<K: Ord, V> Drop for KMap<K, V> {
+    #[inline(never)]
     fn drop(&mut self) {
         self.clear();
+        // SAFETY: new_in initializes the handle. Only drop releases it, after
+        // clear has returned all nodes and their charges.
+        unsafe { ManuallyDrop::drop(&mut self.budget) };
     }
 }
 

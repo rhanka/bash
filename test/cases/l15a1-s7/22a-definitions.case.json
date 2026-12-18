@@ -1,0 +1,65 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s7/22a-definitions",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f: 1; f,f()'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(): 3; f'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f: 0; def f(x): x+1; def f(x;y): x-y; [f,f(1),f(8;3)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(x): x; f(1;2)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f: g; def g: 2; f'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f: 1; def g: f; def f: 3; [g,f]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f: if . > 0 then .-1 | f else . end; 10 | f'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f(n): if n>0 then f(n-1) else n end; f(5)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def select(x): 33; select(true)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(def f: 1; f), (try f catch .)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'def f: 1; [(try (def f: error(\"x\"); f) catch f),f]'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Definition chains, overloads and recursion"
+}

@@ -29,7 +29,7 @@ fn escape(cp: u32, escaped: bool) -> Option<&'static [u8]> {
 fn error(doc: &mut Doc<'_>, detail: &[u8]) -> Result {
     doc.meter.charge(detail.len() as u64)?;
     doc.meter.string(detail.len() as u64)?;
-    Err(json::build(doc.values.budget(), |p| p.bytes(detail)))
+    Err(json::message(doc.values.budget(), &[detail]))
 }
 
 enum Task {

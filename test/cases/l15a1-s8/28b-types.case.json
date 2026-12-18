@@ -1,0 +1,120 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/28b-types",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x += 3'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a += \"x\"'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a -= \"x\"'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a *= \"x\"'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a /= \"x\"'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a %= \"x\"'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. *= 2'",
+      "stdin": "\"ha\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. /= \":\"'",
+      "stdin": "\"a:b\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. -= [2]'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. *= {z:1}'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. -= \"q\"'",
+      "stdin": "\"s\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += 2'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. //= 3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. -= 2'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += empty'",
+      "stdin": "2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. *= empty'",
+      "stdin": "2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. /= empty'",
+      "stdin": "2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. %= empty'",
+      "stdin": "2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. -= empty'",
+      "stdin": "2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a += null'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a += true'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a |= .'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    }
+  ],
+  "title": "Compound operands across kinds"
+}

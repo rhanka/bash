@@ -1,0 +1,17 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/33d-modes","title":"Query paths and modes",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'del(.a[])'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a | .[])'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a[0],.a[2])'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a[-8])'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[\"a\",-8]])'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[\"a\",0],[\"a\",2]])'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[\"a\",1],[\"a\",1]])'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c '[del(.a[1]),.]'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'del'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a | .)'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a | .[1])'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a | .[0],.[1])'","stdin":"{\"a\":[10,20,30]}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a[error(\"x\")])'","stdin":"{\"a\":[10,20,30]}"}
+ ]}

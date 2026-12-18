@@ -1,0 +1,56 @@
+{
+  "id": "l15a1-s10/38b-null",
+  "title": "Null input bypasses only main acquisition",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/one": "1",
+    "/two": "2",
+    "/dir/x": "3",
+    "/bad": "[}"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -n . missing.json",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n . dir",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n . ''",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n - . -",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -nRs . bad",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --rawfile x missing.json .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '.bad(' missing.json",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --args '$ARGS.positional' bad",
+      "stdin": ""
+    }
+  ]
+}

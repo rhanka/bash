@@ -1,0 +1,70 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s7/24a-reduce",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (0; .+$x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x ((1,9); (.+$x,10))'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce empty as $x (empty; 1)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce empty as $x ((8,9); error(\"unused\"))'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (1; empty)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (empty; .+$x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce (1,error(\"gen\")) as $x (error(\"init\"); .)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x ((0,error(\"late\")); .)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (0; (1,error(\"later\")))'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce ([1],2,[3]) as [$x] (0; .+$x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce ({a:1},{a:2}) as {a} (0; .+$a)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (.; $x),$x'",
+      "stdin": "[1,2,3]"
+    }
+  ],
+  "title": "Complete generator, initializer and update streams"
+}

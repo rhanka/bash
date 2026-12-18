@@ -1,4 +1,4 @@
-import { isIP } from "node:net";
+import { lazyBuiltin } from "./host-paths.js";
 import { latin1FromBytes, unsafeBytesFromLatin1 } from "../core/bytes.js";
 import { ResponseTooLargeError } from "../core/net-errors.js";
 
@@ -39,6 +39,7 @@ function response(res, url, body) {
  * byte budget and deadline signal across hops. Never follow Location here.
  */
 export async function exchange(target, request, signal, cap = 10 * 1024 * 1024) {
+  const { isIP } = lazyBuiltin("node:net");
   const { address, family } = target;
   const { method = "GET", headers = [], body, timeoutMs = 30000 } = request;
   if (signal?.aborted) throw cancelled(signal);
@@ -50,7 +51,7 @@ export async function exchange(target, request, signal, cap = 10 * 1024 * 1024) 
       !family || family !== isIP(address) || !Number.isSafeInteger(cap) || cap < 0 ||
       !Number.isInteger(timeoutMs) || timeoutMs > 0x7fffffff || /^CONNECT$/i.test(method)) throw failure();
   const deadline = performance.now() + timeoutMs;
-  const client = tls ? await import("node:https") : await import("node:http");
+  const client = lazyBuiltin(tls ? "node:https" : "node:http");
   if (signal?.aborted) throw cancelled(signal);
   if (performance.now() >= deadline) throw timeout();
 

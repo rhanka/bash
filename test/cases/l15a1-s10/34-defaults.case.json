@@ -1,0 +1,45 @@
+{
+  "id": "l15a1-s10/34-defaults",
+  "title": "Default filter, empty filter and help precedence",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq",
+      "stdin": "{\"a\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq ''",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --help",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --bogus --help",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --argjson x bad . --help",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --arg x --help .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq . missing --help",
+      "stdin": ""
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/27-paths",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a.b[2].c = 7'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a.b[2].c = 7'",
+      "stdin": "{\"a\":{\"b\":[]}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a.b[2].c = 7'",
+      "stdin": "{\"a\":{\"b\":[1,2,{}]}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[.i][.j] |= .+7'",
+      "stdin": "{\"a\":[[2,3],[4,5]],\"i\":1,\"j\":0}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[4] = 8'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[-1] = 8'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[-2] = 8'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[-1] = 8'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[2] = 8'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[-0.6] = 8'",
+      "stdin": "[0,1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1.8] = 8'",
+      "stdin": "[0,1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[999999999999] = 1'",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[2] = 2'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a.b = 2'",
+      "stdin": "{\"a\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a.b = 3'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1][2] = 4'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Ancestors, root-relative keys and sparse arrays"
+}

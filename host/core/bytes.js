@@ -3,6 +3,8 @@
 const MAX_CONVERSION = 512 * 1024 * 1024;
 const encoder = new TextEncoder();
 const strictDecoder = new TextDecoder("utf-8", { fatal: true });
+// A leading U+FEFF in valid kernel text is part of the emitted value.
+const kernelDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const CHUNK = 8192;
 
 /** An empty byte string. */
@@ -77,11 +79,11 @@ function decodeWith(bytes, countBytes, sentinel) {
   }
   let text;
   try {
-    text = strictDecoder.decode(bytes);
+    text = (sentinel ? kernelDecoder : strictDecoder).decode(bytes);
   } catch {
     return decodeLenient(bytes, countBytes, sentinel);
   }
-  if (countBytes) countBytes(bytes.length - (hasBom(bytes, 0) ? 3 : 0));
+  if (countBytes) countBytes(bytes.length - (!sentinel && hasBom(bytes, 0) ? 3 : 0));
   return text;
 }
 

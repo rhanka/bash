@@ -1,0 +1,80 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/28-compounds",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[].x += .b'",
+      "stdin": "{\"a\":[{\"x\":1},{\"x\":2}],\"b\":8}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[] -= .i'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[.i] *= 4'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[] /= 2'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[1] %= 2'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a //= error(\"x\")'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] //= 7'",
+      "stdin": "[false,0,\"\",true,null]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a += [4]'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a += (3,5)'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] += .[0]'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a %= 0'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[0] *= {y:4}'",
+      "stdin": "{\"a\":[{\"x\":1},{\"x\":2}],\"b\":8}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a += empty'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a /= 0'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    }
+  ],
+  "title": "Arithmetic, eager fallback and immutable siblings"
+}
