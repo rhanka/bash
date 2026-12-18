@@ -720,8 +720,21 @@ impl YamlReader {
 
     #[inline(never)]
     fn flow(token: &mut Flow, input: &[u8], end: usize, doc: &mut Doc<'_>,
-        tick: impl FnMut() -> bool) -> Read<Option<(Value, usize)>> {
-        token.poll(input.get(..end).ok_or(MemError::Overflow)?, doc, tick)
+        mut pause: impl FnMut() -> bool) -> Read<Option<(Value, usize)>> {
+        let mut spent = false;
+        if end < input.len() {
+            // A delimited scalar belongs to the outer collection cursor.
+            return token.poll(input.get(..end).ok_or(MemError::Overflow)?, doc,
+                || core::mem::replace(&mut spent, true));
+        }
+        // Flow owns the complete subtree. Its first tick was already paid by
+        // the enclosing loop. Charge subsequent steps inside Flow::poll.
+        let mut left = 64;
+        token.poll(input, doc, || {
+            if left == 0 { return true; }
+            left -= 1;
+            core::mem::replace(&mut spent, true) && pause()
+        })
     }
 
     /// Poll against the same input and invocation arena. One fuel tick admits
@@ -755,7 +768,7 @@ impl YamlReader {
                 Phase::Tag(space) => self.tag(input, space, doc),
                 Phase::Delimit => self.delimit(input, doc),
                 Phase::Token(ref mut token, end) => {
-                    if let Some((value, at)) = Self::flow(token, input, end, doc, tick)? {
+                    if let Some((value, at)) = Self::flow(token, input, end, doc, &mut should_yield)? {
                         self.at = at;
                         self.complete(Node::new(value));
                     }

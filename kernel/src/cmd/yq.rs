@@ -149,6 +149,14 @@ fn compile(root: Value, doc: &mut Doc<'_>, ctx: &CmdCtx<'_>, at: &mut usize,
     Ok(Some(Run::new(program, root, doc, Caps::of_limits(ctx.limits()))))
 }
 
+#[inline(never)]
+fn diagnostic(d: &mut Diagnostic, meter: &mut Meter, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, QueryFail> {
+    let Some((code, parts)) = d.poll(meter, || ctx.should_yield())?
+        else { return Ok(CmdPoll::Yield) };
+    support::write_stderr_parts(ctx, &parts)?;
+    Ok(CmdPoll::Done(code))
+}
+
 impl Job {
     #[inline(never)]
     fn step(&mut self, ctx: &mut CmdCtx<'_>, reply: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, QueryFail> {
@@ -156,10 +164,7 @@ impl Job {
             return Ok(Some(support::flush_chunks(ctx, &self.staged, pos)?));
         }
         if let Phase::Error(d) = &mut self.phase {
-            let Some((code, parts)) = d.poll(&mut self.meter, || ctx.should_yield())?
-                else { return Ok(Some(CmdPoll::Yield)) };
-            support::write_stderr_parts(ctx, &parts)?;
-            return Ok(Some(CmdPoll::Done(code)));
+            return diagnostic(d, &mut self.meter, ctx).map(Some);
         }
         let ready = !matches!(self.phase, Phase::Acquire);
         let options = match scan(&mut self.scanner, &self.argv, &mut self.meter, ctx, ready)? {
