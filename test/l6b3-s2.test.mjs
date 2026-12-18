@@ -112,3 +112,15 @@ test("pattern work is metered and a cancelled shell remains usable", async () =>
   assert.equal(result.exitCode, 124);
   await check(shell, "help -s cd", cd);
 });
+
+test("explicit path flags and delegation survive tiny fuel", async () => {
+  const shell = tiny();
+  const args = " ignored".repeat(200);
+  await check(shell, "/bin/help echo" + args, "--help\n");
+  const usage = "help - display available commands\n\nUsage: help [command]\n\nOptions:\n" +
+    "  -h, --help    Show this help message\n\nIf a command name is provided, shows help for that command.\n" +
+    "Otherwise, lists all available commands.\n";
+  await check(shell, "/bin/help echo -h" + args, usage);
+  await check(shell, "/usr/bin/help --help", usage);
+  await check(shell, "help -s -é", "", "bash: help: -é: invalid option\n", 2);
+});

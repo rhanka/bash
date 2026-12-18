@@ -1,6 +1,9 @@
 // L6b-3 S2. The executable stub delegates to a command. The shell builtin
 // has a separate POST dispatch even when the stub is filtered out.
-use super::{support, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, NestedStdin};
+use core::mem::ManuallyDrop;
+use super::{finish_frame, parts::topics::TOPICS, support, CmdCtx, CmdFrame, CmdPoll, CommandKind,
+    CommandSpec, Fail, KBytes, KChunks, KVec, NestedStdin, Outcome, BYTE_CHUNK};
+use crate::glob::{CompiledGlob, GlobError};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "help", kind: CommandKind::Standard, flags: &[], start,
@@ -8,17 +11,8 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 
 const USAGE: &str = "help - display available commands\n\nUsage: help [command]\n\nOptions:\n  -h, --help    Show this help message\n\nIf a command name is provided, shows help for that command.\nOtherwise, lists all available commands.\n";
 
-fn start(ctx: &mut CmdCtx<'_>, mut argv: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    ctx.charge_work(argv.len() as u64 + 1)?;
-    if argv.is_empty() || argv.iter().any(|a| matches!(a.as_slice(), b"-h" | b"--help")) {
-        return support::help(ctx, USAGE);
-    }
-    // Use the VM's nested command path so even spaces and shell syntax
-    // in the command name stay literal and the usual depth limit applies.
-    argv.truncate(1);
-    argv.try_push(super::bytes_in(b"--help", ctx.live_budget())?)?;
-    ctx.fiber.nested_cmd_hit = true;
-    Ok(CmdPoll::Request { argv, stdin: NestedStdin::Forward })
+fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    launch(ctx, args, true)
 }
 
 // Descriptions in B6 TOPICS order, without the shared synopsis lines.
@@ -84,9 +78,6 @@ const BODIES: [&[u8]; 59] = [
     b"Unset values and attributes of shell variables and functions.\n    For each NAME, remove the corresponding variable or function.\n\n    Options:\n      -f\ttreat each NAME as a shell function\n      -v\ttreat each NAME as a shell variable\n      -n\ttreat each NAME as a name reference and unset the variable itself\n    \trather than the variable it references\n\n    Without options, unset first tries to unset a variable, and if that fails,\n    tries to unset a function.\n    Exit Status:\n    Returns success unless an invalid option is given or a NAME is read-only.\n", // unset
     b"Wait for job completion and return exit status.\n    Waits for each process identified by an ID, which may be a process ID or a\n    job specification, and reports its termination status.\n    Exit Status:\n    Returns the status of the last ID; fails if ID is invalid or an invalid\n    option is given.\n", // wait
 ];
-
-use super::{parts::topics::TOPICS, KChunks, BYTE_CHUNK};
-use crate::glob::{CompiledGlob, GlobError};
 
 // Join B6's syntax lines to their descriptions at compile time. A row
 // needs only an offset and the lengths of its name and first line.
@@ -177,23 +168,24 @@ fn diagnostic(word: &[u8]) -> [&[u8]; 7] {
      word, b"' or `info ", word, b"'.\n"]
 }
 
-use core::mem::ManuallyDrop;
-use super::{finish_frame, CmdFrame, Outcome};
-
 pub(crate) static BUILTIN: CommandSpec = CommandSpec {
     name: "help", kind: CommandKind::Standard, flags: &[], start: builtin,
 };
 
 fn builtin(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    launch(ctx, args, false)
+}
+
+fn launch(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, path: bool) -> Result<CmdPoll, Fail> {
     finish_frame(ctx, ManuallyDrop::new(Help {
-        args, out: KChunks::new_in(ctx.live_budget()), short: false, options: true,
+        args, path, out: KChunks::new_in(ctx.live_budget()), short: false, options: true,
         scanned: 0, operands: 0, at: 0, offset: 0, pattern: [0; 24], used: 0,
         missed: 0, err_len: 0, written: 0, err_at: 0, part: 0,
     }))
 }
 
 struct Help {
-    args: KVec<KBytes>, out: KChunks, short: bool, options: bool,
+    args: KVec<KBytes>, path: bool, out: KChunks, short: bool, options: bool,
     scanned: usize, operands: usize, at: usize, offset: usize, pattern: [u8; 24], used: usize,
     missed: usize, err_len: u64, written: u64, err_at: usize, part: usize,
 }
@@ -201,14 +193,40 @@ struct Help {
 impl CmdFrame for ManuallyDrop<Help> {
     fn release(&mut self) { self.args.release(); self.out.release(); }
 
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        let result = self.run(ctx);
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let result = match outcome {
+            Some(Outcome::CommandExit(code)) => Ok(CmdPoll::Done(code)),
+            _ if self.path => self.delegate(ctx),
+            _ => self.run(ctx),
+        };
+        // A parked request needs only its return status, including on cancellation.
         if !matches!(result, Ok(CmdPoll::Yield)) { self.release(); }
         result
     }
 }
 
 impl Help {
+    // The executable forwards only the first word and --help. Check the
+    // discarded arguments for usage flags in bounded, resumable steps.
+    fn delegate(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        while let Some(arg) = self.args.last() {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            if matches!(arg.as_slice(), b"-h" | b"--help") { self.short = true; }
+            if self.args.len() == 1 { break; }
+            self.args.pop();
+        }
+        if self.short || self.args.is_empty() {
+            ctx.charge_work(1)?;
+            if !ctx.fiber.out_len_ok(USAGE.len() as u64) { return Err(Fail::Output); }
+            ctx.stdout(USAGE.as_bytes())?;
+            return Ok(CmdPoll::Done(0));
+        }
+        self.args.try_push(super::bytes_in(b"--help", ctx.live_budget())?)?;
+        let argv = core::mem::replace(&mut self.args, KVec::new_in(ctx.live_budget()));
+        Ok(CmdPoll::Request { argv, stdin: NestedStdin::Forward })
+    }
+
     fn run(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         // Options can follow operands. Keep the operands in their original order.
         while let Some(arg) = self.args.get(self.scanned) {
@@ -219,18 +237,20 @@ impl Help {
                     self.options = false;
                 } else {
                     self.short = true;
-                    let start = self.offset.max(1);
-                    let end = arg.len().min(start + BYTE_CHUNK);
-                    if let Some(flags) = arg.get(start..end) {
-                        if let Some(pos) = flags.iter().position(|&c| c != b's') {
-                            let tail = arg.get(start + pos..).unwrap_or_default();
+                    while let Some(&flag) = arg.get(1 + self.offset) {
+                        if flag != b's' {
+                            let tail = arg.get(1 + self.offset..).unwrap_or_default();
                             let head = tail.get(..4).unwrap_or(tail);
                             let ch = head.get(..support::utf8::next_char_len(head)).unwrap_or_default();
                             support::write_stderr_parts(ctx, &[b"bash: help: -", ch, b": invalid option\n"])?;
                             return Ok(CmdPoll::Done(2));
                         }
+                        self.offset += 1;
+                        if self.offset % BYTE_CHUNK == 0 {
+                            ctx.charge_work(1)?;
+                            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                        }
                     }
-                    if end < arg.len() { self.offset = end; continue; }
                     self.offset = 0;
                 }
             } else {
@@ -250,15 +270,19 @@ impl Help {
             let Some(word) = self.args.get(self.at) else { break };
             // Collapse adjacent stars. With the longest topic only nine bytes,
             // a pattern wider than this fixed buffer cannot match any topic.
-            let end = word.len().min(self.offset + BYTE_CHUNK);
-            for &b in word.get(self.offset..end).unwrap_or_default() {
-                if b == b'*' && self.pattern.get(..self.used).and_then(|p| p.last()) == Some(&b'*') { continue; }
-                let slot = self.pattern.get_mut(self.used);
-                self.used += 1;
-                let Some(slot) = slot else { break };
-                *slot = b;
+            while let Some(&b) = word.get(self.offset) {
+                self.offset += 1;
+                if b != b'*' || self.pattern.get(..self.used).and_then(|p| p.last()) != Some(&b'*') {
+                    let slot = self.pattern.get_mut(self.used);
+                    self.used += 1;
+                    let Some(slot) = slot else { break };
+                    *slot = b;
+                }
+                if self.offset % BYTE_CHUNK == 0 {
+                    ctx.charge_work(1)?;
+                    if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                }
             }
-            if end < word.len() && self.used <= self.pattern.len() { self.offset = end; continue; }
             let before = self.out.len();
             if let Some(pat) = self.pattern.get(..self.used) {
                 select(ctx, pat, self.short, &mut self.out)?;
