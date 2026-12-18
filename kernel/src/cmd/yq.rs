@@ -1,0 +1,142 @@
+use super::{finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec};
+use super::jq_core::{self, Caps, Meter, Next, QueryFail, Value, Values};
+use super::parts::{y_emit::YamlWriter, y_format::{Csv, Doc, Format, Scan, Scanner},
+    y_io::{Input, JsonReader, JsonWriter, Output}, y_run::{Diagnostic, Run}, y_yaml::YamlReader};
+use crate::fiber::{Fail, Outcome};
+use crate::mem::{KBytes, KChunks, KVec};
+
+pub const SPEC: &[CommandSpec] = &[CommandSpec {
+    name: "yq", kind: CommandKind::Standard, flags: &["-o", "-i", "-r", "-c", "-s"], start,
+}];
+
+enum Phase {
+    Acquire, DecodeYaml(YamlReader), DecodeJson(JsonReader), Compile(Value),
+    Evaluate, EmitYaml(YamlWriter), EmitJson(Value, JsonWriter), Publish, Help(u64), Error(Diagnostic),
+}
+
+struct Job {
+    argv: KVec<KBytes>,
+    scanner: Scanner,
+    input: Input,
+    phase: Phase,
+    values: Values,
+    meter: Meter,
+    csv: Csv,
+    run: Option<Run>,
+    staged: KChunks,
+    output: Output,
+}
+
+fn start(ctx: &mut CmdCtx<'_>, argv: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    let b = ctx.live_budget();
+    let job = Job {
+        argv, scanner: Scanner::default(), input: Input::new(b), phase: Phase::Acquire,
+        values: Values::new_in(b), meter: Meter::new(Caps::of_limits(ctx.limits()), b),
+        csv: Csv::new(ctx.limits()), run: None, staged: KChunks::new_in(b), output: Output::default(),
+    };
+    finish_frame(ctx, job)
+}
+
+impl Job {
+    fn step(&mut self, ctx: &mut CmdCtx<'_>, reply: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, QueryFail> {
+        if let Phase::Help(pos) = &mut self.phase {
+            return Ok(Some(support::flush_chunks(ctx, &self.staged, pos)?));
+        }
+        if let Phase::Error(d) = &mut self.phase {
+            let Some((code, parts)) = d.poll(&mut self.meter, || ctx.should_yield())?
+                else { return Ok(Some(CmdPoll::Yield)) };
+            support::write_stderr_parts(ctx, &parts)?;
+            return Ok(Some(CmdPoll::Done(code)));
+        }
+        let options = match self.scanner.poll(&self.argv, &mut self.meter, || ctx.should_yield())? {
+            Scan::Ready(options) => options,
+            Scan::Help => {
+                jq_core::emit::put(&mut self.staged, &mut self.meter, HELP.as_bytes())?;
+                support::check_out_len(ctx, "yq", self.staged.len())?;
+                self.phase = Phase::Help(0);
+                return Ok(None);
+            }
+            Scan::Yield => return Ok(Some(CmdPoll::Yield)),
+            Scan::Error(code, parts) => {
+                support::write_stderr_parts(ctx, &parts)?;
+                return Ok(Some(CmdPoll::Done(code)));
+            }
+        };
+        let caps = Caps::of_limits(ctx.limits());
+        let mut doc = Doc { options: &options, values: &mut self.values, meter: &mut self.meter, csv: &mut self.csv };
+        let pause = || ctx.should_yield();
+        self.phase = match &mut self.phase {
+            Phase::Acquire => {
+                if let Some(p) = self.input.poll(ctx, reply, &options, doc.meter)? { return Ok(Some(p)); }
+                match (self.input.document(), options.input) {
+                    (None, _) => Phase::Compile(Value::Null),
+                    (_, Format::Yaml) => Phase::DecodeYaml(YamlReader::new(&doc, caps)),
+                    (_, Format::Json) => Phase::DecodeJson(JsonReader::default()),
+                    _ => return Err(doc.unsupported()),
+                }
+            }
+            Phase::DecodeYaml(reader) => {
+                let input = self.input.document().ok_or(Fail::Input)?;
+                let Some(v) = reader.poll(input, &mut doc, pause)? else { return Ok(Some(CmdPoll::Yield)) };
+                Phase::Compile(v)
+            }
+            Phase::DecodeJson(reader) => {
+                let input = self.input.document().ok_or(Fail::Input)?;
+                let Some(v) = reader.poll(input, &mut doc, pause)? else { return Ok(Some(CmdPoll::Yield)) };
+                Phase::Compile(v)
+            }
+            Phase::Compile(root) => {
+                doc.meter.string(options.filter.len() as u64)?;
+                doc.meter.charge(options.filter.len() as u64)?;
+                let program = jq_core::parse(options.filter, doc.values, doc.meter)?;
+                self.run = Some(Run::new(program, *root, &doc, caps));
+                Phase::Evaluate
+            }
+            Phase::Evaluate => {
+                let run = self.run.as_mut().ok_or(Fail::Input)?;
+                match run.poll(&mut doc, pause)? {
+                    None => return Ok(Some(CmdPoll::Yield)),
+                    Some(Next::End) => Phase::Publish,
+                    Some(Next::Item(v)) => match options.output {
+                        Format::Yaml => Phase::EmitYaml(YamlWriter::new(v, &doc)),
+                        Format::Json => Phase::EmitJson(v, JsonWriter::new(v, &doc)),
+                        _ => return Err(doc.unsupported()),
+                    },
+                }
+            }
+            Phase::EmitYaml(writer) => {
+                if !writer.poll(&mut doc, &mut self.staged, pause)? { return Ok(Some(CmdPoll::Yield)); }
+                Phase::Evaluate
+            }
+            Phase::EmitJson(root, writer) => {
+                if !writer.poll(*root, &mut doc, &mut self.staged, pause)? { return Ok(Some(CmdPoll::Yield)); }
+                Phase::Evaluate
+            }
+            Phase::Publish => {
+                let poll = self.output.poll(ctx, reply, &options, doc.meter, &self.staged)?;
+                return Ok(Some(match poll {
+                    CmdPoll::Done(0) => CmdPoll::Done(self.run.as_ref().ok_or(Fail::Input)?.status()),
+                    other => other,
+                }));
+            }
+            Phase::Error(_) | Phase::Help(_) => return Err(Fail::Input.into()),
+        };
+        Ok(None)
+    }
+}
+
+impl CmdFrame for Job {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut reply: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if reply.is_none() && ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            match self.step(ctx, reply.take()) {
+                Ok(Some(p)) => return Ok(p),
+                Ok(None) => {}
+                Err(e) => self.phase = Phase::Error(Diagnostic::new(e)?),
+            }
+        }
+    }
+}
+
+const HELP: &str = "yq - command-line YAML/XML/INI/CSV/TOML processor\n\nUsage: yq [OPTIONS] [FILTER] [FILE]\n\nDescription:\n  yq uses jq-style expressions to query and transform data in various formats.\n  Supports YAML, JSON, XML, INI, CSV, and TOML with automatic format conversion.\n\n  EXAMPLES:\n    # Extract a value from YAML\n    yq '.name' config.yaml\n    yq '.users[0].email' data.yaml\n\n    # Filter arrays\n    yq '.items[] | select(.active == true)' data.yaml\n    yq '[.users[] | select(.age > 30)]' users.yaml\n\n    # Transform data\n    yq '.users | map({name, email})' data.yaml\n    yq '.items | sort_by(.price) | reverse' products.yaml\n\n    # Modify file in-place\n    yq -i '.version = \"2.0\"' config.yaml\n\n    # Read JSON, output YAML\n    yq -p json '.' config.json\n\n    # Read YAML, output JSON\n    yq -o json '.' config.yaml\n    yq -o json -c '.' config.yaml  # compact JSON\n\n    # Parse TOML config files\n    yq '.package.name' Cargo.toml\n    yq -o json '.' pyproject.toml\n\n    # Parse XML (attributes use +@ prefix, text uses +content)\n    yq -p xml '.root.items.item[].name' data.xml\n    yq -p xml '.root.user[\"+@id\"]' data.xml  # XML attributes\n\n    # Parse INI config files\n    yq -p ini '.database.host' config.ini\n    yq -p ini '.server' config.ini -o json\n\n    # Parse CSV/TSV (auto-detects delimiter)\n    yq -p csv '.[0].name' data.csv\n    yq '.[0].name' data.tsv              # auto-detected as CSV\n    yq -p csv '[.[] | select(.category == \"A\")]' data.csv\n\n    # Extract front-matter from markdown/content files\n    yq --front-matter '.title' post.md\n\n    # Convert between formats\n    yq -p json -o csv '.users' data.json   # JSON to CSV\n    yq -p csv -o yaml '.' data.csv         # CSV to YAML\n    yq -p ini -o json '.' config.ini       # INI to JSON\n    yq -p xml -o json '.' data.xml         # XML to JSON\n    yq -o toml '.' config.yaml             # YAML to TOML\n\n    # Common jq functions work in yq:\n    yq 'keys' data.yaml                    # get object keys\n    yq 'length' data.yaml                  # array/string length\n    yq '.items | first' data.yaml          # first element\n    yq '.items | last' data.yaml           # last element\n    yq '.nums | add' data.yaml             # sum numbers\n    yq '.nums | min' data.yaml             # minimum\n    yq '.nums | max' data.yaml             # maximum\n    yq '.items | unique' data.yaml         # unique values\n    yq '.items | group_by(.type)' data.yaml\n\nOptions:\n  -p, --input-format=FMT   input format: yaml (default), xml, json, ini, csv, toml\n  -o, --output-format=FMT  output format: yaml (default), json, xml, ini, csv, toml\n  -i, --inplace            modify file in-place\n  -r, --raw-output         output strings without quotes (json only)\n  -c, --compact            compact output (json only)\n  -e, --exit-status        set exit status based on output\n  -s, --slurp              read entire input into array\n  -n, --null-input         don't read any input\n  -j, --join-output        don't print newlines after each output\n  -f, --front-matter       extract and process front-matter only\n  -P, --prettyPrint        pretty print output\n  -I, --indent=N           set indent level (default: 2)\n      --xml-attribute-prefix=STR  XML attribute prefix (default: +@)\n      --xml-content-name=STR  XML text content name (default: +content)\n      --csv-delimiter=CHAR CSV delimiter (default: auto-detect)\n      --csv-header         CSV has header row (default: true)\n      --help               display this help and exit\n";
