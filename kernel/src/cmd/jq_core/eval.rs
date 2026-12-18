@@ -81,7 +81,7 @@ fn get(values: &Values, base: Value, index: Value) -> Value {
 
 /// The element `num` names, negatives from the end, past either end nothing.
 fn element(items: &[Value], num: f64) -> Option<Value> {
-    let at = num.trunc();
+    let at = crate::num::f64_trunc(num);
     let len = items.len() as f64;
     let at = if at < 0.0 { at + len } else { at };
     if !at.is_finite() || at < 0.0 || at >= len {
@@ -105,9 +105,9 @@ fn bound(values: &Values, value: Value) -> f64 {
 /// floored, a negative stop never does, the stop is ceiled and both clamp into the collection (§5.4).
 fn span(start: f64, end: f64, len: usize) -> (usize, usize) {
     let full = len as f64;
-    let low = start.floor();
+    let low = crate::num::f64_floor(start);
     let low = if low < 0.0 { low + full } else { low };
-    let high = end.ceil();
+    let high = -crate::num::f64_floor(-end);
     let high = if high < 0.0 { high + full } else { high };
     let from = clamp(low, full);
     (from, clamp(high, full).max(from))
@@ -1204,7 +1204,7 @@ impl Eval {
     /// Text repeated `count` times, truncation first: a negative count is null and zero the empty text
     /// (§5.4); a count with no finite value has no length to charge.
     fn repeat(&mut self, values: &mut Values, id: TextId, count: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
-        let count = count.trunc();
+        let count = crate::num::f64_trunc(count);
         if !count.is_finite() {
             return Err(self.count_error(values, count, meter));
         }

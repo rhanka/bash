@@ -47,7 +47,7 @@ impl Eval {
             meter.depth(self.current.mark as u64 + 1)?;
             self.current.mark = self.current.mark.saturating_add(1);
             self.current.cur = match key {
-                Value::Num(n) if n < 0.0 || n.trunc() != n => Value::Null,
+                Value::Num(n) if n < 0.0 || crate::num::f64_trunc(n) != n => Value::Null,
                 _ => get(values, self.current.cur, key),
             };
         } else {
@@ -113,7 +113,7 @@ impl Eval {
                     meter.depth(self.stack.len().saturating_add(self.current.i) as u64 + 1)?;
                     match key {
                         Value::Num(n) => {
-                            let size = if n >= 0.0 && n.is_finite() && n == n.trunc() {
+                            let size = if n >= 0.0 && n.is_finite() && n == crate::num::f64_trunc(n) {
                                 (n as u64).saturating_add(1)
                             } else { u64::MAX };
                             meter.over(size, meter.caps.array, b"query array index", false, "maxArrayElements")?;
@@ -168,14 +168,14 @@ impl Eval {
             (Value::Array(id), Value::Num(n)) => {
                 let len = values.array(id).len() as f64;
                 let index = if !leaf && splice {
-                    if n.trunc() != n { return Ok(false) }
+                    if crate::num::f64_trunc(n) != n { return Ok(false) }
                     n
                 } else if splice {
-                    let n = n.trunc();
+                    let n = crate::num::f64_trunc(n);
                     if n < 0.0 { (len + n).max(0.0) } else { n }
                 } else if n < 0.0 { len + n } else { n };
                 if !(0.0..len).contains(&index) { return Ok(false) }
-                Value::Num(index.trunc())
+                Value::Num(crate::num::f64_trunc(index))
             }
             _ => return Ok(false),
         };
