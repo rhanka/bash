@@ -15,7 +15,7 @@ const registered = existsSync(path("../../kernel/src/cmd/yq.rs"));
 test("Y3 covers block layout and anchors", () => {
   assert.deepEqual(invalid, []);
   assert.deepEqual(cases.map(({ name, obj }) => [name, obj.steps.length]),
-    [["05-block", 6], ["06-anchors", 4],
+    [["05-block", 6], ["06-anchors", 4], ["compact", 92],
      ["key-links", 12], ["layout", 19], ["multiline-flow", 20],
      ["question-keys", 31]]);
 });
@@ -29,10 +29,7 @@ for (const entry of cases) {
     assert.equal(snap.status, "recorded");
     assert.deepEqual(snap.engine, { name: "just-bash", version: "3.6.0" });
     assert.equal(snap.steps.length, entry.obj.steps.length);
-    if (!registered) {
-      t.diagnostic("Native parser coverage only. Shell replay starts with yq registration in Y7.");
-      return;
-    }
+    if (!registered) return t.diagnostic("Native parser coverage only. Shell replay starts with yq registration in Y7.");
     const { default: adapter } = await import("../../harness/parity/sentropic-adapter.mjs");
     const result = await evaluateCase({ adapter, entry, snapshotsDir });
     assert.equal(result.status, "passed", result.message);
