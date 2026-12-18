@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { scratch } from "./helpers.mjs";
+import { repoRoot, scratch } from "./helpers.mjs";
 import { selectTests, testFiles } from "../tools/run-tests.mjs";
 
 test("the runner finds tests in nested subdirectories", () => {
@@ -31,4 +31,18 @@ test("node shards, gates and parity are disjoint and exhaust every discovered su
   for (const args of [["node"], ["node", "0/2"], ["node", "3/2"], ["parity", "1/2"], ["other"]]) {
     assert.throws(() => selectTests(root, ...args));
   }
+});
+
+test("the checked-in CI matrix schedules every repository test exactly once", () => {
+  const workflow = readFileSync(join(repoRoot, ".github", "workflows", "check.yml"), "utf8");
+  const parts = workflow.match(/^ +shard: \[([^\]]+)\]/m)?.[1].split(/,\s*/);
+  assert.ok(parts?.length);
+  assert.match(workflow, /tools\/run-tests\.mjs node \$\{\{ matrix\.shard \}\}/);
+  assert.match(workflow, /tools\/run-tests\.mjs parity/);
+  assert.match(workflow, /tools\/check\.mjs --gates/);
+  assert.deepEqual([
+    ...parts.flatMap((part) => selectTests(repoRoot, "node", part)),
+    ...selectTests(repoRoot, "parity"),
+    ...selectTests(repoRoot, "gates"),
+  ].sort(), testFiles());
 });
