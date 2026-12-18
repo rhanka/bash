@@ -1408,3 +1408,38 @@ fn path_pipe_inputs() -> T {
     }
     Ok(())
 }
+
+#[test]
+fn path_continuations() -> T {
+    let f = br#"{"a":[1,2],"b":4} | path(.a | .[],.[1]) | .[1]"#;
+    check_continuations(f, &[Value::Num(0.0), Value::Num(1.0), Value::Num(1.0)])?;
+    let f = br#"setpath(["a","b",40];7) | getpath(["a","b",40],["a","b",39])"#;
+    check_continuations(f, &[Value::Num(7.0), Value::Null])?;
+    let f = br#"{"a":[1,2,3,4],"i":1} | del(.a[.i]) | delpaths([["a",-1]]) | .a[]"#;
+    check_continuations(f, &[Value::Num(1.0), Value::Num(3.0)])?;
+    let f = br#"{"x":1} | try path(.x,.x[.bad]) catch (2,3)"#;
+    check_continuations(f, &[Value::Num(2.0), Value::Num(3.0)])
+}
+
+#[test]
+fn path_budgets() -> T {
+    for (name, cap) in [("maxArrayElements", 4), ("maxQueryElements", 5)] {
+        let filter = b"try setpath([3];9) catch 0";
+        let run = |n| query_limited(b"null", filter, caps(&[(name, n)]));
+        ok(matches!(run(cap), Ok(v) if v == b"[null,null,null,9]\n"), "sparse boundary")?;
+        ok(matches!(run(cap - 1), Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    for index in ["-1", "1.5", "1e400", "100000000000"] {
+        let filter = String::from("try setpath([") + index + "];error(1)) catch 2";
+        let over = query_limited(b"null", filter.as_bytes(), caps(&[("maxArrayElements", 4)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))), index)?;
+    }
+    for (name, cap) in [("maxJqIterations", 50), ("maxWorkUnits", 150)] {
+        let over = query_limited(b"null", b"try setpath([400];1) catch 2", caps(&[(name, cap)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    let filter = String::from("path(") + &".x".repeat(2000) + ") | .[1999]";
+    let run = |n| query_limited(b"{}", filter.as_bytes(), caps(&[("maxQueryDepth", n), ("maxQueryTokens", 8000)]));
+    ok(matches!(run(2001), Ok(v) if v == b"\"x\"\n"), "deep iterative path")?;
+    ok(matches!(run(2000), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "path depth")
+}
