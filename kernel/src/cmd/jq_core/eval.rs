@@ -4,7 +4,7 @@
 use super::json::message;
 use super::query::{Node, Op, Program, NONE};
 use super::render::{Style, Writer};
-use super::value::{scalar, text_cmp, ArrayId, ObjectId, TextId, Value, Values};
+use super::value::{scalar, text_cmp, unit_of, Cursor, ArrayId, ObjectId, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
@@ -151,53 +151,6 @@ fn kind(value: Value) -> &'static [u8] {
         Value::Text(_) => b"string",
         Value::Array(_) => b"array",
         Value::Object(_) => b"object",
-    }
-}
-
-/// The code unit at `index` of the scalar `cp` (one unit, or half of a pair).
-fn unit_of(cp: u32, index: usize) -> u32 {
-    if cp < 0x10000 {
-        return cp;
-    }
-    if index == 0 {
-        0xD800 + ((cp - 0x10000) >> 10)
-    } else {
-        0xDC00 + ((cp - 0x10000) & 0x3FF)
-    }
-}
-
-/// A position in a text by UTF-16 unit (§5.4): the byte offset of the scalar it names, and whether it
-/// names that scalar's low half, so a separator can cut a pair in half.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Cursor {
-    at: usize,
-    low: bool,
-}
-
-impl Cursor {
-    /// The first unit of a text.
-    fn start() -> Cursor {
-        Cursor { at: 0, low: false }
-    }
-
-    /// One past the last unit of a text.
-    fn end(bytes: &[u8]) -> Cursor {
-        Cursor { at: bytes.len(), low: false }
-    }
-
-    /// The unit this position names and the position after it, `None` past the end.
-    fn next(self, bytes: &[u8]) -> Option<(u32, Cursor)> {
-        if self.at >= bytes.len() {
-            return None;
-        }
-        let (cp, len) = scalar(bytes, self.at);
-        if self.low {
-            return Some((unit_of(cp, 1), Cursor { at: self.at.saturating_add(len), low: false }));
-        }
-        match cp {
-            0x10000.. => Some((unit_of(cp, 0), Cursor { at: self.at, low: true })),
-            _ => Some((cp, Cursor { at: self.at.saturating_add(len), low: false })),
-        }
     }
 }
 

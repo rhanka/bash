@@ -263,49 +263,63 @@ pub(crate) fn scalar(bytes: &[u8], i: usize) -> (u32, usize) {
     (cp, len)
 }
 
-/// The UTF-16 code units of one WTF-8 payload, one at a time and without allocating.
-struct Units<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-    low: Option<u32>,
-}
-
-impl<'a> Units<'a> {
-    fn new(bytes: &'a [u8]) -> Units<'a> {
-        Units { bytes, pos: 0, low: None }
+/// The code unit at `index` of the scalar `cp` (one unit, or half of a pair).
+pub(super) fn unit_of(cp: u32, index: usize) -> u32 {
+    if cp < 0x10000 {
+        return cp;
+    }
+    if index == 0 {
+        0xD800 + ((cp - 0x10000) >> 10)
+    } else {
+        0xDC00 + ((cp - 0x10000) & 0x3FF)
     }
 }
 
-impl Iterator for Units<'_> {
-    type Item = u32;
+/// A position in a text by UTF-16 unit (§5.4): the byte offset of the scalar it names, and whether it
+/// names that scalar's low half, so a separator can cut a pair in half.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Cursor {
+    pub(super) at: usize,
+    pub(super) low: bool,
+}
 
-    fn next(&mut self) -> Option<u32> {
-        if let Some(low) = self.low.take() {
-            return Some(low);
-        }
-        if self.pos >= self.bytes.len() {
+impl Cursor {
+    /// The first unit of a text.
+    pub(super) fn start() -> Cursor {
+        Cursor { at: 0, low: false }
+    }
+
+    /// One past the last unit of a text.
+    pub(super) fn end(bytes: &[u8]) -> Cursor {
+        Cursor { at: bytes.len(), low: false }
+    }
+
+    /// The unit this position names and the position after it, `None` past the end.
+    pub(super) fn next(self, bytes: &[u8]) -> Option<(u32, Cursor)> {
+        if self.at >= bytes.len() {
             return None;
         }
-        let (cp, len) = scalar(self.bytes, self.pos);
-        self.pos += len;
-        if cp >= 0x10000 {
-            self.low = Some(0xDC00 + ((cp - 0x10000) & 0x3FF));
-            return Some(0xD800 + ((cp - 0x10000) >> 10));
+        let (cp, len) = scalar(bytes, self.at);
+        if self.low {
+            return Some((unit_of(cp, 1), Cursor { at: self.at.saturating_add(len), low: false }));
         }
-        Some(cp)
+        match cp {
+            0x10000.. => Some((unit_of(cp, 0), Cursor { at: self.at, low: true })),
+            _ => Some((cp, Cursor { at: self.at.saturating_add(len), low: false })),
+        }
     }
 }
 
-/// Lexicographic order of two texts by UTF-16 code units, the order `-S` sorts keys in (§4.1).
+/// Compare the same units that string slicing and splitting observe.
 pub(crate) fn text_cmp(a: &[u8], b: &[u8]) -> Ordering {
-    let (mut left, mut right) = (Units::new(a), Units::new(b));
+    let (mut left, mut right) = (Cursor::start(), Cursor::start());
     loop {
-        match (left.next(), right.next()) {
+        match (left.next(a), right.next(b)) {
             (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) if x != y => return x.cmp(&y),
-            _ => {}
+            (Some((x, l)), Some((y, r))) if x == y => (left, right) = (l, r),
+            (Some((x, _)), Some((y, _))) => return x.cmp(&y),
         }
     }
 }
