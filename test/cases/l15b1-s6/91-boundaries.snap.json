@@ -1,0 +1,140 @@
+{
+  "case": "l15b1-s6/91-boundaries",
+  "caseHash": "d04e8ed245bf63df332eda65b81eba1aa226ff4cd455a4dce432d74f4170cb04",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/leading": {
+      "content": {
+        "base64": "eDogMgo="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "yq: no front-matter found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Bad control character in string literal in JSON at position 7 (line 1 column 8)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "yq: no front-matter found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected token 'é', \"éééééééééé\"... is not valid JSON\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected token 'b', ...\"11111111, bad]\" is not valid JSON\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Expected property name or '}' in JSON at position 1 (line 1 column 2)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Expected ',' or ']' after array element in JSON at position 4 (line 1 column 5)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected end of JSON input\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected token '}', \"[}\" is not valid JSON\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: \"NaN\" is not valid JSON\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Bad control character in string literal in JSON at position 1 (line 1 column 2)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Bad control character in string literal in JSON at position 3 (line 1 column 4)\n",
+      "stdout": ""
+    }
+  ]
+}

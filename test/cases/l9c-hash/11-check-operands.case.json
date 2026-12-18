@@ -1,0 +1,47 @@
+{
+  "id": "l9c-hash/11-check-operands",
+  "title": "check operands, standard input and the aborting diagnostic",
+  "files": {
+    "/a.txt": "abc\n",
+    "/d/f": "x\n",
+    "/ck-ok.txt": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum -c /m1",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /m1 /m2",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-ok.txt /missing",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /missing /ck-ok.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /d",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\n"
+    },
+    {
+      "script": "md5sum -c -",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1  /b.txt\n0bee89b07a248e27c83fc3d5951213c1  /a.txt\n"
+    },
+    {
+      "script": "md5sum -c /ck-ok.txt -",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\n"
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "case": "l16d-s4/07-output",
+  "caseHash": "289c46f20a505505c65737d005b2d1b72c7082ef344eac063c82433111270b0d",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1:foo food\n2:FOO\n4:foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo food\nFOO\nfoo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0:1:1:foo food\n9:2:1:FOO\n17:4:1:foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1:1:foo food\n1:5:foo food\n2:1:FOO\n4:1:foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\n1:foo food\n2:FOO\n4:foo\nsub/t.js\n1:Foo\n2:foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo food\nFOO\nnil\nfoo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo food\nFOO\nnil\nfoo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo food\nFOO\nnil\nfoo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\u0000"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "l6b3-s3/92-unalias-help",
+  "title": "unalias help precedence and option boundaries",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    { "replaceEnv": true, "script": "unalias --help" },
+    { "replaceEnv": true, "script": "alias x=keep; unalias -a --help; alias" },
+    { "replaceEnv": true, "script": "alias x=keep; command unalias --help -a; alias x" },
+    { "replaceEnv": true, "script": "alias x=keep; builtin unalias x --help; alias" },
+    { "replaceEnv": true, "script": "alias x=keep; /bin/unalias -- --help x; alias" },
+    { "replaceEnv": true, "script": "alias x=keep; /usr/bin/unalias -a --help -a; alias" },
+    { "replaceEnv": true, "script": "unalias -h" },
+    { "replaceEnv": true, "script": "alias x=keep; unalias -- -a; alias" },
+    { "replaceEnv": true, "script": "alias x=keep; unalias -aa; alias" },
+    { "replaceEnv": true, "script": "alias x=keep; unalias -a --help=word; alias" }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "case": "l9c-s5/22-aggregate",
+  "caseHash": "d84dd69a932a28c94800a331ff253167aff4e53a1aec7ddeb77360babe41082e",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/p/shortcut": {
+      "kind": "symlink",
+      "target": "n"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\ttotal\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\tn//a\n1\tn//n\n1\tn/\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\tn/a\n1\tn/n\n1\tn\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "du: cannot access 'miss': No such file or directory\n",
+      "stdout": "1\ttotal\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "du: option '--max-depth' requires an argument\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\tb\n3\tn/a\n4\tn/n\n7\tn\n5\tZZ\n13\t.\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\tshortcut\n1\tb\n3\tn/a\n4\tn/n\n7\tn\n1\tshortcut\n5\tZZ\n14\t.\n"
+    }
+  ]
+}
