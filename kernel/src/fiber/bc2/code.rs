@@ -200,3 +200,74 @@ impl Check {
         Ok(Chunk(self.code))
     }
 }
+
+impl Check {
+    // Each successful poll examines exactly one instruction. After an error a
+    // partially enqueued edge must never make the chunk executable.
+    pub(super) fn step(&mut self, entries: &[Entry]) -> Result<bool, Fault> {
+        let left = self.left.checked_sub(1).ok_or(Invalid)?;
+        self.left = usize::MAX;
+        let pc = self.head;
+        let index = self.code.index(pc)?;
+        let mark = self.code.marks.get(index).ok_or(Invalid)?;
+        self.head = mark.link;
+        let depth = mark.depth;
+        let i = decode(&self.code.bytes, pc)?;
+        let end = match self.code.marks.get(index + 1) {
+            Some(next) => next.pc,
+            None => self.code.pc()?,
+        };
+        if i.next != end { return Err(Invalid); }
+        self.edges(&i, depth, entries)?;
+        self.left = left;
+        if self.head == NONE && (left != 0 || !self.returned) { return Err(Invalid); }
+        Ok(self.head == NONE)
+    }
+
+    fn edges(&mut self, i: &Insn, depth: u32, entries: &[Entry]) -> Result<(), Fault> {
+        let (a, b) = (i.a, i.b);
+        let open = depth & 1 != 0;
+        let slots = depth / 2;
+        let out = match i.op {
+            LIT | QUOTED | VAR | QVAR | SET => {
+                if b > self.pool || a > b || (a == b && !matches!(i.op, LIT | QUOTED)) {
+                    return Err(Invalid);
+                }
+                if i.op == SET {
+                    if open { return Err(Invalid); }
+                    depth.checked_sub(2).ok_or(Invalid)?
+                } else { depth | 1 }
+            }
+            END_WORD if open => depth.checked_add(1).ok_or(Invalid)?,
+            CHILD => {
+                let child = entries.get(a as usize).ok_or(Invalid)?;
+                if child.domain != self.entry.domain || b != child.result { return Err(Invalid); }
+                match b {
+                    CAPTURE => depth | 1,
+                    EXIT if !open => depth,
+                    _ => return Err(Invalid),
+                }
+            }
+            _ if open => return Err(Invalid),
+            INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
+            REDIRECT if a < 64 && b.checked_add(1) == Some(slots) => b * 2,
+            ITER if a < slots => {
+                // The iterator retains its list on the back edge, popping it at exhaustion.
+                self.join(b, a * 2)?;
+                depth
+            }
+            JUMP => return self.join(a, depth),
+            JZ | JNZ => {
+                self.join(a, depth)?;
+                depth
+            }
+            NOT | STATUS => depth,
+            RETURN if a == self.entry.result && depth == 0 => {
+                self.returned = true;
+                return Ok(());
+            }
+            _ => return Err(Invalid),
+        };
+        self.join(i.next, out)
+    }
+}
