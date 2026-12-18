@@ -5,7 +5,7 @@ Register curl for authorized shells and connect the request and output frames
 to the asynchronous fetch driver. Replay the pinned loopback suite.
 
 ## Scope / Guardrails
-- Work in tmp/plan-n9 on feat/l16b-s9. Commit in the local clone via make commit.
+- Work in tmp/fix-292 on feat/l16b-s9. Commit in the local clone with the project hooks.
 - Use N4, N6, N7 and N8 unchanged. Keep the browser independent of Node.
 - English text, no attribution trailers, no Python. Review at +7800 core gzip bytes.
 
@@ -26,11 +26,16 @@ to the asynchronous fetch driver. Replay the pinned loopback suite.
   - `Dockerfile*`, `docker-compose*.yml`, `size-budget.json`, `spec/**`
   - Other slices, fixture, generated files, exclusions and all unlisted paths.
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - None requested.
+  - BR292-EX1 covers the pinned fixture, bundler and shared declarations.
 - **Exception process**:
   - Declare BRxx-EXn with rationale, impact and rollback before any exception.
 
 ## Feedback Loop
+- BR292-EX1. Main lacks the loopback fixture. Import test/fixtures/l16b/loopback.mjs
+  unchanged from origin/spec/remaining. The Node entry needs tools/bundle.mjs
+  to ship its policy and lazy transport. SecureFetch lives in types/core.d.ts.
+  Scope is packaging, caller options and tests. Revert these changes together
+  with the Node binding to roll back.
 - Report integration dependencies and size stops to the conductor.
 
 ## Plan / Todo (lot-based)
