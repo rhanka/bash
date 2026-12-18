@@ -1,0 +1,13 @@
+{
+  "id": "szbc2/dispatch",
+  "title": "Quoted fields, sequential commands and a final short stdin block",
+  "steps": [
+    {
+      "script": "echo 'one two'; echo three"
+    },
+    {
+      "script": "cat",
+      "stdin": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef!"
+    }
+  ]
+}

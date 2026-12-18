@@ -172,3 +172,30 @@ test("SZ-BC2 S1b mounted cat preserves ordered reads and cancellation at the sec
     }
   }
 });
+
+test("SZ-BC2 native command snapshots agree on both cores at each fuel", async () => {
+  const { evaluateCase } = await import("../harness/parity/replay.mjs");
+  const { loadCases } = await import("../harness/parity/validate.mjs");
+  const { default: adapter } = await import("../harness/parity/sentropic-adapter.mjs");
+  const { fileURLToPath } = await import("node:url");
+  const dir = fileURLToPath(new URL("./cases/szbc2", import.meta.url));
+  const { cases, invalid } = loadCases(dir);
+  assert.deepEqual(invalid, []);
+  assert.ok(cases.length);
+  for (const module of [shipped, candidate].filter(Boolean)) {
+    for (const fuel of fuels) {
+      const create = init => {
+        const hooks = internal({ onEngine({ Fiber }) {
+          const run = Fiber.prototype.run;
+          Fiber.prototype.run = function (n) { return run.call(this, n === 0n ? n : fuel); };
+        } });
+        hooks.kernel.module = module;
+        return adapter.create({ ...init, engine: { ...init.engine, [INTERNAL]: hooks } });
+      };
+      for (const entry of cases) {
+        const result = await evaluateCase({ adapter: { ...adapter, create }, entry, snapshotsDir: dir });
+        assert.equal(result.status, "passed", result.message);
+      }
+    }
+  }
+});
