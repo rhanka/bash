@@ -107,3 +107,61 @@ test("S6 raised call depth preserves output and the instance at the stack guard"
     assert.deepEqual([ok.exitCode, ok.stdout, ok.stderr], [0, "s\n0\nend\n", ""]);
   }
 });
+
+// Both initial modes, both output statements and repeated aliases share the same
+// commit point. A later failure must leave exactly these bytes on this instance.
+const writes = 'print "a" > "f"; printf "%s", "b" >> "g"; printf "c" > "./f"; print "d" >> "./g"';
+async function checkWrites(bash) {
+  const r = await bash.exec("cat f g; test ! -e later");
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "a\ncseedbd\n", ""]);
+}
+
+test("S6 completed redirects survive every later runtime stop", async () => {
+  const rows = [
+    ["maxOutputSize", 64, 'for(i=0;i<20;i++) print "0123456789"'],
+    ["maxFileDescriptors", 2, 'print "x" > "later"'],
+    ["maxWorkUnits", 10000, "for(i=0;i<50000;i++) x++"],
+    ["maxAwkIterations", 3, "while(1) x++"],
+    ["maxArrayElements", 3, "for(i=0;i<4;i++) a[i]=i"],
+    ["maxCallDepth", 4, "recurse()"],
+    ["maxStringLength", 256, 'printf "%300d", 1'],
+    [null, 2, "system()"],
+    [null, 7, "exit 7"],
+  ];
+  for (const [name, n, stop] of rows) {
+    const p = probed(name ? { [name]: n } : {});
+    await p.bash.exec("echo old > f; printf seed > g");
+    const r = await p.bash.exec(`awk 'function recurse(){recurse()} BEGIN {${writes}; ${stop}; print "bad" > "later"}'`);
+    assert.equal(r.exitCode, name ? 126 : n, stop);
+    if (name) assert.equal(p.last.limit, name);
+    assert.equal(r.stdout, "");
+    await checkWrites(p.bash);
+  }
+});
+
+test("S6 output overflow keeps the record whose redirect preceded the failed print", async () => {
+  const p = probed({ maxOutputSize: 64 });
+  const r = await p.bash.exec('awk \'{print "seen " $0 > "log"; print "0123456789"}\'', { stdin: "a\nb\nc\nd\ne\nf\ng\n" });
+  assert.deepEqual([r.exitCode, p.last.limit, r.stdout], [126, "maxOutputSize", ""]);
+  assert.equal((await p.bash.exec("cat log")).stdout, "seen a\nseen b\nseen c\nseen d\nseen e\nseen f\n");
+});
+
+for (const phase of ["BEGIN", "", "END"]) {
+  for (const reason of ["abort", "deadline"]) {
+    test(`S6 ${reason} during a nested call in ${phase || "a rule"} keeps only finished redirects`, async () => {
+      const p = probed({ maxExecutionTimeMs: reason === "deadline" ? 200 : 3000 });
+      await p.bash.exec("echo old > f; printf seed > g");
+      const ac = new AbortController();
+      const timer = reason === "abort" ? setTimeout(() => ac.abort(), 50) : undefined;
+      try {
+        const r = await p.bash.exec(`awk '
+          function busy(  i,j) { ${writes}; for(i=0;i<99999;i++) for(j=0;j<99999;j++) x++ }
+          function wrap() { return 1 + busy() }
+          ${phase} { printf "%s", wrap() > "later" }'`, { stdin: "one\n", signal: ac.signal });
+        assert.deepEqual([r.exitCode, r.stdout, r.stderr], [124, "", "bash: execution aborted\n"]);
+        assert.equal(ac.signal.aborted, reason === "abort");
+        await checkWrites(p.bash);
+      } finally { clearTimeout(timer); }
+    });
+  }
+}
