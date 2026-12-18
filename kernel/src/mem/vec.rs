@@ -13,11 +13,16 @@ pub const MIN_GROWTH: usize = 4;
 /// Growable array. Charges `capacity * size_of::<T>()` to its budget (zero-sized elements charge
 /// nothing), charges the difference before growing, releases on shrink and on drop. Not `Send`.
 pub struct KVec<T> {
-    ptr: NonNull<T>,
-    cap: usize,
+    storage: Storage,
     len: usize,
-    budget: ManuallyDrop<Budget>,
     _owns: PhantomData<T>,
+}
+
+// Counts are in elements. Even an empty vector keeps a pointer aligned for T.
+struct Storage {
+    ptr: NonNull<u8>,
+    cap: usize,
+    budget: ManuallyDrop<Budget>,
 }
 
 /// Byte buffers are the kernel's native data type.
@@ -51,70 +56,66 @@ pub(super) fn grow_raw(ptr: *mut u8, cap: usize, new_cap: usize, elem_size: usiz
     }
 }
 
-/// Non-generic inner of `grow_amortized`: grows to the amortized capacity, falling back to the exact
-/// `need` when the budget refuses the amortized charge. Returns the block and the new capacity.
-#[inline(never)]
-fn grow_amortized_raw(ptr: *mut u8, cap: usize, need: usize, elem_size: usize, align: usize, budget: &Budget) -> MemResult<(*mut u8, usize)> {
-    let amortized = need.max(cap.saturating_add(cap.div_ceil(2))).max(MIN_GROWTH);
-    match grow_raw(ptr, cap, amortized, elem_size, align, budget) {
-        Err(MemError::Limit(_) | MemError::Overflow) if amortized != need => {
-            grow_raw(ptr, cap, need, elem_size, align, budget).map(|p| (p, need))
+impl Storage {
+    // Share capacity checks, budget fallback and pointer updates across element types.
+    #[inline(never)]
+    fn reserve(&mut self, len: usize, additional: usize, elem: Layout, exact: bool) -> MemResult<()> {
+        let need = len.checked_add(additional).ok_or(MemError::Overflow)?;
+        if elem.size() == 0 || need <= self.cap {
+            return Ok(());
         }
-        Ok(p) => Ok((p, amortized)),
-        Err(e) => Err(e),
+        let mut cap = if exact {
+            need
+        } else {
+            need.max(self.cap.saturating_add(self.cap.div_ceil(2))).max(MIN_GROWTH)
+        };
+        let grow = |n| grow_raw(self.ptr.as_ptr(), self.cap, n, elem.size(), elem.align(), &self.budget);
+        let raw = match grow(cap) {
+            Err(MemError::Limit(_) | MemError::Overflow) if cap != need => {
+                cap = need;
+                grow(need)?
+            }
+            other => other?,
+        };
+        // SAFETY: grow_raw returns only a checked non-null block aligned for the element.
+        self.ptr = unsafe { NonNull::new_unchecked(raw) };
+        self.cap = cap;
+        Ok(())
     }
 }
+
 impl<T> KVec<T> {
     const ZST: bool = size_of::<T>() == 0;
 
     /// An empty vector on `budget`. Allocates nothing.
     pub fn new_in(budget: &Budget) -> KVec<T> {
-        KVec { ptr: NonNull::dangling(), cap: 0, len: 0, budget: ManuallyDrop::new(budget.clone()), _owns: PhantomData }
+        let storage = Storage { ptr: NonNull::<T>::dangling().cast(), cap: 0, budget: ManuallyDrop::new(budget.clone()) };
+        KVec { storage, len: 0, _owns: PhantomData }
+    }
+
+    fn data(&self) -> *mut T {
+        self.storage.ptr.cast().as_ptr()
     }
 
     /// A vector with room for exactly `capacity` elements. Fails with `Overflow`, `Limit(id)` or `Ceiling`.
     pub fn with_capacity_in(capacity: usize, budget: &Budget) -> MemResult<KVec<T>> {
         let mut v = KVec::new_in(budget);
-        v.grow_to(capacity)?;
+        v.try_reserve_exact(capacity)?;
         Ok(v)
-    }
-
-    /// Grows the buffer to exactly `new_cap` elements: checks the size, charges the difference, then
-    /// allocates. On failure nothing is charged and the vector is unchanged.
-    fn grow_to(&mut self, new_cap: usize) -> MemResult<()> {
-        if Self::ZST || new_cap <= self.cap {
-            return Ok(());
-        }
-        let raw = grow_raw(self.ptr.as_ptr() as *mut u8, self.cap, new_cap, size_of::<T>(), align_of::<T>(), &self.budget)?;
-        // SAFETY: `grow_raw` returns only a checked non-null block.
-        self.ptr = unsafe { NonNull::new_unchecked(raw as *mut T) };
-        self.cap = new_cap;
-        Ok(())
-    }
-
-    fn grow_amortized(&mut self, need: usize) -> MemResult<()> {
-        let (raw, cap) = grow_amortized_raw(self.ptr.as_ptr() as *mut u8, self.cap, need, size_of::<T>(), align_of::<T>(), &self.budget)?;
-        // SAFETY: `grow_amortized_raw` returns only a checked non-null block.
-        self.ptr = unsafe { NonNull::new_unchecked(raw as *mut T) };
-        self.cap = cap;
-        Ok(())
     }
 
     /// Makes room for `additional` more elements, growing by max(need, 1.5 x capacity, 4); when the budget
     /// cannot cover that, the exact need is tried. Fails with `Overflow`, `Limit(id)` or `Ceiling`; the
     /// vector is unchanged on failure.
+    #[inline(always)]
     pub fn try_reserve(&mut self, additional: usize) -> MemResult<()> {
-        let need = self.len.checked_add(additional).ok_or(MemError::Overflow)?;
-        if need <= self.capacity() {
-            return Ok(());
-        }
-        self.grow_amortized(need)
+        self.storage.reserve(self.len, additional, Layout::new::<T>(), false)
     }
 
     /// Makes room for exactly `additional` more elements. Fails like `try_reserve`.
+    #[inline(always)]
     pub fn try_reserve_exact(&mut self, additional: usize) -> MemResult<()> {
-        let need = self.len.checked_add(additional).ok_or(MemError::Overflow)?;
-        self.grow_to(need)
+        self.storage.reserve(self.len, additional, Layout::new::<T>(), true)
     }
 
     /// Appends a value. On failure the value is dropped and the vector is unchanged.
@@ -123,7 +124,7 @@ impl<T> KVec<T> {
             self.try_reserve(1)?;
         }
         // SAFETY: `len < capacity`, so the slot is inside the allocation and unoccupied.
-        unsafe { self.ptr.as_ptr().add(self.len).write(value) };
+        unsafe { self.data().add(self.len).write(value) };
         self.len += 1;
         Ok(())
     }
@@ -137,7 +138,7 @@ impl<T> KVec<T> {
         // SAFETY: `len < capacity` and `index <= len`: shifting `len - index` elements one slot up stays
         // inside the allocation, and the freed slot at `index` is then written.
         unsafe {
-            let p = self.ptr.as_ptr().add(index);
+            let p = self.data().add(index);
             ptr::copy(p, p.add(1), self.len - index);
             p.write(value);
         }
@@ -153,7 +154,7 @@ impl<T> KVec<T> {
         self.try_reserve(items.len())?;
         // SAFETY: room for `items.len()` more elements was reserved, and `items` cannot alias the
         // vector's spare capacity (it is a shared slice of initialised memory).
-        unsafe { ptr::copy_nonoverlapping(items.as_ptr(), self.ptr.as_ptr().add(self.len), items.len()) };
+        unsafe { ptr::copy_nonoverlapping(items.as_ptr(), self.data().add(self.len), items.len()) };
         self.len += items.len();
         Ok(())
     }
@@ -170,7 +171,7 @@ impl<T> KVec<T> {
         self.try_reserve(new_len - self.len)?;
         while self.len < new_len {
             // SAFETY: `len < new_len <= capacity` after the reservation.
-            unsafe { self.ptr.as_ptr().add(self.len).write(value) };
+            unsafe { self.data().add(self.len).write(value) };
             self.len += 1;
         }
         Ok(())
@@ -183,7 +184,7 @@ impl<T> KVec<T> {
         }
         self.len -= 1;
         // SAFETY: the element at the old `len - 1` is initialised and no longer counted.
-        Some(unsafe { self.ptr.as_ptr().add(self.len).read() })
+        Some(unsafe { self.data().add(self.len).read() })
     }
 
     /// Removes the element at `index`, shifting the tail. Panics if out of bounds.
@@ -191,7 +192,7 @@ impl<T> KVec<T> {
         assert!(index < self.len, "removal index out of bounds");
         // SAFETY: `index < len`: the element is initialised; the tail moves down over its slot.
         unsafe {
-            let p = self.ptr.as_ptr().add(index);
+            let p = self.data().add(index);
             let out = p.read();
             ptr::copy(p.add(1), p, self.len - index - 1);
             self.len -= 1;
@@ -206,7 +207,7 @@ impl<T> KVec<T> {
         self.as_mut_slice().swap(index, last);
         self.len = last;
         // SAFETY: the element at `last` is initialised and no longer counted (as in `pop`).
-        unsafe { self.ptr.as_ptr().add(last).read() }
+        unsafe { self.data().add(last).read() }
     }
 
     /// Shortens to `len` elements, dropping the rest. No effect if `len >= self.len()`.
@@ -217,7 +218,7 @@ impl<T> KVec<T> {
         let tail = self.len - len;
         self.len = len;
         // SAFETY: elements `len..len + tail` are initialised and no longer counted by the vector.
-        unsafe { ptr::drop_in_place(ptr::slice_from_raw_parts_mut(self.ptr.as_ptr().add(len), tail)) };
+        unsafe { ptr::drop_in_place(ptr::slice_from_raw_parts_mut(self.data().add(len), tail)) };
     }
 
     /// Drops every element; the capacity stays.
@@ -227,25 +228,25 @@ impl<T> KVec<T> {
 
     /// Gives back unused capacity. Best effort, never fails.
     pub fn shrink_to_fit(&mut self) {
-        if Self::ZST || self.cap == self.len {
+        if Self::ZST || self.storage.cap == self.len {
             return;
         }
-        let old_bytes = self.cap * size_of::<T>();
+        let old_bytes = self.storage.cap * size_of::<T>();
         let new_bytes = self.len * size_of::<T>();
         if self.len == 0 {
             // SAFETY: the block was allocated with exactly this layout.
-            unsafe { dealloc(self.ptr.as_ptr() as *mut u8, Layout::from_size_align_unchecked(old_bytes, align_of::<T>())) };
-            self.ptr = NonNull::dangling();
+            unsafe { dealloc(self.storage.ptr.as_ptr(), Layout::from_size_align_unchecked(old_bytes, align_of::<T>())) };
+            self.storage.ptr = NonNull::<T>::dangling().cast();
         } else {
             // SAFETY: the block was allocated with the old layout; `new_bytes` is non-zero and smaller.
-            let raw = unsafe { realloc(self.ptr.as_ptr() as *mut u8, Layout::from_size_align_unchecked(old_bytes, align_of::<T>()), new_bytes) };
-            match NonNull::new(raw as *mut T) {
-                Some(p) => self.ptr = p,
+            let raw = unsafe { realloc(self.storage.ptr.as_ptr(), Layout::from_size_align_unchecked(old_bytes, align_of::<T>()), new_bytes) };
+            match NonNull::new(raw) {
+                Some(p) => self.storage.ptr = p,
                 None => return,
             }
         }
-        self.cap = self.len;
-        self.budget.release((old_bytes - new_bytes) as u64);
+        self.storage.cap = self.len;
+        self.storage.budget.release((old_bytes - new_bytes) as u64);
     }
 
     /// Free all storage and leave an empty vector on the transfer account for
@@ -269,25 +270,25 @@ impl<T> KVec<T> {
         if Self::ZST {
             usize::MAX
         } else {
-            self.cap
+            self.storage.cap
         }
     }
 
     /// The elements as a slice.
     pub fn as_slice(&self) -> &[T] {
         // SAFETY: `ptr` is non-null and aligned, and the first `len` elements are initialised.
-        unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+        unsafe { core::slice::from_raw_parts(self.data(), self.len) }
     }
 
     /// The elements as a mutable slice.
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         // SAFETY: as `as_slice`, and `&mut self` guarantees exclusive access.
-        unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+        unsafe { core::slice::from_raw_parts_mut(self.data(), self.len) }
     }
 
     /// The budget this vector charges.
     pub fn budget(&self) -> &Budget {
-        &self.budget
+        &self.storage.budget
     }
 }
 
@@ -297,11 +298,11 @@ impl<T> Drop for KVec<T> {
     fn drop(&mut self) {
         self.clear();
         // free_charged already handles an empty allocation and zero-sized elements.
-        let bytes = self.cap * size_of::<T>();
-        super::budget::free_charged(self.ptr.as_ptr().cast(), bytes, align_of::<T>(), &self.budget);
+        let bytes = self.storage.cap * size_of::<T>();
+        super::budget::free_charged(self.storage.ptr.as_ptr(), bytes, align_of::<T>(), &self.storage.budget);
         // SAFETY: new_in initializes the handle. This is its only drop, after
         // all elements and storage have been released. No field is used later.
-        unsafe { ManuallyDrop::drop(&mut self.budget) };
+        unsafe { ManuallyDrop::drop(&mut self.storage.budget) };
     }
 }
 
