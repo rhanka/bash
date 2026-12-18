@@ -1,0 +1,69 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/18c-error-payloads-and-edges",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error(1) catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error(null) catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error([1]) catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if empty then 1 else 2 end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 // 2 // 3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(null,false,1) // 9'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'empty and error(\"x\")'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[]?'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try (1,error(\"x\")) catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'not'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a.b?'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 else error(\"no\") end'",
+      "stdin": "false"
+    }
+  ],
+  "title": "Error payloads of every kind, an empty condition and optional evaluation edges"
+}

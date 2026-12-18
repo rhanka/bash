@@ -1,0 +1,44 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/20b-try-body-nesting",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try try 1 catch 2 catch 3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try try try error(\"x\") catch . catch . catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error catch try error catch 9'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try try error(\"a\") catch . catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch 2 catch 3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error catch . catch 9'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(try 1 catch 2) catch 3'",
+      "stdin": "null"
+    }
+  ],
+  "title": "A try group in the body of another one closes on its own catch before the outer group binds"
+}

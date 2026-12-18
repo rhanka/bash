@@ -4,7 +4,7 @@
 use super::json::build;
 use super::query::{Node, Op, Program, NONE};
 use super::render::{Style, Writer};
-use super::value::{scalar, ArrayId, ObjectId, TextId, Value, Values};
+use super::value::{scalar, text_cmp, ArrayId, ObjectId, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
@@ -20,6 +20,8 @@ struct Frame {
     start: f64,
     i: usize,
     j: usize,
+    mark: usize,
+    out: usize,
     lists: KVec<KVec<Value>>,
     acc: KVec<Value>,
 }
@@ -27,13 +29,15 @@ struct Frame {
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
         let lists = KVec::new_in(budget);
-        Frame { node, input, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, lists, acc: KVec::new_in(budget) }
+        Frame { node, input, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget) }
     }
 }
 
 /// The evaluator of one invocation: the open frames and the buffers one selector reuses.
 pub(crate) struct Eval {
     current: Frame,
+    unwind: Option<(QueryFail, Value, Option<TextId>)>,
+    depth: u64,
     stack: KVec<Frame>,
     budget: Budget,
     items: KVec<Value>,
@@ -47,6 +51,13 @@ pub(crate) struct Eval {
     pairs: KVec<(Value, Value)>,
     order: KVec<TextId>,
     other: KVec<TextId>,
+    // Populated by the caller when argument and environment roots are available.
+    pub(crate) args: Option<ObjectId>,
+    pub(crate) env: Option<ObjectId>,
+    locals: KVec<(TextId, Value)>,
+    // Computed keys see the outer scope until every part of a pattern succeeds.
+    staged: KVec<(TextId, Value)>,
+    key_arrays: KVec<(ArrayId, usize)>,
 }
 
 /// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
@@ -109,6 +120,11 @@ fn comparable(value: Value) -> Value {
         Value::Num(num) if !num.is_finite() => Value::Null,
         other => other,
     }
+}
+
+/// The jq truth of a value: only `null` and `false` are falsey (§5.4).
+fn truthy(value: Value) -> bool {
+    !matches!(value, Value::Null | Value::Bool(false))
 }
 
 /// The jq kind name a diagnostic spells.
@@ -261,6 +277,8 @@ impl Eval {
     pub(crate) fn new(budget: &Budget) -> Eval {
         Eval {
             current: Frame::new(0, Value::Null, budget),
+            unwind: None,
+            depth: 0,
             stack: KVec::new_in(budget),
             budget: budget.clone(),
             items: KVec::new_in(budget),
@@ -272,6 +290,11 @@ impl Eval {
             pairs: KVec::new_in(budget),
             order: KVec::new_in(budget),
             other: KVec::new_in(budget),
+            args: None,
+            env: None,
+            locals: KVec::new_in(budget),
+            staged: KVec::new_in(budget),
+            key_arrays: KVec::new_in(budget),
         }
     }
 
@@ -321,6 +344,11 @@ impl Eval {
 
     /// Pushes the frame of `node` on `input` and moves this one to the phase that reads its stream.
     fn spawn(&mut self, node: u32, input: Value) -> Result<(), QueryFail> {
+        if self.stack.len() as u64 >= self.depth {
+            return Err(QueryFail::Fail(crate::cmd::support::build_limit(
+                &self.budget, b"jq", b"query depth", self.depth, false, "maxQueryDepth", false,
+            )));
+        }
         self.current.phase = self.current.phase.saturating_add(1);
         let parent = core::mem::replace(&mut self.current, Frame::new(node, input, &self.budget));
         self.stack.try_push(parent)?;
@@ -659,6 +687,83 @@ impl Eval {
         Ok(())
     }
 
+    /// `and` and `or` (§5.4): the left results are answered one by one, and the right side runs on the
+    /// input of the node for every left result that does not settle the answer.
+    fn logic(&mut self, op: Op, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
+        let settled = matches!(op, Op::Or);
+        if self.current.j != 0 {
+            self.current.j = 0;
+            if let Some(list) = self.current.lists.pop() {
+                for value in list.as_slice() {
+                    meter.iteration()?;
+                    self.acc(Value::Bool(truthy(*value)))?;
+                }
+            }
+        }
+        let at = self.current.i;
+        self.current.i = at.saturating_add(1);
+        let Some(left) = self.get(0, at) else {
+            self.phase(DONE);
+            return Ok(());
+        };
+        if truthy(left) == settled {
+            self.acc(Value::Bool(settled))?;
+            return Ok(());
+        }
+        self.current.j = 1;
+        self.phase(1);
+        self.spawn(right, input)
+    }
+
+    /// `Unknown function: <name>` (§5.5): a call the library does not carry.
+    fn unknown(&self, name: TextId, values: &Values) -> QueryFail {
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Unknown function: ")?;
+            p.bytes(values.text(name))
+        })
+    }
+
+    /// The failure a raised value reports: the text its diagnostic spells, which is a text's own bytes
+    /// and the compact form of anything else, plus the value a `catch` will receive (§5.5).
+    fn raise(&mut self, values: &mut Values, value: Value, meter: &mut Meter) -> Result<QueryFail, QueryFail> {
+        let text = match value {
+            Value::Text(id) => {
+                let mut out = KVec::new_in(values.budget());
+                out.try_extend_from_slice(values.text(id))?;
+                out
+            }
+            other => self.compact(values, other, meter)?,
+        };
+        Ok(QueryFail::Raise(text, value))
+    }
+
+    /// The failure an empty argument stream raises: a null payload and no diagnostic detail (§5.5).
+    fn raise_empty(&self) -> QueryFail {
+        QueryFail::Raise(KVec::new_in(&self.budget), Value::Null)
+    }
+
+    /// `//` (§5.4): every truthy left result, or the right side run once on the input when there is
+    /// none; the left results it discards are never answered.
+    fn alternative(&mut self, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
+        let mut any = false;
+        for at in 0..self.len(0) {
+            let Some(value) = self.get(0, at) else { break };
+            if truthy(value) {
+                meter.iteration()?;
+                any = true;
+                self.acc(value)?;
+            }
+        }
+        self.cut(0);
+        if any {
+            self.phase(DONE);
+            return Ok(());
+        }
+        self.phase(1);
+        self.spawn(right, input)
+    }
+
     /// One operator applied to one pair of values (§5.4).
     fn arith(
         &mut self,
@@ -674,7 +779,44 @@ impl Eval {
             Op::Mul => self.mul(values, left, right, meter),
             Op::Div => self.div(values, left, right, meter),
             Op::Rem => self.rem(values, left, right, meter),
+            // Equality is the compact JSON equality of §5.4, which the metered comparison already is.
+            Op::Eq => Ok(Value::Bool(self.equal(values, left, right, meter)?)),
+            Op::Ne => Ok(Value::Bool(!self.equal(values, left, right, meter)?)),
+            // `and`, `or` and `//` answer their own streams and never pair two values (§5.4).
+            Op::And | Op::Or | Op::Alt => Ok(Value::Bool(false)),
+            Op::Lt | Op::Le | Op::Gt | Op::Ge => Ok(Value::Bool(self.ordinal(values, left, right, op, meter)?)),
         }
+    }
+
+    /// One ordered comparison of §5.4: numbers compare by the sign of their difference, so a NaN gap
+    /// (two infinities of one sign, or a NaN operand) has no order and answers false, texts compare by
+    /// UTF-16 unit, and every other pair acts as equal.
+    fn ordinal(
+        &mut self,
+        values: &Values,
+        left: Value,
+        right: Value,
+        op: Op,
+        meter: &mut Meter,
+    ) -> Result<bool, QueryFail> {
+        let order = match (left, right) {
+            (Value::Num(a), Value::Num(b)) => Some((a - b).partial_cmp(&0.0)),
+            (Value::Text(a), Value::Text(b)) => {
+                let (x, y) = (values.text(a), values.text(b));
+                meter.charge(x.len() as u64 + y.len() as u64)?;
+                Some(Some(text_cmp(x, y)))
+            }
+            _ => None,
+        };
+        let Some(order) = order else { return Ok(matches!(op, Op::Le | Op::Ge)) };
+        let Some(order) = order else { return Ok(false) };
+        Ok(match op {
+            Op::Lt => order.is_lt(),
+            Op::Le => order.is_le(),
+            Op::Gt => order.is_gt(),
+            Op::Ge => order.is_ge(),
+            _ => false,
+        })
     }
 
     /// `+`: null is the identity, numbers add, texts and arrays concatenate, objects merge one level.
@@ -1086,6 +1228,155 @@ impl Eval {
         Ok(())
     }
 
+    // A matching node returns a single success marker. A mismatch returns an empty stream.
+    fn pattern(&mut self, object: bool, first: u32, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let (input, phase, at) = (self.current.input, self.current.phase, self.current.i);
+        if !matches!((object, input), (true, Value::Object(_)) | (false, Value::Array(_))) {
+            self.phase(DONE);
+            return Ok(());
+        }
+        if phase == 2 {
+            if self.last_len() == 0 {
+                self.phase(DONE);
+            } else {
+                self.current.i = at.saturating_add(1);
+                self.cut(0);
+                self.phase(0);
+            }
+            return Ok(());
+        }
+        let index = if at == 0 { first as usize } else { self.current.mark };
+        if index == NONE as usize {
+            return self.emit(Value::Bool(true));
+        }
+        let Some(entry) = prog.entries.as_slice().get(index) else { self.phase(DONE); return Ok(()) };
+        let key = if object {
+            if phase == 0 {
+                return self.spawn(entry.key, input);
+            }
+            let Some(key) = self.last(0) else { self.phase(DONE); return Ok(()) };
+            let Some(id) = self.pattern_key(key, values, meter)? else { return Ok(()) };
+            self.cut(0);
+            Value::Text(id)
+        } else {
+            Value::Num(at as f64)
+        };
+        self.phase(1);
+        self.current.mark = entry.link as usize;
+        self.spawn(entry.value, get(values, input, key))
+    }
+
+    // The first computed result supplies the property name. Array conversion joins its
+    // members with commas at each level, with null members contributing empty strings.
+    fn pattern_key(&mut self, key: Value, values: &mut Values, meter: &mut Meter) -> Result<Option<TextId>, QueryFail> {
+        if self.current.phase == 1 {
+            if let Value::Text(id) = key { return Ok(Some(id)) }
+            self.text.clear();
+            self.key_arrays.clear();
+            self.current.j = 0;
+            self.current.cur = key;
+            self.phase(3);
+        }
+        if self.current.phase == 4 {
+            let Some((array, at)) = self.key_arrays.as_mut_slice().last_mut() else {
+                let units = u32::try_from(self.current.j).unwrap_or(u32::MAX);
+                meter.charge(self.text.len() as u64)?;
+                return Ok(Some(values.try_text(self.text.as_slice(), units)?));
+            };
+            let Some(item) = values.array(*array).get(*at) else {
+                self.key_arrays.pop();
+                return Ok(None);
+            };
+            if *at > 0 {
+                self.current.j = self.current.j.saturating_add(1);
+                meter.string(self.current.j as u64)?;
+                self.text.try_push(b',')?;
+            }
+            *at = at.saturating_add(1);
+            self.current.cur = *item;
+            self.phase(3);
+        }
+        match self.current.cur {
+            Value::Object(_) => return Err(build(values.budget(), |p| p.bytes(b"Cannot convert object to primitive value"))),
+            Value::Array(id) => {
+                meter.depth(self.key_arrays.len() as u64 + 1)?;
+                self.key_arrays.try_push((id, 0))?;
+            }
+            Value::Null if !self.key_arrays.as_slice().is_empty() => {}
+            Value::Text(id) => {
+                self.current.j = self.current.j.saturating_add(values.units(id));
+                meter.string(self.current.j as u64)?;
+                meter.charge(values.text(id).len() as u64)?;
+                self.append(values.text(id))?;
+            }
+            value => {
+                let bytes = match value {
+                    Value::Num(n) => self.number_text(values, n, meter)?,
+                    _ => self.compact(values, value, meter)?,
+                };
+                self.current.j = self.current.j.saturating_add(bytes.len());
+                meter.string(self.current.j as u64)?;
+                self.text.try_extend_from_slice(bytes.as_slice())?;
+            }
+        }
+        self.phase(4);
+        Ok(None)
+    }
+
+    fn check_slot(&self, len: usize, meter: &Meter) -> Result<(), QueryFail> {
+        meter.over(len as u64 + 1, meter.caps.elements, b"query result element", false, "maxQueryElements")
+    }
+
+    // Evaluate the source once. Each successful match gets a fresh scope on the original input.
+    fn bind(&mut self, source: u32, pattern: u32, body: u32, meter: &Meter) -> Result<(), QueryFail> {
+        let (input, at, mark) = (self.current.input, self.current.i, self.current.mark);
+        match self.current.phase {
+            0 => {
+                self.current.j = self.locals.len();
+                self.current.mark = self.staged.len();
+                self.spawn(source, input)?;
+            }
+            1 => {
+                if at == 0 {
+                    meter.over(self.len(0) as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+                }
+                let Some(item) = self.get(0, at) else { self.phase(DONE); return Ok(()) };
+                self.current.i = at.saturating_add(1);
+                self.spawn(pattern, item)?;
+            }
+            2 if self.last_len() == 0 => {
+                self.staged.truncate(mark);
+                self.cut(1);
+                self.phase(1);
+            }
+            2 => {
+                let added = self.locals.len().saturating_sub(self.current.j);
+                if let Some(pair) = self.staged.as_slice().get(mark.saturating_add(added)).copied() {
+                    self.check_slot(self.locals.len(), meter)?;
+                    self.locals.try_push(pair)?;
+                } else {
+                    self.staged.truncate(mark);
+                    self.cut(1);
+                    self.spawn(body, input)?;
+                }
+            }
+            _ => {
+                self.locals.truncate(self.current.j);
+                if let Some(value) = self.last(self.current.out) {
+                    self.check_slot(self.current.acc.len(), meter)?;
+                    self.acc(value)?;
+                    self.current.out = self.current.out.saturating_add(1);
+                } else {
+                    self.current.out = 0;
+                    self.cut(1);
+                    self.phase(1);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Every result of `root` on `input`, in order, through the explicit stack.
     pub(crate) fn run(
         &mut self,
@@ -1095,14 +1386,111 @@ impl Eval {
         values: &mut Values,
         meter: &mut Meter,
     ) -> Result<KVec<Value>, QueryFail> {
+        self.begin(root, input);
+        loop {
+            if let Some(results) = self.poll(prog, values, meter, &mut || false)? {
+                return Ok(results);
+            }
+        }
+    }
+
+    pub(crate) fn begin(&mut self, root: u32, input: Value) {
+        self.unwind = None;
+        self.locals.clear();
+        self.staged.clear();
         self.stack.clear();
         self.current = Frame::new(root, input, &self.budget);
+    }
+
+    // The caller spends fuel at each continuation, including rollback across one frame.
+    pub(crate) fn poll(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter,
+        should_yield: &mut dyn FnMut() -> bool) -> Result<Option<KVec<Value>>, QueryFail> {
+        self.depth = meter.caps.depth;
         loop {
+            if self.unwind.is_some() {
+                if should_yield() { return Ok(None) }
+                meter.charge(1)?;
+                self.unwind_one(prog)?;
+                continue;
+            }
+            match self.advance(prog, values, meter, should_yield) {
+                Ok(results) => return Ok(results),
+                Err(fail) => self.recover(prog, fail, values)?,
+            }
+        }
+    }
+
+    /// Hands a caught failure to the nearest `try`, whose handler then reads the value it carries, and
+    /// lets every other failure through to the caller (§5.5).
+    fn recover(&mut self, prog: &Program, fail: QueryFail, values: &mut Values) -> Result<(), QueryFail> {
+        // Only the failing break instruction can target a label. Raised text has no target.
+        let target = match prog.nodes.as_slice().get(self.current.node as usize) {
+            Some(Node::Break(name)) => Some(*name),
+            _ => None,
+        };
+        let payload = match fail {
+            // A diagnostic caught here surfaces as its message, the way a raised text does (§5.5).
+            QueryFail::Parse(ref text) => {
+                let units = u32::try_from(count_units(text.as_slice())).unwrap_or(u32::MAX);
+                Value::Text(values.try_text(text.as_slice(), units)?)
+            }
+            QueryFail::Raise(_, value) => value,
+            QueryFail::Fail(_) => return Err(fail),
+        };
+        self.unwind = Some((fail, payload, target));
+        Ok(())
+    }
+
+    fn unwind_one(&mut self, prog: &Program) -> Result<(), QueryFail> {
+        let Some((fail, payload, target)) = self.unwind.take() else { return Ok(()) };
+        if let Some(mut frame) = self.stack.pop() {
+            let node = prog.nodes.as_slice().get(frame.node as usize).copied();
+            if let Some(Node::Bind { .. }) = node {
+                self.locals.truncate(frame.j);
+                self.staged.truncate(frame.mark);
+            }
+            let handler = match node {
+                Some(Node::Try { handler, .. }) => handler,
+                Some(Node::Label { name, .. }) if Some(name) == target => {
+                    // The break frame holds the streams of completed pipe inputs, innermost first.
+                    core::mem::swap(&mut frame.lists, &mut self.current.lists);
+                    self.current = frame;
+                    self.phase(2);
+                    return Ok(());
+                }
+                Some(Node::Pipe { .. }) if target.is_some() && !frame.acc.as_slice().is_empty() => {
+                    self.current.lists.try_push(frame.acc)?;
+                    self.unwind = Some((fail, payload, target));
+                    return Ok(());
+                }
+                _ => {
+                    self.unwind = Some((fail, payload, target));
+                    return Ok(());
+                }
+            };
+            self.current = frame;
+            self.current.lists.clear();
+            self.current.acc.clear();
+            (self.current.i, self.current.j) = (0, 0);
+            self.current.node = handler;
+            self.current.input = payload;
+            self.current.phase = if handler == NONE { DONE } else { 0 };
+            return Ok(());
+        }
+        Err(fail)
+    }
+
+    /// The machine itself: the current frame, the child streams it waits for, and the results of a
+    /// completed root, with no `try` in sight (§5.4).
+    fn advance(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter,
+        should_yield: &mut dyn FnMut() -> bool) -> Result<Option<KVec<Value>>, QueryFail> {
+        loop {
+            if should_yield() { return Ok(None) }
             let (node, phase, input) = (self.current.node, self.current.phase, self.current.input);
             if phase == DONE {
                 let mut done = Frame::new(0, Value::Null, &self.budget);
                 core::mem::swap(&mut done, &mut self.current);
-                let Some(parent) = self.stack.pop() else { return Ok(done.acc) };
+                let Some(parent) = self.stack.pop() else { return Ok(Some(done.acc)) };
                 self.current = parent;
                 self.current.lists.try_push(done.acc)?;
                 continue;
@@ -1111,6 +1499,69 @@ impl Eval {
             meter.iteration()?;
             meter.charge(1)?;
             match node {
+                Node::Variable(name) if matches!(values.text(name), b"$ARGS" | b"$ENV") => {
+                    let args = values.text(name) == b"$ARGS";
+                    let slot = if args { &mut self.args } else { &mut self.env };
+                    let id = match *slot {
+                        Some(id) => id,
+                        None => {
+                            let id = values.try_object()?;
+                            if args {
+                                meter.member(true, 0)?;
+                                let positional = values.try_text(b"positional", 10)?;
+                                let array = values.try_array()?;
+                                values.try_set(id, positional, Value::Array(array))?;
+                                meter.member(true, 1)?;
+                                let named = values.try_text(b"named", 5)?;
+                                let map = values.try_object()?;
+                                values.try_set(id, named, Value::Object(map))?;
+                            }
+                            *slot = Some(id);
+                            id
+                        }
+                    };
+                    self.emit(Value::Object(id))?;
+                }
+                Node::Variable(name) => {
+                    let at = self.locals.len().checked_sub(self.current.i.saturating_add(1));
+                    match at.and_then(|i| self.locals.as_slice().get(i)).copied() {
+                        Some((key, value)) if key == name => self.emit(value)?,
+                        Some(_) => self.current.i = self.current.i.saturating_add(1),
+                        None => self.emit(Value::Null)?,
+                    }
+                }
+                Node::Pattern { object, first } => self.pattern(object, first, prog, values, meter)?,
+                Node::Choice { left, right } => match phase {
+                    0 => {
+                        self.current.mark = self.staged.len();
+                        self.spawn(left, input)?;
+                    }
+                    1 if self.last_len() == 0 => {
+                        self.staged.truncate(self.current.mark);
+                        self.cut(0);
+                        self.spawn(right, input)?;
+                    }
+                    _ => {
+                        self.absorb()?;
+                        self.phase(DONE);
+                    }
+                },
+                Node::Capture { name, nested } => {
+                    if phase == 0 {
+                        self.check_slot(self.staged.len(), meter)?;
+                        self.staged.try_push((name, input))?;
+                        if nested != NONE {
+                            self.spawn(nested, input)?;
+                            continue;
+                        }
+                    }
+                    if phase == 0 || self.last_len() != 0 {
+                        self.emit(Value::Bool(true))?;
+                    } else {
+                        self.phase(DONE);
+                    }
+                }
+                Node::Bind { source, pattern, body } => self.bind(source, pattern, body, meter)?,
                 Node::Identity => self.emit(input)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
@@ -1179,13 +1630,113 @@ impl Eval {
                         self.spawn(left, input)?;
                         continue;
                     }
-                    if phase == 1 {
-                        self.spawn(right, input)?;
+                    match op {
+                        // `//` keeps the truthy left results, so the right side runs only without one.
+                        Op::Alt => {
+                            if phase == 1 {
+                                self.alternative(input, right, meter)?;
+                                continue;
+                            }
+                            self.absorb()?;
+                            self.phase(DONE);
+                        }
+                        // `and` and `or` short-circuit each left result and answer booleans (§5.4).
+                        Op::And | Op::Or => self.logic(op, input, right, meter)?,
+                        _ => {
+                            if phase == 1 {
+                                self.spawn(right, input)?;
+                                continue;
+                            }
+                            self.binary(op, values, meter)?;
+                            self.phase(DONE);
+                        }
+                    }
+                }
+                // Core `empty` ignores its argument and answers nothing (§5.5).
+                Node::Call { name, .. } if values.text(name) == b"empty" => self.phase(DONE),
+                // `error` raises its argument, or the input without one; every other name is a call
+                // the library does not carry (§5.5).
+                Node::Call { name, arg } => {
+                    if values.text(name) != b"error" {
+                        return Err(self.unknown(name, values));
+                    }
+                    if arg == NONE {
+                        return Err(self.raise(values, input, meter)?);
+                    }
+                    if phase == 0 {
+                        self.spawn(arg, input)?;
                         continue;
                     }
-                    self.binary(op, values, meter)?;
+                    // A call with no argument result raises null without a diagnostic detail, which is
+                    // what `error(empty)` means (§5.5).
+                    let Some(value) = self.get(0, 0) else { return Err(self.raise_empty()) };
+                    return Err(self.raise(values, value, meter)?);
+                }
+                // `not` negates the truth of its input (§5.4).
+                Node::Not => self.emit(Value::Bool(!truthy(input)))?,
+                // One branch per condition result, and a group without `else` answers the input for a
+                // falsey condition, so `if empty …` answers nothing at all (§5.4).
+                Node::If { cond, then, alt } => {
+                    if phase == 0 {
+                        self.spawn(cond, input)?;
+                        continue;
+                    }
+                    if phase == 2 {
+                        self.absorb()?;
+                        self.phase(1);
+                    }
+                    let at = self.current.i;
+                    let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
+                    self.current.i = at.saturating_add(1);
+                    let branch = if truthy(value) { then } else { alt };
+                    if branch == NONE {
+                        self.acc(input)?;
+                        continue;
+                    }
+                    self.cut(1);
+                    self.spawn(branch, input)?;
+                }
+                // A `try` answers its body's stream; a failure unwinds to it and runs its handler, so
+                // reaching this frame with a phase means the body completed (§5.5).
+                Node::Break(name) => {
+                    meter.string((values.units(name) as u64).saturating_add(6))?;
+                    meter.charge(values.text(name).len() as u64)?;
+                    return Err(build(values.budget(), |p| {
+                        p.bytes(b"break ")?;
+                        p.bytes(values.text(name))
+                    }));
+                }
+                Node::Label { body, .. } => {
+                    if phase == 0 {
+                        self.spawn(body, input)?;
+                    } else if phase == 2 {
+                        // Only a matching label publishes this prefix. A try discards it.
+                        if let Some(value) = self.last(self.current.i) {
+                            self.check_slot(self.current.acc.len(), meter)?;
+                            self.acc(value)?;
+                            self.current.i = self.current.i.saturating_add(1);
+                        } else if self.current.lists.pop().is_some() {
+                            self.current.i = 0;
+                        } else {
+                            self.phase(DONE);
+                        }
+                    } else {
+                        if let Some(stream) = self.current.lists.pop() {
+                            self.current.acc = stream;
+                        }
+                        self.phase(DONE);
+                    }
+                }
+                Node::Try { body, .. } => {
+                    if phase == 0 {
+                        self.spawn(body, input)?;
+                        continue;
+                    }
+                    self.absorb()?;
                     self.phase(DONE);
                 }
+                // A section the parser folded into an `if`; the root never names one (§5.4).
+                Node::Branch { .. } => self.phase(DONE),
                 Node::Iterate { base } => {
                     if phase == 0 {
                         self.spawn(base, input)?;

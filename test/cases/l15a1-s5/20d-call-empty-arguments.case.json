@@ -1,0 +1,74 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/20d-call-empty-arguments",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error()'",
+      "stdin": "\"in\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(error())'",
+      "stdin": "\"in\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[error()]'",
+      "stdin": "\"in\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 + error()'",
+      "stdin": "\"in\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error ()'",
+      "stdin": "\"in\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error() | 1'",
+      "stdin": "\"in\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'nosuchfn()'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'nosuchfn ()'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error(1,)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error(())'",
+      "stdin": "\"in\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '()'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(())'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try 1 catch ()'",
+      "stdin": "null"
+    }
+  ],
+  "title": "The empty argument list f() is a call with no argument, while () stays an empty group"
+}

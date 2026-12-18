@@ -565,6 +565,13 @@ fn query_bytes(src: &[u8], filter: &[u8], style: Style) -> Result<Vec<u8>, Query
 
 #[test]
 fn recorded_query_cases_replay() -> T {
+    let s6 = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s6");
+    for case in [
+        "19a-bindings", "19b-patterns", "19c-keys", "19d-malformed",
+        "19e-pattern-grammar", "20-alternatives", "20b-question-alt", "21-labels", "21b-pipes",
+    ] {
+        replay_query(s6, case)?;
+    }
     for case in [
         "06-grammar-and-error-offsets",
         "07-dot-fields-and-bases",
@@ -588,9 +595,27 @@ fn recorded_query_cases_replay() -> T {
         "15a-plus-and-minus",
         "15b-multiply-divide-merge",
         "15c-string-split-and-mixed",
+        "16a-equality",
+        "16b-ordering",
+        "16c-comparison-token-names",
+        "17a-booleans-and-alternative",
+        "17b-conditionals",
+        "18a-try-catch-and-optional",
+        "18b-errors-and-unknown-calls",
+        "18c-error-payloads-and-edges",
         "19a-interpolation-diagnostics",
         "19c-equality-budget",
         "19d-equality-rules",
+        "20a-try-prefix-terms",
+        "20b-try-body-nesting",
+        "20c-not-bare-term",
+        "20d-call-empty-arguments",
+        "20e-empty-ignores-arguments",
+        "20f-nonfinite-ordering",
+        "20g-error-empty-detail",
+        "20h-if-and-chain-diagnostics",
+        "20i-negated-if-term",
+        "20j-signed-calls",
     ] {
         replay_query(S5, case)?;
     }
@@ -623,24 +648,139 @@ fn replay_query(dir: &str, case: &str) -> T {
                 ok(bytes == want, &format!("{at}: {} != {}", show(&bytes), show(&want)))?;
                 ok(stderr.is_empty() && status == 0, &format!("{at}: recorded failure"))?;
             }
-            Err(QueryFail::Parse(detail)) => {
-                let mut expected = b"jq: parse error: ".to_vec();
-                expected.extend_from_slice(detail.as_slice());
+            Err(fail) => {
+                let detail = match fail {
+                    QueryFail::Parse(text) => text.as_slice().to_vec(),
+                    QueryFail::Raise(text, _) => text.as_slice().to_vec(),
+                    QueryFail::Fail(_) => return Err(bad(format!("{at}: terminal failure"))),
+                };
+                // A name the library does not carry is the compile diagnostic, not a runtime one (§5.5).
+                let (label, code) = if detail.starts_with(b"Unknown function: ") {
+                    (b"jq: error: ".as_slice(), 3)
+                } else {
+                    (b"jq: parse error: ".as_slice(), 5)
+                };
+                let mut expected = label.to_vec();
+                expected.extend_from_slice(&detail);
                 expected.push(b'\n');
                 ok(stderr == expected, &format!("{at}: {} != {}", show(&stderr), show(&expected)))?;
-                ok(status == 5, &format!("{at}: status {status}"))?;
+                ok(status == code, &format!("{at}: status {status}"))?;
             }
-            Err(_) => return Err(bad(format!("{at}: terminal failure"))),
         }
     }
     Ok(())
 }
 
+#[test]
+fn query_comparisons() -> T {
+    ok(query_of(b"1", b". == 1") == Ok(b"true\n".to_vec()), "numbers compare by value")?;
+    ok(query_of(b"{\"b\":2,\"a\":1}", br#". == {"a":1,"b":2}"#) == Ok(b"false\n".to_vec()), "property order is part of the value")?;
+    ok(query_of(b"1", b"1e400 == null") == Ok(b"true\n".to_vec()), "a nonfinite number reads as null")?;
+    ok(query_of(b"1", b"1 != 1.0") == Ok(b"false\n".to_vec()), "1 and 1.0 are equal")?;
+    ok(query_of(b"\"a\"", b". < \"b\"") == Ok(b"true\n".to_vec()), "texts order by UTF-16 unit")?;
+    let pair = br#"{"a":[1],"b":{"x":1}}"#;
+    ok(query_of(pair, b".a <= .b") == Ok(b"true\n".to_vec()), "mixed types act as equal")?;
+    ok(query_of(pair, b".a > .b") == Ok(b"false\n".to_vec()), "mixed types are not greater")?;
+    ok(query_of(b"1", b"1<2<3") == Err(b"Unexpected token LT at position 3".to_vec()), "one comparison per level")?;
+    ok(query_of(b"1", b"1 == 2 == 3") == Err(b"Unexpected token EQ at position 7".to_vec()), "the second comparison")?;
+    ok(query_of(b"1", b"1 < 2 == true") == Err(b"Unexpected token EQ at position 6".to_vec()), "a mixed chain")?;
+    ok(query_of(b"[1,2]", b".[] < .[]") == Ok(b"false\ntrue\nfalse\nfalse\n".to_vec()), "pairs are left-major")?;
+    ok(query_of(b"1", b"1 < 2 | . == true") == Ok(b"true\n".to_vec()), "a comparison leaves through the pipe")?;
+    Ok(())
+}
+
+/// The alternative operator (§5.4): every truthy left result, or the right side once when there is
+/// none, with a fallback that binds looser than every arithmetic operator.
+#[test]
+fn query_alternative() -> T {
+    ok(query_of(b"null", b"null // 1") == Ok(b"1\n".to_vec()), "the fallback runs without a truthy left")?;
+    ok(query_of(b"null", b"false // 1") == Ok(b"1\n".to_vec()), "false falls back")?;
+    ok(query_of(b"null", b"0 // 1") == Ok(b"0\n".to_vec()), "zero is truthy")?;
+    ok(query_of(b"null", b"(1,2) // 3") == Ok(b"1\n2\n".to_vec()), "every truthy left result")?;
+    ok(query_of(b"null", b"(null,false,1) // 9") == Ok(b"1\n".to_vec()), "the falsey left results are dropped")?;
+    ok(query_of(b"null", b"empty // 3") == Ok(b"3\n".to_vec()), "an empty left side falls back")?;
+    ok(query_of(b"null", b"1 // 2 // 3") == Ok(b"1\n".to_vec()), "the ladder keeps the first truth")?;
+    ok(query_of(b"null", b"1 + 1 // 2") == Ok(b"2\n".to_vec()), "the fallback binds loosest")?;
+    ok(query_of(b"null", b"1 //") == Err(b"Unexpected token EOF at position 4".to_vec()), "a missing fallback")?;
+    Ok(())
+}
+
+/// The boolean ops of §5.4: `and` and `or` short-circuit per left result and answer one boolean per
+/// right-hand result, and a keyword after a space is still an operator where `.and` is a field.
+#[test]
+fn query_boolean_policy() -> T {
+    ok(query_of(b"true", b". and false") == Ok(b"false\n".to_vec()), "and answers the right truth")?;
+    ok(query_of(b"true", b". and true") == Ok(b"true\n".to_vec()), "a keyword after a space is the operator")?;
+    ok(query_of(b"{\"and\":1}", b".and") == Ok(b"1\n".to_vec()), "an adjacent word after a dot is the field")?;
+    ok(query_of(b"true", b". or false") == Ok(b"true\n".to_vec()), "or settles on a truthy left")?;
+    ok(query_of(b"0", b". and \"x\"") == Ok(b"true\n".to_vec()), "zero is truthy")?;
+    ok(query_of(b"1", b"false and (1/0)") == Ok(b"false\n".to_vec()), "and short-circuits")?;
+    ok(query_of(b"1", b"true or (1/0)") == Ok(b"true\n".to_vec()), "or short-circuits")?;
+    ok(query_of(b"1", b"true or false and false") == Ok(b"true\n".to_vec()), "and binds tighter than or")?;
+    let zero = b"number (1) and number (0) cannot be divided because the divisor is zero";
+    ok(query_of(b"1", b"true and (1/0)") == Err(zero.to_vec()), "and runs the right side")?;
+    ok(query_of(b"[1,false,2]", b".[] and true") == Ok(b"true\nfalse\ntrue\n".to_vec()), "one boolean per left result")?;
+    ok(query_of(b"[0,null,false]", b".[] or false") == Ok(b"true\nfalse\nfalse\n".to_vec()), "or answers every left result")?;
+    ok(query_of(b"null", b"true and") == Err(b"Unexpected token EOF at position 8".to_vec()), "a missing right side")?;
+    ok(query_of(b"null", b"true and and") == Err(b"Unexpected token AND at position 9".to_vec()), "a keyword starts no term")?;
+    Ok(())
+}
+
+/// The calls of §5.5 in this slice: `not`, and the diagnostic an unknown name reports.
+#[test]
+fn query_calls_and_unknown() -> T {
+    ok(query_of(b"null", b"not") == Ok(b"true\n".to_vec()), "not negates null")?;
+    ok(query_of(b"0", b"not") == Ok(b"false\n".to_vec()), "not negates a truthy value")?;
+    ok(query_of(b"1", b"true | not") == Ok(b"false\n".to_vec()), "not reads the pipe's value")?;
+    ok(query_of(b"null", b"null // not") == Ok(b"true\n".to_vec()), "not is a term of its level")?;
+    ok(query_of(b"null", b"nosuchfn") == Err(b"Unknown function: nosuchfn".to_vec()), "an unknown call")?;
+    ok(query_of(b"null", b"x | length") == Err(b"Unknown function: x".to_vec()), "the name the source spells")?;
+    Ok(())
+}
+
+/// The conditionals of §5.4: one branch per condition result, and an `if` without `else` answers the
+/// input for a falsey condition.
+#[test]
+fn query_conditionals() -> T {
+    ok(query_of(b"true", b"if . then 1 else 2 end") == Ok(b"1\n".to_vec()), "the truthy branch")?;
+    ok(query_of(b"false", b"if . then 1 else 2 end") == Ok(b"2\n".to_vec()), "the falsey branch")?;
+    ok(query_of(b"[]", b"if . then 1 end") == Ok(b"1\n".to_vec()), "an empty array is truthy")?;
+    ok(query_of(b"false", b"if . then 1 end") == Ok(b"false\n".to_vec()), "no else answers the input")?;
+    ok(query_of(b"3", b"if . == 1 then \"a\" elif . == 2 then \"b\" end") == Ok(b"3\n".to_vec()), "an elif chain")?;
+    ok(query_of(b"2", b"if . == 1 then \"a\" elif . == 2 then \"b\" else \"c\" end") == Ok(b"\"b\"\n".to_vec()), "the second condition")?;
+    ok(query_of(b"null", b"if (true,false) then 1 else 2 end") == Ok(b"1\n2\n".to_vec()), "one branch per condition result")?;
+    ok(query_of(b"null", b"if empty then 1 else 2 end") == Ok(Vec::new()), "no condition answers nothing")?;
+    ok(query_of(b"1", b"if . then . else . + 1 end") == Ok(b"1\n".to_vec()), "a branch reads the if's input")?;
+    ok(query_of(b"false", b"[if . then 1 end]") == Ok(b"[false]\n".to_vec()), "an if is a term of a builder")?;
+    ok(query_of(b"true", b"if . then 1 else 2 end + 1") == Ok(b"2\n".to_vec()), "the group closes before the operator")?;
+    ok(query_of(b"true", b"1 + if . then 1 else 2 end") == Ok(b"2\n".to_vec()), "an if is a right operand")?;
+    ok(query_of(b"null", b"if . then 1") == Err(b"Expected 'end' at position 11, got EOF".to_vec()), "the missing end")?;
+    ok(query_of(b"null", b"if . then else end") == Err(b"Unexpected token ELSE at position 10".to_vec()), "an empty branch")?;
+    ok(query_of(b"null", b"then 1 end") == Err(b"Unexpected token THEN at position 0".to_vec()), "a keyword without if")?;
+    Ok(())
+}
+
+/// `error` (§5.5): the argument it raises, the input without one, and the text its diagnostic spells.
+#[test]
+fn query_errors() -> T {
+    ok(query_of(b"\"boom\"", b"error") == Err(b"boom".to_vec()), "a bare error raises the input")?;
+    ok(query_of(b"null", b"error(\"x\")") == Err(b"x".to_vec()), "a text raises its own bytes")?;
+    ok(query_of(b"null", b"error(1)") == Err(b"1".to_vec()), "a number spells its compact form")?;
+    ok(query_of(b"null", br#"error({"a":1})"#) == Err(br#"{"a":1}"#.to_vec()), "an object spells its JSON")?;
+    ok(query_of(b"null", b"error(empty)") == Err(Vec::new()), "no argument result spells no detail")?;
+    ok(query_of(b"null", b"try error(empty) catch .") == Ok(b"null\n".to_vec()), "and raises a null payload")?;
+    ok(query_of(b"null", b"error()") == Err(b"null".to_vec()), "the empty argument list raises the input")?;
+    ok(query_of(b"null", b"error(1,2)") == Err(b"1".to_vec()), "the first argument result raises")?;
+    ok(query_of(b"null", b"error(.)") == Err(b"null".to_vec()), "the argument reads the input")?;
+    ok(query_of(b"null", b"\"Unknown function: x\" | error") == Err(b"Unknown function: x".to_vec()), "a raised name")?;
+    Ok(())
+}
 
 /// The diagnostic text of one query over `src`, or the bytes it printed.
 fn query_of(src: &[u8], filter: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
     query_bytes(src, filter, compact()).map_err(|fail| match fail {
         QueryFail::Parse(detail) => detail.as_slice().to_vec(),
+        QueryFail::Raise(text, _) => text.as_slice().to_vec(),
         _ => b"<failure>".to_vec(),
     })
 }
@@ -951,3 +1091,74 @@ fn query_division_and_remainder() -> T {
     Ok(())
 }
 
+
+#[test]
+fn binding_continuations_resume_once() -> T {
+    let filter = br#"7 as $k | (label $b | 9 as $k | break $b),([1],{"x":2}) as [$a] ?// {("x"):$a} | $k+$a"#;
+    let budget = budget()?;
+    let mut values = Values::new_in(&budget);
+    let mut meter = Meter::new(caps(&[]), &budget);
+    let mut parser = super::query::Parser::new(filter, &values).map_err(|_| bad("parser"))?;
+    let paused = parser.poll(&mut values, &mut meter, &mut || true);
+    ok(matches!(paused, Ok(None)) && meter.tokens == 0, "no token without fuel")?;
+    let mut turns = 0;
+    let program = loop {
+        turns += 1;
+        ok(turns < 500, "parse progress")?;
+        let mut fuel = 1;
+        let piece = parser.poll(&mut values, &mut meter, &mut || { fuel -= 1; fuel < 0 });
+        if let Some(program) = piece.map_err(|_| bad("pattern parse"))? { break program }
+    };
+    ok(turns > 20, "yield in nested pattern")?;
+    let mut eval = Eval::new(&budget);
+    eval.begin(program.root, Value::Null);
+    let mut turns = 0;
+    let result = loop {
+        turns += 1;
+        ok(turns < 500, "eval progress")?;
+        let mut fuel = 1;
+        let piece = eval.poll(&program, &mut values, &mut meter, &mut || { fuel -= 1; fuel < 0 });
+        if let Some(result) = piece.map_err(|_| bad("pattern eval"))? { break result }
+    };
+    ok(turns > 20, "yield during evaluation")?;
+    ok(result.as_slice() == [Value::Num(8.0), Value::Num(9.0)], "restore scope across break")?;
+    let work = (meter.work, meter.tokens, meter.iterations);
+    let mut meter = Meter::new(caps(&[]), &budget);
+    let program = parse(filter, &mut values, &mut meter).map_err(|_| bad("uninterrupted parse"))?;
+    let whole = eval.run(&program, program.root, Value::Null, &mut values, &mut meter)
+        .map_err(|_| bad("uninterrupted evaluation"))?;
+    ok(whole.as_slice() == result.as_slice(), "same stream")?;
+    ok(work == (meter.work, meter.tokens, meter.iterations), "resuming does not repeat charges")
+}
+
+#[test]
+fn pattern_alternative_counts_both_tokens() -> T {
+    for filter in [b"1 as $x?//$y | $x".as_slice(), b"1 as $x? //$y | $x"] {
+        let exact = query_limited(b"null", filter, caps(&[("maxQueryTokens", 9)]));
+        ok(matches!(exact, Ok(bytes) if bytes == b"1\n"), "nine tokens including EOF")?;
+        let over = query_limited(b"null", filter, caps(&[("maxQueryTokens", 8)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryTokens", .. }))), "separator token cap")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn binding_limits_escape_try() -> T {
+    let filter = b"try ((1,2) as $x | $x) catch 0";
+    let set = caps(&[("maxQueryElements", 2)]);
+    ok(matches!(query_limited(b"null", filter, set), Ok(bytes) if bytes == b"1\n2\n"), "element boundary")?;
+    for (name, cap) in [("maxQueryElements", 1), ("maxJqIterations", 5), ("maxWorkUnits", 8)] {
+        let result = query_limited(b"null", filter, caps(&[(name, cap)]));
+        ok(matches!(result, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    let slots = b"[] as [$x,$y] | $x";
+    let set = caps(&[("maxArrayElements", 2)]);
+    ok(matches!(query_limited(b"null", slots, set), Ok(bytes) if bytes == b"null\n"), "pattern width")?;
+    let over = query_limited(b"null", slots, caps(&[("maxArrayElements", 1)]));
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))), "slot cap")?;
+    let deep = "label $a | ".repeat(2000) + "break $a";
+    let set = caps(&[("maxQueryDepth", 2000), ("maxQueryTokens", 10000)]);
+    ok(matches!(query_limited(b"null", deep.as_bytes(), set), Ok(bytes) if bytes.is_empty()), "deep label")?;
+    let over = query_limited(b"null", deep.as_bytes(), caps(&[("maxQueryDepth", 1999)]));
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "parse depth")
+}
