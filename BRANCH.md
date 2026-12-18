@@ -5,17 +5,16 @@ Slice S7 of lot L14a (AWK core): the main-input and file `getline` forms (bare, 
 field destinations, restricted `< expr` source), one cached cursor per normalized VFS path with
 the shared metered reader, the seam against the current main source, `maxInputBytes` accounting
 across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getline` coverage
-(spec `spec/lots/L14a.md` §5.7, §5.8, §5.9; rows 53b, 55-63, 69b, 71). Pipe `getline` is S8.
+(spec `spec/lots/L14a.md` §5.7, §5.8, §5.9; rows 53b, 55-63, 69b, 71). Review also probes close, pipe input and redirection ordering against the oracle.
 
 ## Scope / Guardrails
 - Scope limited to slice S7 of `spec/lots/L14a.md` (row S7: main and file `getline`, the file
   cursor cache and the I/O budgets; seam: file cursor vs current source; groups `53b`, `55-63`,
   `69b`, `71`) and the sections it cites (§4.2 resumption and I/O, §5.7-5.9, §9 S-L14a-1/3/4).
-- Branch work in worktree `tmp/l14a-s7` (commits in `tmp/lane-clone`); no AI/agent attribution.
+- Branch work in worktree `tmp/fix-216` (commits in `tmp/lane-clone`); no AI/agent attribution.
 - Zero Python. All new text in English.
-- Stop line: core gzip at most +1,450 B over `feat/l14a-s6`; `size-budget.json` is never edited.
-- Hard cap 1,000 changed lines outside `test/cases` (tests included); if the slice would exceed
-  950 lines, deliver only the part before the seam (main `getline`) and list the remainder.
+- Measure gzip against main and S6. Keep R1 <= 49, R6 <= 21 and R10 <= 266.
+- Review commits stay within 150 changed lines outside test cases.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -34,7 +33,7 @@ across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getlin
   - `size-budget.json`
   - `tools/size-gate.mjs`
 - **Conditional Paths (declared `BR14a7-EXn` exceptions below)**:
-  - none declared at branch open; any need is declared here before editing.
+  - `DIVERGENCES.md`, `test/parity/exclusions.json` only for documented oracle differences.
 
 ## Feedback Loop
 - No conditional path is used by this slice: the metered VFS read (`read_all_metered`) and the
@@ -58,3 +57,8 @@ across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getlin
       Core gzip 682,416 B (+3,643 B over the merged S6 tip; stop line +1,450 B exceeded and
       reported), R4 delta 0, R10 269 against a base of 267 (ceiling 266 already exceeded by
       the base) — see `tmp/REPORT.md`.
+
+## Review of PR #216
+- [ ] Merge the reviewed S6 changes and main, keeping the main budget.
+- [ ] Recheck cursor semantics against recorded programs and fix discrepancies.
+- [ ] Validate the kernel, parity, execution and size rules.
