@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The single test runner: every test/**/*.test.mjs, recursively, so a subdirectory suite is never skipped.
-// Used by `make test` and by tools/check.mjs. Usage: node tools/run-tests.mjs
-import { join } from "node:path";
+// Used by `make test` and by tools/check.mjs. Usage: node tools/run-tests.mjs [node i/n | parity]
+import { availableParallelism } from "node:os";
+import { join, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { repoRoot, walk } from "./lib.mjs";
@@ -10,13 +11,34 @@ export function testFiles(root = repoRoot) {
   return walk(join(root, "test"), (p) => p.endsWith(".test.mjs")).sort();
 }
 
-export function runTests(root = repoRoot) {
+// Partition after recursive discovery, including future nested suites. Node's
+// native --test-shard balances a sorted file count, but a contiguous shard
+// would put both Cargo-heavy memory suites together.
+export function selectTests(root, suite, shard) {
   const files = testFiles(root);
-  if (files.length === 0) {
-    console.error("run-tests: no test files found under test/");
-    return 1;
-  }
-  return spawnSync("node", ["--test", ...files], { cwd: root, stdio: "inherit" }).status ?? 1;
+  if (!suite && !shard) return files;
+  const parity = join(root, "test", "parity") + sep;
+  if (suite === "parity" && !shard) return files.filter((file) => file.startsWith(parity));
+  if (suite !== "node" || !/^[1-9]\d*\/[1-9]\d*$/.test(shard)) throw new Error("expected node i/n or parity");
+  const [index, count] = shard.split("/").map(Number);
+  if (!Number.isSafeInteger(count) || index > count) throw new Error("invalid shard");
+  return files.filter((file) => !file.startsWith(parity)).filter((_, i) => i % count === index - 1);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) process.exit(runTests());
+export function runTests(root = repoRoot, suite, shard) {
+  const files = selectTests(root, suite, shard);
+  if (files.length === 0) {
+    console.error("run-tests: empty test selection under test/");
+    return 1;
+  }
+  // Leave a CPU for the parent, V8 and Cargo. Bound contention on larger hosts.
+  const workers = Math.min(3, Math.max(1, availableParallelism() - 1));
+  const args = suite ? ["--test-concurrency=" + workers] : [];
+  console.log("run-tests:", suite ?? "all", shard ?? "", files.length, "files", ...args);
+  return spawnSync("node", ["--test", ...args, ...files], { cwd: root, stdio: "inherit" }).status ?? 1;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  if (process.argv.length > 4) throw new Error("too many arguments");
+  process.exit(runTests(repoRoot, ...process.argv.slice(2)));
+}

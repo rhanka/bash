@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { scratch } from "./helpers.mjs";
-import { testFiles } from "../tools/run-tests.mjs";
+import { selectTests, testFiles } from "../tools/run-tests.mjs";
 
 test("the runner finds tests in nested subdirectories", () => {
   const root = scratch("runner");
@@ -13,4 +13,20 @@ test("the runner finds tests in nested subdirectories", () => {
     testFiles(root).map((p) => relative(join(root, "test"), p)),
     ["a.test.mjs", "parity/b.test.mjs", "parity/deep/c.test.mjs"],
   );
+});
+
+test("node shards and parity are disjoint and exhaust every discovered suite", () => {
+  const root = scratch("runner");
+  for (const dir of ["api", "parity/deep", "parity-other"]) mkdirSync(join(root, "test", dir), { recursive: true });
+  for (const file of ["a", "api/b", "parity/c", "parity/deep/d", "parity-other/e"]) {
+    writeFileSync(join(root, "test", file + ".test.mjs"), "");
+  }
+  const parity = selectTests(root, "parity");
+  assert.deepEqual(parity.map((p) => relative(join(root, "test"), p)), ["parity/c.test.mjs", "parity/deep/d.test.mjs"]);
+  const shards = ["1/2", "2/2"].flatMap((part) => selectTests(root, "node", part));
+  assert.deepEqual([...shards, ...parity].sort(), testFiles(root));
+  assert.deepEqual(selectTests(root), testFiles(root));
+  for (const args of [["node"], ["node", "0/2"], ["node", "3/2"], ["parity", "1/2"], ["other"]]) {
+    assert.throws(() => selectTests(root, ...args));
+  }
 });
