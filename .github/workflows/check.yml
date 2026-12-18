@@ -8,41 +8,114 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_BUILD_JOBS: 4
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install the Rust toolchain named by rust-toolchain.toml
-        run: rustup toolchain install && rustup target add wasm32-wasip2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: Check out the base commit for base-commit judges
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      - run: make check-attribution check-no-python check-no-deps
+      - name: Lint CI sources and validate branch scope exception IDs
         run: |
-          sha="${BASE_SHA:-${{ github.event.before }}}"
-          if [ -z "$sha" ] || [ "$sha" = "0000000000000000000000000000000000000000" ]; then sha="$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1)"; fi
-          git worktree add tmp/size-base "$sha"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          for file in tools/*.mjs bench/*.mjs; do node --check "$file"; done
+          node tools/ci-scope.mjs
+
+  rust-tests:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          path: tmp/tools
-          key: tools-${{ hashFiles('tmp/size-base/tools/pins.json', 'tmp/size-base/tools/package-lock.json') }}
-      - run: SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tmp/size-base/tools/fetch-tools.mjs
-      - name: Build the base tree on the same runner
-        run: |
-          cd tmp/size-base
-          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tools/build.mjs
-      - name: Build the PR tree artefacts (data only)
-        run: |
-          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tools/build.mjs
+          node-version: 22
+      - uses: ./.github/actions/rust
+        with:
+          targets: dist/target
+      - run: nice -n 19 node tools/check.mjs --rust
+
+  wasm-build:
+    needs: lint
+    runs-on: ubuntu-latest
+    outputs:
+      base-sha: ${{ steps.build.outputs.base-sha }}
+    steps:
+      - *checkout
+      - uses: ./.github/actions/wasm-build
+        id: build
+      - uses: ./.github/actions/publish-dist
+
+  gates:
+    needs: wasm-build
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: ./.github/actions/restore-dist
+      - uses: ./.github/actions/tools
+      - run: rustup toolchain install && rustup target add wasm32-wasip2
+      - run: nice -n 19 node tools/check.mjs --gates
+
+  node-tests:
+    needs: wasm-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+    steps:
+      - *checkout
+      - uses: ./.github/actions/restore-dist
+      - uses: ./.github/actions/tools
+      - uses: ./.github/actions/rust
+        with:
+          targets: tmp/*-target
+      - run: nice -n 19 node tools/run-tests.mjs node ${{ matrix.shard }}
+
+  parity:
+    needs: wasm-build
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: ./.github/actions/restore-dist
+      - uses: ./.github/actions/tools
+      - run: nice -n 19 node tools/run-tests.mjs parity
+
+  size-gate:
+    needs: wasm-build
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: ./.github/actions/restore-dist
+        with:
+          base: tmp/size-base
+          base-sha: ${{ needs.wasm-build.outputs.base-sha }}
+      - uses: ./.github/actions/rust
+        with:
+          targets: tmp/size-target
       - name: Select the G-0 bootstrap flag when the base predates the size budget
         run: |
           if [ ! -f tmp/size-base/size-budget.json ]; then echo "SIZE_BOOTSTRAP=--allow-g0-bootstrap" >> "$GITHUB_ENV"; fi
-      # The size gate runs inside `make check` (Makefile `size` target, base
-      # judges); no separate gate step, so the named core builds only once.
-      - run: make check
+      - run: nice -n 19 make size-prebuilt
+
+  # Preserve the required status even if a prerequisite failed or was skipped.
+  check:
+    if: always()
+    needs: [lint, rust-tests, wasm-build, gates, node-tests, parity, size-gate]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ',') }}
+        run: |
+          echo "$RESULTS"
+          [[ "$RESULTS" =~ ^success(,success)*$ ]]
