@@ -92,13 +92,12 @@ Round 2 of PR #217 starts at `cdae9887e5`. Limit this follow-up to
   - [x] R1 48/49, R3 44/61, R4 3,593/3,599 (unchanged), R5 0/6,
     R6 21/21, R10 230/266. Keeping glob compilation separate keeps
     `Find::leaf` at 5,554 bytes.
-- [ ] **Owner review of the S9 stop line**. The final core measures 774,376 B
-  with gzip -9, up 4,261 B from main (770,115 B) and 20 B
-  above the merged branch before fixes (774,356 B). The increase over
-  main exceeds the 768 B slice threshold. The core budget remains unchanged.
-
 ### Lot 5 — Round 2
 
-- [ ] B2. Refuse a deletion under odd negation after syntax validation and before traversal. Check nested groups, ordering and VFS effects.
-- [ ] B1. Apply UTF-16 padding and truncation to path fields and literal time suffixes. Check bytes at split pairs.
-- [ ] Sweep both classes against the oracle, rerun release and replay tests, and measure size against main and the incoming PR.
+- [x] B2. Refuse a deletion under odd negation after syntax validation and before traversal. Check nested groups, ordering and VFS effects.
+- [x] B1. Apply UTF-16 padding and truncation to path fields and literal time suffixes. Check bytes at split pairs.
+- [x] Sweep both classes against the oracle, rerun release and replay tests, and measure size against main and the incoming PR.
+- [x] N6. Normalize unknown directives with signed zero and distinguish flagged percent conversions.
+- [x] Both release suites passed (1,466 and 1,512). The full build and 142 Node tests passed, including 88 replay steps. R1 48, R4 3,593, R6 21 and R10 230 are unchanged.
+- [ ] N4 follow-up. Of 360 additional probes, 358 matched. A nonempty first root and missing second root reverse two diagnostics for an allowed deletion. Controls without negation show the same ordering.
+- [ ] **Owner review of the S9 stop line**. The core is 774,785 B gzip, up 409 B from the incoming PR and 4,670 B from main. This exceeds the 768 B slice threshold by 3,902 B. No budget changes.
