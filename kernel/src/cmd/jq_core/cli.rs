@@ -47,6 +47,7 @@ struct Job {
     array: Option<ArrayId>,
     program: Option<Program>,
     cursor: u64,
+    inspect: usize,
     values: Values,
     meter: Meter,
     eval: Eval,
@@ -70,7 +71,7 @@ pub(super) fn start(ctx: &mut CmdCtx<'_>, argv: KVec<KBytes>) -> Result<CmdPoll,
         bindings: KVec::new_in(b), files: KVec::new_in(b), binding: true, index: 0,
         read: None, aggregate: 0, sources: KVec::new_in(b), offset: 0,
         buffer: KBytes::new_in(b), scan: utf8::Utf8Scan::new(), line: KBytes::new_in(b),
-        reader: None, array: None, program: None, cursor: 0, values,
+        reader: None, array: None, program: None, cursor: 0, inspect: 0, values,
         meter: Meter::new(Caps::of_limits(ctx.limits()), b), eval: Eval::new(b),
         results: KVec::new_in(b), result: 0, count: 0, writer: Writer::new(style, b),
         output: KChunks::new_in(b), written: 0,
@@ -122,18 +123,15 @@ impl Job {
         };
         let word = arg.as_slice();
         let mut opt = word;
+        let at = self.bundle.max(1);
         self.index += 1;
         if word.starts_with(b"-") && word != b"-" && !word.starts_with(b"--") {
-            let at = self.bundle.max(1);
             opt = word.get(at..=at).unwrap_or_default();
             if at + 1 < word.len() {
                 self.bundle = at + 1;
                 self.index = i;
             } else {
                 self.bundle = 0;
-            }
-            if !matches!(opt, b"R"|b"r"|b"c"|b"e"|b"s"|b"n"|b"j"|b"a"|b"S"|b"C"|b"M") {
-                return Ok(Some(support::invalid_bundle_opt(ctx, "jq", word.get(at..).unwrap_or_default())?));
             }
         } else if !word.starts_with(b"--") {
             if word == b"-" {
@@ -170,6 +168,10 @@ impl Job {
                 self.index += 2;
                 if opt.ends_with(b"file") { self.bindings.try_push(i + 2)?; }
                 else { return Self::inline(&mut self.values, &mut self.meter, self.named, self.positional, ctx, Some(key), val, opt == b"--argjson"); }
+            }
+            _ if !word.starts_with(b"--") => {
+                let rest = word.get(at..).unwrap_or_default();
+                return Ok(Some(support::invalid_bundle_opt(ctx, "jq", rest)?));
             }
             _ => return Ok(Some(support::unknown_option(ctx, "jq", word)?)),
         }
@@ -429,6 +431,7 @@ impl Job {
         if let Some((key, next)) = v.next_key(self.named, self.cursor) {
             self.cursor = next;
             self.buffer.clear();
+            self.meter.charge(v.text(key).len() as u64)?;
             self.buffer.try_push(b'$')?;
             self.buffer.try_extend_from_slice(v.text(key))?;
             let name = v.try_text(&self.buffer, v.units(key).saturating_add(1) as u32)?;
@@ -446,17 +449,24 @@ impl Job {
             v.try_set(args, positional, Value::Array(self.positional))?;
             v.try_set(args, named, Value::Object(self.named))?;
             self.eval.args = Some(args);
-            if p.nodes.iter().any(|n| match n {
-                Node::Variable(id) => v.text(*id) == b"$ENV",
-                Node::Call { name, .. } => v.text(*name) == b"env",
-                _ => false,
-            }) { self.eval.env = Some(v.try_object()?); }
             self.phase = Phase::Environment;
         }
         Ok(None)
     }
 
     fn environment(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
+        if self.eval.env.is_none() {
+            if let Some(node) = self.program.as_ref().and_then(|p| p.nodes.get(self.inspect)) {
+                self.inspect += 1;
+                let reads_env = match node {
+                    Node::Variable(id) => self.values.text(*id) == b"$ENV",
+                    Node::Call { name, .. } => self.values.text(*name) == b"env",
+                    _ => false,
+                };
+                if reads_env { self.eval.env = Some(self.values.try_object()?); }
+                return Ok(None);
+            }
+        }
         if let Some(obj) = self.eval.env {
             if let Some((name, value)) = ctx.env().entry(self.index) {
                 let id = text(&mut self.values, &mut self.meter, &value.value)?;
