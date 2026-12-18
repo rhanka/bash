@@ -312,8 +312,7 @@ struct Lexer<'a> {
     unit: usize,
     gap: bool,
     depth: usize,
-    pauses: KVec<usize>,
-    starts: KVec<usize>,
+    pauses: KVec<(usize, usize)>,
     resume: bool,
     closed: bool,
     /// The next token sits where an object key or a field name is expected (§5.4).
@@ -331,7 +330,6 @@ impl<'a> Lexer<'a> {
             gap: true,
             depth: 0,
             pauses: KVec::new_in(values.budget()),
-            starts: KVec::new_in(values.budget()),
             resume: false,
             closed: false,
             name: false,
@@ -341,7 +339,7 @@ impl<'a> Lexer<'a> {
 
     /// The UTF-16 position the tokens of the innermost interpolation count from, 0 at the filter top.
     fn base(&self) -> usize {
-        self.starts.as_slice().last().copied().unwrap_or(0)
+        self.pauses.as_slice().last().map_or(0, |p| p.1)
     }
 
     fn peek(&self) -> Option<u8> {
@@ -398,9 +396,8 @@ impl<'a> Lexer<'a> {
             }
             b')' => {
                 // The ( of an interpolation was never counted, so its ) counts nothing either.
-                if self.pauses.as_slice().last() == Some(&self.depth) {
+                if self.pauses.as_slice().last().is_some_and(|p| p.0 == self.depth) {
                     self.pauses.pop();
-                    self.starts.pop();
                     self.closed = true;
                     self.resume = true;
                 } else {
@@ -529,8 +526,7 @@ impl<'a> Lexer<'a> {
                 if self.peek_at(1) == Some(b'(') {
                     self.step();
                     self.step();
-                    self.pauses.try_push(self.depth)?;
-                    self.starts.try_push(self.unit)?;
+                    self.pauses.try_push((self.depth, self.unit))?;
                     meter.string(u64::from(units))?;
                     return Ok((values.try_text(payload.as_slice(), units)?, true));
                 }
