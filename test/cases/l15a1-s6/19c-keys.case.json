@@ -1,0 +1,50 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s6/19c-keys",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:3} as {(\"x\"):$a} | $a'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"x\" as $k | {x:3} as {($k):$a} | $a'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:3,k:\"x\",y:4} as {(.k):$a} | $a'",
+      "stdin": "{\"k\":\"y\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:1,y:2} as {(\"x\",\"y\"):$v} | $v'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{\"2\":9} as {(2):$v} | $v'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:1} as {(empty):$v} | $v'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:\"y\",y:2} as {x,($x):$z} | [$x,$z]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try ({} as {(error(\"key\")):$x} | $x) catch .'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Computed pattern keys, input context and generator order"
+}
