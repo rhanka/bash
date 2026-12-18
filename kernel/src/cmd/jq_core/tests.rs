@@ -1343,3 +1343,10 @@ fn update_append_bounds() -> T {
     }
     Ok(())
 }
+
+const S9: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s9");
+
+#[test]
+fn path_reads() -> T {
+    replay_query(S9, "32-read")
+}

@@ -841,6 +841,7 @@ impl Eval {
         }
         let first = prog.entries.as_slice().get(args.first as usize).map(|e| e.value);
         match values.text(name) {
+            b"getpath" => return self.get_path(first, values, meter),
             b"empty" => self.phase(DONE),
             b"env" => {
                 let id = match self.env {
