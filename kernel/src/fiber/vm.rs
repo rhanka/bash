@@ -4380,7 +4380,7 @@ impl Fiber {
                             return Err(Fail::SourceBytes(cap));
                         }
                         let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                        env = Some(self.enter_nested_script(&name, args)?);
+                        env = Some(self.enter_nested_script(if empty { b"bash" } else { &name }, args)?);
                         if empty {
                             stdin = Some(core::mem::replace(&mut self.stdin, KChunks::new_in(&self.live)));
                             self.fds.std[0] = FdEntry::Stdin;
