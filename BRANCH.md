@@ -31,8 +31,8 @@
   - [x] Check `spec/sz-bytecode`, base revision, template and boundaries. Verify the clone uses the shared targets.
 - [x] **Lot 1 — Evidence**
   - [x] Build the release and named cores. Check the size gate measurements, module totals, spike evidence and raise history.
-- [ ] **Lot 2 — Execution contract**
-  - [ ] Specify the VM, resource limits, compatibility boundaries and falsifiable feasibility tests.
+- [x] **Lot 2 — Execution contract**
+  - [x] Specify the VM, resource limits, compatibility boundaries and falsifiable feasibility tests.
 - [ ] **Lot 3 — Migration and exit gates**
   - [ ] Define ordered slices, differential cases, byte and speed gates, repayments and rollback.
 - [ ] **Lot 4 — Final validation**

@@ -143,3 +143,125 @@ for (const path of ['fiber::vm','fiber::syntax','fiber::vm::compgen',
 for (const w of [N,T]) console.log(w.functions.sort((x,y)=>y.bodySize-x.bodySize).slice(0,15).map(f=>[f.name,f.bodySize]))
 NODE
 ```
+
+## 2. Evidence to carry forward
+
+Inspect `git diff 34531ea91d..0ffed7a6b4 -- BRANCH.md kernel/src/fiber{.rs,/sh2.rs,/syntax.rs}`
+for PR #95. Its emitter patches absolute branches in a byte stream, and `Vm::run` can
+stop between instructions. But `exec_inner` drops the VM, `capture` recurses, `OP_PIPE0`
+does nothing, input redirect is ignored, `for` duplicates its body and an `elif` exit
+can jump to zero. The retention flag in `Fiber::spawn` never selects it for real scripts.
+
+Use [SZ-BC §§2.2–2.4](SZ-BC.md) for the unit correction. The quoted **25,100 B** is
+an optimistic **raw** extrapolation from partial arms credited with whole functions.
+**101,000 B** is SZ's new interpreter raw allocation. At the historical 0.41 assumption
+they correspond to about 10,300 and 41,410 B gzip. Neither measures today's shell.
+The pre-rework B build added 8,931 B gzip beside the old VM. It measured retention only.
+
+Build on the feature-gated `kernel/src/fiber/sh2.rs` and `proto/bc/` now on main (BC-0/1).
+Keep their preflight regressions. `git show e825185700:proto/bc/reports/bc-4a.md` describes
+a separate resumable prototype. Reuse its tested pieces after calibration. Its selector
+still rejects execution, and long substitutions, arena marks and the real driver need work.
+
+### 2.1 Local controls on the same release
+
+The old retention check KR exceeded 1% (6,381 B vs 5,623.67 B, SZ-BC §7.2).
+Rerunning the first-party measurement from `7044f114bc` here gives `K0u` 769,779 B
+without retention and `K0r` 776,685 B with 3,015 roots. **6,906 B ≤ 7,698.45 B**.
+The absolute overhead grew along with the denominator. The identity and case pins held,
+with 40 A cases on each of the default and two uncut modules (120/120 runs).
+This local observation leaves the historical stop and the CI verdict unchanged.
+
+Run once in a fresh clone after §1.2, with the spike commit available.
+
+```bash
+d=tmp/kr
+mkdir -p "$d"
+git archive 7044f114bc proto/bc/tools/{retention-control,reduce,wasm-body,wasm-write}.mjs \
+  proto/bc/corpus/eligible-a.json | tar -x -C "$d"
+for f in dist tools proto/bc/corpus/hand proto/bc/tools/{run,case}.mjs; do ln -s "$PWD/$f" "$d/$f"; done
+while pgrep -x cargo >/dev/null || pgrep -x rustc >/dev/null; do sleep 20; done
+nice -n 19 node "$d/proto/bc/tools/retention-control.mjs" --named "$PWD/tmp/size-named/kernel.core.wasm"
+node proto/bc/tools/run.mjs replay cur
+node --input-type=module - <<'NODE'
+import {frozen,tally} from './proto/bc/tools/frozen.mjs'
+const r = await frozen()
+console.log(r.ids.length,tally(r.results),r.missing,r.results.filter(x=>x.status!=='pass'))
+NODE
+```
+
+The hand corpus reproduced 242/242 current expectations twice. The independent frozen
+comparison found all 120 ids, **93 exact, 25 differing, 2 engine-defect snapshots**
+(`l5/70-div-readonly-root` and `l5/73-div-eval-depth`). These are distinct comparisons.
+Freeze the per-id and per-step results on B, including suite-local exclusions in
+`test/parity/l5.test.mjs` and direct assertions for the divergent behaviours. Classify
+every difference against `DIVERGENCES.md` and the snapshot before selecting a stage.
+Retire stale exclusions separately. Do not rewrite expectations to bless the new engine.
+
+## 3. Execution contract
+
+### 3.1 One interpreter in the shipped build
+
+Keep `Fiber` as the owner and `run(fuel)`, `resume(epoch, outcome)` and the WIT contract
+unchanged. Replace the path `prepare → Ast::parse → start_vm → run_frames` in steps.
+Compile one source unit into chunks, retaining offsets for diagnostics, function
+printing, aliases, trace, coverage and `analyzeSites`. Before executing any chunk, finish
+the syntax checks that `prepare` performs on the whole unit. A late parse error must
+leave no earlier write. Keep the experiment's statement-boundary rejection only in
+partial builds. Apply the same compiler to `eval`, `source`, traps and child scripts.
+
+- Use C0's one-byte opcode and checked little-endian u32 operands initially. Keep
+  constants as spans in immutable source or one pool. Patch labels to chunk-local
+  instruction offsets. Emit one loop body, an iterator cursor and a backward branch.
+  Preserve empty quoted arguments, fragment boundaries and flags through field splitting.
+- The private emitter owns all writes. Check opcode, arity, operand extent, pool spans,
+  domain, branch boundaries, stack heights at joins and return targets before use.
+  Validate internal chunks as they close, including back edges. Reject invalid state
+  through the existing error boundary. Malformed user input gets a normal diagnostic.
+  No external bytecode, new imports, capability, runtime dependency or public selector.
+- A frame stores chunk id, PC, value base, return destination, scope/FD undo marks and
+  any in-progress cursor. Use checked indices into existing `mem` containers. Borrow
+  immutable values by id. Promote escaping function chunks, variables and captured
+  output before reclaiming command, iteration or record storage. No Rust recursion,
+  pointer casts or unmetered allocation. Unsafe remains confined to `mem` and `glue`.
+- Branches inspect shell exit status. A command pushes a continuation before dispatch.
+  A substitution saves scope, captures stdout and trims trailing newlines on return.
+  Pipelines run sequentially with isolated state and buffered `KChunks`. Apply redirects
+  left to right, restoring leases and offsets on unwind. Preserve shared sinks, pipeline
+  status, conditional `errexit`, trap order and loop jumps across calls.
+- Route registered commands through `CommandSpec::start` and `CmdFrame::resume` with
+  `CmdCtx`. `Done` commits status once, `Yield` preserves the frame, `Host` parks the
+  request and `Request` parks the parent for nested argv with `Forward` or `Empty` stdin.
+  Restore it with one `CommandExit`. Keep lookup, custom overrides, PATH, timeouts,
+  grants, VFS and opt-in networking on their existing paths. Never reparse expanded argv.
+
+### 3.2 Bounded progress and restart
+
+Use SZ-BC §4.5 for the experiment. Keep fuel distinct from cumulative work on the fiber.
+A quantum spends at most 16 ticks. One dispatch plus at most fifteen 256-byte blocks
+bounds bulk work. Compilation advances at most eight tokens and 2 KiB per quantum.
+Keep quote, UTF-16 position, pending here-doc, patch and lexer cursors on explicit stacks.
+Preflight, normalization, validation, long tokens and unwind also yield. Check syntax
+caps in `fiber/syntax.rs` and profile limits in `limits.rs`, including nested depths.
+Discard C0's fixed 1 MiB source and work caps.
+
+1. Before work check remaining hard budget and slice credit. For the study reserve
+   16 ticks per quantum, commit actual work once and set the slice end to entry work
+   plus `16 × fuel` with saturation. Overflow of a hard counter is a limit. Zero credit
+   yields without effects. `more` saves progress at the same PC, `next` advances it.
+2. A host quantum saves phase, destination and fresh epoch, charges one tick, leaves
+   the PC in place and applies no counted effect. A pending run returns the same request.
+   Check epoch and reply kind before mutation. A new quantum consumes the reply once.
+   Park chained requests on exhaustion. Never redo a write, command start or completed prefix.
+3. Test output, string, allocation, command and iteration limits before effects. On refusal
+   use `end_fail`, preserving prior output, limit name, status and exit 126 for hard limits.
+   Cancellation, drop and every error release pending `CmdFrame` buffers once, unwind
+   scope and descriptors, sweep process FDs and invalidate replies.
+4. Existing Rust polls enter only with credit, precheck each `charge_work` and stop at
+   the first positive `should_yield`. Instrument the one crossing step `s_last` per run.
+   Bound study work by `16 × fuel + s_last`, with zero extra for new handlers. Verify native
+   work independently by SZ-BC §4.5 on 64 KiB and 16 MiB shapes for **every** registered
+   command. Replace the historical 14-name calibration list. Split unbounded steps before
+   shipping. No automatic Q12 exception or limit-profile change. Preserve B's observable
+   hard-limit boundaries in production, including the last 1–15 units, using exact
+   precharges where conservative reservation would reject legal work.
