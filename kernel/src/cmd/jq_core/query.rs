@@ -1508,6 +1508,56 @@ impl<'a> Parser<'a> {
         Ok((node, frame.left, frame.pipe, acc))
     }
 
+    #[inline(never)]
+    fn call_or_index(&mut self, token: Token, level: Level, values: &mut Values, meter: &mut Meter)
+        -> Result<Level, QueryFail> {
+        let (mut cur, mut left, mut pipe, mut acc) = level;
+        match token.kind {
+            Tok::Bracket => {
+                self.push(Self::frame(Tok::Bracket, cur, NONE, (left, pipe, acc)), meter)?;
+                (cur, left, pipe) = (NONE, NONE, NONE);
+            }
+            Tok::Semi if self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE) => {
+                if let Some(frame) = self.top().copied() {
+                    let done = self.reduce(0, cur)?;
+                    let arg = self.fold(pipe, left, done)?;
+                    self.argument(frame, arg, meter)?;
+                }
+                (cur, left, pipe) = (NONE, NONE, NONE);
+            }
+            Tok::Open if self.call_waiting(cur) => {
+                if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(cur as usize) {
+                    *args = Some(NO_ARGS);
+                }
+                self.push(Self::frame(Tok::Open, cur, NONE, (left, pipe, acc)), meter)?;
+                (cur, left, pipe) = (NONE, NONE, NONE);
+            }
+            Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
+                let done = self.reduce(0, cur)?;
+                let folded = self.fold(pipe, left, done)?;
+                if let Some(frame) = self.top().filter(|f| f.base != NONE).copied() {
+                    self.argument(frame, folded, meter)?;
+                }
+                let (frame, _) = self.pop(values, folded)?;
+                if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(frame.base as usize) {
+                    *args = Some(frame.args);
+                }
+                cur = if frame.base != NONE {
+                    frame.base
+                } else if matches!(self.nodes.as_slice().get(folded as usize),
+                    Some(Node::Field { .. } | Node::Index { .. } | Node::Iterate { .. })) {
+                    self.node(Node::Group(folded))?
+                } else {
+                    folded
+                };
+                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+            }
+            _ => return Err(self.expected(token, values)),
+        }
+        self.advance(values, meter)?;
+        Ok((cur, left, pipe, acc))
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     #[inline(never)]
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
@@ -1699,48 +1749,8 @@ impl<'a> Parser<'a> {
                     self.advance(values, meter)?;
                     cur = self.node(Node::Field { base: cur, name })?;
                 }
-                Tok::Bracket => {
-                    self.push(Self::frame(Tok::Bracket, cur, NONE, (left, pipe, acc)), meter)?;
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                Tok::Semi if self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE) => {
-                    if let Some(frame) = self.top().copied() {
-                        let done = self.reduce(0, cur)?;
-                        let arg = self.fold(pipe, left, done)?;
-                        self.argument(frame, arg, meter)?;
-                    }
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                Tok::Open if self.call_waiting(cur) => {
-                    if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(cur as usize) {
-                        *args = Some(NO_ARGS);
-                    }
-                    self.push(Self::frame(Tok::Open, cur, NONE, (left, pipe, acc)), meter)?;
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
-                    let done = self.reduce(0, cur)?;
-                    let folded = self.fold(pipe, left, done)?;
-                    if let Some(frame) = self.top().filter(|f| f.base != NONE).copied() {
-                        self.argument(frame, folded, meter)?;
-                    }
-                    let (frame, _) = self.pop(values, folded)?;
-                    if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(frame.base as usize) {
-                        *args = Some(frame.args);
-                    }
-                    cur = if frame.base != NONE {
-                        frame.base
-                    } else if matches!(self.nodes.as_slice().get(folded as usize),
-                        Some(Node::Field { .. } | Node::Index { .. } | Node::Iterate { .. })) {
-                        self.node(Node::Group(folded))?
-                    } else {
-                        folded
-                    };
-                    (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
-                    self.advance(values, meter)?;
+                Tok::Bracket | Tok::Semi | Tok::Open | Tok::Close => {
+                    (cur, left, pipe, acc) = self.call_or_index(token, (cur, left, pipe, acc), values, meter)?;
                 }
                 // `catch` keeps the prefix term the open `try` parsed as its body and opens its
                 // handler (§5.5).
