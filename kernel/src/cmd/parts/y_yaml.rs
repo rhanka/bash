@@ -36,7 +36,7 @@ enum Phase {
     Delimit,
     Token(Flow, usize),
     Parsed(Node),
-    Error(Problem),
+    Error(Problem, usize),
     Done,
 }
 
@@ -54,6 +54,7 @@ pub(crate) struct YamlReader {
     links: bool,
     phase: Phase,
     comment: bool,
+    tab: Option<usize>,
     line: usize,
     at: usize,
     start: usize,
@@ -66,12 +67,18 @@ impl YamlReader {
             frames: KVec::new_in(budget), anchors: Anchors::new(budget, caps), caps,
             binding: None, anchor: 0, typed: KMap::new_in(budget), root: None, stream: None,
             started: false, ended: false, links: false, phase: Phase::Probe,
-            comment: false, line: 0, at: 0, start: 0,
+            comment: false, tab: None, line: 0, at: 0, start: 0,
         }
     }
 
     fn error(&mut self, detail: &'static [u8], at: usize) {
-        self.phase = Phase::Error(Problem::new(detail, at));
+        self.phase = Phase::Error(Problem::new(detail, at), 1);
+    }
+
+    fn span(&mut self, detail: &'static [u8], at: usize, rest: &[u8]) {
+        let line = rest.get(..rest.len().min(80)).unwrap_or_default().split(|b| matches!(b, b'\r' | b'\n')).next().unwrap_or_default();
+        let width = crate::cmd::support::utf8::utf16_len(line) as usize;
+        self.phase = Phase::Error(Problem::new(detail, at), width);
     }
 
     fn depth(&self) -> u64 {
@@ -129,6 +136,9 @@ fn separated(src: &[u8], token: &[u8]) -> bool {
     src.strip_prefix(token).is_some_and(|s| s.first().is_none_or(u8::is_ascii_whitespace))
 }
 
+const COMMENT: &[u8] = b"Comments must be separated from other tokens by white space characters";
+const MULTIPLE: &[u8] = b"Source contains multiple documents; please use YAML.parseAllDocuments()";
+const IMPLICIT: &[u8] = b"Implicit map keys need to be followed by map values";
 const ALIGN: &[u8] = b"All mapping items must start at the same column";
 
 impl YamlReader {
@@ -148,7 +158,7 @@ impl YamlReader {
             self.attach(Node::new(Value::Null), doc)?;
         }
         if self.started && !eof && !end && self.stream.is_none() {
-            self.error(b"Source contains multiple documents; please use YAML.parseAllDocuments()", self.at);
+            self.error(MULTIPLE, self.at);
             return Ok(());
         }
         if let Some(id) = self.stream {
@@ -177,6 +187,10 @@ impl YamlReader {
             self.boundary(rest.is_empty(), end, doc)?;
             return Ok(false);
         }
+        if let Some(at) = self.tab.take().filter(|_| !self.frames.is_empty()) {
+            self.error(b"Tabs are not allowed as indentation", at);
+            return Ok(false);
+        }
         self.started = true;
         let dash = separated(rest, b"-");
         if let Some(top) = self.frames.last() {
@@ -185,12 +199,16 @@ impl YamlReader {
                     return Ok(true);
                 }
             } else if indent > top.indent {
-                self.error(ALIGN, self.line);
+                self.error(if top.list() { b"Sequence item without - indicator" } else { ALIGN }, self.line);
                 return Ok(false);
             } else if indent == top.indent && top.list() == dash {
                 return Ok(true);
             }
             self.unwind(doc)?;
+            return Ok(false);
+        }
+        if self.ended && self.stream.is_none() {
+            self.span(MULTIPLE, self.at, rest);
             return Ok(false);
         }
         if self.root.is_some() || self.ended {
@@ -214,15 +232,17 @@ impl YamlReader {
     fn skip(&mut self, input: &[u8], mut gap: Gap) -> Option<Gap> {
         for _ in 0..BYTE_CHUNK {
             match input.get(self.at) {
+                Some(b'\t') if gap == Gap::Line => { self.tab.get_or_insert(self.at); }
                 Some(b' ' | b'\t') => {}
                 Some(b'#') if !self.comment && self.at > self.line
                     && !input.get(self.at - 1).is_some_and(u8::is_ascii_whitespace) => {
-                    self.error(b"Comments must be separated from other tokens by white space characters", self.at);
+                    self.span(COMMENT, self.at, input.get(self.at..).unwrap_or_default());
                     return None;
                 }
                 Some(b'#') => self.comment = true,
                 Some(b'\n' | b'\r') => {
                     self.comment = false;
+                    self.tab = None;
                     self.line = self.at + 1;
                     if !self.frames.last().is_some_and(|f| f.flow) { gap = Gap::Line; }
                 }
@@ -307,11 +327,22 @@ impl YamlReader {
         for _ in 0..BYTE_CHUNK {
             match input.get(self.at) {
                 Some(b' ' | b'\t') => self.at += 1,
+                Some(b':') if !self.frames.last().is_some_and(|f| f.flow)
+                    && !input.get(self.at + 1).is_none_or(u8::is_ascii_whitespace) => {
+                    let tail = input.get(self.at..).unwrap_or_default();
+                    let len = tail.iter().take(80).take_while(|b| !b.is_ascii_whitespace()).count();
+                    if self.frames.last().is_some_and(|f| !f.list() && !f.pending) {
+                        self.span(IMPLICIT, self.start, input.get(self.start..self.at).unwrap_or_default());
+                    } else {
+                        self.span(b"Unexpected scalar at node end", self.at, tail.get(..len).unwrap_or_default());
+                    }
+                    break;
+                }
                 Some(b':') => return self.key(node.value, true, doc),
                 _ => {
                     if let Some(map) = self.frames.last().filter(|f| !f.list() && !f.pending) {
                         if map.flow { return self.key(node.value, false, doc); }
-                        self.error(b"Missing : between map key and value", self.start);
+                        self.span(IMPLICIT, self.start, input.get(self.start..self.at).unwrap_or_default());
                     } else {
                         self.attach(node, doc)?;
                         self.after();
@@ -467,6 +498,10 @@ impl YamlReader {
             }
             Some(b'|' | b'>') if !flow => {
                 let len = rest.iter().take(4).take_while(|b| !b.is_ascii_whitespace()).count();
+                if let Some(i) = rest.iter().take(len).position(|&b| b == b'#') {
+                    self.span(COMMENT, self.at + i, rest.get(i..).unwrap_or_default());
+                    return Ok(());
+                }
                 self.phase = Phase::Header(self.at + len);
                 self.at += len;
             }
@@ -549,7 +584,17 @@ impl YamlReader {
                     }
                 }
                 Phase::Parsed(value) => { let value = *value; self.parsed(value, input, doc)?; }
-                Phase::Error(problem) => problem.step(input, doc)?,
+                Phase::Error(problem, width) => match problem.step(input, doc) {
+                    // Y2 exposes point diagnostics. Extend the underline for a block token.
+                    Err(QueryFail::Parse(mut msg)) if *width > 1 => {
+                        doc.meter.string((msg.len() + *width - 1) as u64)?;
+                        msg.pop();
+                        for _ in 1..*width { msg.try_push(b'^')?; }
+                        msg.try_push(b'\n')?;
+                        return Err(QueryFail::Parse(msg));
+                    }
+                    result => result?,
+                },
                 Phase::Done => return Ok(Some(self.root.unwrap_or(Value::Null))),
             }
         }
@@ -658,6 +703,7 @@ mod tests {
     }
     recorded!(block, "l15b1-s3/05-block");
     recorded!(anchors, "l15b1-s3/06-anchors");
+    recorded!(layout, "l15b1-s3/layout");
     recorded!(key_links, "l15b1-s3/key-links");
     recorded!(scalars, "l15b1-s2/03-scalars");
     recorded!(flow, "l15b1-s2/04-flow");
