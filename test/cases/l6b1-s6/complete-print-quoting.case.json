@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "",
+    "/w/b.txt": "",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1-s6/complete-print-quoting",
+  "steps": [
+    {
+      "script": "complete -W \"a'b\" qc; complete -p qc; echo rc:$?; complete -W 'a$b*' q2; complete -p q2; echo rc:$?; complete -W '~user/x' q3; complete -p q3; echo rc:$?; complete -W 'a\\b' q4; complete -p q4; echo rc:$?; complete -W 'a:b/c.d-e_f@g%h+i,j=k' q5; complete -p q5; echo rc:$?; complete -W 'é' q6; complete -p q6; echo rc:$?; complete -W $'x\\ny' q7; complete -p q7; echo rc:$?; complete -W w \"it's\"; complete -p \"it's\"; echo rc:$?; complete -o nospace -o nospace -o bashdefault dup; complete -p dup; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s6",
+    "complete"
+  ],
+  "title": "complete -p quoting of values and names, bare-safe punctuation, duplicate -o kept"
+}

@@ -1,0 +1,185 @@
+{
+  "case": "l16a1-s5/94-recursion",
+  "caseHash": "42a2e94bf59757083cfb6eef464c9b7fa4800344e421d7f5e7c5795170fcc33d",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/w/d/good": {
+      "content": {
+        "base64": "YWJj"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/w/d/good.gz": null,
+    "/w/src/a.gz": {
+      "content": {
+        "base64": "H4sIAAAAAAAAA8tIzcnJBwCGphA2BQAAAA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/w/src/z/b.gz": {
+      "content": {
+        "base64": "H4sIAAAAAAAAA0tMSgYAwkEkNQMAAAA="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/w/src/z/b.gz.z": {
+      "content": {
+        "base64": "H4sIAAAAAAAAA5Pv5mAAA2ZvHy82hkOOKqbMQB4ASJv1+BcAAAA="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/w/src/z/b.z": {
+      "content": {
+        "base64": "H4sIAAAAAAAAA0tMSgYAwkEkNQMAAAA="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gunzip: /w/d/sub/bad.gz: not in gzip format\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "OLDPWD": "/",
+        "PWD": "/w"
+      },
+      "exitCode": 1,
+      "stderr": "gunzip: d/sub/bad.gz: not in gzip format\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "/w/src/a:\t-400.0% -- replaced with a.gz\n/w/src/z/b:\t-666.7% -- replaced with b.gz\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "OLDPWD": "/",
+        "PWD": "/w"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: src: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: w/src: No such file or directory\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "/w/src/a.gz:\t-400.0% -- replaced with a\n/w/src/z/b.gz:\t-666.7% -- replaced with b\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "w/src/a:\t-400.0% -- replaced with a.gz\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gunzip: w/d/sub/bad.gz: not in gzip format\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: missing: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: /w/src/a.gz already exists; not overwritten\n/w/src/z/b:\t-666.7% -- replaced with b.gz\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: w/d: No such file or directory\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "OLDPWD": "/",
+        "PWD": "/w"
+      },
+      "exitCode": 0,
+      "stderr": "src/a.gz:\t-400.0% -- replaced with a\nsrc/z/b.gz:\t-666.7% -- replaced with b\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "OLDPWD": "/",
+        "PWD": "/w/src"
+      },
+      "exitCode": 1,
+      "stderr": "gunzip: /w/d/sub/bad.gz: not in gzip format\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: w/src/a.gz already has .gz suffix -- unchanged\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "/w/src/z/b:\t-666.7% -- replaced with b.z\n/w/src/z/b.gz:\t-65.2% -- replaced with b.gz.z\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "/w/src/z/b.gz.z:\t-65.2% -- replaced with b.gz\n/w/src/z/b.z:\t-666.7% -- replaced with b\n",
+      "stdout": ""
+    }
+  ]
+}

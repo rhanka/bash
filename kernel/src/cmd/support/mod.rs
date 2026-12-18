@@ -11,6 +11,11 @@ pub(crate) mod fields;
 pub(crate) mod cut_ops;
 pub(crate) mod date_parse;
 pub(crate) mod fs_err;
+pub(crate) mod hashsum_line;
+pub(crate) mod hashsum_digest;
+pub(crate) mod hashsum_verify;
+pub(crate) mod hashsum_check;
+pub(crate) mod hashsum_data;
 mod inputs;
 pub(crate) mod lines;
 pub(crate) mod mode_fmt;
@@ -226,6 +231,12 @@ mod tests_cmds;
 mod tests_count;
 #[cfg(test)]
 mod tests_cut;
+#[cfg(test)]
+mod tests_hashsum;
+#[cfg(test)]
+mod tests_hashsum_opts;
+#[cfg(test)]
+mod tests_hashsum_check;
 #[cfg(test)]
 mod tests_slice;
 #[cfg(test)]

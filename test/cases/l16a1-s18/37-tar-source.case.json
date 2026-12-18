@@ -1,0 +1,1 @@
+{"id":"l16a1-s18/37-tar-source","title":"37 tar source","env":{"TZ":"UTC"},"files":{"/d/f":"safe"},"capture":{"fs":false},"steps":[{"replaceEnv":true,"script":"tar -cvf t d; tar -tf t"},{"replaceEnv":true,"script":"tar -cf t d/f d/f; tar -xOf t d/f"}]}

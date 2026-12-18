@@ -1,0 +1,1 @@
+{"id":"l16a1-s11/30-bzip-read","title":"30 bzip read","env":{"TZ":"UTC"},"files":{"/d/a":"A","/d/b.txt":"beta","/d/n/i":"I","/x":"X"},"capture":{"fs":false},"steps":[{"replaceEnv":true,"script":"tar -cjf t.bz2 d; tar -xOf t.bz2 d/a"},{"replaceEnv":true,"script":"tar -cjf - x | tar -xOjf -"},{"replaceEnv":true,"script":"printf BZh9 > bad; tar -tjf bad"}]}

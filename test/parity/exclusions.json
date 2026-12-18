@@ -1,5 +1,6 @@
 {
   "cases": {
+    "l14a-s6/47d-raised-depth": "V106",
     "l5/06-fn-attrs-global-quirk": "not-covered: the script pipes through env and sort, which land in a later lot",
     "l5/28-redir-order-and-dup": "V21",
     "l5/29-redir-append-clobber-noclobber": "V22",
@@ -98,6 +99,7 @@
     "V101": "upstream-defect",
     "V102": "sandbox",
     "V103": "sandbox",
-    "V105": "kernel-divergence"
+    "V105": "kernel-divergence",
+    "V106": "sandbox"
   }
 }

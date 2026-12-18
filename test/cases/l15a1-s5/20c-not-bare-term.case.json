@@ -1,0 +1,54 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/20c-not-bare-term",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'not(.)'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'not(error(\"x\"))'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'not(1)'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[not(.)]'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 + not(.)'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'not()'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'not ()'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'not | not'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'not'",
+      "stdin": "null"
+    }
+  ],
+  "title": "not is a bare term: an argument list after it is a parse error, not an ignored argument"
+}

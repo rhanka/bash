@@ -1,0 +1,34 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/20i-negated-if-term",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-if . then 1 else 2 end]'",
+      "stdin": "true"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-if -1 then 1 else 2 end]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 + -if . then 1 else 2 end'",
+      "stdin": "true"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 - -if true then 1 else 2 end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-if . then 1 else 2 end, 3]'",
+      "stdin": "null"
+    }
+  ],
+  "title": "A sign before an if group negates the term the group answers"
+}

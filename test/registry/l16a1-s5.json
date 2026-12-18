@@ -1,0 +1,5 @@
+[
+  {"name":"gzip","kind":"Standard","flags":["-c","-d","-f","-k","-l","-n","-q","-r","-t","-v","-1","-9"]},
+  {"name":"gunzip","kind":"Standard","flags":["-c","-f","-k","-q","-v"]},
+  {"name":"zcat","kind":"Standard","flags":["-f","-q","-v"]}
+]

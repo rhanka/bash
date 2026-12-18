@@ -1,0 +1,65 @@
+{
+  "case": "l16d-s3/06-ignore",
+  "caseHash": "399ab7e8a3f9f446233261fd6193f2663a5bf0b57ceca1dcb42ad75a7f30e22a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/src/link": {
+      "kind": "symlink",
+      "target": "sub"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\nnul\nwords\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\nlog.tmp\nnul\nsub/t.js\nwords\nz.ts\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".gitignore\n.hidden\n.ignore\na.js\nlog.tmp\nnul\nsub/.gitignore\nsub/t.js\nwords\nz.ts\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js\nnul\nwords\n"
+    }
+  ]
+}

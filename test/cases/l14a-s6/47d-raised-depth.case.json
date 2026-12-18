@@ -1,0 +1,31 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxCallDepth": 100000
+    }
+  },
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/47d-raised-depth",
+  "steps": [
+    {
+      "script": "awk 'function r(n){return n==0?0:r(n-1)} BEGIN{print \"s\";print r(99)}'"
+    },
+    {
+      "script": "awk 'function r(n){return n==0?0:r(n-1)} BEGIN{print \"s\";print r(100)}'"
+    },
+    {
+      "script": "awk 'function r(n){return n==0?0:r(n-1)} BEGIN{print \"s\";print r(800)}'"
+    },
+    {
+      "script": "awk 'function r(n){return n==0?0:r(n-1)} BEGIN{print \"s\";print r(1000)}'"
+    },
+    {
+      "script": "awk 'function r(n){return n==0?0:r(n-1)} BEGIN{print \"s\";print r(1)}'"
+    }
+  ],
+  "title": "The AWK recursion ceiling survives a raised shell limit and later executions still work"
+}

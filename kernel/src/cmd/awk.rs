@@ -20,12 +20,12 @@ enum Phase { Begin, Open, Records, End, Flush }
 
 struct Owned {
     args: KVec<KBytes>, v_ixs: KVec<u32>, opt_buf: KBytes, line_buf: KBytes,
-    read: Option<VfsAccess>, wfile: Option<VfsAccess>, prog: Program, st: State,
+    read: Option<VfsAccess>, wfile: Option<VfsAccess>, prog: Program, st: State, pend_err: Option<Fail>,
 }
 
 struct Frame {
-    owned: ManuallyDrop<Owned>, phase: Phase, op_ix: usize, gread: Option<VfsAccess>,
-    rem_input: u64, max_input: u64, max_str: u64, written: usize, wq_ix: usize, code: i32, err_sent: bool, pend_err: Option<Fail>,
+    owned: ManuallyDrop<Owned>, phase: Phase, op_ix: usize,
+    rem_input: u64, max_input: u64, max_str: u64, written: usize, wq_ix: usize, code: i32, err_sent: bool,
 }
 
 impl Frame {
@@ -34,22 +34,22 @@ impl Frame {
         let o = &mut *self.owned;
         o.args.clear(); o.args.shrink_to_fit(); o.v_ixs.clear(); o.v_ixs.shrink_to_fit();
         for b in [&mut o.opt_buf, &mut o.line_buf] { rel_bytes(b); }
-        o.read = None; o.wfile = None; self.gread = None; o.prog.release(); o.st.release();
+        o.read = None; o.wfile = None; o.pend_err = None; o.prog.release(); o.st.release();
     }
 }
 
 impl CmdFrame for Frame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         let mut res = self.step(ctx, outcome);
-        if matches!(&res, Err(Fail::RawLimit { .. } | Fail::Work)) && self.pend_err.is_none() && self.wq_ix < self.owned.st.wq.len() {
+        if matches!(&res, Err(Fail::RawLimit { .. } | Fail::Work)) && self.owned.pend_err.is_none() && self.wq_ix < self.owned.st.wq.len() {
             // Completed writes stay visible on a typed-limit failure: drain the queue
             // through Phase::Flush first, then re-raise the stored failure.
-            self.pend_err = if let Err(e) = res { Some(e) } else { None };
+            self.owned.pend_err = if let Err(e) = res { Some(e) } else { None };
             self.phase = Phase::Flush;
             match self.flush_writes(ctx, None) {
                 Ok(Some(p)) => return Ok(p),
-                Ok(None) => res = Err(self.pend_err.take().unwrap_or(Fail::Work)),
-                Err(e) => { self.pend_err = None; res = Err(e); }
+                Ok(None) => res = Err(self.owned.pend_err.take().unwrap_or(Fail::Work)),
+                Err(e) => { self.owned.pend_err = None; res = Err(e); }
             }
         }
         match res {
@@ -160,10 +160,10 @@ pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll,
     let mut frame = Frame {
         owned: ManuallyDrop::new(Owned {
             args, v_ixs, opt_buf: KBytes::new_in(&b), line_buf: KBytes::new_in(&b),
-            read: None, wfile: None, prog: Program::empty(&b), st: State::idle(&b),
+            read: None, wfile: None, prog: Program::empty(&b), st: State::idle(&b), pend_err: None,
         }),
-        phase: Phase::Begin, op_ix: pix + 1, gread: None,
-        rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, wq_ix: 0, code: 0, err_sent: false, pend_err: None,
+        phase: Phase::Begin, op_ix: pix + 1,
+        rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, wq_ix: 0, code: 0, err_sent: false,
     };
     match parse_and_init(ctx, &b, &mut frame, pix, fs_arg) {
         Ok(Some(p)) => { frame.release_all(); Ok(p) }
@@ -279,17 +279,17 @@ impl Frame {
         if self.owned.wfile.is_some() || self.wq_ix < self.owned.st.wq.len() {
             if let Some(p) = self.flush_writes(ctx, outcome.take())? { return Ok(Some(p)); }
         }
-        if self.gread.is_none() {
+        if self.owned.read.is_none() {
             if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
             let path = self.owned.st.gl_norm.as_slice();
-            self.gread = Some(VfsAccess::read_all_metered(ctx, path, self.rem_input).map_err(Fail::Mem)?);
+            self.owned.read = Some(VfsAccess::read_all_metered(ctx, path, self.rem_input).map_err(Fail::Mem)?);
         }
         let b = ctx.live_budget().clone();
-        let Some(r) = self.gread.as_mut() else { return Ok(None) };
+        let Some(r) = self.owned.read.as_mut() else { return Ok(None) };
         match r.poll(ctx, outcome.take())? {
             VfsPoll::Pending(p) => Ok(Some(p)),
             VfsPoll::Ready(res) => {
-                self.gread = None;
+                self.owned.read = None;
                 let o = &mut *self.owned;
                 o.st.pend_open = false;
                 match res {
@@ -397,7 +397,7 @@ impl Frame {
                         ctx.stdout(&o.st.out.as_slice()[self.written..end])?;
                         self.written = end;
                     }
-                    return match self.pend_err.take() { Some(e) => Err(e), None => Ok(CmdPoll::Done(self.code)) };
+                    return match self.owned.pend_err.take() { Some(e) => Err(e), None => Ok(CmdPoll::Done(self.code)) };
                 }
             }
         }

@@ -1,0 +1,29 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/20g-error-empty-detail",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error(empty)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"x\" | error(empty)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error(empty) catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error(empty) catch 7'",
+      "stdin": "null"
+    }
+  ],
+  "title": "error(empty) raises a null payload with an empty diagnostic detail"
+}

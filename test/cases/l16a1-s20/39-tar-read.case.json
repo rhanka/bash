@@ -1,0 +1,1 @@
+{"id":"l16a1-s20/39-tar-read","title":"39 tar read","env":{"TZ":"UTC"},"files":{"/d/f":"read"},"capture":{"fs":false},"steps":[{"replaceEnv":true,"script":"tar -cf t d; tar -xOf t d/f; tar -tf t"},{"replaceEnv":true,"script":"tar -cf a d; tar -tf a d/f"}]}

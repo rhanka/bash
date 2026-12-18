@@ -1,0 +1,76 @@
+{
+  "id": "l16a1-s5/91-verbose",
+  "title": "Verbose output on file replacement",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/a": "hello",
+    "/d/b": "abc",
+    "/empty": "",
+    "/long": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "/bad.gz": "oops"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "gzip -v a"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -v a.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -vk a"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -vk a"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -vfk a.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -vqfk a"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -qvf a.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -vkS.Z ./d/b"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -vfS.Z d/b.Z"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -vk empty long"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -dvf empty.gz long.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -vc a | zcat -v"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -vf bad.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -v /d/b"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -dv /d/b.gz"
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "id": "l9c-s3/27-file-count",
+  "title": "Validate the final chunk request only for nonempty input",
+  "cwd": "/p",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/p/f": "abcd",
+    "/p/empty": ""
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "split -n100001 f q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n100001 -a1 -d f q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n0000100001 f q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n4294967296 f q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n9007199254740991 f q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n100000 f ok"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n100001 empty q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n100001 - q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n100001 miss q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n100001 f q extra"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n100001 -b2 f a"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b1 -n100001 f q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n100001 -n1 f b"
+    }
+  ]
+}
