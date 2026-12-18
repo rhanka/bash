@@ -299,7 +299,6 @@ pub(crate) struct State {
     limits: RunLimits,
     recs: u64,
     alias: KVec<u64>,
-    call_vids: KVec<u32>,
     call_vals: KVec<Val>,
     ret: Val,
     depth: u32,
@@ -409,7 +408,7 @@ impl State {
             tmp_b: KBytes::new_in(budget), out: KBytes::new_in(budget), err_msg: KBytes::new_in(budget),
             err_code: 0, next_rec: false, next_file: false, exiting: false, exit_code: 0, loop_sig: Sig::None,
             limits: RunLimits::default(), recs: 0,
-            alias: KVec::new_in(budget), call_vids: KVec::new_in(budget), call_vals: KVec::new_in(budget),
+            alias: KVec::new_in(budget), call_vals: KVec::new_in(budget),
             ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, targets: KVec::new_in(budget),
             wq: KVec::new_in(budget), wbuf: KBytes::new_in(budget),
         }
@@ -429,7 +428,6 @@ impl State {
         self.str_pool.shrink_to_fit();
         self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit();
         self.alias.clear(); self.alias.shrink_to_fit();
-        self.call_vids.clear(); self.call_vids.shrink_to_fit();
         self.call_vals.clear(); self.call_vals.shrink_to_fit();
         self.wq.clear(); self.wq.shrink_to_fit();
         while let Some(mut t) = self.targets.pop() { rel_bytes(&mut t); core::mem::forget(t); }
@@ -463,7 +461,7 @@ impl State {
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
         self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
         self.lit_re_idx.clear(); self.range_on.clear(); self.str_free.clear();
-        self.alias.clear(); self.call_vids.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.synth_next = SYNTH_AID;
+        self.alias.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.synth_next = SYNTH_AID;
         for t in self.targets.as_mut_slice() { t.clear(); }
         self.targets.clear(); self.wq.clear(); self.wbuf.clear();
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
@@ -1535,7 +1533,6 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
                     (aid, kept)
                 }
             };
-            st.st.call_vids.try_push(fvid).map_err(Fail::Mem)?;
             if (fvid as usize) < super::BUILTIN_VARS.len() {
                 // A special-variable formal never captures the actual: scalar reads
                 // keep the global special value, and the exit restore must not undo
@@ -1561,11 +1558,10 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
         st.st.loop_sig = signal;
     }
     for _ in 0..f.pcount {
-        let (_, aid) = unpack_u64(st.st.alias.pop().unwrap_or(0));
-        let (fvid, old) = match (st.st.call_vids.pop(), st.st.call_vals.pop()) {
-            (Some(a), Some(b)) => (a, b),
-            _ => return Err(st.set_fail(Fail::Mem(MemError::Overflow))),
+        let (Some(binding), Some(old)) = (st.st.alias.pop(), st.st.call_vals.pop()) else {
+            return Err(st.set_fail(Fail::Mem(MemError::Overflow)));
         };
+        let (fvid, aid) = unpack_u64(binding);
         if (fvid as usize) >= super::BUILTIN_VARS.len() {
             let cur = st.st.vars[fvid as usize];
             st.st.vars[fvid as usize] = old;
