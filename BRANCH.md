@@ -21,6 +21,7 @@ pipe input, including nested script capture and separate per-command cursors.
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/awk.rs`
   - `kernel/src/cmd/awk/**`
+  - `kernel/src/fiber/tests.rs` for the capture unwind matrix
   - `test/l14a-s7.test.mjs`
   - `test/parity/l14a-s7.test.mjs`
   - `test/cases/l14a-s7/**`
@@ -31,10 +32,12 @@ pipe input, including nested script capture and separate per-command cursors.
   - `.github/workflows/**`
   - `.githooks/**`
   - `LICENSE`
+  - `.track/**`
   - `size-budget.json`
   - `tools/size-gate.mjs`
 - **Conditional Paths (declared `BR14a-EXn` exceptions below)**:
   - `kernel/src/cmd/mod.rs`, `kernel/src/fiber/vm.rs` and `kernel/src/fiber.rs` under BR14a-EX1.
+  - `kernel/src/fiber/scope.rs` under BR14a-EX2.
   - `DIVERGENCES.md`, `test/parity/exclusions.json` only for documented oracle differences.
 
 ## Feedback Loop
@@ -42,7 +45,18 @@ pipe input, including nested script capture and separate per-command cursors.
   Reuse the existing child scope, metering and pipe buffers for AWK. Existing argv dispatch
   stays unchanged. Revert the pipe parser and capture commits together to roll back.
 
-## Plan / Todo (lot-based)
+- **BR14a-EX2**. A timeout can discard an AWK caller while its stdin is parked.
+  Release that lease when unwinding the capture, before restoring the enclosing script.
+  Keep normal returns resumable. Revert the unwind and restoration changes together to roll back.
+
+## Round 2 — L14a S7
+- [ ] Integrate S6 array ownership and redirect accounting, then current main.
+- [ ] Verify stdin after timeout and cover abort, work exhaustion and fatal errors
+      across nested captures and scripts, including a surviving outer capture.
+- [ ] Replay S7 with ordinary and single-unit fuel, check both release kernel suites
+      and record size against S7, S6 and main.
+
+## Previous validation
 - [x] Merge current S6 and reconcile its call, redirect and range continuations with S7.
 - [x] Preserve mounted input across BEGIN captures and test all getline forms in each phase.
 - [x] Restore left-to-right concatenation and check its precedence and coverage order.
