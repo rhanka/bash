@@ -6,6 +6,8 @@ use syntax::{Command, WordPart};
 mod code;
 mod compile;
 mod dispatch;
+#[allow(dead_code)]
+mod lex;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
 // One bounded input block until the incremental front end replaces Ast::parse.
@@ -109,6 +111,17 @@ impl Fiber {
 
     pub(super) fn unsupported(&mut self) -> Step {
         self.finish_msg(2, Status::Completed, None, true, &[b"sh2: unsupported\n"]);
+        self.done_step()
+    }
+    #[allow(dead_code)]
+    pub(super) fn bc_syntax(&mut self, line: u32, col: u32, parts: &[&[u8]]) -> Step {
+        let mut t = Diagnostic::new();
+        t.push(b"bash: ");
+        if col == 0 { t.push(b"line "); t.push_u64(u64::from(line)); t.push(b": "); }
+        else { t.push(b"syntax error: Parse error at "); t.push_u64(u64::from(line)); t.push(b":"); t.push_u64(u64::from(col)); t.push(b": "); }
+        for p in parts { t.push(p); }
+        t.push(b"\n");
+        self.finish_msg(2, Status::Completed, None, true, &[t.bytes()]);
         self.done_step()
     }
 }
