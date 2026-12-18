@@ -1,0 +1,17 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/31e-descent","title":"Recursive path order, prefixes and continuation",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'path(..)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c '[path(..)]'","stdin":"{\"a\":1}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a|..)'","stdin":"{\"a\":{\"b\":1}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(..)'","stdin":"[[],[1],null,{},[2,3]]"},
+  {"replaceEnv":true,"script":"jq -c 'path(..)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'path(..)'","stdin":"{\"z\":2,\"4\":{},\"2\":1,\"😀\":3,\"__proto__\":[0]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | ..,.c)'","stdin":"{\"a\":{\"b\":1,\"c\":2}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .b, ..)'","stdin":"{\"a\":{\"b\":1,\"c\":2}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[1] | ..)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.missing | ..)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path((..))'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | (..))'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.. | .)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path((.a,.b) | ..)'","stdin":"{\"a\":1,\"b\":2}"}
+ ]}

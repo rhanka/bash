@@ -1,0 +1,75 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s7/24c-grammar",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] (0; .)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x 0; .'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (0)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (0; .; .)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (0)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (0; .; .; .)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (0; .+$x'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (0; .+$x) + 5'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce 1,2 as $x (0; .+$x)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce . | .[] as $x (0; .+$x)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (0,9; .+$x,100)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $a ?// $x (0; .+$a)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as x (0; .+x)'",
+      "stdin": "[1,2]"
+    }
+  ],
+  "title": "Fold delimiters and composition"
+}

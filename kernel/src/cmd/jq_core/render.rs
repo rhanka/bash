@@ -83,7 +83,7 @@ impl Writer {
     fn open(&mut self, values: &Values, meter: &mut Meter, out: &mut KChunks) -> Result<(), QueryFail> {
         let Some(value) = self.pending.take() else { return Ok(()) };
         match value {
-            Value::Null => emit::put(out, meter, b"null"),
+            Value::Missing | Value::Null => emit::put(out, meter, b"null"),
             Value::Bool(true) => emit::put(out, meter, b"true"),
             Value::Bool(false) => emit::put(out, meter, b"false"),
             Value::Num(num) => emit::number(num, out, meter, &mut self.number),

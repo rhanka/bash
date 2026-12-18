@@ -1,0 +1,55 @@
+{
+  "id": "l15a1-s10/36-status",
+  "title": "Aggregate truthiness and late failures",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -e .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -e empty",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -e .",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -e .",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -e .",
+      "stdin": "false\n0"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -e .",
+      "stdin": "0\nfalse"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -e .x",
+      "stdin": "{\"x\":1}\n2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -e .",
+      "stdin": "1\nbad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -e .",
+      "stdin": "\"\""
+    }
+  ]
+}

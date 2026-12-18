@@ -236,7 +236,7 @@ export interface SecureFetchResponse {
   body: string | Uint8Array;
   url: string;
 }
-export type SecureFetch = (url: string, options?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; followRedirects?: boolean; timeoutMs?: number }) => Promise<SecureFetchResponse>;
+export type SecureFetch = (url: string, options?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; followRedirects?: boolean; timeoutMs?: number; maxRedirects?: number; signal?: AbortSignal }) => Promise<SecureFetchResponse>;
 
 export interface JavaScriptConfig {
   bootstrap?: string;

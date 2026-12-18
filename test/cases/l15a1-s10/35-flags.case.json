@@ -1,0 +1,70 @@
+{
+  "id": "l15a1-s10/35-flags",
+  "title": "Output aliases, bundles and color switches",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -aCM -S --tab .",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --ascii --monochrome --color --sort-keys --tab .",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -MacCS --tab .",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --compact-output --sort-keys .",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -rj '.\"é\"'",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --raw-output --join-output '.\"é\"'",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -j '.\"é\"'",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -cn .",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --null-input --exit-status .",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --raw-input --slurp .",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -Rrsj .",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -ecs .",
+      "stdin": "{\"é\":\"été\",\"a\":1}\n"
+    }
+  ]
+}

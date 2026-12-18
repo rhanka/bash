@@ -1,0 +1,110 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/30b-order",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[error(\"first\")][error(\"second\")] = error(\"rhs\")'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[empty][error(\"second\")] = 8'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[empty].i = 7'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.missing[empty] = 8'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.missing[] = 8'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[][error(\"inner\")] = 8'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[][error(\"inner\")] = 8'",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[null] = 7'",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x[] = 2'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a.b |= error(\"inner\")'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[].x |= .+4'",
+      "stdin": "[{\"x\":2},{\"x\":3}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[][] *= 2'",
+      "stdin": "{\"a\":[[1,2],[3,4]]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[][0] += 2'",
+      "stdin": "[[3],[5]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[null] = 7'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[null] = 7'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[empty] = 7'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[.b] = 2'",
+      "stdin": "{\"a\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1].b = 8'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[empty].b = 8'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[true].b = 8'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    }
+  ],
+  "title": "Dynamic selectors, iteration and errors"
+}

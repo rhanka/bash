@@ -203,6 +203,7 @@ impl Payload {
         Ok(Self { id, at: 0, pad, end, style: Style::Literal, fold: false, low: None, used })
     }
 
+    #[inline(never)]
     fn step(&mut self, values: &Values, pad: &mut usize, out: &mut KChunks, meter: &mut Meter)
         -> Result<bool, QueryFail>
     {
@@ -352,16 +353,10 @@ enum Phase {
     Open(Value),
     Member(Option<TextId>, Value),
     Colon(Value),
+    // Wait for a present key before starting a block under a mapping key.
+    FirstKey { after_colon: bool },
     Next,
     Done,
-}
-
-fn block(value: Value, values: &Values) -> bool {
-    match value {
-        Value::Array(id) => !values.array(id).is_empty(),
-        Value::Object(id) => values.object_len(id) != 0,
-        _ => false,
-    }
 }
 
 pub(crate) struct YamlWriter {
@@ -469,7 +464,12 @@ impl YamlWriter {
         self.phase = Phase::Next;
         let meter = &mut *doc.meter;
         match value {
-            Value::Null => put(out, meter, b"null"),
+            Value::Missing if self.walk.is_root() => {
+                self.phase = Phase::Done;
+                Ok(())
+            }
+            // Sequence slots retain their position. Mapping entries are skipped in advance.
+            Value::Missing | Value::Null => put(out, meter, b"null"),
             Value::Bool(true) => put(out, meter, b"true"),
             Value::Bool(false) => put(out, meter, b"false"),
             Value::Num(n) => number(n, out, meter, &mut self.number),
@@ -488,6 +488,7 @@ impl YamlWriter {
                 // The shared walk ranks up to ten decimal bytes per key and
                 // reserves comparison work before sorting the index view.
                 meter.charge((doc.values.object_len(id) as u64).saturating_mul(10))?;
+                self.phase = Phase::FirstKey { after_colon: false };
                 self.remaining += doc.values.object_len(id);
                 self.column = self.column.saturating_add(self.width);
                 self.walk.push_object(id, doc.values, false, doc.values.budget(), meter)
@@ -503,17 +504,26 @@ impl YamlWriter {
     fn advance(&mut self, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
         match self.phase {
             Phase::Open(value) => self.open(value, doc, out)?,
-            Phase::Next => match self.walk.step(doc.values) {
+            Phase::Next | Phase::FirstKey { .. } => match self.walk.step(doc.values) {
                 Some(Step::Member { first, key, value, .. }) => {
                     self.key_prefix = None;
                     self.remaining -= 1;
-                    if !first {
+                    if key.is_some() && value == Value::Missing { return Ok(()); }
+                    let newline = match self.phase {
+                        Phase::FirstKey { after_colon } => after_colon,
+                        _ => !first,
+                    };
+                    if newline {
                         put(out, doc.meter, b"\n")?;
                         self.pad = self.column.saturating_sub(self.unit(key.is_none()));
                     }
                     self.phase = Phase::Member(key, value);
                 }
                 Some(Step::Close { bracket, .. }) => {
+                    if let Phase::FirstKey { after_colon } = self.phase {
+                        put(out, doc.meter, if after_colon { b" {}" } else { b"{}" })?;
+                        self.phase = Phase::Next;
+                    }
                     self.column = self.column.saturating_sub(self.unit(bracket == b']'));
                 }
                 None => {
@@ -532,7 +542,13 @@ impl YamlWriter {
             Phase::Colon(value) => {
                 if matches!(value, Value::Text(_)) {
                     put(out, doc.meter, b":")?;
-                } else if block(value, doc.values) {
+                } else if matches!(value, Value::Object(id) if doc.values.object_len(id) != 0) {
+                    self.key_prefix = None;
+                    put(out, doc.meter, b":")?;
+                    self.open(value, doc, out)?;
+                    self.phase = Phase::FirstKey { after_colon: true };
+                    return Ok(());
+                } else if matches!(value, Value::Array(id) if !doc.values.array(id).is_empty()) {
                     self.key_prefix = None;
                     put(out, doc.meter, b":\n")?;
                     self.pad = self.column;
@@ -559,7 +575,7 @@ impl YamlWriter {
                 self.payload(doc, out)?;
             } else {
                 // Never batch multiple wide ordered-key views in a single poll.
-                let wide = matches!(self.phase, Phase::Open(Value::Object(id))
+                let wide = matches!(self.phase, Phase::Open(Value::Object(id)) | Phase::Colon(Value::Object(id))
                     if doc.values.object_len(id) > BYTE_CHUNK);
                 self.advance(doc, out)?;
                 if wide { break; }
@@ -577,7 +593,7 @@ pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use super::super::y_format::{Csv, Format, Scanner, Scan as Args, Write};
     use crate::cmd::jq_core::{Caps, JsonMode, Next, Reader, Style as JsonStyle, Writer};
@@ -599,18 +615,18 @@ mod tests {
         Ok(value)
     }
 
-    fn field(root: Value, name: &[u8], values: &mut Values) -> Test<Value> {
+    pub(in super::super) fn field(root: Value, name: &[u8], values: &mut Values) -> Test<Value> {
         let Value::Object(id) = root else { return Err("object") };
         let key = values.try_text(name, name.len() as u32).map_err(|_| "field")?;
         values.object_get(id, key).ok_or("missing field")
     }
 
-    fn text(root: Value, name: &[u8], values: &mut Values) -> Test<Vec<u8>> {
+    pub(in super::super) fn text(root: Value, name: &[u8], values: &mut Values) -> Test<Vec<u8>> {
         let Value::Text(id) = field(root, name, values)? else { return Err("text") };
         Ok(values.text(id).to_vec())
     }
 
-    fn steps(src: &[u8], values: &mut Values, meter: &mut Meter) -> Test<Vec<Value>> {
+    pub(in super::super) fn steps(src: &[u8], values: &mut Values, meter: &mut Meter) -> Test<Vec<Value>> {
         let root = read(src, values, meter)?;
         let Value::Array(id) = field(root, b"steps", values)? else { return Err("steps") };
         Ok(values.array(id).to_vec())

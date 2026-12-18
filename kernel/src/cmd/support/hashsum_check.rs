@@ -34,6 +34,7 @@ impl Check {
 
     pub(crate) fn failed(&self) -> bool { self.verify.fails != 0 }
 
+    #[inline(never)]
     pub(crate) fn run(
         &mut self,
         ctx: &mut CmdCtx<'_>,

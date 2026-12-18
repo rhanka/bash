@@ -1,0 +1,56 @@
+{
+  "id": "l15a1-s10/39-args",
+  "title": "Named arguments and positional mode switches",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/one": "1",
+    "/two": "2",
+    "/dir/x": "3",
+    "/bad": "[}"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -nc --arg '' '' --arg x-y text '$ARGS'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -nc --arg a first --argjson a 42 '[$a,$ARGS]'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -nc --args '$ARGS' a - b --jsonargs 1 false --args c",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -nc --args '$ARGS' -x",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[$ARGS,.]' one --jsonargs 2 --args three",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -nc --arg ARGS x --arg ENV y '[$ARGS,$ENV.TZ]'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "A=scoped jq -nc --arg A arg '[$A,$ENV.A,env.A]'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --argjson x ' 1 ' '$x'",
+      "stdin": ""
+    }
+  ]
+}

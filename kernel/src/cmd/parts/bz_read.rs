@@ -229,6 +229,7 @@ impl Decoder {
         }
     }
 
+    #[inline(never)]
     fn marker(&mut self, wire: &mut Wire) -> Result<Stage> {
         let magic = (wire.read(16)?, wire.read(32)?);
         self.expected = wire.read(32)?;
@@ -252,6 +253,7 @@ impl Decoder {
 
 impl Decoder {
     /// Supply the same immutable stream each time. Errors are terminal.
+    #[inline(never)]
     pub(crate) fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool> {
         let quota = (*fuel).min(4096);
         let mut left = quota;

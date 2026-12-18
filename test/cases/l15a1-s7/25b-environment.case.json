@@ -1,0 +1,25 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s7/25b-environment",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "private=local; jq -c '[env.private,$ENV.private]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "SCOPED=command jq -c '[env.SCOPED,$ENV.SCOPED]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c --arg ENV shadow '[env.TZ,$ENV.TZ]'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Effective environment supplied to env and reserved variable"
+}

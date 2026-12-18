@@ -1,0 +1,75 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s7/24e-empty",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'null+1'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (empty; .+$x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (null; .+$x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (empty; .; [.,.==null,.+1,1+.,not])'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (empty; empty; [.,.==null,.+1,1+.,not])'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce empty as $x (empty; .) | [.,.==null,.+1,1+.,not]'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (empty; [.,$x])'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (empty; if . then 1 else 2 end)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (empty; . // $x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (empty; .x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (empty; empty; .)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'reduce .[] as $x (empty; .+$x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (empty; if .==null then $x else .+$x end)'",
+      "stdin": "[1,2,3]"
+    }
+  ],
+  "title": "Empty streams compared with explicit null accumulators"
+}
