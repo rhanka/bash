@@ -1,6 +1,7 @@
 //! L15a-1 §5.6. Each step holds one immutable source and its partially rebuilt
 //! container. The selector survives across siblings, the cursors restart.
 use super::*;
+use super::super::query::Update;
 
 pub(super) struct Step {
     key: Option<Value>, // None selects every member.
@@ -105,4 +106,105 @@ impl Step {
 
 fn stored(v: Value) -> Value {
     if v == Value::Missing { Value::Null } else { v }
+}
+
+const SELECT: u8 = 1;
+const KEY: u8 = 2;
+const ENTER: u8 = 3;
+const RHS: u8 = 4;
+const COPY: u8 = 5;
+const RETURN: u8 = 6;
+
+impl Eval {
+    fn selector(&mut self, key: Option<Value>, base: u32, meter: &Meter) -> Result<(), QueryFail> {
+        let len = self.current.path.len();
+        meter.depth(self.stack.len().saturating_add(len) as u64 + 1)?;
+        self.check_slot(len, meter)?;
+        self.current.path.try_push(Step::new(key))?;
+        self.current.j = base as usize;
+        self.phase(SELECT);
+        Ok(())
+    }
+
+    fn first_update_result(&mut self, meter: &Meter) -> Result<Value, QueryFail> {
+        meter.over(self.last_len() as u64, meter.caps.elements,
+            b"query result element", false, "maxQueryElements")?;
+        let value = self.last(0).unwrap_or(Value::Null);
+        self.cut(0);
+        Ok(value)
+    }
+
+    // Resolve dynamic keys from the outside in, once on the original input.
+    // Walking the resulting vector backwards then visits parents before children.
+    pub(super) fn update(&mut self, op: Update, left: u32, right: u32, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let (input, at, cur) = (self.current.input, self.current.i, self.current.cur);
+        match self.current.phase {
+            0 => {
+                self.current.j = left as usize;
+                self.phase(SELECT);
+            }
+            SELECT => match prog.nodes.as_slice().get(self.current.j).copied() {
+                Some(Node::Field { base, name }) => self.selector(Some(Value::Text(name)), base, meter)?,
+                Some(Node::Iterate { base }) => self.selector(None, base, meter)?,
+                Some(Node::Index { base, index }) => {
+                    self.current.j = base as usize;
+                    self.spawn(index, input)?;
+                }
+                _ => {
+                    self.current.cur = input;
+                    self.current.i = self.current.path.len();
+                    self.phase(ENTER);
+                }
+            },
+            KEY => {
+                let key = self.first_update_result(meter)?;
+                self.selector(Some(key), self.current.j as u32, meter)?;
+            }
+            ENTER if at == 0 => {
+                self.spawn(right, if op == Update::Modify { cur } else { input })?;
+            }
+            ENTER => {
+                let root = at == self.current.path.len();
+                let step = self.current.path.as_mut_slice().get_mut(at - 1)
+                    .ok_or(crate::mem::MemError::Overflow)?;
+                if step.open(cur, root, values, meter)? {
+                    self.current.i = at - 1;
+                    self.phase(COPY);
+                } else {
+                    self.phase(RETURN);
+                }
+            }
+            COPY => {
+                let step = self.current.path.as_mut_slice().get_mut(at)
+                    .ok_or(crate::mem::MemError::Overflow)?;
+                match step.next(values) {
+                    Some((old, true)) => {
+                        self.current.cur = old;
+                        self.phase(ENTER);
+                    }
+                    Some((old, false)) => step.put(old, values, meter)?,
+                    None => {
+                        self.current.cur = step.output;
+                        self.current.i = at.saturating_add(1);
+                        self.phase(RETURN);
+                    }
+                }
+            }
+            RHS => {
+                self.current.cur = self.first_update_result(meter)?;
+                self.phase(RETURN);
+            }
+            RETURN => {
+                if let Some(step) = self.current.path.as_slice().get(at) {
+                    step.put(cur, values, meter)?;
+                    self.phase(COPY);
+                } else {
+                    self.emit(cur)?;
+                }
+            }
+            _ => return Err(crate::mem::MemError::Overflow.into()),
+        }
+        Ok(())
+    }
 }

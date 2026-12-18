@@ -1748,13 +1748,7 @@ impl Eval {
                 Node::Bind { source, pattern, body, fold } => self.bind(source, pattern, body, fold, meter)?,
                 Node::Identity => self.emit(input)?,
                 Node::Group(inner) => self.current.node = inner,
-                Node::Update { right, .. } => {
-                    if phase == 0 {
-                        self.spawn(right, input)?;
-                    } else {
-                        self.emit(self.last(0).unwrap_or(Value::Null))?;
-                    }
-                }
+                Node::Update { op, left, right } => self.update(op, left, right, prog, values, meter)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
                 Node::Empty => self.phase(DONE),
