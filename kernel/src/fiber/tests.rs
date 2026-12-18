@@ -872,3 +872,81 @@ fn conditional_rhs_substitutions_and_arith_errors() {
         assert!(calls >= 1, "expected host fs call for {script}");
     }
 }
+
+#[test]
+fn awk_capture_unwind_restores_each_stdin_in_stack_order() -> Result<(), std::string::String> {
+    use std::{format, string::String};
+    use crate::shell::G_REAL_SLEEP;
+
+    // Each C parks a distinct redirected AWK input. S enters a forwarding script.
+    // Stop at the same host request in every layout, before any caller resumes.
+    for layout in ["C", "SC", "CS", "CC", "SSC", "SCS", "CSS", "CSC", "SCC", "CCS", "CCC", "SCSC"] {
+        for reason in ["timeout", "abort", "work", "error", "unwind"] {
+            let mut cmd = String::from("sleep 5 <<< child");
+            for (i, layer) in layout.bytes().rev().enumerate() {
+                let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                cmd = if layer == b'S' {
+                    format!("sh -c {}", quote(&cmd))
+                } else {
+                    let child = cmd.replace('\\', "\\\\").replace('"', "\\\"");
+                    let prog = format!("BEGIN {{ \"{child}\" | getline x }}");
+                    format!("awk {} <<< parked{i}", quote(&prog))
+                };
+            }
+            let seconds = if reason == "timeout" { 1 } else { 10 };
+            let script = format!("timeout {seconds} {cmd}; echo rc=$?; cat");
+            let sh = shell(1, &[], G_REAL_SLEEP, &[]);
+            let mut f = fib(&sh, &script);
+            f.write_stdin(b"prior\n", true).map_err(|e| format!("{e:?}"))?;
+            let epoch = loop {
+                match f.run(1) {
+                    Step::OutOfFuel => continue,
+                    Step::Host { epoch, req: HostReq::Sleep(ms) } if ms == 5000.min(seconds * 1000) => break epoch,
+                    _ => return Err(format!("{layout}/{reason} missed sleep: {script} {}", drain(&mut f, true))),
+                }
+            };
+            if reason == "unwind" {
+                // Inspect the fatal path before finish clears the entire VM and stdin.
+                f.unwind_scopes(1);
+                let mut input = [0; 7];
+                let n = f.stdin.read_at(0, &mut input);
+                if f.vm.io.stdin_lease.is_some() || f.exec_depth != 0 || &input[..n] != b"prior\n" {
+                    return Err(format!("{layout} left a mounted input or lost prior stdin"));
+                }
+                continue;
+            }
+            let result = if reason == "abort" {
+                f.cancel(CancelReason::Aborted)
+            } else {
+                // A shell error handled inside the child would resume the caller.
+                // Deliver a fatal error at the pending host boundary instead.
+                if reason == "error" {
+                    let name = bytes_in(b"MISSING", &f.live).map_err(|e| format!("{e:?}"))?;
+                    f.failed = Some(Fail::Nounset(name));
+                }
+                let work = if reason == "work" { u64::MAX } else { 0 };
+                let mut step = f.resume_charged(epoch, Outcome::Completed, work).map_err(|e| format!("{e:?}"))?;
+                loop {
+                    match step {
+                        Step::OutOfFuel => step = f.run(1),
+                        Step::Done(r) => break r,
+                        Step::Host { .. } => return Err(format!("{layout}/{reason} replayed child")),
+                    }
+                }
+            };
+            let stdout = drain(&mut f, false);
+            let stderr = drain(&mut f, true);
+            let ok = match reason {
+                "timeout" => result.status == Status::Completed && result.exit == 0 && stdout == "rc=124\nprior\n" && stderr.is_empty(),
+                "abort" => result.status == Status::Aborted && result.exit == 124 && stdout.is_empty(),
+                "work" => result.status == Status::LimitExceeded && result.exit == 126
+                    && result.limit_name.as_deref() == Some("maxWorkUnits") && stdout.is_empty(),
+                _ => result.exit == 1 && stdout.is_empty() && stderr.contains("MISSING: unbound variable"),
+            };
+            if !ok || !f.stdin.is_empty() || f.vm.io.stdin_lease.is_some() || !f.vm.frames.is_empty() {
+                return Err(format!("{layout}/{reason}: {:?} {} {stdout:?} {stderr:?}", result.status, result.exit));
+            }
+        }
+    }
+    Ok(())
+}

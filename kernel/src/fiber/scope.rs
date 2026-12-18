@@ -351,6 +351,9 @@ impl Fiber {
                 };
                 let swapped = env.is_some();
                 self.restore_nested(depth, env, stdin, io);
+                // The capture's caller is discarded too. Release its restored
+                // buffer before the next enclosing scope changes stdin.
+                if matches!(timeout, NestedTimeout::Capture) { self.unmount_stdin(); }
                 if timeout.captures(phase) { let _ = self.vm.pipes.pop(); let _ = self.vm.pipes.pop(); }
                 return swapped;
             }
@@ -412,6 +415,8 @@ impl Fiber {
     pub(in super::super) fn unwind_scopes(&mut self, exit: i32) {
         let mut swapped = false;
         reserve_scope(|| {
+            // A fatal end can interrupt a child with its own redirected input.
+            if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
             if let Some(mut simple) = self.vm.simple.take() {
                 simple.undo_credit.release_all();
                 self.restore_undo(simple.undo);

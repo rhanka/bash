@@ -1843,7 +1843,9 @@ impl Fiber {
         self.last_arg = s.last_arg;
         self.truncate_cells(s.cells);
         if s.script_reset {
-            self.vm.io.stdin_lease = s.nested_lease;
+            if s.nested_lease.is_some() {
+                self.vm.io.stdin_lease = s.nested_lease;
+            }
             self.vm.call_depth = s.call_depth;
             self.vm.source_depth = s.source_depth;
             self.vm.source_frames = s.source_frames;
