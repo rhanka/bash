@@ -439,3 +439,88 @@ pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value> {
         if let Some(root) = reader.poll(input, doc, || false)? { return Ok(root); }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::y_format::{self, Csv, Read};
+    use crate::cmd::jq_core::{Caps, JsonMode, Meter, Next, Reader, Style, Values, Writer};
+    use crate::fiber::Fail;
+    use crate::limits::Resolved;
+    use crate::mem::{KChunks, LimitId};
+
+    type Test<T = ()> = core::result::Result<T, &'static str>;
+
+    fn run(test: impl FnOnce(&mut Doc<'_>) -> Test) -> Test {
+        crate::mem::testing::reset(1 << 30);
+        let budget = Budget::root(LimitId(40), 1 << 30).map_err(|_| "budget")?;
+        let limits = Resolved::of_profile(0);
+        let mut meter = Meter::new(Caps::of_limits(&limits), &budget);
+        let mut scan = y_format::Scanner::default();
+        let Ok(y_format::Scan::Ready(options)) = scan.poll(&[], &mut meter, || false)
+            else { return Err("options") };
+        test(&mut Doc { options: &options, values: &mut Values::new_in(&budget),
+            meter: &mut meter, csv: &mut Csv::new(&limits) })
+    }
+
+    fn json(root: Value, doc: &mut Doc<'_>) -> Test<Vec<u8>> {
+        let mut out = KChunks::new_in(doc.values.budget());
+        let mut writer = Writer::new(Style { compact: true, ..Style::default() }, doc.values.budget());
+        while let Next::Item(()) = writer.poll(root, doc.values, doc.meter, &mut out)
+            .map_err(|_| "render")? {}
+        Ok(out.chunks().flatten().copied().collect())
+    }
+
+    fn field(doc: &mut Doc<'_>, obj: Value, name: &[u8]) -> Test<Value> {
+        let Value::Object(id) = obj else { return Err("fixture object") };
+        let key = doc.values.try_text(name, name.len() as u32).map_err(|_| "key")?;
+        doc.values.object_get(id, key).ok_or("missing field")
+    }
+
+    fn bytes(doc: &mut Doc<'_>, obj: Value, name: &[u8]) -> Test<Vec<u8>> {
+        let Value::Text(id) = field(doc, obj, name)? else { return Err("fixture text") };
+        Ok(doc.values.text(id).to_vec())
+    }
+
+    fn steps(src: &[u8], doc: &mut Doc<'_>) -> Test<Vec<Value>> {
+        let mut reader = Reader::new(src, JsonMode::Single, doc.values.budget()).map_err(|_| "JSON")?;
+        let Ok(Next::Item(root)) = reader.next(doc.values, doc.meter) else { return Err("fixture") };
+        let Value::Array(a) = field(doc, root, b"steps")? else { return Err("steps") };
+        Ok(doc.values.array(a).to_vec())
+    }
+
+    fn replay(input: &[u8], output: &[u8], count: usize) -> Test {
+        run(|doc| {
+            let inputs = steps(input, doc)?;
+            let outputs = steps(output, doc)?;
+            if inputs.len() != count || outputs.len() != count { return Err("step count"); }
+            let decode: Read = read;
+            for (step, snap) in inputs.into_iter().zip(outputs) {
+                let src = bytes(doc, step, b"stdin")?;
+                let (code, stdout, stderr) = match decode(&src, doc) {
+                    Ok(root) => (0.0, json(root, doc)?, vec![]),
+                    Err(QueryFail::Parse(detail)) =>
+                        (5.0, vec![], [b"yq: parse error: ", detail.as_slice(), b"\n"].concat()),
+                    Err(_) => return Err("unexpected limit"),
+                };
+                if field(doc, snap, b"exitCode")? != Value::Num(code)
+                    || bytes(doc, snap, b"stdout")? != stdout || bytes(doc, snap, b"stderr")? != stderr {
+                    return Err("TOML replay mismatch");
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn recorded_tables() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b2-s4/05-toml-tables.case.json"),
+            include_bytes!("../../../../test/cases/l15b2-s4/05-toml-tables.snap.json"), 5)
+    }
+
+    #[test]
+    fn recorded_values_in_documents() -> Test {
+        replay(include_bytes!("../../../../test/cases/l15b2-s3/04-toml-values.case.json"),
+            include_bytes!("../../../../test/cases/l15b2-s3/04-toml-values.snap.json"), 6)
+    }
+}
