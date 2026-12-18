@@ -105,7 +105,7 @@ pub(crate) fn surrogate(cp: u32) -> [u8; 3] {
 }
 
 /// Appends one code point as UTF-8, or as its three-byte WTF-8 form for an isolated surrogate (§4.1).
-fn push_cp(out: &mut KBytes, cp: u32) -> MemResult<()> {
+pub(super) fn push_cp(out: &mut KBytes, cp: u32) -> MemResult<()> {
     if (0xD800..0xE000).contains(&cp) {
         return out.try_extend_from_slice(&surrogate(cp));
     }

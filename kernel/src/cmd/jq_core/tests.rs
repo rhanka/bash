@@ -1475,3 +1475,37 @@ fn path_descent_limits() -> T {
     }
     Ok(())
 }
+
+#[test]
+fn sorted_keys_keep_the_original_object_and_text_ids() -> T {
+    let budget = budget()?;
+    {
+        let mut values = Values::new_in(&budget);
+        let object = values.try_object().map_err(|_| bad("object"))?;
+        let mut keys = KVec::new_in(&budget);
+        let mut meter = Meter::new(caps(&[]), &budget);
+        let mut expected = Vec::new();
+        // Cross several tree splits and both even and odd heap boundaries.
+        for n in 0..73 {
+            let prefix = ["a", "😀", "\u{e000}"][n % 3];
+            let text = format!("{}{}", prefix, (n * 31) % 73);
+            let units = text.encode_utf16().count() as u32;
+            let key = values.try_text(text.as_bytes(), units).map_err(|_| bad("intern"))?;
+            values.try_set(object, key, Value::Null).map_err(|_| bad("set"))?;
+            let same = values.try_text(text.as_bytes(), units).map_err(|_| bad("re-intern"))?;
+            ok(key == same, "text ID changed")?;
+            values.try_set(object, same, Value::Bool(true)).map_err(|_| bad("replace"))?;
+            expected.push(text);
+            values.keys_view(object, true, &mut keys, &mut meter).map_err(|_| bad("sort"))?;
+            let mut sorted = expected.clone();
+            sorted.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            ok(keys.iter().map(|k| values.text(*k)).eq(sorted.iter().map(String::as_bytes)), "sorted")?;
+        }
+        values.keys_in_order(object, &mut keys, &mut meter).map_err(|_| bad("order"))?;
+        ok(keys.iter().map(|k| values.text(*k)).eq(expected.iter().map(String::as_bytes)), "order")?;
+        for &key in keys.iter() {
+            ok(values.object_get(object, key) == Some(Value::Bool(true)), "replacement")?;
+        }
+    }
+    ok(budget.used() == 0 && budget.ref_count() == 1, "retained key storage or handle")
+}

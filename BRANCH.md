@@ -1,8 +1,9 @@
 # Feature — L15a-1 S10 jq command
 
 ## Objective
-Share jq JSON diagnostics with the Y adapters after the decoder size changes.
-L15a-1 S10c on feat/l15a1-s10c.
+Expose one jq core to the registered command and the Y adapters in production.
+L15a-1 S10 on feat/l15a1-s10. Reduce R1 to at most 49 with jq linked,
+keeping the shipped core at or below its current gzip size.
 
 ## Scope / Guardrails
 - Work in tmp/plan-j10 and commit in its local clone with make commit and the message hook.
@@ -12,10 +13,11 @@ L15a-1 S10c on feat/l15a1-s10c.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`, `kernel/src/cmd/jq.rs`, all jq production code under `kernel/src/cmd/jq_core/**`
-  - `test/registry/jq.json`, `test/cases/l15a1-s10/**`
-  - `test/parity/l15a1-s10.test.mjs`, `test/l15a1-s10.test.mjs`
-  - `kernel/src/cmd/parts/{y_csv_out,y_flow,y_format,y_io,y_toml_out,y_xml,y_xml_out}.rs` for JSON diagnostics
+  - `BRANCH.md`, `kernel/src/cmd/jq.rs`, `kernel/src/cmd/jq_core/**`
+  - `test/registry/jq.json`, `test/l15a1-s10.test.mjs`
+  - `test/cases/l15a1-s10/**`, `test/parity/l15a1-s10.test.mjs`
+  - `kernel/src/cmd/mod.rs` for shared jq module visibility
+  - `kernel/src/mem/vec.rs` for vector storage and reservation (BR15a-EX4)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`
   - `Dockerfile*`, `docker-compose*.yml`, `spec/**`, `size-budget.json`
@@ -26,11 +28,16 @@ L15a-1 S10c on feat/l15a1-s10c.
   - Record BR15a-EXn below with rationale, impact and rollback before any exception.
 
 ## Feedback Loop
-BR15a-EX2 covers the seven Y adapters above. Use the shared diagnostic functions to
-keep both library configurations compilable. Roll back with the decoder change.
+BR15a-EX3 covers the jq declaration in cmd/mod.rs. Production adapters need the same
+core as the CLI. Roll back with registration if jq returns to test-only builds.
+BR15a-EX4 covers sharing vector reservation across element types. The linked
+kernel repeats growth code for dozens of layouts. Preserve element alignment,
+capacity, budget charges and error handling for all callers. Revert the vector
+change independently if memory or shell tests regress.
 Keep the main budget and existing recordings. Report registration size to the conductor.
 
 ## Plan / Todo (lot-based)
-- [ ] Merge the updated base and resolve conflicts in scope.
+- [x] Merge the updated base and resolve conflicts in scope.
+- [ ] Share vector growth and measure named core groups and gzip size.
 - [ ] Check release library tests with both feature sets and build WASM.
 - [ ] Verify shell and parity tests and compare the shipped core with the base.

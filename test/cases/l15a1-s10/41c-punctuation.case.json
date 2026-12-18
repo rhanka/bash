@@ -1,0 +1,55 @@
+{
+  "id": "l15a1-s10/41c-punctuation",
+  "title": "Lone ! and & fail at their UTF-16 offsets while valid operators still parse",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -n '1 ! 2'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '.!'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '&'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '1 & 2'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '1 && 2'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '\"😀\" &'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '\"x\\(1 & 2)\"'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '1 != 2'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '[1] as [$x] ?// {$x} | $x'",
+      "stdin": ""
+    }
+  ]
+}
