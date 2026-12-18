@@ -210,7 +210,7 @@ enum Task {
     Eval(u32), Unary(UnOp), BinaryRhs(BinOp, u32), BinaryApply(BinOp),
     MatchLit(BinOp, u32), ToBool, FieldRead, ArrRead(u32),
     InKey(u32), InTuple(u32, u16), TupleKeep(u16), TernaryBranch(u32, u32),
-    AssignVar(AssignOp, u32), AssignFieldIdx(AssignOp, u32), AssignFieldVal(AssignOp),
+    AssignVar(AssignOp, u32), AssignFieldRhs(AssignOp, u32), AssignFieldVal(AssignOp),
     AssignArrRhs(AssignOp, u32, u32), AssignArrApply(AssignOp, u32),
     IncField(bool, bool), IncArr(u32, bool, bool),
     Args(u32, u16), Call(u32, u32, u16),
@@ -1442,7 +1442,7 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
         Expr::Tuple(start, count) => { st.hit(Cov::Tuple as u8)?; st.push_t(tasks, Task::TupleKeep(count))?; return push_rev_args(st, tasks, start, count); }
         Expr::Ternary(c, t, e) => { st.hit(Cov::Tern as u8)?; (Task::TernaryBranch(t, e), c) }
         Expr::Assign(op, LValue::Var(vid), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignVar(op, vid), rhs) }
-        Expr::Assign(op, LValue::Field(idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignFieldIdx(op, rhs), idx_e) }
+        Expr::Assign(op, LValue::Field(idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignFieldRhs(op, idx_e), rhs) }
         Expr::Assign(op, LValue::Array(vid, idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignArrRhs(op, vid, idx_e), rhs) }
         Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncField(is_inc, is_post), idx_e) }
         Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncArr(vid, is_inc, is_post), idx_e) }
@@ -1770,7 +1770,7 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
         }
         Task::MatchLit(op, rid) => { st.hit(Cov::Regex as u8)?; pop_key(st, vals)?; let hit = st.match_lit(rid, true)?; st.push_bool(vals, if matches!(op, BinOp::NotMatch) { !hit } else { hit }) }
         Task::AssignFieldVal(op) => {
-            let (rhs, idx) = (st.pop_v(vals)?, st.pop_num(vals)?); let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
+            let idx = st.pop_num(vals)?; let rhs = st.pop_v(vals)?; let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
             let fv = st.read_field(idx); let out = apply_assign(&mut st.st, st.prog, op, fv, rhs);
             // Pin a record-span result: the store rebuilds the record under the span.
             let r = st.st.pin_one(out); let out = st.res(r)?; st.write_field_val(idx, out)?; st.push_v(vals, out)
@@ -1816,7 +1816,7 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, bas
                 if vid as usize == VAR_NF { let r = st.st.pin_one(out); out = st.res(r)?; let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?; }
                 let r = st.st.write_var(st.prog, vid as usize, out); st.res(r)?; st.push_v(vals, out)?;
             }
-            Task::AssignFieldIdx(op, rhs) => { let idx = st.pop_num(vals)?; st.push_v(vals, Val::Num(idx))?; st.push_eval(tasks, Task::AssignFieldVal(op), rhs)?; }
+            Task::AssignFieldRhs(op, idx_e) => st.push_eval(tasks, Task::AssignFieldVal(op), idx_e)?,
             Task::AssignArrRhs(op, vid, idx_e) => st.push_eval(tasks, Task::AssignArrApply(op, vid), idx_e)?,
             Task::TupleKeep(c) => { let l = st.pop_v(vals)?; for _ in 1..c { let v = st.pop_v(vals)?; st.st.drop_val(v); } st.push_v(vals, l)?; }
             Task::GetlineSrc(dest, pipe) => {
