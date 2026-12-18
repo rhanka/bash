@@ -59,11 +59,15 @@ pipe input, including nested script capture and separate per-command cursors.
   the buffered contents to the timed command. Preserve the group cursor when a command
   reads directly through the same descriptor. Shell read advances both offsets.
   Revert the descriptor and AWK changes together to roll back.
-- **BR14a-EX4**. Scope the directory protection in `kernel/src/cmd/mod.rs` to AWK redirects.
-  Keep main's existing write semantics for time and uniq. Revert both sides of the write mode
-  change together to restore the shared S6 behavior.
+- **BR14a-EX5**. Extend EX3 to the stage and substitution save points in `kernel/src/fiber/vm.rs`
+  and `kernel/src/fiber/subst.rs`. A pipeline or command substitution shares the surrounding
+  group cursor. A parenthesized subshell starts with a copy. A duplicate of fd 0 keeps the
+  current input, while a fresh command redirect from fd 3 reads the descriptor directly.
+  Revert the cursor changes together to restore the previous scope behavior.
 
 ## Plan / Todo (lot-based)
+- [ ] Replay the group, loop and function regressions and cross four readers with eight contexts.
+- [ ] Measure the core against the merged S6 base on main and verify the complete Node suite.
 - [x] Merge current S6 and main. Preserve the S7 scope and one S6 recursion exclusion.
 - [x] Return borrowed input on every suspension and exit. Consume explicit descriptor reads.
 - [x] Replay timeout, abort, error, normal completion and single-unit fuel cases.
