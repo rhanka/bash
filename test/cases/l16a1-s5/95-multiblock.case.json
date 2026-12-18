@@ -1,0 +1,34 @@
+{
+  "id": "l16a1-s5/95-multiblock",
+  "title": "Multiple gzip blocks through files and pipes",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {},
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "seq 1 12000 > numbers; wc -c < numbers"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -6c numbers > a.gz && gunzip -c a.gz | wc -c"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -6c numbers | zcat | wc -c"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -9c numbers | gunzip | wc -c"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -1c numbers | gunzip | wc -c"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rm numbers a.gz"
+    }
+  ]
+}
