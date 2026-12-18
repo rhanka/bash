@@ -1,6 +1,17 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, JUMP, JNZ, JZ, NOT, QUOTED, STATUS};
+use super::code::{Fault::Invalid, Insn, ITER, JUMP, JNZ, JZ, MARK, M_FOR, M_IF, M_POP, M_SAVE, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STATUS, VAR};
+use crate::fiber::array::I_LOOP_ITER;
+use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
+use crate::fiber::param::{Kind, Seg};
+
+const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
+
+// One open loop: its kind, last body status, iteration count and list cursor.
+struct Loop { kind: u32, status: i32, iter: u64, at: usize }
+
+// Field assembly of a split word, resumed one piece per tick.
+struct Asm { fields: Fields, delims: Delimiters, split: bool, seg: usize, off: usize }
 
 struct Call {
     name: KBytes,
@@ -21,11 +32,26 @@ pub(super) struct Run {
     last: Option<KRc<KBytes>>,
     field: KBytes,
     values: KVec<KBytes>,
+    // Runtime start of each completed static word. Splitting decouples the two counts.
+    marks: KVec<usize>,
+    segs: KVec<Seg>,
+    held: Option<KBytes>,
+    param: usize,
+    split: bool,
+    present: bool,
+    open: bool,
+    start: usize,
+    meta: bool,
+    asm: Option<Asm>,
+    started: bool,
+    loops: KVec<Loop>,
 }
 
 impl Run {
     pub(super) fn new(live: &Budget) -> Self {
-        Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live) }
+        Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
+            marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
+            present: false, open: false, start: 0, meta: false, asm: None, started: false, loops: KVec::new_in(live) }
     }
 }
 
@@ -148,5 +174,70 @@ impl Fiber {
             }
             self.vm.bc.run.pc = next;
         }
+    }
+}
+
+impl Fiber {
+    fn bc_count(&mut self, feature: &str) -> Result<(), Fail> {
+        let count = self.work.cmds.get().checked_add(1).ok_or(Fail::CommandCount)?;
+        if count > self.shell.lim.vals[I_COMMAND_COUNT] { return Err(Fail::CommandCount); }
+        self.work.cmds.set(count);
+        self.hit_coverage(feature)
+    }
+
+    fn bc_mark(&mut self, op: u32) -> Result<(), Fail> {
+        if op <= M_FOR {
+            self.bc_count(COVER.get(op as usize).ok_or(Invalid)?)?;
+            let r = &mut self.vm.bc.run;
+            r.started = op == M_FOR;
+            if op != M_IF { r.loops.try_push(Loop { kind: op, status: 0, iter: 0, at: 0 })?; }
+            return Ok(());
+        }
+        // Only a completed top-level statement publishes its status variable.
+        if op == M_STMT { return self.update_status(); }
+        let r = &mut self.vm.bc.run;
+        let l = r.loops.last_mut().ok_or(Invalid)?;
+        match op {
+            M_TOP => {
+                l.iter += 1;
+                if l.iter > self.shell.lim.vals[I_LOOP_ITER] {
+                    return Err(Fail::LoopLimit(if l.kind == 2 { "until" } else { "while" }));
+                }
+            }
+            M_SAVE => l.status = self.last_exit,
+            M_POP => {
+                self.last_exit = l.status;
+                r.loops.pop();
+            }
+            _ => return Err(Invalid.into()),
+        }
+        Ok(())
+    }
+
+    fn bc_assemble(&self, asm: &mut Option<Asm>, segs: &[Seg], values: &mut KVec<KBytes>) -> Result<bool, Fail> {
+        let ast = Ast::new_in(&self.live);
+        let ex = Expander { fiber: self, ast: &ast };
+        let a = match asm {
+            Some(a) => a,
+            None => {
+                let split = self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty());
+                let mut delims = Delimiters::new();
+                delims.fill(&ex)?;
+                let mut fields = Fields::new(&ex, split);
+                fields.begin(values);
+                asm.insert(Asm { fields, delims, split, seg: 0, off: 0 })
+            }
+        };
+        let Some(seg) = segs.get(a.seg) else {
+            a.fields.finish(&ex, values)?;
+            return Ok(true);
+        };
+        let piece = Piece {
+            bytes: seg.bytes.get(a.off..).ok_or(Invalid)?, quoted: seg.kind == Kind::Quoted,
+            split: a.split && seg.kind == Kind::Split, separate: seg.kind == Kind::Break, start: a.off == 0,
+        };
+        a.off += a.fields.add(&ex, values, &a.delims, piece)?;
+        if a.off >= seg.bytes.len() { (a.seg, a.off) = (a.seg + 1, 0); }
+        Ok(false)
     }
 }
