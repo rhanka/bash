@@ -57,6 +57,9 @@
     },
     {
       "script": "find t1 -printf '[%5.2TH][%-3.1TM][%08TS]\\n'"
+    },
+    {
+      "script": "touch -d 1969-12-31T23:59:59.500Z t1; touch -d 1969-12-31T23:59:58.001Z t2; find t1 t2 -printf '[%T@][%9T@][%.3T@]\\n'"
     }
   ]
 }

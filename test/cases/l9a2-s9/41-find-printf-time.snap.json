@@ -1,6 +1,6 @@
 {
   "case": "l9a2-s9/41-find-printf-time",
-  "caseHash": "94b0c97a273b68f409398600970f16c39145dfcb92a77cc8e1f5a55de330150a",
+  "caseHash": "45d409fe00c6949f3ef3b329d21e2be72dc76832419d2a605bed1edcb30b1e29",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -309,6 +309,27 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "[   03][0  ][      05]\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[-0.5][     -0.5][-0.]\n[-1.999][   -1.999][-1.]\n"
     }
   ]
 }

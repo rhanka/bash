@@ -1980,33 +1980,22 @@ impl Find {
     /// Writes `%T@` (§5.2): the epoch seconds, then the milliseconds behind a dot with their
     /// trailing zeros dropped, and no dot at all for a whole second.
     fn epoch_at(&self, ctx: &mut CmdCtx<'_>, f: &Field) -> Result<(), Fail> {
-        let sec = self.meta_mtime.div_euclid(1000);
-        let ms = self.meta_mtime.rem_euclid(1000);
-        let mut sb = [0u8; 24];
-        let mut fb = [0u8; 4];
-        let mut parts: [&[u8]; 3] = [b"", b"", b""];
-        let mut n = 0usize;
-        if sec < 0 {
-            parts[n] = b"-";
-            n = n.saturating_add(1);
-            parts[n] = digits(&mut sb, sec.unsigned_abs(), 10);
-        } else {
-            parts[n] = digits(&mut sb, sec as u64, 10);
+        let magnitude = self.meta_mtime.unsigned_abs();
+        let sign: &[u8] = if self.meta_mtime < 0 { b"-" } else { b"" };
+        let mut buf = [0u8; 20];
+        let seconds = support::fmt_u64(magnitude / 1000, &mut buf);
+        let ms = magnitude % 1000;
+        let fraction = [
+            b'.',
+            b'0' + (ms / 100) as u8,
+            b'0' + ((ms / 10) % 10) as u8,
+            b'0' + (ms % 10) as u8,
+        ];
+        let mut len = if ms == 0 { 0 } else { fraction.len() };
+        while len > 2 && fraction.get(len - 1) == Some(&b'0') {
+            len -= 1;
         }
-        n = n.saturating_add(1);
-        if ms != 0 {
-            fb[0] = b'.';
-            fb[1] = b'0' + (ms / 100) as u8;
-            fb[2] = b'0' + ((ms / 10) % 10) as u8;
-            fb[3] = b'0' + (ms % 10) as u8;
-            let mut len = 4usize;
-            while len > 2 && fb.get(len - 1) == Some(&b'0') {
-                len = len.saturating_sub(1);
-            }
-            parts[n] = fb.get(..len).unwrap_or(b"");
-            n = n.saturating_add(1);
-        }
-        put_field(ctx, f, parts.get(..n).unwrap_or(&[]))
+        put_field(ctx, f, &[sign, seconds, fraction.get(..len).unwrap_or(b"")])
     }
 
     #[inline(never)]
