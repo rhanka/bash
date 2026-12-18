@@ -203,6 +203,7 @@ impl Payload {
         Ok(Self { id, at: 0, pad, end, style: Style::Literal, fold: false, low: None, used })
     }
 
+    #[inline(never)]
     fn step(&mut self, values: &Values, pad: &mut usize, out: &mut KChunks, meter: &mut Meter)
         -> Result<bool, QueryFail>
     {
