@@ -1359,10 +1359,17 @@ fn path_writes() -> T {
 
 #[test]
 fn path_shapes() -> T {
-    for case in ["31-selectors", "31b-fallback", "31c-iteration", "31d-groups", "31e-descent", "32d-arguments"] {
+    for case in ["31-selectors", "31b-fallback", "31c-iteration", "32d-arguments"] {
         replay_query(S9, case)?;
     }
     Ok(())
+}
+
+#[test]
+fn path_groups_and_descent() -> T {
+    replay_query(S9, "31d-groups")?;
+    replay_query(S9, "31e-descent")?;
+    replay_query(S9, "31f-prefix")
 }
 
 #[test]
