@@ -776,6 +776,7 @@ impl<'a> Parser<'a> {
 
     /// The nested `if` nodes of one group: the newest section is the innermost alternative, and a
     /// group without an `else` keeps `NONE` so a falsey condition answers the input itself (§5.4).
+    #[inline(never)]
     fn conditionals(&mut self, mut at: u32, mut alt: u32) -> Result<u32, QueryFail> {
         while at != NONE {
             let Some(Node::Branch { cond, then, prior }) = self.nodes.as_slice().get(at as usize).copied() else {
@@ -803,6 +804,7 @@ impl<'a> Parser<'a> {
     }
 
     // Keep the tail in the open frame so a nested call can interleave its own entries.
+    #[inline(never)]
     fn argument(&mut self, mut f: Frame, arg: u32, meter: &mut Meter) -> Result<(), QueryFail> {
         meter.charge(1)?;
         f.args.len = f.args.len.saturating_add(1);
@@ -820,6 +822,7 @@ impl<'a> Parser<'a> {
 
     /// The node an index frame closes with: iteration, one index, or a slice whose omitted bound is a
     /// literal (0 for a start, an unbounded stop).
+    #[inline(never)]
     fn close_index(&mut self, frame: Frame, end: u32) -> Result<u32, QueryFail> {
         if !frame.colon {
             return match end {
@@ -946,6 +949,7 @@ impl<'a> Parser<'a> {
         })
     }
     /// One group frame: the level it interrupts is saved to be restored on close (§5.3).
+    #[inline(never)]
     fn frame(open: Tok, base: u32, start: u32, level: (u32, u32, u32)) -> Frame {
         let (left, pipe, acc) = level;
         Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0, phase: 0, elif: false, args: NO_ARGS, init: NONE, update: NONE }
@@ -995,6 +999,7 @@ impl<'a> Parser<'a> {
 
     /// A bare name: the literal key of an object entry, a literal, or a call, which `empty` is too
     /// (§5.3, §5.5).
+    #[inline(never)]
     fn name_term(&mut self, token: Token, values: &Values) -> Result<u32, QueryFail> {
         if self.key_state() {
             if let Some(frame) = self.frames.as_mut_slice().last_mut() {
@@ -1014,6 +1019,7 @@ impl<'a> Parser<'a> {
 
     /// Completes the entry an object frame collects: its key and value, or the field a shorthand
     /// entry reads from its bare key (§5.4). Returns the entry that ends the frame's chain.
+    #[inline(never)]
     fn complete(&mut self, frame: Frame, level: (u32, u32, u32), values: &Values) -> Result<u32, QueryFail> {
         let (pipe, left, cur) = level;
         if frame.colon {
@@ -1078,6 +1084,7 @@ impl<'a> Parser<'a> {
 
     // Read at most one parameter per parser turn. Link the most recent
     // parameter first so duplicate names resolve to the last argument.
+    #[inline(never)]
     fn header(&mut self, mut f: Frame, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         meter.charge(1)?;
         if f.phase == 0 && self.cur.kind == Tok::Open {
@@ -1111,6 +1118,7 @@ impl<'a> Parser<'a> {
     }
 
     // Advance one pattern frame. Containers share the object builder's entry arena.
+    #[inline(never)]
     fn pattern(&mut self, mut f: Frame, mut cur: u32, values: &mut Values, meter: &mut Meter) -> Result<u32, QueryFail> {
         meter.charge(1)?;
         // A container uses left/start as first/last slot, pipe as count, base as key
