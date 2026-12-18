@@ -73,9 +73,14 @@ if (!only) {
 }
 
 function testRust() {
-  // The 64 KiB stack tests need Cargo's unoptimized test profile. Keep
-  // native writes outside dist/ while G3 walks the shipped tree.
+  // Keep native writes outside dist/ while G3 walks the shipped tree.
   const env = { ...process.env, CARGO_TARGET_DIR: join(repoRoot, "tmp", "rust-target") };
+  // Optimization and debuginfo both change frame sizes on the 64 KiB stacks.
+  // Restore Cargo defaults for the test profile and its dev parent.
+  delete env.CARGO_PROFILE_DEV_OPT_LEVEL;
+  delete env.CARGO_PROFILE_TEST_OPT_LEVEL;
+  delete env.CARGO_PROFILE_DEV_DEBUG;
+  delete env.CARGO_PROFILE_TEST_DEBUG;
   const cargo = spawnSync("cargo", ["test", "--workspace", "--locked", "--offline", "--quiet"], {
     cwd: repoRoot,
     stdio: "inherit",

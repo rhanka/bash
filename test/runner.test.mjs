@@ -9,12 +9,18 @@ import { selectTests, testFiles } from "../tools/run-tests.mjs";
 test("both native runs use the unoptimized test profile for the 64 KiB stack checks", () => {
   const bin = scratch("cargo-args");
   writeFileSync(join(bin, "cargo"), `#!/bin/sh
-    test -z "$CARGO_PROFILE_TEST_OPT_LEVEL" || exit 1
+    test -z "$CARGO_PROFILE_DEV_OPT_LEVEL$CARGO_PROFILE_TEST_OPT_LEVEL" || exit 1
+    test -z "$CARGO_PROFILE_DEV_DEBUG$CARGO_PROFILE_TEST_DEBUG" || exit 1
     printf '%s\\n' "$*" >> "$RECORD"
   `, { mode: 0o755 });
   const record = join(bin, "args");
   execFileSync(process.execPath, ["tools/check.mjs", "--rust"], {
-    cwd: repoRoot, env: { PATH: bin, RECORD: record },
+    cwd: repoRoot,
+    env: {
+      PATH: bin, RECORD: record,
+      CARGO_PROFILE_DEV_OPT_LEVEL: "3", CARGO_PROFILE_TEST_OPT_LEVEL: "z",
+      CARGO_PROFILE_DEV_DEBUG: "0", CARGO_PROFILE_TEST_DEBUG: "0",
+    },
   });
   assert.deepEqual(readFileSync(record, "utf8").trim().split("\n"), [
     "test --workspace --locked --offline --quiet",
