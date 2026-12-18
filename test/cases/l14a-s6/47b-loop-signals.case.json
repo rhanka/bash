@@ -1,0 +1,80 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/47b-loop-signals",
+  "steps": [
+    {
+      "script": "awk 'function f(){break} BEGIN{for(i=0;i<3;i++){f();print i}print \"done\"} END{print i}'"
+    },
+    {
+      "script": "awk 'function f(){break} BEGIN{print \"b\";f();print \"after\"} BEGIN{print \"second\"}'"
+    },
+    {
+      "script": "awk 'function f(){break} {print \"r\";f();print \"after\"} {print \"second\"}'",
+      "stdin": "x\ny\n"
+    },
+    {
+      "script": "awk 'function f(){break} BEGIN{a[1]=1;a[2]=2;for(k in a){print k;f();print \"after\"}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function f(){break} BEGIN{i=0;while(i<3){i++;f();print i}print \"done\"} END{print i}'"
+    },
+    {
+      "script": "awk 'function f(){break} BEGIN{i=0;do{i++;f();print i}while(i<3);print \"done\"} END{print i}'"
+    },
+    {
+      "script": "awk 'function f(){break} BEGIN{for(i=0;i<3;i++){if(i==1)f();print i}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function f(){break} BEGIN{for(i=0;i<2;i++){for(j=0;j<2;j++){print i,j;f();print \"after\"}print \"outer\"}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function f(){break} function g(){return 5+f()} BEGIN{for(i=0;i<2;i++){print g();print \"after\"}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function f(){continue} BEGIN{for(i=0;i<3;i++){f();print i}print \"done\"} END{print i}'"
+    },
+    {
+      "script": "awk 'function f(){continue} BEGIN{print \"b\";f();print \"after\"} BEGIN{print \"second\"}'"
+    },
+    {
+      "script": "awk 'function f(){continue} {print \"r\";f();print \"after\"} {print \"second\"}'",
+      "stdin": "x\ny\n"
+    },
+    {
+      "script": "awk 'function f(){continue} BEGIN{a[1]=1;a[2]=2;for(k in a){print k;f();print \"after\"}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function f(){continue} BEGIN{i=0;while(i<3){i++;f();print i}print \"done\"} END{print i}'"
+    },
+    {
+      "script": "awk 'function f(){continue} BEGIN{i=0;do{i++;f();print i}while(i<3);print \"done\"} END{print i}'"
+    },
+    {
+      "script": "awk 'function f(){continue} BEGIN{for(i=0;i<3;i++){if(i==1)f();print i}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function f(){continue} BEGIN{for(i=0;i<2;i++){for(j=0;j<2;j++){print i,j;f();print \"after\"}print \"outer\"}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function f(){continue} function g(){return 5+f()} BEGIN{for(i=0;i<2;i++){print g();print \"after\"}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function g(){break} function f(){g()} BEGIN{for(i=0;i<2;i++){f();print i}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function f(){if(1){break}} BEGIN{for(i=0;i<2;i++){f();print i}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function f(){break} function g(){return 1} BEGIN{for(i=0;i<2;i++){print g()+f();print i}print \"done\"}'"
+    },
+    {
+      "script": "awk 'function f(){for(j=0;j<2;j++){print \"j\" j;break}} {f();print \"r\",NR}'",
+      "stdin": "x\ny\n"
+    }
+  ],
+  "title": "Loop signals cross calls and stop at loop or action boundaries"
+}

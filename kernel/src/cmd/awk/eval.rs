@@ -295,6 +295,7 @@ pub(crate) struct State {
     pub(crate) next_file: bool,
     pub(crate) exiting: bool,
     pub(crate) exit_code: i32,
+    loop_sig: Sig,
     limits: RunLimits,
     recs: u64,
     alias: KVec<u64>,
@@ -406,7 +407,7 @@ impl State {
             str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
             tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget),
             tmp_b: KBytes::new_in(budget), out: KBytes::new_in(budget), err_msg: KBytes::new_in(budget),
-            err_code: 0, next_rec: false, next_file: false, exiting: false, exit_code: 0,
+            err_code: 0, next_rec: false, next_file: false, exiting: false, exit_code: 0, loop_sig: Sig::None,
             limits: RunLimits::default(), recs: 0,
             alias: KVec::new_in(budget), call_vids: KVec::new_in(budget), call_vals: KVec::new_in(budget),
             ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, targets: KVec::new_in(budget),
@@ -458,7 +459,7 @@ impl State {
     pub(crate) fn init(&mut self, prog: &Program, args: &[KBytes], env: &Env, limits: RunLimits) -> Res<()> {
         self.limits = limits; self.recs = 0; self.err_code = 0; self.out.clear(); self.err_msg.clear();
         self.ctrl.clear(); self.mid_record = false; self.blk_ix = 0;
-        self.next_rec = false; self.next_file = false; self.exiting = false; self.exit_code = 0;
+        self.next_rec = false; self.next_file = false; self.exiting = false; self.exit_code = 0; self.loop_sig = Sig::None;
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
         self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
         self.lit_re_idx.clear(); self.range_on.clear(); self.str_free.clear();
@@ -760,6 +761,7 @@ impl State {
             if cx.st.ctrl.is_empty() {
                 // Phase-local signals never cross a block boundary (B4).
                 cx.st.next_rec = false; cx.st.next_file = false;
+                cx.st.loop_sig = Sig::None;
                 cx.st.set_ret(Val::Uninit);
                 let (s, c) = unpack_u64(blocks[cx.st.blk_ix]);
                 if cx.push_ctrl(Ctrl::Slice { start: s, idx: 0, count: c as u16 }).is_err() { return Err(fail); }
@@ -947,12 +949,25 @@ impl<'a> Ctx<'a> {
     fn push_ctrl(&mut self, c: Ctrl) -> ERes<()> { let r = self.st.ctrl.try_push(c); self.mem(r) }
     fn set_top(&mut self, c: Ctrl) { if let Some(top) = self.st.ctrl.last_mut() { *top = c; } }
     fn stop_flags(&self) -> bool { self.err_code != 0 || self.exiting || self.next_rec || self.next_file }
+    // A break is consumed by the nearest loop. Continue lasts until the
+    // next iteration actually starts, including through the final condition.
+    fn loop_body(&mut self, body: u32) -> ERes<()> {
+        if self.loop_sig == Sig::Continue { self.loop_sig = Sig::None; }
+        self.push_ctrl(Ctrl::Slice { start: body, idx: 0, count: 1 })
+    }
+    fn loop_signal(&mut self, child: Sig) -> Sig {
+        if child == Sig::Return { return child; }
+        if child != Sig::None { self.loop_sig = child; }
+        let sig = self.loop_sig;
+        if sig != Sig::Continue { self.loop_sig = Sig::None; }
+        sig
+    }
     #[inline(never)]
     fn step_loop(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
         let Ctrl::Loop { body, cond, step, kind, await_body, iters } = frame else { return Ok(None) };
         if await_body {
             let Some(sig) = child else { return Ok(Some(Sig::None)) };
-            match sig {
+            match self.loop_signal(sig) {
                 Sig::Break => return Ok(Some(Sig::None)),
                 Sig::Return => return Ok(Some(Sig::Return)),
                 Sig::None | Sig::Continue => {
@@ -969,7 +984,7 @@ impl<'a> Ctx<'a> {
             return Err(self.set_fail(loop_limit(self.budget, name, self.limits.max_iters)));
         }
         self.set_top(Ctrl::Loop { body, cond, step, kind: kind & 0x7f, await_body: true, iters: iters + 1 });
-        self.push_ctrl(Ctrl::Slice { start: body, idx: 0, count: 1 })?;
+        self.loop_body(body)?;
         Ok(None)
     }
     /// One record-pattern evaluation per step; a matched action is pushed as a
@@ -978,6 +993,7 @@ impl<'a> Ctx<'a> {
     fn step_rules(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
         let Ctrl::Rules { ri } = frame else { return Ok(None) };
         if child.is_some() { return Ok(None); }
+        self.loop_sig = Sig::None;
         if self.stop_flags() || ri as usize >= self.prog.rules.len() { return Ok(Some(Sig::None)); }
         let rule = self.prog.rules[ri as usize];
         let matched = match rule.pat {
@@ -1098,14 +1114,14 @@ impl<'a> Ctx<'a> {
                     let r = self.st.write_var(self.prog, var as usize, Val::Str(kid)); self.res(r)?;
                 }
                 set(self, 7, len, pos);
-                self.push_ctrl(Ctrl::Slice { start: body, idx: 0, count: 1 })?;
+                self.loop_body(body)?;
                 Ok(None)
             }
             _ => {
                 let done = |cx: &mut Self, sig: Sig| { cx.st.pop_for_in(start as usize, len as usize); Ok(Some(sig)) };
-                match child {
-                    Some(Sig::Break) => done(self, Sig::None),
-                    Some(Sig::Return) => done(self, Sig::Return),
+                match self.loop_signal(child.unwrap_or(Sig::None)) {
+                    Sig::Break => done(self, Sig::None),
+                    Sig::Return => done(self, Sig::Return),
                     _ => {
                         if self.stop_flags() { done(self, Sig::None) }
                         else { set(self, 6, len, pos + 1); Ok(None) }
@@ -1287,7 +1303,7 @@ impl<'a> Ctx<'a> {
         }
         // Signals take effect between statements. A later operand may enter
         // a function and run its first statement, including a direct return.
-        if idx >= count || self.err_code != 0 || (idx != 0 && self.stop_flags()) { return Ok(Some(Sig::None)); }
+        if idx >= count || self.err_code != 0 || (idx != 0 && (self.stop_flags() || self.loop_sig != Sig::None)) { return Ok(Some(Sig::None)); }
         self.set_top(Ctrl::Slice { start, idx, count });
         match self.dispatch(start + u32::from(idx))? {
             None => Ok(None),
@@ -1536,7 +1552,9 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
     let sig = st.exec_slice(f.bstart, f.bcount as u16);
     st.st.depth = depth;
     let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
-    sig?;
+    if let signal @ (Sig::Break | Sig::Continue) = sig? {
+        st.st.loop_sig = signal;
+    }
     for _ in 0..f.pcount {
         let (_, aid) = unpack_u64(st.st.alias.pop().unwrap_or(0));
         let (fvid, old) = match (st.st.call_vids.pop(), st.st.call_vals.pop()) {
