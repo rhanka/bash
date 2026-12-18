@@ -230,3 +230,87 @@ impl Eval {
         Ok(())
     }
 }
+
+const SEGMENT: u8 = 1;
+const CHAIN: u8 = 2;
+const ACCESS: u8 = 3;
+const DYNAMIC: u8 = 4;
+const REBUILD: u8 = 5;
+
+impl Eval {
+    // A pipe starts a new segment. Within one field/index chain collect
+    // nodes outside in, then take each key on the way down to the leaf.
+    pub(in super::super) fn delete(&mut self, first: Option<u32>, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let input = self.current.input;
+        let Some(first) = first else { return self.emit(input) };
+        let node = |id: usize| prog.nodes.as_slice().get(id).copied();
+        let pending = self.current.pending.len();
+        let at = self.current.j;
+        match self.current.phase {
+            0 => {
+                self.current.cur = input;
+                self.current.j = first as usize;
+                self.phase(SEGMENT);
+            }
+            SEGMENT => match node(at) {
+                Some(Node::Pipe { left, right }) => {
+                    self.queue_branch(right, meter)?;
+                    self.current.j = left as usize;
+                }
+                Some(Node::Identity | Node::Iterate { .. }) if pending == 0 => {
+                    self.current.cur = match (node(at), self.current.cur) {
+                        (Some(Node::Identity), _) => Value::Null,
+                        (_, Value::Array(_)) => Value::Array(values.try_array()?),
+                        (_, Value::Object(_)) => Value::Object(values.try_object()?),
+                        (_, v) => v,
+                    };
+                    self.phase(REBUILD);
+                }
+                _ => {
+                    self.current.mark = pending;
+                    self.phase(CHAIN);
+                }
+            },
+            CHAIN => match node(at) {
+                Some(Node::Field { base, .. } | Node::Index { base, .. }) => {
+                    self.queue_branch(at as u32, meter)?;
+                    self.current.j = base as usize;
+                }
+                Some(Node::Identity) if pending > self.current.mark => self.phase(ACCESS),
+                _ => return self.emit(input),
+            },
+            ACCESS | DYNAMIC => {
+                let key = if self.current.phase == DYNAMIC {
+                    self.first_update_result(meter)?
+                } else {
+                    let id = self.current.pending.pop().ok_or(Overflow)?;
+                    match node(id as usize) {
+                        Some(Node::Field { name, .. }) => {
+                            if pending > self.current.mark.saturating_add(1) {
+                                self.field_of(values, self.current.cur, name, meter)?;
+                            }
+                            Value::Text(name)
+                        }
+                        Some(Node::Index { index, .. }) => return self.spawn(index, input),
+                        _ => return Err(Overflow.into()),
+                    }
+                };
+                let left = self.current.pending.len();
+                if !self.delete_key(key, left == 0, false, values, meter)? {
+                    return self.emit(input);
+                }
+                if left == 0 {
+                    self.phase(REBUILD);
+                } else if left == self.current.mark {
+                    self.current.j = self.current.pending.pop().ok_or(Overflow)? as usize;
+                    self.phase(SEGMENT);
+                } else {
+                    self.phase(ACCESS);
+                }
+            }
+            _ => if self.rebuild(values, meter)? { return self.emit(self.current.cur) },
+        }
+        Ok(())
+    }
+}

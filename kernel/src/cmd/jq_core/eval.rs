@@ -845,6 +845,7 @@ impl Eval {
         match values.text(name) {
             b"setpath" => return self.set_path(args, prog, values, meter),
             b"path" => return self.extract(first, prog, values, meter),
+            b"del" => return self.delete(first, prog, values, meter),
             b"delpaths" => return self.delete_paths(first, values, meter),
             b"getpath" => return self.get_path(first, values, meter),
             b"empty" => self.phase(DONE),

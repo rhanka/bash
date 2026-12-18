@@ -13,7 +13,7 @@ const MEMBER: u8 = 7;
 const NEXT: u8 = 8;
 
 impl Eval {
-    fn queue_branch(&mut self, node: u32, meter: &Meter) -> Result<(), QueryFail> {
+    pub(super) fn queue_branch(&mut self, node: u32, meter: &Meter) -> Result<(), QueryFail> {
         let n = self.current.pending.len();
         self.check_slot(n, meter)?;
         meter.depth(self.stack.len().saturating_add(n) as u64 + 1)?;

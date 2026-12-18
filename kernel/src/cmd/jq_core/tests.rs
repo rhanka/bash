@@ -1373,3 +1373,11 @@ fn path_splice_order() -> T {
     }
     Ok(())
 }
+
+#[test]
+fn path_deletions() -> T {
+    for case in ["33-delete", "33b-splice", "33c-nested", "33d-modes"] {
+        replay_query(S9, case)?;
+    }
+    Ok(())
+}
