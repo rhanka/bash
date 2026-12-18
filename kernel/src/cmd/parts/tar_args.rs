@@ -533,6 +533,9 @@ impl Selection {
                 self.index = 0;
                 continue;
             };
+            let pattern = if self.include && opts.stdout && opts.operation == Some(Operation::Extract) {
+                pattern.strip_prefix(b"/").unwrap_or(pattern)
+            } else { pattern.as_slice() };
             let path = if self.retry && self.include { trimmed } else { name };
             let glob = !self.include || opts.wildcards;
             let token = pattern.get(self.pattern);

@@ -207,3 +207,18 @@ test("tar creates missing -C parents only on a confined write", async () => {
   const missing = await bash.exec("tar -xf absent -C new/out");
   assert.equal(missing.stderr, "tar: absent: Cannot open: No such file or directory\n");
 });
+
+test("tar lists verbatim operands and streams absolute members without writing", async () => {
+  const bash = shell({ "/d/a": "A", "/x": "X", "/names": "/d/a\n" });
+  for (const names of ["/d/a", "-T names"]) {
+    ok(await bash.exec(`tar -cf t ${names} && tar -tf t`), "/d/a\n");
+    for (const filter of ["/d/a", "d/a"]) {
+      ok(await bash.exec(`tar -xOf t ${filter}`), "A");
+    }
+    assert.equal((await bash.exec("tar -xPf t --strip=1")).exitCode, 2);
+    assert.equal(await bash.fs.exists("/a"), false);
+  }
+  ok(await bash.exec("cd d && tar -cf t ../x && tar -tf t"), "../x\n");
+  assert.equal((await bash.exec("cd /d && tar -xf t --strip=1")).exitCode, 2);
+  assert.equal(await bash.fs.exists("/d/x"), false);
+});

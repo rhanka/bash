@@ -2,7 +2,7 @@
 //! should_yield between polls and charges spent fuel even on terminal errors.
 //! Drop the cursor to cancel. Never hold a source borrow across suspension.
 use super::tar_header::{self as wire, Extensions, Header, BLOCK, END};
-use super::tar_args::{Options, Selection};
+use super::tar_args::{Operation, Options, Selection};
 use crate::mem::{Budget, KBytes, MemError};
 use core::ops::Range;
 
@@ -46,6 +46,8 @@ pub struct Cursor {
     pos: usize,
     overrides: Extensions,
     extension: Option<(u8, Range<usize>)>,
+    listing: bool,
+    stream: bool,
 }
 
 // A6 validates the header checksum but leaves the two listing fields on wire.
@@ -64,7 +66,7 @@ impl Cursor {
     pub fn new(budget: &Budget, archive_cap: u64, entry_cap: u64, entries: u64) -> Self {
         Self {
             budget: budget.clone(), archive_cap, entry_cap, remaining: entries,
-            start: 0, pos: 0, overrides: Extensions::default(), extension: None,
+            start: 0, pos: 0, listing: false, stream: false, overrides: Extensions::default(), extension: None,
         }
     }
 
@@ -103,7 +105,12 @@ impl Cursor {
                 self.extension = Some((h.kind, data));
                 continue;
             }
-            if !relative(&h.name) || !match h.kind {
+            // Only a listing treats the name as display data. Splicing and
+            // filesystem extraction require a relative path before selection.
+            if self.stream && h.name.starts_with(b"/") {
+                h.name.remove(0);
+            }
+            if h.name.is_empty() || (!self.listing && !relative(&h.name)) || !match h.kind {
                 b'0' | b'5' => true,
                 b'1' | b'2' => relative(&h.link),
                 _ => false,
@@ -171,6 +178,8 @@ impl Reader {
                     }
                 }
             }
+            self.cursor.listing = opts.operation == Some(Operation::List);
+            self.cursor.stream = opts.operation == Some(Operation::Extract) && opts.stdout;
             let step = self.cursor.next(source, fuel)?;
             let Step::Member(mut member) = step else { return Ok(step); };
             if member.strip(opts.strip)? {
