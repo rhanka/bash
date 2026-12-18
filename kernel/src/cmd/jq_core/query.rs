@@ -1638,6 +1638,28 @@ impl<'a> Parser<'a> {
         Ok((cur, left, pipe, acc))
     }
 
+    // After a complete term, reduce tighter operators first. Only one comparison is allowed.
+    #[inline(never)]
+    fn operator(&mut self, token: Token, cur: u32, values: &mut Values, meter: &mut Meter)
+        -> Result<(), QueryFail> {
+        if token.kind == Tok::Op {
+            self.advance(values, meter)?;
+            let bad = if self.cur.kind.starts_term() { token } else { self.cur };
+            return Err(self.error(bad, values));
+        }
+        let Some(op) = Self::op_of(token.kind) else { return Err(self.expected(token, values)) };
+        if self.key_state() {
+            let bare = self.top().is_some_and(|f| f.base != NONE);
+            return Err(if bare { self.expected(token, values) } else { self.expected_colon(token, values) });
+        }
+        if op.comparison() && self.compared() {
+            return Err(self.expected(token, values));
+        }
+        let left = self.reduce(op.bp(), cur)?;
+        self.ops.try_push(Pending { op, left })?;
+        self.advance(values, meter)
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     #[inline(never)]
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
@@ -1791,38 +1813,6 @@ impl<'a> Parser<'a> {
                 Tok::Then | Tok::Elif | Tok::Else | Tok::End => {
                     (cur, left, pipe, acc) = self.conditional(token, (cur, left, pipe, acc), values, meter)?;
                 }
-                // A lone `!` or `&` is an invalid operator (§5.7). Read
-                // what follows so the diagnostic points where the reference points, then refuse it.
-                Tok::Op => {
-                    self.advance(values, meter)?;
-                    if !self.cur.kind.starts_term() {
-                        return Err(self.error(self.cur, values));
-                    }
-                    return Err(self.error(token, values));
-                }
-                // A binary operator after a complete term (§5.3): a looser one waits above a tighter
-                // one, and `-` here subtracts where a term slot would negate.
-                // A key is a bare name or one group: an operator or a pipe after it closes no entry (§5.4).
-                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Eq | Tok::Ne
-                | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt | Tok::And | Tok::Or
-                    if self.key_state() =>
-                {
-                    let bare = self.top().is_some_and(|f| f.base != NONE);
-                    return Err(if bare { self.expected(token, values) } else { self.expected_colon(token, values) });
-                }
-                Tok::Plus | Tok::Neg | Tok::Star | Tok::Slash | Tok::Percent | Tok::Eq | Tok::Ne | Tok::Lt
-                | Tok::Le | Tok::Gt | Tok::Ge | Tok::Alt | Tok::And | Tok::Or => {
-                    let Some(op) = Self::op_of(token.kind) else { return Err(self.error(token, values)) };
-                    // One comparison per level: the reference reports the second one where the level
-                    // wants its own closer (§5.3, case 16b).
-                    if op.comparison() && self.compared() {
-                        return Err(self.expected(token, values));
-                    }
-                    let left = self.reduce(op.bp(), cur)?;
-                    self.ops.try_push(Pending { op, left })?;
-                    cur = NONE;
-                    self.advance(values, meter)?;
-                }
                 Tok::Eof if self.frames.as_slice().is_empty() => {
                     let cur = self.reduce(0, cur)?;
                     let root = self.fold(pipe, left, cur)?;
@@ -1830,7 +1820,10 @@ impl<'a> Parser<'a> {
                     let entries = core::mem::replace(&mut self.entries, KVec::new_in(values.budget()));
                     return Ok(Some(Program { nodes, entries, root }));
                 }
-                _ => return Err(self.expected(token, values)),
+                _ => {
+                    self.operator(token, cur, values, meter)?;
+                    cur = NONE;
+                }
             }
         }
     }
