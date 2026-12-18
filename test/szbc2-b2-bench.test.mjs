@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { repoRoot, scratch } from "./helpers.mjs";
-import { probeEngine, verifyEngines } from "../bench/run.mjs";
+import { loadJudges, measureRequired, probeEngine, renderMarkdown, verifyEngines } from "../bench/run.mjs";
 import { ADDITIONAL, CAPS, REQUIRED, baselineProposal, judgeRequired, m4Program, measureAdditional, runAttempts } from "../bench/b2.mjs";
-import { test } from "node:test";
 import { Bash } from "../dist/js/index.js";
 import { fixture10k, M4, prepareM4 } from "../bench/m4.mjs";
 
@@ -138,4 +138,30 @@ test("void retries stop at the first valid table or after three retries without 
   const recovered = runAttempts(n => ({ rows: n === 1 ? bad : rows }));
   assert.equal(recovered.attempt, 2);
   assert.equal(recovered.decision.verdict, "pass");
+});
+
+test("base judges combine the pinned methods and B2 in one summary with independent caps", async () => {
+  const judges = await loadJudges(repoRoot);
+  const entries = ["ours", "base", "ref"].map(name => [name, JSON.stringify(name)]);
+  const data = readings();
+  const { rows, decision, attempt } = measureRequired(entries, judges, repoRoot, program => {
+    if (program.includes('kind: "empty"')) return '{"kind":"empty","rss":1000000}';
+    const name = /import\("([^"]+)"\)/.exec(program)[1];
+    if (program.includes("tCold")) return JSON.stringify({ tCold: data.M1[name] });
+    if (program.includes('kind: "full"')) return JSON.stringify({ kind: "full", rss: Math.round(data.M5[name]) + 1e6 });
+    const warm = /prepareM4\(Bash, "(\w+)"\)/.exec(program)?.[1] ?? /M3b[FW]/.exec(program)?.[0];
+    if (warm) return JSON.stringify({ samples: Array(1000).fill(data[warm][name]), elapsed: 2000 });
+    const id = program.includes("m1c-probe") ? "M1c" : program.includes("echo hi") ? "M3a" : "M2";
+    return JSON.stringify(Array(id === "M1c" ? 300 : 1000).fill(data[id][name]));
+  });
+  assert.equal(attempt, 1);
+  assert.equal(decision.verdict, "pass");
+  const md = renderMarkdown({ required: REQUIRED, metrics: rows, decision, attempt, verdict: decision.verdict,
+    names: {}, sizes: {}, ownerNotices: [] }, { METRICS: judges.b2.CAPS });
+  for (const id of REQUIRED) {
+    assert.ok(md.includes(`| ${id} |`));
+    assert.equal(rows[id].baseP95, data[id].base);
+  }
+  assert.deepEqual(Object.keys(M4).map(id => [CAPS[id].ratioCap, CAPS[id].absolute]),
+    [[0.18, 2], [0.11, 8], [0.13, 8], [0.43, 4]]);
 });

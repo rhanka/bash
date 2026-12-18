@@ -2,7 +2,7 @@
 import { B1_METRICS, measureBatch, runB1Probes, sampleWarm } from "./b1.mjs";
 import { M4 } from "./m4.mjs";
 import { decideSpeed } from "./speed-gate.mjs";
-import { METRICS, OPEN_BREACH_CEILING, assertOracle, WARMUP_CALLS, WARM_CALLS, WARM_MS } from "./workloads.mjs";
+import { METRICS, OPEN_BREACH_CEILING, RECORDED, assertOracle, WARMUP_CALLS, WARM_CALLS, WARM_MS } from "./workloads.mjs";
 
 export function m4Program(url, id) {
   if (!Object.hasOwn(M4, id)) throw new Error("unknown M4 workload");
@@ -35,7 +35,12 @@ export const ADDITIONAL = Object.freeze({
 export const REQUIRED = Object.freeze([
   "M1", "M2", "M3a", "M3bF", "M3bW", "M4_grep", "M4_sed", "M4_awk", "M4_sort", "M5", "M1c",
 ]);
-export const CAPS = Object.freeze({ ...METRICS, ...ADDITIONAL, M2_fam2: {} });
+// B3 freezes the proposed entries alongside the existing runner values.
+export const CAPS = Object.freeze({
+  ...METRICS, M2_fam2: {},
+  ...Object.fromEntries(Object.entries(ADDITIONAL).map(([id, cap]) =>
+    [id, { ...cap, recorded: RECORDED[id] ?? cap.recorded }])),
+});
 
 export function judgeRequired(rows, caps = CAPS, ceilings = OPEN_BREACH_CEILING) {
   for (const id of REQUIRED) {
