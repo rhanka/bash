@@ -1,0 +1,119 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/20j-signed-calls",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-error(1)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-error()]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '0 + -error(1)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-error(\"x\")]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-error(1,2)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[0 + -error(.)]'",
+      "stdin": "0"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-empty(1)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-empty()]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-nosuchfn(1)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-nosuchfn()]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1 + -nosuchfn(2)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[--error(-2)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-empty(error(1)), 7]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try (-error(2)) catch . + 1'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-nosuchfn(1)?]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-not(.)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-error(1)(2)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-error()(2)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-(empty)(1)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[nosuchfn()()]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-error(1,)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[-error (1)]'",
+      "stdin": "null"
+    }
+  ],
+  "title": "A sign applies after a call takes its argument list"
+}

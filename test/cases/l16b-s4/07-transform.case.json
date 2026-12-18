@@ -1,0 +1,1 @@
+{"id":"l16b-s4/07-transform","title":"07 transform","env":{"TZ":"UTC"},"engine":{"network":{"allowedUrlPrefixes":[{"url":"http://127.0.0.1:47301/v1","transform":[{"headers":{"X-Demo":"fixed"}}]}]}},"steps":[{"replaceEnv":true,"script":"curl -H 'X-Demo: user' http://127.0.0.1:47301/v1/echo"}]}
