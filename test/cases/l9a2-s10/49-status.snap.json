@@ -1,0 +1,478 @@
+{
+  "case": "l9a2-s10/49-status",
+  "caseHash": "4c71c4b11cc6055dca39551ea045b42de8939a89fbc3154ab5b0e8c0741ecd4a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/work/a": null,
+    "/work/b": null,
+    "/work/c": null
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 1,
+      "stderr": "find: cannot delete 'a': ENOENT: no such file or directory, rm '/work/a'\n",
+      "stdout": "\u0000ÿ\u0001"
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 1,
+      "stderr": "find: cannot delete 'b': ENOENT: no such file or directory, rm '/work/b'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "3",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 3,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 1,
+      "stderr": "find: cannot delete 'dir': ENOTEMPTY: directory not empty, rm '/work/dir'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 1,
+      "stderr": "find: cannot delete 'dir': ENOTEMPTY: directory not empty, rm '/work/dir'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 5,
+      "stderr": "find: cannot delete 'dir': ENOTEMPTY: directory not empty, rm '/work/dir'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 1,
+      "stderr": "find: cannot delete 'dir': ENOTEMPTY: directory not empty, rm '/work/dir'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "3",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 3,
+      "stderr": "find: cannot delete 'dir': ENOTEMPTY: directory not empty, rm '/work/dir'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 1,
+      "stderr": "find: cannot delete 'dir': ENOTEMPTY: directory not empty, rm '/work/dir'\n",
+      "stdout": ""
+    }
+  ],
+  "trace": [
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 4
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "b",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "c",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 2,
+        "evalTimeMs": null,
+        "nodeCount": 2,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "dir",
+        "resultsFound": 3
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 2,
+        "evalTimeMs": null,
+        "nodeCount": 2,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "dir",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 2,
+        "evalTimeMs": null,
+        "nodeCount": 2,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "dir",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 2,
+        "evalTimeMs": null,
+        "nodeCount": 2,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "dir",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 2,
+        "evalTimeMs": null,
+        "nodeCount": 2,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "dir",
+        "resultsFound": 3
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 1,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "dir",
+        "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 2,
+        "evalTimeMs": null,
+        "nodeCount": 2,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "dir",
+        "resultsFound": 4
+      },
+      "name": "searchPath"
+    }
+  ]
+}

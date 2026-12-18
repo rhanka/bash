@@ -2316,9 +2316,8 @@ impl Find {
         if code == Code::NoSpace {
             return Err(fs_err::fail_of(code));
         }
-        if self.status == 0 {
-            self.status = 1;
-        }
+        // The last failure wins, including a delete after a synchronous child.
+        self.status = 1;
         let Some(display) = self.pending.as_ref() else {
             return Ok(());
         };

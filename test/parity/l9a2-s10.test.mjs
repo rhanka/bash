@@ -127,10 +127,10 @@ test("49 explicit paths return to find without tracing and keep stdin empty", as
   }
 });
 
-test("49 live deletes preserve earlier child failure and byte streams", async () => {
-  const b = new Bash({ cwd: "/w", files: { "/w/a": new Uint8Array([0, 255, 1]) } });
+test("49 at fuel one a failed delete supersedes the child status and preserves bytes", async () => {
+  const { shell: b } = probe({ cwd: "/w", files: { "/w/a": new Uint8Array([0, 255, 1]) } });
   const r = await b.exec("find a -exec cat {} \\; -exec rm {} \\; -exec sh -c 'exit 7' \\; -delete");
-  assert.equal(r.exitCode, 7);
+  assert.equal(r.exitCode, 1);
   assert.deepEqual([...Buffer.from(r.stdout, "latin1")], [0, 255, 1]);
   assert.match(r.stderr, /^find: cannot delete 'a': ENOENT/);
   assert.equal(await b.fs.exists("/w/a"), false);
