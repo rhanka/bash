@@ -1,6 +1,6 @@
 //! Invocation state for the jq command. File operands are argv indices until their read phase.
 use super::jq_core::{ArrayId, Caps, Eval, JsonMode, Meter, Next, ObjectId, QueryFail,
-    Reader, Style, TextId, Value, Values, Writer, query::Program};
+    Reader, Style, TextId, Value, Values, Writer, query::{Node, Program, NONE}};
 use crate::cmd::{support::{self, utf8}, CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::Code;
@@ -14,7 +14,7 @@ impl From<Fail> for QueryFail {
 type Step = Result<Option<CmdPoll>, QueryFail>;
 
 #[derive(Clone, Copy)]
-enum Phase { Scan, Acquire, Copy, Decode, Compile, Environment, Evaluate, Render, Flush }
+enum Phase { Scan, Acquire, Copy, Decode, Compile, Bind, Environment, Evaluate, Render, Flush }
 
 struct Job {
     phase: Phase,
@@ -46,6 +46,7 @@ struct Job {
     reader: Option<Reader>,
     array: Option<ArrayId>,
     program: Option<Program>,
+    cursor: u64,
     values: Values,
     meter: Meter,
     eval: Eval,
@@ -69,7 +70,7 @@ pub(super) fn start(ctx: &mut CmdCtx<'_>, argv: KVec<KBytes>) -> Result<CmdPoll,
         bindings: KVec::new_in(b), files: KVec::new_in(b), binding: true, index: 0,
         read: None, aggregate: 0, sources: KVec::new_in(b), offset: 0,
         buffer: KBytes::new_in(b), scan: utf8::Utf8Scan::new(), line: KBytes::new_in(b),
-        reader: None, array: None, program: None, values,
+        reader: None, array: None, program: None, cursor: 0, values,
         meter: Meter::new(Caps::of_limits(ctx.limits()), b), eval: Eval::new(b),
         results: KVec::new_in(b), result: 0, count: 0, writer: Writer::new(style, b),
         output: KChunks::new_in(b), written: 0,
@@ -401,5 +402,110 @@ impl Job {
             self.result += 1;
         }
         Ok(None)
+    }
+}
+
+impl Job {
+    #[inline(never)]
+    fn compile(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
+        let filter = self.filter.and_then(|i| self.argv.get(i)).map_or(&b"."[..], |a| a.as_slice());
+        ctx.charge_work((filter.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
+        self.meter.string(utf8::utf16_len(filter))?;
+        let program = super::jq_core::parse(filter, &mut self.values, &mut self.meter)?;
+        self.writer = Writer::new(self.style, self.values.budget());
+        if !self.null && self.slurp && !self.raw { self.array = Some(self.values.try_array()?); }
+        self.program = Some(program);
+        self.phase = Phase::Bind;
+        Ok(None)
+    }
+
+    // A lexical binding for each CLI variable lets ordinary patterns shadow its value.
+    fn bind(&mut self) -> Step {
+        let Some(p) = self.program.as_mut() else { return Err(MemError::Overflow.into()); };
+        let v = &mut self.values;
+        if let Some((key, next)) = v.next_key(self.named, self.cursor) {
+            self.cursor = next;
+            self.buffer.clear();
+            self.buffer.try_push(b'$')?;
+            self.buffer.try_extend_from_slice(v.text(key))?;
+            let name = v.try_text(&self.buffer, v.units(key).saturating_add(1) as u32)?;
+            let value = v.object_get(self.named, key).unwrap_or(Value::Null);
+            let source = u32::try_from(p.nodes.len()).map_err(|_| MemError::Overflow)?;
+            p.nodes.try_push(Node::Literal(value))?;
+            p.nodes.try_push(Node::Capture { name, nested: NONE })?;
+            p.nodes.try_push(Node::Bind { source, pattern: source + 1, body: p.root, fold: None })?;
+            p.root = source + 2;
+        } else {
+            let args = v.try_object()?;
+            let positional = v.try_text(b"positional", 10)?;
+            let named = v.try_text(b"named", 5)?;
+            v.try_set(args, positional, Value::Array(self.positional))?;
+            v.try_set(args, named, Value::Object(self.named))?;
+            self.eval.args = Some(args);
+            if p.nodes.iter().any(|n| match n {
+                Node::Variable(id) => v.text(*id) == b"$ENV",
+                Node::Call { name, .. } => v.text(*name) == b"env",
+                _ => false,
+            }) { self.eval.env = Some(v.try_object()?); }
+            self.phase = Phase::Environment;
+        }
+        Ok(None)
+    }
+
+    fn environment(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
+        if let Some(obj) = self.eval.env {
+            if let Some((name, value)) = ctx.env().entry(self.index) {
+                let id = text(&mut self.values, &mut self.meter, &value.value)?;
+                put(&mut self.values, &mut self.meter, obj, name.bytes(), Value::Text(id))?;
+                self.index += 1;
+                return Ok(None);
+            }
+        }
+        self.index = 0;
+        if self.null { self.begin(Value::Null, Phase::Flush); }
+        else { self.phase = Phase::Copy; }
+        Ok(None)
+    }
+
+    fn step(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Step {
+        match self.phase {
+            Phase::Scan => self.option(ctx),
+            Phase::Acquire => self.acquire(ctx, outcome),
+            Phase::Copy => self.copy(ctx),
+            Phase::Decode => self.decode(ctx),
+            Phase::Compile => self.compile(ctx),
+            Phase::Bind => self.bind(),
+            Phase::Environment => self.environment(ctx),
+            Phase::Evaluate => self.evaluate(ctx),
+            Phase::Render => self.render(),
+            Phase::Flush => {
+                if self.written == 0 { support::check_out_len(ctx, "jq", self.output.len())?; }
+                let poll = support::flush_chunks(ctx, &self.output, &mut self.written)?;
+                Ok(Some(match poll {
+                    CmdPoll::Done(_) => CmdPoll::Done(i32::from(self.exit && !self.truthy)),
+                    other => other,
+                }))
+            }
+        }
+    }
+}
+
+impl CmdFrame for Job {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut reply: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if reply.is_none() && ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            match self.step(ctx, reply.take()) {
+                Ok(Some(poll)) => return Ok(poll),
+                Ok(None) => {}
+                Err(QueryFail::Fail(e)) => return Err(e),
+                Err(QueryFail::Parse(msg) | QueryFail::Raise(msg, _)) => {
+                    let unknown = msg.starts_with(b"Unknown function: ");
+                    let head: &[u8] = if unknown { b"jq: error: " } else { b"jq: parse error: " };
+                    support::write_stderr_parts(ctx, &[head, &msg, b"\n"])?;
+                    return Ok(CmdPoll::Done(if unknown { 3 } else { 5 }));
+                }
+            }
+        }
     }
 }
