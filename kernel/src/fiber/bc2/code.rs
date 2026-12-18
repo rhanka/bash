@@ -1,0 +1,118 @@
+//! Checked chunk-local bytecode. Only the emitter owns writable instruction bytes.
+use super::{Budget, Fail, KBytes, KVec, MemError};
+
+pub(super) const LIT: u8 = 1;
+pub(super) const VAR: u8 = 2;
+pub(super) const SET: u8 = 3;
+pub(super) const INVOKE: u8 = 4;
+pub(super) const JUMP: u8 = 5;
+pub(super) const JZ: u8 = 6;
+pub(super) const JNZ: u8 = 7;
+pub(super) const CHILD: u8 = 8;
+pub(super) const REDIRECT: u8 = 9;
+pub(super) const ITER: u8 = 10;
+pub(super) const QUOTED: u8 = 11;
+pub(super) const QVAR: u8 = 12;
+pub(super) const END_WORD: u8 = 13;
+pub(super) const STATUS: u8 = 14;
+pub(super) const RETURN: u8 = 15;
+pub(super) const NOT: u8 = 16;
+
+pub(super) const SHELL: u8 = 0;
+pub(super) const EXIT: u32 = 0;
+pub(super) const CAPTURE: u32 = 1;
+const NONE: u32 = u32::MAX;
+
+#[derive(Clone, Copy)]
+pub(super) struct Entry {
+    pub domain: u8,
+    pub result: u32,
+}
+
+pub(super) const ROOT: Entry = Entry { domain: SHELL, result: EXIT };
+
+pub(super) enum Fault {
+    Invalid,
+    Memory(MemError),
+}
+use Fault::Invalid;
+
+impl From<MemError> for Fault {
+    fn from(error: MemError) -> Self { Self::Memory(error) }
+}
+
+impl From<Fault> for Fail {
+    fn from(error: Fault) -> Self {
+        match error {
+            Fault::Invalid => Fail::Unsupported("invalid shell chunk"),
+            Fault::Memory(e) => Fail::Mem(e),
+        }
+    }
+}
+
+fn arity(op: u8) -> Result<usize, Fault> {
+    match op {
+        END_WORD | NOT => Ok(0),
+        JUMP | JZ | JNZ | RETURN | STATUS => Ok(1),
+        LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER => Ok(2),
+        _ => Err(Invalid),
+    }
+}
+
+pub(super) struct Insn {
+    pub op: u8,
+    pub a: u32,
+    pub b: u32,
+    pub next: u32,
+}
+
+fn read(bytes: &[u8], at: u32) -> Result<u32, Fault> {
+    let word = bytes.get(at as usize..).and_then(|s| s.first_chunk::<4>()).ok_or(Invalid)?;
+    Ok(u32::from_le_bytes(*word))
+}
+
+fn decode(bytes: &[u8], pc: u32) -> Result<Insn, Fault> {
+    let op = *bytes.get(pc as usize).ok_or(Invalid)?;
+    let count = arity(op)?;
+    let next = pc.checked_add(1 + 4 * count as u32).ok_or(Invalid)?;
+    let a = if count > 0 { read(bytes, pc + 1)? } else { 0 };
+    let b = if count > 1 { read(bytes, pc + 5)? } else { 0 };
+    Ok(Insn { op, a, b, next })
+}
+
+pub(super) struct Patch(u32);
+
+struct Mark {
+    pc: u32,
+    depth: u32,
+    link: u32,
+}
+
+pub(super) struct Emitter {
+    bytes: KBytes,
+    marks: KVec<Mark>,
+}
+
+impl Emitter {
+    pub(super) fn new(live: &Budget) -> Self {
+        Self { bytes: KBytes::new_in(live), marks: KVec::new_in(live) }
+    }
+
+    pub(super) fn pc(&self) -> Result<u32, Fault> {
+        u32::try_from(self.bytes.len()).map_err(|_| Invalid)
+    }
+
+    pub(super) fn emit(&mut self, op: u8, args: &[u32]) -> Result<(), Fault> {
+        if args.len() != arity(op)? { return Err(Invalid); }
+        let size = 1 + 4 * args.len();
+        let pc = self.pc()?;
+        if pc.checked_add(size as u32).is_none_or(|end| end == NONE) { return Err(Invalid); }
+        self.bytes.try_reserve(size)?;
+        self.marks.try_push(Mark { pc, depth: NONE, link: NONE })?;
+        self.bytes.try_push(op)?;
+        for arg in args {
+            self.bytes.try_extend_from_slice(&arg.to_le_bytes())?;
+        }
+        Ok(())
+    }
+}

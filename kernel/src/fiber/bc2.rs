@@ -3,6 +3,8 @@
 use super::*;
 use syntax::{Command, WordPart};
 
+mod code;
+
 // One bounded input block until the incremental front end replaces Ast::parse.
 pub(super) const WINDOW: usize = 256;
 
