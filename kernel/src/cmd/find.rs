@@ -165,11 +165,13 @@ fn display_of(raw: &[u8]) -> &[u8] {
     }
 }
 
-/// The child display path of §5.1: the parent display, a slash and the entry name.
+/// A slash-only root already supplies the separator. Keep extra slashes on named roots (§5.1).
 fn child_display(parent: &[u8], name: &[u8], b: &Budget) -> Result<KBytes, Fail> {
     let mut out = KBytes::new_in(b);
     out.try_extend_from_slice(parent)?;
-    out.try_push(b'/')?;
+    if parent.is_empty() || !parent.iter().all(|&c| c == b'/') {
+        out.try_push(b'/')?;
+    }
     out.try_extend_from_slice(name)?;
     Ok(out)
 }
@@ -1887,13 +1889,11 @@ impl Find {
 
     /// `%P`: the display path without the walked root (§5.2); a slash-only root keeps it whole.
     fn rel<'a>(&self, display: &'a [u8]) -> &'a [u8] {
-        if display.len() <= self.root_disp.len() {
-            return b"";
+        match display.get(self.root_disp.len()..) {
+            Some([b'/', relative @ ..]) => relative,
+            Some([_, ..]) => display,
+            _ => b"",
         }
-        if self.root_disp.ends_with(b"/") {
-            return display;
-        }
-        display.get(self.root_disp.len().saturating_add(1)..).unwrap_or(b"")
     }
 
     /// Renders one `-printf` format (§5.2) for the pending entry: the literal runs go out as

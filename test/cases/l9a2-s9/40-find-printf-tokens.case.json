@@ -74,6 +74,15 @@
     },
     {
       "script": "find . -printf '%f\\n' -o -printf '%p\\n'"
+    },
+    {
+      "script": "find sub// sub/// /work//sub// -printf '[%p][%P][%f][%h]\\n'"
+    },
+    {
+      "script": "find / // /// -maxdepth 1 -name work -printf '[%p][%P][%f][%h]\\n'"
+    },
+    {
+      "script": "find '' -printf '[%p][%P]\\n'"
     }
   ]
 }

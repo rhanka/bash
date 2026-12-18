@@ -1,6 +1,6 @@
 {
   "case": "l9a2-s9/40-find-printf-tokens",
-  "caseHash": "8c22fd201d6cebcb853394ceefaa5151197e06cf3d6427cfb4cba1dac77a963f",
+  "caseHash": "175d93f2e4a87ff789dc31b87e46518550ddfeecfa2f12a7933b8739bc6868c4",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -432,6 +432,69 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": ".\na.txt\nln\nsub\nb\ndeep\nc\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[sub/][][sub/][sub]\n[sub//b][b][b][sub/]\n[sub//deep][deep][deep][sub/]\n[sub//deep/c][deep/c][c][sub//deep]\n[sub//][][sub//][sub/]\n[sub///b][b][b][sub//]\n[sub///deep][deep][deep][sub//]\n[sub///deep/c][deep/c][c][sub///deep]\n[/work//sub/][][/work//sub/][/work//sub]\n[/work//sub//b][b][b][/work//sub/]\n[/work//sub//deep][deep][deep][/work//sub/]\n[/work//sub//deep/c][deep/c][c][/work//sub//deep]\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[/work][/work][work][.]\n[/work][/work][work][.]\n[//work][//work][work][/]\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[][]\n[/a.txt][a.txt]\n[/ln][ln]\n[/sub][sub]\n[/sub/b][sub/b]\n[/sub/deep][sub/deep]\n[/sub/deep/c][sub/deep/c]\n"
     }
   ]
 }
