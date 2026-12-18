@@ -20,6 +20,7 @@ and replay the recorded L15b-1 cases with terminal limit checks.
   - Other command rows, generated files, exclusions and divergence records
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `kernel/src/cmd/parts/y_yaml.rs` for the poll split and document boundaries
+  - `kernel/src/cmd/parts/y_emit.rs` for the R6 function size limit
   - `harness/parity/replay.mjs`, `host/core/bytes.js`, `test/bytes-decode.test.mjs`
 - **Exception process**:
   - Record BR15b-EXn with rationale, impact and rollback before applying any exception.
@@ -39,6 +40,9 @@ and replay the recorded L15b-1 cases with terminal limit checks.
   separately to restore the prior decoding and explicit exclusions requirement.
 - BR15b-EX3 — A comment cannot start a document. Restrict slurp collection to
   started documents. Revert the boundary change to restore the extra null entry.
+- BR15b-EX4 — After the jq merge, 22 functions exceed 6,000 bytes. Keep the
+  YAML payload step separate from its caller to meet R6 without changing output
+  or fuel accounting. Remove the inlining attribute to roll back.
 
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Merge Y5 and main and identify paired size baselines.
