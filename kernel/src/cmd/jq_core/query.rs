@@ -1558,6 +1558,56 @@ impl<'a> Parser<'a> {
         Ok((cur, left, pipe, acc))
     }
 
+    #[inline(never)]
+    fn separator(&mut self, token: Token, level: Level, values: &mut Values, meter: &mut Meter)
+        -> Result<Level, QueryFail> {
+        let (mut cur, mut left, mut pipe, mut acc) = level;
+        match token.kind {
+            Tok::As => {
+                let source = self.reduce(0, cur)?;
+                let mut frame = Self::frame(Tok::As, source, NONE, (left, pipe, acc));
+                frame.phase = PATTERN;
+                self.push(frame, meter)?;
+                (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
+            }
+            Tok::Colon if self.key_state() => {
+                let key = self.reduce(0, cur)?;
+                let key = self.fold(pipe, left, key)?;
+                if let Some(frame) = self.frames.as_mut_slice().last_mut() {
+                    frame.base = key;
+                    frame.colon = true;
+                }
+                (cur, left, pipe) = (NONE, NONE, NONE);
+            }
+            // Inside an object, a comma separates entries: an entry value is a pipe chain (§5.4).
+            Tok::Comma if self.top().is_some_and(|f| f.open == Tok::Brace) => {
+                if let Some(frame) = self.top().copied() {
+                    let cur = self.reduce(0, cur)?;
+                    let last = self.complete(frame, (pipe, left, cur), values)?;
+                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                        (slot.base, slot.colon, slot.start) = (NONE, false, last);
+                    }
+                }
+                (cur, left, pipe) = (NONE, NONE, NONE);
+                self.advance_name(values, meter)?;
+                return Ok((cur, left, pipe, acc));
+            }
+            Tok::Comma => {
+                let folded = self.reduce(0, cur)?;
+                left = self.comma(left, folded)?;
+                cur = NONE;
+            }
+            Tok::Pipe => {
+                let folded = self.reduce(0, cur)?;
+                pipe = self.fold(pipe, left, folded)?;
+                (cur, left) = (NONE, NONE);
+            }
+            _ => return Err(self.expected(token, values)),
+        }
+        self.advance(values, meter)?;
+        Ok((cur, left, pipe, acc))
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     #[inline(never)]
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
@@ -1701,47 +1751,8 @@ impl<'a> Parser<'a> {
                 continue;
             }
             match token.kind {
-                Tok::As => {
-                    let source = self.reduce(0, cur)?;
-                    let mut frame = Self::frame(Tok::As, source, NONE, (left, pipe, acc));
-                    frame.phase = PATTERN;
-                    self.push(frame, meter)?;
-                    (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                Tok::Colon if self.key_state() => {
-                    let key = self.reduce(0, cur)?;
-                    let key = self.fold(pipe, left, key)?;
-                    if let Some(frame) = self.frames.as_mut_slice().last_mut() {
-                        frame.base = key;
-                        frame.colon = true;
-                    }
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                // Inside an object, a comma separates entries: an entry value is a pipe chain (§5.4).
-                Tok::Comma if self.top().is_some_and(|f| f.open == Tok::Brace) => {
-                    if let Some(frame) = self.top().copied() {
-                        let cur = self.reduce(0, cur)?;
-                        let last = self.complete(frame, (pipe, left, cur), values)?;
-                        if let Some(slot) = self.frames.as_mut_slice().last_mut() {
-                            (slot.base, slot.colon, slot.start) = (NONE, false, last);
-                        }
-                    }
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance_name(values, meter)?;
-                }
-                Tok::Comma => {
-                    let folded = self.reduce(0, cur)?;
-                    left = self.comma(left, folded)?;
-                    cur = NONE;
-                    self.advance(values, meter)?;
-                }
-                Tok::Pipe => {
-                    let folded = self.reduce(0, cur)?;
-                    pipe = self.fold(pipe, left, folded)?;
-                    (cur, left) = (NONE, NONE);
-                    self.advance(values, meter)?;
+                Tok::As | Tok::Colon | Tok::Comma | Tok::Pipe => {
+                    (cur, left, pipe, acc) = self.separator(token, (cur, left, pipe, acc), values, meter)?;
                 }
                 Tok::Dot => {
                     self.advance_field(values, meter)?;
