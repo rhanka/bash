@@ -10,7 +10,9 @@ start_check() {
   # Wait on a subshell so pipefail covers both the check and the log filter.
   (
     status=0
-    nice -n 19 "$@" 2>&1 | sed -u "s/^/[$name] /" || status=$?
+    # Bound the whole process group, including Cargo and Node workers.
+    timeout --verbose --kill-after=30s 12m nice -n 19 "$@" 2>&1 |
+      sed -u "s/^/[$name] /" || status=$?
     echo "[$name] exit $status"
     if (( status != 0 )); then
       echo "::error::$name failed with exit $status"

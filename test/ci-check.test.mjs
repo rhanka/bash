@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { repoRoot, scratch } from "./helpers.mjs";
@@ -10,6 +10,17 @@ import { repoRoot, scratch } from "./helpers.mjs";
 // all three build checks finish, including when one of them fails.
 async function exercise(fail) {
   const cwd = scratch("ci-driver");
+  if (fail === "timeout") {
+    // Shorten just the hanging child while exercising the real timeout command.
+    writeFileSync(join(cwd, "timeout"), `#!/bin/bash
+      set -eu
+      [[ $1 == --verbose && $2 == --kill-after=30s && $3 == 12m ]]
+      if [[ $* == *"make size-prebuilt" ]]; then
+        set -- "$1" "$2" 1s "\${@:4}"
+      fi
+      exec /usr/bin/timeout "$@"
+    `, { mode: 0o755 });
+  }
   writeFileSync(join(cwd, "nice"), `#!/bin/bash
     set -eu
     [[ $1 == -n && $2 == 19 ]]
@@ -31,6 +42,7 @@ async function exercise(fail) {
     case "$*" in
       "make size-prebuilt")
         touch size.done
+        if [[ $FAIL == timeout ]]; then exec sleep 5; fi
         if [[ $FAIL == yes ]]; then exit 23; fi ;;
       "node tools/check.mjs --gates") touch gates.done ;;
       "node tools/check.mjs --rust")
@@ -60,7 +72,7 @@ async function exercise(fail) {
     }
   });
   const [status] = await once(child, "close");
-  assert.equal(status, fail === "yes" ? 1 : 0, log + errors);
+  assert.equal(status, fail === "no" ? 0 : 1, log + errors);
   assert.equal(log.match(/^\[[\w-]+\] exit \d+$/gm)?.length, 6, log);
   const commands = [...log.matchAll(/^\[([\w-]+)\] ((?:make|node) .+)$/gm)];
   assert.equal(commands.length, 6, log);
@@ -83,4 +95,19 @@ test("parallel checks collect both a nonzero exit and a signal and wait for late
   const log = await exercise("yes");
   assert.match(log, /::error::size-gate failed with exit 23/);
   assert.match(log, /::error::node-2 failed with exit 143/);
+});
+
+test("a check timeout fails the job even when the next batch succeeds", async () => {
+  const log = await exercise("timeout");
+  assert.match(log, /::error::size-gate failed with exit 124/);
+  assert.equal(log.match(/::error::/g)?.length, 1, log);
+});
+
+test("both workflows bound every job", () => {
+  for (const file of ["check.yml", "bench.yml"]) {
+    const yaml = readFileSync(join(repoRoot, ".github/workflows", file), "utf8");
+    const jobs = yaml.split("\njobs:\n")[1].split(/^  [\w-]+:\n/m).slice(1);
+    assert.equal(jobs.length, file === "check.yml" ? 2 : 1);
+    for (const job of jobs) assert.match(job, /^    timeout-minutes: [1-9]\d*$/m);
+  }
 });
