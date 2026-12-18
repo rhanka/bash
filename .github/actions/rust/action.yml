@@ -1,0 +1,22 @@
+name: Rust
+description: Install the pinned WASI toolchain and cache Cargo inputs and job-specific targets.
+inputs:
+  targets:
+    description: Target directories used by this job
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: rustup toolchain install && rustup target add wasm32-wasip2
+    # Include the source digest so an immutable cache can advance after a merge.
+    # Cargo still checks freshness. G3 builds always use empty, separate targets.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          ${{ inputs.targets }}
+        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'kernel/**', 'probe/**', 'wit/**') }}
+        restore-keys: |
+          cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
