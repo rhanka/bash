@@ -1,0 +1,30 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/47e-nextfile-loops",
+  "steps": [
+    {
+      "script": "awk 'function f(){nextfile} {for(i=0;i<3;i++){print i;f();print \"after\"};print \"done\"} {print \"after rule\"} END{print \"END\",i}'",
+      "stdin": "x\ny\n"
+    },
+    {
+      "script": "awk 'function f(){nextfile} {a[1]=1;a[2]=2;for(k in a){print k;f();print \"after\"};print \"done\"} {print \"after rule\"} END{print \"END\",i}'",
+      "stdin": "x\ny\n"
+    },
+    {
+      "script": "awk 'function f(){nextfile} {i=0;while(i<3){i++;print i;f()};print \"done\"} {print \"after rule\"} END{print \"END\",i}'",
+      "stdin": "x\ny\n"
+    },
+    {
+      "script": "awk 'function f(){nextfile} {for(i=0;i<3;i++){print i;nextfile;print \"after\"};print \"done\"} {print \"after rule\"} END{print \"END\",i}'",
+      "stdin": "x\ny\n"
+    },
+    {
+      "script": "awk 'function f(){nextfile} function g(){for(i=0;i<2;i++)x=i;return 5} BEGIN{print f()+g();print \"done\"} END{print x,i}'"
+    }
+  ],
+  "title": "Pending nextfile stops statements and later rules while a loop can still advance"
+}

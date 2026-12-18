@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6-fix/01-reserved-dispatch",
+  "steps": [
+    {
+      "script": "awk 'function substr(s, i) { return \"mine\" } BEGIN { print \"[\" substr(\"abc\", 1, 0) \"]\" }' "
+    },
+    {
+      "script": "awk 'function sprintf(fm, v) { return \"mine\" } BEGIN { print \"[\" sprintf(\"%s\", \"\") \"]\" }' "
+    },
+    {
+      "script": "awk 'function tolower(x) { return \"mine\" } BEGIN { print \"[\" tolower(\"\") \"]\" }' "
+    },
+    {
+      "script": "awk 'function length() { return \"mine\" } BEGIN { length = \"v\"; print \"[\" length \"]\" }' "
+    }
+  ],
+  "title": "reserved library names dispatch ahead of user definitions, bare length stays a variable"
+}

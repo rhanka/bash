@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/44-definitions-and-locals",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print f(2) } function f(x) { return x * 3 }' "
+    },
+    {
+      "script": "awk 'BEGIN { print g(1) } function g() { return \"first\" } function g() { return \"last\" }' "
+    },
+    {
+      "script": "awk 'function f(a, b) { a = 9; b = a + 1; return b } BEGIN { x = 1; print f(x), x }' "
+    },
+    {
+      "script": "awk 'function f(x) { if (x) return; return \"tail\" } BEGIN { print \"[\" f(1) \"]\", \"[\" f(0) \"]\" }' "
+    },
+    {
+      "script": "awk 'function f(x) { x + 1 } BEGIN { print \"[\" f(5) \"]\" }' "
+    },
+    {
+      "script": "awk 'function f(a, b, c) { c = 3; return a + c } BEGIN { print f(1), \"[\" b \"]\" }' "
+    }
+  ],
+  "title": "forward and duplicate definitions, scalar copy, locals, returns"
+}

@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/a": " a  02\tZ\nb:3\n"
+  },
+  "id": "l14a-s6/31c-writes-survive-open-failure",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"begin\" > \"w1\" } { print }' a missing"
+    },
+    {
+      "script": "awk 'BEGIN { print \"gone\" } { print \"rec\" > \"w2\" } END { print \"end\" > \"w2\" }' a missing"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b3\" > \"w3\"; exit } { print }' a"
+    }
+  ],
+  "title": "BEGIN and record writes flushed when a later operand fails to open"
+}

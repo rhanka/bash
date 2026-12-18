@@ -9,7 +9,7 @@ use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, F
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
 use crate::limits::{I_INPUT_BYTES, I_STRING_LENGTH};
-use crate::mem::{Budget, KBytes, KChunks, KVec};
+use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
 use ::core::mem::{replace, ManuallyDrop};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "awk", kind: CommandKind::Standard, flags: &["-F", "-v"], start }];
@@ -44,7 +44,7 @@ impl CmdFrame for Frame {
         match res {
             Ok(ref p) if !matches!(p, CmdPoll::Done(_)) => res,
             _ => {
-                if let Err(Fail::RawLimit { .. } | Fail::Work) = &res {
+                if matches!(&res, Err(Fail::RawLimit { .. } | Fail::Work)) && !self.err_sent {
                     let o = &*self.owned;
                     if !o.st.out.is_empty() {
                         if !ctx.fiber.out_len_ok(o.st.out.len() as u64) { self.release_all(); return Err(Fail::Output); }
@@ -108,6 +108,16 @@ fn parse_cli(
 impl Runner for CmdCtx<'_> {
     fn work(&mut self, u: u64) -> Result<(), Fail> { self.charge_work(u) }
     fn cov(&mut self, f: &str) -> Result<(), Fail> { self.hit_coverage(f) }
+    fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+        let p = self.vfs().resolve(self.cwd(), path).map_err(|_| Fail::Mem(MemError::Ceiling))?;
+        out.clear();
+        out.try_extend_from_slice(&p).map_err(Fail::Mem)
+    }
+    fn write(&mut self, path: &[u8], data: &[u8], append: bool) -> Result<Option<VfsAccess>, Fail> {
+        let mut access = VfsAccess::write_all(self, path, data, append, true, None, None)?;
+        access.mode = super::AccessMode::Redirect;
+        Ok(Some(access))
+    }
     fn poll_yield(&mut self) -> bool { CmdCtx::should_yield(self) }
 }
 
@@ -201,7 +211,14 @@ impl Frame {
                         Ok(None)
                     }
                     Err(Code::TooLarge) => Err(self.input_limit(&ctx.live_budget())),
-                    Err(_) => { o.st.out.clear(); Ok(Some(err_done(ctx, &[b"awk: ", o.args[self.op_ix].as_slice(), b": No such file or directory\n"])?)) }
+                    Err(_) => {
+                        // Earlier writes have completed. Discard only the staged stdout.
+                        let parts = [b"awk: ".as_slice(), o.args[self.op_ix].as_slice(), b": No such file or directory\n"];
+                        o.st.out.clear(); o.st.err_msg.clear();
+                        for s in parts { o.st.err_msg.try_extend_from_slice(s).map_err(Fail::Mem)?; }
+                        self.code = 1; self.phase = Phase::Flush;
+                        Ok(None)
+                    }
                     _ => Ok(Some(CmdPoll::Done(1))),
                 }
             }
@@ -266,10 +283,21 @@ impl Frame {
     fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         let (b, cov_on) = (ctx.live_budget().clone(), ctx.coverage_enabled());
         loop {
+            // Complete the redirect before another instruction or host yield.
+            // A cancellation can discard this frame without another resume.
+            if let Some(write) = self.owned.st.write.as_mut() {
+                match write.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(p) => return Ok(p),
+                    VfsPoll::Ready(_) => self.owned.st.write = None,
+                }
+            }
             match self.phase {
                 Phase::Begin => {
                     let o = &mut *self.owned;
-                    if matches!(o.st.run_blocks(&o.prog, o.prog.begins.as_slice(), ctx, cov_on)?, RunOut::Yield) { return Ok(CmdPoll::Yield); }
+                    if matches!(o.st.run_blocks(&o.prog, o.prog.begins.as_slice(), ctx, cov_on)?, RunOut::Yield) {
+                        if o.st.write.is_some() { continue; }
+                        return Ok(CmdPoll::Yield);
+                    }
                     if o.st.err_code != 0 { self.code = o.st.err_code; self.phase = Phase::Flush; }
                     else if o.st.exiting {
                         self.code = o.st.exit_code;
@@ -283,11 +311,16 @@ impl Frame {
                         self.rem_input -= cur.len(); strip_bom(&mut cur); o.cur_src = cur; self.phase = Phase::Records;
                     }
                 }
-                Phase::Open => if let Some(p) = self.open_step(ctx, outcome.take())? { return Ok(p); },
-                Phase::Records => if !self.records_step(ctx)? { return Ok(CmdPoll::Yield); },
+                Phase::Open => {
+                    if let Some(p) = self.open_step(ctx, outcome.take())? { return Ok(p); }
+                }
+                Phase::Records => if !self.records_step(ctx)? && self.owned.st.write.is_none() { return Ok(CmdPoll::Yield); },
                 Phase::End => {
                     let o = &mut *self.owned;
-                    if matches!(o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), ctx, cov_on)?, RunOut::Yield) { return Ok(CmdPoll::Yield); }
+                    if matches!(o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), ctx, cov_on)?, RunOut::Yield) {
+                        if o.st.write.is_some() { continue; }
+                        return Ok(CmdPoll::Yield);
+                    }
                     self.code = if o.st.err_code != 0 { o.st.err_code } else { o.st.exit_code };
                     self.phase = Phase::Flush;
                 }

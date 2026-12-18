@@ -1,0 +1,20 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/51a-ofmt-after-output",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { OFMT = \"%5.1f\"; print 3.14159; print 2.5 }' "
+    },
+    {
+      "script": "awk 'BEGIN { print 1.5; OFMT = \"%.2f\"; print 3.14159 }' "
+    },
+    {
+      "script": "awk 'BEGIN { OFMT = \"%d\"; print 2.7, 3.2 }' "
+    }
+  ],
+  "title": "OFMT applied to the values printed after earlier output"
+}
