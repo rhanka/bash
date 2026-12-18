@@ -4743,3 +4743,46 @@ mod l3_vm_tests {
         assert_eq!(err, "bash: ]]: command not found\n");
     }
 }
+
+// The candidate parks PATH lookups on its own call. Reuse the same resolution
+// cache and command services without pushing a legacy execution frame.
+#[cfg(feature = "bc2")]
+impl Fiber {
+    pub(super) fn bc_lookup(
+        &mut self,
+        name: &[u8],
+        args: &mut KVec<KBytes>,
+        search: &mut PathSearch,
+    ) -> Result<Option<Flow>, Fail> {
+        if let Some(cached) = self.vm.nested_cache.take() {
+            search.resolve_cache = Some(cached);
+        }
+        let target = match self.nested_lookup(name, search)? {
+            NLook::OutOfFuel => return Ok(None),
+            NLook::Suspend(path) => {
+                let flow = self.emit_resolve(path)?;
+                self.vm.nested_resolve = flow.is_some();
+                return Ok(flow);
+            }
+            NLook::Missing => {
+                self.command_error(name, b"command not found", 127)?;
+                return Ok(Some(Flow::Next));
+            }
+            NLook::Failed => return Ok(Some(Flow::Next)),
+            NLook::Run(Dispatch::Script) => return Ok(Some(Flow::Exit)),
+            NLook::Run(command) => command,
+        };
+        let argv = core::mem::replace(args, KVec::new_in(&self.live));
+        self.invoke_resolved(false, target, name, argv, None).map(Some)
+    }
+
+    pub(super) fn bc_command_hit(&mut self, name: &[u8]) -> Result<(), Fail> {
+        self.hit("bash:cmd:SimpleCommand")?;
+        if self.shell.coverage {
+            if let Some(id) = builtins::lookup(name) {
+                self.hit_coverage_id(builtins::cov_id(id))?;
+            }
+        }
+        Ok(())
+    }
+}

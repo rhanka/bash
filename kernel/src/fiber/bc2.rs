@@ -4,6 +4,7 @@ use super::*;
 use syntax::{Command, WordPart};
 
 mod code;
+mod dispatch;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
 // One bounded input block until the incremental front end replaces Ast::parse.
@@ -11,6 +12,7 @@ pub(super) const WINDOW: usize = 256;
 
 pub(super) struct Machine {
     next: usize,
+    run: dispatch::Run,
     end: u64,
     fs_len: usize,
     writing: Option<Emitter>,
@@ -20,7 +22,7 @@ pub(super) struct Machine {
 
 impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
-        Self { end: 0, fs_len: 0, next: 0, writing: Some(Emitter::new(live)), checking: None, chunk: None }
+        Self { run: dispatch::Run::new(live), end: 0, fs_len: 0, next: 0, writing: Some(Emitter::new(live)), checking: None, chunk: None }
     }
 }
 
