@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { M3B, m3bProgram, EMPTY_RSS_PROGRAM, m5Program, measureRss } from "./b1.mjs";
+import { M3B, m3bProgram, EMPTY_RSS_PROGRAM, m5Program, measureRss, runB1Probes, B1_METRICS } from "./b1.mjs";
 
 function engine(code) {
   const source = `export class Bash { async exec(script) { ${code} } }`;
@@ -114,4 +114,62 @@ test("M5 rejects missing, swapped or invalid controls and non-positive deltas", 
     assert.throws(() => measureRss(entries, run), /M5 (invalid empty RSS|non-positive .* RSS delta)/);
   }
   assert.throws(() => measureRss(entries, () => '{"kind":"empty","rss":1}'), /invalid .* RSS/);
+});
+
+const staged = { oursUrl: '"ours"', baseUrl: '"base"', refUrl: '"ref"', prRoot: "workspace" };
+
+function fakeProbe(warm) {
+  return runB1Probes({ ...staged, run(program, flags, cwd) {
+    assert.equal(cwd, "workspace");
+    const name = label(program);
+    if (flags.length === 0) {
+      return JSON.stringify({ kind: name === "empty" ? "empty" : "full",
+        rss: { empty: 40, ours: 45, base: 42, ref: 60 }[name] * 1e6 });
+    }
+    assert.deepEqual(flags, ["--expose-gc"]);
+    return JSON.stringify(warm(name, program.includes("for i in") ? "F" : "W"));
+  } });
+}
+
+test("B1 rotates engines, divides by each actual reference median and leaves the gate alone", async () => {
+  const order = [];
+  const result = fakeProbe((name, form) => {
+    order.push(form + name);
+    const ms = { ours: 2, base: 3, ref: form === "F" ? 8 : 10 }[name];
+    const samples = Array(1000).fill(ms);
+    if (name === "base") samples.fill(5, 900);
+    return { samples, elapsed: 12000 };
+  });
+  const rotation = ["ours", "base", "ref", "base", "ref", "ours", "ref", "ours", "base"];
+  assert.deepEqual(order, ["F", "W"].flatMap(form => rotation.map(name => form + name)));
+  assert.equal(result.kind, "info");
+  assert.equal("verdict" in result, false);
+  assert.deepEqual(result.rows, {
+    M3bF: { ours: 2, base: 3, baseP95: 5, ref: 8, ratio: 0.25 },
+    M3bW: { ours: 2, base: 3, baseP95: 5, ref: 10, ratio: 0.2 },
+    M5: { ours: 5e6, base: 2e6, baseP95: 2e6, ref: 20e6, ratio: 0.25 },
+  });
+  const { METRICS } = await import("./workloads.mjs");
+  for (const name of Object.keys(result.rows)) {
+    assert.equal(name in METRICS, false);
+    assert.equal(B1_METRICS[name].recorded, null);
+  }
+});
+
+test("missing engines and incomplete or invalid batches cannot yield ratios", () => {
+  for (const refUrl of [null, staged.oursUrl]) {
+    assert.throws(() => runB1Probes({ ...staged, refUrl }), /distinct staged/);
+  }
+  const ok = { samples: Array(1000).fill(1), elapsed: 2000 };
+  for (const bad of [null, {}, { ...ok, samples: [] }, { ...ok, samples: ok.samples.slice(1) },
+    { ...ok, elapsed: 1999 }, { ...ok, elapsed: null }, { ...ok, samples: "1".repeat(1000) }]) {
+    assert.throws(() => fakeProbe(() => bad), /invalid M3bF batch/);
+  }
+  for (const x of [0, -1, Infinity, NaN, "1", null]) {
+    assert.throws(() => fakeProbe(name => name === "ref" ? { ...ok, samples: Array(1000).fill(x) } : ok),
+      /invalid M3bF batch for ref/);
+  }
+  assert.throws(() => fakeProbe(() => ({ ...ok, samples: ok.samples.with(999, 0) })), /invalid M3bF/);
+  assert.throws(() => fakeProbe(name => name === "ref"
+    ? { ...ok, samples: Array(1000).fill(Number.MIN_VALUE) } : ok), /invalid B1 ratio/);
 });

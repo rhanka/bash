@@ -1,6 +1,7 @@
 // SZ-BC2 §4.2. Opt-in probes only. B2 owns CI wiring and runner records.
 import { assertOracle, M1_EXPECT, M1_SOURCE, WARMUP_CALLS, WARM_CALLS, WARM_MS } from "./workloads.mjs";
-import { median } from "./speed-gate.mjs";
+import { median, p95 } from "./speed-gate.mjs";
+import { runChild } from "./run.mjs";
 
 export const M3B = Object.freeze({
   F: `for i in ${Array.from({ length: 1000 }, (_, i) => i + 1).join(" ")}; do true; done`,
@@ -92,4 +93,55 @@ export function measureRss(entries, run, workspace) {
     seeds.push({ seed, empty, full, delta });
   }
   return seeds;
+}
+
+// Separate from METRICS until the runner records have been frozen.
+const loopCap = Object.freeze({ ratioCap: 0.20, absolute: 1.5, floor: "ms", recorded: null });
+export const B1_METRICS = Object.freeze({
+  M3bF: loopCap,
+  M3bW: loopCap,
+  M5: { ratioCap: 0.28, absolute: 10_000_000, floor: "mem", recorded: null },
+});
+
+function positive(x) {
+  return Number.isFinite(x) && x > 0;
+}
+
+// One duration per complete exec. The denominator is the same form's
+// reference median, never the iteration count or a recorded runner value.
+function row({ ours, base, ref }) {
+  const values = { ours: median(ours), base: median(base), baseP95: p95(base), ref: median(ref) };
+  if (!Object.values(values).every(positive)) throw new Error("invalid B1 median or base p95");
+  const ratio = values.ours / values.ref;
+  if (!positive(ratio)) throw new Error("invalid B1 ratio");
+  return { ...values, ratio };
+}
+
+function measureLoop(entries, form, run, workspace) {
+  const pooled = Object.fromEntries(entries.map(([name]) => [name, []]));
+  for (let round = 0; round < entries.length; round++) {
+    for (const [name, url] of entries.slice(round).concat(entries.slice(0, round))) {
+      const batch = JSON.parse(run(m3bProgram(url, form), ["--expose-gc"], workspace));
+      if (!Array.isArray(batch?.samples) || batch.samples.length < WARM_CALLS ||
+          !Number.isFinite(batch.elapsed) || batch.elapsed < WARM_MS || !batch.samples.every(positive)) {
+        throw new Error(`invalid M3b${form} batch for ${name} in round ${round + 1}`);
+      }
+      for (const ms of batch.samples) pooled[name].push(ms);
+    }
+  }
+  return row(pooled);
+}
+
+// Opt in with the staged, JSON-quoted URLs used in run.mjs. Invalid probes
+// throw before any partial rows can be reported. No gate or default invocation.
+export function runB1Probes({ oursUrl, baseUrl, refUrl, prRoot, run = runChild }) {
+  const entries = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]];
+  if (entries.some(([, url]) => typeof url !== "string" || !url.trim()) || new Set(entries.map(([, url]) => url)).size !== entries.length) {
+    throw new Error("B1 requires three distinct staged entries");
+  }
+  const rssSeeds = measureRss(entries, run, prRoot);
+  const M5 = row(Object.fromEntries(entries.map(([name]) => [name, rssSeeds.map(s => s.delta[name])])));
+  const M3bF = measureLoop(entries, "F", run, prRoot);
+  const M3bW = measureLoop(entries, "W", run, prRoot);
+  return { kind: "info", rows: { M3bF, M3bW, M5 }, rssSeeds };
 }
