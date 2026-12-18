@@ -1094,6 +1094,18 @@ fn query_division_and_remainder() -> T {
 #[test]
 fn binding_continuations_resume_once() -> T {
     let filter = br#"7 as $k | (label $b | 9 as $k | break $b),([1],{"x":2}) as [$a] ?// {("x"):$a} | $k+$a"#;
+    check_continuations(filter, &[Value::Num(8.0), Value::Num(9.0)])
+}
+
+#[test]
+fn call_and_fold_continuations() -> T {
+    let filter = b"def f(x;y): foreach x as $v (y; .+$v; .); f((1,2,3);4)";
+    check_continuations(filter, &[Value::Num(5.0), Value::Num(7.0), Value::Num(10.0)])?;
+    let filter = b"def f(x): reduce x as $v (0; .+$v); try f((1,error(2))) catch f((.,3))";
+    check_continuations(filter, &[Value::Num(5.0)])
+}
+
+fn check_continuations(filter: &[u8], expected: &[Value]) -> T {
     let budget = budget()?;
     let mut values = Values::new_in(&budget);
     let mut meter = Meter::new(caps(&[]), &budget);
@@ -1120,7 +1132,7 @@ fn binding_continuations_resume_once() -> T {
         if let Some(result) = piece.map_err(|_| bad("pattern eval"))? { break result }
     };
     ok(turns > 20, "yield during evaluation")?;
-    ok(result.as_slice() == [Value::Num(8.0), Value::Num(9.0)], "restore scope across break")?;
+    ok(result.as_slice() == expected, "stream after resume")?;
     let work = (meter.work, meter.tokens, meter.iterations);
     let mut meter = Meter::new(caps(&[]), &budget);
     let program = parse(filter, &mut values, &mut meter).map_err(|_| bad("uninterrupted parse"))?;
@@ -1197,4 +1209,12 @@ fn call_limits() -> T {
     ok(matches!(result, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxCallDepth", .. }))), "call depth")?;
     let set = caps(&[("maxCallDepth", 2048), ("maxQueryDepth", 10000), ("maxJqIterations", 100000)]);
     ok(matches!(query_limited(b"2047", filter, set), Ok(v) if v == b"0\n"), "iterative recursion")
+}
+
+#[test]
+fn recorded_folds() -> T {
+    for case in ["24a-reduce", "24b-foreach", "24c-grammar", "24d-scopes", "24e-empty"] {
+        replay_query(S7, case)?;
+    }
+    Ok(())
 }

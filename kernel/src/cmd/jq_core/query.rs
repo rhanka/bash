@@ -871,6 +871,13 @@ impl<'a> Parser<'a> {
         let Some(frame) = self.top().filter(|frame| frame.open != Tok::Interp) else {
             return self.error(token, values);
         };
+        if frame.open == Tok::Def {
+            return if frame.phase == 3 {
+                self.diagnostic(values, b"Expected ';' after function body", true)
+            } else {
+                self.error(token, values)
+            };
+        }
         if frame.open == Tok::Open && frame.phase == 1 {
             return self.diagnostic(values, b"Expected ')' after computed key", true);
         }

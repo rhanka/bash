@@ -133,6 +133,7 @@ fn truthy(value: Value) -> bool {
 /// The jq kind name a diagnostic spells.
 fn kind(value: Value) -> &'static [u8] {
     match value {
+        Value::Missing => b"undefined",
         Value::Null => b"null",
         Value::Bool(_) => b"boolean",
         Value::Num(_) => b"number",
@@ -879,7 +880,7 @@ impl Eval {
         let mut any = false;
         for at in 0..self.len(0) {
             let Some(value) = self.get(0, at) else { break };
-            if truthy(value) {
+            if value != Value::Missing && truthy(value) {
                 meter.iteration()?;
                 any = true;
                 self.acc(value)?;
@@ -1058,7 +1059,7 @@ impl Eval {
         while let Some((a, b)) = self.pairs.pop() {
             meter.charge(1)?;
             match (comparable(a), comparable(b)) {
-                (Value::Null, Value::Null) => {}
+                (Value::Null, Value::Null) | (Value::Missing, Value::Missing) => {}
                 (Value::Bool(x), Value::Bool(y)) if x == y => {}
                 (Value::Num(x), Value::Num(y)) if x == y => {}
                 (Value::Text(x), Value::Text(y)) => {
@@ -1458,20 +1459,40 @@ impl Eval {
         meter.over(len as u64 + 1, meter.caps.elements, b"query result element", false, "maxQueryElements")
     }
 
-    // Evaluate the source once. Each successful match gets a fresh scope on the original input.
-    fn bind(&mut self, source: u32, pattern: u32, body: u32, meter: &Meter) -> Result<(), QueryFail> {
+    // Normal bindings and folds share the generator, pattern staging and
+    // scope rollback. Only a fold runs the body on a changing accumulator.
+    fn bind(&mut self, source: u32, pattern: u32, body: u32, fold: Option<super::query::Fold>,
+        meter: &Meter) -> Result<(), QueryFail> {
         let (input, at, mark) = (self.current.input, self.current.i, self.current.mark);
+        if fold.is_some() {
+            meter.over(self.last_len() as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+        }
         match self.current.phase {
             0 => {
                 self.current.j = self.locals.len();
                 self.current.mark = self.staged.len();
                 self.spawn(source, input)?;
             }
-            1 => {
-                if at == 0 {
+            1 | 5 => {
+                if self.current.phase == 5 {
+                    self.current.cur = self.last(0).unwrap_or(Value::Missing);
+                    self.cut(1);
+                    self.phase(1);
+                } else if at == 0 {
+                    if let Some(f) = fold {
+                        self.phase(4);
+                        return self.spawn(f.init, input);
+                    }
                     meter.over(self.len(0) as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
                 }
-                let Some(item) = self.get(0, at) else { self.phase(DONE); return Ok(()) };
+                let Some(item) = self.get(0, at) else {
+                    if fold.is_some_and(|f| !f.each) {
+                        self.check_slot(0, meter)?;
+                        self.acc(self.current.cur)?;
+                    }
+                    self.phase(DONE);
+                    return Ok(());
+                };
                 self.current.i = at.saturating_add(1);
                 self.spawn(pattern, item)?;
             }
@@ -1488,8 +1509,21 @@ impl Eval {
                 } else {
                     self.staged.truncate(mark);
                     self.cut(1);
-                    self.spawn(body, input)?;
+                    self.spawn(body, if fold.is_some() { self.current.cur } else { input })?;
                 }
+            }
+            3 if fold.is_some() => {
+                self.current.cur = self.last(0).unwrap_or(Value::Missing);
+                self.cut(1);
+                if let Some(f) = fold.filter(|f| f.each) {
+                    if f.extract != NONE {
+                        return self.spawn(f.extract, self.current.cur);
+                    }
+                    self.check_slot(self.current.acc.len(), meter)?;
+                    self.acc(self.current.cur)?;
+                }
+                self.locals.truncate(self.current.j);
+                self.phase(1);
             }
             _ => {
                 self.locals.truncate(self.current.j);
@@ -1691,7 +1725,7 @@ impl Eval {
                         self.phase(DONE);
                     }
                 }
-                Node::Bind { source, pattern, body, .. } => self.bind(source, pattern, body, meter)?,
+                Node::Bind { source, pattern, body, fold } => self.bind(source, pattern, body, fold, meter)?,
                 Node::Identity => self.emit(input)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
