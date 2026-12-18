@@ -1390,3 +1390,21 @@ fn path_validation_order() -> T {
     let wrong_base = br#"setpath([0];error("first"))"#;
     ok(query_of(b"{}", wrong_base) == Err(b"first".to_vec()), "value before container")
 }
+
+#[test]
+fn path_pipe_inputs() -> T {
+    let src = br#"{"a":[{"i":1},2],"i":0}"#;
+    for filter in ["del(.a[.i].i)", "del(.a | .[.i] | .i)"] {
+        let detail = br#"Cannot index array with string "i""#;
+        ok(query_of(src, filter.as_bytes()) == Err(detail.to_vec()), filter)?;
+    }
+    for (filter, want) in [
+        ("del(.a[0] | .[])", r#"{"a":[{"i":1},2],"i":0}"#),
+        ("del(.a | .[0] | .[])", r#"{"a":[{},2],"i":0}"#),
+        ("del(.a[0].i | .)", r#"{"a":[{"i":1},2],"i":null}"#),
+        ("del(. | .a)", r#"{"i":0}"#),
+    ] {
+        ok(query_of(src, filter.as_bytes()) == Ok((String::from(want) + "\n").into_bytes()), filter)?;
+    }
+    Ok(())
+}

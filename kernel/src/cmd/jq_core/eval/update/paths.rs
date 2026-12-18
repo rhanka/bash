@@ -252,6 +252,8 @@ const CHAIN: u8 = 2;
 const ACCESS: u8 = 3;
 const DYNAMIC: u8 = 4;
 const REBUILD: u8 = 5;
+const PIPE_BASE: u8 = 6;
+const PIPE_KEY: u8 = 7;
 
 impl Eval {
     // A pipe starts a new segment. Within one field/index chain collect
@@ -274,6 +276,15 @@ impl Eval {
                     self.queue_branch(right, meter)?;
                     self.current.j = left as usize;
                 }
+                Some(Node::Identity) if pending > 0 => {
+                    self.current.j = self.current.pending.pop().ok_or(Overflow)? as usize;
+                }
+                Some(Node::Field { base, .. } | Node::Index { base, .. }) if pending > 0 && base != 0 => {
+                    // A chained pipe head reads its full base, but writes
+                    // its terminal key directly into this segment's input.
+                    self.phase(PIPE_BASE - 1);
+                    return self.spawn(base, self.current.cur);
+                }
                 Some(Node::Identity | Node::Iterate { .. }) if pending == 0 => {
                     self.current.cur = match (node(at), self.current.cur) {
                         (Some(Node::Identity), _) => Value::Null,
@@ -288,6 +299,28 @@ impl Eval {
                     self.phase(CHAIN);
                 }
             },
+            PIPE_BASE | PIPE_KEY => {
+                let base = self.get(0, 0).unwrap_or(Value::Null);
+                let key = match node(at) {
+                    Some(Node::Field { name, .. }) => {
+                        self.field_of(values, base, name, meter)?;
+                        Value::Text(name)
+                    }
+                    Some(Node::Index { index, .. }) if self.current.phase == PIPE_BASE =>
+                        return self.spawn(index, base),
+                    Some(Node::Index { .. }) => self.last(0).unwrap_or(Value::Null),
+                    _ => return Err(Overflow.into()),
+                };
+                let child = get(values, base, key);
+                self.cut(0);
+                let source = self.current.cur;
+                if child == Value::Null || !self.descend(key, source, values, meter)? {
+                    return self.emit(input);
+                }
+                self.current.cur = child;
+                self.current.j = self.current.pending.pop().ok_or(Overflow)? as usize;
+                self.phase(SEGMENT);
+            }
             CHAIN => match node(at) {
                 Some(Node::Field { base, .. } | Node::Index { base, .. }) => {
                     self.queue_branch(at as u32, meter)?;
@@ -303,20 +336,20 @@ impl Eval {
                     let id = self.current.pending.pop().ok_or(Overflow)?;
                     match node(id as usize) {
                         Some(Node::Field { name, .. }) => {
-                            if pending > self.current.mark.saturating_add(1) {
+                            if pending > 1 {
                                 self.field_of(values, self.current.cur, name, meter)?;
                             }
                             Value::Text(name)
                         }
-                        Some(Node::Index { index, .. }) => return self.spawn(index, input),
+                        Some(Node::Index { index, .. }) => {
+                            let base = if pending == 1 { input } else { self.current.cur };
+                            return self.spawn(index, base);
+                        }
                         _ => return Err(Overflow.into()),
                     }
                 };
                 let left = self.current.pending.len();
-                if !self.delete_key(key, left == 0, false, values, meter)? {
-                    return self.emit(input);
-                }
-                if left == 0 {
+                if !self.delete_key(key, left == 0, false, values, meter)? || left == 0 {
                     self.phase(REBUILD);
                 } else if left == self.current.mark {
                     self.current.j = self.current.pending.pop().ok_or(Overflow)? as usize;
