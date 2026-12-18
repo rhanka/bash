@@ -8,6 +8,7 @@ use crate::limits::I_INPUT_BYTES;
 use crate::mem::{KBytes, KChunks, KVec, MemError};
 
 impl From<Fail> for QueryFail {
+    #[inline(never)]
     fn from(fail: Fail) -> Self { Self::Fail(fail) }
 }
 

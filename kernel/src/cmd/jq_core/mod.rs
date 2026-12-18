@@ -43,6 +43,7 @@ pub(crate) enum QueryFail {
 }
 
 impl From<MemError> for QueryFail {
+    #[inline(never)]
     fn from(e: MemError) -> Self {
         QueryFail::Fail(Fail::Mem(e))
     }
