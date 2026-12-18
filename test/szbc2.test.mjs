@@ -206,3 +206,38 @@ test("SZ-BC2 native command snapshots agree on both cores at each fuel", async (
     }
   }
 });
+
+if (candidate) test("SZ-BC2 S1b polls native commands with long and short stdin lines", () => {
+  const block = 1 << 20;
+  for (const length of [65536, 16 * block]) for (const line of ["a", "a\n"]) {
+    const input = enc(line.repeat(length / line.length));
+    for (const script of ["cat", "echo hi"]) {
+      const expected = script === "cat" ? input : enc("hi\n");
+      let base;
+      for (const module of [shipped, candidate]) for (const fuel of fuels) {
+        const { fiber } = spawn(module, script, [
+          { name: "maxOutputSize", value: 33554432n },
+          { name: "maxWorkUnits", value: 100000000n },
+        ]);
+        for (let i = 0; i < length; i += block) {
+          fiber.writeStdin(input.subarray(i, i + block), i + block >= length);
+        }
+        let step = fiber.run(fuel);
+        for (let i = 0; i < 100000 && step.tag === "out-of-fuel"; i++) step = fiber.run(fuel);
+        assert.equal(step.tag, "done");
+        assert.equal(step.val.exitCode, 0);
+        base ??= step.val;
+        assert.deepEqual(step.val, base);
+        let offset = 0;
+        for (;;) {
+          const part = fiber.takeStdout(block);
+          if (!part.length) break;
+          assert.deepEqual(part, expected.subarray(offset, offset + part.length));
+          offset += part.length;
+        }
+        assert.equal(offset, expected.length);
+        assert.equal(fiber.takeStderr(block).length, 0);
+      }
+    }
+  }
+});
