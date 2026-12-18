@@ -31,6 +31,7 @@ pub(crate) enum Node {
     /// Two operand streams, one value per pair (§5.3).
     Binary { op: Op, left: u32, right: u32 },
     Call { name: TextId, args: Args },
+    Def { name: TextId, params: Args, body: u32, rest: u32 },
     /// `not`, the negation of the truth of its input: a bare term that takes no argument (§5.4).
     Not,
     Label { name: TextId, body: u32 },
@@ -171,16 +172,17 @@ enum Tok {
     As,
     PatternAlt,
     Semi,
+    Def,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 45] = [
+        const NAMES: [&[u8]; 46] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
-            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"DESTRUCT_ALT", b"SEMICOLON",
+            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"DESTRUCT_ALT", b"SEMICOLON", b"DEF",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -190,7 +192,7 @@ impl Tok {
         matches!(
             self,
             Tok::Dot | Tok::Recurse | Tok::Open | Tok::Bracket | Tok::Brace | Tok::Number | Tok::Text
-                | Tok::Ident | Tok::Neg | Tok::Not | Tok::Try | Tok::If | Tok::Label | Tok::Break
+                | Tok::Ident | Tok::Neg | Tok::Not | Tok::Try | Tok::If | Tok::Label | Tok::Break | Tok::Def
         )
     }
 
@@ -225,6 +227,7 @@ fn keyword(name: &[u8]) -> Tok {
         b"try" => Tok::Try,
         b"catch" => Tok::Catch,
         b"as" => Tok::As,
+        b"def" => Tok::Def,
         b"label" => Tok::Label,
         b"break" => Tok::Break,
         _ => Tok::Ident,
@@ -1006,6 +1009,40 @@ impl<'a> Parser<'a> {
         Ok(self.cur.text)
     }
 
+    // Read at most one parameter per parser turn. Link the most recent
+    // parameter first so duplicate names resolve to the last argument.
+    fn header(&mut self, mut f: Frame, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        meter.charge(1)?;
+        if f.phase == 0 && self.cur.kind == Tok::Open {
+            self.advance(values, meter)?;
+            f.phase = 1;
+        }
+        if f.phase == 1 {
+            if f.args.len != 0 || self.cur.kind != Tok::Close {
+                if self.cur.kind != Tok::Ident {
+                    return Err(self.diagnostic(values, b"Expected parameter name", true));
+                }
+                let n = f.args.len;
+                meter.over(u64::from(n) + 1, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+                f.args.first = self.entry(self.cur.text.0, n, f.args.first)?;
+                f.args.len = n.saturating_add(1);
+                self.advance(values, meter)?;
+            }
+            match self.cur.kind {
+                Tok::Semi => {}
+                Tok::Close => f.phase = 2,
+                _ => return Err(self.diagnostic(values, b"Expected ')' after parameters", true)),
+            }
+        } else {
+            if self.cur.kind != Tok::Colon {
+                return Err(self.diagnostic(values, b"Expected ':' after function name", true));
+            }
+            f.phase = 3;
+        }
+        if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+        self.advance(values, meter)
+    }
+
     // Advance one pattern frame. Containers share the object builder's entry arena.
     fn pattern(&mut self, mut f: Frame, mut cur: u32, values: &mut Values, meter: &mut Meter) -> Result<u32, QueryFail> {
         meter.charge(1)?;
@@ -1133,6 +1170,10 @@ impl<'a> Parser<'a> {
             // that EOF from the real one, which resumes nothing.
             let end = self.cur.end;
             let token = if end { Token { kind: Tok::Eof, ..self.cur } } else { self.cur };
+            if let Some(frame) = self.top().filter(|f| f.open == Tok::Def && f.phase < 3) {
+                self.header(frame, values, meter)?;
+                continue;
+            }
             if let Some(frame) = self.top().filter(|f| f.phase >= PATTERN) {
                 cur = self.pattern(frame, cur, values, meter)?;
                 continue;
@@ -1162,13 +1203,28 @@ impl<'a> Parser<'a> {
                 }
             }
             // Bindings and labels own a full expression up to the enclosing delimiter.
-            if ready && self.top().is_some_and(|f| matches!(f.open, Tok::Label | Tok::As))
+            if ready && self.top().is_some_and(|f| matches!(f.open, Tok::Label | Tok::As | Tok::Def))
                 && matches!(token.kind, Tok::Eof | Tok::Close | Tok::BracketEnd | Tok::BraceEnd
                     | Tok::Semi | Tok::Colon | Tok::Then | Tok::Elif | Tok::Else | Tok::End | Tok::Catch)
             {
+                if self.top().is_some_and(|f| f.open == Tok::Def && f.phase == 3) {
+                    if token.kind != Tok::Semi {
+                        return Err(self.diagnostic(values, b"Expected ';' after function body", true));
+                    }
+                    let done = self.reduce(0, cur)?;
+                    let body = self.fold(pipe, left, done)?;
+                    if let Some(f) = self.frames.as_mut_slice().last_mut() {
+                        (f.start, f.phase) = (body, 4);
+                    }
+                    (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                    continue;
+                }
                 let (frame, inner) = self.pop(values, cur)?;
                 let body = self.fold(pipe, left, inner)?;
-                cur = self.node(if frame.open == Tok::Label {
+                cur = self.node(if frame.open == Tok::Def {
+                    Node::Def { name: TextId(frame.base), params: frame.args, body: frame.start, rest: body }
+                } else if frame.open == Tok::Label {
                     Node::Label { name: TextId(frame.base), body }
                 } else {
                     Node::Bind { source: frame.base, pattern: frame.start, body }
@@ -1268,6 +1324,14 @@ impl<'a> Parser<'a> {
                             None => 0,
                         };
                         continue;
+                    }
+                    Tok::Def => {
+                        self.advance(values, meter)?;
+                        if self.cur.kind != Tok::Ident {
+                            return Err(self.diagnostic(values, b"Expected function name after def", true));
+                        }
+                        self.push(Self::frame(Tok::Def, self.cur.text.0, NONE, (left, pipe, acc)), meter)?;
+                        (left, pipe, acc) = (NONE, NONE, NONE);
                     }
                     Tok::Break => {
                         self.advance(values, meter)?;

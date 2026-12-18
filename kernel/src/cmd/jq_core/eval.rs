@@ -14,6 +14,9 @@ const DONE: u8 = 255;
 /// One node being evaluated: its input, the child streams it collected, and the value it builds.
 struct Frame {
     node: u32,
+    // Nearest visible definition or parameter frame on the continuation stack.
+    scope: usize,
+    calls: u64,
     input: Value,
     phase: u8,
     cur: Value,
@@ -29,7 +32,7 @@ struct Frame {
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
         let lists = KVec::new_in(budget);
-        Frame { node, input, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget) }
+        Frame { node, input, scope: usize::MAX, calls: 0, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget) }
     }
 }
 
@@ -351,6 +354,8 @@ impl Eval {
         }
         self.current.phase = self.current.phase.saturating_add(1);
         let parent = core::mem::replace(&mut self.current, Frame::new(node, input, &self.budget));
+        self.current.scope = parent.scope;
+        self.current.calls = parent.calls;
         self.stack.try_push(parent)?;
         Ok(())
     }
@@ -713,6 +718,13 @@ impl Eval {
         self.current.j = 1;
         self.phase(1);
         self.spawn(right, input)
+    }
+
+    fn return_stream(&mut self, meter: &Meter) -> Result<(), QueryFail> {
+        meter.over(self.last_len() as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+        if let Some(stream) = self.current.lists.pop() { self.current.acc = stream }
+        self.phase(DONE);
+        Ok(())
     }
 
     // A builtin may request a filter on any input via spawn, then inspect its
@@ -1686,6 +1698,12 @@ impl Eval {
                         }
                     }
                 }
+                Node::Def { rest, .. } if phase == 0 => {
+                    let scope = self.stack.len();
+                    self.spawn(rest, input)?;
+                    self.current.scope = scope;
+                }
+                Node::Def { .. } => self.return_stream(meter)?,
                 Node::Call { name, args } => self.resume_builtin(name, args, prog, values, meter)?,
                 // `not` negates the truth of its input (§5.4).
                 Node::Not => self.emit(Value::Bool(!truthy(input)))?,
