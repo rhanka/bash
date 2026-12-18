@@ -12,6 +12,15 @@ const quick = argv.includes("--quick");
 const oi = argv.indexOf("--only");
 const only = oi >= 0 ? argv[oi + 1] : null;
 
+// CI runs the same stages on separate machines. Local check still runs all.
+const rust = argv.includes("--rust");
+const gates = argv.includes("--gates");
+if ((rust || gates) && argv.length !== 1) throw new Error("CI stages take no other arguments");
+if (rust) {
+  testRust();
+  process.exit(0);
+}
+
 const ctx = { root: repoRoot, out: join(repoRoot, "dist"), toolsDir: toolsDir(), quick };
 let failed = false;
 for (const [id, name, fn] of GATES) {
@@ -47,30 +56,43 @@ if (!only) {
 }
 if (failed) process.exit(1);
 if (!only) {
-  // Native unit and integration tests of the Rust workspace, then the node tests.
-  const cargo = spawnSync("cargo", ["test", "--workspace", "--locked", "--offline", "--quiet"], {
+  if (!gates) testRust();
+  const bind = spawnSync("node", [join(repoRoot, "tools", "build.mjs"), "--check-bindings", "--component", "kernel"], { cwd: repoRoot, stdio: "inherit" });
+  if (bind.status !== 0) {
+    console.log("bindings regeneration check: FAIL");
+    process.exit(bind.status ?? 1);
+  }
+  if (!gates) process.exit(runTests());
+}
+
+function testRust() {
+  // Keep the test profile's assertions and overflow checks. Avoid linking
+  // the whole kernel with fat LTO for each native integration test binary.
+  const env = {
+    ...process.env,
+    CARGO_TARGET_DIR: join(repoRoot, "dist", "target"),
+    CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true",
+    CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true",
+    CARGO_PROFILE_RELEASE_LTO: "off",
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16",
+  };
+  const cargo = spawnSync("cargo", ["test", "--release", "--workspace", "--locked", "--offline", "--quiet"], {
     cwd: repoRoot,
     stdio: "inherit",
-    env: { ...process.env, CARGO_TARGET_DIR: join(repoRoot, "dist", "target") },
+    env,
   });
   if (cargo.status !== 0) {
     console.log("cargo test: FAIL");
     process.exit(cargo.status ?? 1);
   }
-  const cmds = spawnSync("cargo", ["test", "-p", "sentropic-bash-kernel", "--lib", "--features", "test-commands", "--offline", "--quiet"], {
+  const cmds = spawnSync("cargo", ["test", "--release", "--locked", "-p", "sentropic-bash-kernel", "--lib", "--features", "test-commands", "--offline", "--quiet"], {
     cwd: repoRoot,
     stdio: "inherit",
-    env: { ...process.env, CARGO_TARGET_DIR: join(repoRoot, "dist", "target") },
+    env,
   });
   if (cmds.status !== 0) {
     console.log("cargo test (test-commands): FAIL");
     process.exit(cmds.status ?? 1);
   }
   console.log("cargo test: OK");
-  const bind = spawnSync("node", [join(repoRoot, "tools", "build.mjs"), "--check-bindings", "--component", "kernel"], { cwd: repoRoot, stdio: "inherit" });
-  if (bind.status !== 0) {
-    console.log("bindings regeneration check: FAIL");
-    process.exit(bind.status ?? 1);
-  }
-  process.exit(runTests());
 }
