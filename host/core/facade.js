@@ -391,6 +391,7 @@ export function createFacade(loader, { browser = false } = {}, network) {
         holder = fsState(rootFs).holder;
       }
       if (hooks?.ceilingBytes === undefined && isolation === "shared") volumeHolder?.raiseCeiling(effective);
+      const names = fetchHandler ? [...COMMAND_NAMES, "curl"].sort() : COMMAND_NAMES;
       const B = {
         holder,
         rootFs,
@@ -402,7 +403,7 @@ export function createFacade(loader, { browser = false } = {}, network) {
         headroom,
         profile,
         commands: new Map(),
-        commandNames: v.commands === undefined ? COMMAND_NAMES : COMMAND_NAMES.filter((name) => v.commands.includes(name)),
+        commandNames: v.commands === undefined ? names : names.filter((name) => v.commands.includes(name)),
         sleep: v.sleep,
         fetch,
         fetchHandler,
