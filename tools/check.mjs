@@ -15,6 +15,8 @@ const only = oi >= 0 ? argv[oi + 1] : null;
 // CI runs these stages concurrently. Local check still runs all.
 const rust = argv.includes("--rust");
 const gates = argv.includes("--gates");
+// Only the G3 run below can supply hashes to the tamper test.
+delete process.env.G3_TEST_HASHES;
 if ((rust || gates) && argv.length !== 1) throw new Error("CI stages take no other arguments");
 if (rust) {
   testRust();

@@ -245,13 +245,16 @@ test("G6 fails on a Cargo.lock package with a source", () => {
 });
 
 test("G3 fails when dist/ differs from the reproducible build", { timeout: 300000 }, () => {
+  const hashes = process.env.G3_TEST_HASHES;
+  const builds = hashes && JSON.parse(hashes);
+  // A partial or stale manifest could already differ before the edit.
+  if (builds) assert.equal(gates.compareReproductions(real(), builds), null);
   const out = scratch("g3-dist");
   cpSync(join(repoRoot, "dist"), out, { recursive: true, filter: (s) => !s.includes("/target") });
   appendFileSync(join(out, "test", "js", "probe", "probe.js"), "\n// tampered\n");
   const ctx = { ...real(), quick: false, out };
-  const hashes = process.env.G3_TEST_HASHES;
-  const reason = hashes ? gates.compareReproductions(ctx, JSON.parse(hashes)) : gates.g3TwoBuildIdentity(ctx);
-  assert.match(reason, /differs from the reproducible build/);
+  const reason = builds ? gates.compareReproductions(ctx, builds) : gates.g3TwoBuildIdentity(ctx);
+  assert.match(reason, /^test\/js\/probe\/probe\.js in .* differs from the reproducible build/);
 });
 
 test("G8 fails on a wrong pinned hash", () => {
