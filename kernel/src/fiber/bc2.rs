@@ -4,6 +4,7 @@ use super::*;
 use syntax::{Command, WordPart};
 
 mod code;
+mod compile;
 mod dispatch;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
@@ -12,6 +13,7 @@ pub(super) const WINDOW: usize = 256;
 
 pub(super) struct Machine {
     next: usize,
+    word: usize,
     run: dispatch::Run,
     end: u64,
     fs_len: usize,
@@ -22,7 +24,7 @@ pub(super) struct Machine {
 
 impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
-        Self { run: dispatch::Run::new(live), end: 0, fs_len: 0, next: 0, writing: Some(Emitter::new(live)), checking: None, chunk: None }
+        Self { run: dispatch::Run::new(live), end: 0, fs_len: 0, next: 0, word: 0, writing: Some(Emitter::new(live)), checking: None, chunk: None }
     }
 }
 
@@ -83,58 +85,5 @@ impl Fiber {
     pub(super) fn unsupported(&mut self) -> Step {
         self.finish_msg(2, Status::Completed, None, true, &[b"sh2: unsupported\n"]);
         self.done_step()
-    }
-
-    fn bare_call(&self, ast: &Ast, index: usize) -> Option<syntax::Span> {
-        let id = ast.stmt_lists.get(ast.root.range())?.get(index)?;
-        let stmt = ast.stmts.get(id.0 as usize)?;
-        let [pipe] = ast.pipelines.get(stmt.pipelines.range())? else { return None };
-        if stmt.background || stmt.deferred_error.is_some() || pipe.has_negation || pipe.timed {
-            return None;
-        }
-        let [cmd] = ast.cmd_lists.get(pipe.commands.range())? else { return None };
-        let Command::Simple(simple) = ast.commands.get(cmd.0 as usize)? else { return None };
-        if !simple.assigns.is_empty() || !simple.args.is_empty() || !simple.redirs.is_empty() {
-            return None;
-        }
-        let word = ast.words.get(simple.name?.0 as usize)?;
-        let [WordPart::Literal(span)] = ast.parts.get(word.parts.range())? else { return None };
-        let name = ast.bytes.get(span.range())?;
-        (self.shell.is_custom(name) && self.bypass.as_ref().is_none_or(|s| s.as_str().as_bytes() != name))
-            .then_some(*span)
-    }
-
-    // Admit the entire list before the first call. Each poll emits one bare
-    // command or visits one instruction, including the terminal return.
-    fn prepare_chunk(&mut self, ast: &Ast) -> Result<Option<Step>, Fail> {
-        while self.vm.bc.chunk.is_none() {
-            if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
-            self.charge_work(1)?;
-            if let Some(check) = self.vm.bc.checking.as_mut() {
-                if check.step(&[])? {
-                    let m = &mut self.vm.bc;
-                    let done = m.checking.take().ok_or(code::Fault::Invalid)?;
-                    m.chunk = Some(done.finish()?);
-                    m.next = 0;
-                }
-                continue;
-            }
-            let index = self.vm.bc.next;
-            if index < ast.root.len() {
-                let Some(name) = self.bare_call(ast, index) else { return Ok(Some(self.unsupported())) };
-                let m = &mut self.vm.bc;
-                let code = m.writing.as_mut().ok_or(code::Fault::Invalid)?;
-                code.emit(LIT, &[name.start, name.end])?;
-                code.emit(END_WORD, &[])?;
-                code.emit(INVOKE, &[0, 1])?;
-                m.next = index.checked_add(1).ok_or(code::Fault::Invalid)?;
-            } else {
-                let m = &mut self.vm.bc;
-                let mut code = m.writing.take().ok_or(code::Fault::Invalid)?;
-                code.emit(RETURN, &[EXIT])?;
-                m.checking = Some(Check::begin(code, ROOT, ast.bytes.len())?);
-            }
-        }
-        Ok(None)
     }
 }
