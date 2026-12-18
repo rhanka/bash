@@ -329,6 +329,74 @@ impl Search {
         }
         Ok(())
     }
+    #[inline(never)]
+    fn pattern(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        self.scan = PatternScan::default();
+        match self.opts.patterns.get(self.request) {
+            None => {
+                self.stdin = self.opts.roots().is_empty() && !ctx.stdin().is_empty();
+                let f = &mut self.opts.flags;
+                if f.only_matching {
+                    f.line_number.get_or_insert(self.stdin);
+                    // -U -c and -U -v select rows even with -o.
+                    if f.multiline { f.only_matching = !f.count && !f.invert; }
+                }
+                if !self.stdin {
+                    self.stage = Stage::Walk;
+                    return Ok(());
+                }
+                f.no_filename = true;
+                f.null = false;
+                f.text = true;
+                f.stats = false;
+                f.json = false;
+                self.path.try_extend_from_slice(b"(standard input)")?;
+            }
+            Some(Pattern::Text(_)) => {
+                self.stage = Stage::Compile;
+                return Ok(());
+            }
+            Some(&Pattern::File(loc)) => {
+                let path = self.opts.value(loc);
+                if path != b"-" {
+                    if path.len() > 4096 { return Err(Fail::Work); }
+                    self.io = Some(VfsAccess::read_all_metered(ctx, path, self.remaining)?);
+                    self.stage = Stage::Read;
+                    return Ok(());
+                }
+            }
+        }
+        // Both implicit input and -f - consume the remaining stdin chunks.
+        self.chunks = core::mem::replace(ctx.stdin(), KChunks::new_in(self.input.budget()));
+        self.stage = Stage::Copy;
+        Ok(())
+    }
+    #[inline(never)]
+    fn compile(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let pat = self.opts.patterns.get(self.request).ok_or(Fail::Arguments)?;
+        let data = match *pat {
+            Pattern::Text(loc) => self.opts.value(loc),
+            Pattern::File(_) => self.input.as_slice(),
+        };
+        let file = matches!(pat, Pattern::File(_));
+        match self.scan.poll(ctx, data, file, self.opts.flags.case)? {
+            rg_args::Next::Yield => return Ok(Some(CmdPoll::Yield)),
+            rg_args::Next::Pattern { bytes, .. } => {
+                // R2 compiles one operand synchronously. Bound that unit by L8a's program cap.
+                if bytes.len() > crate::regex::MAX_PROGRAM_INSTS { return Err(Fail::Work); }
+                if !self.matcher.push(ctx, bytes)? {
+                    support::write_stderr_parts(ctx, &[b"rg: invalid regex: ", bytes, b"\n"])?;
+                    return Ok(Some(CmdPoll::Done(2)));
+                }
+            }
+            rg_args::Next::End => {
+                self.input.clear();
+                self.request += 1;
+                self.stage = Stage::Pattern;
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl CmdFrame for Search {
@@ -366,44 +434,7 @@ impl CmdFrame for Search {
                         self.stage = Stage::Flush;
                     }
                 },
-                Stage::Pattern => {
-                    self.scan = PatternScan::default();
-                    match self.opts.patterns.get(self.request) {
-                        None => {
-                            self.stdin = self.opts.roots().is_empty() && !ctx.stdin().is_empty();
-                            let f = &mut self.opts.flags;
-                            if f.only_matching {
-                                f.line_number.get_or_insert(self.stdin);
-                                // -U -c and -U -v select rows even with -o.
-                                if f.multiline { f.only_matching = !f.count && !f.invert; }
-                            }
-                            if !self.stdin {
-                                self.stage = Stage::Walk;
-                                continue;
-                            }
-                            f.no_filename = true;
-                            f.null = false;
-                            f.text = true;
-                            f.stats = false;
-                            f.json = false;
-                            self.path.try_extend_from_slice(b"(standard input)")?;
-                            self.chunks = core::mem::replace(ctx.stdin(), KChunks::new_in(self.input.budget()));
-                            self.stage = Stage::Copy;
-                        }
-                        Some(Pattern::Text(_)) => self.stage = Stage::Compile,
-                        Some(&Pattern::File(loc)) => {
-                            let path = self.opts.value(loc);
-                            if path == b"-" {
-                                self.chunks = core::mem::replace(ctx.stdin(), KChunks::new_in(self.input.budget()));
-                                self.stage = Stage::Copy;
-                                continue;
-                            }
-                            if path.len() > 4096 { return Err(Fail::Work); }
-                            self.io = Some(VfsAccess::read_all_metered(ctx, path, self.remaining)?);
-                            self.stage = Stage::Read;
-                        }
-                    }
-                }
+                Stage::Pattern => self.pattern(ctx)?,
                 Stage::Read => {
                     if let Some(p) = self.read(ctx, outcome.take())? { return Ok(p); }
                 }
@@ -445,28 +476,7 @@ impl CmdFrame for Search {
                     }
                 }
                 Stage::Compile => {
-                    let pat = self.opts.patterns.get(self.request).ok_or(Fail::Arguments)?;
-                    let data = match *pat {
-                        Pattern::Text(loc) => self.opts.value(loc),
-                        Pattern::File(_) => self.input.as_slice(),
-                    };
-                    let file = matches!(pat, Pattern::File(_));
-                    match self.scan.poll(ctx, data, file, self.opts.flags.case)? {
-                        rg_args::Next::Yield => return Ok(CmdPoll::Yield),
-                        rg_args::Next::Pattern { bytes, .. } => {
-                            // R2 compiles one operand synchronously. Bound that unit by L8a's program cap.
-                            if bytes.len() > crate::regex::MAX_PROGRAM_INSTS { return Err(Fail::Work); }
-                            if !self.matcher.push(ctx, bytes)? {
-                                support::write_stderr_parts(ctx, &[b"rg: invalid regex: ", bytes, b"\n"])?;
-                                return Ok(CmdPoll::Done(2));
-                            }
-                        }
-                        rg_args::Next::End => {
-                            self.input.clear();
-                            self.request += 1;
-                            self.stage = Stage::Pattern;
-                        }
-                    }
+                    if let Some(p) = self.compile(ctx)? { return Ok(p); }
                 }
                 Stage::Walk => {
                     if let Some(p) = self.walk(ctx, outcome.take())? { return Ok(p); }
