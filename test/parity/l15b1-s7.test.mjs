@@ -21,7 +21,9 @@ for (const row of [1, 2, 3, 4, 5, 6, 7, 8]) {
   const snapshotsDir = path(`../cases/l15b1-s${row}`);
   const { cases, invalid } = loadCases(snapshotsDir);
   assert.deepEqual(invalid, []);
-  if (row === 7) assert.deepEqual(cases.map(c => c.name), ["13-stream", "15-comments"]);
+  if (row === 7) assert.deepEqual(cases.map(c => c.name), [
+    "13-stream", "15-comments", "16-null-inplace",
+  ]);
   for (const entry of cases) test(entry.id, async (t) => {
     const { name } = entry;
     const file = `${snapshotsDir}/${name}.snap.json`;

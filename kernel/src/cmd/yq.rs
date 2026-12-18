@@ -167,7 +167,7 @@ impl Job {
             return diagnostic(d, &mut self.meter, ctx).map(Some);
         }
         let ready = !matches!(self.phase, Phase::Acquire);
-        let options = match scan(&mut self.scanner, &self.argv, &mut self.meter, ctx, ready)? {
+        let mut options = match scan(&mut self.scanner, &self.argv, &mut self.meter, ctx, ready)? {
             Scan::Ready(options) => options,
             Scan::Help => {
                 jq_core::emit::put(&mut self.staged, &mut self.meter, HELP.as_bytes())?;
@@ -181,6 +181,10 @@ impl Job {
                 return Ok(Some(CmdPoll::Done(code)));
             }
         };
+        // The scanner still requires a file for -i, but -n never opens it.
+        if options.flags.null_input {
+            options.flags.inplace = false;
+        }
         let caps = Caps::of_limits(ctx.limits());
         let mut doc = Doc { options: &options, values: &mut self.values, meter: &mut self.meter, csv: &mut self.csv };
         let pause = || ctx.should_yield();
