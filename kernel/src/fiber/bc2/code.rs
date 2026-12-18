@@ -1,0 +1,276 @@
+//! Checked chunk-local bytecode. Only the emitter owns writable instruction bytes.
+use super::{Budget, Fail, KBytes, KVec, MemError};
+
+pub(super) const LIT: u8 = 1;
+pub(super) const VAR: u8 = 2;
+pub(super) const SET: u8 = 3;
+pub(super) const INVOKE: u8 = 4;
+pub(super) const JUMP: u8 = 5;
+pub(super) const JZ: u8 = 6;
+pub(super) const JNZ: u8 = 7;
+pub(super) const CHILD: u8 = 8;
+pub(super) const REDIRECT: u8 = 9;
+pub(super) const ITER: u8 = 10;
+pub(super) const QUOTED: u8 = 11;
+pub(super) const QVAR: u8 = 12;
+pub(super) const END_WORD: u8 = 13;
+pub(super) const STATUS: u8 = 14;
+pub(super) const RETURN: u8 = 15;
+pub(super) const NOT: u8 = 16;
+
+pub(super) const SHELL: u8 = 0;
+pub(super) const EXIT: u32 = 0;
+pub(super) const CAPTURE: u32 = 1;
+const NONE: u32 = u32::MAX;
+
+#[derive(Clone, Copy)]
+pub(super) struct Entry {
+    pub domain: u8,
+    pub result: u32,
+}
+
+pub(super) const ROOT: Entry = Entry { domain: SHELL, result: EXIT };
+
+pub(super) enum Fault {
+    Invalid,
+    Memory(MemError),
+}
+use Fault::Invalid;
+
+impl From<MemError> for Fault {
+    fn from(error: MemError) -> Self { Self::Memory(error) }
+}
+
+impl From<Fault> for Fail {
+    fn from(error: Fault) -> Self {
+        match error {
+            Fault::Invalid => Fail::Unsupported("invalid shell chunk"),
+            Fault::Memory(e) => Fail::Mem(e),
+        }
+    }
+}
+
+fn arity(op: u8) -> Result<usize, Fault> {
+    match op {
+        END_WORD | NOT => Ok(0),
+        JUMP | JZ | JNZ | RETURN | STATUS => Ok(1),
+        LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER => Ok(2),
+        _ => Err(Invalid),
+    }
+}
+
+pub(super) struct Insn {
+    pub op: u8,
+    pub a: u32,
+    pub b: u32,
+    pub next: u32,
+}
+
+fn read(bytes: &[u8], at: u32) -> Result<u32, Fault> {
+    let word = bytes.get(at as usize..).and_then(|s| s.first_chunk::<4>()).ok_or(Invalid)?;
+    Ok(u32::from_le_bytes(*word))
+}
+
+fn decode(bytes: &[u8], pc: u32) -> Result<Insn, Fault> {
+    let op = *bytes.get(pc as usize).ok_or(Invalid)?;
+    let count = arity(op)?;
+    let next = pc.checked_add(1 + 4 * count as u32).ok_or(Invalid)?;
+    let a = if count > 0 { read(bytes, pc + 1)? } else { 0 };
+    let b = if count > 1 { read(bytes, pc + 5)? } else { 0 };
+    Ok(Insn { op, a, b, next })
+}
+
+pub(super) struct Patch(u32);
+
+struct Mark {
+    pc: u32,
+    depth: u32,
+    link: u32,
+}
+
+pub(super) struct Emitter {
+    bytes: KBytes,
+    marks: KVec<Mark>,
+}
+
+impl Emitter {
+    pub(super) fn new(live: &Budget) -> Self {
+        Self { bytes: KBytes::new_in(live), marks: KVec::new_in(live) }
+    }
+
+    pub(super) fn pc(&self) -> Result<u32, Fault> {
+        u32::try_from(self.bytes.len()).map_err(|_| Invalid)
+    }
+
+    pub(super) fn emit(&mut self, op: u8, args: &[u32]) -> Result<(), Fault> {
+        if args.len() != arity(op)? { return Err(Invalid); }
+        let size = 1 + 4 * args.len();
+        let pc = self.pc()?;
+        if pc.checked_add(size as u32).is_none_or(|end| end == NONE) { return Err(Invalid); }
+        self.bytes.try_reserve(size)?;
+        self.marks.try_push(Mark { pc, depth: NONE, link: NONE })?;
+        self.bytes.try_push(op)?;
+        for arg in args {
+            self.bytes.try_extend_from_slice(&arg.to_le_bytes())?;
+        }
+        Ok(())
+    }
+}
+
+// A patch can name only the last operand of an emitted branch. It is consumed
+// once. Forward targets at the current end still need a real instruction.
+impl Emitter {
+    fn index(&self, pc: u32) -> Result<usize, Fault> {
+        self.marks.binary_search_by_key(&pc, |m| m.pc).map_err(|_| Invalid)
+    }
+
+    pub(super) fn branch(&mut self, op: u8, slot: u32) -> Result<Patch, Fault> {
+        let site = self.pc()?;
+        match op {
+            JUMP | JZ | JNZ if slot == 0 => self.emit(op, &[NONE])?,
+            ITER => self.emit(op, &[slot, NONE])?,
+            _ => return Err(Invalid),
+        }
+        Ok(Patch(site))
+    }
+
+    pub(super) fn patch(&mut self, site: Patch, target: u32) -> Result<(), Fault> {
+        self.index(site.0)?;
+        if target != self.pc()? { self.index(target)?; }
+        let i = decode(&self.bytes, site.0)?;
+        match i.op {
+            JUMP | JZ | JNZ if i.a == NONE => {}
+            ITER if i.b == NONE => {}
+            _ => return Err(Invalid),
+        }
+        let end = i.next as usize;
+        let start = end.checked_sub(4).ok_or(Invalid)?;
+        let bytes = self.bytes.get_mut(start..end).ok_or(Invalid)?;
+        bytes.copy_from_slice(&target.to_le_bytes());
+        Ok(())
+    }
+}
+
+pub(super) struct Chunk(Emitter);
+
+impl Chunk {
+    pub(super) fn at(&self, pc: u32) -> Result<Insn, Fault> {
+        self.0.index(pc)?;
+        decode(&self.0.bytes, pc)
+    }
+}
+
+// Depth is twice the number of completed values plus one for an open word.
+// A join must agree on both. The linked work list reuses the boundary marks.
+pub(super) struct Check {
+    code: Emitter,
+    entry: Entry,
+    pool: u32,
+    head: u32,
+    left: usize,
+    returned: bool,
+}
+
+impl Check {
+    pub(super) fn begin(code: Emitter, entry: Entry, pool: usize) -> Result<Self, Fault> {
+        if entry.domain != SHELL || entry.result > CAPTURE { return Err(Invalid); }
+        let pool = u32::try_from(pool).map_err(|_| Invalid)?;
+        let left = code.marks.len();
+        let mut check = Self { code, entry, pool, head: NONE, left, returned: false };
+        check.join(0, 0)?;
+        Ok(check)
+    }
+
+    fn join(&mut self, pc: u32, depth: u32) -> Result<(), Fault> {
+        if depth == NONE { return Err(Invalid); }
+        let index = self.code.index(pc)?;
+        let mark = self.code.marks.get_mut(index).ok_or(Invalid)?;
+        if mark.depth == NONE {
+            mark.depth = depth;
+            mark.link = self.head;
+            self.head = pc;
+        } else if mark.depth != depth {
+            return Err(Invalid);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Result<Chunk, Fault> {
+        if self.head != NONE || self.left != 0 || !self.returned { return Err(Invalid); }
+        Ok(Chunk(self.code))
+    }
+}
+
+impl Check {
+    // Each successful poll examines exactly one instruction. After an error a
+    // partially enqueued edge must never make the chunk executable.
+    pub(super) fn step(&mut self, entries: &[Entry]) -> Result<bool, Fault> {
+        let left = self.left.checked_sub(1).ok_or(Invalid)?;
+        self.left = usize::MAX;
+        let pc = self.head;
+        let index = self.code.index(pc)?;
+        let mark = self.code.marks.get(index).ok_or(Invalid)?;
+        self.head = mark.link;
+        let depth = mark.depth;
+        let i = decode(&self.code.bytes, pc)?;
+        let end = match self.code.marks.get(index + 1) {
+            Some(next) => next.pc,
+            None => self.code.pc()?,
+        };
+        if i.next != end { return Err(Invalid); }
+        self.edges(&i, depth, entries)?;
+        self.left = left;
+        if self.head == NONE && (left != 0 || !self.returned) { return Err(Invalid); }
+        Ok(self.head == NONE)
+    }
+
+    fn edges(&mut self, i: &Insn, depth: u32, entries: &[Entry]) -> Result<(), Fault> {
+        let (a, b) = (i.a, i.b);
+        let open = depth & 1 != 0;
+        let slots = depth / 2;
+        let out = match i.op {
+            LIT | QUOTED | VAR | QVAR | SET => {
+                if b > self.pool || a > b || (a == b && !matches!(i.op, LIT | QUOTED)) {
+                    return Err(Invalid);
+                }
+                if i.op == SET {
+                    if open { return Err(Invalid); }
+                    depth.checked_sub(2).ok_or(Invalid)?
+                } else { depth | 1 }
+            }
+            END_WORD if open => depth.checked_add(1).ok_or(Invalid)?,
+            CHILD => {
+                let child = entries.get(a as usize).ok_or(Invalid)?;
+                if child.domain != self.entry.domain || b != child.result { return Err(Invalid); }
+                match b {
+                    CAPTURE => depth | 1,
+                    EXIT if !open => depth,
+                    _ => return Err(Invalid),
+                }
+            }
+            _ if open => return Err(Invalid),
+            INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
+            REDIRECT if a < 64 && b.checked_add(1) == Some(slots) => b * 2,
+            ITER if a < slots => {
+                // The iterator retains its list on the back edge, popping it at exhaustion.
+                self.join(b, a * 2)?;
+                depth
+            }
+            JUMP => return self.join(a, depth),
+            JZ | JNZ => {
+                self.join(a, depth)?;
+                depth
+            }
+            NOT | STATUS => depth,
+            RETURN if a == self.entry.result && depth == 0 => {
+                self.returned = true;
+                return Ok(());
+            }
+            _ => return Err(Invalid),
+        };
+        self.join(i.next, out)
+    }
+}
+
+#[cfg(test)]
+mod tests;

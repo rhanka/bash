@@ -3,16 +3,22 @@
 use super::*;
 use syntax::{Command, WordPart};
 
+mod code;
+use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
+
 // One bounded input block until the incremental front end replaces Ast::parse.
 pub(super) const WINDOW: usize = 256;
 
 pub(super) struct Machine {
     next: usize,
+    writing: Option<Emitter>,
+    checking: Option<Check>,
+    chunk: Option<Chunk>,
 }
 
 impl Machine {
-    pub(super) fn new(_: &Budget) -> Self {
-        Self { next: 0 }
+    pub(super) fn new(live: &Budget) -> Self {
+        Self { next: 0, writing: Some(Emitter::new(live)), checking: None, chunk: None }
     }
 }
 
@@ -38,9 +44,7 @@ impl Fiber {
         self.done_step()
     }
 
-    // The S0 entry admits only bare custom calls. Validate the entire list before
-    // publishing the first epoch. S1 replaces this cursor with the instruction PC.
-    fn bare_call<'a>(&self, ast: &'a Ast, index: usize) -> Option<&'a [u8]> {
+    fn bare_call(&self, ast: &Ast, index: usize) -> Option<syntax::Span> {
         let id = ast.stmt_lists.get(ast.root.range())?.get(index)?;
         let stmt = ast.stmts.get(id.0 as usize)?;
         let [pipe] = ast.pipelines.get(stmt.pipelines.range())? else { return None };
@@ -56,17 +60,47 @@ impl Fiber {
         let [WordPart::Literal(span)] = ast.parts.get(word.parts.range())? else { return None };
         let name = ast.bytes.get(span.range())?;
         (self.shell.is_custom(name) && self.bypass.as_ref().is_none_or(|s| s.as_str().as_bytes() != name))
-            .then_some(name)
+            .then_some(*span)
+    }
+
+    // Admit the entire list before the first call. Each poll emits one bare
+    // command or visits one instruction, including the terminal return.
+    fn prepare_chunk(&mut self, ast: &Ast) -> Result<Option<Step>, Fail> {
+        while self.vm.bc.chunk.is_none() {
+            if !self.tick() { return Ok(Some(Step::OutOfFuel)); }
+            self.charge_work(1)?;
+            if let Some(check) = self.vm.bc.checking.as_mut() {
+                if check.step(&[])? {
+                    let m = &mut self.vm.bc;
+                    let done = m.checking.take().ok_or(code::Fault::Invalid)?;
+                    m.chunk = Some(done.finish()?);
+                    m.next = 0;
+                }
+                continue;
+            }
+            let index = self.vm.bc.next;
+            if index < ast.root.len() {
+                let Some(name) = self.bare_call(ast, index) else { return Ok(Some(self.unsupported())) };
+                let m = &mut self.vm.bc;
+                let code = m.writing.as_mut().ok_or(code::Fault::Invalid)?;
+                code.emit(LIT, &[name.start, name.end])?;
+                code.emit(END_WORD, &[])?;
+                code.emit(INVOKE, &[0, 1])?;
+                m.next = index.checked_add(1).ok_or(code::Fault::Invalid)?;
+            } else {
+                let m = &mut self.vm.bc;
+                let mut code = m.writing.take().ok_or(code::Fault::Invalid)?;
+                code.emit(RETURN, &[EXIT])?;
+                m.checking = Some(Check::begin(code, ROOT, ast.bytes.len())?);
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
-        let program = self.vm.cur.clone().ok_or(Fail::Work)?;
+        let program = self.vm.cur.clone().ok_or(code::Fault::Invalid)?;
         let ast = &program.ast;
-        if self.vm.bc.next == 0 {
-            for i in 0..ast.root.len() {
-                if self.bare_call(ast, i).is_none() { return Ok(Some(self.unsupported())); }
-            }
-        }
+        if let Some(step) = self.prepare_chunk(ast)? { return Ok(Some(step)); }
         loop {
             let i = self.vm.bc.next;
             if i < ast.root.len() && !self.take_fuel() { return Ok(Some(Step::OutOfFuel)); }
@@ -79,7 +113,7 @@ impl Fiber {
             self.work.cmds.set(count + 1);
             self.hit_coverage("bash:cmd:SimpleCommand")?;
             self.vm.bc.next = i.checked_add(1).ok_or(Fail::Work)?;
-            match self.custom_call(name, KVec::new_in(&self.live))? {
+            match self.custom_call(ast.bytes(name), KVec::new_in(&self.live))? {
                 Flow::Host(pending, req) => return Ok(Some(self.host(pending, req))),
                 Flow::Next => {}
                 _ => return Err(Fail::Work),
