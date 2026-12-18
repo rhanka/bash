@@ -29,7 +29,7 @@ const adapter = {
 test("recorded snapshots are current", () => {
   const { cases, invalid } = loadCases(CASES);
   assert.deepEqual(invalid.map((i) => i.message), [], "invalid case files");
-  assert.equal(cases.length, 13, "all S9 case groups");
+  assert.equal(cases.length, 14, "all S9 case groups");
   for (const entry of cases) {
     const file = join(CASES, `${entry.snapRel}.snap.json`);
     const snap = JSON.parse(readFileSync(file, "utf8"));
