@@ -30,7 +30,7 @@ pub(crate) enum Node {
     Neg { base: u32 },
     /// Two operand streams, one value per pair (§5.3).
     Binary { op: Op, left: u32, right: u32 },
-    Call { name: TextId, args: Args },
+    Call { name: TextId, args: Option<Args> },
     Def { name: TextId, params: Args, body: u32, rest: u32 },
     /// `not`, the negation of the truth of its input: a bare term that takes no argument (§5.4).
     Not,
@@ -106,7 +106,7 @@ pub(crate) struct Args {
     pub len: u32,
 }
 
-const NO_ARGS: Args = Args { first: NONE, len: 0 };
+pub(crate) const NO_ARGS: Args = Args { first: NONE, len: 0 };
 
 /// A parsed filter: the node arena, the object entries and the root, node 0 being the implicit input.
 pub(crate) struct Program {
@@ -413,7 +413,7 @@ impl<'a> Lexer<'a> {
     fn ident(&mut self, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
         let start = self.at;
         let mut units = 0;
-        if self.peek() == Some(b'$') {
+        if matches!(self.peek(), Some(b'$' | b'@')) {
             self.step();
             units += 1;
         }
@@ -538,7 +538,7 @@ impl<'a> Lexer<'a> {
                 token.num = self.number();
                 Tok::Number
             }
-            _ if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
+            _ if b.is_ascii_alphabetic() || matches!(b, b'_' | b'$' | b'@') => {
                 token.text = self.ident(values, meter)?;
                 // A keyword is a keyword unless the word is a bare key or the field an adjacent word
                 // spells after a `.` (§5.3).
@@ -736,7 +736,7 @@ impl<'a> Parser<'a> {
     }
 
     fn call_waiting(&self, cur: u32) -> bool {
-        matches!(self.nodes.as_slice().get(cur as usize), Some(Node::Call { args, .. }) if args.len == 0)
+        matches!(self.nodes.as_slice().get(cur as usize), Some(Node::Call { args: None, .. }))
     }
 
     // Keep the tail in the open frame so a nested call can interleave its own entries.
@@ -752,9 +752,6 @@ impl<'a> Parser<'a> {
         }
         f.start = index;
         if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
-        if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(f.base as usize) {
-            *args = f.args;
-        }
         Ok(())
     }
 
@@ -941,7 +938,7 @@ impl<'a> Parser<'a> {
         match self.ident_word(values) {
             Some(value) => self.node(Node::Literal(value)),
             // Any other word is a call: the library resolves it, or the evaluation reports the name.
-            None => self.node(Node::Call { name: token.text, args: NO_ARGS }),
+            None => self.node(Node::Call { name: token.text, args: None }),
         }
     }
 
@@ -1197,7 +1194,8 @@ impl<'a> Parser<'a> {
                 }
             }
             // A term is final once the token cannot extend it; the signs this level read wrap it here.
-            if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
+            if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket)
+                && !(token.kind == Tok::Open && self.call_waiting(cur)) {
                 for _ in 0..core::mem::take(&mut self.signs) {
                     cur = self.node(Node::Neg { base: cur })?;
                 }
@@ -1496,6 +1494,9 @@ impl<'a> Parser<'a> {
                     self.advance(values, meter)?;
                 }
                 Tok::Open if self.call_waiting(cur) => {
+                    if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(cur as usize) {
+                        *args = Some(NO_ARGS);
+                    }
                     self.push(Self::frame(Tok::Open, cur, NONE, (left, pipe, acc)), meter)?;
                     (cur, left, pipe) = (NONE, NONE, NONE);
                     self.advance(values, meter)?;
@@ -1507,6 +1508,9 @@ impl<'a> Parser<'a> {
                         self.argument(frame, folded, meter)?;
                     }
                     let (frame, _) = self.pop(values, folded)?;
+                    if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(frame.base as usize) {
+                        *args = Some(frame.args);
+                    }
                     cur = if frame.base == NONE { folded } else { frame.base };
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;

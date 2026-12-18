@@ -840,7 +840,7 @@ impl Eval {
                 Some(_) => self.current.i = self.current.i.saturating_add(1),
                 None => self.phase(DONE),
             },
-            _ => return Err(self.unknown(name, values)),
+            _ => return self.user_call(name, args, prog, values, meter),
         }
         Ok(())
     }
@@ -1789,11 +1789,7 @@ impl Eval {
                 }
                 Node::Def { .. } => self.return_stream(meter)?,
                 Node::Call { name, args } => {
-                    if matches!(values.text(name), b"empty" | b"error" | b"env" | b"select") {
-                        self.resume_builtin(name, args, prog, values, meter)?;
-                    } else {
-                        self.user_call(name, args, prog, values, meter)?;
-                    }
+                    self.resume_builtin(name, args.unwrap_or(super::query::NO_ARGS), prog, values, meter)?;
                 }
                 // `not` negates the truth of its input (§5.4).
                 Node::Not => self.emit(Value::Bool(!truthy(input)))?,

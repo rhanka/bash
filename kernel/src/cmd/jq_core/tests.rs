@@ -1155,7 +1155,7 @@ const S7: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s7");
 
 #[test]
 fn recorded_calls() -> T {
-    for case in ["22a-definitions", "22b-syntax", "23-arguments", "25a-core"] {
+    for case in ["22a-definitions", "22b-syntax", "22c-calls", "23-arguments", "25a-core"] {
         replay_query(S7, case)?;
     }
     Ok(())
