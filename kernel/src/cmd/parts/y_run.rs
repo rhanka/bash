@@ -268,4 +268,101 @@ mod tests {
         chk(drain(&mut f, false).is_empty(), "partial output")?;
         chk(drain(&mut f, true) == b"yq: parse error: boom\n", "raised error message")
     }
+
+    use crate::cmd::diff::input::tests::wf;
+    use crate::cmd::jq_core::{JsonMode, Reader};
+    use crate::limits::Resolved;
+    use crate::mem::LimitId;
+
+    type Check<T> = Result<T, String>;
+
+    fn field(values: &mut Values, object: Value, name: &[u8]) -> Check<Value> {
+        let Value::Object(id) = object else { return Err("fixture object".into()) };
+        let key = values.try_text(name, name.len() as u32).map_err(|_| "field name")?;
+        Ok(values.object_get(id, key).unwrap_or(Value::Missing))
+    }
+
+    fn text(values: &mut Values, object: Value, name: &[u8]) -> Check<Vec<u8>> {
+        match field(values, object, name)? {
+            Value::Text(id) => Ok(values.text(id).to_vec()),
+            Value::Missing if name == b"stdin" => Ok(Vec::new()),
+            _ => Err("fixture text".into()),
+        }
+    }
+
+    fn steps(src: &[u8], values: &mut Values, meter: &mut Meter) -> Check<(Value, Vec<Value>)> {
+        let mut reader = Reader::new(src, JsonMode::Single, values.budget()).map_err(|_| "reader")?;
+        let Ok(Next::Item(root)) = reader.next(values, meter) else { return Err("fixture".into()) };
+        let Value::Array(id) = field(values, root, b"steps")? else { return Err("steps".into()) };
+        Ok((root, values.array(id).to_vec()))
+    }
+
+    struct Sample {
+        script: Vec<u8>,
+        stdin: Vec<u8>,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        exit: Value,
+    }
+
+    fn replay(case: &[u8], snap: &[u8]) -> TRes {
+        let mut files = Vec::new();
+        let mut samples = Vec::new();
+        // Finish decoding before fiber_with resets the per-test allocation account.
+        {
+            crate::mem::testing::reset(1 << 30);
+            let budget = Budget::root(LimitId(40), 1 << 40).map_err(|_| "budget")?;
+            let mut values = Values::new_in(&budget);
+            let mut meter = Meter::new(Caps::of_limits(&Resolved::of_profile(0)), &budget);
+            let (root, inputs) = steps(case, &mut values, &mut meter)?;
+            let (_, expected) = steps(snap, &mut values, &mut meter)?;
+            if let Value::Object(id) = field(&mut values, root, b"files")? {
+                let mut keys = KVec::new_in(&budget);
+                values.keys_in_order(id, &mut keys, &mut meter).map_err(|_| "file keys")?;
+                for &key in keys.as_slice() {
+                    let Some(Value::Text(body)) = values.object_get(id, key) else { return Err("file".into()) };
+                    files.push((values.text(key).to_vec(), values.text(body).to_vec()));
+                }
+            }
+            chk(inputs.len() == expected.len() && !inputs.is_empty(), "step count")?;
+            for (input, step) in inputs.into_iter().zip(expected) {
+                samples.push(Sample {
+                    script: text(&mut values, input, b"script")?,
+                    stdin: text(&mut values, input, b"stdin")?,
+                    stdout: text(&mut values, step, b"stdout")?,
+                    stderr: text(&mut values, step, b"stderr")?,
+                    exit: field(&mut values, step, b"exitCode")?,
+                });
+            }
+        }
+        for sample in samples {
+            for fuel in [1, 10000] {
+                let mut f = fiber_with(0, &[], |v| {
+                    for (path, src) in &files { wf(v, path, src)?; }
+                    Ok(())
+                })?;
+                f.stdin.try_append(&sample.stdin).map_err(|_| "stdin")?;
+                let b = f.live_budget();
+                let probe = Probe { args: args(&sample.script, b)?,
+                    scanner: Scanner::default(), input: y_io::Input::new(b),
+                    meter: Meter::new(Caps::of_limits(&f.shell.lim), b) };
+                let code = run_frame(&mut f, probe, fuel)?.0;
+                chk(sample.exit == Value::Num(f64::from(code)) && sample.stdout == drain(&mut f, false)
+                    && sample.stderr == drain(&mut f, true), &String::from_utf8_lossy(&sample.script))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn query_snapshot() -> TRes {
+        replay(include_bytes!("../../../../test/cases/l15b1-s5/09-query.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s5/09-query.snap.json"))
+    }
+
+    #[test]
+    fn files_snapshot() -> TRes {
+        replay(include_bytes!("../../../../test/cases/l15b1-s5/10-files.case.json"),
+            include_bytes!("../../../../test/cases/l15b1-s5/10-files.snap.json"))
+    }
 }
