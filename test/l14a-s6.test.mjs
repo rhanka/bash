@@ -261,3 +261,18 @@ test("S6 a single file record exceeding the volume reports the filesystem limit"
   assert.deepEqual([r.exitCode, p.last.limit, r.stdout], [126, "maxFileSystemBytes", ""]);
   assert.equal((await p.bash.exec("test ! -e out")).exitCode, 0);
 });
+
+test("S6 deleting and reusing array slots preserves other keys through rehash", async () => {
+  const p = probed({ maxArrayElements: 2048 });
+  const r = await p.bash.exec(`awk '
+    function replaceKeys(a, b, i) {
+      for(i=0;i<1024;i++) { a[i]="v" i; b[i]="b" i }
+      for(i=1;i<1024;i+=2) { delete a[i]; b[i+1024]="new" i }
+      for(i=0;i<1024;i++) {
+        if (b[i] != ("b" i)) bad++
+        if (i%2 ? ((i in a) || b[i+1024] != ("new" i)) : a[i] != ("v" i)) bad++
+      }
+    }
+    BEGIN { replaceKeys(g); replaceKeys(g); print bad+0, g[1022], (1023 in g) }'`);
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "0 v1022 0\n", ""]);
+});

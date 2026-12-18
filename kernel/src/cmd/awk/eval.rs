@@ -201,6 +201,9 @@ fn apply_arith(op: BinOp, a: f64, b: f64) -> f64 {
 }
 
 const VIEW_BIT: u32 = 1 << 31;
+// The high bit of a bucket backlink denotes the bucket itself. Both entry
+// and bucket indices fit below this bit in the Wasm address space.
+const BUCKET_BIT: u32 = 1 << 31;
 
 #[derive(Clone, Copy)]
 enum Task {
@@ -214,7 +217,7 @@ enum Task {
 }
 
 #[derive(Clone, Copy)]
-struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, val: Val }
+struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, prev: u32, val: Val }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sig { None, Break, Continue, Return }
 
@@ -237,7 +240,7 @@ enum Ctrl {
     Rules { ri: u32, phase: u8 },
     Loop { body: u32, cond: u32, step: u32, kind: u8, phase: u8, iters: u64 },
     ForIn { var: u32, arr: u32, body: u32, start: u32, len: u32, pos: u32, phase: u8 },
-    Delete { vid: u32, end: u32, single: bool, bucket: u32, idx: u32, prev: u32 },
+    Delete { vid: u32, end: u32, single: bool, bucket: u32, idx: u32 },
 }
 
 const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple\0call";
@@ -672,6 +675,27 @@ impl State {
         }
         None
     }
+    fn link_bucket(&mut self, idx: u32, bucket: usize) {
+        let head = self.arr_buckets[bucket];
+        if head != u32::MAX { self.ents[head as usize].prev = idx; }
+        self.ents[idx as usize].next = head;
+        self.ents[idx as usize].prev = BUCKET_BIT | bucket as u32;
+        self.arr_buckets[bucket] = idx;
+    }
+    #[inline(never)]
+    fn arr_remove(&mut self, idx: u32) {
+        let e = self.ents[idx as usize];
+        if e.prev & BUCKET_BIT != 0 { self.arr_buckets[(e.prev ^ BUCKET_BIT) as usize] = e.next; }
+        else { self.ents[e.prev as usize].next = e.next; }
+        if e.next != u32::MAX { self.ents[e.next as usize].prev = e.prev; }
+        self.free_slot(e.key);
+        self.drop_val(e.val);
+        self.ents[idx as usize].aid = u32::MAX;
+        self.ents[idx as usize].next = self.free_head;
+        self.free_head = idx;
+        self.arr_live -= 1;
+        self.arr_total -= 1;
+    }
     #[inline(never)]
     fn arr_rehash(&mut self, new_cap: usize) -> Res<()> {
         self.arr_buckets.clear();
@@ -680,7 +704,7 @@ impl State {
             let aid = self.ents[i].aid;
             if aid == u32::MAX { continue; }
             let b = Self::arr_hash(aid, self.str_pool[self.ents[i].key as usize].as_slice()) as usize & (new_cap - 1);
-            self.ents[i].next = self.arr_buckets[b]; self.arr_buckets[b] = i as u32;
+            self.link_bucket(i as u32, b);
         }
         Ok(())
     }
@@ -694,14 +718,14 @@ impl State {
         let kept = self.retain_val(val)?;
         let kid = match self.alloc_slot(key) { Ok(k) => k, Err(e) => { self.drop_val(kept); return Err(e); } };
         let seq = self.arr_seq; self.arr_seq = seq.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
-        let ent = ArrEnt { aid, key: kid, seq, next: u32::MAX, val: kept };
+        let ent = ArrEnt { aid, key: kid, seq, next: u32::MAX, prev: u32::MAX, val: kept };
         let idx = if self.free_head != u32::MAX {
             let i = self.free_head; self.free_head = self.ents[i as usize].next; self.ents[i as usize] = ent; i
         } else {
             let i = u32::try_from(self.ents.len()).map_err(|_| Fail::Mem(MemError::Overflow))?; self.ents.try_push(ent).map_err(Fail::Mem)?; i
         };
         let b = Self::arr_hash(aid, key) as usize & (self.arr_buckets.len() - 1);
-        self.ents[idx as usize].next = self.arr_buckets[b]; self.arr_buckets[b] = idx;
+        self.link_bucket(idx, b);
         self.arr_live += 1; if counted { self.arr_total += 1; }
         Ok(())
     }
@@ -1148,32 +1172,29 @@ impl<'a> Ctx<'a> {
         }
     }
     /// Incremental array deletion: at most 64 chain entries per step, charged
-    /// before the chunk. `prev == u32::MAX` tracks unlinking at a bucket head.
+    /// before the chunk.
     #[inline(never)]
     fn step_delete(&mut self, frame: Ctrl) -> ERes<Option<Sig>> {
-        let Ctrl::Delete { vid, end, single, mut bucket, mut idx, mut prev } = frame else { return Ok(None) };
+        let Ctrl::Delete { vid, end, single, mut bucket, mut idx } = frame else { return Ok(None) };
         if self.st.arr_buckets.is_empty() { return Ok(Some(Sig::None)); }
         self.work_u(1)?;
         let mut budget = 64u32;
         'walk: loop {
             while budget > 0 && idx == u32::MAX && !single && (bucket as usize) + 1 < self.st.arr_buckets.len() {
-                budget -= 1; bucket += 1; idx = self.st.arr_buckets[bucket as usize]; prev = u32::MAX;
+                budget -= 1; bucket += 1; idx = self.st.arr_buckets[bucket as usize];
             }
             if idx == u32::MAX || budget == 0 { break; }
             let e = self.st.ents[idx as usize];
             budget -= 1;
             if (vid..end).contains(&e.aid) && (!single || self.st.str_pool[e.key as usize].as_slice() == self.st.tmp_rec.as_slice()) {
-                if prev == u32::MAX { self.st.arr_buckets[bucket as usize] = e.next; } else { self.st.ents[prev as usize].next = e.next; }
-                self.st.free_slot(e.key); self.st.drop_val(e.val);
-                self.st.ents[idx as usize] = ArrEnt { aid: u32::MAX, key: 0, seq: 0, next: self.st.free_head, val: Val::Uninit };
-                self.st.free_head = idx; self.st.arr_live -= 1; self.st.arr_total -= 1;
+                self.st.arr_remove(idx);
                 idx = e.next;
                 if single { break 'walk; }
             } else {
-                prev = idx; idx = e.next;
+                idx = e.next;
             }
         }
-        self.set_top(Ctrl::Delete { vid, end, single, bucket, idx, prev });
+        self.set_top(Ctrl::Delete { vid, end, single, bucket, idx });
         Ok(if idx == u32::MAX && (single || (bucket as usize) + 1 >= self.st.arr_buckets.len()) { Some(Sig::None) } else { None })
     }
     // The consuming frame remains on the control stack until its operand is ready.
@@ -1259,7 +1280,7 @@ impl<'a> Ctx<'a> {
                     let bkt = if single { State::arr_hash(vid, self.st.tmp_rec.as_slice()) as usize & (self.st.arr_buckets.len() - 1) } else { 0 };
                     (bkt as u32, self.st.arr_buckets[bkt])
                 };
-                self.set_top(Ctrl::Delete { vid, end: vid + 1, single, bucket, idx: head, prev: u32::MAX });
+                self.set_top(Ctrl::Delete { vid, end: vid + 1, single, bucket, idx: head });
                 None
             }
             Stmt::Signal(sig, e) => {
@@ -1607,7 +1628,7 @@ fn restore_call(st: &mut Ctx<'_>, count: u32, synth0: u32, sig: Option<Sig>) -> 
     if end <= synth0 { return Ok(Some(Sig::None)); }
     st.st.synth_used = synth0;
     let idx = st.st.arr_buckets[0];
-    st.set_top(Ctrl::Delete { vid: synth0, end, single: false, bucket: 0, idx, prev: u32::MAX });
+    st.set_top(Ctrl::Delete { vid: synth0, end, single: false, bucket: 0, idx });
     Ok(None)
 }
 
