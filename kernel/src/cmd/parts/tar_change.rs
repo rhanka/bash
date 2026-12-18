@@ -95,7 +95,7 @@ struct Plan {
     added_end: Option<usize>,
     bytes: usize,
     count: u64,
-    extensions: bool,
+    pending: Option<(usize, tar_list::Member)>,
 }
 
 impl Plan {
@@ -104,23 +104,27 @@ impl Plan {
             cursor: limits.cursor(budget), limits,
             replace: update.then(|| KMap::new_in(budget)),
             kept: KVec::new_in(budget), added_end: None,
-            bytes: wire::END.len(), count: 0, extensions: false,
+            bytes: wire::END.len(), count: 0, pending: None,
         }
     }
 
-    fn include(&mut self, member: tar_list::Member) -> Result<(), Error> {
+    fn include(&mut self, pos: usize, member: tar_list::Member) -> Result<(), Error> {
         let old = self.added_end.is_some();
-        if old && self.replace.as_ref().is_some_and(|set| set.contains_key(&member.header.name)) {
+        if pos == member.record.start && old
+            && self.replace.as_ref().is_some_and(|set| set.contains_key(&member.header.name)) {
             return Ok(());
         }
         if self.count >= self.limits.entries { return Err(tar_list::Error::Entries.into()); }
         self.count += 1;
+        // A20 groups extension headers with the real member. Count each
+        // physical header in the merged stream before queuing this range.
+        if pos + wire::BLOCK < member.data.start {
+            self.pending = Some((pos, member));
+            return Ok(());
+        }
         let record = member.record;
         self.bytes = self.bytes.checked_add(record.len()).ok_or(SIZE)?;
         if self.bytes as u64 > self.limits.archive { return Err(SIZE); }
-        // Cursor counts physical headers on both inputs. If the merged
-        // stream has extensions, check its physical count too before release.
-        self.extensions |= member.data.start - record.start > wire::BLOCK;
         if !old {
             if let Some(set) = &mut self.replace { set.try_insert(member.header.name, ())?; }
         } else if let Some(last) = self.kept.last_mut().filter(|r| r.end == record.start) {
@@ -134,9 +138,20 @@ impl Plan {
     fn scan(&mut self, old: &[u8], added: &[u8], fuel: &mut u64) -> Result<bool, Error> {
         while *fuel != 0 {
             let source = if self.added_end.is_none() { added } else { old };
+            if let Some((pos, m)) = self.pending.take() {
+                *fuel -= 1;
+                let start = pos + wire::BLOCK;
+                let block = source.get(pos..start).ok_or(INVALID)?;
+                let h = wire::parse(block, self.kept.budget()).map_err(tar_list::Error::from)?
+                    .ok_or(INVALID)?;
+                let next = wire::next_offset(start, h.size, self.limits.entry, m.data.start as u64)
+                    .map_err(tar_list::Error::from)?;
+                self.include(next, m)?;
+                continue;
+            }
             match self.cursor.next(source, fuel)? {
                 Step::Yield => break,
-                Step::Member(m) => self.include(m)?,
+                Step::Member(m) => self.include(m.record.start, m)?,
                 Step::End(n) if self.added_end.is_none() => {
                     self.added_end = Some(n);
                     self.cursor = self.limits.cursor(self.kept.budget());
@@ -148,7 +163,7 @@ impl Plan {
     }
 }
 
-enum Stage { Scan, Copy, Verify, Done, Failed }
+enum Stage { Scan, Copy, Done, Failed }
 
 /// Own the two buffers until completion. Cancellation just drops this state.
 /// The frame checks should_yield and charges fuel spent even on errors.
@@ -221,18 +236,10 @@ impl Splice {
                     if retained.is_some() {
                         self.range += 1;
                         self.copied = 0;
-                    } else if self.plan.extensions {
-                        self.plan.cursor = self.plan.limits.cursor(self.output.budget());
-                        self.stage = Stage::Verify;
                     } else {
                         self.stage = Stage::Done;
                     }
                 }
-                Stage::Verify => match self.plan.cursor.next(&self.output, fuel)? {
-                    Step::Yield => return Ok(false),
-                    Step::Member(_) => {}
-                    Step::End(_) => self.stage = Stage::Done,
-                },
             }
         }
     }
@@ -457,7 +464,10 @@ mod tests {
             let added = archive(&b, &[(long, b"4")])?;
             let caps = Limits { entries: count, ..CAPS };
             let state = Splice::new(op, Some(old), added, caps).map_err(|_| "open")?;
+            // Only enough room for parsing. The six-header output cannot fit.
+            if count == 5 { b.set_cap(b.used() + 2048); }
             let result = run(state);
+            b.set_cap(1 << 20);
             if count == 5 {
                 if result.err() != Some(tar_list::Error::Entries.into()) { return Err("pax count"); }
                 continue;
