@@ -1,37 +1,33 @@
-# Feature — L15a-1 S10 jq command
+# Feature — L15b-1 S7 yq registration
 
 ## Objective
-Resolve the S10 review on the registered jq command in PR #298. Check CLI linkage and
-match just-bash 3.6.0 diagnostics for invalid filter punctuation (L15a-1 §5.3).
+Register yq as a standard command, connect the shared jq evaluator to YAML and JSON,
+and replay the recorded L15b-1 cases with terminal limit checks.
 
 ## Scope / Guardrails
-- Work in tmp/plan-j10 and commit in its local clone with make commit and the message hook.
+- Work in tmp/plan-y7 on feat/l15b1-s7. Commit in the lane clone with the message hook.
 - English text, zero Python, no new dependencies or attribution.
-- Keep the fixes on feat/l15a1-s10. Leave S10a through S10c unchanged.
-- Report registration against +32,000 raw and +11,300 gzip bytes. Leave budgets unchanged.
+- Measure core growth against main, J10 and the merged prerequisites. Stop at +13,600 B gzip.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`, `kernel/src/cmd/jq.rs`, `kernel/src/cmd/jq_core/**`
-  - `test/registry/jq.json`, `test/l15a1-s10.test.mjs`
-  - `test/cases/l15a1-s10/**`, `test/parity/l15a1-s10.test.mjs`
+  - `BRANCH.md`, `kernel/src/cmd/yq.rs`, `test/registry/yq.json`
+  - `test/l15b1-s7.test.mjs`, `test/parity/l15b1-s7.test.mjs`, `kernel/tests/l15b1-s7.rs`
+  - `test/cases/l15b1-s7/**` from origin/spec/remaining unchanged
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`
-  - `Dockerfile*`, `docker-compose*.yml`, `spec/**`, `size-budget.json`
-  - Other command families, .track/**, generated files, shared registry machinery, exclusions and divergence records
+  - `Dockerfile*`, `docker-compose*.yml`, `spec/**`, `size-budget.json`, `.track/**`
+  - Other command rows, generated files, exclusions and divergence records
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - Shared kernel paths listed in §3, including limits, inputs, VFS and memory containers
+  - Shared kernel module visibility and parser continuation
 - **Exception process**:
-  - Record BR15a-EXn below with rationale, impact and rollback before any exception.
+  - Record BR15b-EXn with rationale, impact and rollback before applying any exception.
 
 ## Feedback Loop
-The review changes only this document, the query lexer and parser, the S10 parity
-wrapper and the new group 41c recordings. The registered CLI and its tests remain in scope
-for the full PR. The linked core adds 52,514 B gzip over S10c, above the S10 stop line.
-The conductor owns the size decision.
-Target R1 ≤ 49, R6 ≤ 21, R10 ≤ 266 and zero new panic sites.
+- Keep the parser refactoring from J10 and the Y5 path grouping fix and regression test
+  when resolving the prerequisite merges. Keep the main budget unchanged.
 
 ## Plan / Todo (lot-based)
-- [x] Lot 0 — Measure S9, the PR base and the registered command before the fix.
-- [x] Lot 1 — Verify CLI linkage and record lexical errors and valid operator controls.
-- [x] Lot 2 — Run both release library configurations, build WASM, replay parity and check size.
+- [x] Lot 0 — Merge Y5 and main and identify paired size baselines.
+- [ ] Lot 1 — Register the frame and replay the recorded inputs.
+- [ ] Lot 2 — Check release library tests, WASM, parity, limits, registry and size rules.
