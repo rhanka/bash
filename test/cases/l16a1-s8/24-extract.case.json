@@ -1,0 +1,1 @@
+{"id":"l16a1-s8/24-extract","title":"24 extract","env":{"TZ":"UTC"},"files":{"/d/a":"A","/d/b.txt":"beta","/d/n/i":"I","/x":"X"},"capture":{"fs":true},"steps":[{"replaceEnv":true,"script":"tar -cf t d; mkdir out; tar -xvf t -C out --strip=1; rm t"}]}

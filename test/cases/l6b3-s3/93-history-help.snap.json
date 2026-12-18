@@ -1,0 +1,120 @@
+{
+  "case": "l6b3-s3/93-history-help",
+  "caseHash": "bbcd0af75e5f656d755160a93fcb7543604b2c1755b50a926741a62286db4cae",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "history - display command history\n\nUsage: history [n]\n\nOptions:\n  -c      clear the history list\n      --help display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "history - display command history\n\nUsage: history [n]\n\nOptions:\n  -c      clear the history list\n      --help display this help and exit\n    1  one\n    2  two\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "history - display command history\n\nUsage: history [n]\n\nOptions:\n  -c      clear the history list\n      --help display this help and exit\n    1  one\n    2  two\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "history - display command history\n\nUsage: history [n]\n\nOptions:\n  -c      clear the history list\n      --help display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "history - display command history\n\nUsage: history [n]\n\nOptions:\n  -c      clear the history list\n      --help display this help and exit\n    1  one\n    2  two\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "history - display command history\n\nUsage: history [n]\n\nOptions:\n  -c      clear the history list\n      --help display this help and exit\n    1  one\n    2  two\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "history - display command history\n\nUsage: history [n]\n\nOptions:\n  -c      clear the history list\n      --help display this help and exit\n    1  one\n    2  two\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "    1  one\n    2  two\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "    1  one\n    2  two\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "    1  one\n    2  two\n    2  two\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[\"one\",\"two\"]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "    1  one\n    2  two\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_HISTORY": "[]"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

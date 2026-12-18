@@ -1,0 +1,89 @@
+{
+  "case": "l9c-s6/11-file",
+  "caseHash": "ea9c3e55c34822ff7d74db793d1a1a0d3bdfa4f518cfacabd26d2cb7173f03ff",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/l": {
+      "kind": "symlink",
+      "target": "text"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "file - determine file type\n\nUsage: file [OPTION]... FILE...\n\nOptions:\n  -b, --brief          do not prepend filenames to output\n  -i, --mime           output MIME type strings\n  -L, --dereference    follow symlinks\n      --help           display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "Usage: file [-bLi] FILE...\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "empty: empty\ntext: ASCII text\nu: UTF-8 Unicode text\ns: Bourne-Again shell script, ASCII text executable\njson: ASCII text\ndata: ASCII text\na.png: ASCII text\nn: directory\nx: HTML document\nfile.js: JavaScript source\nf.csv: CSV text\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "empty: inode/x-empty\ntext: text/plain\nu: text/plain; charset=utf-8\ns: text/x-shellscript\njson: text/plain\ndata: text/plain\na.png: text/plain\nn: inode/directory\nx: text/html\nfile.js: text/javascript\nf.csv: text/csv\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "text/x-shellscript\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "file: invalid option -- 'z'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "miss: cannot open (No such file or directory)\ntext: ASCII text\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "l: symbolic link to text\nl: ASCII text\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "-: cannot open (No such file or directory)\n"
+    }
+  ]
+}

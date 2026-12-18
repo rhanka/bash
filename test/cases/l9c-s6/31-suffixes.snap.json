@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/31-suffixes",
+  "caseHash": "b6f51ad3963a1b83e66802b57082e97b1a3496f84d35ce74207cc638cbc8d3c1",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x.CJS: CommonJS module, with CRLF line terminators\nx.CTS: ASCII text, with CRLF line terminators\nx.JSX: JavaScript JSX source, with CRLF line terminators\nx.KSH: ASCII text, with CRLF line terminators\nx.MARKDOWN: Markdown document, with CRLF line terminators\nx.MDX: ASCII text, with CRLF line terminators\nx.MJS: JavaScript module, with CRLF line terminators\nx.MTS: ASCII text, with CRLF line terminators\nx.TSX: TypeScript JSX source, with CRLF line terminators\nx.ZSH: Zsh shell script, with CRLF line terminators\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x.CJS: text/javascript\nx.CTS: text/plain\nx.JSX: text/javascript\nx.KSH: text/plain\nx.MARKDOWN: text/markdown\nx.MDX: text/plain\nx.MJS: text/javascript\nx.MTS: text/plain\nx.TSX: text/typescript\nx.ZSH: text/x-shellscript\n"
+    }
+  ]
+}
