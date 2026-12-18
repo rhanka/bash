@@ -36,6 +36,9 @@ pub(crate) enum Node {
     Not,
     Label { name: TextId, body: u32 },
     Break(TextId),
+    Variable(TextId),
+    Capture { name: TextId, nested: u32 },
+    Bind { source: u32, pattern: u32, body: u32 },
     /// One branch per condition result; `NONE` as `alt` answers the input itself (§5.4).
     If { cond: u32, then: u32, alt: u32 },
     /// A body and the handler its failure runs; `NONE` as `handler` swallows the failure (§5.5).
@@ -155,16 +158,17 @@ enum Tok {
     Interp,
     Label,
     Break,
+    As,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 42] = [
+        const NAMES: [&[u8]; 43] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
-            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK",
+            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -208,6 +212,7 @@ fn keyword(name: &[u8]) -> Tok {
         b"end" => Tok::End,
         b"try" => Tok::Try,
         b"catch" => Tok::Catch,
+        b"as" => Tok::As,
         b"label" => Tok::Label,
         b"break" => Tok::Break,
         _ => Tok::Ident,
@@ -889,6 +894,9 @@ impl<'a> Parser<'a> {
             }
             return self.node(Node::Literal(Value::Text(token.text)));
         }
+        if values.text(token.text).starts_with(b"$") {
+            return self.node(Node::Variable(token.text));
+        }
         match self.ident_word(values) {
             Some(value) => self.node(Node::Literal(value)),
             // Any other word is a call: the library resolves it, or the evaluation reports the name.
@@ -993,14 +1001,18 @@ impl<'a> Parser<'a> {
                     cur = self.node(Node::Neg { base: cur })?;
                 }
             }
-            // A label owns a full expression up to the enclosing delimiter.
-            if ready && self.top().is_some_and(|f| f.open == Tok::Label)
+            // Bindings and labels own a full expression up to the enclosing delimiter.
+            if ready && self.top().is_some_and(|f| matches!(f.open, Tok::Label | Tok::As))
                 && matches!(token.kind, Tok::Eof | Tok::Close | Tok::BracketEnd | Tok::BraceEnd
                     | Tok::Colon | Tok::Then | Tok::Elif | Tok::Else | Tok::End | Tok::Catch)
             {
                 let (frame, inner) = self.pop(values, cur)?;
                 let body = self.fold(pipe, left, inner)?;
-                cur = self.node(Node::Label { name: TextId(frame.base), body })?;
+                cur = self.node(if frame.open == Tok::Label {
+                    Node::Label { name: TextId(frame.base), body }
+                } else {
+                    Node::Bind { source: frame.base, pattern: frame.start, body }
+                })?;
                 (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                 continue;
             }
@@ -1197,6 +1209,19 @@ impl<'a> Parser<'a> {
                 continue;
             }
             match token.kind {
+                Tok::As => {
+                    let source = self.reduce(0, cur)?;
+                    self.advance(values, meter)?;
+                    let name = self.variable(values, b"Expected variable name in pattern", b"Variable name must start with $")?;
+                    let pattern = self.node(Node::Capture { name, nested: NONE })?;
+                    self.advance(values, meter)?;
+                    if self.cur.kind != Tok::Pipe {
+                        return Err(self.diagnostic(values, b"Expected '|' after variable binding", true));
+                    }
+                    self.push(Self::frame(Tok::As, source, pattern, (left, pipe, acc)), meter)?;
+                    (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
                 Tok::Colon if self.key_state() => {
                     let key = self.reduce(0, cur)?;
                     let key = self.fold(pipe, left, key)?;

@@ -20,6 +20,8 @@ struct Frame {
     start: f64,
     i: usize,
     j: usize,
+    mark: usize,
+    out: usize,
     lists: KVec<KVec<Value>>,
     acc: KVec<Value>,
 }
@@ -27,7 +29,7 @@ struct Frame {
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
         let lists = KVec::new_in(budget);
-        Frame { node, input, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, lists, acc: KVec::new_in(budget) }
+        Frame { node, input, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget) }
     }
 }
 
@@ -47,6 +49,9 @@ pub(crate) struct Eval {
     pairs: KVec<(Value, Value)>,
     order: KVec<TextId>,
     other: KVec<TextId>,
+    // Computed keys see the outer scope until every part of a pattern succeeds.
+    locals: KVec<(TextId, Value)>,
+    staged: KVec<(TextId, Value)>,
 }
 
 /// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
@@ -277,6 +282,8 @@ impl Eval {
             pairs: KVec::new_in(budget),
             order: KVec::new_in(budget),
             other: KVec::new_in(budget),
+            locals: KVec::new_in(budget),
+            staged: KVec::new_in(budget),
         }
     }
 
@@ -1205,6 +1212,56 @@ impl Eval {
         Ok(())
     }
 
+    fn check_slot(&self, len: usize, meter: &Meter) -> Result<(), QueryFail> {
+        meter.over(len as u64 + 1, meter.caps.elements, b"query result element", false, "maxQueryElements")
+    }
+
+    // Evaluate the source once. Each successful match gets a fresh scope on the original input.
+    fn bind(&mut self, source: u32, pattern: u32, body: u32, meter: &Meter) -> Result<(), QueryFail> {
+        let (input, at, mark) = (self.current.input, self.current.i, self.current.mark);
+        match self.current.phase {
+            0 => {
+                self.current.j = self.locals.len();
+                self.current.mark = self.staged.len();
+                self.spawn(source, input)?;
+            }
+            1 => {
+                let Some(item) = self.get(0, at) else { self.phase(DONE); return Ok(()) };
+                self.current.i = at.saturating_add(1);
+                self.spawn(pattern, item)?;
+            }
+            2 if self.last_len() == 0 => {
+                self.staged.truncate(mark);
+                self.cut(1);
+                self.phase(1);
+            }
+            2 => {
+                let added = self.locals.len().saturating_sub(self.current.j);
+                if let Some(pair) = self.staged.as_slice().get(mark.saturating_add(added)).copied() {
+                    self.check_slot(self.locals.len(), meter)?;
+                    self.locals.try_push(pair)?;
+                } else {
+                    self.staged.truncate(mark);
+                    self.cut(1);
+                    self.spawn(body, input)?;
+                }
+            }
+            _ => {
+                self.locals.truncate(self.current.j);
+                if let Some(value) = self.last(self.current.out) {
+                    self.check_slot(self.current.acc.len(), meter)?;
+                    self.acc(value)?;
+                    self.current.out = self.current.out.saturating_add(1);
+                } else {
+                    self.current.out = 0;
+                    self.cut(1);
+                    self.phase(1);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Every result of `root` on `input`, in order, through the explicit stack.
     pub(crate) fn run(
         &mut self,
@@ -1214,6 +1271,8 @@ impl Eval {
         values: &mut Values,
         meter: &mut Meter,
     ) -> Result<KVec<Value>, QueryFail> {
+        self.locals.clear();
+        self.staged.clear();
         self.stack.clear();
         self.current = Frame::new(root, input, &self.budget);
         loop {
@@ -1244,6 +1303,10 @@ impl Eval {
         };
         while let Some(frame) = self.stack.pop() {
             let node = prog.nodes.as_slice().get(frame.node as usize).copied();
+            if let Some(Node::Bind { .. }) = node {
+                self.locals.truncate(frame.j);
+                self.staged.truncate(frame.mark);
+            }
             let handler = match node {
                 Some(Node::Try { handler, .. }) => handler,
                 Some(Node::Label { name, .. }) if Some(name) == target => NONE,
@@ -1278,6 +1341,30 @@ impl Eval {
             meter.iteration()?;
             meter.charge(1)?;
             match node {
+                Node::Variable(name) => {
+                    let at = self.locals.len().checked_sub(self.current.i.saturating_add(1));
+                    match at.and_then(|i| self.locals.as_slice().get(i)).copied() {
+                        Some((key, value)) if key == name => self.emit(value)?,
+                        Some(_) => self.current.i = self.current.i.saturating_add(1),
+                        None => self.emit(Value::Null)?,
+                    }
+                }
+                Node::Capture { name, nested } => {
+                    if phase == 0 {
+                        self.check_slot(self.staged.len(), meter)?;
+                        self.staged.try_push((name, input))?;
+                        if nested != NONE {
+                            self.spawn(nested, input)?;
+                            continue;
+                        }
+                    }
+                    if phase == 0 || self.last_len() != 0 {
+                        self.emit(Value::Bool(true))?;
+                    } else {
+                        self.phase(DONE);
+                    }
+                }
+                Node::Bind { source, pattern, body } => self.bind(source, pattern, body, meter)?,
                 Node::Identity => self.emit(input)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
