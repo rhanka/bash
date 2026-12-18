@@ -188,3 +188,117 @@ impl Job {
         Ok(None)
     }
 }
+
+impl Job {
+    fn operand(&self) -> Option<usize> {
+        let list = if self.binding { &self.bindings } else { &self.files };
+        list.get(self.index).copied()
+    }
+
+    // Keep a marker for stdin. Each logical use pays the byte limit but shares the same view.
+    #[inline(never)]
+    fn acquire(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Step {
+        let Some(i) = self.operand().filter(|_| self.binding || !self.null) else {
+            self.index = 0;
+            self.phase = if self.binding { Phase::Copy } else { Phase::Compile };
+            return Ok(None);
+        };
+        let path = self.argv.get(i).map_or(&b"-"[..], |p| p.as_slice());
+        let cap = ctx.limits().vals[I_INPUT_BYTES];
+        let left = cap.saturating_sub(self.aggregate);
+        let limit = |c: &CmdCtx<'_>| support::limit(c, "jq", "aggregate input size", cap, true, "maxInputBytes");
+        let source = if path == b"-" {
+            let len = ctx.stdin().len();
+            if len > left { return Err(limit(ctx).into()); }
+            self.aggregate += len;
+            None
+        } else {
+            let reply = if path.is_empty() || path.contains(&0) {
+                Err(Code::NotFound)
+            } else {
+                let read = match &mut self.read {
+                    Some(read) => read,
+                    None => self.read.insert(VfsAccess::read_all_metered(ctx, path, left)?),
+                };
+                match read.poll(ctx, outcome)? {
+                    VfsPoll::Pending(p) => return Ok(Some(p)),
+                    VfsPoll::Ready(r) => { self.read = None; r }
+                }
+            };
+            match reply {
+                Ok(VfsReply::Bytes(b)) if b.len() <= left => {
+                    self.aggregate += b.len();
+                    Some(b)
+                }
+                Ok(VfsReply::Bytes(_)) | Err(Code::TooLarge) => return Err(limit(ctx).into()),
+                Err(Code::NoSpace) => return Err(MemError::Ceiling.into()),
+                _ => return error(ctx, &[b"jq: ", path, b": No such file or directory\n"]),
+            }
+        };
+        self.sources.try_push(source)?;
+        self.index += 1;
+        Ok(None)
+    }
+
+    fn raw_source(&self) -> bool {
+        if !self.binding { return self.raw; }
+        self.operand().and_then(|i| self.argv.get(i.saturating_sub(2)))
+            .is_some_and(|a| a.as_slice() == b"--rawfile")
+    }
+
+    fn copy(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
+        let Some(source) = self.sources.get(self.index) else {
+            if self.binding {
+                self.binding = false;
+                self.index = 0;
+                self.sources.clear();
+                self.phase = Phase::Acquire;
+            } else {
+                self.phase = Phase::Flush;
+                if let Some(id) = self.array.take() {
+                    self.begin(Value::Array(id), Phase::Flush);
+                } else if self.raw && (self.slurp || !self.line.is_empty()) {
+                    let id = text(&mut self.values, &mut self.meter, &self.line)?;
+                    self.begin(Value::Text(id), Phase::Flush);
+                }
+            }
+            return Ok(None);
+        };
+        let data = match source { Some(bytes) => bytes, None => ctx.stdin() };
+        let mut chunk = [0; BYTE_CHUNK];
+        let n = data.read_at(self.offset, &mut chunk);
+        let bytes = chunk.get(..n).unwrap_or_default();
+        if n > 0 {
+            if self.raw_source() { self.scan.step(bytes); }
+            else { self.buffer.try_extend_from_slice(bytes)?; }
+            self.offset += n as u64;
+            return Ok(None);
+        }
+        self.offset = 0;
+        if self.raw_source() {
+            let (_, bom, _) = self.scan.finish(data.len());
+            if bom { self.offset = 3; }
+        } else {
+            self.reader = Some(Reader::new(&self.buffer, JsonMode::Stream, self.values.budget())?);
+            self.buffer.clear();
+            if self.binding { self.array = Some(self.values.try_array()?); }
+        }
+        self.phase = Phase::Decode;
+        Ok(None)
+    }
+
+    fn end_source(&mut self, value: Option<Value>) -> Step {
+        if let (Some(item), Some(i)) = (value, self.operand()) {
+            if let Some(key) = self.argv.get(i.saturating_sub(1)) {
+                put(&mut self.values, &mut self.meter, self.named, key, item)?;
+            }
+        }
+        if let Some(source) = self.sources.get_mut(self.index) { *source = None; }
+        self.index += 1;
+        self.reader = None;
+        self.scan = utf8::Utf8Scan::new();
+        self.offset = 0;
+        self.phase = Phase::Copy;
+        Ok(None)
+    }
+}
