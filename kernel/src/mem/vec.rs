@@ -3,7 +3,7 @@ use super::budget::Budget;
 use super::error::{MemError, MemResult};
 use super::alloc::alloc::{alloc, dealloc, realloc, Layout};
 use core::marker::PhantomData;
-use core::mem::{align_of, size_of};
+use core::mem::{align_of, size_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 
@@ -16,7 +16,7 @@ pub struct KVec<T> {
     ptr: NonNull<T>,
     cap: usize,
     len: usize,
-    budget: Budget,
+    budget: ManuallyDrop<Budget>,
     _owns: PhantomData<T>,
 }
 
@@ -69,7 +69,7 @@ impl<T> KVec<T> {
 
     /// An empty vector on `budget`. Allocates nothing.
     pub fn new_in(budget: &Budget) -> KVec<T> {
-        KVec { ptr: NonNull::dangling(), cap: 0, len: 0, budget: budget.clone(), _owns: PhantomData }
+        KVec { ptr: NonNull::dangling(), cap: 0, len: 0, budget: ManuallyDrop::new(budget.clone()), _owns: PhantomData }
     }
 
     /// A vector with room for exactly `capacity` elements. Fails with `Overflow`, `Limit(id)` or `Ceiling`.
@@ -248,20 +248,10 @@ impl<T> KVec<T> {
         self.budget.release((old_bytes - new_bytes) as u64);
     }
 
-    /// Gives the vector back and drops its budget handle, leaving an empty vector on the
-    /// transfer account. For a caller that releases its state by hand and then overwrites or
-    /// forgets the value (rule R10): `clear` drops every element, and the handle is read out
-    /// and dropped by hand instead of dropping the whole container.
+    /// Free all storage and leave an empty vector on the transfer account for
+    /// frames that release their state by hand before forgetting it.
     pub(crate) fn release(&mut self) {
-        self.clear();
-        self.shrink_to_fit();
-        let idle = super::headroom();
-        // SAFETY: the vector is empty and holds no allocation, so overwriting it without
-        // dropping it leaks nothing; the read-out handle is the one dropped, exactly once.
-        unsafe {
-            drop(core::ptr::read(self.budget()));
-            core::ptr::write(self, KVec::new_in(&idle));
-        }
+        *self = KVec::new_in(&super::headroom());
     }
 
     /// Number of elements.
@@ -302,13 +292,16 @@ impl<T> KVec<T> {
 }
 
 impl<T> Drop for KVec<T> {
+    // Release the storage and its account in one destructor per element type.
+    #[inline(never)]
     fn drop(&mut self) {
         self.clear();
-        if !Self::ZST && self.cap != 0 {
-            let bytes = self.cap * size_of::<T>();
-            // SAFETY: the block was allocated with exactly this layout and is live.
-            super::budget::free_charged(self.ptr.as_ptr() as *mut u8, bytes, align_of::<T>(), &self.budget);
-        }
+        // free_charged already handles an empty allocation and zero-sized elements.
+        let bytes = self.cap * size_of::<T>();
+        super::budget::free_charged(self.ptr.as_ptr().cast(), bytes, align_of::<T>(), &self.budget);
+        // SAFETY: new_in initializes the handle. This is its only drop, after
+        // all elements and storage have been released. No field is used later.
+        unsafe { ManuallyDrop::drop(&mut self.budget) };
     }
 }
 
@@ -371,4 +364,30 @@ impl<T: Ord> Ord for KVec<T> {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         self.as_slice().cmp(other.as_slice())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn nested_vectors_return_storage_and_handles() -> Result<(), &'static str> {
+    let budget = Budget::root(super::LimitId(42), 1024).map_err(|_| "budget")?;
+    for explicit in [false, true] {
+        let mut outer = KVec::new_in(&budget);
+        let inner = KBytes::with_capacity_in(32, &budget).map_err(|_| "inner")?;
+        outer.try_push(inner).map_err(|_| "outer")?;
+        if budget.ref_count() != 3 || budget.used() <= 32 {
+            return Err("missing storage or handle");
+        }
+        if explicit {
+            outer.release();
+            if budget.ref_count() != 1 || budget.used() != 0 {
+                return Err("release retained a handle or storage");
+            }
+            outer.release();
+        }
+        drop(outer);
+        if budget.ref_count() != 1 || budget.used() != 0 {
+            return Err("drop retained a handle or storage");
+        }
+    }
+    Ok(())
 }
