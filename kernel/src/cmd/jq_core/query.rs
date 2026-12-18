@@ -188,7 +188,6 @@ enum Tok {
     Label,
     Break,
     As,
-    PatternAlt,
     Semi,
     Def,
     Reduce,
@@ -219,12 +218,12 @@ impl Tok {
     }
 
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 56] = [
+        const NAMES: [&[u8]; 55] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
-            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"DESTRUCT_ALT", b"SEMICOLON", b"DEF",
+            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"SEMICOLON", b"DEF",
             b"REDUCE", b"FOREACH",
             b"ASSIGN", b"UPDATE_PIPE", b"UPDATE_ADD", b"UPDATE_SUB",
             b"UPDATE_MUL", b"UPDATE_DIV", b"UPDATE_MOD", b"UPDATE_ALT",
@@ -441,11 +440,6 @@ impl<'a> Lexer<'a> {
                     (b'=', false) => Tok::Assign,
                     _ => Tok::Op,
                 }
-            }
-            b'?' if self.peek_at(1) == Some(b'/') && self.peek_at(2) == Some(b'/') => {
-                self.step();
-                self.step();
-                Tok::PatternAlt
             }
             b'?' => Tok::Question,
             b'&' => Tok::Op,
@@ -1127,8 +1121,6 @@ impl<'a> Parser<'a> {
         }
         if matches!(f.open, Tok::Reduce | Tok::Foreach) && cur != NONE {
             if self.cur.kind != Tok::Open {
-                // Outside an alternative pattern the first token of ?// is a question mark.
-                if self.cur.kind == Tok::PatternAlt { self.cur.kind = Tok::Question }
                 return Err(self.diagnostic(values, b"Expected '(' after variable", true));
             }
             (f.start, f.phase) = (cur, 1);
@@ -1139,7 +1131,8 @@ impl<'a> Parser<'a> {
         if f.open == Tok::As && cur != NONE {
             f.start = if f.start == NONE { cur } else { self.node(Node::Choice { left: f.start, right: cur })? };
             match self.cur.kind {
-                Tok::PatternAlt => {}
+                // Only a binding pairs these tokens. Keep '?' current for a malformed separator.
+                Tok::Question if self.lex.next(values, meter)?.kind == Tok::Alt => {}
                 Tok::Pipe => f.phase = 0,
                 _ => return Err(self.diagnostic(values, b"Expected '|' after variable binding", true)),
             }
@@ -1262,9 +1255,7 @@ impl<'a> Parser<'a> {
             // that term, and reads that token again (§5.5).
             if let Some(frame) = self.try_top() {
                 let catches = frame.phase == 0 && token.kind == Tok::Catch;
-                // A call keeps the argument list that follows its name, so `(` extends its term too.
-                let extends = extends_term(token.kind) || (token.kind == Tok::Open && self.call_waiting(cur));
-                if ready && !catches && !extends {
+                if ready && !catches && !extends_term(token.kind) {
                     let (body, handler) = if frame.phase == 1 { (frame.base, cur) } else { (cur, NONE) };
                     self.frames.pop();
                     self.floor = frame.floor as usize;
@@ -1275,8 +1266,7 @@ impl<'a> Parser<'a> {
                 }
             }
             // A term is final once the token cannot extend it; the signs this level read wrap it here.
-            if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket)
-                && !(token.kind == Tok::Open && self.call_waiting(cur)) {
+            if ready && self.signs > 0 && !matches!(token.kind, Tok::Dot | Tok::Bracket) {
                 for _ in 0..core::mem::take(&mut self.signs) {
                     cur = self.node(Node::Neg { base: cur })?;
                 }
@@ -1303,8 +1293,7 @@ impl<'a> Parser<'a> {
             if let Some(mut f) = self.top().filter(|f| ready && matches!(f.open, Tok::Reduce | Tok::Foreach)) {
                 let each = f.open == Tok::Foreach;
                 let boundary = matches!(token.kind, Tok::Semi | Tok::Close | Tok::Eof | Tok::BracketEnd | Tok::BraceEnd);
-                let continues = Self::op_of(token.kind).is_some() || extends_term(token.kind)
-                    || (token.kind == Tok::Open && self.call_waiting(cur));
+                let continues = Self::op_of(token.kind).is_some() || extends_term(token.kind);
                 if f.phase == 0 && !continues {
                     if token.kind != Tok::As {
                         let message: &[u8] = if each { b"Expected 'as' after foreach expression" }
@@ -1511,7 +1500,20 @@ impl<'a> Parser<'a> {
                         self.advance(values, meter)?;
                         continue;
                     }
-                    Tok::Ident => cur = self.name_term(token, values)?,
+                    Tok::Ident => {
+                        cur = self.name_term(token, values)?;
+                        self.advance(values, meter)?;
+                        // Only a bare call name can open an argument list. Save its signs on the
+                        // frame before a sign or a surrounding `try` can wrap the call (§5.5).
+                        if self.cur.kind != Tok::Open || !self.call_waiting(cur) {
+                            continue;
+                        }
+                        if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(cur as usize) {
+                            *args = Some(NO_ARGS);
+                        }
+                        self.push(Self::frame(Tok::Open, cur, NONE, (left, pipe, acc)), meter)?;
+                        (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
+                    }
                     // `not` is a bare term of the language, not a call: it takes no argument (§5.3).
                     Tok::Not => cur = self.node(Node::Not)?,
                     // `try` opens a group that only `catch` or the level around it ends (§5.5).
@@ -1639,14 +1641,6 @@ impl<'a> Parser<'a> {
                         let arg = self.fold(pipe, left, done)?;
                         self.argument(frame, arg, meter)?;
                     }
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                Tok::Open if self.call_waiting(cur) => {
-                    if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(cur as usize) {
-                        *args = Some(NO_ARGS);
-                    }
-                    self.push(Self::frame(Tok::Open, cur, NONE, (left, pipe, acc)), meter)?;
                     (cur, left, pipe) = (NONE, NONE, NONE);
                     self.advance(values, meter)?;
                 }
