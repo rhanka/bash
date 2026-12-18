@@ -1608,6 +1608,36 @@ impl<'a> Parser<'a> {
         Ok((cur, left, pipe, acc))
     }
 
+    #[inline(never)]
+    fn close_scope(&mut self, token: Token, level: Level, values: &mut Values, meter: &mut Meter)
+        -> Result<Level, QueryFail> {
+        let (mut cur, mut left, mut pipe, mut acc) = level;
+        if self.top().is_some_and(|f| f.open == Tok::Def && f.phase == 3) {
+            if token.kind != Tok::Semi {
+                return Err(self.diagnostic(values, b"Expected ';' after function body", true));
+            }
+            let done = self.reduce(0, cur)?;
+            let body = self.fold(pipe, left, done)?;
+            if let Some(f) = self.frames.as_mut_slice().last_mut() {
+                (f.start, f.phase) = (body, 4);
+            }
+            (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
+            self.advance(values, meter)?;
+            return Ok((cur, left, pipe, acc));
+        }
+        let (frame, inner) = self.pop(values, cur)?;
+        let body = self.fold(pipe, left, inner)?;
+        cur = self.node(if frame.open == Tok::Def {
+            Node::Def { name: TextId(frame.base), params: frame.args, body: frame.start, rest: body }
+        } else if frame.open == Tok::Label {
+            Node::Label { name: TextId(frame.base), body }
+        } else {
+            Node::Bind { source: frame.base, pattern: frame.start, body, fold: None }
+        })?;
+        (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+        Ok((cur, left, pipe, acc))
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     #[inline(never)]
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
@@ -1692,29 +1722,7 @@ impl<'a> Parser<'a> {
                 && matches!(token.kind, Tok::Eof | Tok::Close | Tok::BracketEnd | Tok::BraceEnd
                     | Tok::Semi | Tok::Colon | Tok::Then | Tok::Elif | Tok::Else | Tok::End | Tok::Catch)
             {
-                if self.top().is_some_and(|f| f.open == Tok::Def && f.phase == 3) {
-                    if token.kind != Tok::Semi {
-                        return Err(self.diagnostic(values, b"Expected ';' after function body", true));
-                    }
-                    let done = self.reduce(0, cur)?;
-                    let body = self.fold(pipe, left, done)?;
-                    if let Some(f) = self.frames.as_mut_slice().last_mut() {
-                        (f.start, f.phase) = (body, 4);
-                    }
-                    (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                    continue;
-                }
-                let (frame, inner) = self.pop(values, cur)?;
-                let body = self.fold(pipe, left, inner)?;
-                cur = self.node(if frame.open == Tok::Def {
-                    Node::Def { name: TextId(frame.base), params: frame.args, body: frame.start, rest: body }
-                } else if frame.open == Tok::Label {
-                    Node::Label { name: TextId(frame.base), body }
-                } else {
-                    Node::Bind { source: frame.base, pattern: frame.start, body, fold: None }
-                })?;
-                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+                (cur, left, pipe, acc) = self.close_scope(token, (cur, left, pipe, acc), values, meter)?;
                 continue;
             }
             // An object entry starts with a bare name or a parenthesised key, and `{}` is the only
