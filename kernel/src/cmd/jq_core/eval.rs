@@ -36,6 +36,8 @@ impl Frame {
 /// The evaluator of one invocation: the open frames and the buffers one selector reuses.
 pub(crate) struct Eval {
     current: Frame,
+    unwind: Option<(QueryFail, Value, Option<TextId>)>,
+    depth: u64,
     stack: KVec<Frame>,
     budget: Budget,
     items: KVec<Value>,
@@ -275,6 +277,8 @@ impl Eval {
     pub(crate) fn new(budget: &Budget) -> Eval {
         Eval {
             current: Frame::new(0, Value::Null, budget),
+            unwind: None,
+            depth: 0,
             stack: KVec::new_in(budget),
             budget: budget.clone(),
             items: KVec::new_in(budget),
@@ -340,6 +344,11 @@ impl Eval {
 
     /// Pushes the frame of `node` on `input` and moves this one to the phase that reads its stream.
     fn spawn(&mut self, node: u32, input: Value) -> Result<(), QueryFail> {
+        if self.stack.len() as u64 >= self.depth {
+            return Err(QueryFail::Fail(crate::cmd::support::build_limit(
+                &self.budget, b"jq", b"query depth", self.depth, false, "maxQueryDepth", false,
+            )));
+        }
         self.current.phase = self.current.phase.saturating_add(1);
         let parent = core::mem::replace(&mut self.current, Frame::new(node, input, &self.budget));
         self.stack.try_push(parent)?;
@@ -1373,13 +1382,34 @@ impl Eval {
         values: &mut Values,
         meter: &mut Meter,
     ) -> Result<KVec<Value>, QueryFail> {
+        self.begin(root, input);
+        loop {
+            if let Some(results) = self.poll(prog, values, meter, &mut || false)? {
+                return Ok(results);
+            }
+        }
+    }
+
+    pub(crate) fn begin(&mut self, root: u32, input: Value) {
+        self.unwind = None;
         self.locals.clear();
         self.staged.clear();
         self.stack.clear();
         self.current = Frame::new(root, input, &self.budget);
+    }
+
+    // The caller spends fuel at each continuation, including rollback across one frame.
+    pub(crate) fn poll(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter,
+        should_yield: &mut dyn FnMut() -> bool) -> Result<Option<KVec<Value>>, QueryFail> {
+        self.depth = meter.caps.depth;
         loop {
-            // A failure runs the nearest `try` of the frame stack, and any other one ends the run.
-            match self.advance(prog, values, meter) {
+            if self.unwind.is_some() {
+                if should_yield() { return Ok(None) }
+                meter.charge(1)?;
+                self.unwind_one(prog)?;
+                continue;
+            }
+            match self.advance(prog, values, meter, should_yield) {
                 Ok(results) => return Ok(results),
                 Err(fail) => self.recover(prog, fail, values)?,
             }
@@ -1403,7 +1433,13 @@ impl Eval {
             QueryFail::Raise(_, value) => value,
             QueryFail::Fail(_) => return Err(fail),
         };
-        while let Some(frame) = self.stack.pop() {
+        self.unwind = Some((fail, payload, target));
+        Ok(())
+    }
+
+    fn unwind_one(&mut self, prog: &Program) -> Result<(), QueryFail> {
+        let Some((fail, payload, target)) = self.unwind.take() else { return Ok(()) };
+        if let Some(frame) = self.stack.pop() {
             let node = prog.nodes.as_slice().get(frame.node as usize).copied();
             if let Some(Node::Bind { .. }) = node {
                 self.locals.truncate(frame.j);
@@ -1412,7 +1448,10 @@ impl Eval {
             let handler = match node {
                 Some(Node::Try { handler, .. }) => handler,
                 Some(Node::Label { name, .. }) if Some(name) == target => NONE,
-                _ => continue,
+                _ => {
+                    self.unwind = Some((fail, payload, target));
+                    return Ok(());
+                }
             };
             self.current = frame;
             self.current.lists.clear();
@@ -1428,13 +1467,15 @@ impl Eval {
 
     /// The machine itself: the current frame, the child streams it waits for, and the results of a
     /// completed root, with no `try` in sight (§5.4).
-    fn advance(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<KVec<Value>, QueryFail> {
+    fn advance(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter,
+        should_yield: &mut dyn FnMut() -> bool) -> Result<Option<KVec<Value>>, QueryFail> {
         loop {
+            if should_yield() { return Ok(None) }
             let (node, phase, input) = (self.current.node, self.current.phase, self.current.input);
             if phase == DONE {
                 let mut done = Frame::new(0, Value::Null, &self.budget);
                 core::mem::swap(&mut done, &mut self.current);
-                let Some(parent) = self.stack.pop() else { return Ok(done.acc) };
+                let Some(parent) = self.stack.pop() else { return Ok(Some(done.acc)) };
                 self.current = parent;
                 self.current.lists.try_push(done.acc)?;
                 continue;
@@ -1649,7 +1690,17 @@ impl Eval {
                         p.bytes(values.text(name))
                     }));
                 }
-                Node::Try { body, .. } | Node::Label { body, .. } => {
+                Node::Label { body, .. } => {
+                    if phase == 0 {
+                        self.spawn(body, input)?;
+                    } else {
+                        if let Some(stream) = self.current.lists.pop() {
+                            self.current.acc = stream;
+                        }
+                        self.phase(DONE);
+                    }
+                }
+                Node::Try { body, .. } => {
                     if phase == 0 {
                         self.spawn(body, input)?;
                         continue;

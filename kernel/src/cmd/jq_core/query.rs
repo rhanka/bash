@@ -574,7 +574,8 @@ struct Frame {
 
 /// The parser state: one token of lookahead, the arena, the frame stack, the pending operators of the
 /// levels and the signs of the level.
-struct Parser<'a> {
+pub(crate) struct Parser<'a> {
+    paused: Option<(u32, u32, u32, u32)>,
     lex: Lexer<'a>,
     cur: Token,
     nodes: KVec<Node>,
@@ -586,12 +587,12 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a [u8], values: &Values) -> Result<Parser<'a>, QueryFail> {
+    pub(crate) fn new(src: &'a [u8], values: &Values) -> Result<Parser<'a>, QueryFail> {
         let (mut nodes, frames) = (KVec::new_in(values.budget()), KVec::new_in(values.budget()));
         nodes.try_push(Node::Identity)?;
         let entries = KVec::new_in(values.budget());
         let ops = KVec::new_in(values.budget());
-        Ok(Parser { lex: Lexer::new(src, values), cur: Token::eof(), nodes, entries, frames, ops, floor: 0, signs: 0 })
+        Ok(Parser { paused: None, lex: Lexer::new(src, values), cur: Token::eof(), nodes, entries, frames, ops, floor: 0, signs: 0 })
     }
 
     fn node(&mut self, node: Node) -> Result<u32, QueryFail> {
@@ -1080,10 +1081,20 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
-    fn program(mut self, values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
-        self.cur = self.lex.next(values, meter)?;
-        let (mut cur, mut left, mut pipe, mut acc) = (NONE, NONE, NONE, NONE);
+    pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
+        should_yield: &mut dyn FnMut() -> bool) -> Result<Option<Program>, QueryFail> {
+        let (mut cur, mut left, mut pipe, mut acc) = match self.paused.take() {
+            Some(level) => level,
+            None => {
+                self.cur = self.lex.next(values, meter)?;
+                (NONE, NONE, NONE, NONE)
+            }
+        };
         loop {
+            if should_yield() {
+                self.paused = Some((cur, left, pipe, acc));
+                return Ok(None);
+            }
             // The `)` that ends an interpolation reads as the EOF of its content (§5.3); `end` tells
             // that EOF from the real one, which resumes nothing.
             let end = self.cur.end;
@@ -1494,7 +1505,9 @@ impl<'a> Parser<'a> {
                 Tok::Eof if self.frames.as_slice().is_empty() => {
                     let cur = self.reduce(0, cur)?;
                     let root = self.fold(pipe, left, cur)?;
-                    return Ok(Program { nodes: self.nodes, entries: self.entries, root });
+                    let nodes = core::mem::replace(&mut self.nodes, KVec::new_in(values.budget()));
+                    let entries = core::mem::replace(&mut self.entries, KVec::new_in(values.budget()));
+                    return Ok(Some(Program { nodes, entries, root }));
                 }
                 _ => return Err(self.expected(token, values)),
             }
@@ -1504,5 +1517,10 @@ impl<'a> Parser<'a> {
 
 /// Parses one filter source; the arena charges the budget and the meter the §7 parse bounds.
 pub(crate) fn parse(src: &[u8], values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
-    Parser::new(src, values)?.program(values, meter)
+    let mut parser = Parser::new(src, values)?;
+    loop {
+        if let Some(program) = parser.poll(values, meter, &mut || false)? {
+            return Ok(program);
+        }
+    }
 }
