@@ -11,7 +11,9 @@ use super::{finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, O
 use crate::fiber::{Fail, BYTE_CHUNK};
 use crate::fs::Code;
 use crate::limits;
-use crate::mem::{KBytes, KVec, MemError};
+use crate::inflate;
+use super::parts::{bz_read, bz_write, deflate};
+use crate::mem::{KBox, KBytes, KVec, MemError};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "tar", kind: CommandKind::Standard,
@@ -65,7 +67,64 @@ fn cap(ctx: &CmdCtx<'_>, name: &str) -> u64 {
     limits::index_of(name).and_then(|i| ctx.limits().vals.get(i)).copied().unwrap_or(0)
 }
 
+enum Codec {
+    Gzip(deflate::Encoder),
+    Gunzip(inflate::Decoder),
+    Bzip(bz_write::Encoder),
+    Bunzip(bz_read::Decoder),
+}
+
+fn bzip_error(e: bz_read::Error, bound: &str) -> Error {
+    match e {
+        bz_read::Error::Memory(m) => m.into(),
+        bz_read::Error::Limit => limit(bound),
+        bz_read::Error::Invalid => INVALID,
+    }
+}
+
+impl From<deflate::Error> for Error {
+    fn from(e: deflate::Error) -> Self {
+        match e {
+            deflate::Error::Memory(m) => m.into(),
+            deflate::Error::Limit => limit(COMPRESSED),
+            deflate::Error::Field => INVALID,
+        }
+    }
+}
+
+impl Codec {
+    fn step(&mut self, ctx: &mut CmdCtx<'_>, input: &[u8]) -> Result<bool, Error> {
+        // The caller has already paid for the first tick. Account for the
+        // rest before propagating a codec failure or exposing any output.
+        let mut left = 64;
+        let result = match self {
+            Self::Gzip(enc) => enc.poll(input, &mut left).map_err(Error::from),
+            Self::Gunzip(dec) => dec.poll(input, &mut left).map_err(|e| match e {
+                inflate::Error::Memory(m) => m.into(),
+                inflate::Error::OutputLimit => limit(SIZE),
+                _ => INVALID,
+            }),
+            Self::Bzip(enc) => enc.poll(input, &mut left).map_err(|e| bzip_error(e, COMPRESSED)),
+            Self::Bunzip(dec) => dec.poll(input, &mut left).map_err(|e| bzip_error(e, SIZE)),
+        };
+        let extra = 63u64.saturating_sub(left);
+        ctx.fiber.burn_ticks(extra);
+        ctx.charge_work(extra)?;
+        result
+    }
+
+    fn finish(self) -> Option<KBytes> {
+        match self {
+            Self::Gzip(enc) => enc.into_output(),
+            Self::Gunzip(dec) => dec.into_output(),
+            Self::Bzip(enc) => enc.finish(),
+            Self::Bunzip(dec) => dec.finish(),
+        }
+    }
+}
+
 enum Stage {
+    Codec(KBox<Codec>),
     Args(Parser, KVec<KBytes>),
     Help(usize),
     Create(Create),
@@ -73,12 +132,13 @@ enum Stage {
     Publish(usize, Option<VfsAccess>),
     Load(Option<VfsAccess>),
     Lists(Lists),
-    Read(Reader, Option<Extract>, Option<Member>),
+    Read(Reader, Option<Member>),
 }
 
 struct Tar {
     opts: Options,
     stage: Stage,
+    extract: Option<Extract>,
     data: KBytes,
     caps: Limits,
     compressed: u64,
@@ -89,7 +149,7 @@ fn start(ctx: &mut CmdCtx<'_>, words: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let opts = Options::new(ctx.live_budget(), cap(ctx, COUNT));
     let caps = Limits { archive: cap(ctx, SIZE), entry: cap(ctx, "maxArchiveEntryBytes"), entries: cap(ctx, COUNT) };
     finish_frame(ctx, Tar {
-        opts, stage: Stage::Args(Parser::default(), words), data: KBytes::new_in(ctx.live_budget()),
+        opts, extract: None, stage: Stage::Args(Parser::default(), words), data: KBytes::new_in(ctx.live_budget()),
         caps, compressed: cap(ctx, COMPRESSED), status: 0,
     })
 }
@@ -130,6 +190,21 @@ fn argument_error(ctx: &mut CmdCtx<'_>, words: &[KBytes], err: args::Error) -> R
 }
 
 impl Tar {
+    fn convert(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Error> {
+        let b = ctx.live_budget();
+        let codec = match (self.opts.compression, self.opts.writing()) {
+            (Compression::Gzip, true) => Codec::Gzip(deflate::Encoder::new(b, 6, self.compressed)?),
+            (Compression::Gzip, false) => Codec::Gunzip(inflate::Decoder::new(b, self.caps.archive)),
+            (Compression::Bzip2, true) => Codec::Bzip(bz_write::Encoder::new(
+                b, self.data.len(), self.compressed.min(usize::MAX as u64) as usize,
+            )),
+            (Compression::Bzip2, false) => Codec::Bunzip(bz_read::Decoder::new(b, self.caps.archive)),
+            _ => return Err(INVALID),
+        };
+        self.stage = Stage::Codec(KBox::try_new_in(codec, b).map_err(|(_, e)| e)?);
+        Ok(())
+    }
+
     fn path(&self) -> &[u8] {
         self.opts.archive.as_deref().unwrap_or_default()
     }
@@ -186,7 +261,10 @@ impl Tar {
                     }
                     self.data.try_extend_from_slice(part)?;
                     if !end { continue; }
-                    if !plain { return Err(Code::Unsupported.into()); }
+                    if self.opts.operation == Some(Operation::Extract) {
+                        self.extract = Some(Extract::new(ctx, if plain { 0 } else { len })?);
+                    }
+                    if !plain { self.convert(ctx)?; continue; }
                     self.stage = if self.opts.writing() { Stage::Create(Create::new(ctx)?) }
                         else { Stage::Lists(Lists::default()) };
                 }
@@ -201,11 +279,19 @@ impl Tar {
                     let Some(added) = create.finish() else { return Ok(CmdPoll::Done(self.status)); };
                     if self.opts.operation == Some(Operation::Create) {
                         self.data = added;
-                        if self.opts.compression != Compression::Plain { return Err(Code::Unsupported.into()); }
+                        if self.opts.compression != Compression::Plain { self.convert(ctx)?; }
                     } else {
                         let old = core::mem::replace(&mut self.data, KBytes::new_in(ctx.live_budget()));
                         self.stage = Stage::Splice(change::Splice::new(&self.opts, Some(old), added, self.caps)?);
                     }
+                }
+                Stage::Codec(codec) => {
+                    if !codec.step(ctx, &self.data)? { continue; }
+                    let next = if self.opts.writing() { Stage::Publish(0, None) }
+                        else { Stage::Lists(Lists::default()) };
+                    let Stage::Codec(done) = core::mem::replace(&mut self.stage, next)
+                        else { return Err(INVALID); };
+                    self.data = done.into_inner().finish().ok_or(INVALID)?;
                 }
                 Stage::Splice(splice) => {
                     if !splice.poll(&mut 1)? { continue; }
@@ -246,14 +332,11 @@ impl Tar {
                     if let Some(p) = lists.poll(ctx, &mut self.opts, outcome.take())? { return Ok(p); }
                     let c = self.caps;
                     let cursor = Cursor::new(ctx.live_budget(), c.archive, c.entry, c.entries);
-                    let extract = if self.opts.operation == Some(Operation::Extract) {
-                        Some(Extract::new(ctx, 0)?)
-                    } else { None };
-                    self.stage = Stage::Read(Reader::new(cursor), extract, None);
+                    self.stage = Stage::Read(Reader::new(cursor), None);
                 }
-                Stage::Read(reader, extract, pending) => {
+                Stage::Read(reader, pending) => {
                     if let Some(m) = pending {
-                        if let Some(x) = extract {
+                        if let Some(x) = &mut self.extract {
                             let part = self.data.get(m.data.clone()).ok_or(INVALID)?;
                             if !x.poll(ctx, &self.opts, &m.header, part)? { return Ok(CmdPoll::Yield); }
                         } else {
