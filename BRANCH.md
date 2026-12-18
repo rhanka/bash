@@ -1,34 +1,19 @@
-# SZ-BC2 B0 — Freeze the command parity baseline
+# SZ-BC2 B0 — Command parity baseline
 
 ## Objective
-Pin the first 82-command release with opt-in curl on main after #309.
-Measure the browser graph and retire verified unused gzip allowances.
+Pin parity at #309. Measure the current merge base and calculate possible cap reductions without changing the budget.
 
 ## Scope / Guardrails
-- Work on `feat/szbc2-b0` in `tmp/szbc2-b0` with commits in its local clone.
-- Use shared release targets and the existing size judge. Preserve both raise arrays.
-- Limit each commit to 150 changed lines and the branch diff to 450.
-- Use selective staging and the commit hook. All text is in English.
+Use the shared release targets and existing judges. Limit each commit to 150 changed lines and the branch diff to 450.
 
-## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**
-  - `BRANCH.md`
-  - `spec/lots/SZ-BC2-B0.md`
-  - `size-budget.json` for measured leaf caps and derived sums
-- **Forbidden Paths (must not change in this branch)**
-  - `kernel/**`, `host/**`, `packages/**`, `test/**`, `tools/**`, `bench/**`, `.track/**`
-  - `Makefile`, `package.json`, `LICENSE`, `.github/workflows/**`, `.githooks/**`
-  - `docker-compose*.yml`, `Dockerfile*`
-- **Conditional Paths (allowed only with explicit exception)**
-  - All other tracked paths
-- **Exception process**
-  - Record BR312-EXn with reason, impact and rollback in the feedback loop first.
+## Branch Scope Boundaries
+- **Allowed Paths** — `BRANCH.md`, `spec/lots/SZ-BC2-B0.md`
+- **Forbidden Paths** — `size-budget.json`, `.track/**`, `kernel/**`, `host/**`, `packages/**`, `test/**`, `tools/**`, `bench/**`, `Makefile`, `package.json`, `LICENSE`, `.github/workflows/**`, `.githooks/**`, `docker-compose*.yml`, `Dockerfile*`
+- **Conditional Paths** — All other tracked paths require a BR312-EXn entry with rationale, impact and rollback.
 
 ## Feedback Loop
-No exceptions declared.
+No exceptions declared. Keep the incoming main budget in full during the merge.
 
-## Plan / Todo (lot-based)
-1. Verify the registry, reference fixtures, divergence ids and tool pins.
-2. Measure the browser graph, named bodies and optimized module inventory.
-3. Freeze the decision ledger, lower verified slack and check parent sums.
-4. Repeat the release build, compare shipped bytes and run size and parity checks.
+## Plan / Todo
+1. Verify the registry, fixtures, divergence ids, tool pins and linked bodies.
+2. Recompute the ledger on main and compare release builds, size gates and parity tests.
