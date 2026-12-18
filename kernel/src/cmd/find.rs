@@ -2710,6 +2710,10 @@ mod tests {
 
     /// Runs `script` in a fresh shell over a fixture tree: `/w/a`, `/w/dir/c.txt`, `/w/dir/sub/z`.
     fn run(script: &str) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+        run_sliced(script, 200_000, &mut 0)
+    }
+
+    fn run_sliced(script: &str, fuel: u64, yields: &mut u32) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
         crate::mem::testing::reset(CEIL);
         let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| msg("meta", e))?;
         let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|e| msg("vfs", e))?;
@@ -2730,9 +2734,10 @@ mod tests {
         let opts = Opts { script: script.as_bytes(), ..Opts::default() };
         let mut fiber = Fiber::spawn(sh, None, &opts).map_err(|e| msg("spawn", e))?;
         let result = loop {
-            match fiber.run(200_000) {
+            match fiber.run(fuel) {
                 Step::Done(r) => break r,
-                Step::OutOfFuel => {}
+                Step::OutOfFuel if *yields < 100_000 => *yields += 1,
+                Step::OutOfFuel => return Err(String::from("find did not finish")),
                 Step::Host { .. } => return Err(String::from("unexpected host call")),
             }
         };
@@ -3014,6 +3019,27 @@ mod tests {
         eq((code, err), (1, Vec::from(&b"find: Invalid regular expression: /^[$/: error parsing regexp: missing closing ]: `[$`\n"[..])), "invalid glob diagnostic")?;
         let (code, closer, err) = run("printf x > ']'; find . -maxdepth 1 -name '[]]'; find . -maxdepth 1 -name '[^]]'")?;
         eq((code, closer, err), (0, Vec::from(&b"./]\n.\n./a\n"[..]), Vec::new()), "sole close member classes")
+    }
+
+    #[test]
+    fn find_resumes_inside_padding_and_between_actions() -> Res {
+        let mut short = 0;
+        run_sliced("find a -printf '%00001p'", 1, &mut short)?;
+        let mut wide = 0;
+        let (code, out, err) = run_sliced("find a -printf '%65537p'", 1, &mut wide)?;
+        eq(wide > short + 32, true, "padding itself spans many slices")?;
+        eq((code, out, err), (0, format!("{}a", " ".repeat(65536)).into_bytes(), Vec::new()), "right pad")?;
+
+        let literal = "é".repeat(4097);
+        let fields = "%p%.0t".repeat(128);
+        let script = format!("find a -print0 -printf '{literal}{fields}%-4097f' -delete -printf '%4099T😀|%-4099T😀' -print");
+        let pad = " ".repeat(4096);
+        let expected = format!("a\0{literal}{}a{pad}{pad}%T😀|%T\u{fffd}{pad}\u{fffd}a\n", "a".repeat(128));
+        for fuel in [1, 7, 2048] {
+            let (code, out, err) = run_sliced(&script, fuel, &mut 0)?;
+            eq((code, out.as_slice(), err), (0, expected.as_bytes(), Vec::new()), "resume each action once")?;
+        }
+        Ok(())
     }
 
     /// One fixture file carries no mtime, so the date conversions of the test tree are the epoch
