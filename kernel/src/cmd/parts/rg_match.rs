@@ -56,6 +56,7 @@ impl Matcher {
 
     /// Compile one operand per step. False leaves the offending slice with the
     /// caller for "rg: invalid regex: <pattern>\n" and status 2.
+    #[inline(never)]
     pub fn push(&mut self, ctx: &mut CmdCtx<'_>, pat: &[u8]) -> Result<bool, Fail> {
         if self.patterns.len() as u64 >= ctx.limits().vals[I_ARRAY_ELEMENTS] {
             return Err(Fail::Elements);
@@ -300,6 +301,7 @@ enum Reference {
 
 impl Replacement {
     /// Pass the matcher that produced these hits for named capture lookup.
+    #[inline(never)]
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, matcher: &Matcher, hits: &Matches, input: &[u8],
                 template: &[u8], out: &mut KBytes) -> Result<bool, Fail> {
         while !self.done {

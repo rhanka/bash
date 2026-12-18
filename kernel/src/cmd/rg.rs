@@ -102,6 +102,7 @@ impl Search {
 
     // -o substitutes only explicit captures. The line replacement callback's
     // extra offset and input arguments do not exist in this mode.
+    #[inline(never)]
     fn part(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
         let index = self.pieces.len();
         if index == self.spans.len() {
