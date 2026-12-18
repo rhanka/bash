@@ -5,6 +5,7 @@
 //! with one-based line and column, relative to the candidate.
 use super::value::{ArrayId, ObjectId, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
+use crate::cmd::support::fmt_u64;
 use crate::fiber::Fail;
 use crate::mem::{Budget, KBytes, KVec, MemError, MemResult};
 
@@ -18,54 +19,18 @@ pub(super) fn message(budget: &Budget, parts: &[&[u8]]) -> QueryFail {
     QueryFail::Parse(out)
 }
 
-/// Builds a diagnostic from fixed parts and decimal numbers; no `core::fmt` in the core.
-pub(crate) struct Parts {
-    out: KBytes,
-}
-
-impl Parts {
-    pub(crate) fn bytes(&mut self, b: &[u8]) -> MemResult<()> {
-        self.out.try_extend_from_slice(b)
-    }
-
-    pub(crate) fn number(&mut self, n: u64) -> MemResult<()> {
-        let mut buf = [0u8; 20];
-        self.out.try_extend_from_slice(crate::cmd::support::fmt_u64(n, &mut buf))
-    }
-}
-
-pub(crate) fn build(budget: &Budget, fill: impl FnOnce(&mut Parts) -> MemResult<()>) -> QueryFail {
-    let mut parts = Parts { out: KBytes::new_in(budget) };
-    match fill(&mut parts) {
-        Ok(()) => QueryFail::Parse(parts.out),
-        Err(e) => QueryFail::Fail(Fail::Mem(e)),
-    }
-}
-
 fn fail_pos(src: &[u8], base: usize, at: usize, msg: &[u8], budget: &Budget) -> QueryFail {
     let (units, line, column) = position(src, base, at);
-    build(budget, |p| {
-        p.bytes(msg)?;
-        if !msg.ends_with(b"JSON") {
-            p.bytes(b" in JSON")?;
-        }
-        p.bytes(b" at position ")?;
-        p.number(units)?;
-        p.bytes(b" (line ")?;
-        p.number(line)?;
-        p.bytes(b" column ")?;
-        p.number(column)?;
-        p.bytes(b")")
-    })
+    message(budget, &[
+        msg, if msg.ends_with(b"JSON") { b"" } else { b" in JSON" },
+        b" at position ", fmt_u64(units, &mut [0; 20]), b" (line ", fmt_u64(line, &mut [0; 20]),
+        b" column ", fmt_u64(column, &mut [0; 20]), b")",
+    ])
 }
 
 fn fail_src(src: &[u8], at: usize, msg: &[u8], budget: &Budget) -> QueryFail {
     let units = position(src, 0, at).0;
-    build(budget, |p| {
-        p.bytes(msg)?;
-        p.bytes(b" at position ")?;
-        p.number(units)
-    })
+    message(budget, &[msg, b" at position ", fmt_u64(units, &mut [0; 20])])
 }
 
 /// The UTF-16 length, one-based line and one-based column of `src[base..at]`.
@@ -132,11 +97,14 @@ fn hex(b: u8) -> Option<u32> {
     }
 }
 
+fn surrogate(cp: u32) -> [u8; 3] {
+    [0xE0 | (cp >> 12) as u8, 0x80 | ((cp >> 6) & 0x3F) as u8, 0x80 | (cp & 0x3F) as u8]
+}
+
 /// Appends one code point as UTF-8, or as its three-byte WTF-8 form for an isolated surrogate (§4.1).
 fn push_cp(out: &mut KBytes, cp: u32) -> MemResult<()> {
     if (0xD800..0xE000).contains(&cp) {
-        let bytes = [0xE0 | (cp >> 12) as u8, 0x80 | ((cp >> 6) & 0x3F) as u8, 0x80 | (cp & 0x3F) as u8];
-        return out.try_extend_from_slice(&bytes);
+        return out.try_extend_from_slice(&surrogate(cp));
     }
     crate::cmd::support::push_cp_utf8(out, cp)
 }
@@ -177,13 +145,10 @@ impl Parser<'_> {
     fn token(&self, budget: &Budget) -> QueryFail {
         let src = self.src;
         let (_, len) = cp_at(src, self.pos).unwrap_or((0, 1));
-        build(budget, |p| {
-            p.bytes(b"Unexpected token '")?;
-            p.bytes(src.get(self.pos..self.pos + len).unwrap_or(&[]))?;
-            p.bytes(b"', \"")?;
-            p.bytes(src.get(self.base..self.end).unwrap_or(&[]))?;
-            p.bytes(b"\" is not valid JSON")
-        })
+        message(budget, &[
+            b"Unexpected token '", src.get(self.pos..self.pos + len).unwrap_or(&[]),
+            b"', \"", src.get(self.base..self.end).unwrap_or(&[]), b"\" is not valid JSON",
+        ])
     }
 
     fn hex4(&mut self, budget: &Budget) -> Result<u32, QueryFail> {
@@ -606,29 +571,21 @@ impl Reader {
         }
         let src = self.src.as_slice();
         let units = position(src, 0, src.len()).0;
-        Err(build(budget, |p| {
-            p.bytes(b"Unexpected end of JSON input at position ")?;
-            p.number(units)?;
-            p.bytes(b" (unclosed ")?;
-            p.bytes(&[open])?;
-            p.bytes(b")")
-        }))
+        Err(message(budget, &[
+            b"Unexpected end of JSON input at position ", fmt_u64(units, &mut [0; 20]),
+            b" (unclosed ", &[open], b")",
+        ]))
     }
 
     fn invalid(&self, start: usize, budget: &Budget) -> QueryFail {
         let src = self.src.as_slice();
         let units = position(src, 0, start).0;
         let (head, split) = excerpt(src, start);
-        build(budget, |p| {
-            p.bytes(b"Invalid JSON at position ")?;
-            p.number(units)?;
-            p.bytes(b": unexpected '")?;
-            p.bytes(head)?;
-            if let Some(high) = split {
-                push_cp(&mut p.out, high)?;
-            }
-            p.bytes(b"'")
-        })
+        let tail = split.map(surrogate);
+        message(budget, &[
+            b"Invalid JSON at position ", fmt_u64(units, &mut [0; 20]), b": unexpected '",
+            head, tail.as_ref().map_or(&[][..], |bytes| bytes.as_slice()), b"'",
+        ])
     }
 
     fn skip_ws(&mut self) {
