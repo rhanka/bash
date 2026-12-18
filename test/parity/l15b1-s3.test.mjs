@@ -17,7 +17,8 @@ test("Y3 covers block layout and anchors", () => {
   assert.deepEqual(cases.map(({ name, obj }) => [name, obj.steps.length]),
     [["05-block", 6], ["06-anchors", 4],
      ["key-links", 12],
-     ["layout", 19]]);
+     ["layout", 19],
+     ["multiline-flow", 20]]);
 });
 
 for (const entry of cases) {

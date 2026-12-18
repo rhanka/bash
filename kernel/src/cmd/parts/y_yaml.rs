@@ -12,6 +12,7 @@ type Read<T> = Result<T, QueryFail>;
 struct Frame {
     node: Node,
     indent: usize,
+    start: usize,
     binding: Option<Binding>,
     key: Option<TextId>,
     pending: bool,
@@ -35,6 +36,7 @@ enum Phase {
     Tag(bool),
     Delimit,
     Token(Flow, usize),
+    Layout(Node, usize, bool),
     Parsed(Node),
     Error(Problem, usize),
     Done,
@@ -90,7 +92,7 @@ impl YamlReader {
         let value = if list { Value::Array(doc.values.try_array()?) }
             else { Value::Object(doc.values.try_object()?) };
         self.frames.try_push(Frame {
-            node: Node::new(value), indent: self.start.saturating_sub(self.line),
+            node: Node::new(value), start: self.start, indent: self.start.saturating_sub(self.line),
             binding: self.binding.take(), key: None, pending: false, flow,
         })?;
         Ok(())
@@ -123,7 +125,14 @@ impl YamlReader {
     fn close(&mut self, doc: &mut Doc<'_>) -> Read<()> {
         let frame = self.frames.pop().ok_or(MemError::Overflow)?;
         self.binding = frame.binding;
-        self.attach(frame.node, doc)
+        if frame.flow && self.frames.last().is_some_and(|f| !f.flow) {
+            self.start = frame.start;
+            self.complete(frame.node);
+        } else {
+            self.attach(frame.node, doc)?;
+            if frame.flow { self.after(); }
+        }
+        Ok(())
     }
 
     fn after(&mut self) {
@@ -323,6 +332,47 @@ impl YamlReader {
         Ok(())
     }
 
+    // Both Y2 and the alias-aware bracket stack finish here. Only the
+    // outer flow collection has a block parent whose indentation applies.
+    fn complete(&mut self, node: Node) {
+        self.phase = if matches!(node.value, Value::Array(_) | Value::Object(_))
+            && self.frames.last().is_some_and(|f| !f.flow) {
+            Phase::Layout(node, self.start, false)
+        } else { Phase::Parsed(node) };
+    }
+
+    fn layout(&mut self, node: Node, mut pos: usize, mut leading: bool, input: &[u8]) -> Read<()> {
+        let indent = self.frames.last().ok_or(MemError::Overflow)?.indent;
+        for _ in 0..BYTE_CHUNK {
+            if pos == self.at {
+                self.phase = Phase::Parsed(node);
+                return Ok(());
+            }
+            match input.get(pos).ok_or(MemError::Overflow)? {
+                b'\n' | b'\r' => { self.line = pos + 1; leading = true; self.tab = None; }
+                b' ' => {}
+                b'\t' if leading => { self.tab.get_or_insert(pos); }
+                b'#' => { leading = false; self.tab = None; }
+                _ if leading => {
+                    let column = self.tab.unwrap_or(pos).saturating_sub(self.line);
+                    if column < indent || (column == indent && pos + 1 != self.at) {
+                        let msg: &[u8] = if matches!(node.value, Value::Array(_)) {
+                            b"Flow sequence in block collection must be sufficiently indented and end with a ]"
+                        } else { b"Flow map in block collection must be sufficiently indented and end with a }" };
+                        self.error(msg, pos);
+                        return Ok(());
+                    }
+                    self.tab = None;
+                    leading = false;
+                }
+                _ => {}
+            }
+            pos += 1;
+        }
+        self.phase = Phase::Layout(node, pos, leading);
+        Ok(())
+    }
+
     fn parsed(&mut self, node: Node, input: &[u8], doc: &mut Doc<'_>) -> Read<()> {
         for _ in 0..BYTE_CHUNK {
             match input.get(self.at) {
@@ -453,9 +503,8 @@ impl YamlReader {
             self.attach(Node::new(Value::Null), doc)?;
             self.after();
         } else if b == Some(close) {
-            self.close(doc)?;
             self.at += 1;
-            self.after();
+            self.close(doc)?;
         } else if b == Some(b',') && gap == Gap::Comma {
             self.at += 1;
             self.phase = Phase::Gap(Gap::Item);
@@ -580,11 +629,24 @@ impl YamlReader {
                     let src = input.get(..*end).ok_or(MemError::Overflow)?;
                     if let Some((value, at)) = token.poll(src, doc, tick)? {
                         self.at = at;
-                        self.phase = Phase::Parsed(Node::new(value));
+                        self.complete(Node::new(value));
                     }
                 }
-                Phase::Parsed(value) => { let value = *value; self.parsed(value, input, doc)?; }
+                Phase::Layout(node, pos, leading) => {
+                    let (node, pos, leading) = (*node, *pos, *leading);
+                    self.layout(node, pos, leading, input)?;
+                }
+                Phase::Parsed(node) => { let node = *node; self.parsed(node, input, doc)?; }
                 Phase::Error(problem, width) => match problem.step(input, doc) {
+                    // A tab already counts as content in the excerpt.
+                    Err(QueryFail::Parse(mut msg)) if self.tab.is_some() => {
+                        let first = msg.as_slice().iter().position(|&b| b == b'\n').ok_or(MemError::Overflow)? + 2;
+                        let tail = msg.as_slice().get(first..).ok_or(MemError::Overflow)?;
+                        let skip = tail.iter().position(|&b| b == b'\n').ok_or(MemError::Overflow)? + 1;
+                        msg.as_mut_slice().copy_within(first + skip.., first);
+                        msg.truncate(msg.len() - skip);
+                        return Err(QueryFail::Parse(msg));
+                    }
                     // Y2 exposes point diagnostics. Extend the underline for a block token.
                     Err(QueryFail::Parse(mut msg)) if *width > 1 => {
                         doc.meter.string((msg.len() + *width - 1) as u64)?;
@@ -703,6 +765,7 @@ mod tests {
     }
     recorded!(block, "l15b1-s3/05-block");
     recorded!(anchors, "l15b1-s3/06-anchors");
+    recorded!(multiline_flow, "l15b1-s3/multiline-flow");
     recorded!(layout, "l15b1-s3/layout");
     recorded!(key_links, "l15b1-s3/key-links");
     recorded!(scalars, "l15b1-s2/03-scalars");
