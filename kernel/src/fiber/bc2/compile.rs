@@ -253,6 +253,95 @@ impl Front {
         if s.run < s.at { emit(code, LIT, s.run, s.at)?; }
         self.fin(s.kind, s.name, code).map(|_| true)
     }
+    fn close_ends(&mut self, base: usize, code: &mut Emitter) -> Result<(), Fail> {
+        let pc = code.pc()?;
+        while self.ends.len() > base { code.patch(self.ends.pop().ok_or(code::Fault::Invalid)?, pc)?; }
+        Ok(())
+    }
+    // Compound words at a command start: None when the word is not one.
+    fn keyword(&mut self, text: &[u8], at: (u32, u32, u32, u32), code: &mut Emitter) -> Result<Option<Option<End>>, Fail> {
+        let (start, end, line, col) = at;
+        let top = self.frames.last().copied();
+        let op = match text { b"if" => M_IF, b"while" => 1, b"until" => 2, b"for" => M_FOR, b"case" => 6, b"{" => 7, b"[[" => 8, _ => 9 };
+        let closing = matches!(text, b"then" | b"elif" | b"else" | b"fi" | b"do" | b"done" | b"esac");
+        if op == 9 && !closing && !matches!(text, b"!" | b"time" | b"function" | b"coproc" | b"}") { return Ok(None); }
+        self.unsupported |= self.sc.is_some();
+        let live = !self.unsupported;
+        let (count, depth) = (self.count, self.depth);
+        let unexpected = Ok(Some(Some(End::Unexpected(line, col, start, end))));
+        if op < 9 {
+            let k = [2, 4, 4, 4, 0, 0, 6, 1, 7][op as usize];
+            if let Some(e) = self.push_frame(k, line, col)? { return Ok(Some(Some(e))); }
+            self.unsupported |= op > M_FOR;
+            self.fst = if op == M_FOR { 1 } else { 0 };
+            let o = self.opens.last_mut().ok_or(code::Fault::Invalid)?;
+            (o.n, o.slot, o.until, o.is_for, o.base) = (count, depth, op == 2, op == M_FOR, self.ends.len());
+            if live && op <= M_FOR {
+                code.emit(MARK, &[op])?;
+                o.top = code.pc()?;
+                if k == 4 && op != M_FOR { code.emit(MARK, &[M_TOP])?; }
+            }
+            return Ok(Some(None));
+        }
+        let Some(o) = self.opens.last_mut() else { return if closing { unexpected } else { Ok(None) } };
+        let next = match (text, top) {
+            (b"then", Some(2)) => {
+                if count == o.n { self.unsupported = true; }
+                if !self.unsupported { o.site = Some(code.branch(JNZ, 0)?); }
+                3
+            }
+            (b"elif" | b"else", Some(3)) => {
+                if o.els { return Ok(Some(Some(End::Syntax(line, col, if text == b"else" { b"Expected FI, got ELSE" } else { b"Expected FI, got ELIF" })))); }
+                if count == o.n { return unexpected; }
+                if live {
+                    self.ends.try_push(code.branch(JUMP, 0)?)?;
+                    if let Some(site) = o.site.take() { code.patch(site, code.pc()?)?; }
+                }
+                o.els = text == b"else";
+                if o.els { 3 } else { 2 }
+            }
+            (b"fi", Some(3)) | (b"done", Some(5)) => {
+                if count == o.n { return unexpected; }
+                let base = o.base;
+                if live && text == b"fi" && !o.els {
+                    self.ends.try_push(code.branch(JUMP, 0)?)?;
+                    if let Some(site) = o.site.take() { code.patch(site, code.pc()?)?; }
+                    code.emit(STATUS, &[0])?;
+                } else if live && text == b"done" {
+                    code.emit(MARK, &[M_SAVE])?;
+                    code.emit(JUMP, &[o.top])?;
+                    if let Some(site) = o.site.take() { code.patch(site, code.pc()?)?; }
+                    code.emit(MARK, &[M_POP])?;
+                    self.depth = o.slot;
+                }
+                if live { self.close_ends(base, code)?; }
+                self.pop_frame()?;
+                return Ok(Some(None));
+            }
+            (b"do", Some(4)) => {
+                if o.is_for {
+                    self.unsupported |= self.fst != 4 || depth == o.slot;
+                    self.fst = 0;
+                    if !self.unsupported {
+                        o.top = code.pc()?;
+                        o.site = Some(code.branch(ITER, o.slot)?);
+                        code.emit(SET, &[o.name.0, o.name.1])?;
+                    }
+                } else {
+                    if count == o.n { self.unsupported = true; }
+                    if !self.unsupported { o.site = Some(code.branch(if o.until { JZ } else { JNZ }, 0)?); }
+                }
+                5
+            }
+            (b"esac", Some(6)) | (b"}", Some(1)) => { self.pop_frame()?; return Ok(Some(None)); }
+            (b"!" | b"time" | b"function" | b"coproc" | b"}", _) => { self.unsupported = true; return Ok(Some(None)); }
+            _ if closing => return unexpected,
+            _ => return Ok(None),
+        };
+        o.n = self.count;
+        if let Some(k) = self.frames.last_mut() { *k = next; }
+        Ok(Some(None))
+    }
     pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{Tok, OP_BIN, OP_DSEMI, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_DASH, W_EQ, W_QUOTED, W_SPECIAL};
         match tok {
