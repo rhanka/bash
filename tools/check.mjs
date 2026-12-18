@@ -63,6 +63,11 @@ if (!only) {
     process.exit(bind.status ?? 1);
   }
   if (!gates) process.exit(runTests());
+  // Run the tamper test against exactly the two fresh trees just verified.
+  // No disk cache or environment input can replace either G3 build.
+  if (!ctx.reproductions) throw new Error("G3 did not produce both builds");
+  process.env.G3_TEST_HASHES = JSON.stringify(ctx.reproductions);
+  process.exit(runTests(repoRoot, "gates"));
 }
 
 function testRust() {

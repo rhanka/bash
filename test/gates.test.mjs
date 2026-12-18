@@ -248,7 +248,10 @@ test("G3 fails when dist/ differs from the reproducible build", { timeout: 30000
   const out = scratch("g3-dist");
   cpSync(join(repoRoot, "dist"), out, { recursive: true, filter: (s) => !s.includes("/target") });
   appendFileSync(join(out, "test", "js", "probe", "probe.js"), "\n// tampered\n");
-  assert.match(gates.g3TwoBuildIdentity({ ...real(), quick: false, out }), /differs from the reproducible build/);
+  const ctx = { ...real(), quick: false, out };
+  const hashes = process.env.G3_TEST_HASHES;
+  const reason = hashes ? gates.compareReproductions(ctx, JSON.parse(hashes)) : gates.g3TwoBuildIdentity(ctx);
+  assert.match(reason, /differs from the reproducible build/);
 });
 
 test("G8 fails on a wrong pinned hash", () => {
