@@ -10,11 +10,10 @@ shipped core must stay byte-identical (0 B raw and gzip-9).
 
 ## Scope / Guardrails
 - Scope limited to slice S5b of lot L15a-1 (spec §3 allowed paths).
-- Make-only workflow; branch work in worktree `tmp/l15a1-s5b`, commits through `tmp/lane-clone`.
-- Commits via `make commit`; no AI/agent attribution (hook + CI).
+- Round 2 works in `tmp/fix-215` and commits in `tmp/lane-clone` with the attribution hook enabled.
 - Zero Python. All new text in English.
-- Rust builds release only, `nice -n 19`, `CARGO_BUILD_JOBS=4`, one compilation at a time; every
-  cargo/build command in its own `systemd-run --user --scope --collect -p MemoryMax=8G` scope.
+- Rust builds release only, `nice -n 19`, `CARGO_BUILD_JOBS=4`, one compilation at a time
+  in the existing memory scope using the shared target.
 - Iterative parsing and evaluation (explicit stacks), spec limits (§7) and no panic paths.
 - No new generic abstraction and no duplicated table: reuse the S1–S3 value model, decoder, renderer,
   budget and meter.
@@ -23,8 +22,7 @@ shipped core must stay byte-identical (0 B raw and gzip-9).
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/jq_core/**` (query, eval, tests; the value/JSON/render modules only if a shared
     helper is genuinely missing)
-  - `test/cases/l15a1-s5/**` (Room 1 evidence: the already recorded cases 16a–18b, plus one extra
-    comparison-diagnostic case recorded by running the oracle adapter)
+  - `test/cases/l15a1-s5/**` (including signed calls recorded with the oracle adapter)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**`, `LICENSE`
@@ -86,5 +84,10 @@ shipped core must stay byte-identical (0 B raw and gzip-9).
   - [x] B8: an `if` section and a chained comparison name the keyword or closer they want.
   - [x] B9: a sign before an `if` group negates the term the group answers.
   - [x] Cases `20a`–`20i` recorded by running the oracle adapter and replayed natively.
-- [x] **Lot N — Final validation**
-  - [x] `tmp/REPORT.md`, bundle `tmp/lane.bundle`, lane clone removed.
+- [ ] **Lot 6 — Review round 2 (B10)**
+  - [ ] Keep the argument list attached to a signed call through the closing parenthesis.
+  - [ ] Record and replay signed error, empty and unknown calls, including empty argument lists.
+- [ ] **Lot N — Final validation**
+  - [ ] Run both release library suites, the build, S5 parity and the requested Node gates.
+  - [ ] Compare core gzip-9 and R4 with main and check R6 and R10.
+  - [ ] Write the round 2 report and verify the fast-forward bundle before removing the clone.
