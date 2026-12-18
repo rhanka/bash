@@ -27,7 +27,9 @@ jobs:
         with:
           node-version: 22
       - run: make check-attribution check-no-python check-no-deps
-      - name: Lint CI sources and validate branch scope exception IDs
+      - name: Lint CI sources and validate branch scope exceptions
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           for file in tools/*.mjs bench/*.mjs; do node --check "$file"; done
           node tools/ci-scope.mjs
