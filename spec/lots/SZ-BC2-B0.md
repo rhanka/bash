@@ -1,13 +1,14 @@
 # SZ-BC2 B0 — Command parity baseline
 
 B is `d81c9bf5d32a09cb46e7d600703f6adaf8181ca9`, the merge of #309 on main.
-This freezes the default release for [SZ-BC2](https://github.com/rhanka/bash/blob/c9c73fa195ef6ed0f5893732fc801ba0279885af/spec/lots/SZ-BC2.md)
-§§1, 2.1, 5 and 6.1. The registry target is met. Behavioural coverage remains partial.
-B0 changes only documentation and gzip ceilings. No experimental features are enabled.
+B pins parity and the body inventory for [SZ-BC2](SZ-BC2.md) §§1, 2.1 and 6.1.
+M is the PR base `5be88cc2e97b86437a658a31b333a0b4714c986c` after #217 and #317.
+Use M for the §5 ledger and the no-growth check. Run `git log --first-parent --format='%H %s' d81c9bf5d..5be88cc2e`.
+B0 changes documentation only. The registry target is met. Behavioural coverage remains partial.
 
 ## Command registry
 
-The 82 generated names match the registry and default shell. Only `curl`
+The 82 generated `COMMAND_NAMES` match the registry and default shell. Only `curl`
 joins with an explicit fetch handler. Check both paths and 16 loopback
 cases with `node --test test/{,parity/}l16b-s9.test.mjs` in Bash after building B.
 
@@ -157,7 +158,8 @@ Linux x86-64, Node 22.24.0 (zlib 1.4-02826db), Rust 1.96.0, `wasm32-wasip2`,
 wasm-tools 1.263.0, wit-bindgen 0.63.0, Binaryen 132 (`--no-inline=* -Oz`),
 jco-transpile 0.24.0 and TypeScript 7.0.2. All gzip columns use this Node
 version. CI tracks Node 22 (`git grep node-version .github/workflows`).
-A zlib update could change the results. GNU gzip 1.14 gives 877,160 B on B.
+A zlib update could change the results. GNU gzip 1.14 gives 877,160 bytes
+on B and 882,060 on M.
 
 Run the pinned §1.2 build below in Bash on B, M and the merged branch with shared targets
 and `LANE` set to the worktree. Run the registry and body checks on B.
@@ -171,20 +173,23 @@ cat rust-toolchain.toml tools/{pins,components,package,package-lock}.json spec/l
 sha256sum dist/js/{browser.js,shared.js,core/ext.js,kernel/{commands.js,kernel.core.wasm}} dist/kernel.core.wasm tmp/{size-named/kernel.core,twin}.wasm
 ```
 
-| Browser graph | Raw | G0 | C0 | SZ goal |
-|---|---:|---:|---:|---:|
-| Eager JS | 56,798 | 23,637 | 30,157 | 20,000 |
-| Lazy JS | 22,596 | 9,585 | 10,042 | 9,000 |
-| JS graph | 79,394 | 33,222 | 40,199 | 29,000 |
-| Loader core | 2,158,904 | 880,181 | 921,303 | 67,500 |
-| Shipped JS + core | 2,238,298 | 913,403 | — | — |
-| P_cold | 2,215,702 | 903,818 | 951,460 | 87,500 |
-| P_total | 2,238,298 | 992,903 | 1,041,002 | 176,000 |
+| Browser graph | Raw B | Gzip B | Cap B | Raw M | G0 at M | C0 at M | SZ goal |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Eager JS | 56,798 | 23,637 | 30,157 | 56,798 | 23,637 | 30,157 | 20,000 |
+| Lazy JS | 22,596 | 9,585 | 10,042 | 22,596 | 9,585 | 10,042 | 9,000 |
+| JS graph | 79,394 | 33,222 | 40,199 | 79,394 | 33,222 | 40,199 | 29,000 |
+| Loader core | 2,158,904 | 880,181 | 921,303 | 2,170,430 | 885,042 | 926,679 | 67,500 |
+| Shipped JS + core | 2,238,298 | 913,403 | — | 2,249,824 | 918,264 | — | — |
+| P_cold | 2,215,702 | 903,818 | 951,460 | 2,227,228 | 908,679 | 956,836 | 87,500 |
+| P_total | 2,238,298 | 992,903 | 1,041,002 | 2,249,824 | 997,764 | 1,046,378 | 176,000 |
 
 Shipped = JS graph + core. P_total adds 74,500 for 13 unbuilt families
 and 5,000 reserve. The projection exceeds the SZ goal on both builds.
 B counts are R1 49/49, R3 40/61, R4 3,593/3,599 including tests,
 R5 0/6, R6 20/21 and R10 262/266.
+Core growth raises core, cold and total by 4,861 bytes each from B to M
+(`node -p '885042-880181'`). M and the merged branch produce the same loader, with SHA-256
+`ec9d51426f51005ae6382e49530fd336d598643149328c935500cd48de8ff808`.
 
 | File on B | SHA-256 |
 |---|---|
@@ -292,49 +297,63 @@ The same 15 functions lead both builds, shown in named size order.
 | `SliceFrame::resume` | 8,861 | 7,944 |
 | `cmd_tr::resume` | 8,249 | 7,438 |
 
-## Frozen raise ledger and B0 repayment
+## Raise ledger at M
 
-B's `size-budget.json` is blob `42c351d0bcded61874646fff8e7d4b2304330ff3`.
-All 68 decisions are distinct, consumed and in `raiseHistory` order.
-Both arrays stay intact. For each leaf, C0 is the original cap, H sums
-consumed raises and G0 is the measured CI gzip size and new cap. Retire
-`min(H, C0 − cap)` from the last entry back on that leaf, carrying partial
-balances. The target C0 − H is a repayment threshold.
+`git rev-parse d81c9bf5d:size-budget.json 5be88cc2e:size-budget.json` gives
+`42c351d0bcded61874646fff8e7d4b2304330ff3` and `a3cab07b1a3217a378057b71a242be7b8e7eb823`.
+B has 68 decisions for 507,648 B. #217 adds 5,376 B of core allowance.
+All 69 decisions at M are distinct and consumed in `raiseHistory` order.
+H sums raises per leaf. C0 is the active cap. G0 is measured gzip-9 at M.
 
-| Leaf | Entries | C0 | H | G0 | Retired | Outstanding | C0 − H |
+| Leaf | Entries | C0 | H | G0 | Available | If lowered, outstanding | C0 − H |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| core | 42 | 921,303 | 499,456 | 880,181 | 41,122 | 458,334 | 421,847 |
 | eager | 24 | 30,157 | 7,680 | 23,637 | 6,520 | 1,160 | 22,477 |
 | lazy | 2 | 10,042 | 512 | 9,585 | 457 | 55 | 9,530 |
+| core | 43 | 926,679 | 504,832 | 885,042 | 41,637 | 463,195 | 421,847 |
 
-B0 retires 48,099 of 507,648 bytes. Outstanding debt is 459,549.
-File savings `G0 − current gzip` are zero on each leaf. Derived caps earn
-no credit. JS graph = eager + lazy = 33,222. Cold = eager + core = 903,818.
-Total = JS graph + core + 74,500 + 5,000 = 992,903. At full repayment
-these caps would be 32,007, 444,324 and 533,354. Raw caps remain unchanged.
+B0 keeps M's caps and both arrays intact. Actual retirement and file savings
+are zero. All 513,024 B remain outstanding. Lowering each leaf to G0 would
+retire 48,614 B, leaving 464,410 B. The last column below models that change,
+applying `min(H, C0 − G0)` newest first per leaf. Parents earn no credit.
+At full repayment the graph, cold and total caps would be 32,007, 444,324
+and 533,354 B. Remeasure before lowering caps if main or CI Node changes.
 
-Reproduce from B0 with the original budget read from B and the current caps
-read from the checkout. The table follows the original array order.
+Run on M and the merged branch, then on B for the earlier totals.
+Compare with `git diff 5be88cc2e HEAD -- size-budget.json .track` on the branch.
 
 ```sh
-git show d81c9bf5d32a09cb46e7d600703f6adaf8181ca9:size-budget.json > tmp/b0.json
-node - <<'NODE'
-const b = require('./tmp/b0.json'), now = require('./size-budget.json')
-const ids = b.raise.map(r => r.decision)
-if (new Set(ids).size !== ids.length || JSON.stringify(ids) !== JSON.stringify(b.raiseHistory))
+node --input-type=module - <<'NODE'
+import {evalBudget,loadBudget} from './tools/size-gate.mjs'
+const b = loadBudget('size-budget.json'), ids = b.raise.map(r=>r.decision)
+if (new Set(ids).size!==ids.length || JSON.stringify(ids)!==JSON.stringify(b.raiseHistory))
   throw Error('history mismatch')
-const left = b.nodes.map(({id,cap}) => [id,cap-now.nodes.find(n=>n.id===id).cap])
-const credit = Object.fromEntries(left)
-const rows = b.raise.slice().reverse().map(({decision,node,bytes}) => {
-  const paid = Math.min(bytes, credit[node])
+const {rows,failures} = evalBudget(b,'.')
+if (failures.length) throw Error(failures)
+const sum = a => a.reduce((n,r)=>n+r.bytes,0), credit = {}, target = {}
+console.log(ids.length, sum(b.raise))
+for (const {id,cap,gz} of rows) {
+  const a = b.raise.filter(r=>r.node===id)
+  if (!a.length) continue
+  credit[id] = Math.min(sum(a),cap-gz)
+  target[id] = cap-sum(a)
+  console.log(id,a.length,cap,sum(a),gz,credit[id],sum(a)-credit[id],target[id])
+}
+const graph = rows.filter(r=>['core','js-graph'].includes(r.id))
+for (const k of ['raw','gz']) console.log('shipped',k,graph.reduce((n,r)=>n+r[k],0))
+const cut = Object.values(credit).reduce((x,y)=>x+y)
+console.log(cut,sum(b.raise)-cut)
+const js = target.eager+target.lazy
+const cap = id => rows.find(r=>r.id===id).cap
+console.log(js,target.eager+target.core,js+target.core+cap('families')+cap('reserve'))
+for (const row of b.raise.toReversed().map(({decision,node,bytes})=>{
+  const paid = Math.min(bytes,credit[node])
   credit[node] -= paid
   return [decision,node,bytes,bytes-paid]
-})
-for (const row of rows.reverse()) console.log(...row)
+}).reverse()) console.log(...row)
 NODE
 ```
 
-| Decision id | Leaf | Raised B | Remaining B |
+| Decision id | Leaf | Raised B | Remaining B if lowered |
 |---|---|---:|---:|
 | 01M9HVTNWMRWCJFN9V2MMRQQM7 | core | 45568 | 45568 |
 | 01M9HNFDAFR35VQNE9D594S929 | eager | 256 | 256 |
@@ -401,6 +420,7 @@ NODE
 | 01MA35DT7GNKRXTT725CFT00X0 | eager | 256 | 0 |
 | 01MA3E3TAY29TG4HZV9PKA8V20 | core | 256 | 256 |
 | 01MA3E3V541FYHNQSMV70X174N | eager | 256 | 0 |
-| 01MA4PK8XQRCG4Q06RQ5VD1P4V | core | 122880 | 81758 |
+| 01MA4PK8XQRCG4Q06RQ5VD1P4V | core | 122880 | 86619 |
 | 01MA4GVGWST2T2DTZC2FGQJKWV | eager | 512 | 0 |
 | 01MA4GVH1KETX1X3J537S1YFZX | lazy | 256 | 0 |
+| 01MA4ZTBHM5DVY5VK0PHYB26FJ | core | 5376 | 0 |
