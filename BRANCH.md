@@ -31,9 +31,11 @@ request path and §5.4 sampling, pruning and trace order. Cover cases 44–49.
 ## Feedback Loop
 - Report size, validation and pending decisions to the conductor in tmp/REPORT.md.
 - No S10 pairs exist on origin/spec/remaining or origin/main. Record missing
-  cases with the pinned black-box adapter. Case 49 is direct only.
+  cases with the pinned black-box adapter. Keep direct probes for binary data and limits.
 
 ## Plan / Todo (lot-based)
+- [x] Merge S9 round two and retain the S10 scope for PR #313.
+- [ ] B1. Check the last failing action across deletes, children and pruning.
 - [x] Confirm the S9 base, merge main and declare scope.
 - [x] Record S10 cases and run strict replay.
 - [x] Implement semicolon execution, then plus queues in first-use order (45, step 3).

@@ -83,6 +83,27 @@
     },
     {
       "script": "find '' -printf '[%p][%P]\\n'"
+    },
+    {
+      "script": "mkdir 日本; touch 日本/é.txt 日本/日本.md 日本/emoji😀"
+    },
+    {
+      "script": "find 日本 -type f -printf '[%-10f][%13p][%4h][%-9P]\\n'"
+    },
+    {
+      "script": "find 日本 -type f -printf '[%4.1f][%-5.2p][%.1h][%3.1P]\\n' | od -An -tx1"
+    },
+    {
+      "script": "find 日本/emoji😀 -printf '[%9.6f][%-9.7f][%.5f]' | od -An -tx1"
+    },
+    {
+      "script": "find a.txt -printf '[%.2Té][%-6T日][%5.3Té]\\n'"
+    },
+    {
+      "script": "find a.txt -printf '[%6T😀][%-6T😀][%.2T😀][%.3T😀]' | od -An -tx1"
+    },
+    {
+      "script": "find a.txt -printf '[%0q][%-0q][%-.5q][%-%][%0%][%0-5f][%-0.1日][%-.5😀]\\n'"
     }
   ]
 }
