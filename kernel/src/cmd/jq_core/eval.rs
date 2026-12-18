@@ -1796,6 +1796,55 @@ impl Eval {
         Ok(())
     }
 
+    #[inline(never)]
+    fn resume_binary(&mut self, op: Op, left: u32, right: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(left, input);
+        }
+        match op {
+            // `//` keeps the truthy left results, so the right side runs only without one.
+            Op::Alt => {
+                if phase == 1 {
+                    self.alternative(input, right, meter)?;
+                    return Ok(());
+                }
+                self.absorb()?;
+                self.phase(DONE);
+            }
+            // `and` and `or` short-circuit each left result and answer booleans (§5.4).
+            Op::And | Op::Or => self.logic(op, input, right, meter)?,
+            _ => {
+                if phase == 1 {
+                    return self.spawn(right, input);
+                }
+                self.binary(op, values, meter)?;
+                self.phase(DONE);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_neg(&mut self, base: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(base, input);
+        }
+        for at in 0..self.len(0) {
+            let Some(value) = self.get(0, at) else { break };
+            match value {
+                Value::Num(num) => self.acc(Value::Num(-num))?,
+                Value::Text(_) => return Err(self.neg_error(values, value, meter)),
+                _ => self.acc(Value::Null)?,
+            }
+        }
+        self.phase(DONE);
+        Ok(())
+    }
+
     /// The machine itself: the current frame, the child streams it waits for, and the results of a
     /// completed root, with no `try` in sight (§5.4).
     fn advance(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter,
@@ -1928,48 +1977,8 @@ impl Eval {
                     }
                     self.phase(DONE);
                 }
-                Node::Neg { base } => {
-                    if phase == 0 {
-                        self.spawn(base, input)?;
-                        continue;
-                    }
-                    for at in 0..self.len(0) {
-                        let Some(value) = self.get(0, at) else { break };
-                        match value {
-                            Value::Num(num) => self.acc(Value::Num(-num))?,
-                            Value::Text(_) => return Err(self.neg_error(values, value, meter)),
-                            _ => self.acc(Value::Null)?,
-                        }
-                    }
-                    self.phase(DONE);
-                }
-                Node::Binary { op, left, right } => {
-                    if phase == 0 {
-                        self.spawn(left, input)?;
-                        continue;
-                    }
-                    match op {
-                        // `//` keeps the truthy left results, so the right side runs only without one.
-                        Op::Alt => {
-                            if phase == 1 {
-                                self.alternative(input, right, meter)?;
-                                continue;
-                            }
-                            self.absorb()?;
-                            self.phase(DONE);
-                        }
-                        // `and` and `or` short-circuit each left result and answer booleans (§5.4).
-                        Op::And | Op::Or => self.logic(op, input, right, meter)?,
-                        _ => {
-                            if phase == 1 {
-                                self.spawn(right, input)?;
-                                continue;
-                            }
-                            self.binary(op, values, meter)?;
-                            self.phase(DONE);
-                        }
-                    }
-                }
+                Node::Neg { base } => self.resume_neg(base, values, meter)?,
+                Node::Binary { op, left, right } => self.resume_binary(op, left, right, values, meter)?,
                 Node::Def { rest, .. } if phase == 0 => {
                     let scope = self.stack.len();
                     self.spawn(rest, input)?;
