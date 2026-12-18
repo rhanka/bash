@@ -1,0 +1,20 @@
+{
+  "case": "l6b3-s2/03-topics-usage",
+  "caseHash": "7f5b4e71bd7e6796d7fa8e8cfac2a579db506536788183da4444dc0a366d5be5",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".: . filename [arguments]\n:: : [arguments]\n[: [ arg... ]\nalias: alias [-p] [name[=value] ... ]\nbg: bg [job_spec ...]\nbreak: break [n]\nbuiltin: builtin [shell-builtin [arg ...]]\ncaller: caller [expr]\ncd: cd [-L|-P] [dir]\ncommand: command [-pVv] command [arg ...]\ncompgen: compgen [-abcdefgjksuv] [-o option] [-A action] [-G globpat] [-W wordlist]  [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [word]\ncomplete: complete [-abcdefgjksuv] [-pr] [-DEI] [-o option] [-A action] [-G globpat] [-W wordlist]  [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [name ...]\ncontinue: continue [n]\ndeclare: declare [-aAfFgilnrtux] [-p] [name[=value] ...]\ndirs: dirs [-clpv] [+N] [-N]\ndisown: disown [-h] [-ar] [jobspec ...]\necho: echo [-neE] [arg ...]\nenable: enable [-a] [-dnps] [-f filename] [name ...]\neval: eval [arg ...]\nexec: exec [-cl] [-a name] [command [arguments ...]] [redirection ...]\nexit: exit [n]\nexport: export [-fn] [name[=value] ...] or export -p\nfalse: false\nfc: fc [-e ename] [-lnr] [first] [last] or fc -s [pat=rep] [command]\nfg: fg [job_spec]\ngetopts: getopts optstring name [arg]\nhash: hash [-lr] [-p pathname] [-dt] [name ...]\nhelp: help [-s] [pattern ...]\nhistory: history [-c] [-d offset] [n] or history -anrw [filename] or history -ps arg [arg...]\njobs: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\nkill: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]\nlet: let arg [arg ...]\nlocal: local [option] name[=value] ...\nlogout: logout [n]\nmapfile: mapfile [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]\npopd: popd [-n] [+N | -N]\nprintf: printf [-v var] format [arguments]\npushd: pushd [-n] [+N | -N | dir]\npwd: pwd [-LP]\nread: read [-ers] [-a array] [-d delim] [-i text] [-n nchars] [-N nchars] [-p prompt] [-t timeout] [-u fd] [name ...]\nreadarray: readarray [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]\nreadonly: readonly [-aAf] [name[=value] ...] or readonly -p\nreturn: return [n]\nset: set [-abefhkmnptuvxBCHP] [-o option-name] [--] [arg ...]\nshift: shift [n]\nshopt: shopt [-pqsu] [-o] [optname ...]\nsource: source filename [arguments]\nsuspend: suspend [-f]\ntest: test [expr]\ntimes: times\ntrap: trap [-lp] [[arg] signal_spec ...]\ntrue: true\ntype: type [-afptP] name [name ...]\ntypeset: typeset [-aAfFgilnrtux] [-p] name[=value] ...\nulimit: ulimit [-SHabcdefiklmnpqrstuvxPT] [limit]\numask: umask [-p] [-S] [mode]\nunalias: unalias [-a] name [name ...]\nunset: unset [-f] [-v] [-n] [name ...]\nwait: wait [-fn] [id ...]\n"
+    }
+  ]
+}

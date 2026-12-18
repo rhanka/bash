@@ -1,0 +1,233 @@
+{
+  "case": "l9c-s3/26-numbers",
+  "caseHash": "207815d567858a8db710bea3c4c87393a9579f4bb39003f3f7e3cf0641f22127",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/p/kaa": {
+      "content": {
+        "base64": "YWJjZA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/laa": {
+      "content": {
+        "base64": "YWJjZA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/maxaa": {
+      "content": {
+        "base64": "YWJjZA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/paa": {
+      "content": {
+        "base64": "YWJjZA=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of bytes: '9007199254740992'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of bytes: '8796093022208K'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of bytes: '9007199254740991KB'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of bytes: '8P'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of lines: '9007199254740992'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of lines: '18446744073709551615'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of lines: '18446744073709551616'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of chunks: '9007199254740992'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid option -- 'n18446744073709551616x'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid option -- 'n+1'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of chunks: '+1'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid option -- 'b1\n'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of bytes: '1\n'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid option -- 'b1 B'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of bytes: '1KiB'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: miss: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid suffix length: '1000001'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid suffix length: '1000001'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid suffix length: '18446744073709551615'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid suffix length: '999999999'\n",
+      "stdout": ""
+    }
+  ]
+}

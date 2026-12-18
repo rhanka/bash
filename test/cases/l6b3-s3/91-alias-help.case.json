@@ -1,0 +1,18 @@
+{
+  "id": "l6b3-s3/91-alias-help",
+  "title": "alias help precedence and option boundaries",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    { "replaceEnv": true, "script": "alias --help" },
+    { "replaceEnv": true, "script": "alias x=1 --help; alias x" },
+    { "replaceEnv": true, "script": "command alias old=new --help; alias" },
+    { "replaceEnv": true, "script": "builtin alias -- --help" },
+    { "replaceEnv": true, "script": "/bin/alias --help x=1; alias" },
+    { "replaceEnv": true, "script": "/usr/bin/alias missing --help --help" },
+    { "replaceEnv": true, "script": "alias -h" },
+    { "replaceEnv": true, "script": "alias -- --help=word; alias" },
+    { "replaceEnv": true, "script": "alias x=--help; alias x" }
+  ]
+}

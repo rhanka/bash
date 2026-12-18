@@ -1,0 +1,180 @@
+{
+  "case": "l16a1-s5/92-list",
+  "caseHash": "03e0f52331ecfb767fdacdb669529652d3ced5738a8afb9e587051a80a78b09c",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: a: not in gzip format\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: nope.gz: No such file or directory\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: -: not in gzip format\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gunzip: -: not in gzip format\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "zcat: bad.gz: not in gzip format\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gunzip: nope.gz: No such file or directory\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        25          5 -400.0% \n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        25          5 -400.0% \n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        25          5 -400.0% \n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: a: not in gzip format\ngzip: nope.gz: No such file or directory\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        23          3 -666.7% ./d/b\n        23          3 -666.7% file\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        23          3 -666.7% /d/b\n        23          3 -666.7% d/b\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        23          3 -666.7% d/b\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: bad.gz: not in gzip format\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: invalid option -- 'Z'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: d: No such file or directory\n",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        23          3 -666.7% d/b\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        23          3 -666.7% custom.Z\n        23          3 -666.7% d/b\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        23          3 -666.7% crc\n        46          3 -1433.3% dup\n         2          0   0.0% magic\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\ngzip: a: not in gzip format\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "  compressed uncompressed  ratio uncompressed_name\n        25          5 -400.0% \n        23          3 -666.7% d/b\n"
+    }
+  ]
+}

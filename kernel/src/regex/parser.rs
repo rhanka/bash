@@ -88,6 +88,7 @@ struct Parser<'a> {
     allow_backrefs: bool,
     comma_first: bool,
     perl: bool,
+    strict_postfix: bool,
     /// True when `*` is a literal character in `Grep`/`Sed` BRE (at start, after `^`, `\(`, `\|`).
     star_lit: bool,
     /// Set by `parse_atom`: the atom just parsed was a `^`.
@@ -132,7 +133,8 @@ pub(crate) fn parse(
         limits,
         allow_backrefs: flags.allow_backrefs,
         comma_first,
-        perl: matches!(mode, RegexMode::Perl),
+        perl: matches!(mode, RegexMode::Perl | RegexMode::Rg),
+        strict_postfix: matches!(mode, RegexMode::Basic(BreDialect::Expr) | RegexMode::Rg),
         star_lit: true,
         caret: false,
         depth: 0,
@@ -947,7 +949,6 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_suffix(&mut self, mut atom: u32) -> Result<u32, RegexError> {
-        let expr = matches!(self.mode, RegexMode::Basic(BreDialect::Expr));
         let mut q_depth = 0u32;
         loop {
             let (min, max) = if self.is_bre_escaped_ops() {
@@ -1010,12 +1011,12 @@ impl<'a> Parser<'a> {
                     _ => break,
                 }
             };
-            // The Expr dialect rejects a quantifier directly after a quantifier
-            // (`a**`, `a*{2}`); a single `?` after one is its lazy marker.
-            if expr && q_depth >= 1 {
+            // Expr and rg reject a quantifier directly after a quantifier
+            // (`a**`, `a*{2}`); a single `?` after one is a lazy marker.
+            if self.strict_postfix && q_depth >= 1 {
                 return self.err(SyntaxKind::DanglingQuantifier);
             }
-            let lazy = if (self.perl || expr) && self.peek() == Some(b'?') {
+            let lazy = if (self.perl || self.strict_postfix) && self.peek() == Some(b'?') {
                 self.pos += 1;
                 true
             } else {

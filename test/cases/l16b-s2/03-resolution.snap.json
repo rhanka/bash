@@ -1,0 +1,28 @@
+{
+  "case": "l16b-s2/03-resolution",
+  "caseHash": "df7806fb085d77bc9e3e1759a8af56c71cc1862f1ee093eff8595b03ab7fd52b",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "7"
+      },
+      "exitCode": 7,
+      "stderr": "curl: (7) Network access denied: private/loopback IP address blocked: http://127.0.0.1:47301/v1/ok\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "7"
+      },
+      "exitCode": 7,
+      "stderr": "curl: (7) Network access denied: private/loopback IP address blocked: http://127.0.0.1:47301/v1/ok\n",
+      "stdout": ""
+    }
+  ]
+}

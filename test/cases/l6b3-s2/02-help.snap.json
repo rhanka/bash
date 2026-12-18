@@ -1,0 +1,84 @@
+{
+  "case": "l6b3-s2/02-help",
+  "caseHash": "b46969d25a0c99d8d7d446f4d1937207349a78fc1ff6e4ef14fe290e389a2dec",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "just-bash shell builtins\nThese shell commands are defined internally. Type `help' to see this list.\nType `help name' to find out more about the function `name'.\n\n.                                   kill\n:                                   let\n[                                   local\nalias                               logout\nbg                                  mapfile\nbreak                               popd\nbuiltin                             printf\ncaller                              pushd\ncd                                  pwd\ncommand                             read\ncompgen                             readarray\ncomplete                            readonly\ncontinue                            return\ndeclare                             set\ndirs                                shift\ndisown                              shopt\necho                                source\nenable                              suspend\neval                                test\nexec                                times\nexit                                trap\nexport                              true\nfalse                               type\nfc                                  typeset\nfg                                  ulimit\ngetopts                             umask\nhash                                unalias\nhelp                                unset\nhistory                             wait\njobs\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "cd: cd [-L|-P] [dir]\n"
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "bash: help: -d: invalid option\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "bash: help: -m: invalid option\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "bash: help: -x: invalid option\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "bash: help: no help topics match `nosuch'.  Try `help help' or `man -k nosuch' or `info nosuch'.\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "printf: printf [-v var] format [arguments]\nFormats and prints ARGUMENTS under control of the FORMAT.\n\n    Options:\n      -v var\tassign the output to shell variable VAR rather than\n    \t\tdisplay it on the standard output\n\n    FORMAT is a character string which contains three types of objects: plain\n    characters, which are simply copied to standard output; character escape\n    sequences, which are converted and copied to the standard output; and\n    format specifications, each of which causes printing of the next successive\n    argument.\n    Exit Status:\n    Returns success unless an invalid option is given or a write or assignment\n    error occurs.\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "bash: help: no help topics match `ec'.  Try `help help' or `man -k ec' or `info ec'.\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "bash: help: --: invalid option\n",
+      "stdout": ""
+    }
+  ]
+}

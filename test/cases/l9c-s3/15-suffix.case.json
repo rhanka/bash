@@ -1,0 +1,1 @@
+{"id":"l9c-s3/15-suffix","title":"15 suffix","env":{"TZ":"UTC"},"files":{"/f":"a\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\n"},"capture":{"fs":false},"steps":[{"replaceEnv":true,"script":"split -a1 -l1 f y; ls y*"},{"replaceEnv":true,"script":"split -d -a1 -l1 f z; ls z*"},{"replaceEnv":true,"script":"split -b 1 - t; cat taa"}]}

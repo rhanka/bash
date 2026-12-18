@@ -1,0 +1,184 @@
+{
+  "id": "l16d-s3/17-ancestors",
+  "title": "Ignore scopes above cwd and on explicit and nested roots",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/.ignore": "/src/sub/deep/root.txt\n*.tmp\n",
+    "/src/.gitignore": "*.js\n!keep.js\n/sub/deep/at.txt\n/side/omit.txt\n/sub/deep/mask\n*.bak\n!sub/deep/n\n",
+    "/src/.ignore": "*.log\n!keep.log\n",
+    "/src/sub/.ignore": "/deep/parent.txt\n!drop.js\n",
+    "/src/sub/deep/.gitignore": "!drop.js\n!drop.log\nlocal.txt\n",
+    "/src/sub/deep/n/.ignore": "nested.txt\n!drop.js\n",
+    "/other/.gitignore": "*.js\n",
+    "/other/sub/.ignore": "nested.txt\n",
+    "/src/sub/deep/drop.js": "x",
+    "/src/sub/deep/keep.js": "x",
+    "/src/sub/deep/v.ts": "x",
+    "/src/sub/deep/drop.log": "x",
+    "/src/sub/deep/keep.log": "x",
+    "/src/sub/deep/root.txt": "x",
+    "/src/sub/deep/at.txt": "x",
+    "/src/sub/deep/parent.txt": "x",
+    "/src/sub/deep/local.txt": "x",
+    "/src/sub/deep/mask/x": "x",
+    "/src/sub/deep/n/v.ts": "x",
+    "/src/sub/deep/n/drop.js": "x",
+    "/src/sub/deep/n/nested.txt": "x",
+    "/src/sub/deep/n/at.txt": "x",
+    "/src/sub/deep/n/root.txt": "x",
+    "/src/sub/deep/n/parent.txt": "x",
+    "/src/sub/deep/nested.txt": "x",
+    "/src/a.js": "x",
+    "/src/sub/b.js": "x",
+    "/src/side/omit.txt": "x",
+    "/src/side/t.js": "x",
+    "/src/side/keep.js": "x",
+    "/other/sub/t.js": "x",
+    "/other/sub/nested.txt": "x",
+    "/other/sub/x.tmp": "x",
+    "/.gitignore": "/src/sub/deep/dironly/\n",
+    "/src2/t.js": "x",
+    "/src2/a.ts": "x",
+    "/src/sub/deep/dironly/v.ts": "x",
+    "/src/sub/deep/dironly/d/v.ts": "x",
+    "/src/sub/deep/n/saved.bak": "x",
+    "/src/sub/deep/lost.bak": "x"
+  },
+  "cwd": "/src/sub/deep",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "rg --files"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files ."
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files ./"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files drop.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files keep.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files ../b.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files ../../a.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files ../../side"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files ../../side/t.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /src/side"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /src/sub/deep"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files n/nested.txt"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files n/../at.txt"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /other/sub"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /other/sub/t.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /other/sub/nested.txt"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /other"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files .."
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /src"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --no-ignore"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files -u drop.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --sort none /other/sub ."
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files mask"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files mask/x"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files dironly"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files dironly/d/v.ts"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --hidden"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /other /other/sub"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files /src2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files n/saved.bak"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files n/drop.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --no-ignore /other"
+    }
+  ]
+}
