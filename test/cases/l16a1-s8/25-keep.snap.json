@@ -1,0 +1,28 @@
+{
+  "case": "l16a1-s8/25-keep",
+  "caseHash": "01e0455558da4c3da53bc6f080c5cdbf1ea0681c16f3b9d432f8aa3d6f295f72",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/d/a": {
+      "content": {
+        "base64": "Y2hhbmdlZAo="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "d/a\n",
+      "stdout": "changed\nA"
+    }
+  ]
+}

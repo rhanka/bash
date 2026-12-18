@@ -215,8 +215,11 @@ test("hardened keeps streams and a diagnostic when filesystem, live and output a
     limits: { profile: "hardened", overrides: [] }, grants: {}, customCommands: [], env: [],
     defaultLayout: false, trace: false, coverage: false,
   });
-  // A second volume consumes shared instance space while remaining within its own byte budget.
-  assert.equal(other.op({ tag: "write-file", val: { path: enc("/fill"), data: enc(""), offset: 70n << 20n, truncate: true } }).tag, "ok");
+  // Leave 186 MiB after shell setup and the second volume. The 120 MiB file, 9 MiB
+  // output and 24 MiB allocation fit, but another 36 MiB must exceed the ceiling.
+  const { ceiling, used } = engine.usage();
+  const offset = ceiling - used - (186n << 20n);
+  assert.equal(other.op({ tag: "write-file", val: { path: enc("/fill"), data: enc(""), offset, truncate: true } }).tag, "ok");
   const run = (script) => {
     const f = engine.Fiber.spawn(shell, undefined, { script: enc(script), args: [], env: [], replaceEnv: false, rawScript: false });
     return { f, step: f.run(64n) };

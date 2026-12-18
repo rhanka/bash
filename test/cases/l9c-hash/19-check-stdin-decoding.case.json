@@ -1,0 +1,60 @@
+{
+  "id": "l9c-hash/19-check-stdin-decoding",
+  "title": "Interpret invalid UTF-8 stdin as Latin-1 across all lines and keep file decoding independent",
+  "files": {
+    "/a.txt": "abc\n",
+    "/aÿ.txt": "abc\n",
+    "/aÃ©.txt": "abc\n",
+    "/a\ufffd.txt": "abc\n",
+    "/sep": {
+      "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzGgL2EudHh0Cg=="
+    },
+    "/name": {
+      "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9h/y50eHQK"
+    }
+  },
+  "steps": [
+    {
+      "script": "md5sum -c",
+      "stdin": {
+        "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzGgL2EudHh0Cg=="
+      }
+    },
+    {
+      "script": "md5sum -c -",
+      "stdin": {
+        "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9h/y50eHQK"
+      }
+    },
+    {
+      "script": "md5sum -c /name - /sep -",
+      "stdin": {
+        "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9h/y50eHQK"
+      }
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": {
+        "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzHCoC9hLnR4dAowYmVlODliMDdhMjQ4ZTI3YzgzZmMzZDU5NTEyMTNjMSAvYcOpLnR4dAowYmVlODliMDdhMjQ4ZTI3YzgzZmMzZDU5NTEyMTNjMSAvYf8udHh0Cg=="
+      }
+    },
+    {
+      "script": "md5sum -c - -",
+      "stdin": {
+        "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzHCoC9hLnR4dAowYmVlODliMDdhMjQ4ZTI3YzgzZmMzZDU5NTEyMTNjMSAvYcOpLnR4dAowYmVlODliMDdhMjQ4ZTI3YzgzZmMzZDU5NTEyMTNjMSAvYf8udHh0Cg=="
+      }
+    },
+    {
+      "script": "md5sum -c - | base64",
+      "stdin": {
+        "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgL2HDqS50eHQKI/8="
+      }
+    },
+    {
+      "script": "md5sum -c -",
+      "stdin": {
+        "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9hw6n/LnR4dAo="
+      }
+    }
+  ]
+}

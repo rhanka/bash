@@ -1,0 +1,145 @@
+{
+  "case": "l9c-s3/20-limits",
+  "caseHash": "25a5b717c124ef14f4e459fc6e1cb404f0a33eca1be1a7f8ef0b9b0498a4352f",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/p/f00": {
+      "content": {
+        "base64": "YWJj"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/qaa": {
+      "content": {
+        "base64": "dGV4dA=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/raa": {
+      "content": {
+        "base64": "dGU="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/rab": {
+      "content": {
+        "base64": "eHQ="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/sub": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/p/sub/paa": {
+      "content": {
+        "base64": "YQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/sub/pab": {
+      "content": {
+        "base64": "Yg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/sub/pac": {
+      "content": {
+        "base64": "Yw=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/p/taa": {
+      "content": {
+        "base64": "YWJj"
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of lines: '2.5'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of chunks: '2.5'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid suffix length: '0'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: unrecognized option '--bytes=2'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}
