@@ -1,94 +1,40 @@
-# Feat: L9a-2 S9 — `find` format and delete
+# Feat: L9a-2 S10 — find -exec
 
 ## Objective
-Extend the S7/S8 `find` in `kernel/src/cmd/find.rs` with slice S9 of lot L9a-2
-(spec/lots/L9a-2.md §5, cases 40–43): `-printf FORMAT` with the §5.2 field set
-(`%f %h %p %P %s %d %m %M %t`, the `%T` suffixes `Y m d H M S F T @`, `%%`),
-the decoded literal escapes, width/left-align/precision padding, unknown
-directive reconstruction and the width/precision cap failure; and `-delete` with the
-forced post-order walk, the node-style `ENOENT`/`ENOTEMPTY` diagnostics and the
-result accounting. Registering the new `cmd:flag:find:*` coverage ids. Seam:
-delete after formatted print. Estimated 850 lines; stop line 0.75 KiB gzip core.
+Implement §5.3 synchronous and queued find actions with the §3 same-fiber
+request path and §5.4 sampling, pruning and trace order. Cover cases 44–49.
 
 ## Scope / Guardrails
-- Scope limited to the allowed paths below; extend S7/S8, do not duplicate them.
-- Bounded work on large trees: charge per entry and per format field,
-  `should_yield` and resume; no panic paths; no unsafe outside `kernel/src/mem`
-  and `kernel/src/glue`; do not widen `Frame` (`test/l2-limits.test.mjs` must
-  pass). Deletes act only inside the sandbox VFS.
-- Work and commits in local clone `tmp/lane-clone` from worktree `tmp/fix-217`;
-  commits <= 150 changed lines each (case snapshots excepted), atomic,
-  author/committer Fabien Antoine <fabien.antoine@m4x.org>, English, no AI
-  attribution. Deliver as `tmp/lane.bundle`; do not push.
-- Size: reuse existing kernel helpers (`support::mode_fmt`, `support::fmt_u64`,
-  `crate::format::{process_format_escapes, format_strftime}`); report core gzip
-  before/after vs `origin/main` and the R4 panic-site delta. R1 at most 49, R6 at most 21,
-  R10 at most 266; never edit `size-budget.json`.
-- Zero Python. All new text in English.
-- Clean room: oracle behaviour only by running the bench adapter; never read
-  `tmp/refs` or `tmp/bench-engines` sources.
+- Branch feat/l9a2-s10 in tmp/plan-s10, based on S9 with origin/main merged.
+- Local clone commits via make commit with attribution hook, English only.
+- Zero Python, clean room, shared release targets, no new dependencies.
+- Plan for 900 lines, split after semicolon at 950, hard limit 1,000 outside cases.
+- Review stop at 768 B gzip increase. Keep size-budget.json unchanged.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `kernel/src/cmd/find.rs` and private `kernel/src/cmd/find/**`
-  - `kernel/src/{cmd/mod,fiber}.rs` — only the existing
-    `FindTraceStats`/`emit_find_trace` seam if a signature must follow
-  - `test/cases/l9a2-s9/**`
-  - `test/parity/l9a2-s9.test.mjs`
-  - `test/registry/index.mjs` — find coverage flags consumed by `test/l2.test.mjs`
   - `BRANCH.md`
+  - `kernel/src/cmd/find.rs` and `kernel/src/cmd/find/**`
+  - `kernel/src/{cmd/mod,fiber}.rs` only at the existing find trace seam
+  - `test/cases/l9a2-s10/**`
+  - `test/parity/l9a2-s10.test.mjs`
+  - `test/registry/index.mjs` only for exact find registry assertions
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**`, `LICENSE`
-  - `size-budget.json`, `tools/**` (except running them), `host/**`, `packages/**`
-  - `spec/**`, `plan/**`, `rules/**`, `bench/**`, WIT and build scripts
-  - `kernel/src/glob/**`, `kernel/src/regex/**`, `kernel/src/fs.rs` (VFS internals read-only)
-  - `kernel/src/format/**` (formatters read-only)
-  - unrelated lots' cases/tests
+  - `size-budget.json`, tools, host, WIT, packages, bindings, benchmarks
+  - spec, plan, rules, VFS, matching engines and unrelated lots or tests
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `test/parity/exclusions.json`, `DIVERGENCES.md` — only a justified minimal
-    row if a snapshot cannot be reproduced; conductor approval per spec §1.4
+  - `DIVERGENCES.md` and `test/parity/exclusions.json` require conductor approval.
 - **Exception process**:
-  - Declare exception ID `L9a2S9-EXn` in `## Feedback Loop` before touching any
-    conditional or forbidden path.
+  - Record BR10-EXn below with reason, impact and rollback before a scope change.
 
 ## Feedback Loop
-- subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
-- conductor/owner: `clarification` / `acknowledge` / `refuse`
-- Start state: base `feat/l9a2-s8` (PR #199 `find` S8, round-2 review);
-  base core gzip and R4 recorded in `tmp/REPORT.md` before changes.
-- Brief line "cases under `test/cases/l9a2-s8/` and `test/parity/l9a2-s8.test.mjs`"
-  contradicts the spec's per-slice ownership (§2 allowed paths). The spec wins:
-  S9 owns `test/cases/l9a2-s9/**` and `test/parity/l9a2-s9.test.mjs`.
+- Report size, validation and pending decisions to the conductor in tmp/REPORT.md.
+- No S10 pairs exist on origin/spec/remaining or origin/main. Record missing
+  cases with the pinned black-box adapter. Case 49 is direct only.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Clone `tmp/lane-clone`, disk symlinks, branch scope declared.
-  - [x] Rebuild `origin/main` at `a3c745b509` (770,115 B gzip, 3,593 R4 sites).
-- [x] **Lot 1 — Oracle cases 40–43**
-  - [x] Write `test/cases/l9a2-s9/*.case.json`; record by running the oracle adapter.
-  - [x] Add `test/parity/l9a2-s9.test.mjs` modelled on `l9a2-s8.test.mjs`.
-- [x] **Lot 2 — Kernel format and delete**
-  - [x] `-delete`: forced post-order, VFS removal, node-style diagnostics.
-  - [x] `-printf`: decoded format store, field rendering, padding, caps.
-  - [x] Register both S9 flags in the shared L2 registry.
-- [x] **Lot 3 — PR #217 review fixes**
-  - [x] Merge `origin/main` and retain the dynamic registry checks.
-  - [x] B1. Sample descendant metadata for every `%T` field, including `%T@`
-    and literal suffixes. Check trace counts even on a dormant branch.
-  - [x] B2. Strip the walked root from `%P` for names ending in multiple
-    slashes. Preserve the display separator when the root is all slashes.
-  - [x] Format fractional negative timestamps using their absolute magnitude
-    with a single leading sign. Check width and truncation across the epoch.
-- [x] **Lot 4 — Review validation**
-  - [x] Release library tests passed in both configurations (1,466 default,
-    1,512 with `test-commands`, one ignored per configuration).
-  - [x] Full WASM build and 142 Node tests passed. S9 replayed five cases
-    with 71 steps. All 106 directive combinations and 13 additional format
-    probes matched the oracle, including metadata traces.
-  - [x] R1 48/49, R3 44/61, R4 3,593/3,599 (unchanged), R5 0/6,
-    R6 21/21, R10 230/266. Keeping glob compilation separate keeps
-    `Find::leaf` at 5,554 bytes.
-- [ ] **Owner review of the S9 stop line**. The final core measures 774,376 B
-  with gzip -9, up 4,261 B from main (770,115 B) and 20 B
-  above the merged branch before fixes (774,356 B). The increase over
-  main exceeds the 768 B slice threshold. The core budget remains unchanged.
+- [x] Confirm the S9 base, merge main and declare scope.
+- [ ] Record S10 cases and run strict replay.
+- [ ] Implement semicolon execution, then plus queues in expression order.
+- [ ] Verify release tests, direct limits, WASM build, size rules and bundle.
