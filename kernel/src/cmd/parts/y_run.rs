@@ -442,4 +442,49 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn interrupted_stream_drops_unpublished_results() -> TRes {
+        session(b"yq '1, 2, 3'", |_| {}, |doc, caps| {
+            let program = compile(doc).map_err(|_| "compile")?;
+            let budget = doc.values.budget().clone();
+            let allocated = budget.used();
+            {
+                let mut run = Run::new(program, Value::Null, doc, caps);
+                let mut out = KChunks::new_in(&budget);
+                let Ok(Some(Next::Item(first))) = run.poll(doc, || false)
+                    else { return Err("first result".into()) };
+                y_emit::write(first, doc, &mut out).map_err(|_| "stage")?;
+                chk(matches!(run.poll(doc, || true), Ok(None)), "pause before next result")?;
+                chk(out.chunks().flatten().eq(b"1\n".iter()), "staged only first")?;
+                // Cancellation drops the run and its staged sink here, before Y6 publication.
+            }
+            chk(budget.used() <= allocated, "retained stream or staging buffer")
+        })
+    }
+
+    #[test]
+    fn diagnostics_resume_across_marker_and_payload_boundaries() -> TRes {
+        session(b"yq .", |_| {}, |doc, _| {
+            for (offset, expected) in [(BYTE_CHUNK - 3, 3), (BYTE_CHUNK * 2, 3), (0, 5)] {
+                let mut data = vec![b'x'; BYTE_CHUNK * 4];
+                if offset > 0 { data.splice(offset..offset, b"Unknown function".iter().copied()); }
+                data.push(b'\n');
+                let bytes = bytes_in(&data, doc.values.budget()).map_err(|_| "detail")?;
+                let mut diag = Diagnostic::new(QueryFail::Raise(bytes, Value::Null)).map_err(|_| "raised")?;
+                chk(matches!(diag.poll(doc.meter, || true), Ok(None)), "paused diagnostic")?;
+                let mut done = false;
+                for _ in 0..8 {
+                    let Some((code, [prefix, body, lf])) = diag.poll(doc.meter, tick()).map_err(|_| "message")?
+                        else { continue };
+                    let want: &[u8] = if expected == 3 { b"yq: error: " } else { b"yq: parse error: " };
+                    chk(code == expected && prefix == want && body == data && lf == b"\n", "diagnostic")?;
+                    done = true;
+                    break;
+                }
+                chk(done, "diagnostic did not advance")?;
+            }
+            Ok(())
+        })
+    }
 }
