@@ -28,12 +28,12 @@ test("both native runs use the unoptimized test profile for the 64 KiB stack che
   ]);
 });
 
-test("the two shards and parity use one test worker each", () => {
+test("the memory suite, both shards and parity use one test worker each", () => {
   const bin = scratch("node-workers");
   writeFileSync(join(bin, "node"), `#!/bin/sh
     test "$1" = --test && test "$2" = --test-concurrency=1
   `, { mode: 0o755 });
-  for (const args of [["node", "1/2"], ["node", "2/2"], ["parity"]]) {
+  for (const args of [["node", "1/2"], ["node", "2/2"], ["parity"], ["memory"]]) {
     execFileSync(process.execPath, ["tools/run-tests.mjs", ...args], {
       cwd: repoRoot, env: { PATH: bin },
     });
@@ -50,20 +50,25 @@ test("the runner finds tests in nested subdirectories", () => {
   );
 });
 
-test("node shards, gates and parity are disjoint and exhaust every discovered suite", () => {
+test("node shards, gates, memory and parity partition all discovered tests", () => {
   const root = scratch("runner");
   for (const dir of ["api", "parity/deep", "parity-other"]) mkdirSync(join(root, "test", dir), { recursive: true });
   for (const file of ["a", "gates", "api/b", "parity/c", "parity/deep/d", "parity-other/e"]) {
     writeFileSync(join(root, "test", file + ".test.mjs"), "");
   }
+  const memory = ["mem-allocator", "mem-native-perf"].map((name) => join(root, "test", name + ".test.mjs"));
+  writeFileSync(memory[0], "");
+  assert.throws(() => selectTests(root, "memory"), /missing memory test/);
+  writeFileSync(memory[1], "");
+  assert.deepEqual(selectTests(root, "memory"), memory);
   const parity = selectTests(root, "parity");
   assert.deepEqual(parity.map((p) => relative(join(root, "test"), p)), ["parity/c.test.mjs", "parity/deep/d.test.mjs"]);
   const shards = ["1/2", "2/2"].flatMap((part) => selectTests(root, "node", part));
   const gates = selectTests(root, "gates");
   assert.deepEqual(gates, [join(root, "test", "gates.test.mjs")]);
-  assert.deepEqual([...shards, ...parity, ...gates].sort(), testFiles(root));
+  assert.deepEqual([...shards, ...parity, ...gates, ...memory].sort(), testFiles(root));
   assert.deepEqual(selectTests(root), testFiles(root));
-  for (const args of [["node"], ["node", "0/2"], ["node", "3/2"], ["parity", "1/2"], ["other"]]) {
+  for (const args of [["node"], ["node", "0/2"], ["node", "3/2"], ["parity", "1/2"], ["memory", "1/2"], ["other"]]) {
     assert.throws(() => selectTests(root, ...args));
   }
 });
@@ -83,5 +88,6 @@ test("check and bench queue independently and check schedules each test file onc
     ...parts.flatMap((part) => selectTests(repoRoot, "node", part)),
     ...selectTests(repoRoot, "parity"),
     ...selectTests(repoRoot, "gates"),
+    ...selectTests(repoRoot, "memory"),
   ].sort(), testFiles());
 });

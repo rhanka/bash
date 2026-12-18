@@ -11,7 +11,7 @@ start_check() {
   (
     status=0
     # Bound the whole process group, including Cargo and Node workers.
-    timeout --verbose --kill-after=30s 12m nice -n 19 "$@" 2>&1 |
+    timeout --verbose --kill-after=30s 12m "$@" 2>&1 |
       sed -u "s/^/[$name] /" || status=$?
     echo "[$name] exit $status"
     if (( status != 0 )); then
@@ -32,13 +32,14 @@ wait_for_checks() {
   pids=()
 }
 
-# The native tests, named build and G3 rebuilds compete for all four CPUs.
-start_check size-gate make size-prebuilt
-start_check gates node tools/check.mjs --gates
-start_check rust-tests node tools/check.mjs --rust
+# Both memory tests also invoke Cargo. Finish all builds before timed suites.
+start_check size-gate nice -n 19 make size-prebuilt
+start_check gates nice -n 19 node tools/check.mjs --gates
+start_check rust-tests nice -n 19 node tools/check.mjs --rust
+start_check memory nice -n 19 node tools/run-tests.mjs memory
 wait_for_checks
 
-# Match main's three concurrent test files on the four-core runner.
+# Match main's priority and three concurrent test files on the four-core runner.
 start_check parity node tools/run-tests.mjs parity
 start_check node-1 node tools/run-tests.mjs node 1/2
 start_check node-2 node tools/run-tests.mjs node 2/2

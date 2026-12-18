@@ -6,42 +6,40 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { repoRoot, scratch } from "./helpers.mjs";
 
-// Each batch needs three concurrent children. No suite may start until
-// all three build checks finish, including when one of them fails.
+// Check the exact command under timeout, then run a stub with the real deadline.
 async function exercise(fail) {
   const cwd = scratch("ci-driver");
-  if (fail === "timeout") {
-    // Shorten just the hanging child while exercising the real timeout command.
-    writeFileSync(join(cwd, "timeout"), `#!/bin/bash
-      set -eu
-      [[ $1 == --verbose && $2 == --kill-after=30s && $3 == 12m ]]
-      if [[ $* == *"make size-prebuilt" ]]; then
-        set -- "$1" "$2" 1s "\${@:4}"
-      fi
-      exec /usr/bin/timeout "$@"
-    `, { mode: 0o755 });
-  }
-  writeFileSync(join(cwd, "nice"), `#!/bin/bash
+  writeFileSync(join(cwd, "timeout"), `#!/bin/bash
     set -eu
-    [[ $1 == -n && $2 == 19 ]]
-    shift 2
+    [[ $1 == --verbose && $2 == --kill-after=30s && $3 == 12m ]]
+    limit=$3
+    if [[ $FAIL == timeout && $* == *"make size-prebuilt" ]]; then limit=1s; fi
+    exec /usr/bin/timeout "$1" "$2" "$limit" ./check "\${@:4}"
+  `, { mode: 0o755 });
+  writeFileSync(join(cwd, "check"), `#!/bin/bash
+    set -eu
     echo "$*"
-    if [[ $2 == tools/run-tests.mjs ]]; then
-      batch=suites
-    else
+    if [[ $1 == nice ]]; then
       batch=builds
+      count=4
+      shift 3
+    else
+      batch=suites
+      count=3
     fi
     touch "$batch.$$"
     for ((i=0; i<200; i++)); do
       children=("$batch".*)
-      (( \${#children[@]} == 3 )) && break
+      (( \${#children[@]} == count )) && break
       sleep 0.01
     done
-    (( \${#children[@]} == 3 ))
+    (( \${#children[@]} == count ))
     case "$*" in
       "make size-prebuilt")
         if [[ $FAIL == timeout ]]; then exec sleep 5; fi
         if [[ $FAIL == yes ]]; then exit 23; fi ;;
+      "node tools/run-tests.mjs memory")
+        if [[ $FAIL == memory ]]; then exit 101; fi ;;
       "node tools/check.mjs --rust")
         echo "rust ready" >&2
         for ((i=0; i<200; i++)); do
@@ -69,21 +67,22 @@ async function exercise(fail) {
   });
   const [status] = await once(child, "close");
   assert.equal(status, fail === "no" ? 0 : 1, log + errors);
-  assert.equal(log.match(/^\[[\w-]+\] exit \d+$/gm)?.length, 6, log);
+  assert.equal(log.match(/^\[[\w-]+\] exit \d+$/gm)?.length, 7, log);
   const firstSuite = log.search(/^Starting (?:parity|node-)/m);
   assert.ok(firstSuite > 0, log);
-  for (const name of ["size-gate", "gates", "rust-tests"]) {
+  for (const name of ["size-gate", "gates", "rust-tests", "memory"]) {
     assert.ok(log.slice(0, firstSuite).includes(`[${name}] exit `), log);
   }
-  const commands = [...log.matchAll(/^\[([\w-]+)\] ((?:make|node) .+)$/gm)];
-  assert.equal(commands.length, 6, log);
+  const commands = [...log.matchAll(/^\[([\w-]+)\] ((?:nice|node|make) .+)$/gm)];
+  assert.equal(commands.length, 7, log);
   assert.deepEqual(Object.fromEntries(commands.map(([, name, command]) => [name, command])), {
-    "size-gate": "make size-prebuilt",
+    "size-gate": "nice -n 19 make size-prebuilt",
+    memory: "nice -n 19 node tools/run-tests.mjs memory",
     parity: "node tools/run-tests.mjs parity",
     "node-1": "node tools/run-tests.mjs node 1/2",
     "node-2": "node tools/run-tests.mjs node 2/2",
-    gates: "node tools/check.mjs --gates",
-    "rust-tests": "node tools/check.mjs --rust",
+    gates: "nice -n 19 node tools/check.mjs --gates",
+    "rust-tests": "nice -n 19 node tools/check.mjs --rust",
   });
   return log;
 }
@@ -96,6 +95,12 @@ test("parallel checks collect both a nonzero exit and a signal and wait for late
   const log = await exercise("yes");
   assert.match(log, /::error::size-gate failed with exit 23/);
   assert.match(log, /::error::node-2 failed with exit 143/);
+});
+
+test("a memory failure fails the job even when all timed suites pass", async () => {
+  const log = await exercise("memory");
+  assert.match(log, /::error::memory failed with exit 101/);
+  assert.equal(log.match(/::error::/g)?.length, 1, log);
 });
 
 test("a check timeout fails the job even when the next batch succeeds", async () => {
