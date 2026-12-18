@@ -114,3 +114,27 @@ test("packaged Node policy validates synchronously and denies unlisted URLs", as
   assert.throws(() => shell.execSync(":"), { name: "AsyncCapabilityError" });
   assert.equal((await shell.exec("curl " + url)).exitCode, 7);
 });
+
+test("browser package runs only an explicit fetch and discards cancelled output", async t => {
+  const { Bash: Shell } = await import("@sentropic/bash/browser");
+  await Shell.precompile(readFileSync(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url)));
+  const ambient = t.mock.method(globalThis, "fetch", () => assert.fail("ambient fetch"));
+  const denied = new Shell({ network: { allowedUrlPrefixes: [url] } });
+  assert.equal((await denied.exec("curl " + url)).exitCode, 127);
+  const controller = new AbortController();
+  let firstSignal;
+  const shell = new Shell({ fetch: async (target, { signal }) => {
+    const body = firstSignal ? "fresh" : "stale";
+    if (!firstSignal) {
+      firstSignal = signal;
+      controller.abort();
+    }
+    return { url: target, status: 200, statusText: "OK", headers: {}, body };
+  } });
+  const result = await shell.exec("curl -o kept " + url, { signal: controller.signal });
+  assert.equal(result.exitCode, 124);
+  assert.equal(firstSignal.aborted, true);
+  assert.equal(await shell.fs.exists("/home/user/kept"), false);
+  assert.equal((await shell.exec("curl " + url)).stdout, "fresh");
+  assert.equal(ambient.mock.callCount(), 0);
+});
