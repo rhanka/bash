@@ -1691,6 +1691,52 @@ impl Eval {
         Err(fail)
     }
 
+    #[inline(never)]
+    fn resume_slice(&mut self, base: u32, start: u32, end: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(base, input);
+        }
+        if phase == 1 {
+            let at = self.current.i;
+            if at >= self.len(0) {
+                self.phase(DONE);
+                return Ok(());
+            }
+            let Some(value) = self.get(0, at) else { self.phase(DONE); return Ok(()) };
+            self.current.cur = value;
+            self.current.i = at.saturating_add(1);
+            self.cut(1);
+            return self.spawn(start, input);
+        }
+        if phase == 2 {
+            let at = self.current.j;
+            if at >= self.len(1) {
+                self.current.start = 0.0;
+                self.phase(1);
+                return Ok(());
+            }
+            let Some(value) = self.get(1, at) else { self.phase(1); return Ok(()) };
+            self.current.start = bound(values, value);
+            self.cut(2);
+            return self.spawn(end, input);
+        }
+        let (base, low, at) = (self.current.cur, self.current.start, self.current.j);
+        let mut k = 0;
+        while k < self.last_len() {
+            let high = self.last(k).map_or(0.0, |value| bound(values, value));
+            let value = self.slice(values, base, low, high, meter)?;
+            self.acc(value)?;
+            k += 1;
+        }
+        self.current.start = low;
+        self.current.j = at.saturating_add(1);
+        self.cut(2);
+        self.phase(2);
+        Ok(())
+    }
+
     /// The machine itself: the current frame, the child streams it waits for, and the results of a
     /// completed root, with no `try` in sight (§5.4).
     fn advance(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter,
@@ -2043,50 +2089,7 @@ impl Eval {
                     let joined = self.concat(values, first, second, meter)?;
                     self.emit(joined)?;
                 }
-                Node::Slice { base, start, end } => {
-                    if phase == 0 {
-                        self.spawn(base, input)?;
-                        continue;
-                    }
-                    if phase == 1 {
-                        let at = self.current.i;
-                        if at >= self.len(0) {
-                            self.phase(DONE);
-                            continue;
-                        }
-                        let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
-                        self.current.cur = value;
-                        self.current.i = at.saturating_add(1);
-                        self.cut(1);
-                        self.spawn(start, input)?;
-                        continue;
-                    }
-                    if phase == 2 {
-                        let at = self.current.j;
-                        if at >= self.len(1) {
-                            self.current.start = 0.0;
-                            self.phase(1);
-                            continue;
-                        }
-                        let Some(value) = self.get(1, at) else { self.phase(1); continue };
-                        self.current.start = bound(values, value);
-                        self.cut(2);
-                        self.spawn(end, input)?;
-                        continue;
-                    }
-                    let (base, low, at) = (self.current.cur, self.current.start, self.current.j);
-                    let mut k = 0;
-                    while k < self.last_len() {
-                        let high = self.last(k).map_or(0.0, |value| bound(values, value));
-                        let value = self.slice(values, base, low, high, meter)?;
-                        self.acc(value)?;
-                        k += 1;
-                    }
-                    self.current.start = low;
-                    self.current.j = at.saturating_add(1);
-                    self.cut(2);
-                    self.phase(2);
-                }
+                Node::Slice { base, start, end } => self.resume_slice(base, start, end, values, meter)?,
             }
         }
     }
