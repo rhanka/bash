@@ -73,9 +73,23 @@ test("one-unit tar polls preserve binary streams and duplicate records", async (
 });
 
 test("case 40 interoperates with the recorded BZh9 stream", async () => {
-  const snap = JSON.parse(readFileSync(new URL("./cases/l16a1-s11/40-bzip-vector.snap.json", import.meta.url)));
-  const bash = shell({ "/a": Buffer.from(snap.steps[0].stdout, "base64") });
-  ok(await bash.exec("tar -tf a && tar -xOf a f"), "f\nfixture\n");
+  const fixture = type => JSON.parse(readFileSync(
+    new URL(`./cases/l16a1-s11/40-bzip-vector.${type}.json`, import.meta.url)));
+  const { files, steps } = fixture("case");
+  const reference = Buffer.from(fixture("snap").steps[0].stdout, "base64");
+  const result = await shell(files).exec(steps[0].script);
+  assert.deepEqual([result.exitCode, result.stderr], [0, ""]);
+  const encoded = Buffer.from(result.stdout, "base64");
+  // Section 4.3 pins the framing and member, allowing different Huffman groups.
+  // The separate S11 replay compares every byte, including the code lengths.
+  assert.deepEqual(encoded.subarray(0, 14), reference.subarray(0, 14));
+  for (const a of [reference, encoded]) {
+    ok(await shell({ "/a": a }).exec("tar -tf a && tar -xOf a f"), "f\n" + files["/f"]);
+    const corrupt = Buffer.from(a);
+    corrupt[10] ^= 1;
+    const bad = await shell({ "/a": corrupt }).exec("tar -xOf a f");
+    assert.deepEqual([bad.exitCode, bad.stdout], [2, ""]);
+  }
 });
 
 test("a suspended archive read can be cancelled without retaining its buffers", () => {
