@@ -23,6 +23,7 @@ impl Step {
         *self = Self::new(self.key);
         self.source = source;
         let mut len = match (source, self.key) {
+            (Value::Object(_), Some(Value::Text(k))) if !writable(values, k) => return Ok(false),
             (Value::Object(id), None | Some(Value::Text(_))) => {
                 let extra = matches!(self.key, Some(Value::Text(k)) if values.object_get(id, k).is_none());
                 (values.object_len(id) as u64).saturating_add(u64::from(extra))
@@ -183,6 +184,7 @@ impl Eval {
                 let step = self.current.path.as_mut_slice().get_mut(at)
                     .ok_or(crate::mem::MemError::Overflow)?;
                 match step.next(values) {
+                    Some((_, true)) if step.slot.is_some_and(|k| !writable(values, k)) => {}
                     Some((old, true)) => {
                         self.current.cur = old;
                         self.phase(ENTER);
@@ -227,10 +229,13 @@ impl Eval {
             (Update::Compound(bin), Value::Num(_), Value::Num(_)) => {
                 self.arith(values, bin, old, rhs, meter)?
             }
-            (Update::Compound(Op::Add), Value::Array(_), Value::Array(_))
-            | (Update::Compound(Op::Add), Value::Object(_), Value::Object(_)) => {
+            (Update::Compound(Op::Add), Value::Array(_) | Value::Object(_),
+                Value::Array(_) | Value::Object(_)) => {
                 let mut copy = Step::new(None);
                 copy.open(old, false, values, meter)?;
+                if matches!((old, rhs), (Value::Array(_), Value::Object(_))) {
+                    copy.output = Value::Object(values.try_object()?);
+                }
                 self.current.path.try_push(copy)?;
                 self.phase(ADD_LEFT);
                 rhs
@@ -255,6 +260,12 @@ impl Eval {
     fn add_members(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let step = self.current.path.as_mut_slice().last_mut().ok_or(crate::mem::MemError::Overflow)?;
         if let Some((member, _)) = step.next(values) {
+            if matches!((step.source, step.output), (Value::Array(_), Value::Object(_))) {
+                let mut buf = [0; 20];
+                let key = crate::cmd::support::fmt_u64(step.pos.saturating_sub(1), &mut buf);
+                meter.string(key.len() as u64)?;
+                step.slot = Some(values.try_text(key, key.len() as u32)?);
+            }
             step.put(member, values, meter)?;
         } else if self.current.phase == ADD_LEFT {
             step.source = self.current.cur;

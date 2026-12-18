@@ -134,6 +134,11 @@ fn truthy(value: Value) -> bool {
     !matches!(value, Value::Null | Value::Bool(false))
 }
 
+// Only synthesized members are filtered. Decoded own keys remain readable.
+fn writable(values: &Values, name: TextId) -> bool {
+    !matches!(values.text(name), b"__proto__" | b"constructor" | b"prototype")
+}
+
 /// The jq kind name a diagnostic spells.
 fn kind(value: Value) -> &'static [u8] {
     match value {
@@ -598,6 +603,10 @@ impl Eval {
             while i < len as usize {
                 let key = self.get(2 * i, self.dim(2 * i)).unwrap_or(Value::Null);
                 let Value::Text(name) = key else { return Err(self.key_error(values, key, meter)) };
+                if !writable(values, name) {
+                    i += 1;
+                    continue;
+                }
                 meter.member(false, 0)?;
                 let value = self.get(2 * i + 1, self.dim(2 * i + 1)).unwrap_or(Value::Null);
                 values.try_set(out, name, value)?;

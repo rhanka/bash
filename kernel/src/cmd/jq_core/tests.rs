@@ -1263,7 +1263,8 @@ fn update_compounds() -> T {
     replay_query(S8, "28-compounds")?;
     replay_query(S8, "28b-types")?;
     replay_query(S8, "28c-false")?;
-    replay_query(S8, "28d-missing")
+    replay_query(S8, "28d-missing")?;
+    replay_query(S8, "28e-collections")
 }
 
 #[test]
@@ -1276,7 +1277,8 @@ fn update_precedence() -> T {
 #[test]
 fn update_selectors() -> T {
     replay_query(S8, "30-selectors")?;
-    replay_query(S8, "30b-order")
+    replay_query(S8, "30b-order")?;
+    replay_query(S8, "30c-keys")
 }
 
 #[test]
@@ -1319,6 +1321,9 @@ fn update_depth() -> T {
     let over = query_limited(b"{}", filter.as_bytes(), caps(&[("maxQueryDepth", 1999), ("maxQueryTokens", 8000)]));
     ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "selector depth")?;
     let filter = ". = ".repeat(2000) + "3";
-    let result = query_limited(b"null", filter.as_bytes(), exact);
+    // Five continuation charges per assignment plus one for the final literal.
+    let over = query_limited(b"null", filter.as_bytes(), Caps { iterations: 10_000, ..exact });
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxJqIterations", .. }))), "iteration cap")?;
+    let result = query_limited(b"null", filter.as_bytes(), Caps { iterations: 10_001, ..exact });
     ok(matches!(result, Ok(v) if v == b"3\n"), "right-associated updates")
 }
