@@ -1,0 +1,124 @@
+{
+  "case": "l15a1-s8/30c-keys",
+  "caseHash": "ad04d5781b105f4d20970b03a01048a8232475f9eac1317e54830dda20367a88",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":9,\"other\":5}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":9}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"toString\":5,\"other\":6}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"__proto__\":1,\"constructor\":2,\"prototype\":3,\"toString\":4,\"other\":5,\"x\":1}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"x\":1}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":{\"x\":6}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{}\n"
+    }
+  ]
+}

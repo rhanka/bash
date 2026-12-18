@@ -1,7 +1,7 @@
 //! jq values (L15a-1 §4.1): budgeted pools reached through IDs, so releasing a deep value walks no
 //! Rust recursion and one payload exists per distinct text.
 use super::{Meter, QueryFail};
-use crate::mem::{Budget, KInsertMap, KMap, KBytes, KVec, MemError, MemResult, TryClone};
+use crate::mem::{Budget, KMap, KBytes, KVec, MemError, MemResult, TryClone};
 use core::cmp::Ordering;
 
 macro_rules! id {
@@ -19,7 +19,7 @@ id!(TextId);
 id!(ArrayId);
 id!(ObjectId);
 
-/// Six JSON kinds plus an internal marker for a fold with no result.
+/// Six JSON kinds plus an internal marker for absent slots and empty folds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Value {
     // Never decoded from JSON. Case 24e observes this before rendering.
@@ -32,13 +32,20 @@ pub(crate) enum Value {
     Object(ObjectId),
 }
 
-/// The pools of one evaluation owner: interned texts, arrays, and objects in insertion order.
+// Like KInsertMap, keep two trees. Rank integer keys before insertion slots so a
+// suspended walk can resume in observation order without sorting or borrowing.
+struct Object {
+    fields: KMap<TextId, Value>,
+    order: KMap<u64, TextId>,
+}
+
+/// The pools of one evaluation owner: interned texts, arrays, and ordered objects.
 pub(crate) struct Values {
     texts: KVec<KBytes>,
     units: KVec<u32>,
     intern: KMap<KBytes, TextId>,
     arrays: KVec<KVec<Value>>,
-    objects: KVec<KInsertMap<TextId, Value>>,
+    objects: KVec<Object>,
     budget: Budget,
 }
 
@@ -108,24 +115,39 @@ impl Values {
 
     pub(crate) fn try_object(&mut self) -> MemResult<ObjectId> {
         let id = ObjectId(u32::try_from(self.objects.len()).map_err(|_| MemError::Overflow)?);
-        self.objects.try_push(KInsertMap::new_in(&self.budget))?;
+        self.objects.try_push(Object {
+            fields: KMap::new_in(&self.budget),
+            order: KMap::new_in(&self.budget),
+        })?;
         Ok(id)
     }
 
     pub(crate) fn object_get(&self, id: ObjectId, key: TextId) -> Option<Value> {
-        self.objects.as_slice().get(id.0 as usize)?.get(&key).copied()
+        self.objects.as_slice().get(id.0 as usize)?.fields.get(&key).copied()
     }
 
     pub(crate) fn object_len(&self, id: ObjectId) -> usize {
-        self.objects.as_slice().get(id.0 as usize).map_or(0, KInsertMap::len)
+        self.objects.as_slice().get(id.0 as usize).map_or(0, |o| o.fields.len())
+    }
+
+    pub(crate) fn next_key(&self, id: ObjectId, from: u64) -> Option<(TextId, u64)> {
+        let map = self.objects.as_slice().get(id.0 as usize)?;
+        let (&rank, &key) = map.order.iter_from(Some(&from)).next()?;
+        Some((key, rank.checked_add(1)?))
     }
 
     /// Sets `key`, keeping the position of an existing entry (§5.4 later duplicates win in place).
     pub(crate) fn try_set(&mut self, id: ObjectId, key: TextId, value: Value) -> MemResult<()> {
-        match self.objects.as_mut_slice().get_mut(id.0 as usize) {
-            Some(map) => map.try_insert(key, value).map(|_| ()),
-            None => Err(MemError::Overflow),
+        let index = self.index_key(key);
+        let map = self.objects.as_mut_slice().get_mut(id.0 as usize).ok_or(MemError::Overflow)?;
+        let rank = index.map_or((1u64 << 32).saturating_add(map.fields.len() as u64), u64::from);
+        if map.fields.try_insert(key, value)?.is_none() {
+            if let Err(e) = map.order.try_insert(rank, key) {
+                map.fields.remove(&key);
+                return Err(e);
+            }
         }
+        Ok(())
     }
 
     /// The canonical array-index key of a text (`0` through `4294967294`, no leading zeroes, §4.1).
@@ -147,10 +169,7 @@ impl Values {
         }
     }
 
-    /// The keys of `id` in observation order: ascending canonical index keys, then the other keys in
-    /// insertion order (§4.1). The index view is sorted here only, where it is needed: one rank per key
-    /// is computed once, the sort compares and moves only those ranks, and its work is reserved first so
-    /// `maxWorkUnits` refuses a crafted object (§7).
+    /// The keys of `id` in observation order (§4.1).
     pub(crate) fn keys_in_order(
         &self,
         id: ObjectId,
@@ -159,13 +178,8 @@ impl Values {
     ) -> Result<(), QueryFail> {
         out.clear();
         let Some(map) = self.objects.as_slice().get(id.0 as usize) else { return Ok(()) };
-        let mut ranked = KVec::new_in(&self.budget);
-        for (at, (key, _)) in map.iter().enumerate() {
-            ranked.try_push((self.index_key(*key).map_or((1, at as u32), |n| (0, n)), *key))?;
-        }
-        meter.sort(ranked.len())?;
-        ranked.as_mut_slice().sort_unstable_by_key(|(rank, _)| *rank);
-        for (_, key) in ranked.as_slice() {
+        for key in map.order.values() {
+            meter.charge(1)?;
             out.try_push(*key)?;
         }
         Ok(())
@@ -192,7 +206,7 @@ impl Values {
     fn keys_sorted(&self, id: ObjectId, out: &mut KVec<TextId>, meter: &mut Meter) -> Result<(), QueryFail> {
         out.clear();
         let Some(map) = self.objects.as_slice().get(id.0 as usize) else { return Ok(()) };
-        for (key, _) in map.iter() {
+        for key in map.fields.keys() {
             out.try_push(*key)?;
         }
         meter.sort(out.len())?;

@@ -8,6 +8,8 @@ use super::value::{scalar, text_cmp, ArrayId, ObjectId, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
+mod update;
+
 /// The phase of a frame whose value is complete.
 const DONE: u8 = 255;
 
@@ -27,12 +29,14 @@ struct Frame {
     out: usize,
     lists: KVec<KVec<Value>>,
     acc: KVec<Value>,
+    path: KVec<update::Step>,
 }
 
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
         let lists = KVec::new_in(budget);
-        Frame { node, input, scope: usize::MAX, calls: 0, phase: 0, cur: Value::Null, start: 0.0, i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget) }
+        Frame { node, input, scope: usize::MAX, calls: 0, phase: 0, cur: Value::Null, start: 0.0,
+            i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget), path: KVec::new_in(budget) }
     }
 }
 
@@ -128,6 +132,11 @@ fn comparable(value: Value) -> Value {
 /// The jq truth of a value: only `null` and `false` are falsey (§5.4).
 fn truthy(value: Value) -> bool {
     !matches!(value, Value::Null | Value::Bool(false))
+}
+
+// Only synthesized members are filtered. Decoded own keys remain readable.
+fn writable(values: &Values, name: TextId) -> bool {
+    !matches!(values.text(name), b"__proto__" | b"constructor" | b"prototype")
 }
 
 /// The jq kind name a diagnostic spells.
@@ -594,6 +603,10 @@ impl Eval {
             while i < len as usize {
                 let key = self.get(2 * i, self.dim(2 * i)).unwrap_or(Value::Null);
                 let Value::Text(name) = key else { return Err(self.key_error(values, key, meter)) };
+                if !writable(values, name) {
+                    i += 1;
+                    continue;
+                }
                 meter.member(false, 0)?;
                 let value = self.get(2 * i + 1, self.dim(2 * i + 1)).unwrap_or(Value::Null);
                 values.try_set(out, name, value)?;
@@ -1743,6 +1756,8 @@ impl Eval {
                 }
                 Node::Bind { source, pattern, body, fold } => self.bind(source, pattern, body, fold, meter)?,
                 Node::Identity => self.emit(input)?,
+                Node::Group(inner) => self.current.node = inner,
+                Node::Update { op, left, right } => self.update(op, left, right, prog, values, meter)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
                 Node::Empty => self.phase(DONE),

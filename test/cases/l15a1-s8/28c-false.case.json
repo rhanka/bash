@@ -1,0 +1,95 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/28c-false",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x = false'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x = 0'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x = \"\"'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x |= false'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x //= 0'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x //= \"\"'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a = false'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a = 0'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a *= 0'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a -= 0'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a += 0'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a |= 0'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a = (false,true)'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a += false'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] //= false'",
+      "stdin": "[null,false,true,0]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. = false'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. |= false'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    }
+  ],
+  "title": "False and zero as replacement results"
+}
