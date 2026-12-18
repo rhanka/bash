@@ -38,7 +38,8 @@ pipe input, including nested script capture and separate per-command cursors.
 - **Conditional Paths (declared `BR14a-EXn` exceptions below)**:
   - `kernel/src/cmd/mod.rs`, `kernel/src/fiber/vm.rs` and `kernel/src/fiber.rs` under BR14a-EX1.
   - `kernel/src/fiber/scope.rs` under BR14a-EX2.
-  - `kernel/src/fiber/fdtab.rs`, `kernel/src/fiber/fd_sched.rs`, `kernel/src/fiber/subst.rs` and
+  - `kernel/src/fiber/fdtab.rs`, `kernel/src/fiber/fd_sched.rs`, `kernel/src/fiber/subst.rs`,
+    `kernel/src/fiber/redir.rs`, `kernel/src/fiber/redir_ops.rs` and
     `kernel/src/fiber/fdio.rs` under BR14a-EX3.
   - `test/parity/l14a-s6.test.mjs` only to align the S6 divergence ID on merge.
   - `DIVERGENCES.md`, `test/parity/exclusions.json` only for documented oracle differences.
