@@ -146,11 +146,12 @@ impl Fiber {
             let f = core::str::from_utf8(name).unwrap_or("?");
             return Err(Fail::CallDepth(bytes_in(f[..f.floor_char_boundary(f.len().min(128))].as_bytes(), &self.live)?));
         }
-        let args = self.finish_dispatch(args, last_arg)?;
+        // Check the redirect before finish_dispatch pushes SetLastArg.
         // A redirected function call lends its input to the whole body.
-        if matches!(self.vm.frames.last(), Some(Frame::FdRestore(u)) if u.prior_stdin_descriptor.is_some()) {
+        if matches!(self.vm.frames.last(), Some(Frame::FdRestore(u)) if u.prior_stdin.is_some()) {
             self.fds.stdin_descriptor = false;
         }
+        let args = self.finish_dispatch(args, last_arg)?;
         self.call_function(name, args, func)?;
         Ok(Some(Flow::Next))
     }

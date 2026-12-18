@@ -1,6 +1,6 @@
 {
   "case": "l14a-s7/90-descriptor-stdin",
-  "caseHash": "b48c72817f910b62b8ec9f0400fdff235f60b468af4fb30cac64c62f052ab220",
+  "caseHash": "90c507c5b2569c6e10acd7cb4279e716aea446a0a75df75e9998b5ec432d5e77",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -494,6 +494,74 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "h\n3\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "LC_ALL": "C",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "l": "a1"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a1\nread=a1\na2\na3\nafter\na2\na3\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "LC_ALL": "C",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "3\na1\na2\na3\nafter\na1\na2\na3\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "LC_ALL": "C",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "a": "a1"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "2\na2\na3\nafter\n"
     }
   ]
 }

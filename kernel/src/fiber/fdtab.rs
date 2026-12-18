@@ -64,14 +64,14 @@ impl FdEntry {
 pub(crate) struct FdUndo {
     prior: KVec<(u32, bool, Option<FdEntry>)>,
     prior_persistent_std: Option<u8>,
-    pub(super) prior_stdin_descriptor: Option<bool>,
+    pub(super) prior_stdin: Option<(bool, Option<u64>)>,
     /// Pre-reserved undo slot count for every `(fd >= 3, Some(_))` recorded in `prior`.
     saved_user: usize,
 }
 
 impl FdUndo {
     pub(crate) fn new_in(live: &Budget, persistent_std: Option<u8>) -> Self {
-        Self { prior: KVec::new_in(live), prior_persistent_std: persistent_std, prior_stdin_descriptor: None, saved_user: 0 }
+        Self { prior: KVec::new_in(live), prior_persistent_std: persistent_std, prior_stdin: None, saved_user: 0 }
     }
     pub(crate) fn is_empty(&self) -> bool { self.prior.is_empty() }
     fn has(&self, fd: u32) -> bool { self.prior.iter().any(|&(n, _, _)| n == fd) }
@@ -87,6 +87,8 @@ pub(crate) struct FdTable {
     pub persistent_std: u8,
     /// Direct command input or persistent fd 0. Compound commands lend their input.
     pub stdin_descriptor: bool,
+    /// A scoped <&N lends a user descriptor to the commands in its body.
+    pub dup_offset: Option<u64>,
     undo_slots: usize,
 }
 
@@ -94,8 +96,11 @@ impl FdTable {
     pub(crate) fn new_in(live: &Budget) -> Self {
         Self {
             std: [FdEntry::Stdin, FdEntry::Stdout, FdEntry::Stderr],
-            user: KVec::new_in(live), next_var_fd: 10, persistent_std: 0, stdin_descriptor: false, undo_slots: 0,
+            user: KVec::new_in(live), next_var_fd: 10, persistent_std: 0, stdin_descriptor: false, dup_offset: None, undo_slots: 0,
         }
+    }
+    pub(super) fn shared_offset(&self) -> Option<u64> {
+        if self.stdin_descriptor { None } else { self.dup_offset }
     }
     pub(crate) fn get(&self, fd: u32) -> Option<&FdEntry> {
         if fd < 3 { Some(&self.std[fd as usize]) }
@@ -221,7 +226,7 @@ impl FdTable {
     #[inline(never)]
     pub(crate) fn restore(&mut self, mut undo: FdUndo) {
         self.undo_slots = self.undo_slots.saturating_sub(undo.saved_user);
-        if let Some(prior) = undo.prior_stdin_descriptor { self.stdin_descriptor = prior; }
+        if let Some(prior) = undo.prior_stdin { (self.stdin_descriptor, self.dup_offset) = prior; }
         if let Some(bits) = undo.prior_persistent_std { self.persistent_std = bits; }
         while let Some((fd, _, prev)) = undo.prior.pop() {
             if fd < 3 {
@@ -256,6 +261,6 @@ impl FdTable {
     pub(crate) fn try_clone_in(&self, live: &Budget) -> MemResult<Self> {
         let mut user = KVec::with_capacity_in(self.user.len() + self.undo_slots, live)?;
         for (fd, entry) in self.user.iter() { user.try_push((*fd, entry.clone()))?; }
-        Ok(Self { std: self.std.clone(), user, next_var_fd: self.next_var_fd, persistent_std: self.persistent_std, stdin_descriptor: self.stdin_descriptor, undo_slots: self.undo_slots })
+        Ok(Self { std: self.std.clone(), user, next_var_fd: self.next_var_fd, persistent_std: self.persistent_std, stdin_descriptor: self.stdin_descriptor, dup_offset: self.dup_offset, undo_slots: self.undo_slots })
     }
 }

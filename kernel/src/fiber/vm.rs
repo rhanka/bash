@@ -4434,6 +4434,7 @@ impl Fiber {
                             stdin = Some(lease.release(0));
                             self.fds.std[0] = FdEntry::Stdin;
                             self.fds.stdin_descriptor = false;
+                            self.fds.dup_offset = None;
                         }
                     }
                     if argv.is_empty() {

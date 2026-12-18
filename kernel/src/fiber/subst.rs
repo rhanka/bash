@@ -136,6 +136,7 @@ impl Fiber {
         let end = KBox::try_new_in(end, &self.live).map_err(|(_, e)| e)?;
         if let Some(chunks) = input {
             self.fds.stdin_descriptor = false;
+            self.fds.dup_offset = None;
             self.fds.std[0] = super::fdtab::FdEntry::Input(super::fdtab::OpenFile::input_in(chunks, false, &self.live)?);
         }
         if capture {

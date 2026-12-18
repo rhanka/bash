@@ -75,6 +75,15 @@
     },
     {
       "script": "exec < f3; awk 'NR==1 { print; exit }' < f4; awk 'END {print NR}'; cat"
+    },
+    {
+      "script": "exec 3< f3; { awk 'NR==1 {print; exit}'; read l; echo read=$l; cat; } <&3; echo after; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; f() { awk 'END {print NR}'; cat; }; f <&3; echo after; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a; awk 'END {print NR}' <&3; cat; } <&3; echo after; cat <&3"
     }
   ],
   "title": "Direct AWK reads and timeout consume descriptors while groups lend their input"

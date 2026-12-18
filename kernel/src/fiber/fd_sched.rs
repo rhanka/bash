@@ -126,6 +126,7 @@ impl Fiber {
     pub(super) fn setup_stage_fds(&mut self, input: Option<KChunks>, next_stage: bool, pipe_both: bool) -> Result<(), Fail> {
         if let Some(chunks) = input {
             self.fds.stdin_descriptor = false;
+            self.fds.dup_offset = None;
             self.fds.std[0] = FdEntry::Input(OpenFile::input_in(chunks, false, &self.live)?);
         }
         if next_stage {
@@ -153,7 +154,7 @@ impl Fiber {
         if st.skip_cmd_hit { self.vm.io.skip_cmd_hit = true; }
         match st.policy {
             RedirPolicy::Persistent => {
-                if st.fd0_touched { self.fds.stdin_descriptor = true; }
+                if st.fd0_touched { self.fds.stdin_descriptor = true; self.fds.dup_offset = None; }
                 self.fds.commit_persistent(st.undo);
             }
             RedirPolicy::Bare => {
@@ -174,7 +175,11 @@ impl Fiber {
                 if st.fd0_touched {
                     // Simple commands resume immediately after their redirects. A group,
                     // loop or subshell instead schedules commands that inherit its input.
-                    st.undo.prior_stdin_descriptor = Some(self.fds.stdin_descriptor);
+                    st.undo.prior_stdin = Some((self.fds.stdin_descriptor, self.fds.dup_offset));
+                    self.fds.dup_offset = match &self.fds.std[0] {
+                        FdEntry::Input(f) if st.fd0_dup => Some(f.pos.get()),
+                        _ => None,
+                    };
                     self.fds.stdin_descriptor = matches!(self.vm.frames.last(), Some(Frame::SimpleResume(..)));
                 }
                 if st.var_touched { self.fds.commit_vars(&mut st.undo); }

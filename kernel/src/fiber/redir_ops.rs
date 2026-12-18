@@ -35,6 +35,7 @@ impl Fiber {
                 fd
             };
             self.set_fd_entry(ast, st, target, entry)?;
+            if target == 0 { st.fd0_dup = src >= 3; }
             if is_move && src != target { self.fds.close(src, persistent, &mut st.undo)?; }
             if target == 0 || (is_move && src == 0) { st.fd0_touched = true; }
             return Ok(Some(true));
@@ -85,6 +86,7 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn set_fd_entry(&mut self, ast: &Ast, st: &mut RedirSetup, fd: u32, entry: FdEntry) -> Result<(), Fail> {
         let persistent = st.policy == RedirPolicy::Persistent;
+        if fd == 0 { st.fd0_dup = false; }
         self.fds.set_tagged(fd, entry, persistent, st.cur_var.is_some(), &mut st.undo)?;
         if let Some(vs) = st.cur_var { self.bind_fd_var(ast.bytes(vs), fd, st)?; }
         Ok(())

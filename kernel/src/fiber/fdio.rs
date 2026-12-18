@@ -172,16 +172,19 @@ impl Fiber {
         let mut buf = KChunks::new_in(&self.live);
         let pos_info = match self.fds.std[0].clone() {
             FdEntry::Input(f) | FdEntry::ReadWrite(f) => {
+                let shared = self.fds.shared_offset();
                 if !f.device {
                     let data = f.buf.borrow();
-                    let (mut at, total, mut scratch) = (f.pos.get(), data.len(), [0u8; BYTE_CHUNK]);
+                    let (mut at, total, mut scratch) = (shared.unwrap_or(f.pos.get()), data.len(), [0u8; BYTE_CHUNK]);
                     while at < total {
                         let n = data.read_at(at, &mut scratch);
                         if n == 0 { break; }
                         self.charge_work(1)?; buf.try_append(&scratch[..n])?; at += n as u64;
                     }
                 }
-                Some((f, buf.len()))
+                // A group-level dup gives commands a copy. Shell read still
+                // advances the open file directly through the descriptor table.
+                if shared.is_some() { None } else { Some((f, buf.len())) }
             }
             _ => None,
         };
