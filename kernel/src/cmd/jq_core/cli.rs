@@ -1,5 +1,5 @@
 //! Invocation state for the jq command. File operands are argv indices until their read phase.
-use super::jq_core::{ArrayId, Caps, Eval, JsonMode, Meter, Next, ObjectId, QueryFail,
+use crate::cmd::jq_core::{self, ArrayId, Caps, Eval, JsonMode, Meter, Next, ObjectId, QueryFail,
     Reader, Style, TextId, Value, Values, Writer, query::{Node, Program, NONE}};
 use crate::cmd::{support::{self, utf8}, CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
@@ -416,7 +416,7 @@ impl Job {
         let filter = self.filter.and_then(|i| self.argv.get(i)).map_or(&b"."[..], |a| a.as_slice());
         ctx.charge_work((filter.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
         self.meter.string(utf8::utf16_len(filter))?;
-        let program = super::jq_core::parse(filter, &mut self.values, &mut self.meter)?;
+        let program = jq_core::parse(filter, &mut self.values, &mut self.meter)?;
         self.writer = Writer::new(self.style, self.values.budget());
         if !self.null && self.slurp && !self.raw { self.array = Some(self.values.try_array()?); }
         self.program = Some(program);

@@ -306,10 +306,7 @@ impl Problem {
         let parts = [self.message, b" at line ", support::fmt_u64(self.line, &mut a),
             b", column ", support::fmt_u64(self.column, &mut b), b":\n\n", excerpt, b"\n", padding, underline, b"\n"];
         doc.meter.string(parts.iter().map(|part| part.len() as u64).sum())?;
-        Err(json::build(doc.values.budget(), |out| {
-            for part in parts { out.bytes(part)?; }
-            Ok(())
-        }))
+        Err(json::message(doc.values.budget(), &parts))
     }
 }
 

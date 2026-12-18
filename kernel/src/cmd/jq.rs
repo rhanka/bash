@@ -1,7 +1,4 @@
 use super::{CommandKind, CommandSpec};
-#[cfg(test)]
-use super::jq_core;
-#[cfg(not(test))]
 #[path = "jq_core/mod.rs"]
 pub(crate) mod jq_core;
 #[path = "jq_core/cli.rs"]

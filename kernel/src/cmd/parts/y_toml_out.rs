@@ -119,7 +119,7 @@ fn null_error(doc: &mut Doc<'_>, table: bool) -> Result<(), QueryFail> {
     };
     doc.meter.charge(detail.len() as u64)?;
     doc.meter.string(detail.len() as u64)?;
-    Err(json::build(doc.values.budget(), |p| p.bytes(detail)))
+    Err(json::message(doc.values.budget(), &[detail]))
 }
 
 impl TomlWriter {
