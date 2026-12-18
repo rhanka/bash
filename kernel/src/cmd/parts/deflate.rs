@@ -59,6 +59,7 @@ impl Trees {
         Some(literals.chain(Runs::new(self.dist.get(..self.nd)?)?))
     }
 
+    #[inline(never)]
     fn poll(&mut self, freq: &Histogram, fuel: &mut u64) -> Result<bool, Error> {
         while *fuel != 0 {
             let (widths, codes): (&mut [u8], &mut [u16]) = match self.building {
@@ -216,6 +217,7 @@ impl Block {
         })
     }
 
+    #[inline(never)]
     fn poll(
         &mut self,
         out: &mut Bits,
@@ -338,6 +340,7 @@ impl Encoder {
 
     /// False requests another poll, even when the caller has fuel left.
     /// Account for work on failure as well as on success.
+    #[inline(never)]
     pub fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool, Error> {
         let allowance = (*fuel).min(4096);
         let mut left = allowance;
