@@ -161,3 +161,49 @@ test("S8 67 closing pipes keeps their input and descriptor charges", async () =>
     assert.equal(stats.limit, name);
   }
 });
+
+test("S8 68b nested captures release parked input on completion, child failure, timeout and abort", async () => {
+  let abort;
+  const sleeps = [];
+  const { bash, stats } = probe({
+    files: { "/inner": `awk 'BEGIN { print ("sleep 1; echo child" | getline v),v }' <<< inner` },
+    sleep: async ms => { sleeps.push(ms); abort?.abort(); },
+  }, true);
+  const cycle = async () => {
+    for (const [reason, child, out] of [
+      ["normal", "sh /inner", "parked 1 1 child\nrc=0\nbefore\n"],
+      ["error", "sh /inner > /dev/null; false", "parked 0 kept\nrc=0\nbefore\n"],
+      ["timeout", "sh /inner", "rc=124\nbefore\n"],
+      ["abort", "sh /inner", ""],
+    ]) {
+      const time = reason === "timeout" ? "0.01" : "10";
+      const script = `timeout ${time} awk '{ x="kept"; print $1,("${child}" | getline x),x }' <<< parked; echo rc=$?; cat`;
+      abort = reason === "abort" ? new AbortController() : undefined;
+      const result = await bash.exec(script, { signal: abort?.signal, stdin: "before\n" });
+      if (abort) check(result, out, 124, "bash: execution aborted\n");
+      else check(result, out);
+      check(await bash.exec("awk '{ print $0 }'", { stdin: "fresh\n" }), "fresh\n");
+    }
+    assert.deepEqual(sleeps.splice(0), [1000, 1000, 10, 1000]);
+  };
+  await cycle();
+  const before = stats.used();
+  for (let i = 0; i < 12; i++) await cycle();
+  assert.ok(stats.used() <= before + 8192n);
+});
+
+test("S8 repeated captures, cached EOF and local return values release their storage", async () => {
+  const { bash, stats } = probe({});
+  const script = `awk 'function readone(c, v) { return (c | getline v) ? v : "-" }
+    { for (i=0;i<1000;i++) {
+        c="echo " i
+        if (readone(c)==i && close(c)==0 && readone(c)=="-") n++
+      }
+      print n,$0
+    }' <<< parked; cat`;
+  const run = async () => check(await bash.exec(script, { stdin: "outer\n" }), "1000 parked\nouter\n");
+  await run();
+  const before = stats.used();
+  for (let i = 0; i < 5; i++) await run();
+  assert.ok(stats.used() <= before + 4096n);
+});
