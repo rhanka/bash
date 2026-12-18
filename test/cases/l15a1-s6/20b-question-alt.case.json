@@ -1,0 +1,70 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s6/20b-question-alt",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a?//.b'",
+      "stdin": "{\"b\":7}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a?//.b'",
+      "stdin": "{\"a\":false,\"b\":7}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a?//.b'",
+      "stdin": "{\"a\":0,\"b\":7}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a?//9'",
+      "stdin": "5"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'null | .a?//\"d\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a ?// .b ?// .c'",
+      "stdin": "{\"c\":3}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:2} as [$x] ? // {$x} | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:2} as {$x} ? // $y | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:2} as [$x]? # fallback\n// {$x} | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1] as [$x]? | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1] as [$x]??// $y | $y'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '?//1'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Optional filters and pattern alternatives with adjacent or separated tokens"
+}

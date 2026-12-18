@@ -1,0 +1,1 @@
+{"id":"l6b3-s4/09-layout","title":"09 layout","env":{"TZ":"UTC"},"engine":{"commands":["alias","false","help","history","true","unalias","ls","cat","which"]},"steps":[{"replaceEnv":true,"script":"ls -1 /bin"},{"replaceEnv":true,"script":"ls -1 /usr/bin"},{"replaceEnv":true,"script":"which true false history alias unalias help"},{"replaceEnv":true,"script":"cat /bin/true"}]}
