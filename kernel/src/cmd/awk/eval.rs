@@ -2,7 +2,7 @@
 use super::regex;
 use crate::cmd::VfsAccess;
 use super::{
-    pack_u64, push_u64, raw_limit, unpack_u64, AssignOp, BinOp, Expr, Fail, Func, LValue, Pat, Program,
+    pack_u64, push_u64, raw_limit, unpack_u64, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program,
     Res, SigKind, Stmt, UnOp, VAR_ARGC, VAR_ARGV, VAR_ENVIRON, VAR_FILENAME, VAR_FNR, VAR_FS,
     VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS, VAR_RLENGTH, VAR_RSTART,
 };
@@ -210,7 +210,7 @@ enum Task {
     AssignVar(AssignOp, u32), AssignFieldIdx(AssignOp, u32), AssignFieldVal(AssignOp),
     AssignArrRhs(AssignOp, u32, u32), AssignArrApply(AssignOp, u32),
     IncField(bool, bool), IncArr(u32, bool, bool),
-    Call(u32, u32, u16),
+    Args(u32, u16), Call(u32, u32, u16),
 }
 
 #[derive(Clone, Copy)]
@@ -228,6 +228,7 @@ pub(crate) enum RunOut { Done, Yield }
 #[derive(Clone, Copy)]
 enum Ctrl {
     Eval(usize),
+    Bind { fi: u32, start: u32, nargs: u16, pos: u32 },
     Restore { count: u32, synth0: u32 },
     Apply(u32),
     Print { idx: u32, pos: u16 },
@@ -1288,6 +1289,10 @@ impl<'a> Ctx<'a> {
             let child = self.st.child.take();
             let done = match frame {
                 Ctrl::Eval(base) => eval_expr(self, base)?,
+                Ctrl::Bind { fi, start, nargs, pos } => {
+                    bind_args(self, fi, start, nargs, pos)?;
+                    None
+                }
                 Ctrl::Restore { count, synth0 } => restore_call(self, count, synth0, child)?,
                 Ctrl::Print { idx, pos } => self.step_print(idx, pos)?,
                 Ctrl::Redirect { slot, append } => self.redirect(slot, append)?,
@@ -1328,7 +1333,8 @@ impl<'a> Ctx<'a> {
 
 #[inline(never)]
 fn push_rev_args(st: &mut Ctx<'_>, tasks: &mut KVec<Task>, start: u32, count: u16) -> ERes<()> {
-    for j in (0..count as usize).rev() { st.push_t(tasks, Task::Eval(st.prog.print_args[start as usize + j]))?; }
+    if count > 64 { st.push_t(tasks, Task::Args(start + 64, count - 64))?; }
+    for j in (0..count.min(64) as usize).rev() { st.push_t(tasks, Task::Eval(st.prog.print_args[start as usize + j]))?; }
     Ok(())
 }
 
@@ -1511,7 +1517,7 @@ const SYNTH_AID: u32 = 0x4000_0000;
 /// actual, then runs the body. A formal also keeps a scalar copy, so a scalar actual is
 /// untouched by a scalar write while an array write still lands in the caller's array.
 #[inline(never)]
-fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u16, base: usize) -> ERes<()> {
+fn call_user(st: &mut Ctx<'_>, fi: u32, start: u32, nargs: u16) -> ERes<()> {
     let depth = st.st.depth;
     // AWK 3.6.0 keeps its 100-frame ceiling even when the shell limit
     // rises. Honor lower configured limits too.
@@ -1520,17 +1526,27 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
     if u64::from(depth) >= limit {
         return Err(st.set_fail(recursion_limit(st.budget, limit)));
     }
-    let synth0 = st.st.synth_next;
+    st.st.depth = depth + 1;
+    st.st.set_ret(Val::Uninit);
+    st.push_ctrl(Ctrl::Restore { count: st.prog.funcs[fi as usize].pcount, synth0: st.st.synth_next })?;
+    st.push_ctrl(Ctrl::Bind { fi, start, nargs, pos: 0 })
+}
+
+#[inline(never)]
+fn bind_args(st: &mut Ctx<'_>, fi: u32, start: u32, nargs: u16, pos: u32) -> ERes<()> {
+    let f = st.prog.funcs[fi as usize];
+    let base = st.st.vals.len().saturating_sub(nargs as usize);
+    let end = (pos + 64).min(f.pcount);
     let r = (|| -> Res<()> {
-        for i in 0..f.pcount {
+        for i in pos..end {
             let fvid = st.prog.params.as_slice()[f.pstart as usize + i as usize];
-            let arg_e = if i < u32::from(nargs) { st.prog.print_args.as_slice()[pstart as usize + i as usize] } else { u32::MAX };
+            let arg_e = if i < u32::from(nargs) { st.prog.print_args.as_slice()[start as usize + i as usize] } else { u32::MAX };
             let fresh = |st: &mut State| { let a = st.synth_next; st.synth_next = a.wrapping_add(1); a };
             let (aid, val) = match arg_e {
                 u32::MAX => (fresh(&mut st.st), Val::Uninit),
                 e => {
-                    let v = vals[base + i as usize];
-                    let kept = st.st.retain_val(v)?;
+                    let v = core::mem::replace(&mut st.st.vals[base + i as usize], Val::Uninit);
+                    let kept = st.st.pin_one(v)?;
                     let aid = match st.prog.exprs.as_slice()[e as usize] { Expr::Var(vid) => st.st.aid(vid), _ => fresh(&mut st.st) };
                     (aid, kept)
                 }
@@ -1551,10 +1567,14 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
         Ok(())
     })();
     st.res(r)?;
-    st.st.depth = depth + 1;
-    st.st.set_ret(Val::Uninit);
-    st.push_ctrl(Ctrl::Restore { count: f.pcount, synth0 })?;
-    st.push_ctrl(Ctrl::Slice { start: f.bstart, idx: 0, count: f.bcount as u16 })
+    if end < f.pcount {
+        st.work_u(1)?;
+        st.set_top(Ctrl::Bind { fi, start, nargs, pos: end });
+    } else {
+        st.st.vals.truncate(base);
+        st.set_top(Ctrl::Slice { start: f.bstart, idx: 0, count: f.bcount as u16 });
+    }
+    Ok(())
 }
 
 #[inline(never)]
@@ -1655,11 +1675,10 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, bas
         let Some(task) = tasks.pop() else { break };
         ticks += 1;
         match task {
+            Task::Args(start, count) => push_rev_args(st, tasks, start, count)?,
             Task::Call(fi, start, n) => {
                 st.work_u(ticks)?;
-                let offset = vals.len().saturating_sub(n as usize);
-                call_user(st, vals, st.prog.funcs[fi as usize], start, n, offset)?;
-                for _ in 0..n { if let Some(v) = vals.pop() { st.st.drop_val(v); } }
+                call_user(st, fi, start, n)?;
                 return Ok(None);
             }
             Task::Eval(id) => eval_push(st, vals, tasks, id)?,

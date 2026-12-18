@@ -3,23 +3,24 @@ import { test } from "node:test";
 import { Bash } from "../host/index.js";
 
 const INTERNAL = Symbol.for("@sentropic/bash.internal");
-function probed(executionLimits, extra = {}) {
-  const last = {}; let mem = () => 0n;
+function probed(executionLimits, extra = {}, sliced = false) {
+  const last = {}; let yields = 0; let mem = () => 0n;
   const bash = new Bash({
     executionLimitProfile: "normal", executionLimits, ...extra,
     [INTERNAL]: {
       onEngine(e) {
         mem = () => e.usage?.().used ?? 0n;
-        const w = (orig) => function (...a) {
-          const r = orig.apply(this, a);
+        const w = (orig, force) => function (...a) {
+          const r = orig.apply(this, force ? [1n] : a);
+          if (r.tag === "out-of-fuel") yields++;
           if (r.tag === "done") Object.assign(last, { status: r.val.status, limit: r.val.limitName });
           return r;
         };
-        e.Fiber.prototype.run = w(e.Fiber.prototype.run); e.Fiber.prototype.resume = w(e.Fiber.prototype.resume);
+        e.Fiber.prototype.run = w(e.Fiber.prototype.run, sliced); e.Fiber.prototype.resume = w(e.Fiber.prototype.resume);
       }, ...extra[INTERNAL],
     },
   });
-  return { bash, last, mem: () => mem() };
+  return { bash, last, get yields() { return yields; }, mem: () => mem() };
 }
 
 test("S6 Group D runtime limits: call depth 47, printf caps 51b, descriptors", async () => {
@@ -179,4 +180,14 @@ test("S6 returning from nested calls releases local arrays and preserves forward
     }
     BEGIN { print outer(global), outer(global), global[0] }'`);
   assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "1797 1797 1198\n", ""]);
+});
+
+test("S6 long argument lists bind, return and restore once across slices", async () => {
+  const p = probed({}, {}, true);
+  const names = Array.from({ length: 193 }, (_, i) => `p${i}`);
+  const r = await p.bash.exec(`awk '
+    function f(${names.join(",")}) { return p0 ":" p64 ":" p128 ":" p192 }
+    BEGIN { p64=777; print f(${names.map(() => "++i").join(",")}), i, p64 }'`);
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "1:65:129:193 193 777\n", ""]);
+  assert.ok(p.yields > 0);
 });
