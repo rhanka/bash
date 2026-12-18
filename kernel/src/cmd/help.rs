@@ -121,6 +121,41 @@ fn name(i: usize) -> Option<&'static [u8]> {
     PAGES.text.get(at as usize..at as usize + len as usize)
 }
 
+// The unfiltered executable documents the reference command set, including
+// v1 omissions. A restricted shell lists only its enabled entries.
+fn listing(ctx: &CmdCtx<'_>, out: &mut KChunks) -> Result<(), Fail> {
+    const GROUPS: &[(&[u8], &[u8])] = &[
+        (b"File operations", b"ls cat head tail wc touch mkdir mktemp rm cp mv ln chmod stat readlink"),
+        (b"Text processing", b"grep sed awk sort uniq cut tr tee diff"),
+        (b"Search", b"find"),
+        (b"Navigation & paths", b"pwd basename dirname tree du"),
+        (b"Environment & shell", b"echo printf env printenv alias unalias history clear true false yes bash sh"),
+        (b"Data processing", b"xargs jq base64 date"),
+        (b"Network", b"html-to-markdown"),
+        (b"Other", b"column comm egrep expand expr fgrep file fold gunzip gzip help hostname join md5sum nl od paste rev rg rmdir seq sha1sum sha256sum sleep split sqlite3 strings tac tar time timeout unexpand which whoami xan yq zcat"),
+    ];
+    let shell = &ctx.fiber.shell;
+    let all = shell.commands.len() == super::ALL_COMMANDS.len();
+    out.try_append(b"Available commands:")?;
+    for &(title, names) in GROUPS {
+        let mut first = true;
+        for name in names.split(|&b| b == b' ') {
+            if !all && shell.command(name).is_none() { continue; }
+            if first {
+                out.try_append(b"\n\n  ")?;
+                out.try_append(title)?;
+                out.try_append(b":\n    ")?;
+                first = false;
+            } else {
+                out.try_append(b", ")?;
+            }
+            out.try_append(name)?;
+        }
+    }
+    out.try_append(b"\n\nUse '<command> --help' for details on a specific command.\n")?;
+    Ok(())
+}
+
 fn overview(out: &mut KChunks) -> Result<(), Fail> {
     out.try_append(b"just-bash shell builtins\nThese shell commands are defined internally. Type `help' to see this list.\nType `help name' to find out more about the function `name'.\n\n")?;
     let rows = COUNT.div_ceil(2);
@@ -196,7 +231,7 @@ impl CmdFrame for ManuallyDrop<Help> {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         let result = match outcome {
             Some(Outcome::CommandExit(code)) => Ok(CmdPoll::Done(code)),
-            _ if self.path => self.delegate(ctx),
+            _ if self.path && !self.args.is_empty() => self.delegate(ctx),
             _ => self.run(ctx),
         };
         // A parked request needs only its return status, including on cancellation.
@@ -216,7 +251,7 @@ impl Help {
             if self.args.len() == 1 { break; }
             self.args.pop();
         }
-        if self.short || self.args.is_empty() {
+        if self.short {
             ctx.charge_work(1)?;
             if !ctx.fiber.out_len_ok(USAGE.len() as u64) { return Err(Fail::Output); }
             ctx.stdout(USAGE.as_bytes())?;
@@ -260,7 +295,7 @@ impl Help {
             self.scanned += 1;
         }
         if self.operands == 0 && self.out.is_empty() {
-            overview(&mut self.out)?;
+            if self.path { listing(ctx, &mut self.out)?; } else { overview(&mut self.out)?; }
             self.check(ctx)?;
             ctx.charge_work(self.out.len().div_ceil(BYTE_CHUNK as u64))?;
         }

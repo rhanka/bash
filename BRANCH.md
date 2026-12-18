@@ -39,5 +39,5 @@ Register help and reproduce the ordered topic, pattern, option and path behavior
 ## Plan / Todo (lot-based)
 - [x] Establish baseline measurements and import recorded cases.
 - [x] Implement help, register the command and connect restricted shell dispatch.
-- [ ] Verify native suites, parity, limits, registry and paired core sizes.
+- [x] Verify native suites, parity, limits, registry and paired core sizes.
 - [ ] Remove branch scope before integration by the conductor.

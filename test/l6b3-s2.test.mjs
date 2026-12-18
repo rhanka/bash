@@ -58,7 +58,7 @@ test("ordered patterns, interleaved options, repeated topics and literal misses"
 });
 
 test("the entire reply must fit before either stream is emitted", async () => {
-  for (const script of ["help", "help '*' cd", "help -s cd unknown", "help -x"]) {
+  for (const script of ["help", "/bin/help", "help '*' cd", "help -s cd unknown", "help -x"]) {
     const { stdout, stderr, exitCode } = await new Bash().exec(script);
     const size = Buffer.byteLength(stdout + stderr);
     const capped = maxOutputSize => new Bash({ executionLimits: { maxOutputSize } });
@@ -115,6 +115,8 @@ test("pattern work is metered and a cancelled shell remains usable", async () =>
 
 test("explicit path flags and delegation survive tiny fuel", async () => {
   const shell = tiny();
+  const snapshot = new URL("./cases/l6b3-s2/91-help-path.snap.json", import.meta.url);
+  await check(shell, "/usr/bin/help", JSON.parse(readFileSync(snapshot)).steps[0].stdout);
   const args = " ignored".repeat(200);
   await check(shell, "/bin/help echo" + args, "--help\n");
   const usage = "help - display available commands\n\nUsage: help [command]\n\nOptions:\n" +
