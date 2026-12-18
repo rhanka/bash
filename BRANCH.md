@@ -26,6 +26,7 @@ Preserve rg and CSV behaviour and reduce the compressed kernel size.
   - Declare BRxx-EXn in Feedback Loop with reason, impact, and rollback before expanding scope.
 
 ## Feedback Loop
+- BR275-EX1 covers `kernel/src/mem/vec.rs`. The named core emits separate storage and budget destruction for many vector types shared by rg and other commands. Consolidate that work in KVec while preserving allocation accounting and element order. Revert the KVec commit to roll back.
 - Lane reports measurements, verification and outstanding differences to the conductor in tmp/REPORT.md.
 
 ## Plan / Todo (lot-based)
