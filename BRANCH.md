@@ -57,4 +57,6 @@ and replay the recorded L15b-1 cases with terminal limit checks.
 - [x] Lot 1 — Register the frame and replay the recorded inputs.
 - [x] Lot 2 — Check release library tests, WASM, parity, limits, registry and size rules.
 - [x] Lot 3 — Merge the J10 vector change, fix strict replay and check the full Node suite.
-- [ ] Lot 4 — Record flag combinations, fix B1 and B2, and verify replay and size limits.
+- [x] Lot 4 — Fixed B1 and B2. The 428 flag probes and 24 front matter probes matched.
+  R1 47, R6 21 and R10 251 meet their ceilings. R4 stayed at 3,593. The shipped
+  core grew by 2 bytes under gzip -9. The existing core and package cap failures remain.
