@@ -1,5 +1,6 @@
 //! AWK scalar values, record state, FS splitting, regex ops, and rule execution.
 use super::regex;
+use crate::cmd::VfsAccess;
 use super::{
     pack_u64, push_u64, raw_limit, unpack_u64, AssignOp, BinOp, Expr, Fail, Func, LValue, Pat, Program,
     Res, SigKind, Stmt, UnOp, VAR_ARGC, VAR_ARGV, VAR_ENVIRON, VAR_FILENAME, VAR_FNR, VAR_FS,
@@ -18,6 +19,7 @@ pub(crate) trait Runner {
     fn cov(&mut self, feat: &str) -> Res<()>;
     /// Resolves one redirect path to its stable filesystem identity.
     fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Res<()>;
+    fn write(&mut self, _path: &[u8], _data: &[u8], _append: bool) -> Res<Option<VfsAccess>> { Ok(None) }
     /// True when the host slice is spent and execution must suspend at the next
     /// statement-machine checkpoint. The default runner never suspends.
     fn poll_yield(&mut self) -> bool { false }
@@ -200,9 +202,6 @@ fn apply_arith(op: BinOp, a: f64, b: f64) -> f64 {
 
 const VIEW_BIT: u32 = 1 << 31;
 
-/// Set in a queued write offset: the write appends instead of truncating.
-pub(crate) const WQ_APPEND: u32 = 1 << 31;
-
 #[derive(Clone, Copy)]
 enum Task {
     Eval(u32), Unary(UnOp), BinaryRhs(BinOp, u32), BinaryApply(BinOp),
@@ -309,9 +308,8 @@ pub(crate) struct State {
     ret: Val,
     depth: u32,
     synth_next: u32,
-    pub(crate) targets: KVec<KBytes>,
-    pub(crate) wq: KVec<u64>,
-    pub(crate) wbuf: KBytes,
+    targets: KVec<KBytes>,
+    pub(crate) write: Option<VfsAccess>,
 }
 
 fn cached_regex<'a>(
@@ -416,7 +414,7 @@ impl State {
             limits: RunLimits::default(), recs: 0,
             alias: KVec::new_in(budget), call_vals: KVec::new_in(budget),
             ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, targets: KVec::new_in(budget),
-            wq: KVec::new_in(budget), wbuf: KBytes::new_in(budget),
+            write: None,
         }
     }
     pub(crate) fn release(&mut self) {
@@ -435,10 +433,10 @@ impl State {
         self.tmp_spans.clear(); self.tmp_spans.shrink_to_fit();
         self.alias.clear(); self.alias.shrink_to_fit();
         self.call_vals.clear(); self.call_vals.shrink_to_fit();
-        self.wq.clear(); self.wq.shrink_to_fit();
+        self.write = None;
         while let Some(mut t) = self.targets.pop() { rel_bytes(&mut t); core::mem::forget(t); }
         self.targets.shrink_to_fit();
-        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg, &mut self.wbuf] {
+        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg] {
             rel_bytes(b);
         }
     }
@@ -469,7 +467,7 @@ impl State {
         self.lit_re_idx.clear(); self.range_on.clear(); self.str_free.clear();
         self.alias.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.synth_next = SYNTH_AID;
         for t in self.targets.as_mut_slice() { t.clear(); }
-        self.targets.clear(); self.wq.clear(); self.wbuf.clear();
+        self.targets.clear(); self.write = None;
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
         let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
         for i in 0..prog.var_count as usize {
@@ -925,12 +923,9 @@ impl<'a> Ctx<'a> {
         let r = path_bytes(self.st, self.prog, v);
         self.st.drop_val(v);
         let path = self.res(r)?;
-        let data = core::mem::replace(&mut self.st.str_pool[slot as usize], KBytes::new_in(self.budget));
+        let r = start_write(self.st, self.runner, path.as_slice(), slot, append);
         self.st.free_slot(slot);
-        if self.err_code == 0 {
-            let r = queue_write(self.st, self.runner, path.as_slice(), data.as_slice(), append);
-            self.res(r)?;
-        }
+        self.res(r)?;
         Ok(Some(Sig::None))
     }
     #[inline(never)]
@@ -1306,7 +1301,7 @@ impl<'a> Ctx<'a> {
     fn pump(&mut self) -> ERes<RunOut> {
         while let Some(frame) = self.st.ctrl.last().copied() {
             if self.st.err_code != 0 { break; }
-            if self.runner.poll_yield() { return Ok(RunOut::Yield); }
+            if self.st.write.is_some() || self.runner.poll_yield() { return Ok(RunOut::Yield); }
             let child = self.st.child.take();
             let done = match frame {
                 Ctrl::Eval(base) => eval_expr(self, base)?,
@@ -1723,11 +1718,11 @@ fn path_bytes(st: &mut State, prog: &Program, v: Val) -> Res<KBytes> {
     Ok(out)
 }
 
-/// Queues one write to a redirect target: the first write to a path truncates and every
+/// Starts one write to a redirect target: the first write to a path truncates and every
 /// later one appends (a `close` does not reset that). The path is resolved once, through
 /// the VFS, so aliases of one file share a single target.
 #[inline(never)]
-fn queue_write(st: &mut State, runner: &mut dyn Runner, path: &[u8], data: &[u8], append: bool) -> Res<()> {
+fn start_write(st: &mut State, runner: &mut dyn Runner, path: &[u8], slot: u32, append: bool) -> Res<()> {
     let mut norm = KBytes::new_in(&st.budget);
     runner.norm(path, &mut norm)?;
     let mut tid = u32::MAX;
@@ -1743,10 +1738,8 @@ fn queue_write(st: &mut State, runner: &mut dyn Runner, path: &[u8], data: &[u8]
         tid = st.targets.len() as u32;
         st.targets.try_push(norm).map_err(Fail::Mem)?;
     }
-    let start = u32::try_from(st.wbuf.len()).map_err(|_| Fail::Mem(MemError::Overflow))?;
-    if start >= WQ_APPEND { return Err(super::cmd_limit(&st.budget, b"redirect target", u64::from(WQ_APPEND), "maxFileSystemBytes")); }
-    st.wbuf.try_extend_from_slice(data).map_err(Fail::Mem)?;
-    st.wq.try_push(pack_u64(tid, start | if append { WQ_APPEND } else { 0 })).map_err(Fail::Mem)
+    st.write = runner.write(st.targets[tid as usize].as_slice(), st.str_pool[slot as usize].as_slice(), append)?;
+    Ok(())
 }
 
 /// Formats one `printf` argument list with the shared formatter.
