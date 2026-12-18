@@ -568,7 +568,7 @@ fn recorded_query_cases_replay() -> T {
     let s6 = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s6");
     for case in [
         "19a-bindings", "19b-patterns", "19c-keys", "19d-malformed",
-        "19e-pattern-grammar", "20-alternatives", "21-labels",
+        "19e-pattern-grammar", "20-alternatives", "21-labels", "21b-pipes",
     ] {
         replay_query(s6, case)?;
     }

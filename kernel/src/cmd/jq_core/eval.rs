@@ -1439,7 +1439,7 @@ impl Eval {
 
     fn unwind_one(&mut self, prog: &Program) -> Result<(), QueryFail> {
         let Some((fail, payload, target)) = self.unwind.take() else { return Ok(()) };
-        if let Some(frame) = self.stack.pop() {
+        if let Some(mut frame) = self.stack.pop() {
             let node = prog.nodes.as_slice().get(frame.node as usize).copied();
             if let Some(Node::Bind { .. }) = node {
                 self.locals.truncate(frame.j);
@@ -1447,7 +1447,18 @@ impl Eval {
             }
             let handler = match node {
                 Some(Node::Try { handler, .. }) => handler,
-                Some(Node::Label { name, .. }) if Some(name) == target => NONE,
+                Some(Node::Label { name, .. }) if Some(name) == target => {
+                    // The break frame holds the streams of completed pipe inputs, innermost first.
+                    core::mem::swap(&mut frame.lists, &mut self.current.lists);
+                    self.current = frame;
+                    self.phase(2);
+                    return Ok(());
+                }
+                Some(Node::Pipe { .. }) if target.is_some() && !frame.acc.as_slice().is_empty() => {
+                    self.current.lists.try_push(frame.acc)?;
+                    self.unwind = Some((fail, payload, target));
+                    return Ok(());
+                }
                 _ => {
                     self.unwind = Some((fail, payload, target));
                     return Ok(());
@@ -1693,6 +1704,17 @@ impl Eval {
                 Node::Label { body, .. } => {
                     if phase == 0 {
                         self.spawn(body, input)?;
+                    } else if phase == 2 {
+                        // Only a matching label publishes this prefix. A try discards it.
+                        if let Some(value) = self.last(self.current.i) {
+                            self.check_slot(self.current.acc.len(), meter)?;
+                            self.acc(value)?;
+                            self.current.i = self.current.i.saturating_add(1);
+                        } else if self.current.lists.pop().is_some() {
+                            self.current.i = 0;
+                        } else {
+                            self.phase(DONE);
+                        }
                     } else {
                         if let Some(stream) = self.current.lists.pop() {
                             self.current.acc = stream;
