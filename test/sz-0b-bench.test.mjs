@@ -30,7 +30,7 @@ test("the bench refuses outside CI and runs on a GitHub-hosted runner", () => {
 });
 
 test("the bench job runs the base runner on the PR tree and uploads the baseline", () => {
-  const yml = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
+  const yml = readFileSync(join(repoRoot, ".github", "actions", "bench", "action.yml"), "utf8");
   assert.match(yml, /tmp\/bench-base\/bench\/run\.mjs --base-root tmp\/bench-base --pr-root/);
   assert.ok(!yml.includes("--allow-g0-bootstrap")); // impossible once main has bench/
   assert.match(yml, /tmp\/bench-base\/bench\/browser-metrics\.mjs/); // base copy, not PR
@@ -501,7 +501,7 @@ test("the served bytes are what the page pulled, minus page and favicon", () => 
 });
 
 test("a PR that changes bench/ must also pass with its own judges", () => {
-  const yml = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
+  const yml = readFileSync(join(repoRoot, ".github", "actions", "bench", "action.yml"), "utf8");
   assert.match(yml, /git diff --quiet "\$GITHUB_BASE_SHA\.\.\.HEAD" -- bench\/ \|\| rc=\$\?/);
   assert.match(yml, /\*\) echo "judge-change detection failed[^\n]*exit "\$rc"/);
   assert.match(yml, /if: env\.JUDGES_CHANGED == '1'/);
