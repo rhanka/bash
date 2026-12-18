@@ -285,6 +285,50 @@ impl Search {
         }
         Ok(None)
     }
+    #[inline(never)]
+    fn copy(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let mut buf = [0; BYTE_CHUNK];
+        let n = self.chunks.read_at(0, &mut buf);
+        self.remaining = self.remaining.checked_sub(n as u64).ok_or(Fail::Input)?;
+        let bytes = buf.get(..n).ok_or(Fail::Input)?;
+        self.input.try_extend_from_slice(bytes)?;
+        self.chunks.drain_front(n, |_| {});
+        if self.chunks.is_empty() {
+            self.units = 0;
+            self.base = 0;
+            if self.request < self.opts.patterns.len() { self.stage = Stage::Compile; }
+            else {
+                self.binary = false;
+                self.totals.searches += 1;
+                if self.opts.flags.zip && self.path.ends_with(b".gz") && self.input.starts_with(&[31, 139]) {
+                    self.gzip(ctx)?;
+                } else { self.stage = Stage::Inspect; }
+            }
+        }
+        Ok(())
+    }
+    #[inline(never)]
+    fn inflate(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let decoder = self.decoder.as_mut().ok_or(Fail::Input)?;
+        let mut fuel = 32;
+        let result = decoder.poll(&self.input, &mut fuel);
+        ctx.charge_work(32 - fuel)?;
+        match result {
+            Ok(false) => return Ok(()),
+            Err(Error::Memory(e)) => return Err(e.into()),
+            Err(Error::OutputLimit) => return Err(MemError::Limit(limits::id_of_index(self.bound)).into()),
+            Err(_) => {
+                self.decoder = None;
+                self.stage = self.skip();
+            }
+            Ok(true) => {
+                self.input = self.decoder.take().and_then(Decoder::into_output).ok_or(Fail::Input)?;
+                self.expanded += self.input.len() as u64;
+                self.stage = Stage::Inspect;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl CmdFrame for Search {
@@ -363,46 +407,8 @@ impl CmdFrame for Search {
                 Stage::Read => {
                     if let Some(p) = self.read(ctx, outcome.take())? { return Ok(p); }
                 }
-                Stage::Copy => {
-                    let mut buf = [0; BYTE_CHUNK];
-                    let n = self.chunks.read_at(0, &mut buf);
-                    self.remaining = self.remaining.checked_sub(n as u64).ok_or(Fail::Input)?;
-                    let bytes = buf.get(..n).ok_or(Fail::Input)?;
-                    self.input.try_extend_from_slice(bytes)?;
-                    self.chunks.drain_front(n, |_| {});
-                    if self.chunks.is_empty() {
-                        self.units = 0;
-                        self.base = 0;
-                        if self.request < self.opts.patterns.len() { self.stage = Stage::Compile; }
-                        else {
-                            self.binary = false;
-                            self.totals.searches += 1;
-                            if self.opts.flags.zip && self.path.ends_with(b".gz") && self.input.starts_with(&[31, 139]) {
-                                self.gzip(ctx)?;
-                            } else { self.stage = Stage::Inspect; }
-                        }
-                    }
-                }
-                Stage::Inflate => {
-                    let decoder = self.decoder.as_mut().ok_or(Fail::Input)?;
-                    let mut fuel = 32;
-                    let result = decoder.poll(&self.input, &mut fuel);
-                    ctx.charge_work(32 - fuel)?;
-                    match result {
-                        Ok(false) => continue,
-                        Err(Error::Memory(e)) => return Err(e.into()),
-                        Err(Error::OutputLimit) => return Err(MemError::Limit(limits::id_of_index(self.bound)).into()),
-                        Err(_) => {
-                            self.decoder = None;
-                            self.stage = self.skip();
-                        }
-                        Ok(true) => {
-                            self.input = self.decoder.take().and_then(Decoder::into_output).ok_or(Fail::Input)?;
-                            self.expanded += self.input.len() as u64;
-                            self.stage = Stage::Inspect;
-                        }
-                    }
-                }
+                Stage::Copy => self.copy(ctx)?,
+                Stage::Inflate => self.inflate(ctx)?,
                 Stage::Inspect => {
                     let f = &self.opts.flags;
                     // Both the NUL prefix and the reported size use UTF-16 units.
