@@ -1,0 +1,37 @@
+{
+  "case": "l15a1-s7/25b-environment",
+  "caseHash": "ef5ca5532341048f568cc100c4e43b9dfa2e205d9d1e298d475388c776877d3e",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "private": "local"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"local\",\"local\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"command\",\"command\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,null]\n"
+    }
+  ]
+}

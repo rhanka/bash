@@ -1,0 +1,59 @@
+{
+  "case": "l16a1-s13/41-update-time",
+  "caseHash": "2238d65eca9543015b9c19eba15e30555d56df78e2ed0bf8c0c56791466d0a86",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x\ny\nv1"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x\ny\nv1"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "x\n",
+      "stdout": "y\nx\nv2"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "x\n",
+      "stdout": "y\nx\nv2"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x\ny\nx\nv1v3"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "x\n",
+      "stdout": "y\nx\nv2"
+    }
+  ]
+}

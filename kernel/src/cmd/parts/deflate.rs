@@ -340,6 +340,7 @@ impl Encoder {
 
     /// False requests another poll, even when the caller has fuel left.
     /// Account for work on failure as well as on success.
+    #[inline(never)]
     pub fn poll(&mut self, input: &[u8], fuel: &mut u64) -> Result<bool, Error> {
         let allowance = (*fuel).min(4096);
         let mut left = allowance;

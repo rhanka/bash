@@ -135,12 +135,11 @@ fn listing(ctx: &CmdCtx<'_>, out: &mut KChunks) -> Result<(), Fail> {
         (b"Other", b"column comm egrep expand expr fgrep file fold gunzip gzip help hostname join md5sum nl od paste rev rg rmdir seq sha1sum sha256sum sleep split sqlite3 strings tac tar time timeout unexpand which whoami xan yq zcat"),
     ];
     let shell = &ctx.fiber.shell;
-    let all = shell.commands.len() == super::ALL_COMMANDS.len();
     out.try_append(b"Available commands:")?;
     for &(title, names) in GROUPS {
         let mut first = true;
         for name in names.split(|&b| b == b' ') {
-            if !all && shell.command(name).is_none() { continue; }
+            if shell.commands_filtered && shell.command(name).is_none() { continue; }
             if first {
                 out.try_append(b"\n\n  ")?;
                 out.try_append(title)?;

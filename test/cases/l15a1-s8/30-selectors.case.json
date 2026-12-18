@@ -1,0 +1,100 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/30-selectors",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[]?.x = 8'",
+      "stdin": "{\"a\":[{\"x\":1},{\"x\":2}],\"b\":8}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[0:1].x = 9'",
+      "stdin": "{\"a\":[{\"x\":1},{\"x\":2}],\"b\":8}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[empty] = 8'",
+      "stdin": "{\"a\":[{\"x\":1},{\"x\":2}],\"b\":8}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[0,1] = 9'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[(0,error(\"key\"))] = 9'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[\"0\"] = 8'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[true] = 8'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a = 9'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[\"a\"] = 9'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a = 9'",
+      "stdin": "4"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] = 8'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[0] = 8'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[\"a\"] = 8'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(.a).x = 8'",
+      "stdin": "{\"a\":[{\"x\":1},{\"x\":2}],\"b\":8}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[false] = 8'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[empty] = error(\"rhs\")'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] |= error(\"rhs\")'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a |= error(\"rhs\")'",
+      "stdin": "3"
+    }
+  ],
+  "title": "Reduced chains, invalid keys and incompatible writes"
+}

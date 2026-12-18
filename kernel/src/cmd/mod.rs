@@ -7,6 +7,8 @@ use crate::mem::{Budget, KBox, KBytes, KChunks, KVec, MemError, MemResult};
 use crate::util::bytes_in;
 use crate::util::Env;
 
+// Share the registered jq core with the format adapters without changing WASM layout.
+pub(crate) use cmd_jq::jq_core;
 pub(crate) mod sed_core;
 pub(crate) mod support;
 mod diff {
@@ -887,8 +889,3 @@ mod tests {
         Ok(())
     }
 }
-
-// jq core (lot L15a-1): compiled for tests only until S10 registers the command.
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) mod jq_core;

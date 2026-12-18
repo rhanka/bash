@@ -159,12 +159,12 @@ pub fn index_of(name: &str) -> Option<usize> {
 
 /// `LimitId` of table index `i` (ids 0 and 1 belong to the memory module).
 pub const fn id_of_index(i: usize) -> LimitId {
-    LimitId(i as u16 + 2)
+    LimitId::new(i as u16 + 2)
 }
 
 /// Name carried by `exec-result.limit-name` for a `LimitId`.
 pub fn name_of(id: LimitId) -> &'static str {
-    match id.0 {
+    match id.get() {
         0 => "memory-ceiling",
         1 => "headroom",
         n => match LIMITS.get(n as usize - 2) {

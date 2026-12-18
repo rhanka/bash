@@ -1,0 +1,60 @@
+{
+  "case": "l16b-s9/13-grant",
+  "caseHash": "b09f2a693f11101a26e06228ea723a80a57ebbcd91c6e0733d0b9a2e2c703b4d",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/home/user/kept": {
+      "content": {
+        "base64": "b2sK"
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/usr/bin/curl\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\n"
+    },
+    {
+      "env": {
+        "?": "47"
+      },
+      "exitCode": 47,
+      "stderr": "curl: (47) Redirect target not in allow-list: http://127.0.0.1:47301/other\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "22"
+      },
+      "exitCode": 22,
+      "stderr": "curl: (22) The requested URL returned error: 404\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

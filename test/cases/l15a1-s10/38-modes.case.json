@@ -1,0 +1,75 @@
+{
+  "id": "l15a1-s10/38-modes",
+  "title": "Raw joins, line splitting, BOM and Latin-1 fallback",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/one": "1",
+    "/two": "2",
+    "/dir/x": "3",
+    "/bad": "[}",
+    "/left": "a",
+    "/right": "b\r\nc\n",
+    "/empty": "",
+    "/bom": {
+      "base64": "77u/eAo="
+    },
+    "/mixed": {
+      "base64": "w6n/Cg=="
+    }
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -R . left right",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -Rs . left right",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -R . empty",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -Rs . empty",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -s . empty",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -s . one two",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -R . bom",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -Rs . mixed",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -R .",
+      "stdin": "a\r\n\nb\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -Rs .",
+      "stdin": "a\n"
+    }
+  ]
+}

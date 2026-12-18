@@ -1,0 +1,1 @@
+{"id":"l16a1-s13/32-integration","title":"32 integration","env":{"TZ":"UTC"},"files":{"/d/a":"A","/d/b.txt":"beta","/d/n/i":"I","/x":"X"},"capture":{"fs":true},"steps":[{"replaceEnv":true,"script":"tar -cjf t.bz2 d; mkdir o; tar -xjf t.bz2 -C o; rm t.bz2"},{"replaceEnv":true,"script":"tar -caf t.tgz d; tar -xOf t.tgz d/a; rm t.tgz"}]}
