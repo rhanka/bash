@@ -223,21 +223,7 @@ fn count_units(bytes: &[u8]) -> usize {
 
 /// One code unit appended in WTF-8, so an isolated surrogate survives a slice (§4.1).
 fn put_unit(unit: u32, out: &mut KVec<u8>) -> Result<(), QueryFail> {
-    let bytes = if unit < 0x80 {
-        [unit as u8, 0, 0]
-    } else if unit < 0x800 {
-        [0xC0 | (unit >> 6) as u8, 0x80 | (unit & 0x3F) as u8, 0]
-    } else {
-        [0xE0 | (unit >> 12) as u8, 0x80 | ((unit >> 6) & 0x3F) as u8, 0x80 | (unit & 0x3F) as u8]
-    };
-    let len = if unit < 0x80 {
-        1
-    } else if unit < 0x800 {
-        2
-    } else {
-        3
-    };
-    out.try_extend_from_slice(bytes.get(..len).unwrap_or_default())?;
+    super::json::push_cp(out, unit)?;
     Ok(())
 }
 
