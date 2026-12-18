@@ -1,0 +1,68 @@
+{
+  "case": "l16b-s9/16-zero-timeout",
+  "caseHash": "16f7638656ce85eb08575651237951a66b68df680cbe65d71299b1bf95d29064",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\n"
+    },
+    {
+      "env": {
+        "?": "28"
+      },
+      "exitCode": 28,
+      "stderr": "curl: (28) The operation was aborted\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\n"
+    }
+  ]
+}

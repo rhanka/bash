@@ -1,0 +1,17 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/31d-groups","title":"Grouped selectors in path and ordinary evaluation",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'path((.a,.b))'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'path((.a|.b))'","stdin":"{\"a\":{\"b\":1}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a|(.b,.c))'","stdin":"{\"a\":{\"b\":1,\"c\":2}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a|(.b|.))'","stdin":"{\"a\":{\"b\":1,\"c\":2}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(((.a,.b)))'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'path((.a|.b),.b)'","stdin":"{\"a\":{\"b\":1}}"},
+  {"replaceEnv":true,"script":"jq -c 'path((.a,.b) | .)'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'path((empty,empty))'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'path((.a|error(\"stop\")))'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'path((.).a)'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.[(\"a\")])'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[(0)])'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c '(.a,.b)'","stdin":"{\"a\":1,\"b\":2}"},
+  {"replaceEnv":true,"script":"jq -c '(.a|.b) = 3'","stdin":"{\"a\":{\"b\":1}}"}
+ ]}

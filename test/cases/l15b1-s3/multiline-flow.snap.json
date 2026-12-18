@@ -1,0 +1,172 @@
+{
+  "case": "l15b1-s3/multiline-flow",
+  "caseHash": "9476f4f9ad1b664c40708d0354da65d04d741fe194e8d42f7e8d2ae308b9b9a9",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:\n\na: [1,\n2]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 3, column 1:\n\na: [1,\n2]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow map in block collection must be sufficiently indented and end with a } at line 2, column 1:\n\na: {x: 1,\ny: 2}\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1]}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2]}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 3, column 3:\n\n  b: [1,\n  2]\n  ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[1,2]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2]}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 3, column 1:\n\n\n2]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:\n\na: &k [1,\n2]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2]}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2]}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 3, column 1:\n\n  b: [1,\n]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 3, column 1:\n\n  2,\n3]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:\n\na: [1, [2,\n3]]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":{\"x\":1}}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow map in block collection must be sufficiently indented and end with a } at line 2, column 1:\n\na: &k {x: 1,\ny: 2}\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2],\"b\":[1,2]}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2]}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 2:\n\n\t2]\n ^\n\n",
+      "stdout": ""
+    }
+  ]
+}

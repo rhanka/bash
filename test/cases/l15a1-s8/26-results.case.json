@@ -1,0 +1,85 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/26-results",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a = (1,2)'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a |= (1,error(\"x\"))'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a=empty'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a |= empty'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a |= (.+1,9)'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a = (1,error(\"late\"))'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] |= .+1'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[] = .i'",
+      "stdin": "{\"a\":[1,2],\"i\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a[].x |= . * 2'",
+      "stdin": "{\"a\":[{\"x\":1},{\"x\":2}],\"b\":8}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] = .a + .b'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[] |= empty'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[(.a[].x = .b),.]'",
+      "stdin": "{\"a\":[{\"x\":1},{\"x\":2}],\"b\":8}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. |= .+1'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. |= .'",
+      "stdin": "2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. = .+3'",
+      "stdin": "2"
+    }
+  ],
+  "title": "Whole RHS and per-child writes"
+}

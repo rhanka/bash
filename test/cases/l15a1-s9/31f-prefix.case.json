@@ -1,0 +1,15 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/31f-prefix","title":"Static and evaluated pipe prefixes",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'path(.a.x | ..)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a.x | .y)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .x | .y)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .x | (.y,.z))'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .x | .y,.z)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[\"x\"] | ..)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[0] | .x | ..)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[0] | .x | .y)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[1] | .b | ..)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .x | .[])'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.. | .b)'","stdin":"{\"a\":[1,{\"b\":2}]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[1] | .b | .x | ..)'","stdin":"{\"a\":[1,{\"b\":2}]}"}
+ ]}

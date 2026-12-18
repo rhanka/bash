@@ -52,6 +52,7 @@ impl Request {
         Ok(())
     }
 
+    #[inline(never)]
     fn metadata(&mut self, ctx: &mut CmdCtx<'_>, action: Action, raw: &[u8]) -> Result<(), Fail> {
         account(ctx, raw.len())?;
         let b = ctx.live_budget();
@@ -162,6 +163,7 @@ impl Body {
         Ok(())
     }
 
+    #[inline(never)]
     fn form(&mut self, ctx: &CmdCtx<'_>, name: &[u8], filename: Option<&[u8]>, mime: &[u8])
         -> Result<(), Fail>
     {
@@ -187,6 +189,7 @@ impl Body {
         req.emit(ctx, false, b"\r\n")
     }
 
+    #[inline(never)]
     fn finish(&mut self, ctx: &CmdCtx<'_>, opts: &Options) -> Result<(), Fail> {
         let req = &mut self.request;
         let value = if !self.boundary.is_empty() {
@@ -233,6 +236,7 @@ impl Body {
         Ok(self.split == raw.len())
     }
 
+    #[inline(never)]
     fn start(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, action: Action) -> Result<(), Fail> {
         let loc = match action {
             Action::Header(v) | Action::User(v) | Action::UserAgent(v) | Action::Referer(v) | Action::Cookie(v) =>
@@ -316,6 +320,7 @@ impl Body {
 }
 
 impl Transfer {
+    #[inline(never)]
     fn step(&mut self, ctx: &CmdCtx<'_>, opts: &Options, req: &mut Request) -> Result<bool, Fail> {
         let mut buf = [0; BYTE_CHUNK];
         let (part, len) = if let Some(data) = &self.file {
@@ -360,6 +365,7 @@ impl Transfer {
 
 impl Body {
     /// None hands the complete request to N9. Forward any suspension or local exit.
+    #[inline(never)]
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, mut outcome: Option<Outcome<'_>>)
         -> Result<Option<CmdPoll>, Fail>
     {
@@ -425,6 +431,7 @@ pub struct CookieJar {
 }
 
 impl CookieJar {
+    #[inline(never)]
     pub fn capture<'a>(
         ctx: &mut CmdCtx<'_>, opts: &Options, dest: Option<Value>,
         headers: &'a dyn BatchList<'a, (&'a str, &'a [u8])>,
@@ -455,6 +462,7 @@ impl CookieJar {
         Ok(Some(Self { write, diagnostics: opts.diagnostics() }))
     }
 
+    #[inline(never)]
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>)
         -> Result<Option<CmdPoll>, Fail>
     {

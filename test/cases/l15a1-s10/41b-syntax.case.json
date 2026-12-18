@@ -1,0 +1,115 @@
+{
+  "id": "l15a1-s10/41b-syntax",
+  "title": "Rejected filter forms and runtime resolution",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -n 'include \"x\"; .'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n 'import \"x\" as y; .'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n 'module {}; .'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n 'name::name'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n 'modulemeta'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n 'input'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n 'inputs'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n 'halt'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n 'halt_error'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n 'stderr'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '@csv \"x\"'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '(.5)'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '!true'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '+1'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '.[1:2:3]'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '1<2<3'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '. =~ 1'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '2 ** 3'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n '2 ^ 3'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n \"'x'\"",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq unknown",
+      "stdin": ""
+    }
+  ]
+}

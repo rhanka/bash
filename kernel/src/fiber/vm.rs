@@ -4165,6 +4165,7 @@ impl Fiber {
 
     /// Resolves the nested command word (§3.1): an explicit path keeps its word for diagnostics,
     /// else the `PATH` search runs with the same search state across slices.
+    #[inline(never)]
     fn nested_lookup(&mut self, name: &[u8], search: &mut PathSearch) -> Result<NLook, Fail> {
         search.local_only = false;
         if name.contains(&b'/') {
@@ -4291,6 +4292,7 @@ impl Fiber {
     /// One nested-command slice (§3.1): enter the child scope, look the command word up, run it and
     /// hand the wrapper exactly one status. The continuation rides on the frame itself, so a nested
     /// command needs no state table: parking it is a frame push and resuming it a frame pop.
+    #[inline(never)]
     fn step_nested(&mut self, frame: Frame) -> Result<Option<Step>, Fail> {
         let Frame::Nested {
             frame,

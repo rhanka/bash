@@ -1,0 +1,92 @@
+{
+  "id": "l15a1-s10/40-bindings",
+  "title": "File binding order, collisions and shared stdin",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/one": "1",
+    "/two": "2",
+    "/dir/x": "3",
+    "/bad": "[}",
+    "/many": "1\n2\n"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -nc --rawfile x one --slurpfile y many '[$x,$y,$ARGS]'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c --rawfile x - --slurpfile y - '[$x,$y,.]' - -",
+      "stdin": "3\n4"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -nc --rawfile x two --arg x last '$x'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -nc --rawfile x one --slurpfile x many '$x'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --slurpfile x bad .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --rawfile x missing .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --slurpfile x bad --rawfile y missing .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --rawfile x missing --bad .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --rawfile x missing --argjson y bad .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq --slurpfile x missing .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --slurpfile x bad --slurpfile y missing .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --rawfile x missing --slurpfile y gone .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --slurpfile x missing --rawfile y gone .",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --slurpfile x bad missing",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -n --slurpfile x bad --rawfile y one .",
+      "stdin": ""
+    }
+  ]
+}

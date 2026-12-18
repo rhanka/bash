@@ -27,3 +27,13 @@ test("decodeKernelText decodes sentinel lone surrogates and keeps raw bytes dist
   assert.equal(decodeKernelText(new Uint8Array([0xf5, 0xa0, 0x81])), "\u00f5\u00a0\u0081");
   assert.equal(decodeKernelText(new Uint8Array([0xed, 0x41])), "\u00edA");
 });
+
+test("valid kernel text retains the leading BOM and counts its UTF-8 bytes", () => {
+  const bytes = new TextEncoder().encode("\ufeff: 1\n");
+  let size;
+  const count = n => { size = n; };
+  assert.equal(decodeKernelText(bytes, count), "\ufeff: 1\n");
+  assert.equal(size, 7);
+  assert.equal(decodeUtf8(bytes, count), ": 1\n");
+  assert.equal(size, 4);
+});

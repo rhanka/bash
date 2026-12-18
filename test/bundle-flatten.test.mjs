@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { bundlePackage, collectDecls, flattenShared, rewriteLazyImports, splitCode } from "../tools/bundle.mjs";
+import { bundlePackage, collectDecls, flattenShared, poolStrings, rewriteLazyImports, splitCode } from "../tools/bundle.mjs";
 import { toolsDir } from "../tools/lib.mjs";
 import { scratch } from "./helpers.mjs";
 
@@ -292,4 +292,27 @@ test("bundlePackage deferNodeAdapters loads node adapters only on first use", as
   assert.equal(inst.x, 42);
   assert.equal(inst instanceof mod.AdapterA, true);
   delete globalThis.__deferLoaded;
+});
+
+test("pooled values preserve optional methods, this, locals and non-code", () => {
+  const src = [
+    "const a=1,aa=2,obj={value:3,veryLongMethod(x){return x+this.value}};",
+    "const list=[1,2],m=null;",
+    "const read=(ba)=>[...list,ba,a,aa,obj.veryLongMethod(4),m?.veryLongMethod(5)];",
+    "const text='obj.veryLongMethod',re=/obj.veryLongMethod/;",
+    "return [text,re.test(text),read(6),",
+    "obj?.veryLongMethod(1),obj.veryLongMethod(2),obj.veryLongMethod(3),",
+    "`veryLongMethod`,`keep veryLongMethod ${obj.veryLongMethod(4)}`];",
+  ].join("");
+  const packed = poolStrings(src);
+  assert.ok(packed.length < src.length);
+  assert.deepEqual(new Function(packed)(), new Function(src)());
+});
+
+test("pool preserves literal imports, tagged templates and direct global reads", () => {
+  const src = "import(`./deferred`);tag`deferred`;globalThis.deferred;process?.deferred;" +
+    "obj.deferred(`deferred`);".repeat(12);
+  const packed = poolStrings(src);
+  assert.match(packed, /import\(`\.\/deferred`\);tag`deferred`;globalThis\.deferred;process\?\.deferred;/);
+  assert.ok(packed.length < src.length);
 });
