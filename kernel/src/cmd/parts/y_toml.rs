@@ -190,3 +190,141 @@ impl Excerpt {
         Ok(())
     }
 }
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Trim,
+    Start,
+    Comment,
+    Key,
+    Bare(usize),
+    Separator,
+    Walk(Table, usize),
+    Token(Option<(ObjectId, TextId)>),
+    End,
+}
+
+pub(crate) struct TomlReader {
+    left: usize,
+    right: usize,
+    pos: usize,
+    start: usize,
+    mode: Mode,
+    header: usize,
+    root: Option<Table>,
+    section: Option<Table>,
+    path: KVec<TextId>,
+    tables: Tables,
+    scanner: Scanner,
+    error: Option<Excerpt>,
+}
+
+impl TomlReader {
+    pub(crate) fn new(budget: &Budget) -> Self {
+        Self {
+            left: 0, right: 0, pos: 0, start: 0, mode: Mode::Trim, header: 0,
+            root: None, section: None, path: KVec::new_in(budget),
+            tables: Tables(KMap::new_in(budget)), scanner: Scanner::new(0, 0, budget),
+            error: None,
+        }
+    }
+
+    fn bad(&mut self, pos: usize, reason: &[u8], doc: &mut Doc<'_>) -> Result<()> {
+        self.error = Some(Excerpt::new(pos, reason, doc)?);
+        Ok(())
+    }
+
+    fn key(&mut self, key: TextId, doc: &mut Doc<'_>) -> Result<()> {
+        let depth = if self.header == 0 { self.section.ok_or(MemError::Overflow)?.depth } else { 1 };
+        // The final key of an assignment can name a scalar at the current level.
+        doc.meter.depth(depth + self.path.len() as u64 + u64::from(self.header != 0))?;
+        self.path.try_push(key)?;
+        self.mode = Mode::Separator;
+        Ok(())
+    }
+
+    fn name(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Result<()> {
+        let rest = src.get(self.pos..).ok_or(MemError::Overflow)?;
+        let c = rest.first().copied();
+        let bare = c.is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        if let Mode::Bare(from) = self.mode {
+            if bare {
+                self.pos += 1;
+                return Ok(());
+            }
+            let bytes = src.get(from..self.pos).ok_or(MemError::Overflow)?;
+            doc.meter.charge(bytes.len() as u64)?;
+            doc.meter.string(bytes.len() as u64)?;
+            let units = u32::try_from(bytes.len()).map_err(|_| MemError::Overflow)?;
+            return self.key(doc.values.try_text(bytes, units)?, doc);
+        }
+        let Some(b) = c else {
+            return self.bad(self.start, b"incomplete key-value: cannot find end of key", doc);
+        };
+        let end = if self.header == 0 { b'=' } else { b']' };
+        match b {
+            b' ' | b'\t' => self.pos += 1,
+            _ if matches!(self.mode, Mode::Key) => {
+                if bare {
+                    self.mode = Mode::Bare(self.pos);
+                } else if matches!(b, b'\'' | b'"') && !rest.starts_with(&[b; 3]) {
+                    self.scanner = Scanner::new(self.pos, 0, doc.values.budget());
+                    self.mode = Mode::Token(None);
+                } else {
+                    let reason: &[u8] = if b == end { b"unexpected end of key" }
+                        else if b == b'.' { b"illegal empty bare key" }
+                        else { b"illegal character in key" };
+                    return self.bad(self.pos, reason, doc);
+                }
+            }
+            b'.' => {
+                self.pos += 1;
+                self.mode = Mode::Key;
+            }
+            _ if b == end => {
+                self.pos += 1;
+                if self.header == 2 {
+                    if src.get(self.pos) != Some(&b']') {
+                        return self.bad(self.pos, b"expected end of table array declaration", doc);
+                    }
+                    self.pos += 1;
+                }
+                let base = if self.header == 0 { self.section } else { self.root };
+                self.mode = Mode::Walk(base.ok_or(MemError::Overflow)?, 0);
+            }
+            _ => return self.bad(self.pos, b"illegal character in key", doc),
+        }
+        Ok(())
+    }
+
+    fn walk(&mut self, table: Table, i: usize, doc: &mut Doc<'_>) -> Result<()> {
+        let key = *self.path.as_slice().get(i).ok_or(MemError::Overflow)?;
+        let last = i + 1 == self.path.len();
+        let kind = match (self.header, last) {
+            (0, true) => {
+                doc.meter.charge(1)?;
+                if doc.values.object_get(table.id, key).is_some() {
+                    return self.bad(self.start, REDEFINED, doc);
+                }
+                doc.meter.member(false, doc.values.object_len(table.id))?;
+                self.scanner = Scanner::new(self.pos, table.depth, doc.values.budget());
+                self.mode = Mode::Token(Some((table.id, key)));
+                return Ok(());
+            }
+            (0, false) => Kind::Dotted,
+            (_, false) => Kind::Implicit,
+            (1, true) => Kind::Explicit,
+            _ => Kind::Element,
+        };
+        let Some(child) = self.tables.descend(table, key, kind, doc)? else {
+            return self.bad(self.start, REDEFINED, doc);
+        };
+        if last {
+            self.section = Some(child);
+            self.mode = Mode::End;
+        } else {
+            self.mode = Mode::Walk(child, i + 1);
+        }
+        Ok(())
+    }
+}
