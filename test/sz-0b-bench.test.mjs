@@ -118,6 +118,7 @@ test("a base import error fails closed instead of falling back to PR judges", as
   writeFileSync(join(base, "bench", "workloads.mjs"), "export const METRICS = {};\n");
   writeFileSync(join(base, "bench", "fetch-engines.mjs"), "export function assertCI() {}\n");
   writeFileSync(join(base, "bench", "pins.json"), JSON.stringify({ reference: { version: "3.6.0" } }));
+  for (const file of ["b1.mjs", "b2.mjs", "m4.mjs"]) writeFileSync(join(base, "bench", file), "");
   await assert.rejects(loadJudges(base), /base judge import failed/);
 });
 
@@ -396,7 +397,8 @@ test("the runner stages entries through exports and samples each engine in its o
   assert.ok(!src.includes('dist", "js", "index.js"')); // no hardcoded entry
   assert.ok(src.includes("measureWarm")); // per engine, round-robin ordered
   assert.ok(!src.includes("measureWarmInterleaved"));
-  assert.ok(src.includes("base = null") || src.includes("base: cur?.median ?? null"));
+  assert.ok(src.includes('const baseUrl = JSON.stringify(stage(baseRoot, "base"))'));
+  assert.ok(!src.includes("base = null")); // B2 cannot waive the base comparison
   assert.ok(!src.includes("browserFiles"));
   assert.ok(src.includes("assertEntryInside")); // containment
   assert.ok(src.includes("engineProgram"));
@@ -405,7 +407,7 @@ test("the runner stages entries through exports and samples each engine in its o
   // order is shared across engines (thermal conditions), the samples are not.
   assert.match(src, /for \(let r = 0; r < names\.length; r\+\+\)/);
   assert.match(src, /next\(\) % \(i \+ 1\)/);
-  assert.match(src, /appendSamples\(samples\[name\], run\(work\.engineProgram/);
+  assert.match(src, /appendSamples\(samples\[name\], exec\(work\.engineProgram/);
 });
 
 test("entry containment blocks escapes and allows inside", () => {
