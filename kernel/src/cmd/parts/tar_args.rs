@@ -134,10 +134,18 @@ const EXCLUDE: u8 = 4;
 
 impl Compression {
     /// For A9 after explicit selection or suffix detection.
-    pub fn create_error(self) -> Option<&'static str> {
+    pub fn create_error(self) -> Option<&'static str> { self.error(true) }
+
+    pub fn error(self, creating: bool) -> Option<&'static str> {
+        macro_rules! message {
+            ($detail:literal) => {
+                Some(if creating { concat!("tar: error creating archive: ", $detail) }
+                    else { concat!("tar: ", $detail) })
+            };
+        }
         match self {
-            Self::Xz => Some("tar: error creating archive: xz compression requires node-liblzma which failed to load. Install liblzma-dev (apt) or xz (brew) and reinstall dependencies.\n"),
-            Self::Zstd => Some("tar: error creating archive: zstd compression requires @mongodb-js/zstd which is not installed. Install it with: npm install @mongodb-js/zstd\n"),
+            Self::Xz => message!("xz compression requires node-liblzma which failed to load. Install liblzma-dev (apt) or xz (brew) and reinstall dependencies.\n"),
+            Self::Zstd => message!("zstd compression requires @mongodb-js/zstd which is not installed. Install it with: npm install @mongodb-js/zstd\n"),
             _ => None,
         }
     }

@@ -73,7 +73,7 @@ pub fn select(opts: &Options, input: Option<&[u8]>, compressed_cap: u64) -> Resu
             return Err(Error::CompressedLimit);
         }
     }
-    if let Some(message) = codec.create_error() { return Err(Error::Usage(message)); }
+    if let Some(message) = codec.error(opts.writing()) { return Err(Error::Usage(message)); }
     Ok(codec)
 }
 
@@ -515,7 +515,8 @@ mod tests {
             let auto = options(&b, b"-caf", path.as_bytes())?;
             let read = options(&b, b"-tf", b"-")?;
             let want = codec.create_error().map_or(Ok(codec), |e| Err(Error::Usage(e)));
-            if select(&auto, None, 16) != want || select(&read, Some(prefix), 16) != want {
+            let reading = codec.error(false).map_or(Ok(codec), |e| Err(Error::Usage(e)));
+            if select(&auto, None, 16) != want || select(&read, Some(prefix), 16) != reading {
                 return Err("codec");
             }
         }

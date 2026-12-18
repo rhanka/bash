@@ -171,3 +171,29 @@ test("tar refuses stdio changes before reading even a valid archive", async () =
     assert.equal((await bash.fs.readFileBuffer("/out")).length, 0);
   }
 });
+
+test("tar distinguishes codec failures from invalid decoded tar records", async () => {
+  const gzip = await archive("z");
+  const bash = shell({
+    "/plain": "plain", "/short": gzip.slice(0, -1), "/junk": Buffer.concat([gzip, Buffer.of(1)]),
+    "/bz": "BZh9", "/level": "BZh0",
+  });
+  for (const [flags, file, message] of [
+    ["tz", "plain", "Decompression failed: "],
+    ["xOz", "short", "Decompression failed: "],
+    ["tz", "junk", "Decompression failed: "],
+    ["tj", "plain", "Not bzip data: bad magic"],
+    ["tj", "level", "Not bzip data: level out of range"],
+    ["tj", "bz", "Invalid tar archive format"],
+  ]) {
+    const r = await bash.exec(`tar -${flags}f ${file}`);
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr], [2, "", `tar: ${message}\n`], file);
+  }
+  for (const flag of ["-J", "--zstd"]) {
+    const create = await bash.exec(`tar ${flag} -cf t plain`);
+    const read = await bash.exec(`tar ${flag} -tf plain`);
+    assert.equal(read.exitCode, 2);
+    assert.match(read.stderr, /^tar: (xz|zstd) compression requires /);
+    assert.equal(create.stderr, read.stderr.replace("tar: ", "tar: error creating archive: "));
+  }
+});

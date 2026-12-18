@@ -102,7 +102,7 @@ impl Codec {
             Self::Gunzip(dec) => dec.poll(input, &mut left).map_err(|e| match e {
                 inflate::Error::Memory(m) => m.into(),
                 inflate::Error::OutputLimit => limit(SIZE),
-                _ => INVALID,
+                _ => Error::Usage("tar: Decompression failed: \n"),
             }),
             Self::Bzip(enc) => enc.poll(input, &mut left).map_err(|e| bzip_error(e, COMPRESSED)),
             Self::Bunzip(dec) => dec.poll(input, &mut left).map_err(|e| bzip_error(e, SIZE)),
@@ -198,7 +198,15 @@ impl Tar {
             (Compression::Bzip2, true) => Codec::Bzip(bz_write::Encoder::new(
                 b, self.data.len(), self.compressed.min(usize::MAX as u64) as usize,
             )),
-            (Compression::Bzip2, false) => Codec::Bunzip(bz_read::Decoder::new(b, self.caps.archive)),
+            (Compression::Bzip2, false) => {
+                if !self.data.starts_with(b"BZh") {
+                    return Err(Error::Usage("tar: Not bzip data: bad magic\n"));
+                }
+                if !matches!(self.data.get(3), Some(b'1'..=b'9')) {
+                    return Err(Error::Usage("tar: Not bzip data: level out of range\n"));
+                }
+                Codec::Bunzip(bz_read::Decoder::new(b, self.caps.archive))
+            }
             _ => return Err(INVALID),
         };
         self.stage = Stage::Codec(KBox::try_new_in(codec, b).map_err(|(_, e)| e)?);
