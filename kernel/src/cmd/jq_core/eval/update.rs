@@ -114,6 +114,10 @@ const ENTER: u8 = 3;
 const RHS: u8 = 4;
 const COPY: u8 = 5;
 const RETURN: u8 = 6;
+const ADD_LEFT: u8 = 7;
+const ADD_RIGHT: u8 = 8;
+const TEXT_LEFT: u8 = 9;
+const TEXT_RIGHT: u8 = 10;
 
 impl Eval {
     fn selector(&mut self, key: Option<Value>, base: u32, meter: &Meter) -> Result<(), QueryFail> {
@@ -192,9 +196,11 @@ impl Eval {
                 }
             }
             RHS => {
-                self.current.cur = self.first_update_result(meter)?;
-                self.phase(RETURN);
+                let rhs = self.first_update_result(meter)?;
+                self.apply_update(op, cur, rhs, values, meter)?;
             }
+            ADD_LEFT | ADD_RIGHT => self.add_members(values, meter)?,
+            TEXT_LEFT | TEXT_RIGHT => self.add_chunk(values, meter)?,
             RETURN => {
                 if let Some(step) = self.current.path.as_slice().get(at) {
                     step.put(cur, values, meter)?;
@@ -204,6 +210,89 @@ impl Eval {
                 }
             }
             _ => return Err(crate::mem::MemError::Overflow.into()),
+        }
+        Ok(())
+    }
+
+    // Compound operators have narrower type dispatch than binary filters
+    // (28b). Division and remainder keep binary64 nonfinite results.
+    fn apply_update(&mut self, op: Update, old: Value, rhs: Value, values: &mut Values,
+        meter: &mut Meter) -> Result<(), QueryFail> {
+        self.phase(RETURN);
+        self.current.cur = match (op, old, rhs) {
+            (Update::Assign | Update::Modify, _, _) => rhs,
+            (Update::Compound(Op::Alt), _, _) => if truthy(old) { old } else { rhs },
+            (Update::Compound(Op::Div), Value::Num(a), Value::Num(b)) => Value::Num(a / b),
+            (Update::Compound(Op::Rem), Value::Num(a), Value::Num(b)) => Value::Num(a % b),
+            (Update::Compound(bin), Value::Num(_), Value::Num(_)) => {
+                self.arith(values, bin, old, rhs, meter)?
+            }
+            (Update::Compound(Op::Add), Value::Array(_), Value::Array(_))
+            | (Update::Compound(Op::Add), Value::Object(_), Value::Object(_)) => {
+                let mut copy = Step::new(None);
+                copy.open(old, false, values, meter)?;
+                self.current.path.try_push(copy)?;
+                self.phase(ADD_LEFT);
+                rhs
+            }
+            (Update::Compound(Op::Add), Value::Text(a), Value::Text(b)) => {
+                let units = values.units(a).saturating_add(values.units(b));
+                meter.string(units as u64)?;
+                self.current.mark = units;
+                self.current.out = b.0 as usize;
+                self.current.j = 0;
+                self.text.clear();
+                self.phase(TEXT_LEFT);
+                old
+            }
+            (Update::Compound(Op::Add), _, _) => rhs,
+            _ => old,
+        };
+        Ok(())
+    }
+
+    // Append or shallow-merge using the same cursor as the path copy.
+    fn add_members(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let step = self.current.path.as_mut_slice().last_mut().ok_or(crate::mem::MemError::Overflow)?;
+        if let Some((member, _)) = step.next(values) {
+            step.put(member, values, meter)?;
+        } else if self.current.phase == ADD_LEFT {
+            step.source = self.current.cur;
+            step.pos = 0;
+            if let Value::Array(id) = step.source {
+                step.end = values.array(id).len() as u64;
+            }
+            self.phase(ADD_RIGHT);
+        } else {
+            self.current.cur = step.output;
+            self.current.path.pop();
+            self.phase(RETURN);
+        }
+        Ok(())
+    }
+
+    fn add_chunk(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let Value::Text(id) = self.current.cur else { return Err(crate::mem::MemError::Overflow.into()) };
+        let bytes = values.text(id);
+        let start = self.current.j;
+        if start < bytes.len() {
+            let mut end = start.saturating_add(crate::fiber::BYTE_CHUNK as usize).min(bytes.len());
+            while end > start && bytes.get(end).is_some_and(|b| b & 0xc0 == 0x80) {
+                end -= 1;
+            }
+            let part = bytes.get(start..end).ok_or(crate::mem::MemError::Overflow)?;
+            meter.charge(part.len() as u64)?;
+            self.append(part)?;
+            self.current.j = end;
+        } else if self.current.phase == TEXT_LEFT {
+            self.current.cur = Value::Text(TextId(self.current.out as u32));
+            self.current.j = 0;
+            self.phase(TEXT_RIGHT);
+        } else {
+            let units = u32::try_from(self.current.mark).map_err(|_| crate::mem::MemError::Overflow)?;
+            meter.charge(self.text.len() as u64)?;
+            self.current.cur = Value::Text(values.try_text(self.text.as_slice(), units)?);
+            self.phase(RETURN);
         }
         Ok(())
     }
