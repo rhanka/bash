@@ -36,5 +36,5 @@ Read and write ordered INI documents in the shared yq arena. Keep activation in 
 - [x] Implement INI input and output with metered, resumable scans.
 - [x] Replay 01 and 02 natively and validate recorded hashes.
 - [x] Check both kernel test configurations, paired release builds and size rules.
-- [ ] Resolve all eight I1 review findings and run the paired checks again.
+- [x] Resolve all eight I1 review findings and run the paired checks again.
 - [ ] Hand off the bundle for integration and removal of this scope file before merge.
