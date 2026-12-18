@@ -84,3 +84,27 @@ test("S7 getline loops keep references balanced over long runs", async () => {
   assert.equal((await q.bash.exec(main, { stdin: "y\n".repeat(2000) })).stdout, "2000\n");
   assert.ok(q.mem() <= beforeMain + 8192n);
 });
+
+test("S7 reads through nested calls suspend on lazy files without replay", async () => {
+  let opens = 0;
+  const p = probed({}, { files: { "/input": () => { opens++; return "first\nsecond\n"; } } });
+  const r = await p.bash.exec(`awk 'function readit(p) { print ++n, (getline v < p); return v }
+    function wrap(p) { return readit(p) }
+    BEGIN { print i++, wrap("/input"), i++, wrap("/input"), n }'`);
+  assert.deepEqual([opens, r.exitCode, r.stdout, r.stderr], [1, 0, "1 1\n2 1\n0 first 1 second 2\n", ""]);
+});
+
+test("S7 pipe children have empty stdin and share input, depth and descriptor caps", async () => {
+  const p = probed({});
+  const main = await p.bash.exec(`awk 'BEGIN {print ("cat" | getline x)} {print NR,$0}'`, { stdin: "parent\n" });
+  assert.deepEqual([main.exitCode, main.stdout, main.stderr], [0, "0\n1 parent\n", ""]);
+  for (const [limits, body, stdout, name] of [
+    [{ maxInputBytes: 4 }, 'print "pre"; print ("echo 1234" | getline x)', "pre\n", "maxInputBytes"],
+    [{ maxFileDescriptors: 1 }, 'print ("echo ok" | getline x),x;print (getline x < "/f")', "1 ok\n", "maxFileDescriptors"],
+    [{ maxExecDepth: 1 }, 'print ("bash -c \\"echo ok\\"" | getline x)', "", "maxExecDepth"],
+  ]) {
+    const q = probed(limits, { files: { "/f": "record\n" } });
+    const r = await q.bash.exec(`awk 'BEGIN {${body}}'; echo after`);
+    assert.deepEqual([r.exitCode, q.last.status, q.last.limit, r.stdout], [126, "limit-exceeded", name, stdout]);
+  }
+});
