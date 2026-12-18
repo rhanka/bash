@@ -1,6 +1,6 @@
 use super::parts::tar_args::{self as args, Compression, Operation, Options, Parsed, Parser};
 use super::parts::tar_change::{self as change, Limits};
-use super::parts::tar_create::{Error, Lists};
+use super::parts::tar_create::{Create, Error, Lists};
 use super::parts::tar_extract::Extract;
 use super::parts::tar_list::{self as list, Cursor, Member, Reader, Step};
 use super::parts::tar_target;
@@ -68,6 +68,9 @@ fn cap(ctx: &CmdCtx<'_>, name: &str) -> u64 {
 enum Stage {
     Args(Parser, KVec<KBytes>),
     Help(usize),
+    Create(Create),
+    Splice(change::Splice),
+    Publish(usize, Option<VfsAccess>),
     Load(Option<VfsAccess>),
     Lists(Lists),
     Read(Reader, Option<Extract>, Option<Member>),
@@ -79,6 +82,7 @@ struct Tar {
     data: KBytes,
     caps: Limits,
     compressed: u64,
+    status: i32,
 }
 
 fn start(ctx: &mut CmdCtx<'_>, words: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -86,7 +90,7 @@ fn start(ctx: &mut CmdCtx<'_>, words: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let caps = Limits { archive: cap(ctx, SIZE), entry: cap(ctx, "maxArchiveEntryBytes"), entries: cap(ctx, COUNT) };
     finish_frame(ctx, Tar {
         opts, stage: Stage::Args(Parser::default(), words), data: KBytes::new_in(ctx.live_budget()),
-        caps, compressed: cap(ctx, COMPRESSED),
+        caps, compressed: cap(ctx, COMPRESSED), status: 0,
     })
 }
 
@@ -145,7 +149,11 @@ impl Tar {
                         if !self.opts.stdio() && ctx.cwd().len().saturating_add(self.path().len()) > NAME_MAX {
                             return Err(Code::Invalid.into());
                         }
-                        if self.opts.writing() { return Err(Code::Unsupported.into()); }
+                        if self.opts.operation == Some(Operation::Create) {
+                            self.opts.compression = change::select(&self.opts, None, self.compressed)?;
+                            self.stage = Stage::Create(Create::new(ctx)?);
+                            continue;
+                        }
                         self.stage = Stage::Load(if self.opts.stdio() { None } else {
                             Some(VfsAccess::read_chunk(ctx, self.path(), u64::MAX, BYTE_CHUNK as u32)?)
                         });
@@ -179,7 +187,60 @@ impl Tar {
                     self.data.try_extend_from_slice(part)?;
                     if !end { continue; }
                     if !plain { return Err(Code::Unsupported.into()); }
-                    self.stage = Stage::Lists(Lists::default());
+                    self.stage = if self.opts.writing() { Stage::Create(Create::new(ctx)?) }
+                        else { Stage::Lists(Lists::default()) };
+                }
+                Stage::Create(create) => {
+                    self.status = match create.poll(ctx, &mut self.opts, outcome.take())? {
+                        Some(CmdPoll::Done(code)) => code,
+                        Some(p) => return Ok(p),
+                        None => 0,
+                    };
+                    let Stage::Create(create) = core::mem::replace(&mut self.stage, Stage::Publish(0, None))
+                        else { return Err(INVALID); };
+                    let Some(added) = create.finish() else { return Ok(CmdPoll::Done(self.status)); };
+                    if self.opts.operation == Some(Operation::Create) {
+                        self.data = added;
+                        if self.opts.compression != Compression::Plain { return Err(Code::Unsupported.into()); }
+                    } else {
+                        let old = core::mem::replace(&mut self.data, KBytes::new_in(ctx.live_budget()));
+                        self.stage = Stage::Splice(change::Splice::new(&self.opts, Some(old), added, self.caps)?);
+                    }
+                }
+                Stage::Splice(splice) => {
+                    if !splice.poll(&mut 1)? { continue; }
+                    let Stage::Splice(done) = core::mem::replace(&mut self.stage, Stage::Publish(0, None))
+                        else { return Err(INVALID); };
+                    self.data = done.into_output().ok_or(INVALID)?;
+                }
+                Stage::Publish(pos, access) => {
+                    let end = pos.saturating_add(BYTE_CHUNK).min(self.data.len());
+                    let part = self.data.get(*pos..end).ok_or(INVALID)?;
+                    if self.opts.stdio() {
+                        if *pos == 0 && !ctx.fiber.out_len_ok(self.data.len() as u64) {
+                            return Err(Fail::Output.into());
+                        }
+                        ctx.stdout(part)?;
+                    } else {
+                        if access.is_none() {
+                            let path = self.opts.archive.as_deref().ok_or(INVALID)?;
+                            *access = Some(VfsAccess::write_all(ctx, path, part, *pos != 0, false, None, None)?);
+                        }
+                        // Check the full replacement against volume quota before truncating.
+                        let write = access.as_mut().ok_or(INVALID)?;
+                        if *pos == 0 { ctx.vfs().reserve_write(self.data.len() as u64); }
+                        let reply = write.poll(ctx, outcome.take());
+                        if *pos == 0 { ctx.vfs().reserve_write(u64::MAX); }
+                        match reply? {
+                            VfsPoll::Pending(p) => return Ok(p),
+                            VfsPoll::Ready(r) => {
+                                if !matches!(r?, VfsReply::None) { return Err(INVALID); }
+                            }
+                        }
+                        *access = None;
+                    }
+                    *pos = end;
+                    if end == self.data.len() { return Ok(CmdPoll::Done(self.status)); }
                 }
                 Stage::Lists(lists) => {
                     if let Some(p) = lists.poll(ctx, &mut self.opts, outcome.take())? { return Ok(p); }
