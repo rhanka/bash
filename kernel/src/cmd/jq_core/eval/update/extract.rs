@@ -11,6 +11,7 @@ const FALLBACK: u8 = 5;
 const PRODUCE: u8 = 6;
 const MEMBER: u8 = 7;
 const NEXT: u8 = 8;
+const VISIT: u8 = 9;
 
 impl Eval {
     pub(super) fn queue_branch(&mut self, node: u32, meter: &Meter) -> Result<(), QueryFail> {
@@ -23,11 +24,12 @@ impl Eval {
 
     // A standalone Iterate enumerates the current input, even if its
     // syntax has a base. A pipe changes that input before we get here.
-    fn path_result(&mut self, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+    fn path_result(&mut self, recursive: bool, values: &mut Values, meter: &mut Meter)
+        -> Result<(), QueryFail> {
         match self.current.phase {
-            PRODUCE => {
+            PRODUCE | VISIT => {
                 let pos = self.current.start;
-                if pos >= 0.0 {
+                if self.current.phase == PRODUCE && pos >= 0.0 {
                     let item = match self.current.cur {
                         Value::Array(id) if pos < values.array(id).len() as f64 =>
                             Some((Value::Num(pos), pos + 1.0)),
@@ -36,11 +38,25 @@ impl Eval {
                         _ => None,
                     };
                     let Some((key, after)) = item else {
-                        self.phase(NEXT);
+                        // Resume at the next sibling after a subtree, one level per poll.
+                        if let Some(parent) = self.current.path.pop() {
+                            self.current.cur = parent.source;
+                            self.current.start = parent.pos as f64;
+                        } else {
+                            self.phase(NEXT);
+                        }
                         return Ok(());
                     };
-                    self.current.start = after;
                     self.selector(Some(key), NONE, meter)?;
+                    if recursive {
+                        let edge = self.current.path.as_mut_slice().last_mut().ok_or(Overflow)?;
+                        edge.source = self.current.cur;
+                        edge.pos = after as u64;
+                        self.current.cur = get(values, edge.source, key);
+                        self.current.start = 0.0;
+                    } else {
+                        self.current.start = after;
+                    }
                 }
                 self.check_slot(self.current.acc.len(), meter)?;
                 self.acc(Value::Array(values.try_array()?))?;
@@ -49,7 +65,14 @@ impl Eval {
             }
             MEMBER => {
                 let i = self.current.i;
-                let key = self.get(0, i).or_else(|| self.current.path.pop().and_then(|s| s.key));
+                // Descent keeps its edges in root-first order across results.
+                let key = self.get(0, i).or_else(|| {
+                    if recursive {
+                        self.current.path.as_slice().get(i.checked_sub(self.len(0))?)?.key
+                    } else {
+                        self.current.path.pop()?.key
+                    }
+                });
                 if let Some(key) = key {
                     let Some(&Value::Array(id)) = self.current.acc.as_slice().last() else {
                         return Err(Overflow.into());
@@ -100,6 +123,10 @@ impl Eval {
                     Some(Node::Pipe { left, .. }) => {
                         self.current.j = left as usize;
                         self.phase(PREFIX);
+                    }
+                    Some(Node::Recurse) => {
+                        self.current.start = 0.0;
+                        self.phase(VISIT);
                     }
                     Some(Node::Iterate { .. }) => {
                         self.current.start = 0.0;
@@ -159,7 +186,7 @@ impl Eval {
                 self.phase(if self.last_len() == 0 { NEXT } else { PRODUCE });
                 self.cut(1);
             }
-            _ => return self.path_result(values, meter),
+            _ => return self.path_result(matches!(node(self.current.mark), Some(Node::Recurse)), values, meter),
         }
         Ok(())
     }
