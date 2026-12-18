@@ -87,6 +87,21 @@ fn evaluate(run: &mut Run, doc: &mut Doc<'_>, ctx: &CmdCtx<'_>) -> Result<Option
     }))
 }
 
+// YAML collects documents in its reader. Other formats supply one root, even
+// when that root is already an array. -n bypasses the document stream.
+fn single(value: Value, doc: &mut Doc<'_>) -> Result<Phase, QueryFail> {
+    if !doc.options.flags.slurp || doc.options.flags.null_input {
+        return Ok(Phase::Compile(value));
+    }
+    doc.meter.depth(1)?;
+    let id = doc.values.try_array()?;
+    if doc.options.input != Format::Yaml {
+        doc.meter.member(true, 0)?;
+        doc.values.try_push(id, value)?;
+    }
+    Ok(Phase::Compile(Value::Array(id)))
+}
+
 impl Job {
     #[inline(never)]
     fn step(&mut self, ctx: &mut CmdCtx<'_>, reply: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, QueryFail> {
@@ -120,7 +135,7 @@ impl Job {
             Phase::Acquire => {
                 if let Some(p) = acquire(&mut self.input, ctx, reply, &mut doc)? { return Ok(Some(p)); }
                 match (self.input.document(), options.input) {
-                    (None, _) => Phase::Compile(Value::Null),
+                    (None, _) => single(Value::Null, &mut doc)?,
                     (_, Format::Yaml) => Phase::DecodeYaml(YamlReader::new(&doc, caps)),
                     (_, Format::Json) => Phase::DecodeJson(JsonReader::default()),
                     _ => return Err(doc.unsupported()),
@@ -134,7 +149,7 @@ impl Job {
             Phase::DecodeJson(reader) => {
                 let input = self.input.document().ok_or(Fail::Input)?;
                 let Some(v) = json(reader, input, &mut doc, ctx)? else { return Ok(Some(CmdPoll::Yield)) };
-                Phase::Compile(v)
+                single(v, &mut doc)?
             }
             Phase::Compile(root) => {
                 doc.meter.string(options.filter.len() as u64)?;
