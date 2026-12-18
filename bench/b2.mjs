@@ -1,10 +1,11 @@
 // SZ-BC2 §4.2. Import the fixture in the child to keep the 329 kB input out of argv.
-import { B1_METRICS, measureBatch, runB1Probes, sampleWarm } from "./b1.mjs";
+import { B1_METRICS, DATA_FS, measureBatch, runB1Probes, sampleWarm } from "./b1.mjs";
 import { M4 } from "./m4.mjs";
 import { decideSpeed } from "./speed-gate.mjs";
-import { METRICS, OPEN_BREACH_CEILING, RECORDED, assertOracle, WARMUP_CALLS, WARM_CALLS, WARM_MS } from "./workloads.mjs";
+import { METRICS, OPEN_BREACH_CEILING, RECORDED, assertOracle, WARMUP_CALLS } from "./workloads.mjs";
 
-export function m4Program(url, id) {
+export function m4Program(url, id, role) {
+  const { count, windowMs, slowCount, slowWindowMs } = DATA_FS;
   if (!Object.hasOwn(M4, id)) throw new Error("unknown M4 workload");
   return [
     `const { Bash } = await import(${url});`,
@@ -12,7 +13,7 @@ export function m4Program(url, id) {
     `const { bash, script, stdout } = await prepareM4(Bash, "${id}");`,
     assertOracle.toString(),
     `const check = r => assertOracle(r, {stdout, stderr: "", exitCode: 0}, "${id}");`,
-    `await (${sampleWarm})(bash, script, check, "${id}", ${WARMUP_CALLS}, ${WARM_CALLS}, ${WARM_MS});`,
+    `await (${sampleWarm})(bash, script, check, "${id}", ${WARMUP_CALLS}, ${count}, ${windowMs}, ${slowCount}, ${role === "ref" ? slowWindowMs : 0});`,
   ].join("\n");
 }
 
@@ -20,7 +21,7 @@ export function measureAdditional(entries, run, prRoot) {
   const urls = Object.fromEntries(entries);
   const { rows, rssSeeds } = runB1Probes({ oursUrl: urls.ours, baseUrl: urls.base, refUrl: urls.ref, run, prRoot });
   for (const id of Object.keys(M4)) {
-    rows[id] = measureBatch(entries, id, url => m4Program(url, id), run, prRoot);
+    rows[id] = measureBatch(entries, id, (url, role) => m4Program(url, id, role), run, prRoot);
   }
   return { rows, rssSeeds };
 }

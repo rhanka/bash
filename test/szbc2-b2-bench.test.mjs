@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { repoRoot, scratch } from "./helpers.mjs";
 import { loadJudges, measureRequired, probeEngine, renderMarkdown, verifyEngines } from "../bench/run.mjs";
 import { ADDITIONAL, CAPS, REQUIRED, baselineProposal, judgeRequired, m4Program, measureAdditional, runAttempts } from "../bench/b2.mjs";
+import { measureBatch } from "../bench/b1.mjs";
 import { Bash } from "../dist/js/index.js";
 import { fixture10k, M4, prepareM4 } from "../bench/m4.mjs";
 
@@ -57,6 +58,33 @@ test("B2 rotates every M4 row across three processes per engine and keeps B1 row
   assert.deepEqual(Object.keys(rows), Object.keys(ADDITIONAL));
   for (const id of Object.keys(M4)) assert.deepEqual(rows[id], { ours: 1, base: 2, baseP95: 2, ref: 10, ratio: 0.1 });
   assert.equal(rssSeeds.length, 3);
+});
+
+test("M4 accepts only L12 batches and the slow reference exception", () => {
+  const entries = [["ours", "ours"], ["base", "base"], ["ref", "ref"]];
+  function measure(name, count, elapsed) {
+    return measureBatch(entries, "M4_sort", url => url, role => JSON.stringify(
+      role === name ? { samples: Array(count).fill(1), elapsed } : { samples: Array(30).fill(1), elapsed: 1500 }
+    ), repoRoot);
+  }
+  assert.doesNotThrow(() => measure("ref", 10, 4000));
+  assert.throws(() => measure("ref", 10, 3999), /invalid M4_sort batch/);
+  assert.throws(() => measure("ref", 9, 4000), /invalid M4_sort batch/);
+  assert.throws(() => measure("base", 10, 4000), /invalid M4_sort batch/);
+  assert.throws(() => measure("ours", 30, 1499), /invalid M4_sort batch/);
+});
+
+test("M4 weights all three seed distributions equally", () => {
+  const entries = [["ours", "ours"], ["base", "base"], ["ref", "ref"]];
+  let baseBatches = 0;
+  const row = measureBatch(entries, "M4_sort", url => url, role => {
+    const samples = role === "base"
+      ? [[...Array(95).fill(1), ...Array(5).fill(100)], [...Array(28).fill(2), 9, 9], Array(30).fill(3)][baseBatches++]
+      : Array(30).fill(1);
+    return JSON.stringify({ samples, elapsed: 1500 });
+  });
+  assert.equal(row.base, 2);
+  assert.equal(row.baseP95, 3);
 });
 
 test("the default engine drives a real Fiber even when a stub could echo the same text", async () => {

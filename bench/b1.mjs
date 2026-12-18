@@ -20,7 +20,16 @@ async function sampleLoop(Bash, script, form, warmup, count, windowMs) {
   await sampleWarm(bash, script, check, form, warmup, count, windowMs);
 }
 
-export async function sampleWarm(bash, script, check, form, warmup, count, windowMs) {
+export const DATA_FS = Object.freeze({ count: 30, windowMs: 1500, slowCount: 10, slowWindowMs: 4000 });
+
+export async function sampleWarm(bash, script, check, form, warmup, count, windowMs, slowCount, slowWindowMs = 0) {
+  if (slowCount !== undefined) {
+    const before = performance.now();
+    const result = await bash.exec(script);
+    if (performance.now() - before > 50) warmup = 5;
+    check(result);
+    warmup--;
+  }
   for (let i = 0; i < warmup; i++) check(await bash.exec(script));
   if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }
   const samples = [];
@@ -32,6 +41,8 @@ export async function sampleWarm(bash, script, check, form, warmup, count, windo
     check(result);
     if (!Number.isFinite(ms) || ms <= 0) throw new Error(form + " invalid duration");
     samples.push(ms);
+    const elapsed = performance.now() - start;
+    if (slowWindowMs && samples.length >= slowCount && elapsed >= slowWindowMs) break;
   } while (samples.length < count || performance.now() - start < windowMs);
   console.log(JSON.stringify({ samples, elapsed: performance.now() - start }));
 }
@@ -122,18 +133,31 @@ function row({ ours, base, ref }, label = "B1") {
 }
 
 export function measureBatch(entries, id, program, run, workspace) {
+  const dataFs = id.startsWith("M4_");
   const pooled = Object.fromEntries(entries.map(([name]) => [name, []]));
+  const baseP95s = [];
   for (let round = 0; round < entries.length; round++) {
     for (const [name, url] of entries.slice(round).concat(entries.slice(0, round))) {
-      const batch = JSON.parse(run(program(url), ["--expose-gc"], workspace));
-      if (!Array.isArray(batch?.samples) || batch.samples.length < WARM_CALLS ||
-          !Number.isFinite(batch.elapsed) || batch.elapsed < WARM_MS || !batch.samples.every(positive)) {
+      const batch = JSON.parse(run(program(url, name), ["--expose-gc"], workspace));
+      const minCount = dataFs ? DATA_FS.count : WARM_CALLS;
+      const minMs = dataFs ? DATA_FS.windowMs : WARM_MS;
+      const count = batch?.samples?.length;
+      const slow = dataFs && name === "ref" && count >= DATA_FS.slowCount && batch.elapsed >= DATA_FS.slowWindowMs;
+      if (!Array.isArray(batch?.samples) || !Number.isFinite(batch.elapsed) ||
+          (!slow && (count < minCount || batch.elapsed < minMs)) || !batch.samples.every(positive)) {
         throw new Error(`invalid ${id} batch for ${name} in round ${round + 1}`);
       }
-      for (const ms of batch.samples) pooled[name].push(ms);
+      if (dataFs) {
+        pooled[name].push(median(batch.samples));
+        if (name === "base") baseP95s.push(p95(batch.samples));
+      } else {
+        for (const ms of batch.samples) pooled[name].push(ms);
+      }
     }
   }
-  return row(pooled, id.startsWith("M4_") ? id : "B1");
+  const result = row(pooled, dataFs ? id : "B1");
+  if (dataFs) result.baseP95 = median(baseP95s);
+  return result;
 }
 
 // Invalid probes throw before any partial rows can be reported.
