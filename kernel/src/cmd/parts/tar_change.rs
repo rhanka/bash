@@ -422,4 +422,94 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn exact_and_over_limits() -> Check {
+        let b = budget()?;
+        let r = options(&b, b"-rf", b"t")?;
+        let exact = Limits { archive: 3072, entry: 2, entries: 2 };
+        for (caps, error) in [
+            (exact, None),
+            (Limits { archive: 3071, ..exact }, Some(SIZE)),
+            (Limits { entry: 1, ..exact }, Some(tar_list::Error::Header(wire::Error::EntryLimit).into())),
+            (Limits { entries: 1, ..exact }, Some(tar_list::Error::Entries.into())),
+        ] {
+            let old = archive(&b, &[(b"x", b"\0\xff")])?;
+            let added = archive(&b, &[(b"x", b"!")])?;
+            let state = Splice::new(&r, Some(old), added, caps).map_err(|_| "open")?;
+            match (run(state), error) {
+                (Ok(a), None) if observe(&a, true)?.as_slice() == b"\0\xff!" => {}
+                (Err(got), Some(want)) if got == want => {}
+                _ => return Err("cap"),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn extensions_count_and_move_with_their_member() -> Check {
+        let b = budget()?;
+        let r = options(&b, b"-rf", b"t")?;
+        let u = options(&b, b"-uf", b"t")?;
+        let long = &[b'n'; 270][..];
+        for (op, count) in [(&r, 5), (&r, 6), (&u, 4)] {
+            let old = archive(&b, &[(b"a", b"1"), (long, b"2"), (b"b", b"3")])?;
+            let added = archive(&b, &[(long, b"4")])?;
+            let caps = Limits { entries: count, ..CAPS };
+            let state = Splice::new(op, Some(old), added, caps).map_err(|_| "open")?;
+            let result = run(state);
+            if count == 5 {
+                if result.err() != Some(tar_list::Error::Entries.into()) { return Err("pax count"); }
+                continue;
+            }
+            let want = if count == 4 {
+                archive(&b, &[(b"a", b"1"), (b"b", b"3"), (long, b"4")])?
+            } else {
+                archive(&b, &[(b"a", b"1"), (long, b"2"), (b"b", b"3"), (long, b"4")])?
+            };
+            if result.ok() != Some(want) { return Err("pax splice"); }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn truncation_corruption_and_empty_inputs() -> Check {
+        let b = budget()?;
+        let r = options(&b, b"-rf", b"t")?;
+        let x = archive(&b, &[(b"x", b"X")])?;
+        let empty = || archive(&b, &[]);
+        for n in 0..x.len() {
+            let short = bytes_in(&x[..n], &b).map_err(|_| "short")?;
+            let state = Splice::new(&r, Some(short), empty()?, CAPS).map_err(|_| "open")?;
+            if run(state).is_ok() { return Err("truncation"); }
+        }
+        let mut bad = archive(&b, &[(b"x", b"X")])?;
+        *bad.first_mut().ok_or("header")? ^= 1;
+        let state = Splice::new(&r, Some(empty()?), bad, CAPS).map_err(|_| "open")?;
+        if run(state).err() != Some(INVALID) { return Err("checksum"); }
+        let state = Splice::new(&r, Some(empty()?), empty()?, CAPS).map_err(|_| "open")?;
+        if run(state).ok() != Some(empty()?) { return Err("empty"); }
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_and_memory_refusal_never_publish() -> Check {
+        let b = budget()?;
+        let u = options(&b, b"-uf", b"t")?;
+        let before = b.used();
+        for stop in [0, 1, 4, 6, 9] {
+            let old = archive(&b, &[(b"a", b"A")])?;
+            let new = archive(&b, &[(b"x", b"X")])?;
+            let mut state = Splice::new(&u, Some(old), new, CAPS).map_err(|_| "open")?;
+            if stop == 0 {
+                b.set_cap(b.used());
+                if !matches!(state.poll(&mut 64), Err(Error::Archive(tar_list::Error::Header(
+                    wire::Error::Memory(MemError::Limit(_)),
+                )))) { return Err("budget"); }
+                b.set_cap(1 << 20);
+            } else if state.poll(&mut { stop }) != Ok(false) { return Err("yield"); }
+            if state.into_output().is_some() || b.used() != before { return Err("cancellation"); }
+        }
+        Ok(())
+    }
 }
