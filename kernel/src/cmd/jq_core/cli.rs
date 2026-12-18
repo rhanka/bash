@@ -18,6 +18,8 @@ enum Phase { Scan, Acquire, Copy, Decode, Compile, Environment, Evaluate, Render
 
 struct Job {
     phase: Phase,
+    after: Phase,
+    units: u64,
     argv: KVec<KBytes>,
     filter: Option<usize>,
     positionals: Option<bool>,
@@ -61,7 +63,7 @@ pub(super) fn start(ctx: &mut CmdCtx<'_>, argv: KVec<KBytes>) -> Result<CmdPoll,
     let mut values = Values::new_in(b);
     let style = Style::default();
     let frame = Job {
-        phase: Phase::Scan, argv, filter: None, positionals: None, bundle: 0, style,
+        phase: Phase::Scan, after: Phase::Flush, units: 0, argv, filter: None, positionals: None, bundle: 0, style,
         null: false, raw: false, slurp: false, exit: false, truthy: false,
         named: values.try_object()?, positional: values.try_array()?,
         bindings: KVec::new_in(b), files: KVec::new_in(b), binding: true, index: 0,
@@ -299,6 +301,105 @@ impl Job {
         self.scan = utf8::Utf8Scan::new();
         self.offset = 0;
         self.phase = Phase::Copy;
+        Ok(None)
+    }
+}
+
+impl Job {
+    fn begin(&mut self, item: Value, after: Phase) {
+        if let Some(p) = &self.program {
+            self.after = after;
+            self.phase = Phase::Evaluate;
+            self.eval.begin(p.root, item);
+        }
+    }
+
+    #[inline(never)]
+    fn decode(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
+        let Some(r) = &mut self.reader else { return self.raw_step(ctx); };
+        match r.next(&mut self.values, &mut self.meter) {
+            Ok(Next::Item(v)) => match self.array {
+                Some(id) => append(&mut self.values, &mut self.meter, id, v)?,
+                None => self.begin(v, Phase::Decode),
+            },
+            Ok(Next::End) => {
+                let value = if self.binding { self.array.take().map(Value::Array) } else { None };
+                return self.end_source(value);
+            }
+            Err(e @ QueryFail::Fail(_)) => return Err(e),
+            Err(_) if self.binding => return invalid_json(ctx, b"--slurpfile"),
+            Err(e) => return Err(e),
+        }
+        Ok(None)
+    }
+
+    // Validate each source independently, then retain just the unfinished line across files.
+    fn raw_step(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
+        let data = match self.sources.get(self.index) {
+            Some(Some(bytes)) => bytes, _ => ctx.stdin(),
+        };
+        let mut chunk = [0; BYTE_CHUNK];
+        let n = data.read_at(self.offset, &mut chunk);
+        let valid = self.scan.finish(data.len()).0;
+        let mut complete = false;
+        for &byte in chunk.get(..n).unwrap_or_default() {
+            self.offset += 1;
+            if !self.binding && !self.slurp && byte == b'\n' {
+                complete = true;
+                break;
+            }
+            if !valid || byte & 0xc0 != 0x80 {
+                self.units += if valid && byte >= 0xf0 { 2 } else { 1 };
+                self.meter.string(self.units)?;
+            }
+            if valid || byte < 128 {
+                self.line.try_push(byte)?;
+            } else {
+                self.line.try_extend_from_slice(&[0xc0 | (byte >> 6), 0x80 | (byte & 63)])?;
+            }
+        }
+        if complete || (self.binding && n == 0) {
+            let value = Value::Text(self.values.try_text(&self.line, self.units as u32)?);
+            self.line.clear();
+            self.units = 0;
+            if self.binding { return self.end_source(Some(value)); }
+            self.begin(value, Phase::Decode);
+        } else if n == 0 {
+            return self.end_source(None);
+        }
+        Ok(None)
+    }
+
+    fn evaluate(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
+        let Some(program) = &self.program else { return Err(MemError::Overflow.into()); };
+        let mut work = 0;
+        let poll = self.eval.poll(program, &mut self.values, &mut self.meter, &mut || {
+            if ctx.should_yield() { return true; }
+            work += 1;
+            false
+        });
+        ctx.charge_work(work)?;
+        let Some(results) = poll? else { return Ok(Some(CmdPoll::Yield)); };
+        self.count = self.count.saturating_add(results.len() as u64);
+        let max = Caps::of_limits(ctx.limits()).elements;
+        if self.count > max {
+            return Err(support::limit(ctx, "jq", "query result element", max, false, "maxQueryElements").into());
+        }
+        self.results = results;
+        self.result = 0;
+        self.phase = Phase::Render;
+        Ok(None)
+    }
+
+    fn render(&mut self) -> Step {
+        let Some(&item) = self.results.get(self.result) else {
+            self.phase = self.after;
+            return Ok(None);
+        };
+        if let Next::End = self.writer.poll(item, &self.values, &mut self.meter, &mut self.output)? {
+            self.truthy |= !matches!(item, Value::Missing | Value::Bool(false) | Value::Null);
+            self.result += 1;
+        }
         Ok(None)
     }
 }
