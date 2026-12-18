@@ -1,44 +1,34 @@
-# Fix PR 309 size rules and cold startup
+# SZ-BC2 B0 — Freeze the command parity baseline
 
 ## Objective
-Keep the integrated curl, tar, jq and yq behavior while bringing the named core
-under the existing R6 and R10 ceilings and reducing cold shell startup time.
+Pin the first 82-command release with opt-in curl on main after #309.
+Measure the browser graph and retire verified unused gzip allowances.
 
 ## Scope / Guardrails
-- Work in the local clone under `tmp/fix-309` on `integ/parity-82`.
-- Use the shared release targets, one compilation at a time.
-- Preserve the shell API, capability checks and recorded command behavior.
-- Stage files selectively and use the commit hook. Keep commits within 150 changed lines.
+- Work on `feat/szbc2-b0` in `tmp/szbc2-b0` with commits in its local clone.
+- Use shared release targets and the existing size judge. Preserve both raise arrays.
+- Limit each commit to 150 changed lines and the branch diff to 450.
+- Use selective staging and the commit hook. All text is in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**
   - `BRANCH.md`
-  - `kernel/src/**` for code size, cleanup and startup
-  - `host/core/**`, `host/node/**`, `host/index.js` for cold startup
-  - `test/*.test.mjs`, `test/parity/fix-309.test.mjs`, `test/cases/fix-309/**`
+  - `spec/lots/SZ-BC2-B0.md`
+  - `size-budget.json` for measured leaf caps and derived sums
 - **Forbidden Paths (must not change in this branch)**
-  - `size-budget.json`, `.track/**`, `bench/**`, `tools/size-gate.mjs`
+  - `kernel/**`, `host/**`, `packages/**`, `test/**`, `tools/**`, `bench/**`, `.track/**`
   - `Makefile`, `package.json`, `LICENSE`, `.github/workflows/**`, `.githooks/**`
   - `docker-compose*.yml`, `Dockerfile*`
 - **Conditional Paths (allowed only with explicit exception)**
-  - `tools/bundle.mjs` if the Node entry requires a packaging change
+  - All other tracked paths
 - **Exception process**
-  - Declare BR309-EXn in the feedback loop with reason, impact and rollback before expanding scope.
+  - Record BR312-EXn with reason, impact and rollback in the feedback loop first.
 
 ## Feedback Loop
 No exceptions declared.
 
-The incoming PR also failed both executable help checks. The registry count
-dropped when curl lacked its network grant. An explicit command filter now
-controls the listing independently of capability checks.
-
-The base size gate passes with R1 at 49, R4 at 3,593, R6 at 20 and R10 at 262.
-The shipped core fell from 916,561 to 877,160 bytes with gzip level 9.
-The local M1 median fell from 19.217 ms to 18.435 ms, or 0.160 times the
-reference median. The hosted run remains to be confirmed.
-
 ## Plan / Todo (lot-based)
-- [x] Lot 0 — Measure the original PR and identify oversized bodies and drop glue.
-- [x] Lot 1 — Share cleanup paths and split large functions without changing behavior.
-- [x] Lot 2 — Reduce cold startup and compare the M1 workload.
-- [x] Lot 3 — Verify both kernel test configurations, release build, size rules and Node suites.
+1. Verify the registry, reference fixtures, divergence ids and tool pins.
+2. Measure the browser graph, named bodies and optimized module inventory.
+3. Freeze the decision ledger, lower verified slack and check parent sums.
+4. Repeat the release build, compare shipped bytes and run size and parity checks.
