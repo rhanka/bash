@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { M3B, m3bProgram } from "./b1.mjs";
+import { M3B, m3bProgram, EMPTY_RSS_PROGRAM, m5Program, measureRss } from "./b1.mjs";
 
 function engine(code) {
   const source = `export class Bash { async exec(script) { ${code} } }`;
@@ -61,4 +61,57 @@ test("M3b rejects missing results, wrong streams, status, counter and a stopped 
   child(m3bProgram(engine(`return {...${success}, env:{}}`), "W"), /did not finish/);
   const program = m3bProgram(engine(`return ${success}`), "W");
   child("globalThis.performance = { now: () => 1 };\n" + program, /invalid duration/);
+});
+
+test("M5 measures an empty ESM process and a single checked first exec", () => {
+  assert.doesNotMatch(EMPTY_RSS_PROGRAM, /import|Bash|exec\(/);
+  const control = child(EMPTY_RSS_PROGRAM);
+  assert.equal(control.kind, "empty");
+  assert.ok(Number.isSafeInteger(control.rss) && control.rss > 0);
+  const url = engine(`
+    if (this.called || script !== "echo hi") throw Error("unexpected exec");
+    this.called = true;
+    process.memoryUsage = () => ({ rss: 123456 });
+    return { stdout: "hi\\n", stderr: "", exitCode: 0 };`);
+  assert.deepEqual(child(m5Program(url)), { kind: "full", rss: 123456 });
+  for (const bad of ['stdout:""', 'stderr:"oops"', "exitCode:1"]) {
+    const wrong = engine(`return {stdout:"hi\\n", stderr:"", exitCode:0, ${bad}}`);
+    child(m5Program(wrong), /oracle mismatch/);
+  }
+});
+
+const entries = ["ours", "base", "ref"].map(name => [name, JSON.stringify(name)]);
+const label = program => program === EMPTY_RSS_PROGRAM ? "empty" : /import\("([^"]+)"\)/.exec(program)[1];
+
+test("M5 shuffles 30 fresh controls and each engine per seed, subtracting medians in bytes", () => {
+  const order = [];
+  const seeds = measureRss(entries, (program, flags, cwd) => {
+    assert.deepEqual(flags, []);
+    assert.equal(cwd, "workspace");
+    const name = label(program);
+    const round = Math.floor(order.length / 4);
+    order.push(name);
+    // Median full 150 minus median empty 50 is 100. Median paired delta is 60.
+    const empty = name === "empty";
+    const rss = (empty ? [10, 50, 100] : [70, 150, 160])[round % 3]
+      + (empty ? 0 : { ours: 0, base: 10, ref: 1000 }[name] + Math.floor(round / 30));
+    return JSON.stringify({ kind: empty ? "empty" : "full", rss });
+  }, "workspace");
+  assert.equal(order.length, 360);
+  const rounds = Array.from({ length: 90 }, (_, i) => order.slice(4 * i, 4 * i + 4));
+  assert.ok(new Set(rounds.map(r => r.join())).size > 1);
+  for (const round of rounds) assert.deepEqual(round.sort(), ["base", "empty", "ours", "ref"]);
+  assert.equal(new Set(seeds.map(s => s.seed)).size, 3);
+  assert.deepEqual(seeds.map(s => s.delta.ours), [100, 101, 102]);
+  assert.deepEqual(seeds[0].delta, { ours: 100, base: 110, ref: 1100 });
+});
+
+test("M5 rejects missing, swapped or invalid controls and non-positive deltas", () => {
+  for (const bad of [undefined, null, 0, -1, 0.5, "100", 1e20, 200, 201, "swap"]) {
+    const run = program => JSON.stringify(program === EMPTY_RSS_PROGRAM
+      ? { kind: bad === "swap" ? "full" : "empty", rss: bad === "swap" ? 100 : bad }
+      : { kind: "full", rss: 200 });
+    assert.throws(() => measureRss(entries, run), /M5 (invalid empty RSS|non-positive .* RSS delta)/);
+  }
+  assert.throws(() => measureRss(entries, () => '{"kind":"empty","rss":1}'), /invalid .* RSS/);
 });
