@@ -858,6 +858,7 @@ impl<'a> Parser<'a> {
 
     /// Closes the innermost group: its level folds its operators first, then the frame hands the level
     /// it interrupted back, with the operand stack it had.
+    #[inline(never)]
     fn pop(&mut self, values: &Values, cur: u32) -> Result<(Frame, u32), QueryFail> {
         let Some(frame) = self.frames.pop() else { return Err(self.error(self.cur, values)) };
         let cur = self.reduce(0, cur)?;
@@ -868,6 +869,7 @@ impl<'a> Parser<'a> {
 
     /// Folds the pending operators of the level down to `min`, rightmost pair first (§5.3), so
     /// `1 + 2 * 3` multiplies before it adds and `1 - 2 - 3` subtracts from the left.
+    #[inline(never)]
     fn reduce(&mut self, min: u8, mut cur: u32) -> Result<u32, QueryFail> {
         while self.ops.len() > self.floor {
             let Some(pending) = self.ops.as_slice().last().copied() else { break };
@@ -881,6 +883,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The operator a token spells after a complete term: `-` subtracts there, it does not negate.
+    #[inline(never)]
     fn op_of(kind: Tok) -> Option<Op> {
         match kind {
             Tok::Plus => Some(Op::Add),
@@ -959,6 +962,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the innermost frame is an object entry that still wants its key (§5.4).
+    #[inline(never)]
     fn key_state(&self) -> bool {
         self.top().is_some_and(|f| f.open == Tok::Brace && !f.colon)
     }
@@ -972,6 +976,7 @@ impl<'a> Parser<'a> {
 
     /// The entries of one builder as a contiguous block in source order (§5.4): the frame links them
     /// backwards, so the block the node names is appended and reversed here.
+    #[inline(never)]
     fn block(&mut self, last: u32) -> Result<(u32, u32), QueryFail> {
         let first = u32::try_from(self.entries.len()).unwrap_or(NONE);
         let mut at = last;
@@ -1457,6 +1462,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
+    #[inline(never)]
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
         should_yield: &mut dyn FnMut() -> bool) -> Result<Option<Program>, QueryFail> {
         if self.paused.is_none() && should_yield() { return Ok(None) }
