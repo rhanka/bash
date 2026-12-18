@@ -422,7 +422,11 @@ export function createFacade(loader, { browser = false } = {}, network) {
       // Shells on a volume are locked, waited for and rebound together when it is compacted (spec 5.6.3).
       if (branded) (fsState(branded).shells ??= new Set()).add(new WeakRef(B));
       if (hasFiles && !branded && userFs === null) addFiles(rootFs, v.files, B.initialCwd);
-      seedHostLayout(userFs, defaultLayout, B.initialCwd, v.processInfo, [...B.commandNames, ...customs.map((c) => c.name)]);
+      // Skip the registry copy on default shells. A supplied custom command
+      // may have an observable name getter, so keep its reads in order.
+      if (userFs !== null || v.customCommands !== undefined) {
+        seedHostLayout(userFs, defaultLayout, B.initialCwd, v.processInfo, [...B.commandNames, ...customs.map((c) => c.name)]);
+      }
       // A host mount at `/` shadows the kernel volume: `v.files` belong
       // in the host `fs`, never in the shadowed `rootFs`.
       B.seeded = hasFiles && userFs !== null ? seedUserFiles(userFs, v.files, B.initialCwd) : null;
