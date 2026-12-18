@@ -4,10 +4,68 @@ use super::y_flow::{Flow, Problem};
 use super::y_format::Doc;
 use crate::cmd::jq_core::{ArrayId, Caps, ObjectId, QueryFail, TextId, Value};
 use crate::fiber::BYTE_CHUNK;
-use crate::mem::{KMap, KVec, MemError};
+use crate::mem::{KBytes, KMap, KVec, MemError};
 use crate::num::next_utf8_recovery;
 
 type Read<T> = Result<T, QueryFail>;
+
+// The JSON property name of an explicit flow key uses spaced YAML
+// delimiters. Retain the original scalar quoting inside the collection.
+struct KeyText {
+    at: usize,
+    bytes: KBytes,
+    units: u64,
+    quote: u8,
+    escape: bool,
+    space: bool,
+    comment: bool,
+}
+
+impl KeyText {
+    fn new(at: usize, doc: &Doc<'_>) -> Self {
+        Self { at, bytes: KBytes::new_in(doc.values.budget()), units: 0,
+            quote: 0, escape: false, space: false, comment: false }
+    }
+
+    fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>) -> Read<Option<TextId>> {
+        let end = self.at.saturating_add(BYTE_CHUNK);
+        while self.at < end {
+            let rest = input.get(self.at..).ok_or(MemError::Overflow)?;
+            let Some(&b) = rest.first() else {
+                doc.meter.charge(self.bytes.len() as u64 * 2)?;
+                let units = u32::try_from(self.units).map_err(|_| MemError::Overflow)?;
+                return Ok(Some(doc.values.try_text(&self.bytes, units)?));
+            };
+            let (cp, n) = next_utf8_recovery(rest);
+            self.at += n;
+            let mut pad = false;
+            if self.quote != 0 {
+                if self.escape { self.escape = false; }
+                else if b == self.quote { self.quote = 0; }
+                else if self.quote == b'"' && b == b'\\' { self.escape = true; }
+            } else {
+                if matches!(b, b'\n' | b'\r') { self.comment = false; }
+                if b == b'#' && self.space { self.comment = true; }
+                if self.comment { continue; }
+                if b.is_ascii_whitespace() { self.space = true; continue; }
+                let close = matches!(b, b']' | b'}');
+                if close && self.bytes.last() == Some(&b',') {
+                    self.bytes.pop();
+                    self.units = self.units.saturating_sub(1);
+                }
+                let open = matches!(self.bytes.last(), Some(b'[' | b'{'));
+                pad = if close { !open } else { b != b',' && self.space };
+                self.space = matches!(b, b'[' | b'{' | b',');
+                if matches!(b, b'\'' | b'"') { self.quote = b; }
+            }
+            self.units += 1 + u64::from(cp > 0xffff) + u64::from(pad);
+            doc.meter.string(self.units)?;
+            if pad { self.bytes.try_push(b' ')?; }
+            self.bytes.try_extend_from_slice(rest.get(..n).ok_or(MemError::Overflow)?)?;
+        }
+        Ok(None)
+    }
+}
 
 struct Frame {
     node: Node,
@@ -16,6 +74,7 @@ struct Frame {
     binding: Option<Binding>,
     key: Option<TextId>,
     pending: bool,
+    explicit: bool,
     flow: bool,
 }
 
@@ -36,6 +95,7 @@ enum Phase {
     Tag(bool),
     Delimit,
     Token(Flow, usize),
+    KeyText(KeyText),
     Layout(Node, usize, bool),
     Parsed(Node),
     Error(Problem, usize),
@@ -93,7 +153,7 @@ impl YamlReader {
             else { Value::Object(doc.values.try_object()?) };
         self.frames.try_push(Frame {
             node: Node::new(value), start: self.start, indent: self.start.saturating_sub(self.line),
-            binding: self.binding.take(), key: None, pending: false, flow,
+            binding: self.binding.take(), key: None, pending: false, explicit: false, flow,
         })?;
         Ok(())
     }
@@ -119,6 +179,7 @@ impl YamlReader {
             _ => return Err(MemError::Overflow.into()),
         }
         parent.pending = false;
+        parent.explicit = false;
         Ok(())
     }
 
@@ -154,7 +215,9 @@ impl YamlReader {
     // Consume at most one pending slot or close one frame. Revisit the same
     // source offset on the next tick, including on a many-level dedent.
     fn unwind(&mut self, doc: &mut Doc<'_>) -> Read<()> {
-        if self.frames.last().is_some_and(|f| f.pending) {
+        if self.frames.last().is_some_and(|f| f.explicit && !f.pending) {
+            self.key(Value::Null, false, doc)
+        } else if self.frames.last().is_some_and(|f| f.pending) {
             self.attach(Node::new(Value::Null), doc)
         } else {
             self.close(doc)
@@ -202,13 +265,26 @@ impl YamlReader {
         }
         self.started = true;
         let dash = separated(rest, b"-");
-        if let Some(top) = self.frames.last() {
+        if let Some(top) = self.frames.last_mut() {
+            if top.explicit && !top.pending {
+                if indent > top.indent { return Ok(true); }
+                self.key(Value::Null, false, doc)?;
+                if matches!(self.phase, Phase::Gap(_)) { self.phase = Phase::Gap(Gap::Line); }
+                return Ok(false);
+            }
+            if top.explicit && top.pending && indent == top.indent && separated(rest, b":") {
+                top.explicit = false;
+                self.at += 1;
+                self.phase = Phase::Gap(Gap::Value);
+                return Ok(false);
+            }
             if top.pending {
                 if indent > top.indent || (indent == top.indent && dash && !top.list()) {
                     return Ok(true);
                 }
             } else if indent > top.indent {
-                self.error(if top.list() { b"Sequence item without - indicator" } else { ALIGN }, self.line);
+                let message = if top.list() { b"Sequence item without - indicator".as_slice() } else { ALIGN };
+                self.error(message, self.line);
                 return Ok(false);
             } else if indent == top.indent && top.list() == dash {
                 return Ok(true);
@@ -228,9 +304,7 @@ impl YamlReader {
     }
 
     fn dash(&mut self, doc: &mut Doc<'_>) -> Read<()> {
-        if self.frames.last().is_none_or(|f| f.pending) {
-            self.open(true, false, doc)?;
-        }
+        if self.frames.last().is_none_or(|f| f.pending) { self.open(true, false, doc)?; }
         self.frames.last_mut().ok_or(MemError::Overflow)?.pending = true;
         self.at += 1;
         self.phase = Phase::Gap(Gap::Value);
@@ -326,6 +400,7 @@ impl YamlReader {
         } else {
             frame.key = Some(key);
             frame.pending = true;
+            if colon { frame.explicit = false; }
             self.at += usize::from(colon);
             self.phase = Phase::Gap(Gap::Value);
         }
@@ -341,11 +416,16 @@ impl YamlReader {
         } else { Phase::Parsed(node) };
     }
 
-    fn layout(&mut self, node: Node, mut pos: usize, mut leading: bool, input: &[u8]) -> Read<()> {
+    fn layout(&mut self, node: Node, mut pos: usize, mut leading: bool, input: &[u8], doc: &mut Doc<'_>) -> Read<()> {
         let indent = self.frames.last().ok_or(MemError::Overflow)?.indent;
         for _ in 0..BYTE_CHUNK {
             if pos == self.at {
-                self.phase = Phase::Parsed(node);
+                if self.frames.last().is_some_and(|f| f.explicit && !f.pending) {
+                    if let Some(binding) = self.binding.take() {
+                        self.anchors.finish(binding, node, doc.meter)?;
+                    }
+                    self.phase = Phase::KeyText(KeyText::new(self.start, doc));
+                } else { self.phase = Phase::Parsed(node); }
                 return Ok(());
             }
             match input.get(pos).ok_or(MemError::Overflow)? {
@@ -391,7 +471,7 @@ impl YamlReader {
                 Some(b':') => return self.key(node.value, true, doc),
                 _ => {
                     if let Some(map) = self.frames.last().filter(|f| !f.list() && !f.pending) {
-                        if map.flow { return self.key(node.value, false, doc); }
+                        if map.flow || map.explicit { return self.key(node.value, false, doc); }
                         self.span(IMPLICIT, self.start, input.get(self.start..self.at).unwrap_or_default());
                     } else {
                         self.attach(node, doc)?;
@@ -530,8 +610,17 @@ impl YamlReader {
             return Ok(());
         }
         self.start = self.at;
-        let key = self.frames.last().is_some_and(|f| !f.list() && !f.pending);
+        let key = self.frames.last().is_some_and(|f| !f.list() && !f.pending && !f.explicit);
         match b {
+            Some(b'-' | b'?') if self.frames.last().is_some_and(|f| f.explicit && !f.pending)
+                && (separated(rest, b"-") || separated(rest, b"?")) =>
+                self.error(b"Expected a scalar key", self.at),
+            Some(b'?') if !flow && separated(rest, b"?") => {
+                if !key { self.open(false, false, doc)?; }
+                self.frames.last_mut().ok_or(MemError::Overflow)?.explicit = true;
+                self.at += 1;
+                self.phase = Phase::Gap(Gap::Value);
+            }
             Some(b'-') if !flow && separated(rest, b"-") => self.dash(doc)?,
             Some(b'|' | b'>' | b'[' | b'{') if key =>
                 self.error(b"Expected a scalar key", self.at),
@@ -617,7 +706,10 @@ impl YamlReader {
                     if let Some((at, bytes, units)) = block.poll(input, doc.meter, tick)? {
                         doc.meter.charge(bytes.len() as u64 * 2)?;
                         let id = doc.values.try_text(bytes, units)?;
-                        self.attach(Node::new(Value::Text(id)), doc)?;
+                        if self.frames.last().is_some_and(|f| f.explicit && !f.pending) {
+                            self.key(Value::Text(id), false, doc)?;
+                            if matches!(self.phase, Phase::Error(..)) { continue; }
+                        } else { self.attach(Node::new(Value::Text(id)), doc)?; }
                         self.line = at;
                         self.at = at;
                         self.phase = Phase::Gap(Gap::Line);
@@ -632,9 +724,14 @@ impl YamlReader {
                         self.complete(Node::new(value));
                     }
                 }
+                Phase::KeyText(key) => {
+                    if let Some(id) = key.poll(input.get(..self.at).ok_or(MemError::Overflow)?, doc)? {
+                        self.phase = Phase::Parsed(Node::new(Value::Text(id)));
+                    }
+                }
                 Phase::Layout(node, pos, leading) => {
                     let (node, pos, leading) = (*node, *pos, *leading);
-                    self.layout(node, pos, leading, input)?;
+                    self.layout(node, pos, leading, input, doc)?;
                 }
                 Phase::Parsed(node) => { let node = *node; self.parsed(node, input, doc)?; }
                 Phase::Error(problem, width) => match problem.step(input, doc) {
@@ -765,6 +862,7 @@ mod tests {
     }
     recorded!(block, "l15b1-s3/05-block");
     recorded!(anchors, "l15b1-s3/06-anchors");
+    recorded!(question_keys, "l15b1-s3/question-keys");
     recorded!(multiline_flow, "l15b1-s3/multiline-flow");
     recorded!(layout, "l15b1-s3/layout");
     recorded!(key_links, "l15b1-s3/key-links");
@@ -847,6 +945,7 @@ mod tests {
             if !matches!(reader.poll(&deep, doc, || true), Ok(None)) || reader.at != 0 { return Err("cancel"); }
             if !matches!(reader.poll(&deep, doc, || false), Ok(None)) { return Err("poll bound"); }
             limit(&deep, doc, Caps { depth: 256, ..caps }, "maxQueryDepth")?;
+            limit(b"? [x, y]\n: 1", doc, Caps { string: 7, ..caps }, "maxStringLength")?;
             limit(b"a: abc", doc, Caps { work: 0, ..caps }, "maxWorkUnits")?;
             limit(b"a: |-\n  abc", doc, Caps { string: 2, ..caps }, "maxStringLength")?;
             let src = [b"a: &x ".as_slice(), &vec![b'x'; 8192], b"\nb: *x"].concat();
