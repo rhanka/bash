@@ -724,7 +724,7 @@ impl Eval {
     fn return_stream(&mut self, meter: &Meter) -> Result<(), QueryFail> {
         meter.over(self.last_len() as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
         if let Some(stream) = self.current.lists.pop() { self.current.acc = stream }
-        self.phase(DONE);
+        self.phase(if self.current.lists.len() == 0 { DONE } else { 7 });
         Ok(())
     }
 
@@ -790,7 +790,8 @@ impl Eval {
             4 | 5 => {
                 // Eager evaluation uses caller scope. Retain each complete
                 // stream in this frame for parameter reads on other inputs.
-                meter.over(self.last_len() as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+                self.current.out = self.current.out.saturating_add(self.last_len());
+                meter.over(self.current.out as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
                 if let Some(arg) = prog.entries.as_slice().get(self.current.j) {
                     self.current.j = arg.link as usize;
                     self.phase(4);
@@ -807,7 +808,12 @@ impl Eval {
                     return Err(self.unknown(name, values));
                 }
             }
-            _ => self.return_stream(meter)?,
+            6 => self.return_stream(meter)?,
+            _ => {
+                // Release one argument per turn, including empty streams.
+                self.current.lists.pop();
+                if self.current.lists.len() == 0 { self.phase(DONE) }
+            }
         }
         Ok(())
     }
@@ -817,6 +823,9 @@ impl Eval {
     fn resume_builtin(&mut self, name: TextId, args: super::query::Args, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let input = self.current.input;
+        if self.current.phase == 1 {
+            meter.over(self.last_len() as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+        }
         let first = prog.entries.as_slice().get(args.first as usize).map(|e| e.value);
         match values.text(name) {
             b"empty" => self.phase(DONE),
@@ -1606,6 +1615,13 @@ impl Eval {
     }
 
     fn unwind_one(&mut self, prog: &Program) -> Result<(), QueryFail> {
+        // A failed body can leave many memoized arguments in its call frame.
+        if let Some(frame) = self.stack.as_mut_slice().last_mut() {
+            if frame.lists.len() > 1 && matches!(prog.nodes.as_slice().get(frame.node as usize), Some(Node::Call { .. })) {
+                frame.lists.pop();
+                return Ok(());
+            }
+        }
         let Some((fail, payload, target)) = self.unwind.take() else { return Ok(()) };
         if let Some(mut frame) = self.stack.pop() {
             let node = prog.nodes.as_slice().get(frame.node as usize).copied();

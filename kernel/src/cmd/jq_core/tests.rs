@@ -1218,3 +1218,27 @@ fn recorded_folds() -> T {
     }
     Ok(())
 }
+
+#[test]
+fn call_and_fold_elements() -> T {
+    for filter in [
+        "def f(x): x; try f((1,2)) catch 0",
+        "def f(x;y): x,y; f(1;2)",
+        "try (foreach (1,2) as $x (0; $x)) catch 0",
+        "try (foreach 1 as $x (0; $x; .,2)) catch 0",
+    ] {
+        let run = |cap| query_limited(b"null", filter.as_bytes(), caps(&[("maxQueryElements", cap)]));
+        ok(matches!(run(2), Ok(v) if v == b"1\n2\n"), filter)?;
+        ok(matches!(run(1), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), filter)?;
+    }
+    for (filter, cap) in [
+        ("try select((false,true)) catch 0", 1),
+        ("try error((1,2)) catch 0", 1),
+        ("try (reduce 1 as $x (0; (1,2))) catch 0", 1),
+        ("def f(x;y): 1; try f((1,2);3) catch 0", 2),
+    ] {
+        let over = query_limited(b"null", filter.as_bytes(), caps(&[("maxQueryElements", cap)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), filter)?;
+    }
+    Ok(())
+}
