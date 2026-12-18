@@ -28,6 +28,10 @@ Follow L15a-1 §§4.3, 5.1–2, 6–9 on feat/l15a1-s10.
 The S10 oracle is recorded. Preserve groups 34–41 and replay all jq slices when linked.
 Target R1 ≤ 49, R6 ≤ 21, R10 ≤ 266 and zero new panic sites.
 
+BR15a-EX1 covers `kernel/src/mem/vec.rs`. Reuse the vector destructor and release test
+from main (e394e55b75, 828fd5f5a5) to share release of jq streams and their budgets.
+This affects all vectors on the older PR base. Revert the backport to restore its drop glue.
+
 ## Plan / Todo (lot-based)
 - [ ] Measure main, S9 and the current registration.
 - [ ] Split evaluator and parser families, share diagnostics and release paths.
