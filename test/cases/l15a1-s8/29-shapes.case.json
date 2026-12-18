@@ -1,0 +1,80 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/29-shapes",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(.a,.b) = .c'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(.a) |= .+1'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1:3] += [4]'",
+      "stdin": "[1,2,3,4]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a=.b=.c'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a | .b = 9'",
+      "stdin": "{\"a\":{\"b\":2}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a=5,.b=6'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(.a | .b) = .c'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a? |= .'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(.a) //= 9'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(.a) += {z:9}'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a = false // 9'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a = .b + 1 | .a'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.a=1,.b=2]'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:.a=3,y:.b=4}'",
+      "stdin": "{\"a\":2,\"b\":3,\"c\":4}"
+    }
+  ],
+  "title": "Right association, grouping and unsupported selectors"
+}
