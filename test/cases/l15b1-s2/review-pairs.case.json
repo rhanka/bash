@@ -1,0 +1,274 @@
+{
+  "id": "l15b1-s2/review-pairs",
+  "title": "Single-pair mappings in flow sequences",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{a: [b: c]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b, a: c, 'a': d,]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a:, b: , c, : d, :]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a:[1,2], z:{b: 2}, {k: [s: t]}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b, c: [d: e, f: [g: h]]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: true, b: false, c: null, d: 010, e: !!str 12]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[1.0: x, 0x10: y, True: z, ~: z, .nan: d, .inf: e, !!str 01: x]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[\"a\":1, 'x:y' : 'b:c', 'c':d, 'k':, 'a: b']"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a:b, a :b, https://a:b, a::b, :word, a:b: c, a: b:c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: #x\n b, c: #y\n ,: 2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b\n c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[? a: b, ? c, ? : 2, ?a: 3, ?]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[? a\n b: c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[? 'a':b]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: [c,d], e]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: 'c,d']"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: 😀]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: 'b': c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: : c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b\n c: d]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b\n : d]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: [b]: c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b #foo\n c: d]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "['a'\n : b]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "['a\nb': c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a #note\n : b]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a\r\n: b]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: ? b]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: ?]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b,,]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a:"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{a: b]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[[1] [2]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: [1] {}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: c: d]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{a: b: c: d}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: c\nd: e]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: 'c':d]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: https://a:b]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: {e: 2, t: v}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b:\nc]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{a: b:\nc}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b:\n# x\nc]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b:\n c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b:\nc: d]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b:\n]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a: b: ? c]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[a #hi\n :word]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "['a' #hi\n :word]"
+    }
+  ]
+}

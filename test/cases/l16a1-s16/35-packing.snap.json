@@ -1,0 +1,19 @@
+{
+  "case": "l16a1-s16/35-packing",
+  "caseHash": "1842722c6024e6ae263fafde553fab5c8c0e409f63708ed5f8693d24de7d61c0",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "QlpoOTFBWSZTWQ==\ntest"
+    }
+  ]
+}

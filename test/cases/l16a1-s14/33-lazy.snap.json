@@ -1,0 +1,36 @@
+{
+  "case": "l16a1-s14/33-lazy",
+  "caseHash": "cd2787415fbed18a7c5c9c68a51041dc6398cd4276a580f5e1bc987f8c840214",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAAEA0tMTEyCoUQQIwnIRRZKAgKQCFAGLI4qO6oBFCyg4Bn0oQQArTensOoBAAA=\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAAAA0tMTEyCoUQQmZSUiCKUlAQRSUJWNKph6GkAAK03p7DqAQAA\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAACA0tMTEyCoUQQmZSUiCKUlAQRSUJWNKph6GkAAK03p7DqAQAA\n"
+    }
+  ]
+}

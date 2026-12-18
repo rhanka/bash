@@ -1,0 +1,1 @@
+{"id":"l6b3-s3/90-unalias-flags","title":"90 unalias flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"unalias -a --help | head -c 0"}]}

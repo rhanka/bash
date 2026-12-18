@@ -1,0 +1,110 @@
+{
+  "id": "l9c-s3/26-numbers",
+  "title": "Check count syntax and effective values before overrides",
+  "cwd": "/p",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/p/f": "abcd",
+    "/p/empty": ""
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "split -b9007199254740991 f max"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b 9007199254740992 f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b8796093022207K f k"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b8796093022208K f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b9007199254740991KB f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b7pB f p"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b8P f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -l9007199254740991 f l"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -l9007199254740992 -l2 f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -l 18446744073709551615 f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -l18446744073709551616 f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n 9007199254740992 f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n18446744073709551616x f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n+1 f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -n +1 f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b'1\n' f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b '1\n' f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b'1 B' f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -b1KiB f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -a1000000 miss"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -a1000001 f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -a 1000001 -a2 f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -a18446744073709551615 f bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split f p extra -a999999999"
+    }
+  ]
+}

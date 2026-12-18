@@ -1,0 +1,52 @@
+{
+  "case": "l16a1-s5/96-binary",
+  "caseHash": "390afe48db7f1296955e3cedaf37a93f9a4dcef0e71a2ceda4037feb41938eca",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/f.gz": {
+      "content": {
+        "base64": "H4sIAAAAAAAEAwGAAH//XSLnrHE2+8CFSg/UmV4j6K1yN/zBhksQ1ZpfJOmuczj9wodMEdabYCXqr3Q5/sOITRLXnGEm67B1Ov/EiU4T2J1iJ+yxdvWYgYpPFNmeYyjtsnc8AcaLUBXan2Qp7rN4PQLHjFEW26BlKu+0eT4DyI1SF9yhZivwtXo/BMmOUxg8z3VMgAAAAA=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "151\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "XSLnrHE2+8CFSg/UmV4j6K1yN/zBhksQ1ZpfJOmuczj9wodMEdabYCXqr3Q5/sOITRLXnGEm67B1\nOv/EiU4T2J1iJ+yxdvWYgYpPFNmeYyjtsnc8AcaLUBXan2Qp7rN4PQLHjFEW26BlKu+0eT4DyI1S\nF9yhZivwtXo/BMmOUxg=\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "XSLnrHE2+8CFSg/UmV4j6K1yN/zBhksQ1ZpfJOmuczj9wodMEdabYCXqr3Q5/sOITRLXnGEm67B1\nOv/EiU4T2J1iJ+yxdvWYgYpPFNmeYyjtsnc8AcaLUBXan2Qp7rN4PQLHjFEW26BlKu+0eT4DyI1S\nF9yhZivwtXo/BMmOUxg=\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "XSLnrHE2+8CFSg/UmV4j6K1yN/zBhksQ1ZpfJOmuczj9wodMEdabYCXqr3Q5/sOITRLXnGEm67B1\nOv/EiU4T2J1iJ+yxdvWYgYpPFNmeYyjtsnc8AcaLUBXan2Qp7rN4PQLHjFEW26BlKu+0eT4DyI1S\nF9yhZivwtXo/BMmOUxg=\n"
+    }
+  ]
+}

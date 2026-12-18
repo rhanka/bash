@@ -1,0 +1,36 @@
+{
+  "case": "l16d-s5/10-zip",
+  "caseHash": "d9fa7c0741b2dbcf1312a3a9ea0adc4fc7fc6169bb5cf46edf09a2fed200bfa9",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\n"
+    }
+  ]
+}

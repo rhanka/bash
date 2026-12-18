@@ -1,0 +1,49 @@
+{
+  "id": "l15b1-s2/review-keys",
+  "title": "review keys",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[{1.0: a}, {1e3: b}, {0x10: c}, {True: d}, {~: e}, {.inf: f}, {-0: g}, {null: h}, {FALSE: i}, {-.inf: j}, {.nan: k}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "[{1.0: a, 1: b}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{~: a, null: b}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{true: a, True: b}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{1.0: a, '1.0': b, !!str 012: c, 2001-12-15: d, \"True\": e}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{true: 1, 'true': 2, '1': first, 1: second}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{1: a, '1': b, 0x1: c}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p yaml -o json -c .",
+      "stdin": "{.nan: a, .nan: b}"
+    }
+  ]
+}
