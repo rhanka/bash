@@ -8,8 +8,8 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { repoRoot } from "../tools/lib.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { readJson, repoRoot, sha256File } from "../tools/lib.mjs";
 import * as localGate from "./speed-gate.mjs";
 import * as localWork from "./workloads.mjs";
 import * as localFetch from "./fetch-engines.mjs";
@@ -374,6 +374,53 @@ function buildPlain(workspace = repoRoot) {
   return JSON.stringify(pathToFileURL(entry).href);
 }
 
+// Test the packed default engine outside timed children. An echo-compatible
+// stub must actually drive the kernel's Fiber. No hooks enter the reference.
+export async function probeEngine(Bash, role) {
+  let runs = 0;
+  const bash = role === "ref" ? new Bash() : new Bash({
+    [Symbol.for("@sentropic/bash.internal")]: {
+      onEngine({ Fiber }) {
+        const run = Fiber.prototype.run;
+        Fiber.prototype.run = function (...args) {
+          runs++;
+          return run.apply(this, args);
+        };
+      },
+    },
+  });
+  const result = await bash.exec("echo hi");
+  if (result?.stdout !== "hi\n" || result.stderr !== "" || result.exitCode !== 0) throw new Error(role + " oracle mismatch");
+  if (role !== "ref" && !runs) throw new Error(role + " wrong engine: no kernel Fiber.run");
+}
+
+// Bind each role to its own installation and compare both packaged loaders
+// with the corresponding release. Identical base and PR hashes are legal.
+export function verifyEngines(labels, { engines, baseRoot, prRoot, pin }, exec = run) {
+  const records = {};
+  for (const role of ["ours", "base", "ref"]) {
+    const url = labels.find(([name]) => name === role)?.[1];
+    if (!url) throw new Error("missing engine " + role);
+    const name = role === "ref" ? "just-bash" : "@sentropic/bash";
+    const root = join(engines, role, "consumer", "node_modules", name);
+    const pkg = readJson(join(root, "package.json"));
+    if (pkg.name !== name || (role === "ref" && (pkg.version !== "3.6.0" || pin.name !== name || pin.version !== pkg.version))) {
+      throw new Error("wrong engine for " + role);
+    }
+    const entry = assertEntryInside(root, fileURLToPath(JSON.parse(url)));
+    records[role] = { name, version: pkg.version };
+    if (role !== "ref") {
+      const source = role === "ours" ? prRoot : baseRoot;
+      const core = "dist/js/kernel/kernel.core.wasm";
+      const sha = sha256File(assertEntryInside(root, core));
+      if (sha !== sha256File(join(source, core))) throw new Error(role + " wrong engine: packed core differs from release");
+      records[role].coreSha256 = sha;
+    }
+    exec(`const { Bash } = await import(${JSON.stringify(pathToFileURL(entry))}); await (${probeEngine})(Bash, "${role}");`, [], prRoot);
+  }
+  return records;
+}
+
 async function main(argv = process.argv.slice(2)) {
   localFetch.assertCI();
   const { baseRoot, prRoot, outDir, bootstrap } = parseBenchArgs(argv);
@@ -415,8 +462,7 @@ async function main(argv = process.argv.slice(2)) {
     ownerNotices.push(`G-0 bootstrap: base staging failed (${String(e.message).slice(0, 120)}); base = null (fail closed)`);
   }
   const labels = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]].filter(([, u]) => u);
-  for (const [name, url] of labels) // smoke: oracle output before anything is timed
-    run(`const { Bash } = await import(${url}); const r = await new Bash().exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error(${JSON.stringify(name)} + " oracle mismatch");`, [], prRoot);
+  const engineRecords = verifyEngines(labels, { engines, baseRoot, prRoot, pin });
   let pass, attempt = 0;
   do {
     attempt++;
@@ -483,7 +529,7 @@ async function main(argv = process.argv.slice(2)) {
   const result = {
     version: 1, slice: "SZ-0b", judgesFrom: from, attempt, verdict,
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
-    metrics: pass, decision: pass.decision, baseline: g0BaselineProposal(pass),
+    engineRecords, metrics: pass, decision: pass.decision, baseline: g0BaselineProposal(pass),
     workloads,
     snapshot,
     m2x,

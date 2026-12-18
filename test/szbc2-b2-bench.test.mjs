@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { repoRoot, scratch } from "./helpers.mjs";
+import { probeEngine, verifyEngines } from "../bench/run.mjs";
 import { ADDITIONAL, m4Program, measureAdditional } from "../bench/b2.mjs";
 import { test } from "node:test";
 import { Bash } from "../dist/js/index.js";
@@ -52,4 +57,26 @@ test("B2 rotates every M4 row across three processes per engine and keeps B1 row
   assert.deepEqual(Object.keys(rows), Object.keys(ADDITIONAL));
   for (const id of Object.keys(M4)) assert.deepEqual(rows[id], { ours: 1, base: 2, baseP95: 2, ref: 10, ratio: 0.1 });
   assert.equal(rssSeeds.length, 3);
+});
+
+test("the default engine drives a real Fiber even when a stub could echo the same text", async () => {
+  class Stub {
+    async exec() { return { stdout: "hi\n", stderr: "", exitCode: 0 }; }
+  }
+  await probeEngine(Bash, "ours");
+  await assert.rejects(probeEngine(Stub, "base"), /wrong engine/);
+});
+
+test("swapping distinct staged URLs or loading a different release fails before timing", () => {
+  const engines = scratch("b2");
+  const opts = { engines, prRoot: repoRoot, baseRoot: repoRoot };
+  const root = join(engines, "ours/consumer/node_modules/@sentropic/bash");
+  mkdirSync(join(root, "dist/js/kernel"), { recursive: true });
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@sentropic/bash" }));
+  writeFileSync(join(root, "dist/js/kernel/kernel.core.wasm"), "other");
+  const entry = join(root, "index.js");
+  writeFileSync(entry, "");
+  const quoted = path => JSON.stringify(pathToFileURL(path));
+  assert.throws(() => verifyEngines([["ours", quoted(entry)]], opts), /packed core differs/);
+  assert.throws(() => verifyEngines([["ours", quoted(import.meta.filename)], ["base", quoted(entry)]], opts), /escapes/);
 });
