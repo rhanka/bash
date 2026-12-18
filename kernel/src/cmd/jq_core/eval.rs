@@ -1228,6 +1228,11 @@ impl Eval {
     /// Hands a caught failure to the nearest `try`, whose handler then reads the value it carries, and
     /// lets every other failure through to the caller (§5.5).
     fn recover(&mut self, prog: &Program, fail: QueryFail, values: &mut Values) -> Result<(), QueryFail> {
+        // Only the failing break instruction can target a label. Raised text has no target.
+        let target = match prog.nodes.as_slice().get(self.current.node as usize) {
+            Some(Node::Break(name)) => Some(*name),
+            _ => None,
+        };
         let payload = match fail {
             // A diagnostic caught here surfaces as its message, the way a raised text does (§5.5).
             QueryFail::Parse(ref text) => {
@@ -1239,7 +1244,11 @@ impl Eval {
         };
         while let Some(frame) = self.stack.pop() {
             let node = prog.nodes.as_slice().get(frame.node as usize).copied();
-            let Some(Node::Try { handler, .. }) = node else { continue };
+            let handler = match node {
+                Some(Node::Try { handler, .. }) => handler,
+                Some(Node::Label { name, .. }) if Some(name) == target => NONE,
+                _ => continue,
+            };
             self.current = frame;
             self.current.lists.clear();
             self.current.acc.clear();
@@ -1405,7 +1414,14 @@ impl Eval {
                 }
                 // A `try` answers its body's stream; a failure unwinds to it and runs its handler, so
                 // reaching this frame with a phase means the body completed (§5.5).
-                Node::Try { body, .. } => {
+                Node::Break(name) => {
+                    meter.charge(values.text(name).len() as u64)?;
+                    return Err(build(values.budget(), |p| {
+                        p.bytes(b"break ")?;
+                        p.bytes(values.text(name))
+                    }));
+                }
+                Node::Try { body, .. } | Node::Label { body, .. } => {
                     if phase == 0 {
                         self.spawn(body, input)?;
                         continue;

@@ -34,6 +34,8 @@ pub(crate) enum Node {
     Call { name: TextId, arg: u32 },
     /// `not`, the negation of the truth of its input: a bare term that takes no argument (§5.4).
     Not,
+    Label { name: TextId, body: u32 },
+    Break(TextId),
     /// One branch per condition result; `NONE` as `alt` answers the input itself (§5.4).
     If { cond: u32, then: u32, alt: u32 },
     /// A body and the handler its failure runs; `NONE` as `handler` swallows the failure (§5.5).
@@ -151,16 +153,18 @@ enum Tok {
     Question,
     /// The frame an interpolation opens; never a token of the source.
     Interp,
+    Label,
+    Break,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 40] = [
+        const NAMES: [&[u8]; 42] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
-            b"TRY", b"CATCH", b"QUESTION", b"INTERP",
+            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -170,7 +174,7 @@ impl Tok {
         matches!(
             self,
             Tok::Dot | Tok::Recurse | Tok::Open | Tok::Bracket | Tok::Brace | Tok::Number | Tok::Text
-                | Tok::Ident | Tok::Neg | Tok::Not | Tok::Try | Tok::If
+                | Tok::Ident | Tok::Neg | Tok::Not | Tok::Try | Tok::If | Tok::Label | Tok::Break
         )
     }
 
@@ -204,6 +208,8 @@ fn keyword(name: &[u8]) -> Tok {
         b"end" => Tok::End,
         b"try" => Tok::Try,
         b"catch" => Tok::Catch,
+        b"label" => Tok::Label,
+        b"break" => Tok::Break,
         _ => Tok::Ident,
     }
 }
@@ -931,6 +937,29 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn diagnostic(&self, values: &Values, message: &[u8], got: bool) -> QueryFail {
+        build(values.budget(), |p| {
+            p.bytes(message)?;
+            p.bytes(b" at position ")?;
+            p.number(self.cur.at as u64)?;
+            if got {
+                p.bytes(b", got ")?;
+                p.bytes(self.cur.kind.name())?;
+            }
+            Ok(())
+        })
+    }
+
+    fn variable(&self, values: &Values, expected: &[u8], prefix: &[u8]) -> Result<TextId, QueryFail> {
+        if self.cur.kind != Tok::Ident {
+            return Err(self.diagnostic(values, expected, true));
+        }
+        if !values.text(self.cur.text).starts_with(b"$") {
+            return Err(self.diagnostic(values, prefix, false));
+        }
+        Ok(self.cur.text)
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     fn program(mut self, values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
         self.cur = self.lex.next(values, meter)?;
@@ -963,6 +992,17 @@ impl<'a> Parser<'a> {
                 for _ in 0..core::mem::take(&mut self.signs) {
                     cur = self.node(Node::Neg { base: cur })?;
                 }
+            }
+            // A label owns a full expression up to the enclosing delimiter.
+            if ready && self.top().is_some_and(|f| f.open == Tok::Label)
+                && matches!(token.kind, Tok::Eof | Tok::Close | Tok::BracketEnd | Tok::BraceEnd
+                    | Tok::Colon | Tok::Then | Tok::Elif | Tok::Else | Tok::End | Tok::Catch)
+            {
+                let (frame, inner) = self.pop(values, cur)?;
+                let body = self.fold(pipe, left, inner)?;
+                cur = self.node(Node::Label { name: TextId(frame.base), body })?;
+                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+                continue;
             }
             // An object entry starts with a bare name or a parenthesised key, and `{}` is the only
             // form without one (§5.4).
@@ -1056,6 +1096,21 @@ impl<'a> Parser<'a> {
                             None => 0,
                         };
                         continue;
+                    }
+                    Tok::Break => {
+                        self.advance(values, meter)?;
+                        let name = self.variable(values, b"Expected label name to break to", b"Break label must start with $")?;
+                        cur = self.node(Node::Break(name))?;
+                    }
+                    Tok::Label => {
+                        self.advance(values, meter)?;
+                        let name = self.variable(values, b"Expected label name (e.g., $out)", b"Label name must start with $")?;
+                        self.advance(values, meter)?;
+                        if self.cur.kind != Tok::Pipe {
+                            return Err(self.diagnostic(values, b"Expected '|' after label name", true));
+                        }
+                        self.push(Self::frame(Tok::Label, name.0, NONE, (left, pipe, acc)), meter)?;
+                        (left, pipe, acc) = (NONE, NONE, NONE);
                     }
                     Tok::Recurse => cur = self.node(Node::Recurse)?,
                     Tok::Number => cur = self.literal(token.num)?,
