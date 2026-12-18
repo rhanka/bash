@@ -39,7 +39,7 @@ pipe input, including nested script capture and separate per-command cursors.
   - `kernel/src/cmd/mod.rs`, `kernel/src/fiber/vm.rs` and `kernel/src/fiber.rs` under BR14a-EX1.
   - `kernel/src/fiber/scope.rs` under BR14a-EX2.
   - `kernel/src/fiber/fdtab.rs`, `kernel/src/fiber/fd_sched.rs`, `kernel/src/fiber/subst.rs` and
-    `kernel/src/fiber/redir.rs` under BR14a-EX3.
+    `kernel/src/fiber/fdio.rs` under BR14a-EX3.
   - `test/parity/l14a-s6.test.mjs` only to align the S6 divergence ID on merge.
   - `DIVERGENCES.md`, `test/parity/exclusions.json` only for documented oracle differences.
 
@@ -54,7 +54,8 @@ pipe input, including nested script capture and separate per-command cursors.
 
 - **BR14a-EX3**. A command descriptor must advance when AWK opens stdin, while inherited
   group and script inputs retain their offsets. Preserve the distinction through redirection
-  setup, forwarding and restoration. Revert the descriptor and AWK changes together to roll back.
+  setup, forwarding and restoration. A timeout reads an explicit descriptor once and lends
+  the buffered contents to the timed command. Revert the descriptor and AWK changes together to roll back.
 - **BR14a-EX4**. Scope the directory protection in `kernel/src/cmd/mod.rs` to AWK redirects.
   Keep main's existing write semantics for time and uniq. Revert both sides of the write mode
   change together to restore the shared S6 behavior.
