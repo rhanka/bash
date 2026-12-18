@@ -295,8 +295,6 @@ pub(crate) struct State {
     pub(crate) next_file: bool,
     pub(crate) exiting: bool,
     pub(crate) exit_code: i32,
-    pend_depth: u32,
-    print_pend: u64,
     limits: RunLimits,
     recs: u64,
     alias: KVec<u64>,
@@ -408,7 +406,7 @@ impl State {
             str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
             tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget),
             tmp_b: KBytes::new_in(budget), out: KBytes::new_in(budget), err_msg: KBytes::new_in(budget),
-            err_code: 0, next_rec: false, next_file: false, exiting: false, exit_code: 0, pend_depth: 0, print_pend: 0,
+            err_code: 0, next_rec: false, next_file: false, exiting: false, exit_code: 0,
             limits: RunLimits::default(), recs: 0,
             alias: KVec::new_in(budget), call_vids: KVec::new_in(budget), call_vals: KVec::new_in(budget),
             ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, targets: KVec::new_in(budget),
@@ -460,7 +458,7 @@ impl State {
     pub(crate) fn init(&mut self, prog: &Program, args: &[KBytes], env: &Env, limits: RunLimits) -> Res<()> {
         self.limits = limits; self.recs = 0; self.err_code = 0; self.out.clear(); self.err_msg.clear();
         self.ctrl.clear(); self.mid_record = false; self.blk_ix = 0;
-        self.next_rec = false; self.next_file = false; self.exiting = false; self.exit_code = 0; self.pend_depth = 0; self.print_pend = 0;
+        self.next_rec = false; self.next_file = false; self.exiting = false; self.exit_code = 0;
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
         self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
         self.lit_re_idx.clear(); self.range_on.clear(); self.str_free.clear();
@@ -881,7 +879,6 @@ impl<'a> Ctx<'a> {
     /// formats into stdout or a redirect buffer, then the target evaluates and queues.
     #[inline(never)]
     fn run_out(&mut self, printf: bool, pstart: u32, pcount: u16, target: u32, append: bool) -> ERes<()> {
-        if self.st.exiting || self.st.next_rec || self.st.next_file || self.st.pend_depth > 0 { self.st.print_pend += 1; }
         let redirect = target != u32::MAX;
         let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
         evaluated.clear();
@@ -1288,7 +1285,9 @@ impl<'a> Ctx<'a> {
             if sig != Sig::None { return Ok(Some(sig)); }
             idx += 1;
         }
-        if self.stop_flags() || idx >= count { return Ok(Some(Sig::None)); }
+        // Signals take effect between statements. A later operand may enter
+        // a function and run its first statement, including a direct return.
+        if idx >= count || self.err_code != 0 || (idx != 0 && self.stop_flags()) { return Ok(Some(Sig::None)); }
         self.set_top(Ctrl::Slice { start, idx, count });
         match self.dispatch(start + u32::from(idx))? {
             None => Ok(None),
@@ -1500,7 +1499,7 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
     if u64::from(depth) >= st.st.limits.max_depth {
         return Err(st.set_fail(recursion_limit(st.budget, st.st.limits.max_depth)));
     }
-    let (synth0, mark) = (st.st.synth_next, st.st.print_pend);
+    let synth0 = st.st.synth_next;
     let r = (|| -> Res<()> {
         for i in 0..f.pcount {
             let fvid = st.prog.params.as_slice()[f.pstart as usize + i as usize];
@@ -1534,17 +1533,9 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
     st.res(r)?;
     st.st.depth = depth + 1;
     st.st.set_ret(Val::Uninit);
-    // An earlier operand's signal takes effect at the action boundary, not in this call.
-    let (px, pn, pf) = (st.st.exiting, st.st.next_rec, st.st.next_file);
-    st.st.exiting = false; st.st.next_rec = false; st.st.next_file = false;
-    if px || pn || pf { st.st.pend_depth += 1; }
     let sig = st.exec_slice(f.bstart, f.bcount as u16);
-    if px || pn || pf { st.st.pend_depth -= 1; }
-    st.st.exiting |= px; st.st.next_rec |= pn; st.st.next_file |= pf;
     st.st.depth = depth;
     let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
-    // A print executed while a signal was pending empties this call's result.
-    let out = if st.st.print_pend > mark { st.st.drop_val(out); Val::Uninit } else { out };
     sig?;
     for _ in 0..f.pcount {
         let (_, aid) = unpack_u64(st.st.alias.pop().unwrap_or(0));
