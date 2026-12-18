@@ -326,7 +326,9 @@ test("base judges fail closed; only the G-0 bootstrap proceeds without them", (t
   const build = readFileSync(join(ROOT, ".github", "actions", "wasm-build", "action.yml"), "utf8");
   assert.match(yml, /uses: \.\/\.github\/actions\/wasm-build/);
   assert.match(build, /tmp\/size-base\/tools\/fetch-tools\.mjs/);
-  assert.match(yml, /make size-prebuilt/);
+  assert.match(yml, /run: bash tools\/ci-check\.sh/);
+  const driver = readFileSync(join(ROOT, "tools", "ci-check.sh"), "utf8");
+  assert.match(driver, /^start_check size-gate make size-prebuilt$/m);
   assert.match(makefile, /^size: build\n/m);
   assert.match(makefile, /^size size-prebuilt:/m);
   assert.doesNotMatch(yml, /size-gate\.mjs --base-root/);

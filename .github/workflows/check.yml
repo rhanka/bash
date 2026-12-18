@@ -15,7 +15,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
-  lint:
+  check:
     runs-on: ubuntu-latest
     steps:
       - &checkout
@@ -23,9 +23,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
+      - uses: ./.github/actions/wasm-build
       - run: make check-attribution check-no-python check-no-deps
       - name: Lint CI sources and validate branch scope exceptions
         env:
@@ -33,83 +31,11 @@ jobs:
         run: |
           for file in tools/*.mjs bench/*.mjs; do node --check "$file"; done
           node tools/ci-scope.mjs
-
-  rust-tests:
-    needs: lint
-    runs-on: ubuntu-latest
-    steps:
-      - *checkout
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-      - uses: ./.github/actions/rust
-        with:
-          targets: dist/target
-      - run: nice -n 19 node tools/check.mjs --rust
-
-  wasm-build:
-    needs: lint
-    runs-on: ubuntu-latest
-    outputs:
-      base-sha: ${{ steps.build.outputs.base-sha }}
-    steps:
-      - *checkout
-      - uses: ./.github/actions/wasm-build
-        id: build
-      - uses: ./.github/actions/publish-dist
-
-  gates:
-    needs: wasm-build
-    runs-on: ubuntu-latest
-    steps:
-      - *checkout
-      - uses: ./.github/actions/restore-dist
-      - uses: ./.github/actions/tools
-      - run: rustup toolchain install && rustup target add wasm32-wasip2
-      - run: nice -n 19 node tools/check.mjs --gates
-
-  node-tests:
-    needs: wasm-build
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1/2, 2/2]
-    steps:
-      - *checkout
-      - uses: ./.github/actions/restore-dist
-      - uses: ./.github/actions/tools
-      - uses: ./.github/actions/rust
-        with:
-          shard: ${{ strategy.job-index }}
-          targets: tmp/*-target
-      - run: nice -n 19 node tools/run-tests.mjs node ${{ matrix.shard }}
-
-  parity:
-    needs: wasm-build
-    runs-on: ubuntu-latest
-    steps:
-      - *checkout
-      - uses: ./.github/actions/restore-dist
-      - uses: ./.github/actions/tools
-      - run: nice -n 19 node tools/run-tests.mjs parity
-
-  size-gate:
-    needs: wasm-build
-    runs-on: ubuntu-latest
-    steps:
-      - *checkout
-      - uses: ./.github/actions/restore-dist
-        with:
-          base: tmp/size-base
-          base-sha: ${{ needs.wasm-build.outputs.base-sha }}
-      - uses: ./.github/actions/rust
-        with:
-          targets: tmp/size-target
       - name: Select the G-0 bootstrap flag when the base predates the size budget
         run: |
           if [ ! -f tmp/size-base/size-budget.json ]; then echo "SIZE_BOOTSTRAP=--allow-g0-bootstrap" >> "$GITHUB_ENV"; fi
-      - run: nice -n 19 make size-prebuilt
+      - name: Run tests, size checks and reproducibility gates in parallel
+        run: bash tools/ci-check.sh
 
   # Queue immediately and keep timing samples isolated from the test load.
   bench:
@@ -121,15 +47,3 @@ jobs:
       - uses: ./.github/actions/bench
         env:
           GITHUB_BASE_SHA: ${{ steps.build.outputs.base-sha }}
-
-  # Preserve the required status even if a prerequisite failed or was skipped.
-  check:
-    if: always()
-    needs: [lint, rust-tests, wasm-build, gates, node-tests, parity, size-gate, bench]
-    runs-on: ubuntu-latest
-    steps:
-      - env:
-          RESULTS: ${{ join(needs.*.result, ',') }}
-        run: |
-          echo "$RESULTS"
-          [[ "$RESULTS" =~ ^success(,success)*$ ]]

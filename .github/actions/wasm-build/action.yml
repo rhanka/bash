@@ -14,7 +14,9 @@ runs:
         cache-dependency-path: tools/package-lock.json
     - uses: ./.github/actions/rust
       with:
-        targets: dist/target
+        targets: |
+          dist/target
+          tmp/*-target
     - name: Create the base worktree before running PR code
       id: base
       shell: bash
@@ -27,7 +29,8 @@ runs:
           sha="$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1)"
         fi
         git worktree add --detach tmp/size-base "$sha"
-        echo "sha=$(git -C tmp/size-base rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        base=$(git -C tmp/size-base rev-parse HEAD)
+        echo "sha=$base" >> "$GITHUB_OUTPUT"
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: tools
       with:
@@ -53,4 +56,11 @@ runs:
     - uses: ./.github/actions/tools
     - name: Build the PR tree once
       shell: bash
-      run: nice -n 19 node tools/build.mjs
+      env:
+        BASE_SHA: ${{ steps.base.outputs.sha }}
+      run: |
+        nice -n 19 node tools/build.mjs
+        test "$BASE_SHA" = "$(git -C tmp/size-base rev-parse HEAD)"
+        test -s tmp/size-base/dist/js/kernel/kernel.core.wasm
+        test -s dist/js/kernel/kernel.core.wasm
+        test -s dist/test/kernel-test.component.wasm

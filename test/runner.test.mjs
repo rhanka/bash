@@ -50,13 +50,17 @@ test("node shards, gates and parity are disjoint and exhaust every discovered su
   }
 });
 
-test("the checked-in CI matrix schedules every repository test exactly once", () => {
+test("check and bench queue independently and check schedules each test file once", () => {
   const workflow = readFileSync(join(repoRoot, ".github", "workflows", "check.yml"), "utf8");
-  const parts = workflow.match(/^ +shard: \[([^\]]+)\]/m)?.[1].split(/,\s*/);
-  assert.ok(parts?.length);
-  assert.match(workflow, /tools\/run-tests\.mjs node \$\{\{ matrix\.shard \}\}/);
-  assert.match(workflow, /tools\/run-tests\.mjs parity/);
-  assert.match(workflow, /tools\/check\.mjs --gates/);
+  const jobs = workflow.split("\njobs:\n")[1];
+  assert.deepEqual(jobs.match(/^  [\w-]+:/gm), ["  check:", "  bench:"]);
+  assert.doesNotMatch(jobs, /needs:|continue-on-error:|^    if:/m);
+  assert.match(jobs.split("\n  bench:")[0], /actions\/wasm-build[\s\S]*run: bash tools\/ci-check\.sh/);
+  const driver = readFileSync(join(repoRoot, "tools", "ci-check.sh"), "utf8");
+  const parts = [...driver.matchAll(/^start_check \S+ node tools\/run-tests\.mjs node (\S+)$/gm)].map((m) => m[1]);
+  assert.deepEqual(parts, ["1/2", "2/2"]);
+  assert.match(driver, /tools\/run-tests\.mjs parity/);
+  assert.match(driver, /tools\/check\.mjs --gates/);
   assert.deepEqual([
     ...parts.flatMap((part) => selectTests(repoRoot, "node", part)),
     ...selectTests(repoRoot, "parity"),
