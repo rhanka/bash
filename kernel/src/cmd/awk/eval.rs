@@ -946,7 +946,10 @@ impl<'a> Ctx<'a> {
     }
     fn push_ctrl(&mut self, c: Ctrl) -> ERes<()> { let r = self.st.ctrl.try_push(c); self.mem(r) }
     fn set_top(&mut self, c: Ctrl) { if let Some(top) = self.st.ctrl.last_mut() { *top = c; } }
-    fn stop_flags(&self) -> bool { self.err_code != 0 || self.exiting || self.next_rec || self.next_file }
+    // nextfile stops statement lists and record rules. The oracle still
+    // advances a surrounding loop and enters the next body, unlike next.
+    fn stop_loop(&self) -> bool { self.err_code != 0 || self.exiting || self.next_rec }
+    fn stop_flags(&self) -> bool { self.stop_loop() || self.next_file }
     // A break is consumed by the nearest loop. Continue lasts until the
     // next iteration actually starts, including through the final condition.
     fn loop_body(&mut self, body: u32) -> ERes<()> {
@@ -969,7 +972,7 @@ impl<'a> Ctx<'a> {
                 Sig::Break => return Ok(Some(Sig::None)),
                 Sig::Return => return Ok(Some(Sig::Return)),
                 Sig::None | Sig::Continue => {
-                    if self.stop_flags() { return Ok(Some(Sig::None)); }
+                    if self.stop_loop() { return Ok(Some(Sig::None)); }
                     if step != u32::MAX { let v = eval_expr(self, step)?; self.st.drop_val(v); }
                     self.set_top(Ctrl::Loop { body, cond, step, kind: kind & 0x7f, await_body: false, iters });
                     return Ok(None);
@@ -1121,7 +1124,7 @@ impl<'a> Ctx<'a> {
                     Sig::Break => done(self, Sig::None),
                     Sig::Return => done(self, Sig::Return),
                     _ => {
-                        if self.stop_flags() { done(self, Sig::None) }
+                        if self.stop_loop() { done(self, Sig::None) }
                         else { set(self, 6, len, pos + 1); Ok(None) }
                     }
                 }
@@ -1217,7 +1220,7 @@ impl<'a> Ctx<'a> {
                 Some(match sig {
                     SigKind::Break => Sig::Break, SigKind::Continue => Sig::Continue, SigKind::Return => Sig::Return,
                     SigKind::Next => { self.st.next_rec = true; Sig::Return }
-                    SigKind::Nextfile => { self.st.next_file = true; Sig::Return }
+                    SigKind::Nextfile => { self.st.next_file = true; Sig::None }
                     _ => { self.st.exiting = true; self.st.exit_code = code; Sig::Return }
                 })
             }
