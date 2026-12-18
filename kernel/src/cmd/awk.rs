@@ -21,11 +21,12 @@ enum Phase { Begin, Open, Records, End, Flush }
 struct Owned {
     args: KVec<KBytes>, v_ixs: KVec<u32>, opt_buf: KBytes, line_buf: KBytes,
     cur_src: KChunks, read: Option<VfsAccess>, wfile: Option<VfsAccess>, prog: Program, st: State,
+    pend_err: Option<Fail>,
 }
 
 struct Frame {
     owned: ManuallyDrop<Owned>, phase: Phase, op_ix: usize, chunk_ix: usize, chunk_off: usize,
-    rem_input: u64, max_input: u64, max_str: u64, written: usize, wq_ix: usize, code: i32, err_sent: bool, pend_err: Option<Fail>,
+    rem_input: u64, max_input: u64, max_str: u64, written: usize, wq_ix: usize, code: i32, err_sent: bool,
 }
 
 impl Frame {
@@ -34,22 +35,22 @@ impl Frame {
         let o = &mut *self.owned;
         o.args.clear(); o.args.shrink_to_fit(); o.v_ixs.clear(); o.v_ixs.shrink_to_fit();
         for b in [&mut o.opt_buf, &mut o.line_buf] { rel_bytes(b); }
-        o.cur_src.clear(); o.read = None; o.wfile = None; o.prog.release(); o.st.release();
+        o.cur_src.clear(); o.read = None; o.wfile = None; o.pend_err = None; o.prog.release(); o.st.release();
     }
 }
 
 impl CmdFrame for Frame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         let mut res = self.step(ctx, outcome);
-        if matches!(&res, Err(Fail::RawLimit { .. } | Fail::Work)) && self.pend_err.is_none() && self.wq_ix < self.owned.st.wq.len() {
+        if matches!(&res, Err(Fail::RawLimit { .. } | Fail::Work)) && self.owned.pend_err.is_none() && self.wq_ix < self.owned.st.wq.len() {
             // Completed writes stay visible on a typed-limit failure: drain the queue
             // through Phase::Flush first, then re-raise the stored failure.
-            self.pend_err = if let Err(e) = res { Some(e) } else { None };
+            self.owned.pend_err = if let Err(e) = res { Some(e) } else { None };
             self.phase = Phase::Flush;
             match self.flush_writes(ctx, None) {
                 Ok(Some(p)) => return Ok(p),
-                Ok(None) => res = Err(self.pend_err.take().unwrap_or(Fail::Work)),
-                Err(e) => { self.pend_err = None; res = Err(e); }
+                Ok(None) => res = Err(self.owned.pend_err.take().unwrap_or(Fail::Work)),
+                Err(e) => { self.owned.pend_err = None; res = Err(e); }
             }
         }
         match res {
@@ -148,10 +149,10 @@ pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll,
     let mut frame = Frame {
         owned: ManuallyDrop::new(Owned {
             args, v_ixs, opt_buf: KBytes::new_in(&b), line_buf: KBytes::new_in(&b),
-            cur_src: KChunks::new_in(&b), read: None, wfile: None, prog: Program::empty(&b), st: State::idle(&b),
+            cur_src: KChunks::new_in(&b), read: None, wfile: None, prog: Program::empty(&b), st: State::idle(&b), pend_err: None,
         }),
         phase: Phase::Begin, op_ix: pix + 1, chunk_ix: 0, chunk_off: 0,
-        rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, wq_ix: 0, code: 0, err_sent: false, pend_err: None,
+        rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, wq_ix: 0, code: 0, err_sent: false,
     };
     match parse_and_init(ctx, &b, &mut frame, pix, fs_arg) {
         Ok(Some(p)) => { frame.release_all(); Ok(p) }
@@ -360,7 +361,7 @@ impl Frame {
                         ctx.stdout(&o.st.out.as_slice()[self.written..end])?;
                         self.written = end;
                     }
-                    return match self.pend_err.take() { Some(e) => Err(e), None => Ok(CmdPoll::Done(self.code)) };
+                    return match self.owned.pend_err.take() { Some(e) => Err(e), None => Ok(CmdPoll::Done(self.code)) };
                 }
             }
         }
