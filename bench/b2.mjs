@@ -1,5 +1,5 @@
 // SZ-BC2 §4.2. Import the fixture in the child to keep the 329 kB input out of argv.
-import { B1_METRICS, DATA_FS, measureBatch, runB1Probes, sampleWarm } from "./b1.mjs";
+import { B1_METRICS, DATA_FS, measureBatch, measureB1Row, sampleWarm } from "./b1.mjs";
 import { M4 } from "./m4.mjs";
 import { decideSpeed } from "./speed-gate.mjs";
 import { METRICS, OPEN_BREACH_CEILING, RECORDED, assertOracle, WARMUP_CALLS } from "./workloads.mjs";
@@ -17,13 +17,12 @@ export function m4Program(url, id, role) {
   ].join("\n");
 }
 
-export function measureAdditional(entries, run, prRoot) {
-  const urls = Object.fromEntries(entries);
-  const { rows, rssSeeds } = runB1Probes({ oursUrl: urls.ours, baseUrl: urls.base, refUrl: urls.ref, run, prRoot });
-  for (const id of Object.keys(M4)) {
-    rows[id] = measureBatch(entries, id, (url, role) => m4Program(url, id, role), run, prRoot);
+export function measureAdditionalRow(entries, id, run, prRoot) {
+  if (Object.hasOwn(M4, id)) {
+    return { row: measureBatch(entries, id, (url, role) => m4Program(url, id, role), run, prRoot) };
   }
-  return { rows, rssSeeds };
+  if (!Object.hasOwn(B1_METRICS, id)) throw new Error("unknown B2 workload " + id);
+  return measureB1Row(entries, id, run, prRoot);
 }
 
 export const ADDITIONAL = Object.freeze({
@@ -77,9 +76,18 @@ export function baselineProposal(rows, decision, caps = CAPS, ceilings = OPEN_BR
 }
 
 export function runAttempts(measure) {
+  const rows = {};
+  let ids = REQUIRED;
+  let rssSeeds;
   for (let attempt = 1; ; attempt++) {
-    const { rows, rssSeeds } = measure(attempt);
+    const measured = measure(attempt, ids);
+    Object.assign(rows, measured.rows);
+    for (const id of ids) {
+      if (!Object.hasOwn(measured.rows, id)) throw new Error("missing measurement " + id);
+    }
+    rssSeeds = measured.rssSeeds ?? rssSeeds;
     const decision = judgeRequired(rows);
     if (decision.verdict !== "void" || attempt === 4) return { attempt, rows, rssSeeds, decision };
+    ids = REQUIRED.filter(id => decision.metrics[id].verdict === "void");
   }
 }

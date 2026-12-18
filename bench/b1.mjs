@@ -160,15 +160,24 @@ export function measureBatch(entries, id, program, run, workspace) {
   return result;
 }
 
+export function measureB1Row(entries, id, run, workspace) {
+  if (id !== "M5") {
+    const form = id.slice(-1);
+    return { row: measureBatch(entries, id, url => m3bProgram(url, form), run, workspace) };
+  }
+  const rssSeeds = measureRss(entries, run, workspace);
+  const samples = Object.fromEntries(entries.map(([name]) => [name, rssSeeds.map(s => s.delta[name])]));
+  return { row: row(samples), rssSeeds };
+}
+
 // Invalid probes throw before any partial rows can be reported.
 export function runB1Probes({ oursUrl, baseUrl, refUrl, prRoot, run = runChild }) {
   const entries = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]];
   if (entries.some(([, url]) => typeof url !== "string" || !url.trim()) || new Set(entries.map(([, url]) => url)).size !== entries.length) {
     throw new Error("B1 requires three distinct staged entries");
   }
-  const rssSeeds = measureRss(entries, run, prRoot);
-  const M5 = row(Object.fromEntries(entries.map(([name]) => [name, rssSeeds.map(s => s.delta[name])])));
-  const M3bF = measureBatch(entries, "M3bF", url => m3bProgram(url, "F"), run, prRoot);
-  const M3bW = measureBatch(entries, "M3bW", url => m3bProgram(url, "W"), run, prRoot);
-  return { kind: "info", rows: { M3bF, M3bW, M5 }, rssSeeds };
+  const { row: M5, rssSeeds } = measureB1Row(entries, "M5", run, prRoot);
+  const rows = { M3bF: measureB1Row(entries, "M3bF", run, prRoot).row,
+    M3bW: measureB1Row(entries, "M3bW", run, prRoot).row, M5 };
+  return { kind: "info", rows, rssSeeds };
 }

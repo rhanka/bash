@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { repoRoot, scratch } from "./helpers.mjs";
 import { loadJudges, measureRequired, probeEngine, renderMarkdown, verifyEngines } from "../bench/run.mjs";
-import { ADDITIONAL, CAPS, REQUIRED, baselineProposal, judgeRequired, m4Program, measureAdditional, runAttempts } from "../bench/b2.mjs";
+import { ADDITIONAL, CAPS, REQUIRED, baselineProposal, judgeRequired, m4Program, measureAdditionalRow, runAttempts } from "../bench/b2.mjs";
 import { measureBatch } from "../bench/b1.mjs";
 import { Bash } from "../dist/js/index.js";
 import { fixture10k, M4, prepareM4 } from "../bench/m4.mjs";
@@ -43,21 +43,20 @@ test("M4 checks timed results after all 20 warmups", () => {
     ["--input-type=module", "--eval", m4Program(url, "M4_grep")], { stdio: "pipe" }), /M4_grep oracle mismatch/);
 });
 
-test("B2 rotates every M4 row across three processes per engine and keeps B1 rows", () => {
+test("B2 rotates every M4 row across three processes per engine", () => {
   const entries = ["ours", "base", "ref"].map(name => [name, JSON.stringify(name)]);
   const order = [];
-  const { rows, rssSeeds } = measureAdditional(entries, (program, flags) => {
-    if (!flags.length) return program.includes('"empty"') ? '{"kind":"empty","rss":50}' : '{"kind":"full","rss":100}';
+  const run = program => {
     const name = /import\("([^"]+)"\)/.exec(program)[1];
     const id = /prepareM4\(Bash, "(\w+)"\)/.exec(program)?.[1];
     if (id) order.push(id + name);
-    return JSON.stringify({ samples: Array(1000).fill({ ours: 1, base: 2, ref: 10 }[name]), elapsed: 2000 });
-  });
-  assert.deepEqual(order, Object.keys(M4).flatMap(id =>
+    return JSON.stringify({ samples: Array(30).fill({ ours: 1, base: 2, ref: 10 }[name]), elapsed: 1500 });
+  };
+  const ids = Object.keys(M4);
+  const rows = Object.fromEntries(ids.map(id => [id, measureAdditionalRow(entries, id, run).row]));
+  assert.deepEqual(order, ids.flatMap(id =>
     ["ours", "base", "ref", "base", "ref", "ours", "ref", "ours", "base"].map(n => id + n)));
-  assert.deepEqual(Object.keys(rows), Object.keys(ADDITIONAL));
   for (const id of Object.keys(M4)) assert.deepEqual(rows[id], { ours: 1, base: 2, baseP95: 2, ref: 10, ratio: 0.1 });
-  assert.equal(rssSeeds.length, 3);
 });
 
 test("M4 accepts only L12 batches and the slow reference exception", () => {
@@ -167,7 +166,17 @@ test("void retries stop at the first valid table or after three retries without 
   assert.equal(failed.attempt, 4);
   assert.equal(failed.decision.verdict, "void");
   assert.equal(baselineProposal(bad, failed.decision), null);
-  const recovered = runAttempts(n => ({ rows: n === 1 ? bad : rows }));
+  const recovered = runAttempts((n, ids) => {
+    if (n === 1) {
+      assert.deepEqual(ids, REQUIRED);
+      return { rows: bad, rssSeeds: [123] };
+    }
+    assert.deepEqual(ids, ["M1"]);
+    return { rows: { M1: rows.M1 } };
+  });
+  assert.deepEqual(recovered.rows, rows);
+  assert.deepEqual(recovered.rssSeeds, [123]);
+  assert.throws(() => runAttempts(n => ({ rows: n === 1 ? bad : {} })), /missing measurement M1/);
   assert.equal(recovered.attempt, 2);
   assert.equal(recovered.decision.verdict, "pass");
 });

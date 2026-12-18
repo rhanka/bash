@@ -240,7 +240,7 @@ export function assertEntryInside(installedRoot, entry, { exists = existsSync, r
 
 const childEnv = (workspace = repoRoot) => ({ ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: join(workspace, "tmp", "bench-tmp") });
 const run = (src, flags = [], workspace = repoRoot) => execFileSync(process.execPath, [...flags, "--input-type=module", "--eval", src],
-  { cwd: workspace, env: childEnv(workspace), encoding: "utf8", maxBuffer: 64 << 20 });
+  { cwd: workspace, env: childEnv(workspace), encoding: "utf8", maxBuffer: 64 << 20, timeout: 45_000, killSignal: "SIGKILL" });
 export { run as runChild };
 
 // 3 seeds x 30 shuffled interleaved rounds per attempt (Annex H). Sample
@@ -421,24 +421,30 @@ export function verifyEngines(labels, { engines, baseRoot, prRoot, pin }, exec =
   return records;
 }
 
-// Keep the pinned G-0 methods and ordering. Each retry repeats the entire
-// table on the same runner, including empty RSS controls and both loop forms.
+// Keep the G-0 methods and reseed only the rows voided by runner validity.
 export function measureRequired(labels, { work, gate, b2 }, prRoot, exec = run) {
-  return b2.runAttempts(attempt => {
+  const rowMs = {};
+  const warmSeeds = { M2: 11, M3a: 21, M1c: 31 };
+  const result = b2.runAttempts((attempt, ids) => {
     const rows = { M2_fam2: { ours: null }, M1b: { ours: null }, M1d: { ours: null } };
-    function collect(id, samples) {
-      rows[id] = {
-        ours: gate.median(samples.ours), ref: gate.median(samples.ref),
-        base: gate.median(samples.base), baseP95: gate.p95(samples.base),
-      };
+    let rssSeeds;
+    for (const id of ids) {
+      const start = performance.now();
+      if (id === "M1" || Object.hasOwn(warmSeeds, id)) {
+        const samples = id === "M1" ? measureCold(labels, work, gate, prRoot, exec)
+          : measureWarm(labels, work, gate, prRoot, { kind: id, seed: warmSeeds[id] + attempt, exec });
+        rows[id] = { ours: gate.median(samples.ours), ref: gate.median(samples.ref),
+          base: gate.median(samples.base), baseP95: gate.p95(samples.base) };
+      } else {
+        const measured = b2.measureAdditionalRow(labels, id, exec, prRoot);
+        rows[id] = measured.row;
+        rssSeeds = measured.rssSeeds ?? rssSeeds;
+      }
+      rowMs[id] = (rowMs[id] ?? 0) + performance.now() - start;
     }
-    collect("M1", measureCold(labels, work, gate, prRoot, exec));
-    for (const [kind, seed] of [["M2", 11], ["M3a", 21], ["M1c", 31]]) {
-      collect(kind, measureWarm(labels, work, gate, prRoot, { kind, seed: seed + attempt, exec }));
-    }
-    const extra = b2.measureAdditional(labels, exec, prRoot);
-    return { rows: { ...rows, ...extra.rows }, rssSeeds: extra.rssSeeds };
+    return { rows, rssSeeds };
   });
+  return { ...result, rowMs };
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -475,7 +481,7 @@ async function main(argv = process.argv.slice(2)) {
   const baseUrl = JSON.stringify(stage(baseRoot, "base"));
   const labels = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]];
   const engineRecords = verifyEngines(labels, { engines, baseRoot, prRoot, pin });
-  const { attempt, rows: pass, rssSeeds, decision } = measureRequired(labels, { work, gate, b2 }, prRoot);
+  const { attempt, rows: pass, rssSeeds, rowMs, decision } = measureRequired(labels, { work, gate, b2 }, prRoot);
   Object.assign(decision.metrics, {
     M2_fam2: { verdict: "na", reason: "two-family M2 awaits split loading" },
     M1b: { verdict: "follow-up", reason: "browser harness: bench/browser-metrics.mjs" },
@@ -517,7 +523,7 @@ async function main(argv = process.argv.slice(2)) {
   const result = {
     version: 2, slice: "SZ-BC2 B2", judgesFrom: from, attempt, verdict,
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
-    engineRecords, metrics: pass, decision, rssSeeds, required: b2.REQUIRED,
+    engineRecords, metrics: pass, decision, rssSeeds, rowMs, required: b2.REQUIRED,
     baseline: b2.baselineProposal(pass, decision),
     runner: { runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT,
       os: process.platform, arch: process.arch, node: process.version, image: process.env.ImageVersion },
