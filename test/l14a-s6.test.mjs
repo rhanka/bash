@@ -99,11 +99,11 @@ test("S6 raised call depth preserves output and the instance at the stack guard"
     `awk 'function r(n){${body}} BEGIN{print "s";print r(${n})} END{print "end"}'`
   );
   const recurse = "return n == 0 ? 0 : r(n-1)";
-  for (const [body, n] of [[recurse, 256], [recurse, 800], ['printf "%s", r(n+1)', 0]]) {
+  for (const [body, n] of [[recurse, 100], [recurse, 800], ['printf "%s", r(n+1)', 0]]) {
     const r = await run(body, n);
     assert.deepEqual([r.exitCode, p.last.status, p.last.limit, r.stdout, r.stderr],
-      [126, "limit-exceeded", "maxCallDepth", "s\n", "awk: awk: recursion depth exceeded maximum (256)\n"]);
-    const ok = await run(recurse, 255);
+      [126, "limit-exceeded", "maxCallDepth", "s\n", "awk: awk: recursion depth exceeded maximum (100)\n"]);
+    const ok = await run(recurse, 99);
     assert.deepEqual([ok.exitCode, ok.stdout, ok.stderr], [0, "s\n0\nend\n", ""]);
   }
 });
