@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/30-boundaries",
+  "caseHash": "480a62f38cb37eb76ece71bd1357c1d2275203c9902dde9ce6ca64de0dc2aede",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bom: GIF image data\ndoctype: HTML document\nlong.ts: TypeScript source, with CRLF line terminators\nnext: Ruby script, ASCII text executable\nnode: JavaScript script, ASCII text executable\nnoise: ASCII text, with CR line terminators\npriority: Python script, ASCII text executable\nspace: HTML document\ntar: POSIX tar archive\nweb.js: HTML document\nxml: XML document\nxmlMagic: XML document\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bom: image/gif\ndoctype: text/html\nlong.ts: text/typescript\nnext: text/x-ruby\nnode: text/javascript\nnoise: text/plain\npriority: text/x-python\nspace: text/html\ntar: application/x-tar\nweb.js: text/html\nxml: application/xml\nxmlMagic: application/xml\n"
+    }
+  ]
+}

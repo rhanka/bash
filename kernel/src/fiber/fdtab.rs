@@ -35,7 +35,9 @@ pub(crate) enum FdEntry {
     Stdout,
     Stderr,
     Stdin,
-    /// Pipeline or command-substitution capture buffer (`vm.pipes[idx]`).
+    /// A downstream command reads bytes from this pipe.
+    Pipeline(usize),
+    /// Command substitution and other text capture buffers (`vm.pipes[idx]`).
     Pipe(usize),
     /// `<`, `<<`, `<<-`, `<<<`: open-time snapshot charged to `Fiber.live`; `pos` shared on `dup`.
     Input(KRc<OpenFile>),
@@ -54,7 +56,7 @@ impl FdEntry {
         matches!(self, Self::Stdin | Self::Input(_) | Self::ReadWrite(_) | Self::Null)
     }
     pub(crate) fn is_writable(&self) -> bool {
-        matches!(self, Self::Stdout | Self::Stderr | Self::Pipe(_) | Self::Output(_) | Self::ReadWrite(_) | Self::Null)
+        matches!(self, Self::Stdout | Self::Stderr | Self::Pipe(_) | Self::Pipeline(_) | Self::Output(_) | Self::ReadWrite(_) | Self::Null)
     }
 }
 

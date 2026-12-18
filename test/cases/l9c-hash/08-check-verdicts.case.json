@@ -1,0 +1,57 @@
+{
+  "id": "l9c-hash/08-check-verdicts",
+  "title": "OK, FAILED, the case-insensitive hex and the plural warning",
+  "files": {
+    "/a.txt": "abc\n",
+    "/b.txt": "",
+    "/c.bin": {
+      "base64": "AAECAwQ="
+    },
+    "/ck-ok.txt": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\nd05374dc381d9b52806446a71c8e79b1  /c.bin\n",
+    "/ck-one-bad.txt": "0bee89b07a248e27c83fc3d5951213c1  /b.txt\n",
+    "/ck-many-bad.txt": "0bee89b07a248e27c83fc3d5951213c1  /b.txt\n00000000000000000000000000000000  /a.txt\n11111111111111111111111111111111  /a.txt\n",
+    "/ck-upper.txt": "0BEE89B07A248E27C83FC3D5951213C1  /a.txt\n",
+    "/ck-star.txt": "0bee89b07a248e27c83fc3d5951213c1 */a.txt\n",
+    "/ck-1sp.txt": "0bee89b07a248e27c83fc3d5951213c1 /a.txt\n",
+    "/ck-short.txt": "0bee89b  /a.txt\n",
+    "/ck-noise.txt": "# comment\n\nnot a checksum line\n0bee89b07a248e27c83fc3d5951213c1  /a.txt\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum -c /ck-ok.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-one-bad.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-many-bad.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-upper.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-star.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-1sp.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-short.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-noise.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum --check /ck-ok.txt",
+      "stdin": ""
+    }
+  ]
+}

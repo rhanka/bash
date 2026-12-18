@@ -1,0 +1,1 @@
+{"id":"l15b3-s2/04-options","title":"04 options","env":{"TZ":"UTC"},"steps":[{"replaceEnv":true,"script":"yq -p csv --csv-delimiter='|' -o json .","stdin":"a|b\n1|2"},{"replaceEnv":true,"script":"yq -p csv --csv-header=false -o json .","stdin":"a,b\n1,2"},{"replaceEnv":true,"script":"yq -p csv --csv-header -o json .","stdin":"a,b\n1,2"}]}

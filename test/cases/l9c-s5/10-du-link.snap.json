@@ -1,0 +1,65 @@
+{
+  "case": "l9c-s5/10-du-link",
+  "caseHash": "976c34a2fa49bc87b31b92b9d1de7f5e4c59fb07b43f4011effe65c21f548cca",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/d/link": {
+      "kind": "symlink",
+      "target": "b"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\tb/n\n1\tb\n1\t.\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\t.dot\n1\ta\n1\tb/aa\n1\tb/n/leaf\n1\tb/n\n1\tb\n1\tlink\n1\tz\n1\tZZ\n1\t.\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\tlink\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\t.\n1\tb\n1\ttotal\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\t.\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "10\t.\n"
+    }
+  ]
+}
