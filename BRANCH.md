@@ -1,13 +1,13 @@
-# Bench probes for SZ-BC2 B1
+# Required speed checks for SZ-BC2 B2
 
 ## Objective
-Measure M3b forms F and W separately and M5 after the first execution.
-Keep the probes informational until B2 connects them to CI.
+Run both M3b forms, all four M4 commands and M5 beside the existing Node metrics.
+Record the same-runner measurements for owner review and freezing in B3.
 
 ## Scope / Guardrails
-- Work on `feat/szbc2-b1` in `tmp/szbc2-b1` with commits in the local clone.
-- Use Node built-ins, the public shell interface and existing bench helpers.
-- Preserve default sampling, reports, thresholds and exit status.
+- Stack `feat/szbc2-b2` on `feat/szbc2-b1` in `tmp/szbc2-b2`.
+- Commit in the local clone. Use Node built-ins. Keep product and reference pins unchanged.
+- Preserve base judges, browser reporting, construct ratios and linearity checks.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -30,13 +30,13 @@ Keep the probes informational until B2 connects them to CI.
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
 ## Feedback Loop
-- **BR314-EX1** permits only `test/szbc2-b1-bench.test.mjs` under `test/**`.
-  The standard runner discovers tests under `test/`, so it misses `bench/b1.test.mjs`.
-  Importing that suite adds its 11 checks to `make test` without running a benchmark series.
-  To roll back, remove the entry file and run the suite directly with `node --test bench/b1.test.mjs`.
+- **BR2-EX1** permits `.github/workflows/bench.yml` to publish B2 measurements in
+  the bench job. Revert the workflow change to restore the previous job.
+- **BR2-EX2** permits `test/szbc2-b2-bench.test.mjs` for standard test discovery
+  and `test/l14a-s4.test.mjs` to share its log fixture with M4. Revert the test
+  changes and restore the local fixture to roll back.
 
 ## Plan / Todo (lot-based)
-- [x] Pin the loop workloads and verify execution on every sample.
-- [x] Measure first-exec RSS against fresh empty ESM controls.
-- [x] Test invalid observations, zero work and ratio denominators.
-- [x] Run bench tests and compare release artefacts and R4 counts.
+- [ ] Check the L12 oracles before timing M4.
+- [ ] Require complete observations from the selected engines and record baselines.
+- [ ] Exercise failures, retries and the existing bench suites. Compare release bytes and R4.
