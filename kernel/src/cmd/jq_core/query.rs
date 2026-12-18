@@ -1344,6 +1344,43 @@ impl<'a> Parser<'a> {
         Ok((cur, left, pipe, acc))
     }
 
+    #[inline(never)]
+    fn declaration(&mut self, token: Token, level: Level, values: &mut Values, meter: &mut Meter)
+        -> Result<Level, QueryFail> {
+        let (mut cur, mut left, mut pipe, mut acc) = level;
+        match token.kind {
+            Tok::Reduce | Tok::Foreach => {
+                self.push(Self::frame(token.kind, NONE, NONE, (left, pipe, acc)), meter)?;
+                (left, pipe, acc) = (NONE, NONE, NONE);
+            }
+            Tok::Def => {
+                self.advance(values, meter)?;
+                if self.cur.kind != Tok::Ident {
+                    return Err(self.diagnostic(values, b"Expected function name after def", true));
+                }
+                self.push(Self::frame(Tok::Def, self.cur.text.0, NONE, (left, pipe, acc)), meter)?;
+                (left, pipe, acc) = (NONE, NONE, NONE);
+            }
+            Tok::Break => {
+                self.advance(values, meter)?;
+                let name = self.variable(values, b"Expected label name to break to", b"Break label must start with $")?;
+                cur = self.node(Node::Break(name))?;
+            }
+            Tok::Label => {
+                self.advance(values, meter)?;
+                let name = self.variable(values, b"Expected label name (e.g., $out)", b"Label name must start with $")?;
+                self.advance(values, meter)?;
+                if self.cur.kind != Tok::Pipe {
+                    return Err(self.diagnostic(values, b"Expected '|' after label name", true));
+                }
+                self.push(Self::frame(Tok::Label, name.0, NONE, (left, pipe, acc)), meter)?;
+                (left, pipe, acc) = (NONE, NONE, NONE);
+            }
+            _ => return Err(self.error(token, values)),
+        }
+        Ok((cur, left, pipe, acc))
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
         should_yield: &mut dyn FnMut() -> bool) -> Result<Option<Program>, QueryFail> {
@@ -1545,32 +1582,8 @@ impl<'a> Parser<'a> {
                         };
                         continue;
                     }
-                    Tok::Reduce | Tok::Foreach => {
-                        self.push(Self::frame(token.kind, NONE, NONE, (left, pipe, acc)), meter)?;
-                        (left, pipe, acc) = (NONE, NONE, NONE);
-                    }
-                    Tok::Def => {
-                        self.advance(values, meter)?;
-                        if self.cur.kind != Tok::Ident {
-                            return Err(self.diagnostic(values, b"Expected function name after def", true));
-                        }
-                        self.push(Self::frame(Tok::Def, self.cur.text.0, NONE, (left, pipe, acc)), meter)?;
-                        (left, pipe, acc) = (NONE, NONE, NONE);
-                    }
-                    Tok::Break => {
-                        self.advance(values, meter)?;
-                        let name = self.variable(values, b"Expected label name to break to", b"Break label must start with $")?;
-                        cur = self.node(Node::Break(name))?;
-                    }
-                    Tok::Label => {
-                        self.advance(values, meter)?;
-                        let name = self.variable(values, b"Expected label name (e.g., $out)", b"Label name must start with $")?;
-                        self.advance(values, meter)?;
-                        if self.cur.kind != Tok::Pipe {
-                            return Err(self.diagnostic(values, b"Expected '|' after label name", true));
-                        }
-                        self.push(Self::frame(Tok::Label, name.0, NONE, (left, pipe, acc)), meter)?;
-                        (left, pipe, acc) = (NONE, NONE, NONE);
+                    Tok::Reduce | Tok::Foreach | Tok::Def | Tok::Break | Tok::Label => {
+                        (cur, left, pipe, acc) = self.declaration(token, (cur, left, pipe, acc), values, meter)?;
                     }
                     Tok::Recurse => cur = self.node(Node::Recurse)?,
                     Tok::Number => cur = self.literal(token.num)?,
