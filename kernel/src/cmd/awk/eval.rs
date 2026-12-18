@@ -218,7 +218,7 @@ enum Task {
     IncField(bool, bool), IncArr(u32, bool, bool),
     Args(u32, u16), Call(u32, u32, u16),
     GetlineSrc(u32, bool),
-    GetlineResume(u32),
+    GetlineResume(u32, u32),
 }
 
 #[derive(Clone, Copy)]
@@ -819,9 +819,9 @@ impl State {
         self.cursors.try_push(Cursor { pipe: self.gl_pipe, norm: key, chunks, pos }).map_err(Fail::Mem)
     }
     #[inline(never)]
-    fn cursor_next(&mut self, ix: usize, runner: &mut dyn Runner) -> Res<bool> {
-        let c = &mut self.cursors[ix];
-        next_line(&c.chunks, &mut c.pos, &mut self.gl_raw, runner)
+    fn cursor_next(&mut self, ix: u32, runner: &mut dyn Runner) -> Res<Option<bool>> {
+        let c = self.cursors.as_mut_slice().get_mut(ix as usize).ok_or(Fail::Mem(MemError::Overflow))?;
+        scan_line(&c.chunks, &mut c.pos, &mut self.gl_raw, runner, true)
     }
     /// Delivers the record in `gl_raw`: `$0` plus fields for a bare getline, else the variable.
     /// Only a main-input read advances NR; explicit files leave the counters unchanged.
@@ -1725,34 +1725,26 @@ fn restore_call(st: &mut Ctx<'_>, mut count: u32, sig: Option<Sig>) -> ERes<Opti
 
 /// Check the cache and descriptor cap before requesting a first read.
 #[inline(never)]
-fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, dest: u32) -> ERes<()> {
+fn proceed_file(st: &mut Ctx<'_>, tasks: &mut KVec<Task>, dest: u32) -> ERes<()> {
+    st.st.gl_raw.clear();
     if let Some(ix) = st.st.cursor_ix(st.st.gl_norm.as_slice()) {
-        let rc = deliver_cursor(st, vals, dest, ix)?;
-        return st.push_v(vals, Val::Num(rc));
+        return st.push_t(tasks, Task::GetlineResume(dest, ix as u32));
     }
-    if st.st.cursors.len() as u64 >= st.st.limits.max_fd {
+    let ix = st.st.cursors.len();
+    if ix as u64 >= st.st.limits.max_fd {
         return Err(st.set_fail(raw_limit(st.budget, b"awk: file cursor", st.st.limits.max_fd, false, "maxFileDescriptors")));
     }
+    st.push_t(tasks, Task::GetlineResume(dest, ix as u32))?;
     #[cfg(test)]
     if let Some(r) = st.runner.fixture(st.st.gl_norm.as_slice()) {
-        let Some(chunks) = st.res(r)? else { return st.push_v(vals, Val::Num(-1.0)) };
-        let r = st.st.install_cursor(chunks);
-        st.res(r)?;
-        let rc = deliver_cursor(st, vals, dest, st.st.cursors.len() - 1)?;
-        return st.push_v(vals, Val::Num(rc));
+        if let Some(chunks) = st.res(r)? {
+            let r = st.st.install_cursor(chunks);
+            st.res(r)?;
+        } else { st.st.open_failed = true; }
+        return Ok(());
     }
-    st.push_t(tasks, Task::GetlineResume(dest))?;
     st.st.pend_open = true;
     Ok(())
-}
-
-/// Extracts the next record of one cached cursor and delivers it to the destination.
-#[inline(never)]
-fn deliver_cursor(st: &mut Ctx<'_>, vals: &mut KVec<Val>, dest: u32, ix: usize) -> ERes<f64> {
-    let r = st.st.cursor_next(ix, &mut *st.runner);
-    if !st.res(r)? { return Ok(0.0); }
-    let r = st.st.apply_getline_record(dest, st.prog, &mut *st.runner, vals, false);
-    st.res(r)
 }
 
 #[inline(never)]
@@ -1854,12 +1846,21 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, bas
                 st.st.drop_val(v);
                 st.res(r)?;
                 st.st.open_failed = false;
-                proceed_file(st, vals, tasks, dest)?;
+                proceed_file(st, tasks, dest)?;
                 if st.st.pend_open { break; }
             }
-            Task::GetlineResume(dest) => {
+            Task::GetlineResume(dest, ix) => {
                 let rc = if st.st.open_failed { -1.0 } else {
-                    deliver_cursor(st, vals, dest, st.st.cursors.len() - 1)?
+                    let r = st.st.cursor_next(ix, st.runner);
+                    let Some(found) = st.res(r)? else {
+                        // Keep the partially scanned record and the cursor offset.
+                        st.push_t(tasks, task)?;
+                        break;
+                    };
+                    if found {
+                        let r = st.st.apply_getline_record(dest, st.prog, st.runner, vals, false);
+                        st.res(r)?
+                    } else { 0.0 }
                 };
                 st.push_v(vals, Val::Num(rc))?;
             }
@@ -1875,23 +1876,27 @@ fn bom_len(chunks: &KChunks) -> u64 {
     if chunks.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { 3 } else { 0 }
 }
 
-/// Extracts one raw LF record from `chunks` at `pos` into `out` (LF excluded, CR kept).
-/// Charges one work unit per 256-byte window scanned.
-#[inline(never)]
 fn next_line(chunks: &KChunks, pos: &mut u64, out: &mut KBytes, runner: &mut dyn Runner) -> Res<bool> {
     out.clear();
+    Ok(scan_line(chunks, pos, out, runner, false)?.unwrap_or(false))
+}
+
+/// Append one LF record (CR kept). Explicit cursors can suspend between windows.
+#[inline(never)]
+fn scan_line(chunks: &KChunks, pos: &mut u64, out: &mut KBytes, runner: &mut dyn Runner, resumable: bool) -> Res<Option<bool>> {
     loop {
-        let mut buf = [0u8; 256];
+        let mut buf = [0u8; crate::fiber::BYTE_CHUNK];
         let n = chunks.read_at(*pos, &mut buf);
-        if n == 0 { return Ok(!out.is_empty()); }
+        if n == 0 { return Ok(Some(!out.is_empty())); }
         runner.work(1)?;
         if let Some(i) = buf[..n].iter().position(|&c| c == b'\n') {
             out.try_extend_from_slice(&buf[..i]).map_err(Fail::Mem)?;
             *pos += (i + 1) as u64;
-            return Ok(true);
+            return Ok(Some(true));
         }
         out.try_extend_from_slice(&buf[..n]).map_err(Fail::Mem)?;
         *pos += n as u64;
+        if resumable && runner.poll_yield() { return Ok(None); }
     }
 }
 

@@ -66,3 +66,32 @@ test("S8 ordered AWK coverage survives single-unit slices and browser flag filte
   assert.equal(family("awk:stmt:").length, 16);
   assert.equal(family("awk:expr:").length, 18);
 });
+
+test("S8 a cached pipe can yield inside both a long record and a final fragment", async () => {
+  const line = "x".repeat(65535) + "é";
+  const tail = "y".repeat(65536);
+  const script = `awk 'BEGIN {
+    c="echo ran >> /runs; cat /rows"
+    print (c | getline v),v
+    print ("echo middle" | getline),$0
+    print close(c),(c | getline),$0
+    print (c | getline v),v
+  }'; cat /runs`;
+  for (const sliced of [false, true]) {
+    const { bash, stats } = probe({ files: { "/rows": line + "\n" + tail } }, sliced);
+    check(await bash.exec(script), `1 ${line}\n1 middle\n0 1 ${tail}\n0 ${line}\nran\n`);
+    if (sliced) assert.ok(stats.yields > 32);
+  }
+});
+
+test("S8 reading a cached line consumes fuel independently of child output", async () => {
+  const { bash, stats } = probe({ files: { "/rows": "first\n" + "z".repeat(65536) } }, true);
+  const script = `awk 'BEGIN { c="cat /rows"; print (c | getline v); if (more) print (c | getline v) }'`;
+  const cost = async more => {
+    const before = stats.yields;
+    check(await bash.exec(script.replace("awk ", `awk -v more=${more} `)), more ? "1\n1\n" : "1\n");
+    return stats.yields - before;
+  };
+  const first = await cost(0);
+  assert.ok(await cost(1) > first + 8);
+});
