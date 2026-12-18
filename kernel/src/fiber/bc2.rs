@@ -112,3 +112,6 @@ impl Fiber {
         self.done_step()
     }
 }
+
+#[cfg(test)]
+mod tests;
