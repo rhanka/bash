@@ -56,3 +56,9 @@ including unoptimized native stack checks, and both required check names.
   - Protect native stack checks from profile overrides. Bound and stream each check.
   - Validate the schedule, suite coverage, failure handling and release output locally.
   - Verify timing on two consecutive hosted runs after delivery.
+- [ ] Lot 8 — Resolve round-three scheduling and integration findings for PR #311.
+  - Merge main and retire both branch declarations at the scope conflict.
+  - Limit changes to the CI driver, test selector and their contract tests.
+  - Keep every bound and check. Run the release memory test before the Node
+    suites, which inherit the runner's priority.
+  - Verify failure propagation, coverage and two local runs of the driver.
