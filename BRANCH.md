@@ -38,6 +38,8 @@ pipe input, including nested script capture and separate per-command cursors.
 - **Conditional Paths (declared `BR14a-EXn` exceptions below)**:
   - `kernel/src/cmd/mod.rs`, `kernel/src/fiber/vm.rs` and `kernel/src/fiber.rs` under BR14a-EX1.
   - `kernel/src/fiber/scope.rs` under BR14a-EX2.
+  - `kernel/src/fiber/fdtab.rs`, `kernel/src/fiber/fd_sched.rs`, `kernel/src/fiber/subst.rs` and
+    `kernel/src/fiber/redir.rs` under BR14a-EX3.
   - `test/parity/l14a-s6.test.mjs` only to align the S6 divergence ID on merge.
   - `DIVERGENCES.md`, `test/parity/exclusions.json` only for documented oracle differences.
 
@@ -50,19 +52,15 @@ pipe input, including nested script capture and separate per-command cursors.
   Release that lease when unwinding the capture, before restoring the enclosing script.
   Keep normal returns resumable. Revert the unwind and restoration changes together to roll back.
 
+- **BR14a-EX3**. A command descriptor must advance when AWK opens stdin, while inherited
+  group and script inputs retain their offsets. Preserve the distinction through redirection
+  setup, forwarding and restoration. Revert the descriptor and AWK changes together to roll back.
+- **BR14a-EX4**. Scope the directory protection in `kernel/src/cmd/mod.rs` to AWK redirects.
+  Keep main's existing write semantics for time and uniq. Revert both sides of the write mode
+  change together to restore the shared S6 behavior.
+
 ## Plan / Todo (lot-based)
-- [x] Merge S6 array ownership and redirect accounting, then current main.
-      Keep main's V106 and move the existing S6 recursion entry to V107.
-- [x] Fix B1 by unmounting each abandoned caller's restored stdin before
-      unwinding its enclosing script. Keep normal capture returns resumable.
-- [x] Exercise 12 capture and script layouts across timeout, abort, work
-      exhaustion and fatal error. Check stdin before terminal cleanup as well.
-- [x] Confirm the 30 S7 snapshots. Replay the 28 applicable cases with ordinary
-      fuel and fuel 1. Retain direct limit checks for cases 63 and 63b.
-- [x] Pass both release kernel suites (1,521 and 1,567 passed, one ignored each),
-      the full WASM build, 94 execution and size tests, 39 direct L14a tests
-      and 143 L14a parity tests with 16 existing exclusions.
-- [x] Measure core gzip at 885,249 bytes, down 61 from the merged baseline.
-      This is 8,089 above main and 2,448 above S6 built with the same main.
-      Pipe capture under BR14a-EX1 puts S7 998 bytes over the original estimate.
-      R1 is 49, R6 is 20, R10 is 264 and R4 remains at 3,593.
+- [ ] Merge current S6 and main. Preserve the S7 scope and one S6 recursion exclusion.
+- [ ] Return borrowed input on every suspension and exit. Consume explicit descriptor reads.
+- [ ] Replay timeout, abort, error, normal completion and single-unit fuel cases.
+- [ ] Check the full parity suite, both release kernel configurations, build and size.
