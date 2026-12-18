@@ -1,0 +1,1 @@
+{"id":"l16b-s3/05-size","title":"05 size","env":{"TZ":"UTC"},"engine":{"network":{"allowedUrlPrefixes":["http://127.0.0.1:47301/v1"],"maxResponseSize":8}},"steps":[{"replaceEnv":true,"script":"curl http://127.0.0.1:47301/v1/big"}]}

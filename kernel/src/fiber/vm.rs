@@ -14,6 +14,7 @@ use super::syntax::{
 };
 use super::predicate::parse_int;
 use super::*;
+use crate::cmd::cmd_stateful::Action as Stateful;
 use crate::cmd::{CmdFrame, CommandSpec, NestedStdin};
 use crate::fs::{BatchOp, Code, HostKind, HostStat, Kind, Stat};
 use crate::mem::KMap;
@@ -2619,6 +2620,35 @@ impl Fiber {
         Ok(())
     }
 
+    /// POST dispatch and explicit command stubs share the current fiber and its I/O.
+    pub(crate) fn run_stateful(&mut self, action: Stateful, args: &[KBytes]) -> Result<i32, Fail> {
+        self.charge_work(args.len() as u64)?;
+        // Flag hits precede help, even for -a following --help or --.
+        if matches!(action, Stateful::Unalias) {
+            for arg in args {
+                if arg.as_slice() == b"-a" {
+                    self.hit_coverage("cmd:flag:unalias:-a")?;
+                }
+            }
+        }
+        if crate::cmd::support::wants_help(args) {
+            // Each reply fits in one BYTE_CHUNK, including on the synchronous POST path.
+            let text = action.help();
+            self.charge_work(1)?;
+            if !self.out_len_ok(text.len() as u64) {
+                return Err(Fail::Output);
+            }
+            self.write_out(Chan::Stdout, text)?;
+            return Ok(0);
+        }
+        match action {
+            Stateful::Alias => self.exec_alias(args),
+            Stateful::History => self.exec_history_builtin(args),
+            Stateful::Unalias => self.exec_unalias(args),
+        }?;
+        Ok(self.last_exit)
+    }
+
     #[inline(never)]
     fn try_shell_builtin(&mut self, name: &[u8], args: &[KBytes]) -> Result<Option<Flow>, Fail> {
         self.last_exit = match name {
@@ -2634,11 +2664,11 @@ impl Fiber {
             }
             b"test" => return self.exec_test_builtin(args, false).map(Some),
             b"compgen" => return self.exec_compgen(args).map(Some),
-            b"alias" => return self.exec_alias(args).map(|()| Some(Flow::Next)),
-            b"unalias" => return self.exec_unalias(args).map(|()| Some(Flow::Next)),
+            b"alias" if self.shell.command(name).is_some() => self.run_stateful(Stateful::Alias, args)?,
+            b"unalias" if self.shell.command(name).is_some() => self.run_stateful(Stateful::Unalias, args)?,
             b"let" => return self.exec_let_builtin(args).map(Some),
             b"getopts" => return self.exec_getopts_builtin(args).map(Some),
-            b"history" => return self.exec_history_builtin(args).map(|()| Some(Flow::Next)),
+            b"history" if self.shell.command(name).is_some() => self.run_stateful(Stateful::History, args)?,
             b"complete" | b"compopt" => return self.exec_complete_builtin(args, name == b"compopt").map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),

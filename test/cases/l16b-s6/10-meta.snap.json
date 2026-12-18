@@ -1,0 +1,44 @@
+{
+  "case": "l16b-s6/10-meta",
+  "caseHash": "0f86d6d7d0837b5eb5e9869f7fcf128ec750d4d35ff6ebdfe4db56f376db48d4",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/home/user/cookies": {
+      "content": {
+        "base64": "ZGVtbz1ncmVlbg=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "demo|ref|n=blue\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\ndemo=green"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "GET|/v1/echo|xy|\n"
+    }
+  ]
+}
