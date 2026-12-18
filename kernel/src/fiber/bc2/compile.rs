@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, ITER, JNZ, JUMP, JZ, MARK, M_FOR, M_IF, M_POP, M_SAVE, M_STMT, M_TOP, QUOTED, QVAR, SET, STATUS, VAR};
+use code::{Patch, ITER, JNZ, JUMP, JZ, MARK, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, VAR};
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -76,12 +76,15 @@ pub(super) struct Front {
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, echo_cmd: bool, expect_lp_eof: bool,
-    opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>,
+    opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
 }
-// One open compound: pending false branch, end patch base, loop head and for header.
+// Pending pipeline entry jump, stage start, multi-stage flag and `!` negation.
 #[derive(Default)]
-struct Open { site: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool }
+struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool }
+// One open compound: pending false branch, end patch base, loop head, for header and outer pipe.
+#[derive(Default)]
+struct Open { site: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState }
 // A word scan in progress: cursor, pending run, quote state and destination.
 #[derive(Clone, Copy)]
 struct Scan { at: usize, end: usize, run: usize, q: u8, dqe: bool, kind: u8, name: (u32, u32) }
@@ -110,7 +113,8 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, echo_cmd: false, expect_lp_eof: false,
-            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
+            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(),
+            depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -165,15 +169,43 @@ impl Front {
         self.units += syntax::utf16_len(self.norm.get(before..).unwrap_or(b""));
         Ok(self.at == src.len())
     }
+    fn begin_stage(&mut self, code: &mut Emitter) -> Result<(), Fail> {
+        if self.pipe.jump.is_none() {
+            self.pipe.jump = Some(code.branch(JUMP, 0)?);
+            self.pipe.start = code.pc()?;
+        }
+        Ok(())
+    }
+    fn finish_stage(&mut self, has_next: bool, code: &mut Emitter) -> Result<(), Fail> {
+        let jump = self.pipe.jump.take().ok_or(code::Fault::Invalid)?;
+        let start = self.pipe.start;
+        let s_end = code.pc()?;
+        code.emit(MARK, &[M_STAGE_END])?;
+        let skip = code.branch(JUMP, 0)?;
+        code.patch(jump, code.pc()?)?;
+        if !self.pipe.active {
+            code.emit(MARK, &[M_PIPE])?;
+            self.pipe.active = true;
+        }
+        code.emit(STAGE, &[u32::from(has_next), s_end])?;
+        code.emit(JUMP, &[start])?;
+        code.patch(skip, code.pc()?)?;
+        Ok(())
+    }
     fn push_frame(&mut self, k: u8) -> Result<Option<End>, Fail> {
         if self.frames.len() >= syntax::DEPTH_CAP as usize || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
-        self.frames.try_push(k)?; self.opens.try_push(Open::default())?; Ok(None)
+        self.frames.try_push(k)?;
+        let pipe = core::mem::take(&mut self.pipe);
+        self.opens.try_push(Open { pipe, ..Open::default() })?;
+        Ok(None)
     }
     fn pop_frame(&mut self) -> Result<Open, Fail> {
         self.frames.pop();
         self.count += 1;
         (self.closed, self.had_cmd, self.stmt) = (true, true, true);
-        Ok(self.opens.pop().ok_or(code::Fault::Invalid)?)
+        let mut o = self.opens.pop().ok_or(code::Fault::Invalid)?;
+        self.pipe = core::mem::take(&mut o.pipe);
+        Ok(o)
     }
     fn flush_cmd(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if self.word > 0 || self.asg {
@@ -181,12 +213,32 @@ impl Front {
             (self.count, self.stmt) = (self.count + 1, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
             else { code.emit(STATUS, &[0])?; }
-            if let Some(site) = self.sc.take() { code.patch(site, code.pc()?)?; }
         }
         (self.word, self.echo_cmd, self.asg) = (0, false, false); Ok(None)
     }
-    fn end_stmt(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
+        let ran = self.pipe.active || self.pipe.jump.is_some();
+        if !ran {
+            return Ok(self.pipe.neg.then_some(End::Unsupported));
+        }
+        if self.pipe.active {
+            if self.pipe.jump.is_none() { return Ok(Some(End::Unsupported)); }
+            self.finish_stage(false, code)?;
+            code.emit(MARK, &[M_PIPE_END])?;
+            self.pipe.active = false;
+        } else if let Some(jump) = self.pipe.jump.take() {
+            code.patch(jump, self.pipe.start)?;
+        }
+        if self.pipe.neg {
+            code.emit(NOT, &[])?;
+            self.pipe.neg = false;
+        }
+        if let Some(site) = self.sc.take() { code.patch(site, code.pc()?)?; }
+        Ok(None)
+    }
+    fn end_stmt(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
+        if let Some(e) = self.end_pipe(code)? { return Ok(Some(e)); }
         if self.stmt && self.frames.is_empty() { code.emit(MARK, &[M_STMT])?; }
         self.stmt &= !self.frames.is_empty();
         Ok(None)
@@ -204,7 +256,7 @@ impl Front {
     fn word(&mut self, tok: lex::Tok, w: (u32, u32, u8), kind: u8, name: (u32, u32), src: &[u8], code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{W_QUOTED, W_SPECIAL, W_VAR};
         let (start, end, flags) = w;
-        if flags & W_SPECIAL == 0 {
+        if flags & W_SPECIAL == 0 || (flags & W_QUOTED == 0 && src.get(start as usize..end as usize) == Some(b"[")) {
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             self.fin(kind, name, code)?;
             return Ok(None);
@@ -280,14 +332,20 @@ impl Front {
         let top = self.frames.last().copied();
         let op = match text { b"if" => M_IF, b"while" => 1, b"until" => 2, b"for" => M_FOR, _ => 9 };
         let closing = matches!(text, b"then" | b"elif" | b"else" | b"fi" | b"do" | b"done");
-        let unsup = matches!(text, b"case" | b"esac" | b"{" | b"}" | b"[[" | b"!" | b"time" | b"function" | b"coproc" | b"in");
+        if text == b"!" {
+            if self.pipe.active { return Ok(Some(Some(End::Unsupported))); }
+            self.pipe.neg = !self.pipe.neg;
+            return Ok(Some(None));
+        }
+        let unsup = matches!(text, b"case" | b"esac" | b"{" | b"}" | b"[[" | b"time" | b"function" | b"coproc" | b"in");
         if unsup { return Ok(Some(Some(End::Unsupported))); }
         if op == 9 && !closing { return Ok(None); }
-        if self.sc.is_some() { return Ok(Some(Some(End::Unsupported))); }
+        if self.sc.is_some() || (closing && (self.pipe.active || self.pipe.neg)) { return Ok(Some(Some(End::Unsupported))); }
         let (count, depth) = (self.count, self.depth);
         let unexpected = Ok(Some(Some(End::Unexpected(line, col, start, end))));
         if op < 9 {
             let k = [2, 4, 4, 4][op as usize];
+            self.begin_stage(code)?;
             if let Some(e) = self.push_frame(k)? { return Ok(Some(Some(e))); }
             self.fst = if op == M_FOR { 1 } else { 0 };
             let o = self.opens.last_mut().ok_or(code::Fault::Invalid)?;
@@ -332,7 +390,7 @@ impl Front {
             }
             (b"do", Some(4)) => {
                 if o.is_for {
-                    if self.fst != 4 || depth == o.slot { return Ok(Some(Some(End::Unsupported))); }
+                    if self.fst != 4 { return Ok(Some(Some(End::Unsupported))); }
                     self.fst = 0;
                     o.top = code.pc()?;
                     o.site = Some(code.branch(ITER, o.slot)?);
@@ -387,6 +445,8 @@ impl Front {
                 if self.fst == 3 { self.fst = 4; } else { return Ok(Some(End::Unsupported)); }
             }
             Tok::Newline => {
+                if self.pipe.active && !self.had_cmd { return Ok(None); }
+                if self.pipe.neg && !self.had_cmd { return Ok(Some(End::Unsupported)); }
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 (self.had_cmd, self.closed) = (false, false);
             }
@@ -399,13 +459,18 @@ impl Front {
                         if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                         self.had_cmd = false;
                     }
-                    OP_BIN if self.had_cmd && matches!(op, Some(b"&&" | b"||")) => {
+                    OP_BIN if self.had_cmd && op == Some(b"|") => {
                         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
+                        self.finish_stage(true, code)?;
+                        self.had_cmd = false;
+                    }
+                    OP_BIN if self.had_cmd && matches!(op, Some(b"&&" | b"||")) => {
+                        if let Some(e) = self.end_pipe(code)? { return Ok(Some(e)); }
                         self.sc = Some(code.branch(if op == Some(b"&&") { JNZ } else { JZ }, 0)?);
                         self.had_cmd = false;
                     }
                     OP_BIN => return Ok(Some(End::Unsupported)),
-                    OP_LP if !self.had_cmd && self.frames.is_empty() && self.count < syntax::TOP_STMT_CAP as u32 => {
+                    OP_LP if !self.had_cmd && !self.pipe.active && !self.pipe.neg && self.frames.is_empty() && self.count < syntax::TOP_STMT_CAP as u32 => {
                         self.expect_lp_eof = true;
                     }
                     OP_LP => return Ok(Some(End::Unsupported)),
@@ -425,6 +490,7 @@ impl Front {
                 if !self.had_cmd && flags & W_QUOTED == 0 && text.len() <= 8 {
                     if let Some(end) = self.keyword(text, (start, end, line, col), code)? { return Ok(end); }
                 }
+                if !self.had_cmd { self.begin_stage(code)?; }
                 self.had_cmd = true;
                 if self.word == 0 && flags & (W_EQ | W_QUOTED) == W_EQ {
                     let eq = start + text.iter().position(|&b| b == b'=').ok_or(code::Fault::Invalid)? as u32;
@@ -434,7 +500,9 @@ impl Front {
                 }
                 if self.word == 0 {
                     self.echo_cmd = text == b"echo" && !shell.is_custom(text);
-                    if self.asg || flags & W_SPECIAL != 0 || !(matches!(text, b"echo" | b"cat" | b"true" | b"false") || shell.is_custom(text)) {
+                    let bad_builtin = !shell.is_custom(text) && Fiber::bc_is_builtin(text)
+                        && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit");
+                    if self.asg || (flags & W_SPECIAL != 0 && text != b"[") || text.contains(&b'/') || bad_builtin {
                         return Ok(Some(End::Unsupported));
                     }
                 } else if self.word == 1 && self.echo_cmd && flags & W_DASH != 0 { return Ok(Some(End::Unsupported)); }

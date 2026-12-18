@@ -384,13 +384,16 @@ impl Fiber {
             }
             let m = &mut self.vm.bc;
             let name = m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
-            if i.op == QVAR && name == b"@" {
+            if i.op == QVAR && matches!(name, b"@" | b"*") {
+                let star = name == b"*";
                 let Some(v) = self.params.get(at) else { return Ok(false) };
-                let v = bytes_in(v, &self.live)?;
+                let mut held = KBytes::new_in(&self.live);
+                if at > 0 && star { held.try_extend_from_slice(self.ifs_sep())?; }
+                held.try_extend_from_slice(v)?;
                 let r = &mut self.vm.bc.run;
-                if at > 0 && r.split { r.segs.try_push(Seg { kind: Kind::Break, bytes: KBytes::new_in(&self.live) })?; }
-                if at > 0 && !r.split { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
-                r.held = Some(v);
+                if at > 0 && !star && r.split { r.segs.try_push(Seg { kind: Kind::Break, bytes: KBytes::new_in(&self.live) })?; }
+                if at > 0 && !star && !r.split { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
+                r.held = Some(held);
             } else if matches!(i.op, VAR | QVAR) {
                 let src = core::mem::replace(&mut m.source, KBytes::new_in(&self.live));
                 let v = src.get(i.a as usize..i.b as usize).ok_or(Invalid.into()).and_then(|n| self.scalar(n));
@@ -419,7 +422,7 @@ impl Fiber {
         r.meta |= r.split && matches!(i.op, LIT | VAR) && part.iter().any(|c| b"*?[(".contains(c));
         if end < src.len() { r.off = end; return Ok(true); }
         (r.off, r.held) = (0, None);
-        if i.op == QVAR && src_is_at(&m.source, i) {
+        if i.op == QVAR && src_is_pos(&m.source, i) {
             r.param = at + 1;
             if r.param < self.params.len() { return Ok(true); }
             r.param = 0;
@@ -479,6 +482,6 @@ impl Fiber {
     }
 }
 
-fn src_is_at(source: &[u8], i: &Insn) -> bool {
-    source.get(i.a as usize..i.b as usize) == Some(b"@")
+fn src_is_pos(source: &[u8], i: &Insn) -> bool {
+    matches!(source.get(i.a as usize..i.b as usize), Some(b"@" | b"*"))
 }

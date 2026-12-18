@@ -4782,6 +4782,8 @@ impl Fiber {
         self.invoke_resolved(false, target, name, argv, None).map(Some)
     }
 
+    pub(super) fn bc_is_builtin(name: &[u8]) -> bool { builtins::lookup(name).is_some() }
+
     pub(super) fn bc_builtin_hit(&mut self, name: &[u8]) -> Result<(), Fail> {
         if self.shell.coverage {
             if let Some(id) = builtins::lookup(name) {

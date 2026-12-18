@@ -263,7 +263,7 @@ fn control_flow_errors_and_rejections_precede_effects() -> Test {
         (b"echo a; for", b"Expected NAME, got EOF"),
         (b"echo a; x=1 echo $x", b"sh2: unsupported"),
         (b"echo a; echo $x && ", b"sh2: unsupported"),
-        (b"echo a; for x in; do echo; done", b"sh2: unsupported"),
+        (b"echo a; for x; do echo; done", b"sh2: unsupported"),
         (b"echo a; echo $@", b"sh2: unsupported"),
     ] {
         for fuel in FUELS {
