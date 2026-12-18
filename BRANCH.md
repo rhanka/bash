@@ -33,12 +33,13 @@ across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getlin
   - `size-budget.json`
   - `tools/size-gate.mjs`
 - **Conditional Paths (declared `BR14a7-EXn` exceptions below)**:
+  - `kernel/src/cmd/mod.rs`, `kernel/src/fiber/vm.rs` and `kernel/src/fiber.rs` under BR14a7-EX1.
   - `DIVERGENCES.md`, `test/parity/exclusions.json` only for documented oracle differences.
 
 ## Feedback Loop
-- No conditional path is used by this slice: the metered VFS read (`read_all_metered`) and the
-  `I_FILE_DESC` ceiling already exist from S4/S6, so no `kernel/src/cmd/mod.rs` or
-  `kernel/src/limits.rs` change is planned. Rollback of the slice is the branch itself.
+- BR14a7-EX1. The requested pipe probe requires nested script capture, originally planned for S8.
+  Reuse the existing child scope, metering and pipe buffers for AWK. Existing argv dispatch
+  stays unchanged. Revert the pipe parser and capture commits together to roll back.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**: confirm `feat/l14a-s7` from `feat/l14a-s6` (PR #200),
@@ -59,6 +60,6 @@ across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getlin
       the base) — see `tmp/REPORT.md`.
 
 ## Review of PR #216
-- [ ] Merge the reviewed S6 changes and main, keeping the main budget.
+- [x] Merge the reviewed S6 changes and main, keeping the main budget.
 - [ ] Recheck cursor semantics against recorded programs and fix discrepancies.
 - [ ] Validate the kernel, parity, execution and size rules.
