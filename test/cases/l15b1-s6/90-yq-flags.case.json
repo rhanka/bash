@@ -1,0 +1,1 @@
+{"id":"l15b1-s6/90-yq-flags","title":"90 yq flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"yq -p -o -i -r -c -e -s -n -j -f -P -I --front-matter --compact --inplace --help | head -c 0"}]}

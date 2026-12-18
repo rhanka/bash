@@ -1,0 +1,292 @@
+{
+  "case": "l16d-s5/19-multiline",
+  "caseHash": "f88c7347cc66b5c480ca39878e45239b3823e50ee046183b7a5620094e8b097b",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\n\n1 matches\n1 matched lines\n1 files contained matches\n1 files searched\n8 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"f\"}}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"f\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":8,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":8,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\nfoo\nbar\n\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n16 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"f\"}}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"f\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":8,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"twice\"}}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"twice\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":16,\"bytes_printed\":0,\"matched_lines\":2,\"matches\":2}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":3,\"searches_with_match\":2,\"bytes_searched\":30,\"bytes_printed\":0,\"matched_lines\":3,\"matches\":3}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\nbaz\n\n1 matches\n1 matched lines\n1 files contained matches\n1 files searched\n12 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo foo foo\n\n3 matches\n3 matched lines\n1 files contained matches\n1 files searched\n12 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"same\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"same\"},\"lines\":{\"text\":\"foo foo foo\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3},{\"match\":{\"text\":\"foo\"},\"start\":4,\"end\":7},{\"match\":{\"text\":\"foo\"},\"start\":8,\"end\":11}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"same\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":12,\"bytes_printed\":0,\"matched_lines\":3,\"matches\":3}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":12,\"bytes_printed\":0,\"matched_lines\":3,\"matches\":3}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo foo foo\n\n1 matches\n1 matched lines\n1 files contained matches\n1 files searched\n12 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "4\n\n4 matches\n4 matched lines\n1 files contained matches\n1 files searched\n16 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"twice\"}}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"twice\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":16,\"bytes_printed\":0,\"matched_lines\":4,\"matches\":4}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":16,\"bytes_printed\":0,\"matched_lines\":4,\"matches\":4}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "2\n\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n16 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\n\n1 matches\n1 matched lines\n1 files contained matches\n1 files searched\n8 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "baz\n\n1 matches\n1 matched lines\n1 files contained matches\n1 files searched\n12 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"three\"}}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"three\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":12,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":12,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "2\n\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n8 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "\n0 matches\n0 matched lines\n0 files contained matches\n1 files searched\n12 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":0,\"bytes_searched\":12,\"bytes_printed\":0,\"matched_lines\":0,\"matches\":0}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\n1 matches\n1 matched lines\n1 files contained matches\n3 files searched\n30 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":3,\"searches_with_match\":2,\"bytes_searched\":30,\"bytes_printed\":0,\"matched_lines\":3,\"matches\":3}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\n\n1 matches\n1 matched lines\n1 files contained matches\n1 files searched\n16 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "2\n\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n16 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"f\"}}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"f\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":8,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"twice\"}}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"twice\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":16,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":2,\"searches_with_match\":2,\"bytes_searched\":24,\"bytes_printed\":0,\"matched_lines\":2,\"matches\":2}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\n\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n16 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo foo foo\n\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n12 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\n--\nfoo\nbar\n\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n17 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\nSEP\nfoo\nbar\n\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n17 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\n--\nfoo\nbar\n\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n17 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "f:foo\nbar\ngroups:foo\nbar\n--\ngroups:foo\nbar\n\n3 matches\n3 matched lines\n2 files contained matches\n2 files searched\n25 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"groups\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"groups\"},\"lines\":{\"text\":\"foo\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"groups\"},\"lines\":{\"text\":\"foo\\n\"},\"line_number\":4,\"absolute_offset\":10,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"groups\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":17,\"bytes_printed\":0,\"matched_lines\":2,\"matches\":2}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":17,\"bytes_printed\":0,\"matched_lines\":2,\"matches\":2}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"groups\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"groups\"},\"lines\":{\"text\":\"foo\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"groups\"},\"lines\":{\"text\":\"foo\\n\"},\"line_number\":4,\"absolute_offset\":10,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"groups\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":17,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"same\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"same\"},\"lines\":{\"text\":\"foo foo foo\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3},{\"match\":{\"text\":\"foo\"},\"start\":4,\"end\":7},{\"match\":{\"text\":\"foo\"},\"start\":8,\"end\":11}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"same\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":12,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":2,\"searches_with_match\":2,\"bytes_searched\":29,\"bytes_printed\":0,\"matched_lines\":2,\"matches\":2}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"groups\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"groups\"},\"lines\":{\"text\":\"foo\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"groups\"},\"lines\":{\"text\":\"foo\\n\"},\"line_number\":4,\"absolute_offset\":10,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"groups\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":17,\"bytes_printed\":0,\"matched_lines\":3,\"matches\":3}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":17,\"bytes_printed\":0,\"matched_lines\":3,\"matches\":3}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"groups\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"groups\"},\"lines\":{\"text\":\"foo\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"groups\"},\"lines\":{\"text\":\"foo\\n\"},\"line_number\":4,\"absolute_offset\":10,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"groups\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":17,\"bytes_printed\":0,\"matched_lines\":4,\"matches\":4}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":17,\"bytes_printed\":0,\"matched_lines\":4,\"matches\":4}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"groups\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"groups\"},\"lines\":{\"text\":\"foo\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"groups\"},\"lines\":{\"text\":\"foo\\n\"},\"line_number\":4,\"absolute_offset\":10,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"groups\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":17,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"summary\",\"data\":{\"elapsed_total\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"stats\":{\"elapsed\":{\"secs\":0,\"nanos\":0,\"human\":\"0s\"},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":17,\"bytes_printed\":0,\"matched_lines\":1,\"matches\":1}}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo\nbar\nfoo\nbar\n\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n16 bytes searched\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bar\nx\nbar\n\n3 matches\n3 matched lines\n1 files contained matches\n1 files searched\n17 bytes searched\n"
+    }
+  ]
+}
