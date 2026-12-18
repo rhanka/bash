@@ -1,0 +1,30 @@
+{
+  "id": "l9a2-s10/44a-coverage",
+  "title": "Nested coverage and synchronous trace order",
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4",
+    "/work/a ; $X": "x"
+  },
+  "capture": {
+    "coverage": true,
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "find dir -name c.txt -exec find '{}' \\;"
+    },
+    {
+      "script": "find a -exec echo '{}' \\; -exec echo '{}' +"
+    }
+  ]
+}
