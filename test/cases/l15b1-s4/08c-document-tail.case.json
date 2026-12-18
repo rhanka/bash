@@ -1,0 +1,79 @@
+{
+  "id": "l15b1-s4/08c-document-tail",
+  "title": "Only document tails lose unquoted Unicode whitespace",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "\"\\ufeff\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "\"\\ufeff\\ufeff\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "{\"k\":\"\\ufeff\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "[\"\\ufeff\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "[\"\\ufeff\\ufeff\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "{\"k\":\"\\ufeff\\ufeff\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "[\"\\ufeff\\n\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "[\"\\ufeff\",{\"k\":\"\\ufeff\"},\"\\ufeff\\ufeff\",\"x\",\"\\ufeff\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "{\"\\ufeff\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "[\"a\\ufeffb\",\"\\ufeffa\",\" \\ufeff\",\"\\ufeff \",\"a\\n\\ufeff\\nb\\n\",\"\\u200b\",\"\\u2060\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "{\"k\":[\"x\\ufeff\",\"\\ufeff\\n\",\"a\\n\\ufeff\\n\"]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "\"a\\t\\u00a0\\u1680\\u2000\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -j '.[]'",
+      "stdin": "[\"\\ufeff\",\"hi\",\"\\ufeff\",{\"k\":\"\\ufeff\"},[\"\\ufeff\"],\"\\ufeff\\n\",\"foo\\ufeff\",\"x\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml .",
+      "stdin": "\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\\nend\\ufeff\\n\""
+    }
+  ]
+}
