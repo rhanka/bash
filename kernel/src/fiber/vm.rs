@@ -165,16 +165,16 @@ pub(super) struct AliasCovRec {
 }
 
 pub(super) struct Vm {
+    #[cfg(feature = "bc2")]
+    pub(super) bc: bc2::Machine,
     pub(super) frames: KVec<Frame>,
-    /// The program whose AST ids the running frames hold.
     pub(super) cur: Option<KRc<Program>>,
-    /// Set when a frame switched `cur`: `run_vm` re-enters with the new program.
+    /// A frame switched `cur`, so the frame loop must re-enter.
     switched: bool,
     pub(super) stream_limit: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
-    /// Completion specs in registration order (L6b-1 S6): flat alternating
-    /// name and rendered-suffix blobs (see `complete.rs`).
+    /// Completion names and suffixes alternate in registration order (see `complete.rs`).
     pub(super) comps: KVec<KBytes>,
     /// The rendered `complete -D` default suffix; empty bytes means none.
     pub(super) comp_default: KBytes,
@@ -185,8 +185,7 @@ pub(super) struct Vm {
     pub(super) source_tail: KVec<KBytes>,
     /// Names whose alias expansion is currently running (§4.4 active set).
     pub(super) alias_active: KVec<KBytes>,
-    /// Per-expansion coverage records, bound to the spliced program and its target
-    /// simple so nested execution cannot consume another expansion's state (B2/B8).
+    /// Scope each coverage record to its spliced program and target simple (B2/B8).
     pub(super) alias_cov_stack: KVec<AliasCovRec>,
     pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
@@ -219,9 +218,8 @@ pub(super) struct Vm {
     pub(super) opt: opts::OptState,
     /// The parent scopes of the nested commands in flight, restored innermost first (§3.2).
     nested_state: KVec<ShellState>,
-    /// `true` while a nested command word's host resolve is in flight (§3.1).
+    /// Pending nested resolution and the reply for its parked search (§3.1).
     pub(super) nested_resolve: bool,
-    /// That resolve's outcome, waiting for the parked search to consume it.
     pub(super) nested_cache: Option<(KBytes, ResolveOutcome)>,
     /// Outermost expired `timeout` owner frame index awaiting unwind.
     pub(super) timeout_owner: Option<usize>,
@@ -230,6 +228,8 @@ pub(super) struct Vm {
 impl Vm {
     pub fn new(live: &Budget) -> Self {
         Self {
+            #[cfg(feature = "bc2")]
+            bc: bc2::Machine::new(live),
             frames: KVec::new_in(live),
             cur: None,
             switched: false,
@@ -680,7 +680,7 @@ impl Fiber {
         self.vm.frames.try_push(Frame::Loop { until, cond, body, phase, iter, last_body_exit, in_cond })?;
         Ok(())
     }
-
+    #[cfg(not(feature = "bc2"))]
     pub(super) fn start_vm(&mut self, root: Span) -> Result<(), Fail> {
         if !root.is_empty() {
             self.vm.frames.try_push(Frame::StmtList {
@@ -693,8 +693,8 @@ impl Fiber {
         Ok(())
     }
 
-    /// Runs frames against `Vm.cur`, re-entering whenever a frame switches the program, so no
-    /// borrowed `&Program` outlives a frame boundary (§4.3).
+    /// Re-enter on program switches so no borrow crosses a frame boundary (§4.3).
+    #[cfg(not(feature = "bc2"))]
     pub(super) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
         loop {
             let program = self.vm.cur.clone().expect("ready fiber has a program");
@@ -1686,7 +1686,7 @@ impl Fiber {
         Ok(())
     }
 
-    fn update_status(&mut self) -> Result<(), Fail> {
+    pub(super) fn update_status(&mut self) -> Result<(), Fail> {
         if self.last_exit == 0 { return Ok(self.env.set(b"?", b"0", false)?); }
         self.update_status_nonzero()
     }
