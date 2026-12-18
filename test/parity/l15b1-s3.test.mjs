@@ -15,7 +15,8 @@ const registered = existsSync(path("../../kernel/src/cmd/yq.rs"));
 test("Y3 covers block layout and anchors", () => {
   assert.deepEqual(invalid, []);
   assert.deepEqual(cases.map(({ name, obj }) => [name, obj.steps.length]),
-    [["05-block", 6], ["06-anchors", 4]]);
+    [["05-block", 6], ["06-anchors", 4],
+     ["key-links", 12]]);
 });
 
 for (const entry of cases) {

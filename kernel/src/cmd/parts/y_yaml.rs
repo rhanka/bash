@@ -35,7 +35,7 @@ enum Phase {
     Tag(bool),
     Delimit,
     Token(Flow, usize),
-    Parsed(Value),
+    Parsed(Node),
     Error(Problem),
     Done,
 }
@@ -45,6 +45,7 @@ pub(crate) struct YamlReader {
     anchors: Anchors,
     caps: Caps,
     binding: Option<Binding>,
+    anchor: usize,
     typed: KMap<(ObjectId, TextId), bool>,
     root: Option<Value>,
     stream: Option<ArrayId>,
@@ -63,7 +64,7 @@ impl YamlReader {
         let budget = doc.values.budget();
         Self {
             frames: KVec::new_in(budget), anchors: Anchors::new(budget, caps), caps,
-            binding: None, typed: KMap::new_in(budget), root: None, stream: None,
+            binding: None, anchor: 0, typed: KMap::new_in(budget), root: None, stream: None,
             started: false, ended: false, links: false, phase: Phase::Probe,
             comment: false, line: 0, at: 0, start: 0,
         }
@@ -239,7 +240,15 @@ impl YamlReader {
 }
 
 impl YamlReader {
-    fn key(&mut self, value: Value, doc: &mut Doc<'_>) -> Read<()> {
+    fn key(&mut self, value: Value, colon: bool, doc: &mut Doc<'_>) -> Read<()> {
+        // A property on the key line belongs to the scalar. An anchor on
+        // the preceding line belongs to the collection opened below.
+        if self.anchor >= self.line {
+            if let Some(binding) = self.binding.take() {
+                self.anchors.finish(binding, Node::new(value), doc.meter)?;
+                self.start = self.anchor;
+            }
+        }
         if self.frames.last().is_none_or(|f| !f.flow && f.pending) {
             self.open(false, false, doc)?;
         }
@@ -288,22 +297,23 @@ impl YamlReader {
         } else {
             frame.key = Some(key);
             frame.pending = true;
-            self.at += 1;
+            self.at += usize::from(colon);
             self.phase = Phase::Gap(Gap::Value);
         }
         Ok(())
     }
 
-    fn parsed(&mut self, value: Value, input: &[u8], doc: &mut Doc<'_>) -> Read<()> {
+    fn parsed(&mut self, node: Node, input: &[u8], doc: &mut Doc<'_>) -> Read<()> {
         for _ in 0..BYTE_CHUNK {
             match input.get(self.at) {
                 Some(b' ' | b'\t') => self.at += 1,
-                Some(b':') => return self.key(value, doc),
+                Some(b':') => return self.key(node.value, true, doc),
                 _ => {
-                    if self.frames.last().is_some_and(|f| !f.list() && !f.pending) {
+                    if let Some(map) = self.frames.last().filter(|f| !f.list() && !f.pending) {
+                        if map.flow { return self.key(node.value, false, doc); }
                         self.error(b"Missing : between map key and value", self.start);
                     } else {
-                        self.attach(Node::new(value), doc)?;
+                        self.attach(node, doc)?;
                         self.after();
                     }
                     break;
@@ -329,6 +339,7 @@ impl YamlReader {
                 if alias {
                     self.phase = Phase::Alias(self.anchors.alias(name, self.depth(), doc.values, doc.meter)?);
                 } else {
+                    self.anchor = self.start;
                     self.binding = Some(self.anchors.begin(name, doc.meter)?);
                     self.phase = Phase::Gap(Gap::Value);
                 }
@@ -442,7 +453,7 @@ impl YamlReader {
         let key = self.frames.last().is_some_and(|f| !f.list() && !f.pending);
         match b {
             Some(b'-') if !flow && separated(rest, b"-") => self.dash(doc)?,
-            Some(b'&' | b'*' | b'|' | b'>' | b'[' | b'{') if key =>
+            Some(b'|' | b'>' | b'[' | b'{') if key =>
                 self.error(b"Expected a scalar key", self.at),
             Some(b'&' | b'*') => {
                 self.phase = Phase::Name(b == Some(b'*'), 0);
@@ -514,8 +525,7 @@ impl YamlReader {
                 }
                 Phase::Alias(alias) => {
                     if let Some(node) = alias.poll(doc.values, doc.meter, tick)? {
-                        self.attach(node, doc)?;
-                        self.after();
+                        self.phase = Phase::Parsed(node);
                     }
                 }
                 Phase::Header(end) => { let end = *end; self.header(input, end, doc)?; }
@@ -535,7 +545,7 @@ impl YamlReader {
                     let src = input.get(..*end).ok_or(MemError::Overflow)?;
                     if let Some((value, at)) = token.poll(src, doc, tick)? {
                         self.at = at;
-                        self.phase = Phase::Parsed(value);
+                        self.phase = Phase::Parsed(Node::new(value));
                     }
                 }
                 Phase::Parsed(value) => { let value = *value; self.parsed(value, input, doc)?; }
@@ -648,6 +658,7 @@ mod tests {
     }
     recorded!(block, "l15b1-s3/05-block");
     recorded!(anchors, "l15b1-s3/06-anchors");
+    recorded!(key_links, "l15b1-s3/key-links");
     recorded!(scalars, "l15b1-s2/03-scalars");
     recorded!(flow, "l15b1-s2/04-flow");
     recorded!(strings, "l15b1-s8/14-block-strings");
