@@ -156,6 +156,13 @@ test("tar validates names and entry types before stripping or writing", async ()
     const sum = a.subarray(0, 512).reduce((x, y) => x + y, 0);
     a.write(sum.toString(8).padStart(6, "0") + "\0", 148);
     const bash = shell({ "/a": a, "/f": "old" });
+    if (name === "../f" || name === "/f") {
+      ok(await bash.exec("tar -tf a"), name + "\n");
+      if (name === "../f") {
+        const stream = await bash.exec("tar -xOf a");
+        assert.deepEqual([stream.exitCode, stream.stdout], [2, ""]);
+      }
+    }
     const r = await bash.exec("tar -xPf a --strip=1");
     assert.equal(r.exitCode, 2, name);
     assert.equal(await bash.fs.readFile("/f"), "old");
