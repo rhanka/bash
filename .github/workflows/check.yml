@@ -111,16 +111,16 @@ jobs:
           if [ ! -f tmp/size-base/size-budget.json ]; then echo "SIZE_BOOTSTRAP=--allow-g0-bootstrap" >> "$GITHUB_ENV"; fi
       - run: nice -n 19 make size-prebuilt
 
+  # Queue immediately and keep timing samples isolated from the test load.
   bench:
-    needs: wasm-build
     runs-on: ubuntu-latest
     steps:
       - *checkout
-      - uses: ./.github/actions/restore-dist
-        with:
-          base: tmp/bench-base
-          base-sha: ${{ needs.wasm-build.outputs.base-sha }}
+      - uses: ./.github/actions/wasm-build
+        id: build
       - uses: ./.github/actions/bench
+        env:
+          GITHUB_BASE_SHA: ${{ steps.build.outputs.base-sha }}
 
   # Preserve the required status even if a prerequisite failed or was skipped.
   check:

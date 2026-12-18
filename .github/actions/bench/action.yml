@@ -3,18 +3,14 @@ description: Judge the packed PR and base against the pinned reference on the sa
 runs:
   using: composite
   steps:
+    - name: Use this runner's base build for the bench judges
+      shell: bash
+      run: git worktree move tmp/size-base tmp/bench-base
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: reference
       with:
         path: tmp/bench-base/tmp/npmcache
         key: ref-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tmp/bench-base/bench/ref-consumer/package-lock.json', 'tmp/bench-base/bench/pins.json') }}
-    # OD12 retired the snapshot image. The A9 plain variant is now the
-    # shipped kernel. Preserve the optional staging path without rebuilding.
-    - name: Stage the snapshot-free build for the informational A9 rows
-      shell: bash
-      run: |
-        mkdir -p tmp/no-snapshot && tar --exclude=target -C dist -cf - . | tar -xf - -C tmp/no-snapshot ||
-          echo "::warning::snapshot-free build unavailable (A9 info rows)"
     - name: Detect a change to the bench judges
       shell: bash
       run: |

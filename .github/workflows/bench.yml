@@ -11,7 +11,7 @@ name: bench
 # tmp/bench-base) is OUT of scope and is covered by the owner's CODEOWNERS
 # review; no job isolation is attempted here.
 on:
-  # Automated runs share both builds in check.yml. Keep manual dispatch.
+  # check.yml schedules the same bench on pull requests and main pushes.
   workflow_dispatch:
 
 permissions:
@@ -37,10 +37,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/wasm-build
         id: build
-      - name: Use the built base for the manual run
-        env:
-          BASE_SHA: ${{ steps.build.outputs.base-sha }}
-        run: |
-          git worktree move tmp/size-base tmp/bench-base
-          echo "GITHUB_BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
       - uses: ./.github/actions/bench
+        env:
+          GITHUB_BASE_SHA: ${{ steps.build.outputs.base-sha }}

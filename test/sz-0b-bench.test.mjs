@@ -31,6 +31,8 @@ test("the bench refuses outside CI and runs on a GitHub-hosted runner", () => {
 
 test("the bench job runs the base runner on the PR tree and uploads the baseline", () => {
   const yml = readFileSync(join(repoRoot, ".github", "actions", "bench", "action.yml"), "utf8");
+  assert.match(yml, /git worktree move tmp\/size-base tmp\/bench-base/);
+  assert.doesNotMatch(yml, /tmp\/no-snapshot/);
   assert.match(yml, /tmp\/bench-base\/bench\/run\.mjs --base-root tmp\/bench-base --pr-root/);
   assert.ok(!yml.includes("--allow-g0-bootstrap")); // impossible once main has bench/
   assert.match(yml, /tmp\/bench-base\/bench\/browser-metrics\.mjs/); // base copy, not PR
@@ -57,9 +59,13 @@ test("bench runs on every PR and main merge and remains available manually", () 
   const manual = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
   assert.match(check, /pull_request:\n  push:\n    branches: \[main\]/);
   assert.doesNotMatch(check, /paths(-ignore)?:/);
-  assert.match(check, /  bench:\n    needs: wasm-build[\s\S]*base: tmp\/bench-base/);
   assert.match(manual, /workflow_dispatch:/);
-  for (const yml of [check, manual]) assert.match(yml, /uses: \.\/\.github\/actions\/bench/);
+  for (const yml of [check, manual]) {
+    const bench = yml.split("\n  bench:\n")[1].split(/\n  \S/)[0];
+    assert.doesNotMatch(bench, /needs:/);
+    assert.match(bench, /actions\/wasm-build\s+id: build\s+- uses: \.\/\.github\/actions\/bench/);
+    assert.match(bench, /GITHUB_BASE_SHA: \$\{\{ steps\.build\.outputs\.base-sha \}\}/);
+  }
 });
 
 test("the bench refuses to judge the PR without the base worktree", () => {
