@@ -50,26 +50,19 @@ pipe input, including nested script capture and separate per-command cursors.
   Release that lease when unwinding the capture, before restoring the enclosing script.
   Keep normal returns resumable. Revert the unwind and restoration changes together to roll back.
 
-## Round 2 — L14a S7
-- [ ] Integrate S6 array ownership and redirect accounting, then current main.
-- [ ] Verify stdin after timeout and cover abort, work exhaustion and fatal errors
-      across nested captures and scripts, including a surviving outer capture.
-- [ ] Replay S7 with ordinary and single-unit fuel, check both release kernel suites
-      and record size against S7, S6 and main.
-
-## Previous validation
-- [x] Merge current S6 and reconcile its call, redirect and range continuations with S7.
-- [x] Preserve mounted input across BEGIN captures and test all getline forms in each phase.
-- [x] Restore left-to-right concatenation and check its precedence and coverage order.
-- [x] Recheck all 29 S7 snapshots against just-bash 3.6.0. Cases 80–87 add 72 steps,
-      including a matrix of eight getline forms and six input sources. All 27 applicable
-      cases match. Existing exceptions for 63 and 63b retain their direct limit tests.
-- [x] Check suspended function calls, both range endpoints, field assignment order,
-      nested captures and shared shell input with the S6 evaluator.
-- [x] Validate the release build, direct tests and parity. Core gzip is 778,674 bytes,
-      down 1,384 from the reviewed S7 tip. It is up 2,865 from S6 (775,809) and 8,559
-      from main (770,115). The S7 estimate of +1,450 bytes is exceeded by 1,415 with
-      pipe capture included under BR14a-EX1. See `tmp/REPORT-fix.md`.
-- [x] Verify both release kernel suites. The default suite passed 1,466 and the
-      test-commands suite passed 1,512 with one ignored in each. R1 is 48, R6 is 21,
-      R10 is 233 and R4 remains at 3,593.
+## Plan / Todo (lot-based)
+- [x] Merge S6 array ownership and redirect accounting, then current main.
+      Keep main's V106 and move the existing S6 recursion entry to V107.
+- [x] Fix B1 by unmounting each abandoned caller's restored stdin before
+      unwinding its enclosing script. Keep normal capture returns resumable.
+- [x] Exercise 12 capture and script layouts across timeout, abort, work
+      exhaustion and fatal error. Check stdin before terminal cleanup as well.
+- [x] Confirm the 30 S7 snapshots. Replay the 28 applicable cases with ordinary
+      fuel and fuel 1. Retain direct limit checks for cases 63 and 63b.
+- [x] Pass both release kernel suites (1,521 and 1,567 passed, one ignored each),
+      the full WASM build, 94 execution and size tests, 39 direct L14a tests
+      and 143 L14a parity tests with 16 existing exclusions.
+- [x] Measure core gzip at 885,249 bytes, down 61 from the merged baseline.
+      This is 8,089 above main and 2,448 above S6 built with the same main.
+      Pipe capture under BR14a-EX1 puts S7 998 bytes over the original estimate.
+      R1 is 49, R6 is 20, R10 is 264 and R4 remains at 3,593.
