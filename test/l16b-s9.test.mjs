@@ -58,6 +58,41 @@ test("explicit fetch receives binary uploads and takes precedence over the polic
   assert.deepEqual(response.redirectChain, []);
 });
 
+test("curl forwards the first positive timeout to explicit fetch", async () => {
+  const { Bash: Shell } = await import("@sentropic/bash");
+  const seen = [];
+  const shell = new Shell({ fetch: async (target, { timeoutMs }) => {
+    seen.push(timeoutMs);
+    return { url: target, status: 200, statusText: "OK", headers: {}, body: "ok\n" };
+  } });
+  for (const [flags, ms] of [
+    ["--max-time 0", 30000],
+    ["-m 0", 30000],
+    ["--connect-timeout 0", 30000],
+    ["--max-time 0 --connect-timeout 0", 30000],
+    ["--max-time 0 --connect-timeout 0.01", 10],
+    ["--max-time 5 --connect-timeout 0.01", 5000],
+    ["--max-time 0 --connect-timeout 5", 5000],
+  ]) {
+    const result = await shell.exec(`curl ${flags} ${url}`);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(seen.splice(0), [ms], flags);
+  }
+});
+
+test("a zero wire timeout uses the default on both host paths", async () => {
+  let forwarded;
+  const explicit = new Bash({ fetch: async (target, options) => {
+    forwarded = options.timeoutMs;
+    return { url: target, status: 200, statusText: "OK", headers: {}, body: "" };
+  } });
+  const zero = { ...req, method: "GET", timeoutMs: 0 };
+  await bashState(explicit).fetchHandler(zero);
+  assert.equal(forwarded, 30000);
+  const policy = new Bash({ network: {} });
+  await assert.rejects(bashState(policy).fetchHandler(zero), { code: "access-denied" });
+});
+
 test("browser fetch is explicit and shell-local", async () => {
   const body = Uint8Array.of(0, 255);
   const b = new Browser({ fetch: async () => ({ status: 200, statusText: "OK", url, headers: {}, body }) });

@@ -38,7 +38,8 @@ fn send(ctx: &mut CmdCtx<'_>, opts: &Options, mut req: Request) -> Result<CmdPol
     }
     call.settings.follow_redirects = opts.follow_redirects;
     call.settings.max_redirects = opts.max_redirects;
-    if let Some(ms) = opts.max_time_ms.or(opts.connect_timeout_ms) {
+    let positive = |ms: &u32| *ms > 0;
+    if let Some(ms) = opts.max_time_ms.filter(positive).or(opts.connect_timeout_ms.filter(positive)) {
         call.settings.timeout_ms = ms;
     }
     Ok(CmdPoll::Host(call.stage(ctx.fiber)?))

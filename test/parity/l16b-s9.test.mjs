@@ -40,7 +40,7 @@ test("curl through the Node package", async t => {
         total++;
       }
     }
-    assert.equal(total, 15);
+    assert.equal(total, 16);
   } finally {
     server.close();
     await once(server, "close");

@@ -56,9 +56,15 @@ Round 2 treats zero curl timeouts as unset on both transports.
 - [x] Verify release tests, build, paired sizes and bundle.
 
 ### Lot N9 round 2 — zero timeouts
-- [ ] Record and replay zero and mixed timeouts on the loopback fixture.
-- [ ] Select the first positive timeout and verify explicit fetch options.
-- [ ] Run both release suites, build, check Node tests and compare gzip and R4.
+- [x] Record and replay zero and mixed timeouts on the loopback fixture.
+- [x] Select the first positive timeout and verify explicit fetch options.
+- [x] Run both release suites, build, check Node tests and compare gzip and R4.
+
+## Round 2 validation
+- Both release suites and the full build passed. The packaged shell matched
+  all 16 cases (66 steps). Explicit fetch received the expected milliseconds.
+- Core gzip -9c increased from 787,829 to 787,838 bytes. R4 stayed at 3,593.
+  Growth since 04d7078717 is 17,855 bytes. The N9 size decision remains open.
 
 ## Validation before round 2
 - All 15 recorded cases pass through the packaged Node shell, with no exclusions.

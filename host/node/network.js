@@ -91,7 +91,8 @@ async function follow(policy, req, signal, deadline, lookup, remaining) {
 /** One deadline includes imports and DNS. A late resolver cannot start an exchange.
  * Reject with explicit WIT detail only for public policy and transport failures. */
 export async function request(policy, req, signal, lookup) {
-  const ms = Math.min(policy.timeoutMs, req.timeoutMs ?? policy.timeoutMs);
+  const timeout = req.timeoutMs ?? policy.timeoutMs;
+  const ms = Math.min(policy.timeoutMs, timeout || 30000);
   const cap = Math.min(policy.maxResponseSize, Number(req.maxResponseBytes ?? policy.maxResponseSize));
   const deadline = performance.now() + ms;
   const controller = new AbortController();

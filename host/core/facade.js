@@ -302,7 +302,7 @@ export function createFacade(loader, { browser = false } = {}, network) {
       // Keep the public SecureFetch interface separate from the driver's byte lists.
       const fetchHandler = fetch ? async ({ url, method, headers, body, followRedirects, timeoutMs, maxRedirects }, signal) => {
         const r = await fetch(url, {
-          method, followRedirects, timeoutMs, maxRedirects, signal,
+          method, followRedirects, timeoutMs: timeoutMs || 30000, maxRedirects, signal,
           headers: Object.fromEntries(headers.map(h => [h.name, decodeUtf8(h.value)])),
           body: body.length ? body : undefined,
         });
