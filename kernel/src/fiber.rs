@@ -1296,6 +1296,8 @@ impl Fiber {
     }
 
     pub fn run(&mut self, fuel: u64) -> Step {
+        #[cfg(feature = "bc2")]
+        if let Some(step) = self.begin_slice(fuel) { return step; }
         self.fuel.set(fuel);
         self.fuel_credit.set(0);
         self.fd_enter();
@@ -1413,6 +1415,8 @@ impl Fiber {
 
     fn resume_inner(&mut self, epoch: u64, outcome: Outcome<'_>, work: u64) -> Result<Step, CallError> {
         let pending = self.check_call(epoch)?;
+        #[cfg(feature = "bc2")]
+        self.check_reply(pending, &outcome)?;
         let fetching = self.fetch.is_some();
         if fetching && !matches!(outcome, Outcome::FetchReply(_) | Outcome::FetchError(_)
             | Outcome::Denied | Outcome::LimitExceeded(_)) {
@@ -1530,8 +1534,7 @@ impl Fiber {
         if self.coverage.len() >= COVERAGE_BUF_CAP * 2 || self.trace.len() >= TRACE_BUF_CAP * 2 {
             return Step::OutOfFuel;
         }
-        // A chained host call parked by `resume` on an empty fuel slice is re-emitted
-        // on the next slice instead of being dropped.
+        // Re-emit a chained request parked by resume on an exhausted slice.
         if let Some((pending, req)) = self.parked.take() {
             return self.host(pending, req);
         }
@@ -1563,10 +1566,10 @@ impl Fiber {
     }
 
     fn prepare(&mut self, mut source: KBytes) -> Option<Step> {
+        #[cfg(feature = "bc2")]
+        if self.overflow.is_none() && !self.small_unit(&source) { return Some(self.unsupported()); }
         let cap = self.shell.lim.vals[I_SOURCE_BYTES];
-        let (units, bytes) = self
-            .overflow
-            .unwrap_or_else(|| (utf16_len(&source), source.len() as u64));
+        let (units, bytes) = self.overflow.unwrap_or_else(|| (utf16_len(&source), source.len() as u64));
         if units > cap || bytes > cap {
             drop(source);
             return Some(self.finish_prepare_err(0, cap, None));
@@ -1599,16 +1602,12 @@ impl Fiber {
             drop(source);
             return Some(self.finish_prepare_err(1, units, None));
         }
-        let max_heredoc = limits::index_of("maxHeredocSize")
-            .and_then(|i| self.shell.lim.vals.get(i).copied())
-            .unwrap_or(u64::MAX);
+        let max_heredoc = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
         let work_cell = self.work.clone();
         let work_cap = self.shell.lim.vals[I_WORK_UNITS];
         let mut charge = |units: u64| -> Result<(), ()> {
             let next = work_cell.get().checked_add(units).ok_or(())?;
-            if next > work_cap {
-                return Err(());
-            }
+            if next > work_cap { return Err(()); }
             work_cell.set(next);
             Ok(())
         };
@@ -1627,6 +1626,7 @@ impl Fiber {
                 return Some(self.finish_prepare_err(2, 0, Some(error)));
             }
         };
+        #[cfg(not(feature = "bc2"))]
         if let Err(e) = self.start_vm(ast.root) {
             drop(ast);
             drop(source);
@@ -1641,8 +1641,14 @@ impl Fiber {
         }
         None
     }
-
     fn host(&mut self, pending: Pending, req: HostReq) -> Step {
+        #[cfg(feature = "bc2")]
+        if self.bc_spent() {
+            self.parked = Some((pending, req));
+            return Step::OutOfFuel;
+        } else if let Err(fail) = self.arm_request(&req) {
+            return self.end_fail(fail);
+        }
         #[cfg(feature = "test-commands")]
         let req = if let HostReq::Fetch { url } = req {
             let mut make = || {
@@ -1664,18 +1670,12 @@ impl Fiber {
         self.state = State::Pending(pending);
         self.body.clear();
         self.call_env = None;
-        Step::Host {
-            epoch: self.epoch,
-            req,
-        }
+        Step::Host { epoch: self.epoch, req }
     }
 
     fn command_poll(&mut self, poll: CmdPoll) -> Option<Step> {
         match poll {
-            CmdPoll::Done(code) => {
-                self.last_exit = code;
-                None
-            }
+            CmdPoll::Done(code) => { self.last_exit = code; None }
             CmdPoll::Yield => Some(Step::OutOfFuel),
             CmdPoll::Host(req) => Some(self.host(Pending::Kernel, req)),
             // `step_command` parks a request with its frame; a frame that cannot be parked never
@@ -1864,7 +1864,7 @@ impl Fiber {
             },
         ))
     }
-
+    #[cfg_attr(feature = "bc2", inline(never))]
     fn complete(&mut self, p: Pending, o: Outcome<'_>) -> Result<Option<(Pending, HostReq)>, CompleteError> {
         match p {
             Pending::Custom => {
@@ -2380,6 +2380,9 @@ impl Fiber {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "bc2")]
+mod bc2;
 
 #[cfg(test)]
 mod fetch_tests {

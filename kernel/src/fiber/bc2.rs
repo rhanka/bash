@@ -1,0 +1,117 @@
+//! Private engine entry. Both paths use the fiber's syntax checks, FD leases,
+//! host epochs and finalization. No candidate call enters the frame loop.
+use super::*;
+use syntax::{Command, WordPart};
+
+mod code;
+mod compile;
+mod dispatch;
+use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
+
+// One bounded input block until the incremental front end replaces Ast::parse.
+pub(super) const WINDOW: usize = 256;
+
+pub(super) struct Machine {
+    next: usize,
+    word: usize,
+    run: dispatch::Run,
+    end: u64,
+    fs_len: usize,
+    writing: Option<Emitter>,
+    checking: Option<Check>,
+    chunk: Option<Chunk>,
+}
+
+impl Machine {
+    pub(super) fn new(live: &Budget) -> Self {
+        Self {
+            run: dispatch::Run::new(live), end: 0, fs_len: 0, next: 0, word: 0,
+            writing: Some(Emitter::new(live)), checking: None, chunk: None,
+        }
+    }
+}
+
+impl Fiber {
+    // Until incremental lexing, admit only one bounded parse block. Count
+    // punctuation separately so an operator run cannot hide extra tokens.
+    pub(super) fn small_unit(&self, source: &[u8]) -> bool {
+        if source.len() > WINDOW || self.args.len() > 8 { return false; }
+        let mut bytes = source.len();
+        for arg in self.args.iter() {
+            bytes = bytes.saturating_add(arg.len());
+            if bytes > WINDOW { return false; }
+        }
+        let mut tokens = self.args.len();
+        let mut word = false;
+        for &byte in source {
+            let ordinary = byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'/' | b'.' | b'-');
+            if (ordinary && !word) || (!ordinary && !matches!(byte, b' ' | b'\t')) {
+                tokens += 1;
+                if tokens > 8 { return false; }
+            }
+            word = ordinary;
+        }
+        true
+    }
+
+    pub(super) fn begin_slice(&mut self, fuel: u64) -> Option<Step> {
+        match self.state {
+            State::Done => Some(self.done_step()),
+            State::Ready if fuel != 0 => {
+                if self.work.get() == u64::MAX { return Some(self.end_fail(Fail::Work)); }
+                self.vm.bc.end = self.work.get().saturating_add(fuel.saturating_mul(16));
+                None
+            }
+            _ => Some(Step::OutOfFuel),
+        }
+    }
+
+    pub(super) fn arm_request(&mut self, request: &HostReq) -> Result<(), Fail> {
+        if self.epoch == u64::MAX { return Err(Fail::Work); }
+        self.charge_work(1)?;
+        if let HostReq::FsBatch { ops, .. } = request { self.vm.bc.fs_len = ops.len(); }
+        Ok(())
+    }
+
+    // The shared work account survives suspension. Only an actual run on a
+    // ready fiber may grant a new slice, never a pending run or a reply.
+    pub(crate) fn bc_spent(&self) -> bool {
+        self.work.get() >= self.vm.bc.end || self.should_yield_observability()
+            || self.shell.root.link_exhausted()
+    }
+
+    fn bc_credit(&self) -> Result<bool, Fail> {
+        if self.work.get() == u64::MAX { return Err(Fail::Work); }
+        Ok(!self.bc_spent())
+    }
+
+    pub(super) fn check_reply(&self, pending: Pending, outcome: &Outcome<'_>) -> Result<(), CallError> {
+        if matches!(pending, Pending::Kernel | Pending::ResolveStat) {
+            match outcome {
+                Outcome::Fs(list) if list.len() == self.vm.bc.fs_len => {
+                    let slot = list.len().checked_sub(1).ok_or(CallError::BadState)?;
+                    match (pending, list.at(slot)) {
+                        (_, Some(Err(_))) | (Pending::ResolveStat, Some(Ok(BatchOk::Info(_)))) => {}
+                        (Pending::Kernel, Some(Ok(BatchOk::Data(bytes)))) if bytes.len() <= BYTE_CHUNK => {}
+                        _ => return Err(CallError::BadState),
+                    }
+                }
+                Outcome::Denied | Outcome::LimitExceeded(_) => {}
+                _ => return Err(CallError::BadState),
+            }
+        }
+        if matches!(pending, Pending::Custom) && !matches!(outcome, Outcome::CommandExit(_)
+            | Outcome::Denied | Outcome::Failed(_) | Outcome::LimitExceeded(_)) {
+            return Err(CallError::BadState);
+        }
+        Ok(())
+    }
+
+    pub(super) fn unsupported(&mut self) -> Step {
+        self.finish_msg(2, Status::Completed, None, true, &[b"sh2: unsupported\n"]);
+        self.done_step()
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,6 @@
 name: bench
 
-# SZ-0b speed baseline (SZ §8.3, §9 row SZ-0b, G-0). Runs M1, M1c, M2 and M3a for
+# The Node speed gates (SZ §8.3 and SZ-BC2 §4.2) compare
 # our packed build at the PR, ours at the base and the pinned just-bash 3.6.0 in
 # one job, plus the reference file sizes. The runner and every judge module and
 # pins.json come from the base commit; the PR tree is only data (SZ §8.1).
@@ -13,6 +13,11 @@ name: bench
 on:
   # check.yml schedules the same bench on pull requests and main pushes.
   workflow_dispatch:
+    inputs:
+      full-table:
+        description: Include diagnostic rows and propose same-runner baseline records
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,4 +45,5 @@ jobs:
         id: build
       - uses: ./.github/actions/bench
         env:
+          BENCH_FULL_TABLE: ${{ inputs.full-table }}
           GITHUB_BASE_SHA: ${{ steps.build.outputs.base-sha }}

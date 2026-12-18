@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fixture10k } from "../bench/m4.mjs";
 import { Bash as BrowserBash } from "../host/browser.js";
 import { Bash, ReadWriteFs, getCommandNames } from "../host/index.js";
 
@@ -27,20 +28,6 @@ function probed(executionLimits, extra = {}, fuel = false) {
     },
   });
   return { bash, last, get yields() { return yields; }, mem: () => mem() };
-}
-
-function fixture10k() {
-  let state = 0x5eed1234;
-  const next = () => (state = (Math.imul(1664525, state) + 1013904223) >>> 0);
-  const LEVELS = ["INFO", "WARN", "ERROR", "DEBUG"];
-  const SVCS = ["api", "auth", "db", "cache", "worker"];
-  const WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november", "oscar", "papa"];
-  let out = "";
-  for (let i = 0; i < 10000; i++) {
-    const [s1, s2, s3, s4] = [next(), next(), next(), next()];
-    out += `${String(i).padStart(5, "0")}\t${LEVELS[s1 >>> 30]}\t${SVCS[s2 % 5]}\t${1 + (s3 % 999)}\tmsg=${WORDS[s4 & 15]}_${String(s4 % 97).padStart(2, "0")}\n`;
-  }
-  return out;
 }
 
 test("S4 Group D runtime limits and negative controls", async () => {
