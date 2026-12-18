@@ -45,6 +45,22 @@ Complete the pipe getline contract and observable behavior in spec/lots/L14a.md
 
 ## Plan / Todo (lot-based)
 - [x] Check the S7 base, branch boundaries and existing cases.
-- [ ] Replay groups 64–67, 69c and 72 with ordered coverage.
-- [ ] Check grants, cancellation, resource balance and single-unit fuel (67, 68b).
-- [ ] Verify the registry, browser, M4 result, parity, kernel suites and size.
+- [x] Replay groups 64–67, 69c and 72 with ordered coverage.
+- [x] Check grants, cancellation, resource balance and single-unit fuel (67, 68b).
+- [x] Verify the registry, browser, M4 result, parity, kernel suites and size.
+
+## Validation
+
+- Cases 64–67, 69c, 72 and 91 replayed all 22 steps with no S8 exclusions.
+  Direct case 68b includes cancellation during a lazy read in a nested AWK child.
+- Both AWK flags and all 34 statement and expression IDs matched in order at
+  fuel 1. The browser removed only command flags.
+- Release kernel suites passed 1,526 and 1,572 tests, one ignored each.
+  Full parity passed 2,229 tests with 278 skips. All 120 direct L14a and size
+  tests passed. The L12 sum was 4930326 and M4 measured 7.628 ms median,
+  9.125 ms p95 in a single sampling window.
+- Core gzip measured 891,104 bytes, down 4 from S7 and up 9,044 from main.
+  R1 was 49, R4 was unchanged at 3,593, R6 was 20 and R10 was 264.
+- A separate probe found that a new export in the calling script reaches the
+  child under §4.3 while the reference sees only the seeded value in that probe.
+  Keep the specified exported environment and flag the difference for review.
