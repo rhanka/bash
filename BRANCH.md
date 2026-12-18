@@ -48,8 +48,13 @@ and replay the recorded L15b-1 cases with terminal limit checks.
   are linked. Check unavailable writer calls explicitly while native tests
   compare all outputs. Full shell parity resumes as each dispatcher lands.
 
+- PR #305 review B1 and B2 — Resolve null input, in-place output, front matter
+  and slurp precedence in the command frame after argument validation. Keep
+  the scanner, format adapters and shared jq evaluator unchanged.
+
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Merge Y5 and main and identify paired size baselines.
 - [x] Lot 1 — Register the frame and replay the recorded inputs.
 - [x] Lot 2 — Check release library tests, WASM, parity, limits, registry and size rules.
 - [x] Lot 3 — Merge the J10 vector change, fix strict replay and check the full Node suite.
+- [ ] Lot 4 — Record flag combinations, fix B1 and B2, and verify replay and size limits.
