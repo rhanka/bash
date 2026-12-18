@@ -1,23 +1,23 @@
-# Feature — L16a-1 S9 tar changes
+# Feature — L16a-1 S13 tar integration
 
 ## Objective
-Splice validated tar records for append and update. Select compression for A13
-and reproduce the observed errors before changing an archive.
+Register tar and compose the A6–A12 and A16–A20 archive stages with the shared
+gzip codecs. Verify stream, VFS and compressed operations against the oracle.
 
 ## Scope / Guardrails
-- Work in tmp/plan-a9 on feat/l16a1-s9, with commits via make commit in tmp/lane-clone.
+- Work in tmp/plan-a13 on feat/l16a1-s13, with commits via make commit in tmp/lane-clone.
 - English text, no attribution trailers, zero Python and no new dependencies.
-- Stop at zero shipped core growth. Split before 950 changed non-fixture lines.
+- Stop for review at 22,800 gzip core bytes. Split before 950 changed non-fixture lines.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**
   - `BRANCH.md`
-  - `kernel/src/cmd/parts/tar_change.rs`
-  - `kernel/tests/l16a1-s9.rs`
-  - `test/l16a1-s9.test.mjs`
-  - `test/parity/l16a1-s9.test.mjs`
-  - `test/registry/l16a1-s9.json`
-  - `test/cases/l16a1-s9/*` only as recorded in origin/spec/remaining
+  - `kernel/src/cmd/tar.rs`
+  - `kernel/tests/l16a1-s13.rs`
+  - `test/l16a1-s13.test.mjs`
+  - `test/parity/l16a1-s13.test.mjs`
+  - `test/registry/l16a1-s13.json`
+  - `test/cases/l16a1-s13/*` only as recorded in origin/spec/remaining
 - **Forbidden Paths (must not change in this branch)**
   - All other files including Makefile, package.json, LICENSE, .githooks/**,
     .github/workflows/**, Dockerfile*, docker-compose*.yml, size-budget.json,
@@ -31,7 +31,6 @@ and reproduce the observed errors before changing an archive.
 Report blockers and differences to the conductor for owner review.
 
 ## Plan / Todo (lot-based)
-- [ ] Measure origin/main and import 27-append and 28-gzip unchanged.
-- [ ] Test splice, limits, resumptions and codec selection before registration.
-- [ ] Verify release tests, build, sizes and attribution. Leave tar registration
-      and full command replay to S13 and scope removal to integration.
+- [ ] Measure origin/main and import 32-integration unchanged.
+- [ ] Register tar, connect resumable stages and replay all tar groups.
+- [ ] Verify release tests, build, sizes and attribution before integration.
