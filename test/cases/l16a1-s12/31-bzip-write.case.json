@@ -1,0 +1,1 @@
+{"id":"l16a1-s12/31-bzip-write","title":"31 bzip write","env":{"TZ":"UTC"},"files":{"/d/a":"A","/d/b.txt":"beta","/d/n/i":"I","/x":"X"},"capture":{"fs":false},"steps":[{"replaceEnv":true,"script":"tar -cjvf t d; tar -xOjf t d/b.txt"},{"replaceEnv":true,"script":"tar --bzip2 -cf t d/a; tar -tf t"}]}

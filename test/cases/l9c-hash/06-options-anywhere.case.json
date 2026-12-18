@@ -1,0 +1,38 @@
+{
+  "id": "l9c-hash/06-options-anywhere",
+  "title": "options are recognised anywhere in the argv",
+  "files": {
+    "/a.txt": "abc\n",
+    "/ck.txt": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum /ck.txt -c",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum /a.txt -c",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum --help /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum /a.txt --help",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c --help",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -x --help",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -b -c /ck.txt",
+      "stdin": ""
+    }
+  ]
+}

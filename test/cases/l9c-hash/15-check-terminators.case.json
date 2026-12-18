@@ -1,0 +1,32 @@
+{
+  "id": "l9c-hash/15-check-terminators",
+  "title": "Skip line terminators within checked names while allowing them as separators",
+  "files": {
+    "/a.txt": "abc\n",
+    "/crlf": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\r\n",
+    "/a\u2028b": "abc\n",
+    "/a\u2029b": "abc\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum -c /crlf",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\r\n"
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\rX\n"
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1  /a\u2028b\n0bee89b07a248e27c83fc3d5951213c1 */a\u2029b\n"
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1  \r\n0bee89b07a248e27c83fc3d5951213c1 \u2028\n0bee89b07a248e27c83fc3d5951213c1 \u2029\n0bee89b07a248e27c83fc3d5951213c1\r/a.txt\n"
+    }
+  ]
+}

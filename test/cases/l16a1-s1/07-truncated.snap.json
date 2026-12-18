@@ -1,0 +1,20 @@
+{
+  "case": "l16a1-s1/07-truncated",
+  "caseHash": "dcfc7b5e67dbef3cb3b7d64d378b9dacf1cc4338d4b20c561d833de784ef3f3a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "zcat: f.gz: unexpected end of file\n",
+      "stdout": ""
+    }
+  ]
+}

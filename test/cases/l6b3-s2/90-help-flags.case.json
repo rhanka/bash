@@ -1,0 +1,1 @@
+{"id":"l6b3-s2/90-help-flags","title":"90 help flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"help -s -d -m --help | head -c 0"}]}

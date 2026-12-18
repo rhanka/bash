@@ -477,31 +477,12 @@ impl<'a> ExecCtx<'a> {
     }
 
     pub(crate) fn captures_at(&mut self, at: usize) -> Result<Option<KVec<Option<Span>>>, MatchError> {
-        self.charge(1)?;
-        if at > self.haystack.len() {
-            return Ok(None);
-        }
-        let m = if self.has_backrefs {
-            self.backref_search(at)?
-        } else {
-            let search_start = match self.prefilter {
-                Prefilter::Exact(lit) => match find_bytes(self.haystack, at, lit) {
-                    Some(pos) => pos,
-                    None => return Ok(None),
-                },
-                Prefilter::Substring(lit) => {
-                    if find_bytes(self.haystack, at, lit).is_none() {
-                        return Ok(None);
-                    }
-                    at
-                }
-                Prefilter::None => at,
-            };
-            if let Some(false) = self.dfa_is_match(search_start)? {
-                return Ok(None);
-            }
-            self.pikevm_search(search_start, true)?
-        };
+        let m = self.match_full_at(at, true)?;
+        self.capture_slots(m)
+    }
+
+    #[inline]
+    fn capture_slots(&self, m: Option<MatchSlots>) -> Result<Option<KVec<Option<Span>>>, MatchError> {
         let Some(m) = m else { return Ok(None) };
         let count = (self.groups as usize) + 1;
         let mut out = KVec::with_capacity_in(count, self.b)?;
@@ -951,6 +932,17 @@ impl<'a> ExecCtx<'a> {
         let end = search.pos.saturating_add(bytes);
         let done = self.pikevm_window(search, false, end)?;
         Ok(if search.best.is_some() { Some(true) } else { done.then_some(false) })
+    }
+
+    pub(super) fn captures_window(
+        &mut self, search: &mut PikeSearch, bytes: usize,
+    ) -> Result<core::task::Poll<Option<super::Captures>>, MatchError> {
+        let end = search.pos.saturating_add(bytes);
+        if !self.pikevm_window(search, true, end)? {
+            return Ok(core::task::Poll::Pending);
+        }
+        let slots = self.capture_slots(search.best.take())?;
+        Ok(core::task::Poll::Ready(slots.map(|slots| super::Captures { slots })))
     }
 
     fn pikevm_window(

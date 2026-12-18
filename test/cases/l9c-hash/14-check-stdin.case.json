@@ -1,0 +1,51 @@
+{
+  "id": "l9c-hash/14-check-stdin",
+  "title": "Only a bare dash reuses all of stdin for each checked name",
+  "files": {
+    "/list": "0bee89b07a248e27c83fc3d5951213c1  -\n",
+    "/twice": "0bee89b07a248e27c83fc3d5951213c1  -\n0bee89b07a248e27c83fc3d5951213c1  -\n",
+    "/blank": "d41d8cd98f00b204e9800998ecf8427e  -\n",
+    "/-": "abc\n",
+    "/paths": "0bee89b07a248e27c83fc3d5951213c1  ./-\n0bee89b07a248e27c83fc3d5951213c1  /-\n",
+    "/sha1": "03cfd743661f07975fa2f1220c5194cbaff48451 *-\n",
+    "/sha256": "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb  -\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum -c /list",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "md5sum -c /twice",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "md5sum -c /blank",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c -",
+      "stdin": "d41d8cd98f00b204e9800998ecf8427e  -\n"
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": "d41d8cd98f00b204e9800998ecf8427e  -\n"
+    },
+    {
+      "script": "md5sum -c /paths",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /blank -",
+      "stdin": "d41d8cd98f00b204e9800998ecf8427e  -\n"
+    },
+    {
+      "script": "sha1sum -c /sha1",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "sha256sum -c /sha256",
+      "stdin": "abc\n"
+    }
+  ]
+}

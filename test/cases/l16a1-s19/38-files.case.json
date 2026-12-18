@@ -1,0 +1,1 @@
+{"id":"l16a1-s19/38-files","title":"38 files","env":{"TZ":"UTC"},"files":{"/a":"abc","/b":"bbb"},"steps":[{"replaceEnv":true,"script":"gzip a; ls; gunzip a.gz; ls"},{"replaceEnv":true,"script":"gzip -k b; gzip -fk b; gzip -l b.gz"}]}

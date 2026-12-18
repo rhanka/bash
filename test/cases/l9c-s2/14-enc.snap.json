@@ -1,0 +1,52 @@
+{
+  "case": "l9c-s2/14-enc",
+  "caseHash": "acf00e71cc7ecf4ccc6f1cba311384973bd51c70760dd80facfae276fc5841dc",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "A\na\nb\nc\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "A\na\nb\nc\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x\nA\na\nb\nc\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "strings: missing: No such file or directory\n",
+      "stdout": "A\na\nb\nc\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "      2 x\n      0 A\n      2 a\n      5 b\n      7 c\n"
+    }
+  ]
+}

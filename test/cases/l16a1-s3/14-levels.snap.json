@@ -1,0 +1,36 @@
+{
+  "case": "l16a1-s3/14-levels",
+  "caseHash": "9373f8cd2c0b14418335e56693c865881c02296db6f65183c3d3d0097886e5d3",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAAEA+3UsQ0AIQwDwFWyGtKnoEMoQsD0TPHdtS4t+2aOrF59ZXytWuxz454dU64He/AL\nDnCAAxzgAAc4wAEOcIADHOAABzjAAQ5wgAMc4AAHOMABDnCAAxzgAAc4wAEOcIADHOAABzjAAQ5w\ngAMc4AAHOMABDnCAAxzgAAc4wAEOcIADHOAABzjAAQ5wgAMc4AAHOMABDnCAAxzgAAc4wAEOcIAD\nHOAABzjAAQ5wgAMc4AAHOMABDnCAAxzgAAc4wAEOcIADHOAABzjAAQ5wgAMc4AAHOMABDnCAAxzg\nAAc4wAEOcIADHOAABzjAAQ5wgAMc4AAHOMABDnCAAxzgAAc4wAEOcIADHOAABzjAAQ5wgAO/OfAA\nnc1wV8CoAAA=\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAACA+3IsQkAIRAAsFVuNeGvsBM5RJ3eKb5LyswcWb36yvhatdjnxj07pvfee++99957\n77333nvvvffee++9995777333nvvvffee++9995777333nvvvffee++9995777333nvvvffee++9\n995777333nvvvffee++9995777333nvvvffee++9995777333nvvf/sHnc1wV8CoAAA=\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "H4sIAAAAAAAAA+3IsQkAIRAAsFVuNeGvsBM5RJ3eKb5LyswcWb36yvhatdjnxj07pvfee++99957\n77333nvvvffee++9995777333nvvvffee++9995777333nvvvffee++9995777333nvvvffee++9\n995777333nvvvffee++9995777333nvvvffee++9995777333nvvf/sHnc1wV8CoAAA=\n"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "id": "l16a1-s5/96-binary",
+  "title": "Stored gzip data containing a surrogate marker",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/f": {
+      "base64": "XSLnrHE2+8CFSg/UmV4j6K1yN/zBhksQ1ZpfJOmuczj9wodMEdabYCXqr3Q5/sOITRLXnGEm67B1Ov/EiU4T2J1iJ+yxdvWYgYpPFNmeYyjtsnc8AcaLUBXan2Qp7rN4PQLHjFEW26BlKu+0eT4DyI1SF9yhZivwtXo/BMmOUxg="
+    }
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "gzip -1c f > f.gz; wc -c < f.gz"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -c f.gz | base64"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -6c f | zcat | base64"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -9c f | gunzip | base64"
+    }
+  ]
+}
