@@ -31,6 +31,9 @@ to the asynchronous fetch driver. Replay the pinned loopback suite.
   - Declare BRxx-EXn with rationale, impact and rollback before any exception.
 
 ## Feedback Loop
+- BR292-EX2. Package host/node/{network,net-address,net-request}.js in the
+  existing deferred Node adapter. Move platform loads to the first permitted
+  hop so the browser and cold entry stay independent. Revert with EX1.
 - BR292-EX1. Main lacks the loopback fixture. Import test/fixtures/l16b/loopback.mjs
   unchanged from origin/spec/remaining. The Node entry needs tools/bundle.mjs
   to ship its policy and lazy transport. SecureFetch lives in types/core.d.ts.
