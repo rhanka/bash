@@ -1,0 +1,18 @@
+{
+  "id": "l14a-s8/67-nested-child",
+  "title": "Nested AWK pipe input through a sandbox script and a VFS program",
+  "cwd": "/w",
+  "env": {"LC_ALL":"C","TZ":"UTC"},
+  "files": {
+    "/w/leaf.sh": "awk 'BEGIN { print (\"echo leaf\" | getline a),a; print \"tail\" }'",
+    "/w/level.sh": "awk 'BEGIN { print (\"sh leaf.sh\" | getline a),a }'"
+  },
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print (\"sh leaf.sh\" | getline x),x; print (\"sh leaf.sh\" | getline x),x }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (\"sh level.sh\" | getline),$0 }'"
+    }
+  ]
+}
