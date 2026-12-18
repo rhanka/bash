@@ -523,4 +523,81 @@ mod tests {
         replay(include_bytes!("../../../../test/cases/l15b2-s3/04-toml-values.case.json"),
             include_bytes!("../../../../test/cases/l15b2-s3/04-toml-values.snap.json"), 6)
     }
+
+    #[test]
+    fn nested_sections() -> Test {
+        run(|doc| {
+            let src = b"# header\r\na.b=1\na . 'c.d'=2\n\"a\\u002eb\"=3\n[x.y.z]\n[x]\n[x.y]\nk='#' # tail\n\
+                [[p]]\n[p.t]\nv=1\n[[p.q]]\n[[p.q]]\n[p.q.t]\n[[p]]\n[p.t]\nv=2";
+            let root = read(src, doc).map_err(|_| "table selection")?;
+            if json(root, doc)? != b"{\"a\":{\"b\":1,\"c.d\":2},\"a.b\":3,\"x\":{\"y\":{\"z\":{},\"k\":\"#\"}},\
+                \"p\":[{\"t\":{\"v\":1},\"q\":[{},{\"t\":{}}]},{\"t\":{\"v\":2}}]}\n" {
+                return Err("wrong table or key");
+            }
+            for bad in [b"x=1\nx.y=2".as_slice(), b"[x.y]\n[x]\ny.z=2", b"a.b=1\n[a]",
+                b"[a]\n[[a]]", b"[[a]]\n[a]", b"x=[{}]\n[[x]]", b"x={}\n[x.y]",
+                b"x=2024-01-02\nx.y=1", b"x.y=1\nx.y=2", b"x=1\nx=bad"] {
+                if !matches!(read(bad, doc), Err(QueryFail::Parse(d))
+                    if d.as_slice().starts_with(b"Invalid TOML document: trying to redefine")) {
+                    return Err("duplicate accepted or misdiagnosed");
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn exact_limits_and_one_over() -> Test {
+        run(|doc| {
+            let c = Caps::of_limits(&Resolved::of_profile(0));
+            for (src, exact, low, name) in [
+                (b"[[p]]\nx.y=[]".as_slice(), Caps { depth: 5, ..c }, Caps { depth: 4, ..c }, "maxQueryDepth"),
+                (b"[a.b]\n[a.c]", Caps { elements: 3, ..c }, Caps { elements: 2, ..c }, "maxQueryElements"),
+                (b"[[p]]\n[[p]]", Caps { array: 2, ..c }, Caps { array: 1, ..c }, "maxArrayElements"),
+                (b"ab=1", Caps { string: 2, ..c }, Caps { string: 1, ..c }, "maxStringLength"),
+                (b"#", Caps { work: 1, ..c }, Caps { work: 0, ..c }, "maxWorkUnits"),
+            ] {
+                *doc.meter = Meter::new(exact, doc.values.budget());
+                read(src, doc).map_err(|_| "exact cap")?;
+                *doc.meter = Meter::new(low, doc.values.budget());
+                if !matches!(read(src, doc), Err(QueryFail::Fail(Fail::CmdLimit { limit, .. }))
+                    if limit == name) { return Err("wrong limit"); }
+            }
+            *doc.meter = Meter::new(Caps { depth: 8, ..c }, doc.values.budget());
+            match read(&b"x.".repeat(8192), doc) {
+                Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. })) => Ok(()),
+                _ => Err("deep path"),
+            }
+        })
+    }
+
+    #[test]
+    fn yield_and_cancel() -> Test {
+        run(|doc| {
+            let long = vec![b'a'; 4096];
+            for tail in [b"'=1".as_slice(), b"'=bad"] {
+                let src = [b"[[p]]\n'".as_slice(), &long, tail].concat();
+                let mut reader = TomlReader::new(doc.values.budget());
+                if !matches!(reader.poll(&src, doc, || false), Ok(None)) { return Err("poll bound"); }
+                let pos = reader.pos;
+                if !matches!(reader.poll(&src, doc, || true), Ok(None)) || reader.pos != pos {
+                    return Err("cancellation");
+                }
+                let mut completed = false;
+                for _ in 0..2048 {
+                    let mut tick = false;
+                    match reader.poll(&src, doc, || core::mem::replace(&mut tick, true)) {
+                        Ok(None) => continue,
+                        Ok(Some(v)) if tail == b"'=1" && json(v, doc)? ==
+                            [b"{\"p\":[{\"".as_slice(), &long, b"\":1}]}\n"].concat() => { completed = true; break; }
+                        Err(QueryFail::Parse(msg)) if tail == b"'=bad" && msg.as_slice().ends_with(b"^\n")
+                            && msg.len() > 2 * long.len() => { completed = true; break; }
+                        _ => return Err("resume"),
+                    }
+                }
+                if !completed { return Err("stalled"); }
+            }
+            Ok(())
+        })
+    }
 }
