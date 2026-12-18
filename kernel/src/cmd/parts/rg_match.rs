@@ -231,6 +231,7 @@ fn match_error(e: MatchError) -> Fail {
 }
 
 impl Matches {
+    #[inline(never)]
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, matcher: &mut Matcher, input: &[u8])
         -> Result<bool, Fail>
     {
