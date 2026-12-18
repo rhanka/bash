@@ -7,7 +7,7 @@ use super::{
     VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS, VAR_RLENGTH, VAR_RSTART,
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
-use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_OUTPUT_SIZE, I_STRING_LENGTH};
+use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_FS_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
@@ -204,6 +204,9 @@ fn apply_arith(op: BinOp, a: f64, b: f64) -> f64 {
 }
 
 const VIEW_BIT: u32 = 1 << 31;
+// The high bit of a bucket backlink denotes the bucket itself. Both entry
+// and bucket indices fit below this bit in the Wasm address space.
+const BUCKET_BIT: u32 = 1 << 31;
 
 #[derive(Clone, Copy)]
 enum Task {
@@ -219,7 +222,7 @@ enum Task {
 }
 
 #[derive(Clone, Copy)]
-struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, val: Val }
+struct ArrEnt { aid: u32, key: u32, next: u32, prev: u32, older: u32, newer: u32, val: Val }
 /// Cursor key is a normalized file path or the exact command text.
 struct Cursor { pipe: bool, norm: KBytes, chunks: KChunks, pos: u64 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,7 +239,7 @@ pub(crate) enum RunOut { Done, Yield }
 enum Ctrl {
     Eval(usize),
     Bind { fi: u32, start: u32, nargs: u16, pos: u32 },
-    Restore { count: u32, synth0: u32 },
+    Restore { count: u32 },
     Apply(u32),
     Print { idx: u32, pos: u16 },
     Redirect { slot: u32, append: bool },
@@ -244,7 +247,7 @@ enum Ctrl {
     Rules { ri: u32, phase: u8 },
     Loop { body: u32, cond: u32, step: u32, kind: u8, phase: u8, iters: u64 },
     ForIn { var: u32, arr: u32, body: u32, start: u32, len: u32, pos: u32, phase: u8 },
-    Delete { vid: u32, end: u32, single: bool, bucket: u32, idx: u32, prev: u32 },
+    Delete { aid: u32, single: bool, idx: u32 },
 }
 
 const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple\0call\0getline";
@@ -252,13 +255,13 @@ const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for
 enum Cov { ExprStmt, Print, Prtf, If, While, DoWhile, For, ForIn, Break, Del = 14, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple, Call, Getline }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_depth: u64, pub max_fd: u64 }
-impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX, max_depth: u64::MAX, max_fd: u64::MAX } } }
+pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_fs: u64, pub max_depth: u64, pub max_fd: u64 }
+impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX, max_fs: u64::MAX, max_depth: u64::MAX, max_fd: u64::MAX } } }
 impl RunLimits {
     pub(crate) fn from_limits(lim: &Resolved) -> Self {
         Self {
             max_iters: lim.vals[7], max_elems: lim.vals[I_ARRAY_ELEMENTS], max_str: lim.vals[I_STRING_LENGTH],
-            max_out: lim.vals[I_OUTPUT_SIZE], max_depth: lim.vals[I_CALL_DEPTH], max_fd: lim.vals[I_FILE_DESC],
+            max_out: lim.vals[I_OUTPUT_SIZE], max_fs: lim.vals[I_FS_BYTES], max_depth: lim.vals[I_CALL_DEPTH], max_fd: lim.vals[I_FILE_DESC],
         }
     }
 }
@@ -271,7 +274,6 @@ pub(crate) struct State {
     for_in_keys: KVec<u32>,
     free_head: u32,
     arr_live: u32,
-    arr_seq: u32,
     arr_total: u64,
     rec0: KBytes,
     fields: KVec<u64>,
@@ -292,7 +294,7 @@ pub(crate) struct State {
     pub(crate) blk_ix: usize,
     // In-progress snapshot scratch (collect/sort phases of one for-in). Idle
     // while any for-in body runs, so a nested for-in may reuse it safely.
-    snap_scan: u32, snap_gap: u32, snap_si: u32, snap_sj: u32, snap_sv: u64, snap_on: bool,
+    snap_gap: u32, snap_si: u32, snap_sj: u32, snap_sv: u64, snap_on: bool,
     print_vals: KVec<Val>,
     str_pool: KVec<KBytes>,
     str_rc: KVec<u32>,
@@ -315,7 +317,9 @@ pub(crate) struct State {
     call_vals: KVec<Val>,
     ret: Val,
     depth: u32,
-    synth_next: u32, synth_used: u32,
+    // One list head per variable, then one per active formal. Aliases
+    // write through to the caller's list and leave their own head empty.
+    arr_heads: KVec<u32>,
     targets: KVec<KBytes>,
     pub(crate) write: Option<VfsAccess>,
     pub(crate) main_src: KChunks,
@@ -358,8 +362,13 @@ fn push_span(fields: &mut KVec<u64>, a: usize, b: usize, max_e: u64, budget: &Bu
     fields.try_push(pack_u64(a as u32, b as u32)).map_err(Fail::Mem)
 }
 
-fn push_out(out: &mut KBytes, s: &[u8], max_out: u64) -> Res<()> {
-    if (out.len() as u64).saturating_add(s.len() as u64) > max_out { return Err(Fail::Output); }
+// File records are staged separately from stdout. The VFS checks the
+// remaining volume space when the target has been evaluated.
+fn push_out(out: &mut KBytes, s: &[u8], lim: &RunLimits, file: bool) -> Res<()> {
+    let cap = if file { lim.max_fs } else { lim.max_out };
+    if (out.len() as u64).saturating_add(s.len() as u64) > cap {
+        return Err(if file { Fail::Mem(MemError::Limit(crate::limits::id_of_index(I_FS_BYTES))) } else { Fail::Output });
+    }
     out.try_extend_from_slice(s).map_err(Fail::Mem)
 }
 
@@ -416,13 +425,13 @@ impl State {
         Self {
             budget: budget.clone(), vars: KVec::new_in(budget),
             ents: KVec::new_in(budget), arr_buckets: KVec::new_in(budget),
-            for_in_keys: KVec::new_in(budget), free_head: u32::MAX, arr_live: 0, arr_seq: 0, arr_total: 0,
+            for_in_keys: KVec::new_in(budget), free_head: u32::MAX, arr_live: 0, arr_total: 0,
             rec0: KBytes::new_in(budget), fields: KVec::new_in(budget),
             lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget), dyn_re: KVec::new_in(budget),
             dyn_pat: KBytes::new_in(budget), dyn_set: false, fs_re: KVec::new_in(budget),
             fs_pat: KBytes::new_in(budget), fs_set: false, range_on: KBytes::new_in(budget),
             vals: KVec::new_in(budget), tasks: KVec::new_in(budget), ctrl: KVec::new_in(budget), child: None, mid_record: false, blk_ix: 0,
-            snap_scan: 0, snap_gap: 0, snap_si: 0, snap_sj: 0, snap_sv: 0, snap_on: false,
+            snap_gap: 0, snap_si: 0, snap_sj: 0, snap_sv: 0, snap_on: false,
             print_vals: KVec::new_in(budget),
             str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
             tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget),
@@ -430,7 +439,7 @@ impl State {
             err_code: 0, next_rec: false, next_file: false, exiting: false, exit_code: 0, loop_sig: Sig::None,
             limits: RunLimits::default(), recs: 0,
             alias: KVec::new_in(budget), call_vals: KVec::new_in(budget),
-            ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, synth_used: SYNTH_AID, targets: KVec::new_in(budget),
+            ret: Val::Uninit, depth: 0, arr_heads: KVec::new_in(budget), targets: KVec::new_in(budget),
             write: None,
             main_src: KChunks::new_in(budget), main_pos: 0, main_on: false, gl_raw: KBytes::new_in(budget),
             cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), gl_pipe: false, open_failed: false,
@@ -439,7 +448,7 @@ impl State {
     }
     pub(crate) fn release(&mut self) {
         self.vars.clear(); self.vars.shrink_to_fit();
-        for v in [&mut self.arr_buckets, &mut self.for_in_keys, &mut self.lit_re_idx, &mut self.str_rc, &mut self.str_free] {
+        for v in [&mut self.arr_heads, &mut self.arr_buckets, &mut self.for_in_keys, &mut self.lit_re_idx, &mut self.str_rc, &mut self.str_free] {
             v.clear(); v.shrink_to_fit();
         }
         self.ents.clear(); self.ents.shrink_to_fit();
@@ -485,9 +494,9 @@ impl State {
         self.ctrl.clear(); self.child = None; self.mid_record = false; self.blk_ix = 0;
         self.next_rec = false; self.next_file = false; self.exiting = false; self.exit_code = 0; self.loop_sig = Sig::None;
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
-        self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
+        self.free_head = u32::MAX; self.arr_live = 0; self.arr_total = 0;
         self.lit_re_idx.clear(); self.range_on.clear(); self.str_free.clear();
-        self.alias.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.synth_next = SYNTH_AID; self.synth_used = SYNTH_AID;
+        self.alias.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.arr_heads.clear();
         for t in self.targets.as_mut_slice() { t.clear(); }
         self.targets.clear(); self.write = None;
         self.main_src.clear(); self.main_pos = 0; self.main_on = false; self.gl_raw.clear();
@@ -505,6 +514,7 @@ impl State {
                 _ => Val::Uninit,
             };
             self.vars.try_push(v).map_err(Fail::Mem)?;
+            self.arr_heads.try_push(u32::MAX).map_err(Fail::Mem)?;
         }
         let mut nbuf = [0u8; 20];
         for ix in 0..=args.len() {
@@ -691,6 +701,30 @@ impl State {
         }
         None
     }
+    fn link_bucket(&mut self, idx: u32, bucket: usize) {
+        let head = self.arr_buckets[bucket];
+        if head != u32::MAX { self.ents[head as usize].prev = idx; }
+        self.ents[idx as usize].next = head;
+        self.ents[idx as usize].prev = BUCKET_BIT | bucket as u32;
+        self.arr_buckets[bucket] = idx;
+    }
+    #[inline(never)]
+    fn arr_remove(&mut self, idx: u32) {
+        let e = self.ents[idx as usize];
+        if e.prev & BUCKET_BIT != 0 { self.arr_buckets[(e.prev ^ BUCKET_BIT) as usize] = e.next; }
+        else { self.ents[e.prev as usize].next = e.next; }
+        if e.next != u32::MAX { self.ents[e.next as usize].prev = e.prev; }
+        if e.newer == u32::MAX { self.arr_heads[e.aid as usize] = e.older; }
+        else { self.ents[e.newer as usize].older = e.older; }
+        if e.older != u32::MAX { self.ents[e.older as usize].newer = e.newer; }
+        self.free_slot(e.key);
+        self.drop_val(e.val);
+        self.ents[idx as usize].aid = u32::MAX;
+        self.ents[idx as usize].next = self.free_head;
+        self.free_head = idx;
+        self.arr_live -= 1;
+        self.arr_total -= 1;
+    }
     #[inline(never)]
     fn arr_rehash(&mut self, new_cap: usize) -> Res<()> {
         self.arr_buckets.clear();
@@ -699,7 +733,7 @@ impl State {
             let aid = self.ents[i].aid;
             if aid == u32::MAX { continue; }
             let b = Self::arr_hash(aid, self.str_pool[self.ents[i].key as usize].as_slice()) as usize & (new_cap - 1);
-            self.ents[i].next = self.arr_buckets[b]; self.arr_buckets[b] = i as u32;
+            self.link_bucket(i as u32, b);
         }
         Ok(())
     }
@@ -712,16 +746,22 @@ impl State {
         if (self.arr_live as usize) * 2 >= self.arr_buckets.len() { self.arr_rehash((self.arr_buckets.len() * 2).max(32))?; }
         let kept = self.retain_val(val)?;
         let kid = match self.alloc_slot(key) { Ok(k) => k, Err(e) => { self.drop_val(kept); return Err(e); } };
-        let seq = self.arr_seq; self.arr_seq = seq.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
-        let ent = ArrEnt { aid, key: kid, seq, next: u32::MAX, val: kept };
+        let ent = ArrEnt { aid, key: kid, next: u32::MAX, prev: u32::MAX, older: u32::MAX, newer: u32::MAX, val: kept };
         let idx = if self.free_head != u32::MAX {
             let i = self.free_head; self.free_head = self.ents[i as usize].next; self.ents[i as usize] = ent; i
         } else {
             let i = u32::try_from(self.ents.len()).map_err(|_| Fail::Mem(MemError::Overflow))?; self.ents.try_push(ent).map_err(Fail::Mem)?; i
         };
         let b = Self::arr_hash(aid, key) as usize & (self.arr_buckets.len() - 1);
-        self.ents[idx as usize].next = self.arr_buckets[b]; self.arr_buckets[b] = idx;
-        self.arr_live += 1; if counted { self.arr_total += 1; }
+        self.link_bucket(idx, b);
+        self.arr_live += 1;
+        if counted {
+            let head = &mut self.arr_heads[aid as usize];
+            if *head != u32::MAX { self.ents[*head as usize].newer = idx; }
+            self.ents[idx as usize].older = *head;
+            *head = idx;
+            self.arr_total += 1;
+        }
         Ok(())
     }
     fn arr_insert_raw(&mut self, aid: u32, key: &[u8], val: &[u8]) -> Res<()> {
@@ -743,7 +783,6 @@ impl State {
     fn arr_set_tmp(&mut self, vid: u32, val: Val) -> Res<()> {
         let key = core::mem::replace(&mut self.tmp_rec, KBytes::new_in(&self.budget));
         let aid = self.aid(vid);
-        if aid >= SYNTH_AID { self.synth_used = self.synth_used.max(aid + 1); }
         let r = self.arr_put(aid, key.as_slice(), val, true); self.tmp_rec = key; r
     }
     fn canonical_u32(s: &[u8]) -> Option<u32> {
@@ -808,10 +847,10 @@ impl State {
         }
         Ok(1.0)
     }
-    fn print_rec0(&mut self, prog: &Program) -> Res<()> {
+    fn print_rec0(&mut self, prog: &Program, file: bool) -> Res<()> {
         let ors = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_ORS], &mut self.tmp_a)?;
-        push_out(&mut self.out, self.rec0.as_slice(), self.limits.max_out)?;
-        push_out(&mut self.out, ors, self.limits.max_out)
+        push_out(&mut self.out, self.rec0.as_slice(), &self.limits, file)?;
+        push_out(&mut self.out, ors, &self.limits, file)
     }
 }
 
@@ -964,7 +1003,7 @@ impl<'a> Ctx<'a> {
         let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
         let base = evaluated.len() - pos as usize;
         let saved = if target != u32::MAX { Some(core::mem::replace(&mut self.st.out, KBytes::new_in(self.budget))) } else { None };
-        let fr = self.format_output(matches!(stmt, Stmt::Printf(..)), &evaluated.as_slice()[base..]);
+        let fr = self.format_output(matches!(stmt, Stmt::Printf(..)), saved.is_some(), &evaluated.as_slice()[base..]);
         for &v in &evaluated.as_slice()[base..] { self.st.drop_val(v); }
         evaluated.truncate(base);
         self.st.print_vals = evaluated;
@@ -987,14 +1026,14 @@ impl<'a> Ctx<'a> {
         Ok(Some(Sig::None))
     }
     #[inline(never)]
-    fn format_output(&mut self, printf: bool, evaluated: &[Val]) -> ERes<()> {
+    fn format_output(&mut self, printf: bool, file: bool, evaluated: &[Val]) -> ERes<()> {
         if printf {
             let r = fmt_printf(self.st, self.prog, self.runner, evaluated);
             let out = self.res(r)?;
-            let r = push_out(&mut self.st.out, out.as_slice(), self.st.limits.max_out);
+            let r = push_out(&mut self.st.out, out.as_slice(), &self.st.limits, file);
             self.res(r)
         } else if evaluated.is_empty() {
-            let r = self.st.print_rec0(self.prog);
+            let r = self.st.print_rec0(self.prog, file);
             self.res(r)
         } else {
             let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
@@ -1003,14 +1042,14 @@ impl<'a> Ctx<'a> {
             for (idx, &v) in evaluated.iter().enumerate() {
                 if idx > 0 {
                     let r = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFS], &mut s.tmp_a)
-                        .and_then(|ofs| push_out(&mut s.out, ofs, s.limits.max_out));
+                        .and_then(|ofs| push_out(&mut s.out, ofs, &s.limits, file));
                     if let Err(f) = r { *self.fail = f; return Err(()); }
                 }
-                let r = print_val(s.str_pool.as_slice(), s.rec0.as_slice(), strs, &mut s.out, s.limits, b, v, ofmt, &mut |u| self.runner.work(u));
+                let r = print_val(s.str_pool.as_slice(), s.rec0.as_slice(), strs, &mut s.out, &s.limits, file, b, v, ofmt, &mut |u| self.runner.work(u));
                 if let Err(f) = r { *self.fail = f; return Err(()); }
             }
             let r = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_ORS], &mut s.tmp_a)
-                .and_then(|ors| push_out(&mut s.out, ors, s.limits.max_out));
+                .and_then(|ors| push_out(&mut s.out, ors, &s.limits, file));
             if let Err(f) = r { *self.fail = f; return Err(()); }
             Ok(())
         }
@@ -1104,14 +1143,14 @@ impl<'a> Ctx<'a> {
         if matched {
             match rule.action {
                 Some((s, c)) => self.push_ctrl(Ctrl::Slice { start: s, idx: 0, count: c })?,
-                None => { let r = self.st.print_rec0(self.prog); self.res(r)?; }
+                None => { let r = self.st.print_rec0(self.prog, false); self.res(r)?; }
             }
         }
         Ok(None)
     }
     /// Incremental `for-in` snapshot and traversal. Phases: 0 collect canonical
-    /// keys, 1 sort, 2 emit, 3 collect remaining keys, 4 sort, 5 emit,
-    /// 6 iterate, 7 await body. Every phase charges work before its chunk and
+    /// keys, 1 sort, 2 emit, 3 collect text keys newest first, 4 emit in reverse,
+    /// 5 iterate, 6 await body. Every phase charges work before its chunk and
     /// the pump may suspend between chunks, so no phase runs unbounded.
     #[inline(never)]
     fn step_for_in(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
@@ -1121,31 +1160,29 @@ impl<'a> Ctx<'a> {
         };
         match phase {
             0 | 3 => {
-                let want_num = phase == 0;
-                let scan = self.snap_scan as usize;
-                let total = self.st.ents.len();
-                let end = (scan + 64).min(total);
-                if scan < end { self.work_u(1)?; }
-                let mut ix = scan;
-                while ix < end {
-                    let e = self.st.ents[ix]; ix += 1;
-                    if e.aid != arr { continue; }
+                let mut ix = pos;
+                if ix != u32::MAX { self.work_u(1)?; }
+                for _ in 0..64 {
+                    if ix == u32::MAX { break; }
+                    let e = self.st.ents[ix as usize];
+                    ix = e.older;
                     let canon = State::canonical_u32(self.st.str_pool[e.key as usize].as_slice());
-                    if canon.is_some() != want_num { continue; }
-                    let packed = (u64::from(canon.unwrap_or(e.seq)) << 32) | u64::from(e.key);
+                    if canon.is_some() != (phase == 0) { continue; }
+                    let packed = pack_u64(canon.unwrap_or_default(), e.key);
                     let r = self.st.tmp_spans.try_push(packed); self.mem(r)?;
                 }
-                self.snap_scan = end as u32;
-                if end >= total {
+                if ix != u32::MAX {
+                    set(self, phase, len, ix);
+                } else if phase == 3 {
+                    set(self, 4, len, 0);
+                } else {
                     let g = (self.st.tmp_spans.len() / 2) as u32;
                     self.snap_gap = g; self.snap_si = g; self.snap_sj = 0; self.snap_sv = 0; self.snap_on = false;
-                    set(self, phase + 1, len, 0);
-                } else {
-                    set(self, phase, len, pos);
+                    set(self, 1, len, 0);
                 }
                 Ok(None)
             }
-            1 | 4 => {
+            1 => {
                 self.work_u(1)?;
                 let (mut gap, mut si, mut sj, mut sv, mut on) = (self.snap_gap, self.snap_si, self.snap_sj, self.snap_sv, self.snap_on);
                 let a = self.st.tmp_spans.as_mut_slice();
@@ -1169,30 +1206,30 @@ impl<'a> Ctx<'a> {
                 if gap == 0 { set(self, phase + 1, len, 0); } else { set(self, phase, len, pos); }
                 Ok(None)
             }
-            2 | 5 => {
+            2 | 4 => {
                 let total = self.st.tmp_spans.len();
                 let end = (pos as usize + 64).min(total);
                 if (pos as usize) < end { self.work_u(1)?; }
                 let mut ix = pos as usize;
                 while ix < end {
-                    let kid = self.st.tmp_spans[ix] as u32; ix += 1;
+                    let kid = self.st.tmp_spans[if phase == 2 { ix } else { total - 1 - ix }] as u32; ix += 1;
                     let r = self.st.for_in_keys.try_push(kid); self.mem(r)?;
                     self.st.str_rc[kid as usize] += 1;
                 }
                 if ix >= total {
                     if phase == 2 {
-                        self.st.tmp_spans.clear(); self.snap_scan = 0;
-                        set(self, 3, len, 0);
+                        self.st.tmp_spans.clear();
+                        set(self, 3, len, self.st.arr_heads[arr as usize]);
                     } else {
                         let new_len = (self.st.for_in_keys.len() - start as usize) as u32;
-                        set(self, 6, new_len, 0);
+                        set(self, 5, new_len, 0);
                     }
                 } else {
                     set(self, phase, len, ix as u32);
                 }
                 Ok(None)
             }
-            6 => {
+            5 => {
                 if pos >= len {
                     self.st.pop_for_in(start as usize, len as usize);
                     return Ok(Some(Sig::None));
@@ -1204,7 +1241,7 @@ impl<'a> Ctx<'a> {
                 if var > VAR_FILENAME as u32 {
                     let r = self.st.write_var(self.prog, var as usize, Val::Str(kid)); self.res(r)?;
                 }
-                set(self, 7, len, pos);
+                set(self, 6, len, pos);
                 self.loop_body(body)?;
                 Ok(None)
             }
@@ -1215,40 +1252,30 @@ impl<'a> Ctx<'a> {
                     Sig::Return => done(self, Sig::Return),
                     _ => {
                         if self.stop_loop() { done(self, Sig::None) }
-                        else { set(self, 6, len, pos + 1); Ok(None) }
+                        else { set(self, 5, len, pos + 1); Ok(None) }
                     }
                 }
             }
         }
     }
-    /// Incremental array deletion: at most 64 chain entries per step, charged
-    /// before the chunk. `prev == u32::MAX` tracks unlinking at a bucket head.
+    // Key deletion follows one hash chain. Clearing follows only this array.
     #[inline(never)]
     fn step_delete(&mut self, frame: Ctrl) -> ERes<Option<Sig>> {
-        let Ctrl::Delete { vid, end, single, mut bucket, mut idx, mut prev } = frame else { return Ok(None) };
-        if self.st.arr_buckets.is_empty() { return Ok(Some(Sig::None)); }
+        let Ctrl::Delete { aid, single, mut idx } = frame else { return Ok(None) };
         self.work_u(1)?;
-        let mut budget = 64u32;
-        'walk: loop {
-            while budget > 0 && idx == u32::MAX && !single && (bucket as usize) + 1 < self.st.arr_buckets.len() {
-                budget -= 1; bucket += 1; idx = self.st.arr_buckets[bucket as usize]; prev = u32::MAX;
-            }
-            if idx == u32::MAX || budget == 0 { break; }
+        for _ in 0..64 {
+            if idx == u32::MAX { return Ok(Some(Sig::None)); }
             let e = self.st.ents[idx as usize];
-            budget -= 1;
-            if (vid..end).contains(&e.aid) && (!single || self.st.str_pool[e.key as usize].as_slice() == self.st.tmp_rec.as_slice()) {
-                if prev == u32::MAX { self.st.arr_buckets[bucket as usize] = e.next; } else { self.st.ents[prev as usize].next = e.next; }
-                self.st.free_slot(e.key); self.st.drop_val(e.val);
-                self.st.ents[idx as usize] = ArrEnt { aid: u32::MAX, key: 0, seq: 0, next: self.st.free_head, val: Val::Uninit };
-                self.st.free_head = idx; self.st.arr_live -= 1; self.st.arr_total -= 1;
-                idx = e.next;
-                if single { break 'walk; }
-            } else {
-                prev = idx; idx = e.next;
-            }
+            if !single {
+                self.st.arr_remove(idx);
+                idx = e.older;
+            } else if e.aid == aid && self.st.str_pool[e.key as usize].as_slice() == self.st.tmp_rec.as_slice() {
+                self.st.arr_remove(idx);
+                return Ok(Some(Sig::None));
+            } else { idx = e.next; }
         }
-        self.set_top(Ctrl::Delete { vid, end, single, bucket, idx, prev });
-        Ok(if idx == u32::MAX && (single || (bucket as usize) + 1 >= self.st.arr_buckets.len()) { Some(Sig::None) } else { None })
+        self.set_top(Ctrl::Delete { aid, single, idx });
+        Ok(None)
     }
     // The consuming frame remains on the control stack until its operand is ready.
     fn operand(&mut self, eid: u32) -> ERes<()> {
@@ -1294,9 +1321,10 @@ impl<'a> Ctx<'a> {
             }
             Stmt::ForIn(var, arr, b) => {
                 self.hit(Cov::ForIn as u8)?;
-                self.st.tmp_spans.clear(); self.snap_scan = 0;
+                self.st.tmp_spans.clear();
+                let arr = self.st.aid(arr);
                 let start = self.st.for_in_keys.len() as u32;
-                self.push_ctrl(Ctrl::ForIn { var, arr: self.st.aid(arr), body: b, start, len: 0, pos: 0, phase: 0 })?;
+                self.push_ctrl(Ctrl::ForIn { var, arr, body: b, start, len: 0, pos: self.st.arr_heads[arr as usize], phase: 0 })?;
                 None
             }
             Stmt::Delete(_, e) => { self.hit(Cov::Del as u8)?; return self.prepare(idx, e); }
@@ -1328,12 +1356,11 @@ impl<'a> Ctx<'a> {
                     let (strs, b) = (self.prog.strs.as_slice(), self.budget);
                     let r = val_to_tmp_rec(&mut self.st, strs, b, v); self.st.drop_val(v); self.res(r)?;
                 }
-                let vid = self.st.aid(vid);
-                let (bucket, head) = if self.st.arr_buckets.is_empty() { (0, u32::MAX) } else {
-                    let bkt = if single { State::arr_hash(vid, self.st.tmp_rec.as_slice()) as usize & (self.st.arr_buckets.len() - 1) } else { 0 };
-                    (bkt as u32, self.st.arr_buckets[bkt])
-                };
-                self.set_top(Ctrl::Delete { vid, end: vid + 1, single, bucket, idx: head, prev: u32::MAX });
+                let aid = self.st.aid(vid);
+                let idx = if !single { self.st.arr_heads[aid as usize] }
+                    else if self.st.arr_buckets.is_empty() { u32::MAX }
+                    else { self.st.arr_buckets[State::arr_hash(aid, self.st.tmp_rec.as_slice()) as usize & (self.st.arr_buckets.len() - 1)] };
+                self.set_top(Ctrl::Delete { aid, single, idx });
                 None
             }
             Stmt::Signal(sig, e) => {
@@ -1368,7 +1395,7 @@ impl<'a> Ctx<'a> {
                     bind_args(self, fi, start, nargs, pos)?;
                     None
                 }
-                Ctrl::Restore { count, synth0 } => restore_call(self, count, synth0, child)?,
+                Ctrl::Restore { count } => restore_call(self, count, child)?,
                 Ctrl::Print { idx, pos } => self.step_print(idx, pos)?,
                 Ctrl::Redirect { slot, append } => self.redirect(slot, append)?,
                 Ctrl::Apply(idx) => self.apply_stmt(idx)?,
@@ -1593,10 +1620,6 @@ fn pop_key(st: &mut Ctx<'_>, vals: &mut KVec<Val>) -> ERes<()> {
     let r = val_to_tmp_rec(&mut st.st, strs, b, v); st.st.drop_val(v); st.res(r)
 }
 
-/// The array identity of a call-local formal whose actual was not a plain variable:
-/// distinct per actual, and outside every interned name.
-const SYNTH_AID: u32 = 0x4000_0000;
-
 /// Runs one user function: binds the formals, aliases every formal's array to its
 /// actual, then runs the body. A formal also keeps a scalar copy, so a scalar actual is
 /// untouched by a scalar write while an array write still lands in the caller's array.
@@ -1612,7 +1635,7 @@ fn call_user(st: &mut Ctx<'_>, fi: u32, start: u32, nargs: u16) -> ERes<()> {
     }
     st.st.depth = depth + 1;
     st.st.set_ret(Val::Uninit);
-    st.push_ctrl(Ctrl::Restore { count: st.prog.funcs[fi as usize].pcount, synth0: st.st.synth_next })?;
+    st.push_ctrl(Ctrl::Restore { count: st.prog.funcs[fi as usize].pcount })?;
     st.push_ctrl(Ctrl::Bind { fi, start, nargs, pos: 0 })
 }
 
@@ -1625,13 +1648,14 @@ fn bind_args(st: &mut Ctx<'_>, fi: u32, start: u32, nargs: u16, pos: u32) -> ERe
         for i in pos..end {
             let fvid = st.prog.params.as_slice()[f.pstart as usize + i as usize];
             let arg_e = if i < u32::from(nargs) { st.prog.print_args.as_slice()[start as usize + i as usize] } else { u32::MAX };
-            let fresh = |st: &mut State| { let a = st.synth_next; st.synth_next = a.wrapping_add(1); a };
+            let fresh = st.st.arr_heads.len() as u32;
+            st.st.arr_heads.try_push(u32::MAX).map_err(Fail::Mem)?;
             let (aid, val) = match arg_e {
-                u32::MAX => (fresh(&mut st.st), Val::Uninit),
+                u32::MAX => (fresh, Val::Uninit),
                 e => {
                     let v = core::mem::replace(&mut st.st.vals[base + i as usize], Val::Uninit);
                     let kept = st.st.pin_one(v)?;
-                    let aid = match st.prog.exprs.as_slice()[e as usize] { Expr::Var(vid) => st.st.aid(vid), _ => fresh(&mut st.st) };
+                    let aid = match st.prog.exprs.as_slice()[e as usize] { Expr::Var(vid) => st.st.aid(vid), _ => fresh };
                     (aid, kept)
                 }
             };
@@ -1662,9 +1686,22 @@ fn bind_args(st: &mut Ctx<'_>, fi: u32, start: u32, nargs: u16, pos: u32) -> ERe
 }
 
 #[inline(never)]
-fn restore_call(st: &mut Ctx<'_>, count: u32, synth0: u32, sig: Option<Sig>) -> ERes<Option<Sig>> {
+fn restore_call(st: &mut Ctx<'_>, mut count: u32, sig: Option<Sig>) -> ERes<Option<Sig>> {
     if let Some(signal @ (Sig::Break | Sig::Continue)) = sig { st.st.loop_sig = signal; }
-    for _ in 0..count.min(64) {
+    if count > 0 { st.work_u(1)?; }
+    // Each step releases at most 64 entries or bindings, even when a
+    // forwarded local was populated deep in a nested call.
+    for _ in 0..64 {
+        if count == 0 { break; }
+        let Some(&head) = st.st.arr_heads.as_slice().last() else {
+            return Err(st.set_fail(Fail::Mem(MemError::Overflow)));
+        };
+        if head != u32::MAX {
+            st.st.arr_remove(head);
+            continue;
+        }
+        st.st.arr_heads.pop();
+        count -= 1;
         let (Some(binding), Some(old)) = (st.st.alias.pop(), st.st.call_vals.pop()) else {
             return Err(st.set_fail(Fail::Mem(MemError::Overflow)));
         };
@@ -1675,23 +1712,15 @@ fn restore_call(st: &mut Ctx<'_>, count: u32, synth0: u32, sig: Option<Sig>) -> 
             st.st.drop_val(cur);
         }
     }
-    if count > 64 {
-        st.set_top(Ctrl::Restore { count: count - 64, synth0 });
+    if count > 0 {
+        st.set_top(Ctrl::Restore { count });
         return Ok(None);
     }
     st.st.depth -= 1;
     let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
     let r = st.st.vals.try_push(out);
     st.mem(r)?;
-    // Newly allocated arrays form a contiguous range. Forwarded aliases
-    // belong to an older frame and must survive this incremental sweep.
-    st.st.synth_next = synth0;
-    let end = st.st.synth_used;
-    if end <= synth0 { return Ok(Some(Sig::None)); }
-    st.st.synth_used = synth0;
-    let idx = st.st.arr_buckets[0];
-    st.set_top(Ctrl::Delete { vid: synth0, end, single: false, bucket: 0, idx, prev: u32::MAX });
-    Ok(None)
+    Ok(Some(Sig::None))
 }
 
 /// Check the cache and descriptor cap before requesting a first read.
@@ -1966,13 +1995,13 @@ fn map_fmt_err(e: FormatLimitKind, budget: &Budget, werr: Option<Fail>, fmt_lim:
 }
 
 #[inline(never)]
-fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, lim: RunLimits, budget: &Budget, v: Val, ofmt: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
-    if let Some(s) = raw_slice(pool, rec0, strs, v) { return push_out(out, s, lim.max_out); }
+fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, lim: &RunLimits, file: bool, budget: &Budget, v: Val, ofmt: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+    if let Some(s) = raw_slice(pool, rec0, strs, v) { return push_out(out, s, lim, file); }
     let Val::Num(n) = v else { return Ok(()); };
-    if n.is_infinite() { return push_out(out, if n > 0.0 { b"Infinity" } else { b"-Infinity" }, lim.max_out); }
+    if n.is_infinite() { return push_out(out, if n > 0.0 { b"Infinity" } else { b"-Infinity" }, lim, file); }
     if n == f64_trunc(n) && n.abs() < 1e16 {
         let s = f64_to_js_text(if n == 0.0 { 0.0 } else { n }, budget).map_err(Fail::Mem)?;
-        return push_out(out, s.as_bytes(), lim.max_out);
+        return push_out(out, s.as_bytes(), lim, file);
     }
     let cap = lim.max_str.min(lim.max_out).min(usize::MAX as u64) as usize;
     let fmt_lim = if lim.max_str <= lim.max_out { "maxStringLength" } else { "maxOutputSize" };
@@ -1980,7 +2009,7 @@ fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, li
     let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
     let formatted = format_awk_printf(ofmt, &[AwkArg::Num(n)], cap, budget, &mut fwork)
         .map_err(|e| map_fmt_err(e, budget, werr, fmt_lim))?;
-    push_out(out, formatted.as_slice(), lim.max_out)
+    push_out(out, formatted.as_slice(), lim, file)
 }
 
 /// Native-entry runner: explicit files resolve against the preloaded sources.

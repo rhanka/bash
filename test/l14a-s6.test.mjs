@@ -240,3 +240,85 @@ test("S6 redirects survive source failures and record control transfers", async 
     await checkWrites(p.bash);
   }
 });
+
+test("S6 long file records leave stdout and formatter limits intact", async () => {
+  const p = probed({ maxOutputSize: 64 }, {}, true);
+  const line = "x".repeat(5003);
+  const r = await p.bash.exec(`awk '{ print > "copy" } END { print "ok" }'`, { stdin: line + "\nsecond\n" });
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "ok\n", ""]);
+  assert.equal((await p.bash.exec("wc -c < copy")).stdout, "5011\n");
+  for (const stmt of ['print s', 'printf "%s", s > "bad"']) {
+    const fail = await p.bash.exec(`awk 'BEGIN { s="${"y".repeat(65)}"; print "saved" >> "copy"; ${stmt} }'`);
+    assert.deepEqual([fail.exitCode, p.last.limit, fail.stdout], [126, "maxOutputSize", ""]);
+    if (stmt.startsWith("printf")) assert.match(fail.stderr, /formatted string size limit exceeded \(64 bytes\)/);
+  }
+  assert.equal((await p.bash.exec("test ! -e bad && wc -c < copy")).stdout, "5023\n");
+});
+
+test("S6 a single file record exceeding the volume reports the filesystem limit", async () => {
+  const p = probed({ maxFileSystemBytes: 8192, maxOutputSize: 64 });
+  const r = await p.bash.exec(`awk '{ print > "out" }'`, { stdin: "x".repeat(8192) });
+  assert.deepEqual([r.exitCode, p.last.limit, r.stdout], [126, "maxFileSystemBytes", ""]);
+  assert.equal((await p.bash.exec("test ! -e out")).exitCode, 0);
+});
+
+test("S6 deleting and reusing array slots preserves other keys through rehash", async () => {
+  const p = probed({ maxArrayElements: 2048 });
+  const r = await p.bash.exec(`awk '
+    function replaceKeys(a, b, i) {
+      for(i=0;i<1024;i++) { a[i]="v" i; b[i]="b" i }
+      for(i=1;i<1024;i+=2) { delete a[i]; b[i+1024]="new" i }
+      for(i=0;i<1024;i++) {
+        if (b[i] != ("b" i)) bad++
+        if (i%2 ? ((i in a) || b[i+1024] != ("new" i)) : a[i] != ("v" i)) bad++
+      }
+    }
+    BEGIN { replaceKeys(g); replaceKeys(g); print bad+0, g[1022], (1023 in g) }'`);
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "0 v1022 0\n", ""]);
+});
+
+test("S6 local array operations and returns share the scalar control work budget", async () => {
+  // Under this shared budget a scan of even the empty buckets per call would
+  // cost over 600,000 units. Include the scalar control and a cleared table.
+  const p = probed({ maxWorkUnits: 300000 });
+  for (const body of [
+    "x=i; y=i+1; return y",
+    "x[1]=i; x[2]=i+1; return x[2]",
+    "x[1]=i; delete x; x[2]=i+1; return x[2]",
+    "x[1]=i; for(k in x) y=x[k]; return y+1",
+  ]) {
+    const r = await p.bash.exec(`awk '
+      function key(i, x,y,k) { ${body} }
+      BEGIN {
+        for(i=0;i<5000;i++) g[i]=i
+        for(i=0;i<1500;i++) a+=key(i)
+        print a, g[4999]
+        delete g
+        for(i=0;i<1000;i++) b+=key(i)
+        print b
+      }'`);
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "1125750 4999\n500500\n", ""], body);
+  }
+});
+
+test("S6 local snapshots keep numeric and insertion order across deletion and nested calls", async () => {
+  const p = probed({}, {}, true);
+  const r = await p.bash.exec(`awk '
+    function fill(a, tmp, i) {
+      for(i=0;i<130;i++) { a["k" i]=i; a[129-i]=i; tmp[i]=i }
+      delete a["k1"]; a["k1"]=1; a["k2"]=2
+    }
+    function visit(a, k) {
+      fill(a)
+      for(k in a) {
+        print k
+        if (k == 0) { delete a; fill(other) }
+      }
+      print (0 in a)
+    }
+    BEGIN { visit(); visit() }'`);
+  const keys = Array.from({ length: 130 }, (_, i) => i);
+  const order = [...keys, ...keys.filter(i => i !== 1).map(i => "k" + i), "k1", 0].join("\n") + "\n";
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, order.repeat(2), ""]);
+  assert.ok(p.yields > 100);
+});
