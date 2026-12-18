@@ -127,7 +127,7 @@ enum Stage {
     Codec(KBox<Codec>),
     Args(Parser, KVec<KBytes>),
     Help(usize),
-    Create(Create),
+    Create(Create, Option<Cursor>),
     Splice(change::Splice),
     Publish(usize, Option<VfsAccess>),
     Load(Option<VfsAccess>),
@@ -244,7 +244,7 @@ impl Tar {
                         }
                         if self.opts.operation == Some(Operation::Create) {
                             self.opts.compression = change::select(&self.opts, None, self.compressed)?;
-                            self.stage = Stage::Create(Create::new(ctx)?);
+                            self.stage = Stage::Create(Create::new(ctx)?, None);
                             continue;
                         }
                         self.stage = Stage::Load(if self.opts.stdio() { None } else {
@@ -283,16 +283,31 @@ impl Tar {
                         self.extract = Some(Extract::new(ctx, if plain { 0 } else { len })?);
                     }
                     if !plain { self.convert(ctx)?; continue; }
-                    self.stage = if self.opts.writing() { Stage::Create(Create::new(ctx)?) }
+                    self.stage = if self.opts.writing() {
+                        let c = self.caps;
+                        let index = (self.opts.operation == Some(Operation::Update))
+                            .then(|| Cursor::new(ctx.live_budget(), c.archive, c.entry, c.entries));
+                        Stage::Create(Create::new(ctx)?, index)
+                    }
                         else { Stage::Lists(Lists::default()) };
                 }
-                Stage::Create(create) => {
+                Stage::Create(create, index) => {
+                    if let Some(cursor) = index {
+                        match cursor.next(&self.data, &mut 1)? {
+                            Step::Member(m) => {
+                                create.archived.try_insert(m.header.name, m.header.mtime)?;
+                            }
+                            Step::End(_) => *index = None,
+                            Step::Yield => {}
+                        }
+                        continue;
+                    }
                     self.status = match create.poll(ctx, &mut self.opts, outcome.take())? {
                         Some(CmdPoll::Done(code)) => code,
                         Some(p) => return Ok(p),
                         None => 0,
                     };
-                    let Stage::Create(create) = core::mem::replace(&mut self.stage, Stage::Publish(0, None))
+                    let Stage::Create(create, _) = core::mem::replace(&mut self.stage, Stage::Publish(0, None))
                         else { return Err(INVALID); };
                     let Some(added) = create.finish() else { return Ok(CmdPoll::Done(self.status)); };
                     if self.opts.operation == Some(Operation::Create) {

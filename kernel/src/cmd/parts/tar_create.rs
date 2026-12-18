@@ -6,7 +6,7 @@ use crate::cmd::{CmdCtx, CmdPoll, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::{Code, Kind, Ok_, Op, Stat};
 use crate::limits::{self, I_INPUT_BYTES, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
-use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
+use crate::mem::{Budget, KBytes, KChunks, KMap, KVec, MemError};
 use crate::util::bytes_in;
 
 pub(crate) enum Error {
@@ -169,6 +169,7 @@ impl Lists {
 }
 
 struct Directory {
+    log: bool,
     name: KBytes,
     id: (u64, u64),
     children: Children,
@@ -264,6 +265,8 @@ fn member(b: &Budget, parent: &[u8], word: &[u8]) -> Result<KBytes, Error> {
 enum Request { Stat, Entries, Data }
 
 pub(crate) struct Create {
+    // Populated only for update. The last archived occurrence wins.
+    pub(crate) archived: KMap<KBytes, u64>,
     lists: Option<Lists>,
     archive: Archive,
     stack: KVec<Directory>,
@@ -284,7 +287,7 @@ impl Create {
     pub(crate) fn new(ctx: &CmdCtx<'_>) -> Result<Self, Error> {
         let b = ctx.live_budget();
         Ok(Self {
-            lists: Some(Lists::default()), archive: Archive::new(ctx)?,
+            archived: KMap::new_in(b), lists: Some(Lists::default()), archive: Archive::new(ctx)?,
             stack: KVec::new_in(b), root: 0, visited: 0,
             name: KBytes::new_in(b), path: KBytes::new_in(b),
             select: None, access: None, remaining: 0, checkpoint: (0, 0),
@@ -327,8 +330,13 @@ impl Create {
 
     fn header(&mut self, ctx: &mut CmdCtx<'_>, st: Stat, verbose: bool) -> Result<(), Error> {
         reject_device(&self.path)?;
-        self.archive.claim()?;
         let dir = st.kind == Kind::Dir;
+        // Compare before formatting a directory name or discarding subsecond
+        // precision. An unchanged directory can still have newer children.
+        let include = self.archived.get(&self.name)
+            .is_none_or(|t| st.mtime_ms.max(0) as u64 > t.saturating_mul(1000));
+        if include { self.archive.claim()?; }
+        else if !dir { return Ok(()); }
         let trailing = dir && self.name.ends_with(b"/");
         if dir {
             if self.stack.len() as u64 >= ctx.limits().vals[I_TRAVERSAL_DEPTH] {
@@ -363,7 +371,7 @@ impl Create {
         let work = (h.name.len() + BLOCK).div_ceil(BYTE_CHUNK) as u64;
         ctx.charge_work(work)?;
         ctx.fiber.burn_ticks(work);
-        self.archive.begin(&h)?;
+        if include { self.archive.begin(&h)?; }
         // Verbose names and child prefixes always add a slash to the source word.
         if trailing { h.name.try_push(b'/')?; }
         if dir {
@@ -374,10 +382,10 @@ impl Create {
                     Children::Mounted { entries: KVec::new_in(ctx.live_budget()), next: 0 }
                 }
             };
-            if verbose && self.access.is_none() {
+            if include && verbose && self.access.is_none() {
                 write_stderr_parts(ctx, &[&h.name, b"\n"])?;
             }
-            self.stack.try_push(Directory { name: h.name, id: (st.dev, st.ino), children })?;
+            self.stack.try_push(Directory { log: include && verbose, name: h.name, id: (st.dev, st.ino), children })?;
         } else {
             self.name = h.name;
             self.remaining = h.size;
@@ -455,7 +463,7 @@ impl Create {
                         ctx.charge_work(n)?;
                         ctx.fiber.burn_ticks(n);
                         let top = self.stack.last_mut().ok_or(Code::Io)?;
-                        if opts.verbose {
+                        if top.log {
                             write_stderr_parts(ctx, &[&top.name, b"\n"])?;
                         }
                         top.children = Children::Mounted { entries, next: 0 };

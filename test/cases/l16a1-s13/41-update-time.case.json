@@ -1,0 +1,39 @@
+{
+  "id": "l16a1-s13/41-update-time",
+  "title": "Update compares source milliseconds with the last matching tar entry",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/y": "Y"
+  },
+  "capture": {
+    "fs": false
+  },
+  "steps": [
+    {
+      "script": "printf v1 > x; touch -d '2000-01-01T00:00:00Z' x; tar -cf t x y; printf v2 > x; touch -d '1999-01-01T00:00:00Z' x; tar -uvf t x; tar -tf t; tar -xOf t x",
+      "replaceEnv": true
+    },
+    {
+      "script": "printf v1 > x; touch -d '2000-01-01T00:00:00Z' x; tar -cf t x y; printf v2 > x; touch -d '2000-01-01T00:00:00Z' x; tar -uvf t x; tar -tf t; tar -xOf t x",
+      "replaceEnv": true
+    },
+    {
+      "script": "printf v1 > x; touch -d '2000-01-01T00:00:00Z' x; tar -cf t x y; printf v2 > x; touch -d '2001-01-01T00:00:00Z' x; tar -uvf t x; tar -tf t; tar -xOf t x",
+      "replaceEnv": true
+    },
+    {
+      "script": "printf v1 > x; touch -d '2000-01-01T00:00:00Z' x; tar -cf t x y; printf v2 > x; touch -d '2000-01-01T00:00:00.500Z' x; tar -uvf t x; tar -tf t; tar -xOf t x",
+      "replaceEnv": true
+    },
+    {
+      "script": "printf v1 > x; touch -d '2000-01-01T00:00:00Z' x; tar -cf t x y; printf v3 > x; touch -d '2002-01-01T00:00:00Z' x; tar -rf t x; printf v2 > x; touch -d '2001-01-01T00:00:00Z' x; tar -uvf t x; tar -tf t; tar -xOf t x",
+      "replaceEnv": true
+    },
+    {
+      "script": "printf v1 > x; touch -d '2000-01-01T00:00:00Z' x; tar -cf t x y; printf v0 > x; touch -d '1999-01-01T00:00:00Z' x; tar -rf t x; printf v2 > x; touch -d '2000-01-01T00:00:00Z' x; tar -uvf t x; tar -tf t; tar -xOf t x",
+      "replaceEnv": true
+    }
+  ]
+}
