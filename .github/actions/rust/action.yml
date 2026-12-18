@@ -1,12 +1,5 @@
 name: Rust
 description: Install the pinned WASI toolchain and cache Cargo inputs and job-specific targets.
-inputs:
-  shard:
-    description: Separate caches for matrix jobs with different Cargo features
-    default: single
-  targets:
-    description: Target directories used by this job
-    required: true
 runs:
   using: composite
   steps:
@@ -19,7 +12,8 @@ runs:
         path: |
           ~/.cargo/registry
           ~/.cargo/git
-          ${{ inputs.targets }}
-        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ inputs.shard }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'kernel/**', 'probe/**', 'wit/**') }}
+          dist/target
+          tmp/*-target
+        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'kernel/**', 'probe/**', 'wit/**') }}
         restore-keys: |
-          cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ inputs.shard }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+          cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
