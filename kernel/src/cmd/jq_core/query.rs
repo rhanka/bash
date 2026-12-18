@@ -1631,6 +1631,41 @@ impl<'a> Parser<'a> {
         self.advance(values, meter)
     }
 
+    // A complete term may extend the current chain or end a section of an enclosing group.
+    #[inline(never)]
+    fn suffix(&mut self, token: Token, level: Level, values: &mut Values, meter: &mut Meter)
+        -> Result<Level, QueryFail> {
+        let (cur, left, pipe, acc) = level;
+        let next = match token.kind {
+            Tok::As | Tok::Colon | Tok::Comma | Tok::Pipe => return self.separator(token, level, values, meter),
+            Tok::Bracket | Tok::Semi | Tok::Open | Tok::Close => return self.call_or_index(token, level, values, meter),
+            Tok::Then | Tok::Elif | Tok::Else | Tok::End => return self.conditional(token, level, values, meter),
+            Tok::Dot => {
+                self.advance_field(values, meter)?;
+                let Some(name) = self.name_after(self.cur) else { return Err(self.error(token, values)) };
+                self.advance(values, meter)?;
+                self.node(Node::Field { base: cur, name })?
+            }
+            Tok::Catch if self.try_top().is_some_and(|f| f.phase == 0) => {
+                if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                    (slot.base, slot.phase) = (cur, 1);
+                }
+                self.advance(values, meter)?;
+                NONE
+            }
+            Tok::Question => {
+                let node = self.node(Node::Try { body: cur, handler: NONE })?;
+                self.advance(values, meter)?;
+                node
+            }
+            _ => {
+                self.operator(token, cur, values, meter)?;
+                NONE
+            }
+        };
+        Ok((next, left, pipe, acc))
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     #[inline(never)]
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
@@ -1747,55 +1782,18 @@ impl<'a> Parser<'a> {
                 self.advance(values, meter)?;
                 continue;
             }
-            if !ready {
-                (cur, left, pipe, acc) = self.prefix(token, (cur, left, pipe, acc), values, meter)?;
-                continue;
-            }
-            match token.kind {
-                Tok::As | Tok::Colon | Tok::Comma | Tok::Pipe => {
-                    (cur, left, pipe, acc) = self.separator(token, (cur, left, pipe, acc), values, meter)?;
-                }
-                Tok::Dot => {
-                    self.advance_field(values, meter)?;
-                    let Some(name) = self.name_after(self.cur) else { return Err(self.error(token, values)) };
-                    self.advance(values, meter)?;
-                    cur = self.node(Node::Field { base: cur, name })?;
-                }
-                Tok::Bracket | Tok::Semi | Tok::Open | Tok::Close => {
-                    (cur, left, pipe, acc) = self.call_or_index(token, (cur, left, pipe, acc), values, meter)?;
-                }
-                // `catch` keeps the prefix term the open `try` parsed as its body and opens its
-                // handler (§5.5).
-                Tok::Catch if self.try_top().is_some_and(|f| f.phase == 0) => {
-                    if !ready {
-                        return Err(self.error(token, values));
-                    }
-                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
-                        (slot.base, slot.phase) = (cur, 1);
-                    }
-                    cur = NONE;
-                    self.advance(values, meter)?;
-                }
-                // `?` is the `try` of one filter: it keeps the body alone (§5.5).
-                Tok::Question => {
-                    cur = self.node(Node::Try { body: cur, handler: NONE })?;
-                    self.advance(values, meter)?;
-                }
-                Tok::Then | Tok::Elif | Tok::Else | Tok::End => {
-                    (cur, left, pipe, acc) = self.conditional(token, (cur, left, pipe, acc), values, meter)?;
-                }
-                Tok::Eof if self.frames.as_slice().is_empty() => {
-                    let cur = self.reduce(0, cur)?;
-                    let root = self.fold(pipe, left, cur)?;
-                    let nodes = core::mem::replace(&mut self.nodes, KVec::new_in(values.budget()));
-                    let entries = core::mem::replace(&mut self.entries, KVec::new_in(values.budget()));
-                    return Ok(Some(Program { nodes, entries, root }));
-                }
-                _ => {
-                    self.operator(token, cur, values, meter)?;
-                    cur = NONE;
-                }
-            }
+            let level = (cur, left, pipe, acc);
+            (cur, left, pipe, acc) = if !ready {
+                self.prefix(token, level, values, meter)?
+            } else if token.kind == Tok::Eof && self.frames.as_slice().is_empty() {
+                let cur = self.reduce(0, cur)?;
+                let root = self.fold(pipe, left, cur)?;
+                let nodes = core::mem::replace(&mut self.nodes, KVec::new_in(values.budget()));
+                let entries = core::mem::replace(&mut self.entries, KVec::new_in(values.budget()));
+                return Ok(Some(Program { nodes, entries, root }));
+            } else {
+                self.suffix(token, level, values, meter)?
+            };
         }
     }
 }
