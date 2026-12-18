@@ -1,6 +1,6 @@
 {
   "case": "l9a2-s9/40-find-printf-tokens",
-  "caseHash": "2dc02cafb6e8b1fa802a47f882016f4e7b752e6d09c8ad68794ba508cebfee47",
+  "caseHash": "da51042fb7871a279e401d8104c4779ae6bec1425d2237dcc49eede62f44a288",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -646,6 +646,27 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": " 133 040 040 040 045 124 360 237 230 200 135 133 045 124 357 277\n 275 040 040 040 357 277 275 135 133 045 124 357 277 275 135 133\n 045 124 360 237 230 200 135\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[%q][%q][%0.5q][%%][%%][%-5f][%0.1日][%0.5😀]\n"
     }
   ]
 }

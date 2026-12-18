@@ -101,6 +101,9 @@
     },
     {
       "script": "find a.txt -printf '[%6T😀][%-6T😀][%.2T😀][%.3T😀]' | od -An -tx1"
+    },
+    {
+      "script": "find a.txt -printf '[%0q][%-0q][%-.5q][%-%][%0%][%0-5f][%-0.1日][%-.5😀]\\n'"
     }
   ]
 }

@@ -342,8 +342,8 @@ fn put_spec(ctx: &mut CmdCtx<'_>, f: &Field<'_>) -> Result<(), Fail> {
         }
     };
     push(b'%');
-    if f.digits || f.prec >= 0 {
-        if f.left {
+    if f.width != 0 || f.prec >= 0 {
+        if f.left && f.width != 0 {
             push(b'-');
         }
         let mut wb = [0u8; 24];
@@ -2006,7 +2006,7 @@ impl Find {
                     return put_field(ctx, f, &[b"%T", f.suffix]);
                 }
             },
-            b'%' if !f.digits && f.prec < 0 => return ctx.stdout(b"%"),
+            b'%' if !f.left && !f.digits && f.prec < 0 => return ctx.stdout(b"%"),
             _ => return put_spec(ctx, f),
         };
         put_field(ctx, f, &[value])
