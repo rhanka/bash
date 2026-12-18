@@ -7,7 +7,7 @@ use super::{
     VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS, VAR_RLENGTH, VAR_RSTART,
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
-use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_OUTPUT_SIZE, I_STRING_LENGTH};
+use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_FS_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
@@ -245,13 +245,13 @@ const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for
 enum Cov { ExprStmt, Print, Prtf, If, While, DoWhile, For, ForIn, Break, Del = 14, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple, Call }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_depth: u64, pub max_fd: u64 }
-impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX, max_depth: u64::MAX, max_fd: u64::MAX } } }
+pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_fs: u64, pub max_depth: u64, pub max_fd: u64 }
+impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX, max_fs: u64::MAX, max_depth: u64::MAX, max_fd: u64::MAX } } }
 impl RunLimits {
     pub(crate) fn from_limits(lim: &Resolved) -> Self {
         Self {
             max_iters: lim.vals[7], max_elems: lim.vals[I_ARRAY_ELEMENTS], max_str: lim.vals[I_STRING_LENGTH],
-            max_out: lim.vals[I_OUTPUT_SIZE], max_depth: lim.vals[I_CALL_DEPTH], max_fd: lim.vals[I_FILE_DESC],
+            max_out: lim.vals[I_OUTPUT_SIZE], max_fs: lim.vals[I_FS_BYTES], max_depth: lim.vals[I_CALL_DEPTH], max_fd: lim.vals[I_FILE_DESC],
         }
     }
 }
@@ -342,8 +342,13 @@ fn push_span(fields: &mut KVec<u64>, a: usize, b: usize, max_e: u64, budget: &Bu
     fields.try_push(pack_u64(a as u32, b as u32)).map_err(Fail::Mem)
 }
 
-fn push_out(out: &mut KBytes, s: &[u8], max_out: u64) -> Res<()> {
-    if (out.len() as u64).saturating_add(s.len() as u64) > max_out { return Err(Fail::Output); }
+// File records are staged separately from stdout. The VFS checks the
+// remaining volume space when the target has been evaluated.
+fn push_out(out: &mut KBytes, s: &[u8], lim: &RunLimits, file: bool) -> Res<()> {
+    let cap = if file { lim.max_fs } else { lim.max_out };
+    if (out.len() as u64).saturating_add(s.len() as u64) > cap {
+        return Err(if file { Fail::Mem(MemError::Limit(crate::limits::id_of_index(I_FS_BYTES))) } else { Fail::Output });
+    }
     out.try_extend_from_slice(s).map_err(Fail::Mem)
 }
 
@@ -729,10 +734,10 @@ impl State {
         (n < u64::from(u32::MAX)).then_some(n as u32)
     }
     fn pop_for_in(&mut self, start: usize, len: usize) { for i in start..start + len { self.free_slot(self.for_in_keys[i]); } self.for_in_keys.truncate(start); }
-    fn print_rec0(&mut self, prog: &Program) -> Res<()> {
+    fn print_rec0(&mut self, prog: &Program, file: bool) -> Res<()> {
         let ors = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_ORS], &mut self.tmp_a)?;
-        push_out(&mut self.out, self.rec0.as_slice(), self.limits.max_out)?;
-        push_out(&mut self.out, ors, self.limits.max_out)
+        push_out(&mut self.out, self.rec0.as_slice(), &self.limits, file)?;
+        push_out(&mut self.out, ors, &self.limits, file)
     }
 }
 
@@ -885,7 +890,7 @@ impl<'a> Ctx<'a> {
         let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
         let base = evaluated.len() - pos as usize;
         let saved = if target != u32::MAX { Some(core::mem::replace(&mut self.st.out, KBytes::new_in(self.budget))) } else { None };
-        let fr = self.format_output(matches!(stmt, Stmt::Printf(..)), &evaluated.as_slice()[base..]);
+        let fr = self.format_output(matches!(stmt, Stmt::Printf(..)), saved.is_some(), &evaluated.as_slice()[base..]);
         for &v in &evaluated.as_slice()[base..] { self.st.drop_val(v); }
         evaluated.truncate(base);
         self.st.print_vals = evaluated;
@@ -908,14 +913,14 @@ impl<'a> Ctx<'a> {
         Ok(Some(Sig::None))
     }
     #[inline(never)]
-    fn format_output(&mut self, printf: bool, evaluated: &[Val]) -> ERes<()> {
+    fn format_output(&mut self, printf: bool, file: bool, evaluated: &[Val]) -> ERes<()> {
         if printf {
             let r = fmt_printf(self.st, self.prog, self.runner, evaluated);
             let out = self.res(r)?;
-            let r = push_out(&mut self.st.out, out.as_slice(), self.st.limits.max_out);
+            let r = push_out(&mut self.st.out, out.as_slice(), &self.st.limits, file);
             self.res(r)
         } else if evaluated.is_empty() {
-            let r = self.st.print_rec0(self.prog);
+            let r = self.st.print_rec0(self.prog, file);
             self.res(r)
         } else {
             let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
@@ -924,14 +929,14 @@ impl<'a> Ctx<'a> {
             for (idx, &v) in evaluated.iter().enumerate() {
                 if idx > 0 {
                     let r = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFS], &mut s.tmp_a)
-                        .and_then(|ofs| push_out(&mut s.out, ofs, s.limits.max_out));
+                        .and_then(|ofs| push_out(&mut s.out, ofs, &s.limits, file));
                     if let Err(f) = r { *self.fail = f; return Err(()); }
                 }
-                let r = print_val(s.str_pool.as_slice(), s.rec0.as_slice(), strs, &mut s.out, s.limits, b, v, ofmt, &mut |u| self.runner.work(u));
+                let r = print_val(s.str_pool.as_slice(), s.rec0.as_slice(), strs, &mut s.out, &s.limits, file, b, v, ofmt, &mut |u| self.runner.work(u));
                 if let Err(f) = r { *self.fail = f; return Err(()); }
             }
             let r = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_ORS], &mut s.tmp_a)
-                .and_then(|ors| push_out(&mut s.out, ors, s.limits.max_out));
+                .and_then(|ors| push_out(&mut s.out, ors, &s.limits, file));
             if let Err(f) = r { *self.fail = f; return Err(()); }
             Ok(())
         }
@@ -1025,7 +1030,7 @@ impl<'a> Ctx<'a> {
         if matched {
             match rule.action {
                 Some((s, c)) => self.push_ctrl(Ctrl::Slice { start: s, idx: 0, count: c })?,
-                None => { let r = self.st.print_rec0(self.prog); self.res(r)?; }
+                None => { let r = self.st.print_rec0(self.prog, false); self.res(r)?; }
             }
         }
         Ok(None)
@@ -1796,13 +1801,13 @@ fn map_fmt_err(e: FormatLimitKind, budget: &Budget, werr: Option<Fail>, fmt_lim:
 }
 
 #[inline(never)]
-fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, lim: RunLimits, budget: &Budget, v: Val, ofmt: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
-    if let Some(s) = raw_slice(pool, rec0, strs, v) { return push_out(out, s, lim.max_out); }
+fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, lim: &RunLimits, file: bool, budget: &Budget, v: Val, ofmt: &[u8], work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
+    if let Some(s) = raw_slice(pool, rec0, strs, v) { return push_out(out, s, lim, file); }
     let Val::Num(n) = v else { return Ok(()); };
-    if n.is_infinite() { return push_out(out, if n > 0.0 { b"Infinity" } else { b"-Infinity" }, lim.max_out); }
+    if n.is_infinite() { return push_out(out, if n > 0.0 { b"Infinity" } else { b"-Infinity" }, lim, file); }
     if n == f64_trunc(n) && n.abs() < 1e16 {
         let s = f64_to_js_text(if n == 0.0 { 0.0 } else { n }, budget).map_err(Fail::Mem)?;
-        return push_out(out, s.as_bytes(), lim.max_out);
+        return push_out(out, s.as_bytes(), lim, file);
     }
     let cap = lim.max_str.min(lim.max_out).min(usize::MAX as u64) as usize;
     let fmt_lim = if lim.max_str <= lim.max_out { "maxStringLength" } else { "maxOutputSize" };
@@ -1810,7 +1815,7 @@ fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, li
     let mut fwork = |u| match work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
     let formatted = format_awk_printf(ofmt, &[AwkArg::Num(n)], cap, budget, &mut fwork)
         .map_err(|e| map_fmt_err(e, budget, werr, fmt_lim))?;
-    push_out(out, formatted.as_slice(), lim.max_out)
+    push_out(out, formatted.as_slice(), lim, file)
 }
 
 struct NoopRunner;

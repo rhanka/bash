@@ -240,3 +240,24 @@ test("S6 redirects survive source failures and record control transfers", async 
     await checkWrites(p.bash);
   }
 });
+
+test("S6 long file records leave stdout and formatter limits intact", async () => {
+  const p = probed({ maxOutputSize: 64 }, {}, true);
+  const line = "x".repeat(5003);
+  const r = await p.bash.exec(`awk '{ print > "copy" } END { print "ok" }'`, { stdin: line + "\nsecond\n" });
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "ok\n", ""]);
+  assert.equal((await p.bash.exec("wc -c < copy")).stdout, "5011\n");
+  for (const stmt of ['print s', 'printf "%s", s > "bad"']) {
+    const fail = await p.bash.exec(`awk 'BEGIN { s="${"y".repeat(65)}"; print "saved" >> "copy"; ${stmt} }'`);
+    assert.deepEqual([fail.exitCode, p.last.limit, fail.stdout], [126, "maxOutputSize", ""]);
+    if (stmt.startsWith("printf")) assert.match(fail.stderr, /formatted string size limit exceeded \(64 bytes\)/);
+  }
+  assert.equal((await p.bash.exec("test ! -e bad && wc -c < copy")).stdout, "5023\n");
+});
+
+test("S6 a single file record exceeding the volume reports the filesystem limit", async () => {
+  const p = probed({ maxFileSystemBytes: 8192, maxOutputSize: 64 });
+  const r = await p.bash.exec(`awk '{ print > "out" }'`, { stdin: "x".repeat(8192) });
+  assert.deepEqual([r.exitCode, p.last.limit, r.stdout], [126, "maxFileSystemBytes", ""]);
+  assert.equal((await p.bash.exec("test ! -e out")).exitCode, 0);
+});
