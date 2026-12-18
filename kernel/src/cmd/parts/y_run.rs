@@ -2,9 +2,10 @@
 //! and stages each returned root with its chosen writer before requesting more.
 use super::y_format::Doc;
 use crate::cmd::jq_core::query::{Parser, Program};
-use crate::cmd::jq_core::{Caps, Eval, Next, QueryFail, Value};
+use crate::cmd::jq_core::{Caps, Eval, Meter, Next, QueryFail, Value};
 use crate::cmd::support;
-use crate::mem::KVec;
+use crate::fiber::{Fail, BYTE_CHUNK};
+use crate::mem::{KBytes, KVec};
 
 /// Bound continuation steps even when the caller has ample fuel.
 fn ticks(mut should_yield: impl FnMut() -> bool) -> impl FnMut() -> bool {
@@ -22,6 +23,7 @@ pub(crate) struct Filter<'a>(Parser<'a>);
 
 impl<'a> Filter<'a> {
     pub(crate) fn new(source: &'a [u8], doc: &mut Doc<'_>) -> Result<Self, QueryFail> {
+        doc.meter.string(source.len() as u64)?;
         doc.meter.charge(source.len() as u64)?;
         Ok(Self(Parser::new(source, doc.values)?))
     }
@@ -41,6 +43,7 @@ pub(crate) struct Run {
     results: Option<KVec<Value>>,
     cursor: usize,
     limit: u64,
+    total: u64,
     status: i32,
 }
 
@@ -48,7 +51,7 @@ impl Run {
     pub(crate) fn new(program: Program, root: Value, doc: &Doc<'_>, caps: Caps) -> Self {
         let mut eval = Eval::new(doc.values.budget());
         eval.begin(program.root, root);
-        Self { program, eval, results: None, cursor: 0, limit: caps.elements,
+        Self { program, eval, results: None, cursor: 0, limit: caps.elements, total: 0,
             status: i32::from(doc.options.flags.exit_status) }
     }
 
@@ -70,10 +73,12 @@ impl Run {
             None => {
                 let Some(batch) = self.eval.poll(&self.program, doc.values, doc.meter, &mut pause)?
                     else { return Ok(None) };
-                if batch.len() as u64 > self.limit {
+                let total = self.total.saturating_add(batch.len() as u64);
+                if total > self.limit {
                     return Err(QueryFail::Fail(support::build_limit(doc.values.budget(), b"yq",
                         b"query result element", self.limit, false, "maxQueryElements", false)));
                 }
+                self.total = total;
                 self.results.insert(batch)
             }
         };
@@ -94,10 +99,6 @@ impl Run {
     /// With -e, one truthy result anywhere in the stream suffices.
     pub(crate) fn status(&self) -> i32 { self.status }
 }
-
-use crate::cmd::jq_core::Meter;
-use crate::fiber::{Fail, BYTE_CHUNK};
-use crate::mem::KBytes;
 
 /// QueryFail holds unprefixed details from the filter or a document adapter.
 /// Keep the owned detail intact for the frame's stderr write, including any
@@ -145,12 +146,12 @@ mod tests {
     use super::*;
     use super::super::{y_emit, y_io, y_yaml};
     use super::super::y_format::{Csv, Format, Scan, Scanner};
-    use crate::cmd::diff::input::tests::{chk, fiber_with, run_frame, TRes};
-    use crate::cmd::jq_core::Values;
+    use crate::cmd::diff::input::tests::{chk, fiber_with, run_frame, wf, TRes};
+    use crate::cmd::jq_core::{JsonMode, Reader, Values};
     use crate::cmd::{CmdCtx, CmdFrame, CmdPoll};
     use crate::fiber::{Fiber, Outcome};
-
-    use crate::mem::{Budget, KChunks};
+    use crate::limits::Resolved;
+    use crate::mem::{Budget, KChunks, LimitId};
     use crate::util::bytes_in;
 
     fn tick() -> impl FnMut() -> bool {
@@ -269,11 +270,6 @@ mod tests {
         chk(drain(&mut f, true) == b"yq: parse error: boom\n", "raised error message")
     }
 
-    use crate::cmd::diff::input::tests::wf;
-    use crate::cmd::jq_core::{JsonMode, Reader};
-    use crate::limits::Resolved;
-    use crate::mem::LimitId;
-
     type Check<T> = Result<T, String>;
 
     fn field(values: &mut Values, object: Value, name: &[u8]) -> Check<Value> {
@@ -364,5 +360,86 @@ mod tests {
     fn files_snapshot() -> TRes {
         replay(include_bytes!("../../../../test/cases/l15b1-s5/10-files.case.json"),
             include_bytes!("../../../../test/cases/l15b1-s5/10-files.snap.json"))
+    }
+
+    fn session(script: &[u8], set: impl FnOnce(&mut Caps),
+        check: impl FnOnce(&mut Doc<'_>, Caps) -> TRes) -> TRes
+    {
+        let f = fiber_with(0, &[], |_| Ok(()))?;
+        let b = f.live_budget();
+        let mut caps = Caps::of_limits(&f.shell.lim);
+        set(&mut caps);
+        let mut meter = Meter::new(caps, b);
+        let argv = args(script, b)?;
+        let Ok(Scan::Ready(options)) = Scanner::default().poll(&argv, &mut meter, || false)
+            else { return Err("scan".into()) };
+        let mut values = Values::new_in(b);
+        let mut csv = Csv::new(&f.shell.lim);
+        check(&mut Doc { options: &options, values: &mut values, meter: &mut meter, csv: &mut csv }, caps)
+    }
+
+    #[test]
+    fn mixed_stream_status_and_output_cap() -> TRes {
+        let expected = b"null\n0\nfalse\n";
+        for extra in [0, 1] {
+            session(b"yq -ne 'null, 0, false'", |c| c.output = expected.len() as u64 - extra, |doc, caps| {
+                let mut out = KChunks::new_in(doc.values.budget());
+                match stage(Value::Null, doc, caps, &mut out) {
+                    Ok(0) if extra == 0 => chk(out.chunks().flatten().eq(expected.iter()), "result order"),
+                    Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxOutputSize", .. })) if extra == 1 =>
+                        chk(out.len() <= caps.output, "staging exceeded cap"),
+                    _ => Err("mixed output cap or status".into()),
+                }
+            })?;
+        }
+        session(b"yq -ne 'reduce (1,2) as $x (1; empty)'", |_| {}, |doc, caps| {
+            let mut out = KChunks::new_in(doc.values.budget());
+            chk(matches!(stage(Value::Null, doc, caps, &mut out), Ok(1)) && out.len() == 0, "missing result")
+        })
+    }
+
+    #[test]
+    fn reuse_filter_without_replaying_results_or_resetting_limits() -> TRes {
+        session(b"yq -e .", |c| c.elements = 3, |doc, caps| {
+            let mut filter = Filter::new(doc.options.filter, doc).map_err(|_| "parser")?;
+            chk(matches!(filter.poll(doc, || true), Ok(None)), "parser fuel")?;
+            let Ok(Some(program)) = filter.poll(doc, || false) else { return Err("compile".into()) };
+            let mut run = Run::new(program, Value::Null, doc, caps);
+            for (root, status) in [(Value::Null, 1), (Value::Num(0.), 0), (Value::Bool(false), 0)] {
+                if root != Value::Null { run.begin(root); }
+                chk(matches!(run.poll(doc, || true), Ok(None)), "eval fuel")?;
+                let mut item = None;
+                let mut ended = false;
+                for _ in 0..16 {
+                    match run.poll(doc, tick()) {
+                        Ok(None) => continue,
+                        Ok(Some(Next::Item(v))) if item.is_none() => item = Some(v),
+                        Ok(Some(Next::End)) => { ended = true; break; }
+                        _ => return Err("stream error or duplicated item".into()),
+                    }
+                }
+                chk(ended && item == Some(root) && run.status() == status, "stream state")?;
+            }
+            run.begin(Value::Null);
+            chk(matches!(run.poll(doc, || false),
+                Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), "aggregate cap")
+        })
+    }
+
+    #[test]
+    fn terminal_limits_escape_query_and_diagnostic() -> TRes {
+        for (limit, cap) in [("maxQueryTokens", 1), ("maxJqIterations", 1), ("maxStringLength", 3)] {
+            session(b"yq 'try (1, 2) catch 3'", |c| match limit {
+                "maxQueryTokens" => c.tokens = cap,
+                "maxJqIterations" => c.iterations = cap,
+                _ => c.string = cap,
+            }, |doc, caps| {
+                let mut out = KChunks::new_in(doc.values.budget());
+                let Err(err) = stage(Value::Null, doc, caps, &mut out) else { return Err(limit.into()) };
+                chk(matches!(Diagnostic::new(err), Err(Fail::CmdLimit { limit: name, .. }) if name == limit)
+                    && out.len() == 0, limit)
+            })?;
+        }
+        Ok(())
     }
 }
