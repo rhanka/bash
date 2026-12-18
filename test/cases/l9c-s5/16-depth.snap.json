@@ -1,0 +1,60 @@
+{
+  "case": "l9c-s5/16-depth",
+  "caseHash": "066e8821abf50791256607c48363bda89c1484c008c1f4ca1947fb75ffbeb282",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1.0K\td/b\n0\td/e\n1.0K\td\n2\tz\n1.0K\t.\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1.0K\td/b\n0\td/e\n1.0K\td\n2\tz\n1.0K\t.\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1.0K\td\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1.0K\td\n1.0K\td\n2.0K\ttotal\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0\td/e\n"
+    }
+  ]
+}

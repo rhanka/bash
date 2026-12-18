@@ -1,0 +1,1 @@
+{"id":"l16a1-s1/03-dynamic","title":"03 dynamic","env":{"TZ":"UTC"},"files":{"/f.gz":{"base64":"H4sIAAAAAAAAA+3LQQqAMAxE0avkasUO2k0qSRB6e6k3cP8XAx+Gl/KKeY/Dsnm3vazp+mrWpbDQrVbaRww/0/QolvW2LNFoNBqNRqPRaDQajf6lX0EH1USIDgAA"}},"steps":[{"replaceEnv":true,"script":"zcat f.gz"}]}

@@ -11,7 +11,7 @@ use crate::mem::{Budget, KBytes, KVec, MemError, MemResult};
 
 /// Keep individual growth requests in source order so allocation failures stay reproducible.
 #[inline(never)]
-pub(super) fn message(budget: &Budget, parts: &[&[u8]]) -> QueryFail {
+pub(crate) fn message(budget: &Budget, parts: &[&[u8]]) -> QueryFail {
     let mut out = KBytes::new_in(budget);
     for part in parts {
         if let Err(e) = out.try_extend_from_slice(part) { return QueryFail::from(e) }
@@ -20,7 +20,10 @@ pub(super) fn message(budget: &Budget, parts: &[&[u8]]) -> QueryFail {
 }
 
 fn fail_pos(src: &[u8], base: usize, at: usize, msg: &[u8], budget: &Budget) -> QueryFail {
-    let (units, line, column) = position(src, base, at);
+    message_at(budget, msg, position(src, base, at))
+}
+
+pub(crate) fn message_at(budget: &Budget, msg: &[u8], (units, line, column): (u64, u64, u64)) -> QueryFail {
     message(budget, &[
         msg, if msg.ends_with(b"JSON") { b"" } else { b" in JSON" },
         b" at position ", fmt_u64(units, &mut [0; 20]), b" (line ", fmt_u64(line, &mut [0; 20]),
@@ -97,7 +100,7 @@ fn hex(b: u8) -> Option<u32> {
     }
 }
 
-fn surrogate(cp: u32) -> [u8; 3] {
+pub(crate) fn surrogate(cp: u32) -> [u8; 3] {
     [0xE0 | (cp >> 12) as u8, 0x80 | ((cp >> 6) & 0x3F) as u8, 0x80 | (cp & 0x3F) as u8]
 }
 

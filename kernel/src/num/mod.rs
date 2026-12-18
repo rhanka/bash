@@ -913,7 +913,7 @@ pub(crate) fn next_utf8_recovery(bytes: &[u8]) -> (u32, usize) {
 }
 
 #[inline]
-fn is_js_ws_cp(cp: u32) -> bool {
+pub(crate) fn is_js_ws_cp(cp: u32) -> bool {
     matches!(
         cp,
         0x0009..=0x000d

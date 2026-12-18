@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/40-video",
+  "caseHash": "5ae7bd1efa1952873f06b49315e22de1a9d9b3c0fb3433f25e00caad9033ee74",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "asf: ASF data\naudio: MP4 audio\nbrand: ASCII text\nbrand3gp4: 3GPP multimedia\nbrandM4A: MPEG-4 audio\nbrandM4V: MPEG-4 video\nbrandavif: AVIF image\nbrandheic: HEIC image\nbrandhevc: HEIC image\nbrandisom: ISO Media, MPEG-4\nbrandmif1: HEIC image\nbrandmsf1: HEIC image\nbrandqt: ISO Media, Apple QuickTime movie\ncr: X CANON CR3 image data\nflv: Flash Video\nmkv: Matroska data\nmov: ISO Media, Apple QuickTime movie\nmov2: ISO Media, Apple QuickTime movie\nmp1: MPEG video\nmp2: MPEG video\nmpg: MPEG video\nmxf: MXF data\npartial: ISO Media, MPEG-4\nrm: RM data\nswc: Adobe Flash\nswf: Adobe Flash\nthreeG: 3GPP2 multimedia\nts: MPEG transport stream\nvideo: MP4 video\nwebm: WebM\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "asf: application/vnd.ms-asf\naudio: audio/mp4\nbrand: text/plain\nbrand3gp4: video/3gpp\nbrandM4A: audio/x-m4a\nbrandM4V: video/x-m4v\nbrandavif: image/avif\nbrandheic: image/heic\nbrandhevc: image/heic-sequence\nbrandisom: video/mp4\nbrandmif1: image/heif\nbrandmsf1: image/heif-sequence\nbrandqt: video/quicktime\ncr: image/x-canon-cr3\nflv: video/x-flv\nmkv: video/matroska\nmov: video/quicktime\nmov2: video/quicktime\nmp1: video/MP1S\nmp2: video/MP2P\nmpg: video/mpeg\nmxf: application/mxf\npartial: video/mp4\nrm: application/vnd.rn-realmedia\nswc: application/x-shockwave-flash\nswf: application/x-shockwave-flash\nthreeG: video/3gpp2\nts: video/mp2t\nvideo: video/mp4\nwebm: video/webm\n"
+    }
+  ]
+}

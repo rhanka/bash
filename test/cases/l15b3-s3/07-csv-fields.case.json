@@ -1,0 +1,104 @@
+{
+  "id": "l15b3-s3/07-csv-fields",
+  "title": "CSV field coercion, projected columns and empty results",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[{\" a\":\" x \",\"b \":\" \",\"c\":\"x \",\"d\":\"\\tx\"}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[[\" x\",\"x \",\" \",\"a b\",\"\\tx\",\"x\\t\"]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[{\"a\":[1,2],\"b\":[1],\"c\":[[1]],\"d\":[null,true,false,[2,3],null]}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[[[],[\" abc\"],[\"x \"],[\"a\\\"b\",\"c\\nd\"],[null],[[false],-0.5]]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[{\"a\":1},[1,2]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[{\"0\":\"a\",\"2\":\"b\",\"01\":\"c\",\"length\":4,\"other\":false},[7,8,9],[]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[{},[1,2]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[[]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[[null]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[[\"\"]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[[[]]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[[null],[1]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[[1],[]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[{\"a\":1},{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv .",
+      "stdin": "[[],[]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv --csv-delimiter='|' .",
+      "stdin": "[[[\"a \",\" b\"],[\" x\",\"y \"],[1,2],[[\"a|b\"]],[\"\",\" \"]]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o csv --no-csv-header -j .",
+      "stdin": "[{\"a\":1,\"b\":[1,2]}]"
+    }
+  ]
+}

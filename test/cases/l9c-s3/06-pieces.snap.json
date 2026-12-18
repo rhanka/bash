@@ -1,0 +1,148 @@
+{
+  "case": "l9c-s3/06-pieces",
+  "caseHash": "c981adf6378eb866ec1ff82bfa7494f00aefcd1ace99572be10b4f017f0911e5",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/Baa": {
+      "content": {
+        "base64": "AAECCQoNIH//"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/Caa": {
+      "content": {
+        "base64": "AAECCQo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/Cab": {
+      "content": {
+        "base64": "DSB//w=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/uaa": {
+      "content": {
+        "base64": "w6k="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/uab": {
+      "content": {
+        "base64": "w6k="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/uac": {
+      "content": {
+        "base64": "YQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/xaa": {
+      "content": {
+        "base64": "YQo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/xab": {
+      "content": {
+        "base64": "Ygo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/xac": {
+      "content": {
+        "base64": "Yw=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of bytes: 'bad'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid option -- 'Q'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: invalid number of lines: 'nope'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: miss: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "split: extra operand 'extra'\n",
+      "stdout": ""
+    }
+  ]
+}

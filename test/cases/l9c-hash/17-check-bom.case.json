@@ -1,0 +1,84 @@
+{
+  "id": "l9c-hash/17-check-bom",
+  "title": "Ignore one leading UTF-8 BOM per checksum list and preserve data bytes",
+  "files": {
+    "/a.txt": "abc\n",
+    "/ck": "\ufeff0bee89b07a248e27c83fc3d5951213c1  /a.txt\n",
+    "/bytes": {
+      "base64": "77u/MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9hLnR4dAo="
+    },
+    "/plain": "0bee89b07a248e27c83fc3d5951213c1  /a.txt",
+    "/double": "\ufeff\ufeff0bee89b07a248e27c83fc3d5951213c1  /a.txt\n",
+    "/later": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\n\ufeff0bee89b07a248e27c83fc3d5951213c1  /a.txt\n",
+    "/comment": "# header\n\ufeff0bee89b07a248e27c83fc3d5951213c1  /a.txt\n",
+    "/blank": "\n\ufeff0bee89b07a248e27c83fc3d5951213c1  /a.txt\n",
+    "/data": "\ufeffabc\n",
+    "/raw": {
+      "base64": "77u/MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9hLnR4dAr/"
+    }
+  },
+  "steps": [
+    {
+      "script": "md5sum -c /ck",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /bytes",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": "\ufeff0bee89b07a248e27c83fc3d5951213c1  /a.txt\n"
+    },
+    {
+      "script": "md5sum -c -",
+      "stdin": "\ufeff0bee89b07a248e27c83fc3d5951213c1  /a.txt\n"
+    },
+    {
+      "script": "md5sum -c /plain /ck /bytes",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c - -",
+      "stdin": "\ufeff0bee89b07a248e27c83fc3d5951213c1  /a.txt\n"
+    },
+    {
+      "script": "md5sum -c -",
+      "stdin": {
+        "base64": "77u/MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9hLnR4dAo="
+      }
+    },
+    {
+      "script": "md5sum -c /raw",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": {
+        "base64": "77u/MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9hLnR4dAr/"
+      }
+    },
+    {
+      "script": "md5sum -c -",
+      "stdin": {
+        "base64": "77u/MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9hLnR4dAr/"
+      }
+    },
+    {
+      "script": "md5sum -c /double /later /comment /blank",
+      "stdin": ""
+    },
+    {
+      "script": "sha1sum -c",
+      "stdin": "\ufeff03cfd743661f07975fa2f1220c5194cbaff48451  /a.txt"
+    },
+    {
+      "script": "sha256sum -c -",
+      "stdin": "\ufeff0  /a.txt\n"
+    },
+    {
+      "script": "md5sum /data -",
+      "stdin": "\ufeffabc\n"
+    }
+  ]
+}

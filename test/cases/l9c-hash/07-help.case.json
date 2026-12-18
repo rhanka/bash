@@ -1,0 +1,18 @@
+{
+  "id": "l9c-hash/07-help",
+  "title": "the three help texts",
+  "steps": [
+    {
+      "script": "md5sum --help",
+      "stdin": ""
+    },
+    {
+      "script": "sha1sum --help",
+      "stdin": ""
+    },
+    {
+      "script": "sha256sum --help",
+      "stdin": ""
+    }
+  ]
+}
