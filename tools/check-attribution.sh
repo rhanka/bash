@@ -47,8 +47,23 @@ fi
 [ "$#" -eq 1 ] || die 'expected a revision range or --all'
 range=$1
 case "$range" in --all) ;; -*) die 'unsupported revision option' ;; esac
+# Most histories are clean. Check the same fields, line by line, in two
+# streams instead of starting five git processes per commit. Separate the
+# fields with newlines so anchored expressions still see each line start.
+# Keep git outside pipelines so a failed revision walk always fails closed.
+history() {
+  git log --no-patch --no-notes --no-show-signature --no-decorate --format="$1" "$range" --
+}
+messages=$(history '%B') || die 'cannot read commit messages'
+identities=$(history '%an%n%ae%n%cn%n%ce') || die 'cannot read commit identities'
+if ! matches "$messages" "$MESSAGE_RE" && ! matches "$identities" "$AGENT_RE|\[bot\]"; then
+  count=$(git rev-list --count "$range" --) || die 'cannot enumerate revision range'
+  echo "attribution-guard: OK ($count commits in $range)"
+  exit 0
+fi
+
+# On a hit, identify the commit and field using the hook's diagnostics.
 commits=$(git rev-list "$range") || die 'cannot enumerate revision range'
-count=0
 for commit in $commits; do
   message=$(git show -s --format=%B "$commit") || die 'cannot read commit message'
   check_message "$message" "commit $commit"
@@ -56,6 +71,5 @@ for commit in $commits; do
     identity=$(git show -s --format="%$field" "$commit") || die 'cannot read commit identity'
     check_identity "$identity" "$field on $commit"
   done
-  count=$((count + 1))
 done
-echo "attribution-guard: OK ($count commits in $range)"
+die 'history inspection disagrees with individual commit checks'

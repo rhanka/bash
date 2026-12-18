@@ -41,7 +41,7 @@ mod vm;
 mod words;
 mod xform;
 use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
-use fdtab::{FdEntry, FdTable};
+use fdtab::{FdEntry, FdTable, StdinMode};
 use trap::Traps;
 pub(crate) use expand::BYTE_CHUNK;
 pub(crate) fn utf16_len(bytes: &[u8]) -> u64 { syntax::utf16_len(bytes) }

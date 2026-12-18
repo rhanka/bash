@@ -107,9 +107,9 @@ impl Runner for CmdCtx<'_> {
         out.try_extend_from_slice(&p).map_err(Fail::Mem)
     }
     fn write(&mut self, path: &[u8], data: &[u8], append: bool) -> Result<Option<VfsAccess>, Fail> {
-        let mut write = VfsAccess::write_all(self, path, data, append, true, None, None)?;
-        write.mode = super::AccessMode::Redirect;
-        Ok(Some(write))
+        let mut access = VfsAccess::write_all(self, path, data, append, true, None, None)?;
+        access.mode = super::AccessMode::Redirect;
+        Ok(Some(access))
     }
     fn poll_yield(&mut self) -> bool { CmdCtx::should_yield(self) }
 }
@@ -319,7 +319,7 @@ impl Frame {
                     else if self.op_ix < o.args.len() { self.phase = Phase::Open; }
                     else {
                         if ctx.stdin().len() > self.rem_input { return Err(self.input_limit(&b)); }
-                        self.borrowed = !ctx.fiber.fds.stdin_descriptor;
+                        self.borrowed = !ctx.fiber.fds.stdin_descriptor();
                         let cur = replace(ctx.stdin(), KChunks::new_in(&b));
                         self.op_ix += 1;
                         self.rem_input -= cur.len(); o.st.set_main_source(cur); self.phase = Phase::Records;

@@ -265,7 +265,6 @@ pub enum VfsReply {
 enum AccessMode {
     Plain,
     Metered,
-    /// A shell-style redirect preserves directory targets on truncation.
     Redirect,
     /// The path, format, command, report and initial clock occupy a, b, data, report and pos; `next`
     /// resumes a report that yielded and `code` keeps the timed status across that yield.
@@ -553,6 +552,7 @@ impl VfsAccess {
                 if !auto_parents && matches!(vfs.op(Op::Exists(parent)), Ok(Ok_::Flag(false))) {
                     return Ok(err(Code::NotFound));
                 }
+                // Only explicit whole writes can replace a directory. AWK redirects omit the offset.
                 let offset = (!append && !matches!(self.mode, AccessMode::Redirect)).then_some(0);
                 vfs.op_detailed(Op::WriteFile { path: a, data: &self.data, offset, truncate: !append, mode, mtime_ms })
             }

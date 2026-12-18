@@ -96,6 +96,22 @@ test("S6 Group D redirect safety: empty, NUL, root and directory targets stay in
   assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "ya\n", ""]);
 });
 
+test("S6 AWK protects directory targets while uniq and time can replace them", async () => {
+  const bash = new Bash({ cwd: "/w", files: { "/w/d/input": "a\na\nb\n", "/w/out/keep": "ok\n" } });
+  const check = async (script, code = 0) => {
+    const r = await bash.exec(script);
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr], [code, "", ""], script);
+  };
+  await check('awk \'BEGIN { print "x" > "d"; print "y" >> "out" }\'');
+  await check("test -d d && test -d out");
+  await check("uniq d/input d");
+  await check('"time" -o out -f "%C" sh -c \'exit 5\'', 5);
+  assert.equal(await bash.fs.readFile("/w/d"), "a\nb\n");
+  assert.equal(await bash.fs.readFile("/w/d/input"), "a\na\nb\n");
+  assert.equal(await bash.fs.readFile("/w/out"), "sh -c exit 5\n");
+  assert.equal(await bash.fs.readFile("/w/out/keep"), "ok\n");
+});
+
 test("S6 raised call depth preserves output and the instance at the stack guard", async () => {
   const p = probed({ maxCallDepth: 100000 });
   const run = (body, n) => p.bash.exec(

@@ -149,7 +149,7 @@ impl Fiber {
         // Check the redirect before finish_dispatch pushes SetLastArg.
         // A redirected function call lends its input to the whole body.
         if matches!(self.vm.frames.last(), Some(Frame::FdRestore(u)) if u.prior_stdin.is_some()) {
-            self.fds.stdin_descriptor = false;
+            self.fds.input = if self.fds.input == StdinMode::Dup { StdinMode::Local } else { StdinMode::Stream };
         }
         let args = self.finish_dispatch(args, last_arg)?;
         self.call_function(name, args, func)?;

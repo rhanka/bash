@@ -34,6 +34,7 @@
     "l6b1/compgen-f-compopt": "pending-s5-s6: compopt not-executing diagnostic differs after the S6 merge; integration item",
     "l6b1-r5/raw-sentinel-pattern": "V105",
     "l14a-s6/47d-raised-depth": "V107",
+    "l14a-s7/95-persistent-input": "V108",
     "l16a1-s11/40-bzip-vector": "V106"
   },
   "divergences": {
@@ -102,6 +103,7 @@
     "V103": "sandbox",
     "V105": "kernel-divergence",
     "V106": "kernel-divergence",
-    "V107": "sandbox"
+    "V107": "sandbox",
+    "V108": "kernel-divergence"
   }
 }

@@ -11,28 +11,17 @@ name: bench
 # tmp/bench-base) is OUT of scope and is covered by the owner's CODEOWNERS
 # review; no job isolation is attempted here.
 on:
-  pull_request:
-    paths:
-      - kernel/**
-      - host/**
-      - tools/**
-      - bench/**
-      - package.json
-      - package-lock.json
-      - packages/**
-      - packages/**/package.json
-      - Cargo.toml
-      - Cargo.lock
-      - .cargo/**
-      - rust-toolchain.toml
-      - tools/components.json
-      - wit/**
-      - Makefile
-      - .github/workflows/bench.yml
+  # check.yml schedules the same bench on pull requests and main pushes.
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  CARGO_BUILD_JOBS: 4
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 concurrency:
   group: bench-${{ github.ref }}
@@ -41,71 +30,14 @@ concurrency:
 jobs:
   bench:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install the Rust toolchain named by rust-toolchain.toml
-        run: rustup toolchain install && rustup target add wasm32-wasip2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-      - name: Create the base worktree (before any PR code runs)
+      - uses: ./.github/actions/wasm-build
+        id: build
+      - uses: ./.github/actions/bench
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          sha="${BASE_SHA:-$(git rev-parse origin/main)}"
-          echo "GITHUB_BASE_SHA=$sha" >> "$GITHUB_ENV"
-          git worktree add tmp/bench-base "$sha"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmp/tools-base
-          key: tools-base-${{ hashFiles('tmp/bench-base/tools/pins.json', 'tmp/bench-base/tools/package-lock.json') }}
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmp/tools-pr
-          key: tools-pr-${{ hashFiles('tools/pins.json', 'tools/package-lock.json') }}
-      - name: Fetch and build the BASE tree with base tools only
-        run: |
-          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-base" node tmp/bench-base/tools/fetch-tools.mjs
-          cd tmp/bench-base
-          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-base" node tools/build.mjs
-      - name: Fetch and build the PR tree with PR tools only
-        run: |
-          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/fetch-tools.mjs
-          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/build.mjs
-          # SZ-A9 (info only): the snapshot-free variant under tmp/no-snapshot, with the PR tools.
-          # Best effort: a failure leaves the A9 rows "unavailable" and never fails the job.
-          SZ_NO_SNAPSHOT=1 SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/build.mjs || echo "::warning::snapshot-free build failed (A9 info rows unavailable)"
-      - name: Detect a change to the bench judges
-        run: |
-          # Merge-base diff (three dots): only the PR's own changes count, not base drift.
-          # Any git error (exit > 1) fails closed instead of reading as "changed".
-          rc=0; git diff --quiet "$GITHUB_BASE_SHA...HEAD" -- bench/ || rc=$?
-          case "$rc" in 0) echo "JUDGES_CHANGED=0" >> "$GITHUB_ENV" ;; 1) echo "JUDGES_CHANGED=1" >> "$GITHUB_ENV" ;; *) echo "judge-change detection failed (git rc=$rc)"; exit "$rc" ;; esac
-      # Base judges always run. When the PR changes bench/ itself, the base
-      # judges cannot validate their own replacement (a broken base would block
-      # its fix), so the PR judges below become authoritative and the base run
-      # is reported only. bench/** is owner-reviewed (CODEOWNERS).
-      - name: Run the interleaved baseline bench (base judges the PR tree)
-        run: |
-          node tmp/bench-base/bench/run.mjs --base-root tmp/bench-base --pr-root . --out tmp/bench-results && exit 0
-          if [ "$JUDGES_CHANGED" = "1" ]; then echo "::warning::base judges did not pass; this PR changes bench/, so the PR-judge self-check decides"; exit 0; fi
-          exit 1
-      - name: Self-check the PR judges (only when bench/ changes; must pass)
-        if: env.JUDGES_CHANGED == '1'
-        run: |
-          rm -rf tmp/bench-cand
-          cp -a tmp/bench-base tmp/bench-cand
-          rm -rf tmp/bench-cand/bench && cp -a bench tmp/bench-cand/bench
-          node tmp/bench-cand/bench/run.mjs --base-root tmp/bench-cand --pr-root . --out tmp/bench-self
-      - name: Probe the browser metrics (report only, info only, never gating)
-        run: node tmp/bench-base/bench/browser-metrics.mjs --base-root tmp/bench-base --pr-root . --out tmp/bench-results || true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: sz-0b-baseline
-          path: |
-            tmp/bench-results/
-            tmp/bench-self/
+          GITHUB_BASE_SHA: ${{ steps.build.outputs.base-sha }}
