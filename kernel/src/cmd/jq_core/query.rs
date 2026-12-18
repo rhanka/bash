@@ -1461,6 +1461,53 @@ impl<'a> Parser<'a> {
         Ok((cur, left, pipe, acc))
     }
 
+    // Close one matched interpolation, array/index or object and restore the enclosing level.
+    #[inline(never)]
+    fn close_group(&mut self, token: Token, level: Level, values: &mut Values, meter: &mut Meter)
+        -> Result<Level, QueryFail> {
+        let (mut cur, left, pipe, _) = level;
+        let ready = cur != NONE;
+        if !ready {
+            if token.kind == Tok::Eof {
+                if token.end { return Err(self.error(token, values)) }
+                if self.ops.len() > self.floor {
+                    self.ops.truncate(self.floor);
+                    cur = self.node(Node::Literal(Value::Null))?;
+                } else if left == NONE {
+                    cur = self.node(Node::Empty)?;
+                }
+            } else if token.kind == Tok::BracketEnd && (left != NONE || pipe != NONE || self.ops.len() > self.floor) {
+                return Err(self.error(token, values));
+            }
+        }
+        let (frame, done) = self.pop(values, cur)?;
+        let (node, acc) = match token.kind {
+            Tok::Eof => {
+                let joined = self.join(pipe, left, done)?;
+                let text = self.cat(frame.acc, joined)?;
+                // A real EOF ends the string. A closing parenthesis resumes it.
+                if !token.end { return Ok((text, frame.left, frame.pipe, NONE)) }
+                (NONE, text)
+            }
+            Tok::BracketEnd => {
+                let end = if ready { self.fold(pipe, left, done)? } else { NONE };
+                let node = match frame.base {
+                    NONE => self.node(Node::Array { inner: end })?,
+                    _ => self.close_index(frame, end)?,
+                };
+                (node, frame.acc)
+            }
+            _ => {
+                if frame.colon && !ready { return Err(self.error(token, values)) }
+                let last = if ready { self.complete(frame, (pipe, left, done), values)? } else { frame.start };
+                let (first, len) = self.block(last)?;
+                (self.node(Node::Object { first, len })?, frame.acc)
+            }
+        };
+        self.advance(values, meter)?;
+        Ok((node, frame.left, frame.pipe, acc))
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     #[inline(never)]
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
@@ -1579,61 +1626,10 @@ impl<'a> Parser<'a> {
                     return Err(self.expected_key(token, values));
                 }
             }
-            // A string stops where its interpolation stops: a real EOF ends it there, and an `)` ends
-            // its content and resumes it (§5.3). A level with nothing to close leaves its level empty.
-            if token.kind == Tok::Eof && self.top().is_some_and(|f| f.open == Tok::Interp) {
-                if !ready {
-                    if end { return Err(self.error(token, values)) }
-                    if self.ops.len() > self.floor {
-                        self.ops.truncate(self.floor);
-                        cur = self.node(Node::Literal(Value::Null))?;
-                    } else if left == NONE {
-                        cur = self.node(Node::Empty)?;
-                    }
-                }
-                let (frame, done) = self.pop(values, cur)?;
-                let joined = self.join(pipe, left, done)?;
-                if end {
-                    acc = self.cat(frame.acc, joined)?;
-                    cur = NONE;
-                    (left, pipe) = (frame.left, frame.pipe);
-                    self.advance(values, meter)?;
-                } else {
-                    cur = self.cat(frame.acc, joined)?;
-                    (left, pipe, acc) = (frame.left, frame.pipe, NONE);
-                }
-                continue;
-            }
-            // `]` closes an index or a builder; a trailing comma or operator leaves no value to close on.
-            if token.kind == Tok::BracketEnd && self.top().is_some_and(|f| f.open == Tok::Bracket) {
-                if !ready && (left != NONE || pipe != NONE || self.ops.len() > self.floor) {
-                    return Err(self.error(token, values));
-                }
-                let (frame, done) = self.pop(values, cur)?;
-                let end = if ready { self.fold(pipe, left, done)? } else { NONE };
-                cur = match frame.base {
-                    NONE => self.node(Node::Array { inner: end })?,
-                    _ => self.close_index(frame, end)?,
-                };
-                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
-                self.advance(values, meter)?;
-                continue;
-            }
-            // `}` closes an object: its pending entry completes first, and `{a}` reads a field.
-            if token.kind == Tok::BraceEnd && self.top().is_some_and(|f| f.open == Tok::Brace) {
-                let (frame, done) = self.pop(values, cur)?;
-                if frame.colon && !ready {
-                    return Err(self.error(token, values));
-                }
-                let last = if frame.colon || ready {
-                    self.complete(frame, (pipe, left, done), values)?
-                } else {
-                    frame.start
-                };
-                let (first, len) = self.block(last)?;
-                cur = self.node(Node::Object { first, len })?;
-                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
-                self.advance(values, meter)?;
+            if matches!((token.kind, self.top().map(|f| f.open)),
+                (Tok::Eof, Some(Tok::Interp)) | (Tok::BracketEnd, Some(Tok::Bracket))
+                | (Tok::BraceEnd, Some(Tok::Brace))) {
+                (cur, left, pipe, acc) = self.close_group(token, (cur, left, pipe, acc), values, meter)?;
                 continue;
             }
             // A colon the index frame has not seen yet opens its stop bound, with or without a start
