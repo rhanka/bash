@@ -111,7 +111,7 @@ test("S7 pipe children have empty stdin and share input, depth and descriptor ca
 
 test("S7 one-unit slices preserve main and explicit cursors through nested commands and range endpoints", async () => {
   let yields = 0;
-  for (const name of ["80-getline-inputs", "81-capture-lease", "83-range-getline", "84-shared-stdin"]) {
+  for (const name of ["80-getline-inputs", "81-capture-lease", "83-range-getline", "84-shared-stdin", "88-timeout-stdin"]) {
     const load = suffix => JSON.parse(readFileSync(new URL(
       `cases/l14a-s7/${name}.${suffix}.json`, import.meta.url), "utf8"));
     const { cwd, env, files, steps } = load("case");
