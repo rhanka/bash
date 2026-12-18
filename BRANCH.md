@@ -48,6 +48,8 @@ Complete the pipe getline contract and observable behavior in spec/lots/L14a.md
 - [x] Replay groups 64–67, 69c and 72 with ordered coverage.
 - [x] Check grants, cancellation, resource balance and single-unit fuel (67, 68b).
 - [x] Verify the registry, browser, M4 result, parity, kernel suites and size.
+- [x] Review round 1 (B1): only `?` may follow an unparenthesized
+      `cmd | getline [var]`; record cases 97–99 on the oracle.
 
 ## Validation
 
@@ -64,3 +66,10 @@ Complete the pipe getline contract and observable behavior in spec/lots/L14a.md
 - A separate probe found that a new export in the calling script reaches the
   child under §4.3 while the reference sees only the seeded value in that probe.
   Keep the specified exported environment and flag the difference for review.
+- Review round 1, after merging S7: a ternary after `cmd | getline [var]`
+  selects on the getline result within its arm, and any other operator ends
+  the expression. Else arms accept assignments, and the caret, star, slash and
+  percent tokens use the reference names. Cases 97–99 add 187 oracle steps.
+  Release kernel suites passed 1,527 and 1,573 tests. The full Node suite
+  passed 3,684 tests with 0 failures. Core gzip is 893,807 bytes, up 31 from
+  the merged base. R1 is 48, R4 is 3,593, R6 is 20 and R10 is 265.
