@@ -18,6 +18,7 @@ Complete the pipe getline contract and observable behavior in spec/lots/L14a.md
   - `test/cases/l14a-s8/**`
   - `test/parity/l14a-s8.test.mjs`
   - `test/l14a-s8*.test.mjs`
+  - `test/l14a-s4.test.mjs` for the existing L12 fixture and M4 correctness check.
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
