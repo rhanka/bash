@@ -1,0 +1,44 @@
+{
+  "case": "l16b-s4/06-hops",
+  "caseHash": "cae3bf00e3acaaf75418bf5dc514ef143c33a1739fbf7fcd2022b21918a21484",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ok\n"
+    },
+    {
+      "env": {
+        "?": "47"
+      },
+      "exitCode": 47,
+      "stderr": "curl: (47) Redirect target not in allow-list: http://127.0.0.1:47301/other\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "47"
+      },
+      "exitCode": 47,
+      "stderr": "curl: (47) Too many redirects (max: 1)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "47"
+      },
+      "exitCode": 47,
+      "stderr": "curl: (47) Too many redirects (max: 2)\n",
+      "stdout": ""
+    }
+  ]
+}

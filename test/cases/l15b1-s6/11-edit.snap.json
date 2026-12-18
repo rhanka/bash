@@ -1,0 +1,67 @@
+{
+  "case": "l15b1-s6/11-edit",
+  "caseHash": "e659c1790238f1b972f6808a94988a363f541708b330755fa65ff9538c0cf2c1",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/a.yml": {
+      "content": {
+        "base64": "ewogICJ2IjogMwp9Cg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/md": {
+      "content": {
+        "base64": "dGl0bGU6IG5ldwo="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "yq: -i/--inplace requires a file argument\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected token EOF at position 5\n",
+      "stdout": ""
+    }
+  ]
+}

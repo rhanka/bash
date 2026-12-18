@@ -1,6 +1,6 @@
 //! Bounded LZ77 tokenization for DEFLATE. Blocks share the previous 32 KiB.
 
-use crate::mem::{Budget, KVec, MemError, MemResult};
+use crate::mem::{Budget, KBytes, KVec, MemError, MemResult};
 
 const WINDOW: usize = 1 << 15;
 const MASK: usize = WINDOW - 1;
@@ -58,14 +58,15 @@ fn slot(offset: usize, group_bits: u32) -> usize {
 
 struct Window {
     heads: KVec<usize>,
-    links: KVec<u16>,
+    // Two bytes per backward distance, sharing the byte buffer allocation and drop paths.
+    links: KBytes,
 }
 
 impl Window {
     fn new(budget: &Budget) -> MemResult<Self> {
         Ok(Self {
             heads: KVec::with_capacity_in(WINDOW, budget)?,
-            links: KVec::with_capacity_in(WINDOW, budget)?,
+            links: KBytes::with_capacity_in(2 * WINDOW, budget)?,
         })
     }
 
@@ -74,7 +75,7 @@ impl Window {
         let count = (*fuel).min(remaining as u64) as usize;
         *fuel -= count as u64;
         self.heads.try_resize(self.heads.len() + count, 0)?;
-        self.links.try_resize(self.links.len() + count, 0)?;
+        self.links.try_resize(self.links.len() + 2 * count, 0)?;
         Ok(count == remaining)
     }
 
@@ -88,17 +89,18 @@ impl Window {
         };
         let hash = ((usize::from(a) << 10) ^ (usize::from(b) << 5) ^ usize::from(c)) & MASK;
         let head = self.heads.as_mut_slice().get_mut(hash)?;
-        let link = self.links.as_mut_slice().get_mut(at & MASK)?;
+        let link = self.links.as_chunks_mut::<2>().0.get_mut(at & MASK)?;
         let previous = core::mem::replace(head, at);
         let distance = at - previous;
         let valid = previous != 0 && distance <= MAX_DIST;
-        *link = if valid { distance as u16 } else { 0 };
+        *link = if valid { (distance as u16).to_le_bytes() } else { [0; 2] };
         valid.then_some(previous)
     }
 
     fn previous(&self, at: usize, candidate: usize) -> Option<usize> {
         // Only the head can match at exactly MAX_DIST.
-        let step = *self.links.as_slice().get(candidate & MASK)?;
+        let link = self.links.as_chunks::<2>().0.get(candidate & MASK)?;
+        let step = u16::from_le_bytes(*link);
         let older = candidate - usize::from(step);
         (step != 0 && at - older < MAX_DIST).then_some(older)
     }

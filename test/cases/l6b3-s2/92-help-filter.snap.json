@@ -1,0 +1,20 @@
+{
+  "case": "l6b3-s2/92-help-filter",
+  "caseHash": "33093cedbe98f9c8a4eca111f586b743d24a4e3ecb82d25f66435ac430fe270c",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "Available commands:\n\n  Environment & shell:\n    echo\n\n  Other:\n    help\n\nUse '<command> --help' for details on a specific command.\n"
+    }
+  ]
+}
