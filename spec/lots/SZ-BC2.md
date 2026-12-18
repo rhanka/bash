@@ -383,3 +383,109 @@ NODE
    that node and exact bytes, measured growth and matching cap, `raise` and
    `raiseHistory` updates together under `checkRaise`. Add the liability to
    the ledger. Any new base requires remeasurement before resuming.
+
+## 6. Shell migration
+
+### 6.1 Establish B and decide feasibility
+
+Merge the parity lots first. The entry check is **82 default names plus separately
+enabled curl**, the reference name diff, command suites, browser graph, sandbox and
+documented divergences. Test curl denied and granted with a deterministic fixture.
+Reconcile the generated registry with the older 69-name allocation list. Publish
+the missing mappings without treating the allocated shares as measured. Keep the
+protected judges on main separate from experimental features on `spike/sz-bc`.
+
+| Order | Lines | Deliverable and release condition in addition to §4 |
+|---|---:|---|
+| B0 | 450 | Pin parity SHA, registry, toolchain, snapshots, divergence ids and §1 inventory. Freeze §5 ledger and lower verified slack. Zero product change |
+| B1 | 700 | Add M3b F/W and M5 probes and oracle tests to `bench/`. Test invalid results, zero work, denominator and RSS controls. Default unchanged |
+| B2 | 700 | Complete M4 and wire required rows into CI. Test omitted metric, wrong engine, breach and void. Record same-runner baselines |
+| B3 | 250 | Owner review per SZ §8.1, freeze records and judges in base before any candidate. Require §4.2 on B or record and isolate repairs |
+
+Keep revision 8 of [SZ-BC §§5–7](SZ-BC.md) for the study. The main-branch
+`proto/bc/reports/thresholds.json` still describes revision 7. Before spending,
+the conductor records the KR stop, restart decision, Q5/Q7 scope and reviewed
+thresholds. Preserve previous results. Reuse BC-0/1. Import BC-2a and BC-2b
+separately (593 and 684 lines reported). Check signed immediates, duplicate names,
+cut ids above 255 and actual fuel. Count authored commits by `git show --numstat`
+as well as the PR diff. Both counts must fit. Keep the original revision 8 ceilings
+for new work (8,250 lines through BC-10 and another 1,850 for P).
+
+The following rows refine that sequence. Each id within a row is a separate slice
+with its own line ceiling in order. Apply default identity and §4 throughout. Recheck
+all earlier stages at each checkpoint. Rerun when the pinned base changes.
+
+| SZ-BC id | Lines | Seam and condition to proceed |
+|---|---:|---|
+| 2r / 2f / 2c | 300 / 450 / 400 | Pair uncut controls on 40 pinned cases, repair runner and closure, then calibrate current VM only. Require KR then KA |
+| 4a input, two parts | 900 / 900 | After KA only, separate the `e825185700` compiler cursors from driver state. Retain the original 1,583-line cost. Check both feature configurations at each cut |
+| 4d / 4r / 4b | 450 / 600 / 750 | Select real `echo` and suspended mounted `cat` through facade, bound preflight and long words, then connect command polls, variables and `grep`. Prove §3.2 across the pinned registry |
+| 5a | 650 | A lists, conditionals, runtime loops, scalar words, pipes and positionals. Verify patched `elif`, splitting and pipe stdin. KS |
+| 5 | 600 | B substitutions, redirects, defaults, add/subtract, equality and echo flags. Close SZ-BC §4.7 N1–N13 in scope. Repeat KS and check B-stage growth |
+| 3 / 3h | 450 / 500 | Pin timing and heap judges separately. KB on V1 and V2 F, then paired allocator controls and live-limit bisection on MEM1–3 |
+| 6a / 6 | 750 / 750 | C redirects on compounds, here-docs and nesting, then functions, groups, subshells, case and loop jumps. KC and fit tag |
+| 7a / 7b | 600 / 600 | Split D behind `sh2-d` into arithmetic, then tests and parameter operators. Test short circuit, zero division and missing names. Check all fit hashes |
+| 10 | 400 | Freeze after decision on optional P (§7.3). Run three jobs, fresh seed and SZ-BC §6 verdict separately per complete track |
+
+For each stage n, measure current `C[n]`, replacement with all new code `N[n]`
+and reachability-trimmed `N*[n]`. Instrument and union coverage on eligible cases
+at all four fuels, three times each. Apply the SZ-BC §5.2 closure and pin limits. Verify
+retained identities and multiplicities, validate and replay **after** optimization.
+Use whole-file gzip of the first two, `c_n` and `n_n`. Report the third separately.
+Never ship the reducer, retention table, probe or a module containing study cuts.
+
+- KR requires `|K0r − K0u| ≤ 1% of K0`. At KA repeat KR and require each old
+  increment ≥6,000 B, `c_full = gzip(K0r) > c_D` and `c_D − c_A ≥ 0.20 × (c_full − c_A)`.
+  Take a stub deviation over 15% from 212,600 B to the owner for review of Z1.
+- KS requires `n_A ≤ c_A` and `n_A < c_full − 171,000`. Require `n_A < n_B ≤ c_B`
+  and `U_B > 171,000`. KB stops above 1.30 on either early kernel ratio. KC requires
+  `n_C > n_B` and `U_C ≥ 171,000`. Use unrounded bounds from SZ-BC §7.3.
+- Freeze all nine A–C files by SHA-256 before D. Rebuild and compare at freeze.
+  Any mismatch voids the hold-out. Run 2,000 generated cases per stage, the
+  SZ-BC §4.9 adversarial set including 10,000 byte strings and 2,000 fresh-seed scripts.
+  Proceed to production only after owner disposition of a valid interpreter `go`.
+  Require EV1–8, V1–6, V9, Z1 (confirmed or conservative `SAVE_pess ≥ 171,000`)
+  and Z2 (growth ratio ≤0.25 and `c_A ≥ n_A`). Record stops under SZ-BC §7.4.
+
+### 6.2 Replace the complete shell
+
+Port accepted pieces in order behind a build-time switch, with the current engine
+as the default until S9. Use the internal kernel option as in `test/kt.mjs` for
+A/B tests. Compile a candidate with one entry path. A feature build that retains
+the old VM for a helper must list the dependency and earns no saving. No runtime
+fallback, published feature toggle or bulk merge of the spike.
+
+For S0–S8 require identical shipped artefacts and §4 speed on default and eligible
+candidate rows. Budget new interpreter code and data using SZ §2.2 as planning
+limits of 26,000 raw B for front end, 30,000 for words and 45,000 for dispatch,
+redirections and builtins. Track cumulative optimized bodies and attributed data
+against each on every PR. Include surviving helpers and copied tables. Unassigned
+bytes remain visible in the whole file. Review overruns against the actual switch
+delta before adding scope. S9 uses the measured release delta as its byte gate.
+
+Keep one owner for the driver. Maintain a list of direct users of `Vm.cur`,
+`Program`, `Frame` and `FuncBody`. Compile shared services under both configurations,
+select engine-specific representations with `cfg` at the module boundary and gate
+legacy-only callers with their types. A source move counts both sides. A slice that
+cannot fit stops at the previous tested seam for a split and a revised estimate.
+
+| Slice | Max lines each | Boundary and proof |
+|---|---:|---|
+| S0 | 600 | Isolate `Fiber::prepare` and run/resume selection. Keep `Vm` fields for I/O, pipes, FD masks and replies available to existing services. Compare empty script, parse error, host epoch |
+| S1a / S1b | 850 / 850 | Port checked encoding, patching and validator, then dispatch, poll adapter, work and cleanup. Force truncated operands, bad return, budget overflow and cancellation |
+| S2a / S2b / S2c | 900 each | Port A, B, C control flow in order. Test pipeline errors, function redirections, nested substitution and branch exits. Carry the stage suites forward |
+| S3a / S3b | 850 each | Port D arithmetic and conditions, then parameters. Add remaining operators and `=~` through existing regex. Check precedence and short-circuit effects |
+| S4a / S4b / S4c | 900 each | Complete lexing and quoting, then compounds and here-docs, then source spans and diagnostics. Test NUL, surrogate handling and late failures before writes |
+| S5a / S5b / S5c | 900 each | Complete arrays and attribute scopes, then IFS, braces and globbing, then command and process substitutions. Verify empty fields, glob limits and FD cleanup |
+| S6a / S6b / S6c | 900 each | Finish shared FD scheduling, then nested argv, custom commands and timeout, then traps, `errexit` and scope restoration. Force a yield at each pending effect |
+| S7a / S7b / S7c | 900 each | Port shell builtin dispatch, alias and function lifetime, then completion and history. Check declaration output, recursion and alias coverage order. Reuse native builtin services |
+| S8a / S8b | 800 each | Feed `fiber/sites.rs` from the same compiler instead of `Ast::parse_analysis`. Compare `analyzeSites`, trace and coverage. Then remove last candidate-only AST references and prove full parity |
+| S9 | 400 | Switch module selection once. Measure real new-only loader against same-commit old-only and PR base. Require ≥171,000 B net core gzip cut against both, named sum down, §4 all rows and §5 ratchet |
+| S10[n] | 900 each | Remove disconnected old handlers, syntax and feature hooks by item, tests ported first. Require zero shipped growth, unchanged behaviour and no obsolete engine in the named map |
+
+Before S9 inventory every grammar production, command and D4 path against a passing
+candidate case. No remaining stage rejection. Check the named build for obsolete
+`run_frames`, `step_one_frame` and AST parser roots. Large files require multiple
+deletions. For example `wc -l kernel/src/fiber/{vm.rs,syntax/{parser,lexer,word}.rs}`
+gives 4,743, 3,036, 2,102 and 1,983 lines at L. Disconnect at the module boundary,
+then delete unreachable items in batches. Never claim the S9 saving again at S10.
