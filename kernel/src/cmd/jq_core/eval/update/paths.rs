@@ -104,14 +104,34 @@ impl Eval {
                 };
                 self.current.mark = path.0 as usize;
                 self.cut(0);
+                self.phase(2);
+            }
+            2 => {
+                // Reject invalid components before requesting the value filter.
+                let path = ArrayId(self.current.mark as u32);
+                if let Some(&key) = values.array(path).get(self.current.i) {
+                    meter.depth(self.stack.len().saturating_add(self.current.i) as u64 + 1)?;
+                    match key {
+                        Value::Num(n) => {
+                            let size = if n >= 0.0 && n.is_finite() && n == n.trunc() {
+                                (n as u64).saturating_add(1)
+                            } else { u64::MAX };
+                            meter.over(size, meter.caps.array, b"query array index", false, "maxArrayElements")?;
+                        }
+                        Value::Text(_) => {}
+                        _ => return Err(diagnostic(values, b"path components must be strings or integers")),
+                    }
+                    self.current.i = self.current.i.saturating_add(1);
+                    return Ok(());
+                }
                 self.current.cur = input;
                 return self.spawn(entries.get(first.link as usize).ok_or(Overflow)?.value, input);
             }
-            2 => {
+            3 => {
                 let path = ArrayId(self.current.mark as u32);
                 let Some(&key) = values.array(path).get(self.current.path.len()) else {
                     self.current.cur = self.first_update_result(meter)?;
-                    self.phase(3);
+                    self.phase(4);
                     return Ok(());
                 };
                 let source = match (self.current.cur, key) {
@@ -119,20 +139,16 @@ impl Eval {
                         return Err(diagnostic(values, b"Cannot index object with number")),
                     (Value::Array(_), Value::Text(_)) =>
                         return Err(diagnostic(values, b"Cannot index array with string")),
-                    (base, Value::Num(n)) => {
-                        let size = if n >= 0.0 && n.is_finite() && n == n.trunc() {
-                            (n as u64).saturating_add(1)
-                        } else { u64::MAX };
-                        meter.over(size, meter.caps.array, b"query array index", false, "maxArrayElements")?;
+                    (base, Value::Num(_)) => {
                         if matches!(base, Value::Array(_)) { base } else { Value::Null }
                     }
                     (base @ Value::Object(_), Value::Text(_)) => base,
                     (_, Value::Text(_)) => Value::Object(values.try_object()?),
-                    _ => return Err(diagnostic(values, b"path components must be strings or integers")),
+                    _ => return Err(Overflow.into()),
                 };
                 if !self.descend(key, source, values, meter)? {
                     self.current.cur = source;
-                    self.phase(3);
+                    self.phase(4);
                 }
             }
             _ => if self.rebuild(values, meter)? { return self.emit(self.current.cur) },

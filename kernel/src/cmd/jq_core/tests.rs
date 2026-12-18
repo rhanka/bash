@@ -1381,3 +1381,12 @@ fn path_deletions() -> T {
     }
     Ok(())
 }
+
+#[test]
+fn path_validation_order() -> T {
+    let bad_key = br#"setpath(["constructor",true];error("later"))"#;
+    let detail = b"path components must be strings or integers";
+    ok(query_of(b"{}", bad_key) == Err(detail.to_vec()), "validate all keys before value")?;
+    let wrong_base = br#"setpath([0];error("first"))"#;
+    ok(query_of(b"{}", wrong_base) == Err(b"first".to_vec()), "value before container")
+}
