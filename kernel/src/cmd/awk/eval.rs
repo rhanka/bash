@@ -1821,16 +1821,9 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, bas
             Task::TupleKeep(c) => { let l = st.pop_v(vals)?; for _ in 1..c { let v = st.pop_v(vals)?; st.st.drop_val(v); } st.push_v(vals, l)?; }
             Task::GetlineSrc(dest, pipe) => {
                 let v = st.pop_v(vals)?;
-                let r = path_bytes(&mut st.st, st.prog, v);
+                let r = getline_key(st.st, st.prog, st.runner, v, pipe);
                 st.st.drop_val(v);
-                let p = st.res(r)?;
-                st.st.gl_pipe = pipe;
-                if pipe {
-                    st.st.gl_norm = p;
-                } else {
-                    let r = st.runner.norm(p.as_slice(), &mut st.st.gl_norm);
-                    st.res(r)?;
-                }
+                st.res(r)?;
                 st.st.open_failed = false;
                 proceed_file(st, vals, tasks, dest)?;
                 if st.st.pend_open { break; }
@@ -1883,13 +1876,14 @@ fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
     Ok(())
 }
 
-/// Materialises one value as a redirect path in an owned buffer.
+/// Resolve file names directly from the value. Pipe keys retain the exact command bytes.
 #[inline(never)]
-fn path_bytes(st: &mut State, prog: &Program, v: Val) -> Res<KBytes> {
-    let mut out = KBytes::new_in(&st.budget);
-    let s = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, v, &mut st.tmp_a)?;
-    out.try_extend_from_slice(s).map_err(Fail::Mem)?;
-    Ok(out)
+fn getline_key(st: &mut State, prog: &Program, runner: &mut dyn Runner, v: Val, pipe: bool) -> Res<()> {
+    st.gl_pipe = pipe;
+    let key = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, v, &mut st.tmp_a)?;
+    if !pipe { return runner.norm(key, &mut st.gl_norm); }
+    st.gl_norm.clear();
+    st.gl_norm.try_extend_from_slice(key).map_err(Fail::Mem)
 }
 
 /// Starts one write to a redirect target: the first write to a path truncates and every
