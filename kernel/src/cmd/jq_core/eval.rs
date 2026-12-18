@@ -30,12 +30,14 @@ struct Frame {
     lists: KVec<KVec<Value>>,
     acc: KVec<Value>,
     path: KVec<update::Step>,
+    pending: KVec<u32>,
 }
 
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
         let lists = KVec::new_in(budget);
         Frame { node, input, scope: usize::MAX, calls: 0, phase: 0, cur: Value::Null, start: 0.0,
+            pending: KVec::new_in(budget),
             i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget), path: KVec::new_in(budget) }
     }
 }
