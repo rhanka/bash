@@ -998,28 +998,27 @@ impl<'a> Ctx<'a> {
             if self.stop_flags() || ri as usize >= self.prog.rules.len() { return Ok(Some(Sig::None)); }
         }
         let rule = self.prog.rules[ri as usize];
-        let matched = if phase == 2 {
-            let end = self.condition()?;
-            self.st.range_on[ri as usize] = u8::from(!end);
-            true
-        } else {
-            let active = self.range_on[ri as usize] != 0;
-            if phase == 0 && !active {
-                if let Pat::Expr(e) | Pat::Range(e, _) = rule.pat {
-                    self.set_top(Ctrl::Rules { ri, phase: 1 });
-                    self.operand(e)?;
-                    return Ok(None);
-                }
+        // Both range expressions run once per record, even outside the
+        // selected interval. Either endpoint can call a function and suspend.
+        let matched = match (rule.pat, phase) {
+            (Pat::All, _) => true,
+            (Pat::Expr(e) | Pat::Range(e, _), 0) => {
+                self.set_top(Ctrl::Rules { ri, phase: 1 });
+                self.operand(e)?;
+                return Ok(None);
             }
-            let hit = phase == 0 || self.condition()?;
-            if hit {
-                if let Pat::Range(_, end) = rule.pat {
-                    self.set_top(Ctrl::Rules { ri, phase: 2 });
-                    self.operand(end)?;
-                    return Ok(None);
-                }
+            (Pat::Expr(_), _) => self.condition()?,
+            (Pat::Range(_, end), 1) => {
+                if self.condition()? { self.st.range_on[ri as usize] = 1; }
+                self.set_top(Ctrl::Rules { ri, phase: 2 });
+                self.operand(end)?;
+                return Ok(None);
             }
-            hit
+            (Pat::Range(..), _) => {
+                let active = self.st.range_on[ri as usize] != 0;
+                if self.condition()? { self.st.range_on[ri as usize] = 0; }
+                active
+            }
         };
         if self.stop_flags() { return Ok(Some(Sig::None)); }
         self.set_top(Ctrl::Rules { ri: ri + 1, phase: 0 });
